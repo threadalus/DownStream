@@ -35,6 +35,7 @@ from downstream.downloader.core.service_repo import (
     refresh_repo,
     repos_base,
     resolve_service_repo,
+    service_tags,
     shown_address,
     surviving_untracked_services,
     unnamed_folder,
@@ -906,7 +907,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         dest, changes = refresh_repo(spec)
         tags = {line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_")}
         if dest and "cloned (new)" in changes:
-            tags.update(p.parent.stem for p in dest.glob("*/__init__.py") if not p.parent.stem.startswith("_"))
+            tags.update(service_tags(dest))
         deferred = sorted(tags & busy)
         PENDING.update(deferred)
         now = time.time()

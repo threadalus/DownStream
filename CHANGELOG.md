@@ -6,6 +6,26 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.14] - 2026-12-20
+
+### Fixed
+
+- Fixed a service on a worker staying out of availability checks after you had signed in again on that worker. Clear its cache in Settings › Downloader, and the next check asks the worker. (#707)
+- Fixed the Movies tab and the Library link so that they matched the restored settings after a backup was restored, without a page reload. (#711)
+- Going back from an episode returned to the same place on the series page, with that episode and its season selected. (#710)
+- Going back to Search everything kept the selected result in view while more results loaded, and worked after visiting Available Services or double-clicking the back link. (#710)
+- A search you had finished with no longer reopened after you opened another title. (#710)
+
+## [2.0.13] - 2026-12-20
+
+### Security
+
+- Error messages and logs hid the signature of a signed streaming link, also when the link was percent-encoded. The rest of the link stayed readable. (#702)
+
+### Fixed
+
+- Stopped asking the server twice for the menu's counts and the download queue when you moved between screens. (#723)
+
 ## [2.0.12] - 2026-12-20
 
 ### Security

@@ -295,6 +295,9 @@ def test_5_downloads(downstream, tmp_path, screen):
     screen.get_by_role("button", name="Cancel job", exact=True).click()
     wait_until(lambda: jobs_for(server, "S01E04")[0]["status"] == "cancelled", 15)
     wait_until(lambda: not [run for run in runs() if run["outcome"] == "running"], 15)  # its run over too
+    # its card gone too, not only its button renamed to Stopping: the list moves up then, and a press held across
+    # that move is no click
+    expect(screen.locator("[data-stop]")).to_have_count(0)
     screen.get_by_role("button", name=re.compile("Retry Harbor Lights S01E03")).click()
     wait_until(lambda: jobs_for(server, "S01E03"), 15)
     expect(screen.get_by_role("textbox", name=JOB_PROMPT)).to_be_visible()  # the page shows it running, not queued
@@ -320,6 +323,7 @@ def test_5_downloads(downstream, tmp_path, screen):
         15,
     )
     assert paused()  # its run over, and the next episode still held back
+    expect(screen.locator("[data-stop]")).to_have_count(0)
     held = len(jobs_for(server, "S01E04"))
     screen.get_by_role("button", name=re.compile("Resume")).click()
     wait_until(lambda: len(jobs_for(server, "S01E04")) > held, 15)  # the held episode downloads
