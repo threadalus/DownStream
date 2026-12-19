@@ -546,6 +546,9 @@ def test_a_failed_clone_leaves_a_folder_it_did_not_make(base, monkeypatch, caplo
         ("user:p+ss", "fatal: p%20ss failed", True),
         ("user:p%2Bss", "fatal: p+ss failed", True),
         ("Owner:madeup", "fatal: unable to access 'https://host.example/owner/repo/': no such host", False),
+        ("Owner:madeup", "fatal: OWNER failed", False),
+        ("x:Owner", "fatal: OWNER failed", True),  # only a user name is let through, not a password
+        ("Owner:Owner", "fatal: OWNER failed", True),
     ],
 )
 def test_git_text_is_hidden_when_it_spells_a_secret_its_own_way(login, text, hidden):

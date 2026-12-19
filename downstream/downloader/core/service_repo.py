@@ -763,7 +763,10 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     parts = [(part, match[part]) for match in known for part in ("user", "password")]
     secrets = {value for part, value in parts if value and (part, value) != ("user", "git")}
     text = redact_text(text, secrets)
-    owners = {_plain_spelling(match["owner"]) for match in known}  # printed in the repo's name anyway
-    if any((plain := _plain_spelling(s)) not in owners and plain in _plain_spelling(text) for s in secrets):
+    # a user name that is also the owner is printed in the repo's name anyway, but a password never counts as one
+    owners = {_plain_spelling(match["owner"]) for match in known}
+    passwords = {match["password"] for match in known}
+    checked = {_plain_spelling(s) for s in secrets if s in passwords or _plain_spelling(s) not in owners}
+    if any(secret in _plain_spelling(text) for secret in checked):
         return HIDDEN_ERROR
     return text
