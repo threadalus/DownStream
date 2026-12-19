@@ -343,6 +343,20 @@ def test_a_publish_that_could_not_be_marked_or_undone_is_replaced_by_the_retry(m
     world.assert_nothing_left()
 
 
+def test_a_complete_failed_publish_of_another_item_is_undone_too(make, monkeypatch):
+    world = make()
+    put(world.out, OLD)
+    with monkeypatch.context() as patch:
+        patch.setattr(world.sync, "_flush_publish", lambda *_: (_ for _ in ()).throw(ENOSPC))
+        break_restores(world, patch)
+        fail_rollback(world, monkeypatch, "replace", good=len(FILES))
+
+    assert world.run(world.admit("keep_both", title="other")) == "completed"
+
+    assert world.contents() == {**OLD, **downloaded(2, numbered=" (1)")}
+    world.assert_nothing_left(undelivered=1)  # the marker of the item that failed
+
+
 def test_the_same_film_added_again_clears_what_the_deleted_download_left(make, monkeypatch):
     world = make()
     fail_rollback(world, monkeypatch, "refuse")
