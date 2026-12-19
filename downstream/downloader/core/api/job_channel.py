@@ -39,6 +39,8 @@ ProgressSink = Callable[[dict[str, Any]], None]
 JOB_DIR_PREFIX = "downstream_api_job_"
 EXIT_POLL = 0.005
 """How often ``WorkerProcess.reap`` looks for the worker's exit: the longest a tool can outlive the worker's slot."""
+KILL_WAIT = 5.0
+"""The seconds ``WorkerProcess.reap`` waits for a killed worker of another event loop: the system ends one at once."""
 WORKER_STDERR_LIMIT = 64 * 1024
 """The bytes of each output stream of a worker that the server keeps: the end, where the error is."""
 
@@ -308,6 +310,7 @@ class WorkerProcess:
         self.lock_fd = lock_fd
         self._output: asyncio.Task[tuple[bytes, bytes]] | None = None
         self._progress_stat: FileStamp | None = None
+        self._returncode: int | None = None  # the code of an exit that _collect_exit took from the worker's loop
 
     @classmethod
     async def spawn(cls, payload: JobPayload) -> WorkerProcess:
@@ -362,7 +365,7 @@ class WorkerProcess:
 
     @property
     def returncode(self) -> int | None:
-        return self.process.returncode
+        return self._returncode if self._returncode is not None else self.process.returncode
 
     def output(self) -> tuple[str, str]:
         """The stdout and stderr of a worker that has exited."""
@@ -427,15 +430,41 @@ class WorkerProcess:
     async def reap(self, grace: float = 5) -> None:
         """Wait up to ``grace`` seconds for a signalled worker to finish its cleanup, then kill what is left of its
         group."""
+        if self._returncode is not None:
+            return  # a shutdown on another loop has ended this worker, so its pid can belong to another program
+        current = asyncio.get_running_loop()
+        owner = self._output.get_loop() if self._output is not None else current
         # not process.wait(): before Python 3.14 a wait begun before the exit also waits for the worker's pipes,
         # which a tool that ignored SIGTERM holds open after the worker's exit has freed its slot
         deadline = time.monotonic() + grace
-        while self.process.returncode is None and time.monotonic() < deadline:
+        while self.returncode is None and time.monotonic() < deadline:
+            if not owner.is_running():
+                self._collect_exit()
             await asyncio.sleep(EXIT_POLL)
-        if self.process.returncode is None:
+        if self.returncode is None:
             log.warning(f"Worker process for job {self.job_id} did not exit, killing")
         self.kill()
-        await self.process.wait()
+        if owner is current:
+            await self.process.wait()
+            return
+        # process.wait() belongs to the other loop, which may never run again
+        deadline = time.monotonic() + KILL_WAIT
+        while self.returncode is None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Worker process {self.process.pid} for job {self.job_id} outlived its kill")
+            self._collect_exit()
+            await asyncio.sleep(EXIT_POLL)
+
+    def _collect_exit(self) -> None:
+        """Take the worker's exit from the system when its own loop does not, or it stays a zombie."""
+        try:
+            pid, status = os.waitpid(self.process.pid, os.WNOHANG)
+        except ChildProcessError:
+            # asyncio took the exit, but its loop never ran to pass the code on: 255 is its own code for that
+            self._returncode = 255
+        else:
+            if pid:
+                self._returncode = os.waitstatus_to_exitcode(status)
 
     async def result(self) -> WorkerResult | None:
         """The result the worker wrote; None when the file is missing, empty or not a result."""
