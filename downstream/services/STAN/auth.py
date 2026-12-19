@@ -889,6 +889,11 @@ class StanSession:
             return False
         if error_code == "Streamco.Concurrency.InvalidMPXToken" or _is_login_denial(response, error_code):
             return True
+        if error_code is not None and error_code.startswith("Streamco.Concurrency."):
+            # Other concurrency refusals (e.g. TooManyStreams, measured
+            # live as 409) mean the token resolved but the account's
+            # streams are busy: that says nothing about session health.
+            return False
         if response.status_code >= 400:
             raise ValueError("Stan paired session check failed; check account access")
         # Programme "1" unexpectedly allocated: release the lock best-effort,

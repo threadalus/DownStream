@@ -7277,6 +7277,59 @@ def test_auth_only_sign_in_keeps_healthy_paired_session_without_re_pairing(tmp_p
     assert probe_kwargs["data"]["jwToken"] == paired
 
 
+def test_auth_only_sign_in_releases_an_unexpected_probe_lock(tmp_path: Path, monkeypatch: Any) -> None:
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse(
+                {"concurrency": {"lockID": "probe-lock", "lockSequenceToken": 7}},
+                headers={"common-access-token": "probe-cat"},
+            ),
+            StubResponse({}),
+        ],
+    )
+    monkeypatch.setattr(
+        instance._auth,
+        "pair_interactively",
+        lambda: pytest.fail("healthy paired session should not re-pair"),
+    )
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    assert instance._auth.snapshot.paired is True
+    unlock = [call for call in instance.session.calls if call[0] == "DELETE" and call[1].endswith("/unlock")]
+    assert len(unlock) == 1
+    assert unlock[0][2]["params"]["_id"] == "probe-lock"
+    assert unlock[0][2]["headers"]["common-access-token"] == "probe-cat"
+
+
+def test_auth_only_sign_in_fails_on_unexpected_probe_error(tmp_path: Path, monkeypatch: Any) -> None:
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse({"errors": [{"code": "Streamco.Internal.WidgetError"}]}, status_code=400),
+        ],
+    )
+    monkeypatch.setattr(
+        instance._auth,
+        "pair_interactively",
+        lambda: pytest.fail("an inconclusive probe must not re-pair"),
+    )
+
+    with pytest.raises(ValueError, match="paired session check failed"):
+        instance.authenticate(cookie_jar(cookie_value), None)
+
+
 def test_auth_only_sign_in_starts_pairing_when_only_cookies_exist_and_session_file_configured(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
