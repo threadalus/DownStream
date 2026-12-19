@@ -3340,8 +3340,11 @@ def test_an_episode_page_says_what_the_last_check_found(downstream, tmp_path, pa
     expect(found.get_by_role("button", name="Check Episode")).to_be_visible()
 
 
-@pytest.mark.parametrize("late", ["probe/900001", "series/900001/availability", "upgrades"])
-def test_the_page_benchmark_waits_for_an_episodes_saved_answers(downstream, tmp_path, page, late):
+@pytest.mark.parametrize(
+    ("late", "failed"),
+    [("probe/900001", False), ("series/900001/availability", False), ("upgrades", False), ("upgrades", True)],
+)
+def test_the_page_benchmark_waits_for_an_episodes_saved_answers(downstream, tmp_path, page, late, failed):
     server = signed_in(downstream, tmp_path, page)
     save_listing(server, (1,), {"1": {"video": "720p AVC SDR"}})
     ready = next(step for step in journey_table("run") if step.name == "episode").ready_js()
@@ -3353,8 +3356,12 @@ def test_the_page_benchmark_waits_for_an_episodes_saved_answers(downstream, tmp_
     expect(page.locator("[data-found]")).to_be_visible()
     drawn(page)
     assert not page.evaluate(ready)
-    answers[0].continue_()
+    if failed:
+        answers[0].fulfill(status=502, body=DOWN)
+    else:
+        answers[0].continue_()
     page.wait_for_function(ready)
+    expect(page.locator("main .sk")).to_have_count(0)
     assert "720p" in page.locator("[data-found]").inner_text()
 
 
