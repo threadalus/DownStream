@@ -573,7 +573,7 @@ def lend_at_the_end(groups, audio):
             groups.finish[i].set()
     groups.resume_audio(dict.fromkeys(audio, "fr"))
     assert groups.running[last].wait(WAIT)
-    retry = Download(groups, "retry", kind="retry").in_line()
+    retry = groups.lent_to = Download(groups, "retry", kind="retry").in_line()
     groups.finish[last].set()
     retry.gets_in()
     groups.join()
@@ -632,6 +632,7 @@ def test_a_batch_that_ended_paused_holds_nobody_up_once_resumed(groups, scope):
     def paused_as_it_ends(*args):
         outcome = groups.try_add_audio(*args)
         if outcome == "asked":
+            groups.lent_to.gets_in()  # a paused queue would hold it too
             pause(groups, scope, True)
         return outcome
 
