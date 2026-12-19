@@ -1828,6 +1828,44 @@ def test_a_movies_setup_keeps_keys_that_are_no_id_and_merges_the_same_id_written
     }
 
 
+@pytest.mark.parametrize("quoted", ["603", "0603"])
+@pytest.mark.parametrize("quoted_first", [True, False])
+def test_the_plain_entry_of_a_film_written_twice_counts_everywhere(page, quoted_first, quoted):
+    # #599: as a series listed as 123 and '123'
+    web, run = page
+    sync = web.sonarr_sync
+    config = yaml.safe_load(sync.CONFIG_FILE.read_text())
+    config.pop("movies", None)
+    plain = {"ladder": "1080p", "options": {"--proxy": PROXY}}
+    copy = {"ladder": "Archival", "options": {"--proxy": "http://user:other@proxy:3128"}}
+    films = {quoted: copy, 603: plain} if quoted_first else {603: plain, quoted: copy}
+    write = lambda films: sync.CONFIG_FILE.write_text(
+        yaml.safe_dump({**config, "movies": films}, sort_keys=False), encoding="utf-8"
+    )
+    write(films)
+    shown = web.public_config(web.read_config())["movies"]
+    assert list(shown) == [603] and shown[603]["ladder"] == "1080p"
+    odd = {" 603 ": copy}  # no id: int() would read it as one
+    write({**films, **odd})
+    assert web.movies.movie_entries(sync.read_file()) == {603: plain}
+
+    async def steps(web, browser, script):
+        password = {"password": "pw-for-tests"}
+        await browser.post("/api/login", headers=PAGE, json=password)
+        saved = await browser.put("/api/movies/603", headers=PAGE, json={"ladder": "off"})
+        assert saved.status == 200, await saved.text()
+        assert web.read_config()["movies"] == {603: {**plain, "ladder": "off"}, **odd}
+
+        write(films)
+        made = (await (await browser.post("/api/backup", headers=PAGE, json=password)).json())["text"]
+        assert "hunter2" not in made
+        restored = await browser.post("/api/restore", headers=PAGE, json={**password, "text": made})
+        assert restored.status == 200, await restored.text()
+        assert web.read_config()["movies"] == {603: plain}
+
+    run(steps)
+
+
 def test_a_movies_setup_is_saved_on_the_requests_own_coordinator(page, tmp_path):
     import asyncio
 

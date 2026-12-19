@@ -7008,13 +7008,9 @@ def test_a_restore_reads_series_numbers_written_as_text(tmp_path, monkeypatch):
     web = reloaded_web(tmp_path, monkeypatch)
     data = web.backup_data(yaml.safe_dump({"series": {"71663": {"service": "TF1", "title": "t"}}}))
     assert list(data["series"]) == [71663]
-    for series, said in (
-        ({"²": {}}, "Its series entry '²' is not in the format DownStream writes"),
-        ({71663: {}, "71663": {}}, "It lists the same series twice"),
-    ):
-        with pytest.raises(web.web.HTTPBadRequest) as refused:
-            web.backup_data(yaml.safe_dump({"series": series}, allow_unicode=True))
-        assert refused.value.text == said
+    with pytest.raises(web.web.HTTPBadRequest) as refused:
+        web.backup_data(yaml.safe_dump({"series": {"²": {}}}, allow_unicode=True))
+    assert refused.value.text == "Its series entry '²' is not in the format DownStream writes"
 
 
 def test_obsolete_sonarr_settings_are_never_exported_or_restored(tmp_path, monkeypatch):
@@ -11724,6 +11720,201 @@ def test_saves_backups_and_restores_keep_series_ids_as_the_file_has_them(tmp_pat
     assert yaml.safe_load((tmp_path / "config-before-restore.yaml").read_text())["series"] == series
     restored = yaml.safe_load(path.read_text())["series"]
     assert list(restored) == [123] and restored[123]["title"] == "restored"
+
+
+# #599: 123 and '123' are one series in a save, a learned release time, the settings page and a restored backup
+
+PLAIN_PROXY, QUOTED_PROXY = "http://user:plainpw@plain:1", "http://user:quotedpw@quoted:1"
+
+
+def quoted_ids(tmp_path, monkeypatch, text: str):
+    """web over a hand-written config.yaml, its series as the file has them, and a save of some series and
+    settings as the page sends it."""
+    import yaml
+
+    web = reloaded_web(tmp_path, monkeypatch)
+
+    async def no_reauth(request, password):
+        return None
+
+    monkeypatch.setattr(web, "reauth", no_reauth)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf8")
+
+    def save(shows: dict | None = None, **settings) -> dict:
+        page = json.loads(json.dumps(web.public_config(web.read_config())))  # as the browser holds it
+        body = {"changed": [f"series:{tvdb}" for tvdb in shows or {}], "base": page["versions"], "series": {}}
+        for tvdb, edits in (shows or {}).items():
+            if edits is not None:  # None: taken out of DownStream
+                body["series"][str(tvdb)] = {**page["series"].get(str(tvdb), {}), **edits}
+        if settings:
+            body["changed"].append("settings")
+            body["settings"] = {**page["settings"], **settings}
+
+        async def sent():
+            return body
+
+        return json.loads(asyncio.run(web.save_config(SimpleNamespace(json=sent))).text)
+
+    return web, path, lambda: yaml.safe_load(path.read_text(encoding="utf8"))["series"], save
+
+
+@pytest.mark.parametrize("key", ["'123'", "'0123'", "123"])
+def test_a_learned_release_time_is_stored_whether_or_not_the_id_is_quoted(tmp_path, monkeypatch, key):
+    web, path, series, _ = quoted_ids(
+        tmp_path,
+        monkeypatch,
+        f"""series:
+  '456': {{service: NF, title: before}}
+  # my favourite
+  {key}:  # on Tuesdays
+    service: NF  # the only one
+    title: page
+    options: {{--proxy: '{QUOTED_PROXY}'}}
+  # ended
+  789: {{service: NF, title: after}}
+""",
+    )
+    assert web.release_learned(123, "21:00", 1)
+    assert series() == {
+        "456": {"service": "NF", "title": "before"},
+        123: {
+            "service": "NF",
+            "title": "page",
+            "options": {"--proxy": QUOTED_PROXY},
+            "release_time": "21:00",
+            "release_day": 1,
+        },
+        789: {"service": "NF", "title": "after"},
+    }
+    for comment in ("# my favourite", "# on Tuesdays", "# the only one", "# ended"):  # written by the sync, unasked
+        assert comment in path.read_text(encoding="utf8")
+    assert not web.release_learned(123, "22:00", 0)  # never over one it has
+    assert not web.release_learned(999, "22:00", 0)
+
+
+def test_a_learned_release_time_goes_to_the_plain_entry_of_two(tmp_path, monkeypatch):
+    web, _, series, _ = quoted_ids(
+        tmp_path,
+        monkeypatch,
+        "series:\n  123: &show {service: NF, title: plain}\n"
+        "  '123': {service: NF, title: quoted, release_time: '06:00'}\n  456: *show\n",
+    )
+    assert web.release_learned(123, "21:00", 0)
+    plain = {"service": "NF", "title": "plain"}
+    assert series() == {123: {**plain, "release_time": "21:00"}, 456: plain}  # an alias of it is another series
+
+
+def test_a_save_leaves_a_quoted_series_it_does_not_change_as_the_file_has_it(tmp_path, monkeypatch):
+    both = f"options: {{--proxy: '{QUOTED_PROXY}'}}, service_options: {{--proxy: '{QUOTED_PROXY}'}}"
+    _, path, series, save = quoted_ids(
+        tmp_path,
+        monkeypatch,
+        f"""series:
+  0089: {{service: NF, title: zeros}}  # no quotes, yet YAML reads text
+  '123':
+    service: NF
+    title: page  # typed by hand
+    options: {{--proxy: '{QUOTED_PROXY}'}}
+    service_options: {{--proxy: '{QUOTED_PROXY}'}}
+    fallback: {{service: X, title: other, service_options: {{--proxy: '{QUOTED_PROXY}'}}}}
+    sources: [{{service: NF, title: page, {both}}}]
+  456: {{service: NF, title: mine, since: '2026-01-01T00:00:00+00:00'}}
+""",
+    )
+    before = series()
+    answer = save(sync_every_hours=5)
+    after = series()
+    assert answer["settings"]["sync_every_hours"] == 5
+    assert {"0089": after["0089"], "123": after["123"]} == {"0089": before["0089"], "123": before["123"]}
+    assert "quotedpw" not in json.dumps(answer) and answer["series"]["123"]["title"] == "page"
+    for comment in ("# no quotes, yet YAML reads text", "# typed by hand"):
+        assert comment in path.read_text(encoding="utf8")
+
+    save({456: {"notify": "none"}})  # another series
+    assert series()["123"] == before["123"] and series()[456]["notify"] == "none"
+
+    save({123: {"notify": "none"}, 456: {"notify": "failures"}}, sync_every_hours=6)
+    after = series()
+    assert set(after) == {"0089", 123, 456} and after[123]["notify"] == "none" and after[456]["notify"] == "failures"
+    assert after[123]["options"] == after[123]["service_options"] == {"--proxy": QUOTED_PROXY}
+    assert after[123]["fallback"]["service_options"] == {"--proxy": QUOTED_PROXY}
+    source = after[123]["sources"][0]
+    assert source["options"] == source["service_options"] == {"--proxy": QUOTED_PROXY}
+    assert "# typed by hand" in path.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("plain_proxy", [PLAIN_PROXY, ""], ids=["two proxies", "quoted proxy only"])
+@pytest.mark.parametrize("quoted_first", [True, False])
+def test_the_plain_entry_of_two_is_the_one_shown_and_saved(tmp_path, monkeypatch, quoted_first, plain_proxy):
+    quoted = f"  '123': {{service: NF, title: quoted, options: {{--proxy: '{QUOTED_PROXY}'}}}}\n"
+    proxy = f"--proxy: '{plain_proxy}'" if plain_proxy else ""
+    plain = f"  123: {{service: X, title: plain, options: {{{proxy}}}}}\n"
+    web, _, series, save = quoted_ids(
+        tmp_path, monkeypatch, "series:\n" + (quoted + plain if quoted_first else plain + quoted)
+    )
+    copy_of_quoted = series()["123"]
+    options = {"--proxy": plain_proxy} if plain_proxy else {}
+
+    answer = save(sync_every_hours=5)
+    assert (answer["series"]["123"]["service"], answer["series"]["123"]["title"]) == ("X", "plain")
+    assert "pw" not in json.dumps(answer["series"])
+    assert series()["123"] == copy_of_quoted  # not changed by this save: left alone
+    assert (series()[123]["title"], series()[123]["options"]) == ("plain", options)
+
+    save({123: {"notify": "none"}})
+    assert list(series()) == [123]  # changed: the quoted copy is dropped
+    assert (series()[123]["title"], series()[123]["options"], series()[123]["notify"]) == ("plain", options, "none")
+
+
+@pytest.mark.parametrize("keys", [("'123'",), ("123", "'123'"), ("'0123'", "123")])
+def test_a_series_taken_out_leaves_no_quoted_copy_behind(tmp_path, monkeypatch, keys):
+    entries = "".join(f"  {key}: {{service: NF, title: page}}\n" for key in keys)
+    _, _, series, save = quoted_ids(tmp_path, monkeypatch, f"series:\n{entries}  '456': {{service: NF, title: kept}}\n")
+    assert list(save({123: None})["series"]) == ["456"]
+    assert series() == {"456": {"service": "NF", "title": "kept"}}
+
+
+@pytest.mark.parametrize("key", [" 123", "123 ", "+123", "-123", "1_23", "１２３", "²", "12345678901", "other", ""])
+def test_a_save_leaves_a_key_that_is_no_id_alone(tmp_path, monkeypatch, key):
+    # int() reads most of these as 123: a save wrote them over the real one, or failed
+    odd = f"{{service: NF, title: odd, options: {{--proxy: '{QUOTED_PROXY}'}}}}"
+    web, _, series, save = quoted_ids(
+        tmp_path, monkeypatch, f"series:\n  123: {{service: NF, title: plain}}\n  '{key}': {odd}\n"
+    )
+    before = series()
+    save(sync_every_hours=5)
+    assert series()[123]["title"] == "plain" and series()[key] == before[key]
+    save({123: {"notify": "none"}})
+    assert (series()[123]["title"], series()[123]["notify"], series()[key]) == ("plain", "none", before[key])
+    assert web.release_learned(123, "21:00", 0) and series()[key] == before[key]
+
+
+@pytest.mark.parametrize("quoted_first", [True, False])
+def test_a_backup_with_both_forms_restores_the_plain_entry_with_its_credentials(tmp_path, monkeypatch, quoted_first):
+    quoted = f"  '123': {{service: NF, title: quoted, options: {{--proxy: '{QUOTED_PROXY}'}}}}\n"
+    plain = f"  123: {{service: NF, title: plain, options: {{--proxy: '{PLAIN_PROXY}'}}}}\n"
+    zeros = f"  '0089': {{service: NF, title: zeros, options: {{--proxy: '{QUOTED_PROXY}'}}}}\n"
+    web, _, series, _ = quoted_ids(
+        tmp_path,
+        monkeypatch,
+        "series:\n" + zeros + (quoted + plain if quoted_first else plain + quoted),
+    )
+
+    def asked(handler, **body):
+        async def sent():
+            return body
+
+        return json.loads(asyncio.run(handler(SimpleNamespace(json=sent))).text)
+
+    made = asked(web.backup)["text"]
+    assert "pw@" not in made
+    assert asked(web.restore, text=made) == {"series": 2}
+    assert series() == {
+        89: {"service": "NF", "title": "zeros", "options": {"--proxy": QUOTED_PROXY}},
+        123: {"service": "NF", "title": "plain", "options": {"--proxy": PLAIN_PROXY}},
+    }
 
 
 def test_an_upgrade_find_is_left_out_once_sonarr_has_another_file_for_its_episode(tmp_path, monkeypatch):
