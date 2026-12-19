@@ -7277,6 +7277,32 @@ def test_auth_only_sign_in_keeps_healthy_paired_session_without_re_pairing(tmp_p
     assert probe_kwargs["data"]["jwToken"] == paired
 
 
+def test_auth_only_sign_in_keeps_paired_session_when_probe_says_busy(tmp_path: Path, monkeypatch: Any) -> None:
+    # A busy-account refusal (409 TooManyStreams, measured live) means the
+    # token resolved; it says nothing about the session's health.
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse({"errors": [{"code": "Streamco.Concurrency.TooManyStreams"}]}, status_code=409),
+        ],
+    )
+    monkeypatch.setattr(
+        instance._auth,
+        "pair_interactively",
+        lambda: pytest.fail("busy probe must not re-pair"),
+    )
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    assert instance._auth.snapshot.paired is True
+    assert instance._auth.snapshot.session_value == paired
+
+
 def test_auth_only_sign_in_releases_an_unexpected_probe_lock(tmp_path: Path, monkeypatch: Any) -> None:
     paired = encoded_session(int(time.time()) + 86400 * 90)
     cookie_value = encoded_session(int(time.time()) + 3600)
