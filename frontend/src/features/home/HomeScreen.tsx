@@ -525,13 +525,7 @@ export function HomeScreen() {
               <b className="num">
                 {missingIncomplete && missingCount === 0 ? '—' : String(missingCount)}
               </b>
-              <small>
-                {!missingIncomplete
-                  ? 'missing'
-                  : missingCount === 0
-                    ? 'Checking…'
-                    : 'missing so far'}
-              </small>
+              <small>{missingIncomplete ? 'missing so far' : 'missing'}</small>
             </div>
           </a>
 

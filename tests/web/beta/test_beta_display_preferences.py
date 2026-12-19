@@ -106,6 +106,8 @@ def test_desktop_selection_bar_matches_page(downstream, tmp_path, page: Page, sc
     server.log_in(page)
     if route == "upgrades":
         checked(server, page)
+    else:
+        server.episodes_read(page)
     page.goto(f"{server.url}/#/downloads/{route}")
     expect(page.get_by_role("heading", name="Harbor Lights")).to_be_visible()
     bar = page.get_by_role("toolbar", name="Selection")

@@ -104,7 +104,7 @@ def test_a_list_still_being_read_is_never_shown_as_nothing_missing(downstream, t
     filling = screen.get_by_role("status").filter(has_text="List Not Complete Yet")
     try:
         screen.goto(f"{server.url}/#/")
-        expect(screen.get_by_role("link", name="Catch-up — Checking…")).to_be_visible()  # not "0 missing"
+        expect(screen.get_by_role("link", name="Catch-up — missing so far")).to_be_visible()  # not "0 missing"
         screen.goto(f"{server.url}/#/downloads/catchup")
         expect(filling).to_be_visible()
         expect(screen.locator(".empty")).to_have_count(0)  # not "Caught Up"
@@ -119,6 +119,41 @@ def test_a_list_still_being_read_is_never_shown_as_nothing_missing(downstream, t
     expect(filling).to_have_count(0, timeout=15_000)  # the page asks again by itself
     expect(screen.get_by_role("region", name="Harbor Lights")).to_be_visible()
     expect(screen.get_by_role("region", name="The Long Field")).to_be_visible()
+
+
+def test_home_counts_what_is_missing_so_far_until_every_series_is_read(downstream, tmp_path, page):
+    server = downstream(both_managed(tmp_path))
+    answered, release = server.sonarr.answer, threading.Event()
+
+    def held(method, path, params, body):
+        if path == "episode" and str(params.get("seriesId")) == "2":
+            release.wait(60)
+        return answered(method, path, params, body)
+
+    server.sonarr.answer = held
+    server.log_in(page)
+    try:
+        page.goto(f"{server.url}/#/")
+        expect(page.get_by_role("link", name="Catch-up 2 missing so far")).to_be_visible(timeout=15_000)
+    finally:
+        release.set()
+    expect(page.get_by_role("link", name="Catch-up 4 missing", exact=True)).to_be_visible(timeout=15_000)
+
+
+def test_catch_up_skips_an_episode_that_got_its_file_after_it_was_listed(downstream, tmp_path, page):
+    sent = []
+    page.route(
+        re.compile(r"/api/ui/download$"),
+        lambda route: (sent.append(route.request.post_data_json), route.fulfill(json={})),
+    )
+    server = opened(downstream, tmp_path, page, "#/downloads/catchup", configured(tmp_path))
+    tick(page, "^Harbor Lights Episode 3").check()
+    tick(page, "^Harbor Lights Episode 4").check()
+    server.sonarr.files[1003] = 9003  # imported by something else meanwhile
+    page.locator("[data-get]").click()
+    page.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 2").click()
+    expect(on_screen(page, "1 queued · 1 skipped")).to_be_visible()
+    assert [body["episodeIds"] for body in sent] == [[1004]]
 
 
 def test_catch_up_shows_a_refusal_and_keeps_the_selection(downstream, tmp_path, screen):
