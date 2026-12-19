@@ -23,6 +23,7 @@ from beta_harness import (
     tab_key,
     with_radarr,
 )
+from downstream.web.profiles import templates
 
 FIVE = ["Home", "Library", "Schedule", "Downloads", "Settings"]
 FIVE_TITLES = {
@@ -383,6 +384,124 @@ def test_an_episode_queued_elsewhere_is_counted_at_once(downstream, tmp_path, pa
         body="retry: 600000\n\nid: 1\ndata: []\n\n",
     )
     expect(place(page, "Settings")).to_have_accessible_name("Settings, 1 needs you")
+
+
+# The page's requests, listed as it asks, and its live stream, silent until the test speaks for it
+WIRE = """(() => {
+  const fetch = window.fetch;
+  window.asked = [];
+  window.fetch = (url, ...rest) => { asked.push(String(url)); return fetch(url, ...rest); };
+  window.EventSource = class {
+    constructor() { window.runStream = this; }
+    close() {}
+  };
+})()"""
+SAY = "cards => runStream.onmessage({ data: JSON.stringify(cards), lastEventId: '' })"
+FRAMES = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+RUNNING = {
+    "id": "r1",
+    "series": "Harbor Lights",
+    "tvdbId": 900001,
+    "sxxeyy": "S01E01",
+    "service": "ATVP",
+    "episodeId": 1001,
+    "step": "downloading",
+    "live": {"progress": 40},
+    "outcome": "running",
+}
+WAITING = {**RUNNING, "id": "w1", "sxxeyy": "S01E04", "episodeId": 1004, "step": "queued", "live": {}, "waiting": True}
+
+
+def wired(downstream, tmp_path, page: Page, hash: str, cards: list) -> list[Route]:
+    """hash open, the live stream having said cards: returns the page's reads of the counts from now on, each held."""
+    server = downstream({**with_radarr(tmp_path), **templates()})
+    server.log_in(page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.add_init_script(WIRE)
+    held: list[Route] = []
+    page.route(re.compile(r"/api/counts$"), lambda route: held.append(route))
+    page.goto(f"{server.url}/{hash}")
+    counted(page, held, 1)
+    page.evaluate(SAY, cards)
+    counted(page, held, 2)
+    return held
+
+
+def counted(page: Page, held: list[Route], questions: int) -> None:
+    """The read of the counts answered and drawn: one that its answer asked again is asked by then."""
+    until(page, lambda: held)
+    held.pop(0).fulfill(json={"running": 0, "queued": 0, "approvals": [], "audio_questions": questions})
+    expect(place(page, "Settings")).to_have_accessible_name(re.compile(rf"^Settings, {questions} need"))
+
+
+def arrive(page: Page, move, name: str) -> None:
+    page.evaluate("() => { asked.length = 0; }")
+    move(page)
+    expect(page.locator("#app")).to_have_attribute("data-screen", name)
+    page.evaluate(FRAMES)  # what the screen asks on opening is asked
+
+
+def reads(page: Page) -> list[str]:
+    """The reads of the counts, the queue and the history since the last move."""
+    return sorted(url for url in page.evaluate("() => asked") if re.match(r"/api/(counts|runs)\b", url))
+
+
+def to(hash: str):
+    return lambda page: go(page, hash)
+
+
+def tab(name: str):
+    return lambda page: (
+        page.get_by_role("group", name="Library section").get_by_role("button", name=name, exact=True).click()
+    )
+
+
+@pytest.mark.parametrize(
+    "there, name, back, queue",
+    [
+        (tab("Movies"), "series detail movies", tab("TV Shows"), 0),
+        (to("#/settings/profiles/0"), "quality", to("#/series"), 0),
+        (to("#/settings/profiles/new/1080p%20Quality%20HDR"), "quality", to("#/series"), 0),
+        (to("#/downloads/catchup"), "catchup", to("#/series"), 1),
+        (to("#/"), "home", to("#/series"), 1),
+        (to("#/series/900001"), "detail", to("#/series"), 1),
+    ],
+    ids=["movies", "profile", "new-profile", "catch-up", "home", "series"],
+)
+def test_a_move_while_nothing_runs_reads_the_counts_and_the_queue_once(
+    downstream, tmp_path, page: Page, there, name, back, queue
+):
+    """There from TV Shows and back, twice (#538)."""
+    held = wired(downstream, tmp_path, page, "#/series", [])
+    page.route(re.compile(r"/api/runs\?live=1$"), lambda route: route.fulfill(json=[]))
+    moves = [(there, name, queue), (back, "series", 1)] * 2
+    for questions, (move, screen, expected) in enumerate(moves, start=3):
+        arrive(page, move, screen)
+        counted(page, held, questions)
+        assert reads(page) == ["/api/counts"] + ["/api/runs?live=1"] * expected
+
+
+@pytest.mark.parametrize("hash, name", [("#/series", "series"), ("#/downloads/catchup", "catchup")])
+@pytest.mark.parametrize(
+    "before, after, answer",
+    [([], [RUNNING], {"json": [WAITING]}), ([RUNNING], [], {"status": 500})],
+    ids=["starts-and-another-waits", "ends-and-the-read-fails"],
+)
+def test_a_job_that_starts_or_ends_during_a_read_is_read_again(
+    downstream, tmp_path, page: Page, hash, name, before, after, answer
+):
+    held = wired(downstream, tmp_path, page, "#/settings", before)
+    queue: list[Route] = []
+    page.route(re.compile(r"/api/runs\?live=1$"), lambda route: queue.append(route))
+    arrive(page, to(hash), name)
+    until(page, lambda: held and queue)
+    out = len(queue)
+    page.evaluate(SAY, after)
+    until(page, lambda: len(queue) == out + 1)  # the queue at once: an older answer is dropped
+    counted(page, held, 3)
+    counted(page, held, 4)  # the counts once the read that was out is answered
+    queue[-1].fulfill(**answer)
+    until(page, lambda: len(queue) == out + 2)  # 3 s on, though the stream says no more
 
 
 def test_a_count_answered_after_signing_out_leaves_the_counts_to_the_next_sign_in(downstream, tmp_path, screen):
