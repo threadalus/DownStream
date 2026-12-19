@@ -586,6 +586,23 @@ def test_a_service_folder_the_disk_stops_reading_is_not_named(unreadable, base, 
         assert "madeup" not in str(error.value)
 
 
+def test_a_disk_error_on_a_plain_service_folder_keeps_its_path(tmp_path, monkeypatch):
+    """Only a clone's folder name can hold a password. For a local folder, the path says which one to fix."""
+    init = tmp_path / "my-services" / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.touch()
+    raised = OSError(errno.EIO, os.strerror(errno.EIO), str(init))
+
+    def fail(self):
+        raise raised
+
+    monkeypatch.setattr(Path, "is_file", fail)
+    with pytest.raises(OSError) as error:
+        services._scan_service_dirs([tmp_path / "my-services"])
+    assert error.value is raised
+    assert error.value.filename == str(init)
+
+
 ORDINARY_ERRORS = [
     "width / height must be positive",
     "endpoint '/api/v1/login' not found",
