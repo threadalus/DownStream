@@ -360,6 +360,13 @@ export function LanguagesScreen() {
     [data, taken],
   );
 
+  // What a button counts and sends: the ticked episodes of its kind, but none already being watched.
+  const pickedOf = useCallback(
+    (kind: LanguageItem['lacks']) =>
+      offered.filter((i) => i.lacks === kind && !i.waiting && selected.has(i.episodeId)),
+    [offered, selected],
+  );
+
   const seriesList = useMemo(() => asSeriesArt(appState?.series), [appState?.series]);
 
   const hasProfileLadder = useMemo(() => {
@@ -441,7 +448,7 @@ export function LanguagesScreen() {
 
   const handleGo = useCallback(
     async (kind: 'accepted' | 'preferred') => {
-      const picked = offered.filter((i) => i.lacks === kind && selected.has(i.episodeId));
+      const picked = pickedOf(kind);
       if (picked.length === 0 || !begin(`go:${kind}`)) {
         return;
       }
@@ -484,11 +491,25 @@ export function LanguagesScreen() {
             if (!mountedRef.current) {
               return;
             }
+            // One can become watched while the person is asked. The server refuses a download that still
+            // has its reviewed tracks, so they are left out too.
+            const watched = new Set<unknown>(
+              dataRef.current?.items.filter((i) => i.waiting).map((i) => i.episodeId),
+            );
+            const ids = group.episodeIds.filter((id) => !watched.has(id));
+            if (ids.length === 0) {
+              continue;
+            }
+            const stamps = group.profile_stamps;
             await runtime.http.request('/api/ui/download', {
               method: 'POST',
-              body: group,
+              body: {
+                ...group,
+                episodeIds: ids,
+                profile_stamps: stamps && Object.fromEntries(ids.map((id) => [id, stamps[id]])),
+              },
             });
-            for (const id of group.episodeIds) {
+            for (const id of ids) {
               queued.add(Number(id));
             }
           }
@@ -522,7 +543,7 @@ export function LanguagesScreen() {
         say(
           kind === 'preferred'
             ? `Watching ${plural(picked.length, 'episode')} for ${formatWants(picked)}`
-            : `${plural(picked.length, 'episode')} queued`,
+            : `${plural(queued.size, 'episode')} queued`,
         );
       } catch (caught: unknown) {
         if (!mountedRef.current) {
@@ -548,7 +569,7 @@ export function LanguagesScreen() {
         }
       }
     },
-    [begin, confirm, end, focusSelector, hasProfileLadder, offered, reviewDownload, runtime.http, selected, take],
+    [begin, confirm, end, focusSelector, hasProfileLadder, pickedOf, reviewDownload, runtime.http, take],
   );
 
   const handleAnswer = useCallback(
@@ -817,7 +838,7 @@ export function LanguagesScreen() {
     if (items.length === 0) {
       return null;
     }
-    const chosen = items.filter((i) => selected.has(i.episodeId));
+    const chosen = pickedOf(kind);
     const pickedCount = chosen.length;
     const title =
       kind === 'preferred'

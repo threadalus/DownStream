@@ -1417,3 +1417,87 @@ def test_what_follows_a_failure_leaves_the_focus_where_it_was_used(downstream, t
     downloads[1].fulfill(json={})
     expect(page.locator("#live")).to_have_text("1 episode queued")
     expect(page.get_by_role("heading", name="Languages", exact=True)).to_be_focused()
+
+
+# #613: an episode already being watched has no checkbox, so it is neither counted nor sent, however it was picked.
+def refresh(page: Page, polls: list[Route], items: list[dict], *watched: int) -> None:
+    """The running check's next answer, with these episodes watched. It is drawn once the page asks for another."""
+    n = len(polls)
+    found = [{**item, "waiting": item["number"] in watched} for item in items]
+    polls[-1].fulfill(json=scan(items=found, scan=CHECKING))
+    _until_route(page, lambda: len(polls) > n)
+
+
+@pytest.mark.parametrize(
+    "kind, path, name",
+    [("accepted", "ui/download", "Download Again"), ("preferred", "languages/wait", "Watch for French")],
+    ids=["download", "watch"],
+)
+def test_an_episode_watched_elsewhere_is_neither_counted_nor_sent(downstream, tmp_path, page, kind, path, name):
+    items = [{**item, "lacks": kind, "want": "fr"} for item in LACKING[:2]]
+    polls, asked = hold(page, "languages", "GET"), hold(page, path)
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1)
+    refresh(page, polls, items)
+    ticked = page.locator("input.tick:checked")
+    tick(page, 1).check()
+    tick(page, 2).check()
+    expect(page.get_by_role("button", name=f"{name} 2", exact=True)).to_be_enabled()
+
+    refresh(page, polls, items, 1)
+    expect(ticked).to_have_count(1)
+    one = page.get_by_role("button", name=f"{name} 1", exact=True)
+    expect(one).to_be_enabled()
+
+    refresh(page, polls, items, 1, 2)  # the only one still ticked
+    expect(ticked).to_have_count(0)
+    expect(page.get_by_role("button", name=name, exact=True)).to_be_disabled()
+
+    refresh(page, polls, items, 1)
+    one.click()
+    if kind == "accepted":
+        page.get_by_role("alertdialog", name="Replace 1 Episode?").get_by_role("button", name="Replace").click()
+    _until_route(page, lambda: len(asked) == 1)
+    assert sent(asked) == [[1002]]
+
+
+@pytest.mark.parametrize("asking", ["confirmation", "review"])
+def test_an_episode_watched_while_download_again_asks_is_not_sent(downstream, tmp_path, page, asking):
+    polls = hold(page, "languages", "GET")
+    reviews, downloads = hold(page, "profiles/preview"), hold(page, "ui/download")
+    languages_with_a_profile(downstream, tmp_path, page)
+    _until_route(page, lambda: len(polls) == 1)
+    refresh(page, polls, LACKING)
+    tick(page, 1).check()
+    tick(page, 3).check()
+    page.locator(GO).click()
+    if asking == "confirmation":
+        refresh(page, polls, LACKING, 1)
+    page.get_by_role("alertdialog").get_by_role("button", name="Replace").click()
+    _until_route(page, lambda: len(reviews) == 1)
+    if asking == "review":
+        refresh(page, polls, LACKING, 1)
+    reviews[0].fulfill(json=reports(1001, 1003))
+    redownload(page)
+    _until_route(page, lambda: len(downloads) == 1)
+    assert sent(downloads) == [[1003]]
+    assert list(downloads[0].request.post_data_json["profile_stamps"]) == ["1003"]  # the server refuses any other
+    downloads[0].fulfill(json={})
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    expect(on_screen(page, "Watching", exact=True)).to_be_visible()
+    assert len(downloads) == 1
+
+
+def test_download_again_sends_nothing_once_its_only_episode_is_watched(downstream, tmp_path, page):
+    polls, downloads = hold(page, "languages", "GET"), hold(page, "ui/download")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1)
+    refresh(page, polls, LACKING)
+    tick(page, 1).check()
+    page.locator(GO).click()
+    refresh(page, polls, LACKING, 1)
+    page.get_by_role("alertdialog").get_by_role("button", name="Replace").click()
+    expect(page.locator("#live")).to_have_text("0 episodes queued")
+    expect(page.get_by_role("button", name="Download Again", exact=True)).to_be_disabled()
+    expect(page.get_by_role("heading", name="Languages", exact=True)).to_be_focused()
+    assert not downloads
