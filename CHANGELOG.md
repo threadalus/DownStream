@@ -6,6 +6,16 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.12] - 2026-12-20
+
+### Security
+
+- Passwords and tokens in a service repo's address no longer appear in logs, error messages, `util refresh-services`, `env info` or the refresh API. Messages name the repo as `host/owner/repo`, or say `(address hidden)` when the address has an unusual form. (#684)
+
+### Fixed
+
+- A service repo address with a username and password or a token, but no `@branch`, now downloads. Its folder is no longer named after the password. (#684)
+
 ## [2.0.11] - 2026-12-20
 
 ### Fixed
