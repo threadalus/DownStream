@@ -190,6 +190,23 @@ def held(sonarr: Library, sid: int) -> tuple[threading.Event, threading.Event]:
     return sonarr.hold[sid]
 
 
+def downloaded(server, **times) -> None:
+    """DownStream's own record of a finished download of series 1, episode 1."""
+    run = "20261007-000110-000000-1001-S01E01"
+    server.web.COORDINATOR.state_db().upsert_run(
+        run,
+        {
+            "id": run,
+            "episodeId": 100,
+            "tvdbId": 1001,
+            "sxxeyy": "S01E01",
+            "started": server.clock[0].isoformat(),
+            "outcome": "downloaded",
+            **times,
+        },
+    )
+
+
 async def happened(event: threading.Event) -> None:
     assert await asyncio.to_thread(event.wait, 10)
 
@@ -455,18 +472,7 @@ async def test_an_episode_downloaded_or_deleted_after_the_snapshot_leaves_the_li
         assert await server.listed() == ([100, 101, 102], False)
         # DownStream's own download ended: the row is from before it, and the next sync has not run
         server.later(seconds=10)
-        server.web.COORDINATOR.state_db().upsert_run(
-            "20261007-000110-000000-1001-S01E01",
-            {
-                "id": "20261007-000110-000000-1001-S01E01",
-                "episodeId": 100,
-                "tvdbId": 1001,
-                "sxxeyy": "S01E01",
-                "started": server.clock[0].isoformat(),
-                "ended": server.clock[0].isoformat(),
-                "outcome": "downloaded",
-            },
-        )
+        downloaded(server, ended=server.clock[0].isoformat())
         server.sonarr.eps[1][0]["hasFile"] = True
         del server.sonarr.eps[1][1]  # taken out of Sonarr
         assert await server.listed() == ([101, 102], False)
@@ -475,6 +481,41 @@ async def test_an_episode_downloaded_or_deleted_after_the_snapshot_leaves_the_li
         server.sonarr.eps[1][0]["hasFile"] = False  # its file deleted later: missing again, whatever ran before
         await server.sync()
         assert await server.listed() == ([100, 102], False)
+
+
+@pytest.mark.parametrize(
+    ("times", "listed"),
+    [
+        ({}, [100]),  # an old record without an end
+        ({"ended": None}, [100]),
+        ({"ended": ago(9)}, [100]),
+        ({"ended": ago(9), "imported": ago(-1)}, []),  # kept in the downloads folder, then imported by hand
+    ],
+)
+async def test_a_download_hides_its_episode_only_when_it_was_imported_after_the_read(server, times, listed):
+    server.sonarr.show(1, ep(1))
+    server.connect(managed=[1])
+    async with server.running():
+        await server.sync()
+        downloaded(server, **times)
+        assert await server.listed() == (listed, False)
+
+
+async def test_a_series_that_changed_is_incomplete_until_it_is_read_again(server):
+    server.sonarr.show(1, ep(1))
+    server.sonarr.show(2, ep(1))
+    server.connect(managed=[1, 2])
+    async with server.running():
+        await server.sync()
+        assert await server.listed() == ([100, 200], False)
+        reading, send = held(server.sonarr, 1)
+        server.sonarr.eps[1].append({"id": 150, "seriesId": 1, **ep(2, 4)})
+        await server.start_sync()
+        await happened(reading)
+        assert await server.listed() == ([100, 200], True)
+        send.set()
+        await server.idle()
+        assert await server.listed() == ([100, 200, 150], False)
 
 
 async def test_the_check_before_a_download_asks_sonarr(server):

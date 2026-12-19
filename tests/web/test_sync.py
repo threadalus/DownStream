@@ -5644,6 +5644,11 @@ def test_a_download_only_series_is_downloaded_never_imported_nor_cleaned(tmp_pat
         sync.download_only({"download_only": False}, {"settings": {"download_only": True}}) is False
     )  # the series wins
     assert sync.download_only({}, {"settings": {"download_only": True}}) is True
+    responses.get(f"{SONARR}/api/v5/series", json=[{"id": 7, "title": "Show", "tvdbId": 111}])
+    responses.get(f"{SONARR}/api/v5/episode", json=[episode(111, 2, 5)])
+    sync.import_into_sonarr(tmp_path / "downloader-111-S02E05", 111, 2, 5)
+    card = sync.list_run_cards()[0]
+    assert card["outcome"] == "downloaded" and card["imported"] > card["ended"]
 
 
 @responses.activate

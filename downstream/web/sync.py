@@ -8753,6 +8753,7 @@ def import_into_sonarr(
             c.update(
                 outcome="downloaded",
                 detail="Imported by hand" if by_hand else "Imported anyway: it replaced the library's file",
+                imported=datetime.now(timezone.utc).isoformat(),
             )
             db.upsert_run(run_id, c)
         break

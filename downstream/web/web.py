@@ -13888,7 +13888,8 @@ def saved_missing(
         i
         for i in items
         if (run := runs.get(i["episodeId"]) or {}).get("outcome") != "downloaded"
-        or sonarr_sync.parse_time(run["ended"]).timestamp() <= asked[i["tvdbId"]]
+        or not (done := run.get("imported") or run.get("ended"))  # an old record can lack it
+        or sonarr_sync.parse_time(done).timestamp() <= asked[i["tvdbId"]]
     ], incomplete
 
 

@@ -65,8 +65,6 @@ def test_series_sync_refreshes_only_changed_episode_lists(downstream, tmp_path, 
     import asyncio
 
     server = downstream(with_radarr(tmp_path))
-    server.log_in(page)
-    assert page.request.get(server.url + "/api/state").json()["series"]
     calls = []
     original = server.sonarr.answer
 
@@ -76,6 +74,10 @@ def test_series_sync_refreshes_only_changed_episode_lists(downstream, tmp_path, 
         return original(method, path, params, body)
 
     monkeypatch.setattr(server.sonarr, "answer", answer)
+    server.log_in(page)
+    assert page.request.get(server.url + "/api/state").json()["series"]
+    cache = server.web.app[server.web.episode_cache.CACHE]
+    wait_until(lambda: cache.library and cache.quality.keys() >= cache.library.keys())  # read in the background
 
     def episodes(sid):
         return page.request.get(f"{server.url}/api/series/{sid}/episodes").json()
@@ -83,11 +85,12 @@ def test_series_sync_refreshes_only_changed_episode_lists(downstream, tmp_path, 
     first = episodes(1)
     second = episodes(2)
     assert first and second and episodes(1) == first
-    assert calls == [1, 2]
+    read = list(calls)
+    assert read.count(1) == read.count(2) == 1
     server.sonarr.added.append(dict(server.sonarr.episodes(1)[0], id=1099, episodeNumber=99))
     server.web.clear_sonarr_series_cache()
     shelf = server.web.app[server.web.catalogue.SHELVES]["tv"]
     asyncio.run_coroutine_threadsafe(shelf.read(refresh=True), shelf.loop).result(5)
     wait_until(lambda: episodes(1)[-1]["id"] == 1099)
     assert episodes(2) == second
-    assert calls == [1, 2, 1]
+    assert calls == [*read, 1]
