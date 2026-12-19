@@ -12,11 +12,13 @@ import {
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import {
+  AvailabilityLine,
   formatDiskPills,
   offerActionLabel,
 } from '../../ui/AvailabilityParts';
 import {
   DetailPoster,
+  EmptyState,
   FailedScreen,
   Icon,
   Skeleton,
@@ -93,6 +95,7 @@ function EpisodeDetailLoaded({
 }: EpisodeDetailLoadedProps) {
   const runtime = useAppRuntime();
   const { setActiveTitleLabel, goBackTo } = useNavigation();
+  const { svc } = useAppState();
   const { ask, reviewSheet } = useDownloadAsk();
   const allLiveCards = useLiveMergedRuns();
 
@@ -102,6 +105,7 @@ function EpisodeDetailLoaded({
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [busyTag, setBusyTag] = useState<string | null>(null);
+  const [checkAsked, setCheckAsked] = useState(false);
   const [offerRevision, setOfferRevision] = useState(0);
   const [downloadError, setDownloadError] = useState('');
   const [pendingOffer, setPendingOffer] = useState<EpisodeChoice | null>(null);
@@ -121,7 +125,6 @@ function EpisodeDetailLoaded({
     series,
     config: config ?? EMPTY_CONFIG,
     episodes,
-    probeIfMissing: managed,
   });
   const qtRef = useRef(qt);
   useEffect(() => {
@@ -174,6 +177,8 @@ function EpisodeDetailLoaded({
           },
           () => {},
         );
+    } else {
+      qtRef.current.onProbeLoaded(null);
     }
   }, [fetchEpisodes, managed, runtime, series.tvdbId]);
 
@@ -283,6 +288,12 @@ function EpisodeDetailLoaded({
 
   const diskPills = formatDiskPills(episode.file);
   const epAvail = qt.listing.episodes.get(episode.id);
+  const savedOffers = epAvail?.services ?? [];
+  const checkButton = (
+    <button className="btn sm" type="button" data-check="" onClick={() => { setCheckAsked(true); }}>
+      Check Episode
+    </button>
+  );
   const epTrail = getEpisodeTrailNode(episode, cardMap, sentIds);
   const isBusy = Boolean(epTrail) || Boolean(epAvail?.upgrade?.running);
   const isAired = aired(episode);
@@ -382,10 +393,19 @@ function EpisodeDetailLoaded({
           ) : null}
         </div>
 
-        <EpisodeOffers key={String(episode.id) + '-' + String(episode.episodeFileId) + '-' + String(offerRevision)}
-          refreshOnMount={offerRevision > 0} tvdb={series.tvdbId}
-          episode={episode} upgrade={epAvail?.upgrade ?? null} onSelect={setPendingOffer}
-          variant="cards" disabled={isBusy || !managed || !isAired} busyTag={busyTag} />
+        {checkAsked ? (
+          <EpisodeOffers key={String(episode.id) + '-' + String(episode.episodeFileId) + '-' + String(offerRevision)}
+            refreshOnMount={offerRevision > 0} tvdb={series.tvdbId}
+            episode={episode} upgrade={epAvail?.upgrade ?? null} onSelect={setPendingOffer}
+            variant="cards" disabled={isBusy || !managed || !isAired} busyTag={busyTag} />
+        ) : qt.ready && !savedOffers.length ? (
+          <EmptyState icon="clock" title={qt.incomplete ? 'Check incomplete' : 'Not Checked Yet'} action={checkButton} />
+        ) : (
+          <div className="acts">
+            <AvailabilityLine list={savedOffers} disk={episode.file?.height ?? null} busy={isBusy} resolveServiceName={svc} />
+            {checkButton}
+          </div>
+        )}
 
         {downloadError ? (
           <p className="fnote bad" role="alert">

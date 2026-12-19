@@ -2816,8 +2816,9 @@ def test_episodes_screen_preserves_selection_when_quality_arrives_and_skips_fail
     }
     changed(page, "series/1/episodes", lambda eps: [*eps, s2_ep])
     q_routes = held(page, "probe/qualities")
-    # Unprobed series on All Episodes auto-probes and preserves checkboxes ticked while waiting.
+    # Checking an unprobed series on All Episodes preserves checkboxes ticked while waiting.
     page.goto(f"{server.url}/#/series/900001/episodes")
+    page.get_by_role("button", name="Check Episodes").click()
     until(page, lambda: bool(q_routes))
     box = page.locator('.tick[data-kind="disk"][value="1001"]')
     box.check()
@@ -2841,6 +2842,306 @@ def test_episodes_screen_preserves_selection_when_quality_arrives_and_skips_fail
     expect(box).to_be_checked()
     expect(page.locator('[data-sq="2"]')).to_be_empty()
     expect(page.locator('[data-ep="1021"] .qavail')).to_have_count(0)
+
+
+SERVICE_CALLS = ("catalogue.search", "catalogue.list_titles", "catalogue.list_tracks")
+UNCHECKED = "Not Checked Yet"
+
+
+def service_calls(server) -> int:
+    """How often the server has asked a streaming service for anything."""
+    return sum(name in SERVICE_CALLS for name, *_ in server.downloader.engine.calls)
+
+
+def quality_checks(page: Page) -> list[str]:
+    """The page's requests that make the server ask a service, as it sends them."""
+    sent: list[str] = []
+
+    def note(request):
+        if "/probe/qualities" in request.url or ("/availability" in request.url and "cached=1" not in request.url):
+            sent.append(request.url.partition("/api/")[2])
+
+    page.on("request", note)
+    return sent
+
+
+def open_episodes(server, page: Page, where: str = "900001/episodes") -> None:
+    """Open it, and wait until every read it starts with is answered and drawn."""
+    managed = where.startswith("900001")
+    with page.expect_response(re.compile(r"/availability\?cached=1$")), page.expect_response(re.compile(r"/episodes$")):
+        if managed:
+            with page.expect_response(re.compile(r"/api/probe/900001$")):
+                page.goto(f"{server.url}/#/series/{where}")
+        else:
+            page.goto(f"{server.url}/#/series/{where}")
+    expect(page.locator("[data-ep], [data-found]").first).to_be_visible()
+    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+
+def save_listing(server, seasons=(1,), qualities=None) -> None:
+    """Harbor Lights as its service listed it at the last check, with a quality for some of its seasons."""
+    server.web.keep_service_list(
+        900001,
+        server.config()["series"][900001],
+        {
+            "available": {
+                str(1000 + (season - 1) * 20 + n): {"service": f"S{season:02}E0{n}"}
+                for season in seasons
+                for n in range(1, 5)
+            },
+            "titles": [{"key": f"S{season:02}E0{n}"} for season in seasons for n in range(1, 5)],
+        },
+        qualities=qualities,
+    )
+
+
+def second_season(server) -> None:
+    server.sonarr.added.append(
+        {
+            "id": 1021,
+            "seriesId": 1,
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "title": "Season Two Opener",
+            "airDateUtc": iso(NOW - timedelta(days=2)),
+            "airDate": iso(NOW - timedelta(days=2))[:10],
+            "hasFile": False,
+            "monitored": True,
+            "episodeFileId": 0,
+        }
+    )
+
+
+@pytest.mark.parametrize("where", ["900001/episodes", "900001/episodes/1003"])
+@pytest.mark.parametrize("listing", ["none", "lacks a season", "complete"])
+def test_opening_an_episode_page_only_reads(downstream, tmp_path, page, where, listing):
+    server = signed_in(downstream, tmp_path, page)
+    second_season(server)
+    if listing != "none":
+        sampled = {"1": {"video": "720p AVC SDR"}}
+        if listing == "complete":
+            sampled["2"] = {"video": "720p AVC SDR"}
+        save_listing(server, (1, 2), sampled)
+    saved = server.web._read_service_list_entry(900001)
+    sent, before = quality_checks(page), service_calls(server)
+    open_episodes(server, page, where)
+    assert sent == []
+    assert service_calls(server) == before
+    assert server.web._read_service_list_entry(900001) == saved
+    assert server.web._read_availability_entry(server.web.COORDINATOR, "900001") is None
+
+
+def test_the_episode_list_shows_an_unchecked_series_and_checks_it_on_request(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    sent = quality_checks(screen)
+    open_episodes(server, screen)
+    season = screen.locator('[data-sq="1"]')
+    check = screen.get_by_role("button", name="Check Episodes")
+    expect(season).to_have_text(UNCHECKED)
+    expect(check).to_be_in_viewport(ratio=1)
+    screen.wait_for_function(SETTLED)
+    assert_accessible(screen)
+
+    answers = held(screen, "probe/qualities")
+    check.click()
+    until(screen, lambda: bool(answers))
+    expect(season).to_have_text("Checking quality…")
+    busy = screen.get_by_role("button", name="Checking")
+    expect(busy).to_have_attribute("aria-busy", "true")
+    busy.click()  # one check at a time
+    answers[0].continue_()
+    expect(season.locator(".qpill").first).to_have_text("1080p")
+    expect(screen.locator('[data-ep="1003"] .qavail').get_by_role("img", name="Apple TV+")).to_be_visible()
+    expect(check).to_be_focused()
+    assert sent == ["probe/qualities"]
+    assert answers[0].request.post_data_json["tvdbId"] == 900001
+
+    screen.reload()
+    expect(season.locator(".qpill").first).to_have_text("1080p")
+    expect(screen.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(check).to_have_count(0)
+    assert sent == ["probe/qualities"]
+
+
+def test_the_episode_list_marks_only_the_season_its_listing_lacks(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    second_season(server)
+    save_listing(server, (1, 2), {"1": {"video": "720p AVC SDR"}})
+    open_episodes(server, page)
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("720p")
+    expect(page.locator('[data-sq="2"]')).to_have_text(UNCHECKED)
+    page.get_by_role("button", name="Check Episodes").click()
+    expect(page.locator('[data-sq="2"] .qpill').first).to_have_text("1080p")
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("720p")  # it was checked already
+
+
+def test_the_episode_list_says_unchecked_only_once_it_knows(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    save_listing(server, (1,), {"1": {"video": "720p AVC SDR"}})
+    sent, listing = quality_checks(page), held(page, "probe/900001")
+    with page.expect_response(re.compile(r"/availability\?cached=1$")):
+        page.goto(f"{server.url}/#/series/900001/episodes")
+    until(page, lambda: bool(listing))
+    expect(page.locator('[data-ep="1003"]')).to_be_visible()
+    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    listing[0].continue_()
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("720p")
+    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+
+    replace(page, "probe/900001", 502, DOWN)
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator("[data-ep]")).to_have_count(0)
+    open_episodes(server, page)
+    expect(page.get_by_text(UNCHECKED)).to_have_count(0)  # an unread listing is not a missing one
+    assert sent == []
+
+
+def test_a_listing_saved_while_the_episode_list_is_open_answers_the_manual_check(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    open_episodes(server, page)
+    expect(page.locator('[data-sq="1"]')).to_have_text(UNCHECKED)
+    save_listing(server, (1,), {"1": {"video": "720p AVC SDR"}})  # the background refresh got there first
+    before = service_calls(server)
+    page.get_by_role("button", name="Check Episodes").click()
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("720p")
+    assert service_calls(server) == before
+
+
+def test_a_service_outage_during_the_manual_check_is_shown_and_can_be_retried(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    open_episodes(server, page)
+    season = page.locator('[data-sq="1"]')
+    check = page.get_by_role("button", name="Check Episodes")
+    server.downloader.engine.fail_next("catalogue.list_titles", server.downloader.error(502, "Apple TV+ is down"))
+    check.click()
+    expect(page.get_by_role("alert")).to_have_text("Check Failed: Downloader: HTTP 502: Apple TV+ is down")
+    expect(season).to_have_text("Check incomplete")
+    page.wait_for_function(SETTLED)
+    assert_accessible(page)
+
+    # The listing answers now, but not the tracks of its episodes.
+    source = ("ATVP", SERIES[0][3])
+    server.downloader.tracks_payload_by_source[source] = {"error": "Apple TV+ is down"}
+    with page.expect_response(re.compile(r"/api/probe/qualities$")):
+        check.click()
+    expect(season).to_have_text("Check incomplete")
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+    del server.downloader.tracks_payload_by_source[source]
+    check.click()
+    expect(season.locator(".qpill").first).to_have_text("1080p")
+
+
+def test_a_check_left_running_neither_repeats_nor_reports_on_the_next_visit(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    problems: list[str] = []
+    page.on("pageerror", lambda error: problems.append(str(error)))
+    sent = quality_checks(page)
+    open_episodes(server, page)
+    answers = held(page, "probe/qualities")
+    page.get_by_role("button", name="Check Episodes").click()
+    until(page, lambda: bool(answers))
+    page.evaluate("() => { location.hash = '#/settings/display'; }")
+    expect(page.locator("[data-ep]")).to_have_count(0)
+    with page.expect_response(re.compile(r"/api/probe/900001$")):
+        page.evaluate("() => { location.hash = '#/series/900001/episodes'; }")
+    expect(page.locator('[data-sq="1"]')).to_have_text(UNCHECKED)
+    with page.expect_response(re.compile(r"/api/probe/qualities$")):
+        answers[0].fulfill(status=502, body=DOWN, content_type="text/plain")
+    expect(page.locator('[data-sq="1"]')).to_have_text(UNCHECKED)
+    expect(page.get_by_role("alert")).to_have_count(0)
+    assert sent == ["probe/qualities"]
+    page.get_by_role("button", name="Check Episodes").click()
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("1080p")
+    assert sent == ["probe/qualities"] * 2 and not problems
+
+
+def test_the_episode_list_of_a_series_managed_without_a_match_uses_the_manual_refresh(downstream, tmp_path, page):
+    config = configured(tmp_path)
+    config["series"][900001] = {"managed": True}
+    config["series"][900002] = {"service": "ATVP", "title": SERIES[1][3]}  # so Apple TV+ is a service in use
+    server = signed_in(downstream, tmp_path, page, config)
+    searchable_services(server)
+    sent = quality_checks(page)
+    open_episodes(server, page)
+    season = page.locator('[data-sq="1"]')
+    expect(season).to_have_text(UNCHECKED)
+    assert sent == []
+    refreshed = held(page, "series/900001/availability")
+    page.get_by_role("button", name="Check Episodes").click()
+    until(page, lambda: bool(refreshed))
+    expect(season).to_have_text("Checking quality…")
+    refreshed[0].continue_()
+    expect(season.locator(".qpill").first).to_have_text("1080p")
+    assert sent == ["series/900001/availability?refresh=1"]
+
+
+def test_a_series_whose_last_check_failed_shows_it_incomplete(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    searchable_services(server)
+    server.downloader.engine.fail_next("catalogue.list_titles", server.downloader.error(502, "Apple TV+ is down"))
+    failed = page.request.get(f"{server.url}/api/series/900001/availability").json()
+    assert [row["status"] for row in failed["services"] if row["service"] == "ATVP"] == ["error"]
+    sent = quality_checks(page)
+    open_episodes(server, page)
+    expect(page.locator('[data-sq="1"]')).to_have_text("Check incomplete")
+    assert sent == []
+    page.get_by_role("button", name="Check Episodes").click()
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("1080p")
+
+
+def test_episodes_still_to_air_need_no_check(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    later = iso(NOW + timedelta(days=7))
+    changed(page, "series/1/episodes", lambda rows: [{**row, "airDateUtc": later, "hasFile": False} for row in rows])
+    sent = quality_checks(page)
+    open_episodes(server, page)
+    expect(page.locator('[data-sq="1"]')).to_be_empty()
+    expect(page.get_by_role("button", name="Check Episodes")).to_have_count(0)
+    assert sent == []
+
+
+def test_an_episode_is_checked_when_asked(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    sent = quality_checks(screen)
+    open_episodes(server, screen, "900001/episodes/1003")
+    found = screen.get_by_role("region", name="Available On")
+    expect(found.get_by_role("heading", name=UNCHECKED)).to_be_visible()
+    screen.wait_for_function(SETTLED)
+    assert_accessible(screen)
+    found.get_by_role("button", name="Check Episode").click()
+    expect(found).to_contain_text("Available · Apple TV+ · 1080p")
+    expect(found.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
+    assert sent == ["series/900001/availability?episode=1003"]
+
+
+def test_an_episode_page_shows_the_saved_listing_until_it_is_checked(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    save_listing(server, (1,), {"1": {"video": "720p AVC SDR"}})
+    sent, listing = quality_checks(page), held(page, "probe/900001")
+    with page.expect_response(re.compile(r"/availability\?cached=1$")):
+        page.goto(f"{server.url}/#/series/900001/episodes/1003")
+    until(page, lambda: bool(listing))
+    found = page.get_by_role("region", name="Available On")
+    expect(found.get_by_role("button", name="Check Episode")).to_be_visible()
+    expect(page.get_by_text(UNCHECKED)).to_have_count(0)  # not known yet
+    listing[0].continue_()
+    expect(found.get_by_role("img", name="Apple TV+")).to_be_visible()
+    expect(found).to_contain_text("720p")
+    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    assert sent == []
+
+
+def test_an_unmanaged_series_is_not_checked_by_its_episode_page(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    sent, before = quality_checks(page), service_calls(server)
+    open_episodes(server, page, "900002/episodes/2003")
+    assert sent == [] and service_calls(server) == before
+    expect(page.get_by_role("region", name="Available On")).to_contain_text(UNCHECKED)
+    page.goto(f"{server.url}/#/series/900002/episodes")  # only a managed series has this list: the series page opens
+    expect(page.get_by_role("button", name="Start Managing")).to_be_visible()
+    assert "probe/qualities" not in sent
 
 
 def test_service_logos_follow_episode_ids_and_exact_coverage_across_series_views(downstream, tmp_path, screen):
@@ -3051,6 +3352,7 @@ def test_episode_retries_availability_before_tracks_and_rejects_a_changed_file(d
     )
     server = opened(downstream, tmp_path, screen, "/900001/episodes/1001")
     section = screen.get_by_role("region", name="Available On")
+    section.get_by_role("button", name="Check Episode").click()
     section.get_by_role("button", name="Retry", exact=True).click()
     section.get_by_role("button", name="Replace from Apple TV+").click()
     tracks = screen.get_by_role("dialog", name="Choose tracks")
