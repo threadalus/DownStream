@@ -167,7 +167,8 @@ jobs:
       - ci-mode
       - halt-unless:
           condition: '[ "$CI_MODE" != main ]'
-      - checkout
+      - checkout:
+          method: full
       - setup
       - run:
           name: Build frontend
@@ -208,7 +209,8 @@ jobs:
       - ci-mode
       - halt-unless:
           condition: '[ "$CI_MODE" = tag ]'
-      - checkout
+      - checkout:
+          method: full
       - setup
       - run:
           name: Build frontend
@@ -238,7 +240,8 @@ jobs:
       - ci-mode
       - halt-unless:
           condition: 'grep -qx "image=true" /tmp/ci/outputs'
-      - checkout
+      - checkout:
+          method: full
       - build-image
 
   docker-publish:
