@@ -251,14 +251,33 @@ def test_resume_queue_uses_current_records_after_unreachable_probe(tmp_path: Pat
         return jobs.AttemptObservation("unreachable")
 
     monkeypatch.setattr(sync, "probe_attempt", probe)
-    monkeypatch.setattr(sync, "settle_publish_journals", lambda records, _coord: sweeps.append(records))
+    monkeypatch.setattr(sync, "settle_publish_journals", lambda active: sweeps.append(active.live_attempts()))
     monkeypatch.setattr(web, "run_sync", lambda ids, **kwargs: starts.append(ids))
 
     resumed = web.resume_queue(coord)
 
     assert starts == ([] if cancel else [[21]])
     assert resumed == (0 if cancel else 1)
-    assert sweeps == [jobs.JobStore(store.path).load()]
+    child = jobs.JobStore(store.path).load()[0].children[0]
+    assert sweeps == [{} if cancel else {child.id: "A"}]  # what the sweep takes for live is what the store says now
+
+
+def test_an_ended_job_holds_no_live_attempt(tmp_path: Path):
+    """A job can end with an attempt ID still on an item. Counted as live, it would block every cleanup for good."""
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine())
+    store = coord.job_store()
+    item = jobs.episode_item(21)
+    batch = "20260601-120000-111111"
+    store.admit(jobs.NormalizedJobRequest(None, None, (item,), {"kind": "manual"}), job_id=batch)
+    job = store.start_child_attempt(batch, item.id, "A")
+    held = {job.children[0].id: "A"}
+    assert coord.live_attempts() == held
+    store.set_job_paused(batch, True)
+    assert coord.live_attempts() == held
+
+    store.save([jobs.replace(job, state="failed")])
+
+    assert coord.live_attempts() == {}
 
 
 # ---- LoopSupervisor tests ----
