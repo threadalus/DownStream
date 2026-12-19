@@ -79,7 +79,8 @@ directories:
     A configuration reload also refreshes a clone that is due, and only moves it **forward**. If
     upstream rewrote its history, so that its newest commit does not descend from the one in the
     clone, downstream keeps the clone as it is and logs a warning, which names the clone by its
-    services and commit.
+    services and commit. The same happens if you change a spec to an older tag. To move the clone
+    back, run `refresh-services` or set `services_repo_force`.
 
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,
