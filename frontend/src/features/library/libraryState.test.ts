@@ -243,6 +243,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
       view: 'list',
       selectedIds: ['101', '202'],
       scroll: 412,
+      anchor: { key: '101', offset: -12.5 },
       renderLimit: 96,
     });
     expect(readLibraryState(key, validStatuses)).toEqual({
@@ -254,6 +255,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
       view: 'list',
       selectedIds: ['101', '202'],
       scroll: 412,
+      anchor: { key: '101', offset: -12.5 },
       renderLimit: 96,
     });
 
@@ -265,6 +267,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
         dateBucket: 'bogus',
         sort: 'bogus',
         renderLimit: -10,
+        anchor: { key: '101', offset: null },
         view: 'grid',
       }),
     );

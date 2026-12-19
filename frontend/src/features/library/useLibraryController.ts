@@ -14,15 +14,19 @@ import {
   DEFAULT_LIBRARY_SORT,
   captureScrollAnchor,
   computeTopVisibleIndex,
+  findTitleIndex,
   getViewportBounds,
   readLibraryState,
+  readTitleAnchor,
   restoreScrollAnchor,
+  scrollToTitleAnchor,
   writeLibraryState,
   type LibraryKind,
   type LibrarySortKey,
   type LibraryViewMode,
   type ReleaseDateBucket,
   type ScrollAnchorSnapshot,
+  type TitleAnchor,
 } from './libraryState';
 
 const LIBRARY_BATCH_SIZE = 48;
@@ -222,13 +226,21 @@ export function useLibraryController({
   const scrollRestoredRef = useRef(false);
   const pendingReturnAnchorRef = useRef<ReturnAnchor | null>(null);
   const pendingViewAnchorRef = useRef<ScrollAnchorSnapshot | null>(null);
-  const resizeAnchorRef = useRef<{ key: string; offset: number } | null>(null);
+  const resizeAnchorRef = useRef<TitleAnchor | undefined>(undefined);
+  // Set while initial.anchor is held in place: where it was in the list, and the scroll position that puts it there.
+  const heldRef = useRef<{ readonly index: number; readonly scrollTop: number } | null>(null);
   const resizingRef = useRef(false);
   const resizeTimerRef = useRef<number | null>(null);
 
   const persistRef = useRef<() => void>(() => {});
   useEffect(() => {
     persistRef.current = () => {
+      const sc = getScrollContainer(rootRef.current);
+      const list = listRef.current;
+      const anchor =
+        scrollRestoredRef.current && !heldRef.current && sc && list
+          ? readTitleAnchor(sc, list)
+          : initial.anchor;
       writeLibraryState(storageKey, {
         q: query,
         service,
@@ -239,10 +251,11 @@ export function useLibraryController({
         selectedIds: selectedList,
         renderLimit,
         scroll: scrollRestoredRef.current ? lastScrollTopRef.current : initial.scroll,
+        ...(anchor ? { anchor } : {}),
       });
     };
     persistRef.current();
-  }, [storageKey, query, service, status, dateBucket, sort, view, selectedList, renderLimit, initial.scroll]);
+  }, [storageKey, query, service, status, dateBucket, sort, view, selectedList, renderLimit, initial.scroll, initial.anchor, listRef, rootRef]);
 
   // Defer anchor consumption to a microtask so AppShell's passive effect sees the anchor
   // and skips focusing <h1>, while we restore once library items are in the DOM.
@@ -273,32 +286,17 @@ export function useLibraryController({
     if (!sc || !list || !sc.clientHeight) {
       return;
     }
-    const [top, bottom] = getViewportBounds(sc, list);
-    const isValid = (el: HTMLElement) => {
-      const r = el.getBoundingClientRect();
-      return r.top >= top - 1 && r.top < bottom - 30;
-    };
-    const active =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement.closest<HTMLElement>('[data-item-key]')
-        : null;
-    let item = active && list.contains(active) && isValid(active) ? active : null;
-    if (!item) {
-      for (const el of list.querySelectorAll<HTMLElement>('[data-item-key]')) {
-        if (isValid(el)) {
-          item = el;
-          break;
-        }
-      }
-    }
-    const key = item?.dataset['itemKey'];
-    if (item && key) {
-      resizeAnchorRef.current = {
-        key,
-        offset: item.getBoundingClientRect().top - top,
-      };
-    }
+    resizeAnchorRef.current = readTitleAnchor(
+      sc,
+      list,
+      document.activeElement?.closest<HTMLElement>('[data-item-key]'),
+    );
   }, [listRef, rootRef]);
+
+  const releaseTitle = useCallback(() => {
+    heldRef.current = null;
+    getScrollContainer(rootRef.current)?.style.removeProperty('overflow-anchor');
+  }, [rootRef]);
 
   const updateScrollPosition = useCallback(() => {
     const sc = getScrollContainer(rootRef.current);
@@ -357,6 +355,20 @@ export function useLibraryController({
         }
       } else if (sc && initial.scroll > 0) {
         sc.scrollTop = initial.scroll;
+        if (list && initial.anchor) {
+          const index = findTitleIndex(list, initial.anchor.key);
+          if (index >= 0) {
+            scrollToTitleAnchor(sc, list, initial.anchor, false);
+            heldRef.current = { index, scrollTop: sc.scrollTop };
+            // The browser's own anchoring would move the list too, and look like the person scrolling.
+            sc.style.overflowAnchor = 'none';
+          } else if (renderLimit < itemCount && getTitleByKey(initial.anchor.key)) {
+            // Sorting moved the title past the rendered batches.
+            scrollRestoredRef.current = false;
+            setRenderLimit(itemCount);
+            return;
+          }
+        }
         lastScrollTopRef.current = sc.scrollTop;
         if (list) {
           const visibleLink = findFirstInViewportLink(sc, list);
@@ -376,7 +388,7 @@ export function useLibraryController({
       cancelled = true;
       cancelAnimationFrame(raf);
     };
-  }, [ready, routePath, initial.scroll, consumeReturnAnchor, rememberResizeAnchor, listRef, rootRef, searchInputRef]);
+  }, [ready, routePath, initial.scroll, initial.anchor, renderLimit, itemCount, getTitleByKey, consumeReturnAnchor, rememberResizeAnchor, listRef, rootRef, searchInputRef]);
 
   useEffect(() => {
     if (!ready) {
@@ -401,16 +413,20 @@ export function useLibraryController({
     if (!sc || !list) {
       return;
     }
+    releaseTitle();
     restoreScrollAnchor(sc, list, snapshot);
     lastScrollTopRef.current = sc.scrollTop;
     setShowBackToTop(sc.scrollTop >= 60);
     setTopVisibleIndex(computeTopVisibleIndex(sc, list));
     rememberResizeAnchor();
-  }, [view, rememberResizeAnchor, listRef, rootRef]);
+  }, [view, rememberResizeAnchor, releaseTitle, listRef, rootRef]);
 
   useLayoutEffect(() => {
     const sc = getScrollContainer(rootRef.current);
     const onScroll = () => {
+      if (heldRef.current && sc?.scrollTop !== heldRef.current.scrollTop) {
+        releaseTitle();
+      }
       updateScrollPosition();
     };
     const onFocusIn = (event: FocusEvent) => {
@@ -423,22 +439,17 @@ export function useLibraryController({
         rememberResizeAnchor();
       } else {
         wasItemFocusedRef.current = false;
+        releaseTitle();
       }
     };
     const onResize = () => {
+      releaseTitle();
       resizingRef.current = true;
       const anchor = resizeAnchorRef.current;
       const list = listRef.current;
       if (anchor && sc && list && sc.clientHeight > 0 && sc.scrollTop > 0) {
-        const el = Array.from(list.querySelectorAll<HTMLElement>('[data-item-key]')).find(
-          (node) => node.dataset['itemKey'] === anchor.key,
-        );
-        if (el) {
-          const [top, bottom] = getViewportBounds(sc, list);
-          const clampedOffset = Math.min(anchor.offset, (bottom - top) * 0.45);
-          sc.scrollTop += el.getBoundingClientRect().top - top - clampedOffset;
-          lastScrollTopRef.current = sc.scrollTop;
-        }
+        scrollToTitleAnchor(sc, list, anchor, true);
+        lastScrollTopRef.current = sc.scrollTop;
       }
       if (resizeTimerRef.current !== null) {
         window.clearTimeout(resizeTimerRef.current);
@@ -448,6 +459,20 @@ export function useLibraryController({
         updateScrollPosition();
       }, 150);
     };
+    // Posters that load after a reload resize the rows above. Keep the title in place until the person moves on.
+    const listObserver = initial.anchor
+      ? new ResizeObserver(() => {
+          const list = listRef.current;
+          if (!heldRef.current || !initial.anchor || !sc || !list) {
+            return;
+          }
+          scrollToTitleAnchor(sc, list, initial.anchor, false);
+          heldRef.current = { ...heldRef.current, scrollTop: sc.scrollTop };
+        })
+      : null;
+    if (listRef.current) {
+      listObserver?.observe(listRef.current);
+    }
     const onPageHide = () => {
       persistRef.current();
     };
@@ -478,6 +503,7 @@ export function useLibraryController({
       if (sc && scrollRestoredRef.current) {
         lastScrollTopRef.current = sc.scrollTop;
       }
+      listObserver?.disconnect();
       sc?.removeEventListener('scroll', onScroll);
       document.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('resize', onResize);
@@ -489,8 +515,21 @@ export function useLibraryController({
         window.clearTimeout(resizeTimerRef.current);
       }
       persistRef.current();
+      releaseTitle();
     };
-  }, [updateScrollPosition, rememberResizeAnchor, listRef, rootRef]);
+  }, [updateScrollPosition, rememberResizeAnchor, releaseTitle, initial.anchor, listRef, rootRef]);
+
+  // A refresh that moves the held title to another place in the list leaves the scroll position alone.
+  useLayoutEffect(() => {
+    const held = heldRef.current;
+    const sc = getScrollContainer(rootRef.current);
+    const list = listRef.current;
+    if (held && sc && list && initial.anchor && findTitleIndex(list, initial.anchor.key) !== held.index) {
+      // WebKit can scroll the list while its tiles are reordered.
+      sc.scrollTop = held.scrollTop;
+      releaseTitle();
+    }
+  });
 
   // Recover focus when a live refresh removes the currently focused library item.
   useLayoutEffect(() => {

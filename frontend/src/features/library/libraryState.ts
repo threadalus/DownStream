@@ -54,6 +54,12 @@ export const LIBRARY_SORT_OPTIONS: readonly SelectOption<LibrarySortKey>[] = [
   { value: 'status', label: 'Missing / Status' },
 ];
 
+/** A title, and how far its top is below the top of the view. */
+export interface TitleAnchor {
+  readonly key: string;
+  readonly offset: number;
+}
+
 export interface LibraryPersistedState {
   readonly q: string;
   readonly service: string;
@@ -63,6 +69,7 @@ export interface LibraryPersistedState {
   readonly view: LibraryViewMode;
   readonly selectedIds: readonly string[];
   readonly scroll: number;
+  readonly anchor?: TitleAnchor;
   readonly renderLimit?: number;
 }
 
@@ -348,6 +355,7 @@ export function readLibraryState(
     const rawScroll = typeof rec['scroll'] === 'number' && Number.isFinite(rec['scroll'])
       ? Math.max(0, rec['scroll'])
       : 0;
+    const anchor = rec['anchor'] as Partial<TitleAnchor> | null | undefined;
     return {
       q,
       service,
@@ -357,6 +365,11 @@ export function readLibraryState(
       view,
       selectedIds,
       scroll: rawScroll,
+      ...(typeof anchor?.key === 'string' &&
+      typeof anchor.offset === 'number' &&
+      Number.isFinite(anchor.offset)
+        ? { anchor: { key: anchor.key, offset: anchor.offset } }
+        : {}),
       ...(typeof renderLimit === 'number' && Number.isSafeInteger(renderLimit) && renderLimit > 0
         ? { renderLimit }
         : {}),
@@ -442,6 +455,58 @@ export function restoreScrollAnchor(
   const [top, bottom] = getViewportBounds(scrollEl, listContainer);
   const r = item.getBoundingClientRect();
   scrollEl.scrollTop += r.top - top - snapshot.pct * Math.max(0, bottom - top - r.height);
+}
+
+/** The preferred title if its top is in view, else the first title whose top is. */
+export function readTitleAnchor(
+  scrollEl: HTMLElement,
+  listContainer: HTMLElement,
+  preferred: HTMLElement | null = null,
+): TitleAnchor | undefined {
+  const [top, bottom] = getViewportBounds(scrollEl, listContainer);
+  const startsInView = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= top - 1 && r.top < bottom - 30;
+  };
+  // In a short window, one row of tall tiles can fill the view with its top above it.
+  const fillsView = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    return r.top < top && r.bottom > top;
+  };
+  const items = Array.from(listContainer.querySelectorAll<HTMLElement>('[data-item-key]'));
+  const item =
+    preferred && listContainer.contains(preferred) && startsInView(preferred)
+      ? preferred
+      : (items.find(startsInView) ?? items.find(fillsView));
+  const key = item?.dataset['itemKey'];
+  return item && key ? { key, offset: item.getBoundingClientRect().top - top } : undefined;
+}
+
+export function findTitleIndex(listContainer: HTMLElement, key: string): number {
+  return Array.from(listContainer.querySelectorAll<HTMLElement>('[data-item-key]')).findIndex(
+    (el) => el.dataset['itemKey'] === key,
+  );
+}
+
+/** Scrolls the anchor's title, if it's in the list, back to its offset. */
+export function scrollToTitleAnchor(
+  scrollEl: HTMLElement,
+  listContainer: HTMLElement,
+  anchor: TitleAnchor,
+  resized: boolean,
+): void {
+  const item = listContainer.querySelectorAll<HTMLElement>('[data-item-key]')[
+    findTitleIndex(listContainer, anchor.key)
+  ];
+  if (!item) {
+    return;
+  }
+  const [top, bottom] = getViewportBounds(scrollEl, listContainer);
+  const height = bottom - top;
+  // In a window that changed size, the old offset could leave the title out of view.
+  const moveUp = resized || anchor.offset >= height - 30;
+  const offset = moveUp ? Math.min(anchor.offset, height * 0.45) : anchor.offset;
+  scrollEl.scrollTop += item.getBoundingClientRect().top - top - offset;
 }
 
 export function computeTopVisibleIndex(
