@@ -4,6 +4,7 @@ import ast
 import importlib.util
 import inspect
 import logging
+import os
 import platform
 import re
 import sys
@@ -24,12 +25,15 @@ from downstream.downloader.core.constants import DEFAULT_SAMPLE
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.service_repo import (
     DirtyServiceRepo,
+    configured_address,
     head,
     is_repo_spec,
+    may_name_folder,
     parse_spec,
     refresh_repo,
     repos_base,
     resolve_service_repo,
+    shown_address,
     surviving_untracked_services,
 )
 from downstream.downloader.core.utilities import import_module_by_path
@@ -40,6 +44,18 @@ log = logging.getLogger("services")
 
 DIRTY_REPOS: list[str] = []
 SHADOWED: list[str] = []
+
+
+def _clone_spec(source: Path) -> str | None:
+    """The address of the clone at ``source``, "" if none is configured for it, or None for a plain folder."""
+    return configured_address(source) if source.parent.name.endswith("_repos") else None
+
+
+def shown_path(path: Path) -> str:
+    """A file right inside a service's folder, for a message. A clone shows as its repo's name, not its folder."""
+    service = path.parent
+    spec = _clone_spec(service.parent)
+    return redact_path(str(path)) if spec is None else f"{shown_address(spec)}/{service.name}/{path.name}"
 
 
 def _scan_service_dirs(
@@ -58,9 +74,7 @@ def _scan_service_dirs(
             if tag.startswith("_"):
                 continue
             if tag in seen:
-                shadowed.append(
-                    f"{tag}: using {redact_path(str(seen[tag]))}, ignoring duplicate {redact_path(str(path))}"
-                )
+                shadowed.append(f"{tag}: using {shown_path(seen[tag])}, ignoring duplicate {shown_path(path)}")
             else:
                 seen[tag] = path
     return sorted(seen.values(), key=lambda x: x.parent.stem), shadowed
@@ -91,13 +105,13 @@ def discover_candidate_service_paths(
                 untracked[staged[dest_name]] = surviving_untracked_services(base / dest_name, staged[dest_name])
                 continue
             dest = base / dest_name
-            if dest.is_dir():
+            if os.path.isdir(dest):  # Path.is_dir() can raise an error that names the folder
                 service_dirs.append(dest)
             else:
                 if live_base is None:
                     live_base = repos_base()
                 fallback_dest = live_base / dest_name
-                if fallback_dest != dest and fallback_dest.is_dir():
+                if fallback_dest != dest and os.path.isdir(fallback_dest):
                     service_dirs.append(fallback_dest)
         else:
             service_dirs.append(Path(entry).expanduser())
@@ -644,9 +658,9 @@ def discover_services() -> tuple[list[Path], list[str]]:
         if isinstance(entry, str) and is_repo_spec(entry):
             try:
                 resolved = resolve_service_repo(entry, force=config.services_repo_force)
-            except DirtyServiceRepo as e:
+            except DirtyServiceRepo:
                 # local edits in the clone - record it and let check_load_errors() exit cleanly
-                if (dirty := redact_path(str(e.path))) not in DIRTY_REPOS:
+                if (dirty := shown_address(entry)) not in DIRTY_REPOS:
                     DIRTY_REPOS.append(dirty)
                 resolved = None
             if resolved:
@@ -687,7 +701,12 @@ def load_service(path: Path) -> type[Service]:
         module = import_module_by_path(path, service=True)
     except (Exception, SystemExit) as e:
         hint = compiled_import_hint(e.name, path) if isinstance(e, ModuleNotFoundError) and e.name else ""
-        raise RuntimeError(f"{tag}: failed to import - {type(e).__name__}: {e}{hint} ({path.name})") from e
+        reason, source = f"{type(e).__name__}: {e}", path.parent.parent
+        if (spec := _clone_spec(source)) is not None and may_name_folder(reason, source, spec):
+            reason = (
+                f"{type(e).__name__}, with a message that is hidden as it can repeat a password in the repo's address"
+            )
+        raise RuntimeError(f"{tag}: failed to import - {reason}{hint} ({path.name})") from e
     try:
         return getattr(module, tag)
     except AttributeError as e:
@@ -889,7 +908,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         errors = reload_services(tags - busy)
         repos.append(
             {
-                "spec": spec,
+                "spec": shown_address(spec),
                 "updated": dest is not None,
                 "changes": list(changes),
                 "deferred": deferred,
@@ -968,8 +987,8 @@ def log_load_issues() -> None:
     log.info(f"Loaded {len(MODULES)} services" + (f" ({len(SHADOWED)} duplicate(s) ignored)" if SHADOWED else ""))
     for shadow in SHADOWED:
         log.debug("%s", shadow)
-    for path in DIRTY_REPOS:
-        log.warning(f"Service repo has local changes, not refreshed: {path}")
+    for repo in DIRTY_REPOS:
+        log.warning(f"Service repo has local changes, not refreshed: {repo}")
     for err in LOAD_ERRORS:
         log.error(f"Service skipped: {err}")
 

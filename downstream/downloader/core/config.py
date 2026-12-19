@@ -618,8 +618,11 @@ def duplicate_key_lines(root: Any) -> list[tuple[int, int]]:
 _warned: set[str] = set()
 
 
-def load_yaml(path: Path, text: str | None = None) -> Any:
-    """yaml.safe_load a file, or its ``text`` already read, and warn with the lines of each duplicate key."""
+def load_yaml(path: Path, text: str | None = None, *, name: str | None = None) -> Any:
+    """yaml.safe_load a file, or its ``text`` already read, and warn with the lines of each duplicate key.
+
+    The warning says ``name`` in place of the path.
+    """
     loader = yaml.SafeLoader(path.read_text(encoding="utf8") if text is None else text)
     try:
         node = loader.get_single_node()
@@ -627,7 +630,7 @@ def load_yaml(path: Path, text: str | None = None) -> Any:
             return None
         if pairs := duplicate_key_lines(node):
             where = ", ".join(f"lines {first} and {repeat}" for first, repeat in pairs)
-            message = f"{path}: duplicate key on {where}. DownStream uses the later one."
+            message = f"{name or path}: duplicate key on {where}. DownStream uses the later one."
             if message not in _warned:
                 _warned.add(message)
                 logging.getLogger("config").warning(message)

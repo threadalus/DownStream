@@ -67,7 +67,13 @@ def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pyt
 
     repos = services.refresh_and_reload(busy={"FOO"})
     assert repos == [
-        {"spec": "example/repo", "updated": True, "changes": ["~FOO"], "deferred": ["FOO"], "load_errors": []}
+        {
+            "spec": "github.com/example/repo",
+            "updated": True,
+            "changes": ["~FOO"],
+            "deferred": ["FOO"],
+            "load_errors": [],
+        }
     ]
     assert services.MODULES["FOO"].VERSION == 1
     assert "FOO" in services.PENDING

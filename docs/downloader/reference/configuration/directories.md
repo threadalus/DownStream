@@ -60,9 +60,16 @@ directories:
     the first clone downstream re-pulls **at most once every 24 h**, so it does not touch the
     network on every run.
 
+!!! info "How messages name a service repo"
+    An address can hold a password or a token, so logs, errors and the API show only
+    `host/owner/repo`, and only when the address is `owner/repo`, `git@host:owner/repo` or an
+    `https://`, `http://` or `ssh://` address with exactly an owner and a repo. Any other address,
+    such as one with a `?` or a subgroup, shows as `(address hidden)`, and Git's own error is
+    hidden with it. An `@branch` with a `/` or a `.` in it hides the address too.
+
 !!! warning "Automatic and manual refresh behave differently"
     The **automatic** 24 h-TTL refresh that happens during a normal `dl`/`search` run
-    **refuses to refresh and exits** (naming the offending clone) if that clone has
+    **refuses to refresh and exits** (naming the repo) if that clone has
     uncommitted changes to tracked files or unpushed local commits. Untracked files (new
     service folders, `__pycache__`), Python bytecode (`.pyc`, `.pyo`, also when the repo
     commits it) and `.DS_Store` never block it. The **manual**

@@ -906,7 +906,7 @@ def test_failed_upstream_ref_update_puts_the_clone_head_back(upstream):
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.write_text("")  # another git process holds the upstream ref
 
-    with pytest.raises(service_repo.PromotionError, match=dest.name):
+    with pytest.raises(service_repo.PromotionError, match=r"^could not update service repo \(address hidden\): "):
         staging.promote()
     assert service_repo.head(dest) == old
     assert (dest / "EXAMPLE" / "__init__.py").read_text() == "X = 1\n"
@@ -932,7 +932,7 @@ def test_failed_or_uncommitted_promotion_puts_every_clone_back(upstream, tmp_pat
     assert [s.dest for s in staging.repos] == [dest, other_dest]
     # the second repo fails: the first, already promoted, goes back
     staging.repos[1] = service_repo.StagedServiceRepo(spec=other_spec, dest=other_dest, path=tmp_path / "gone", sha="0")
-    with pytest.raises(service_repo.PromotionError, match=other_dest.name):
+    with pytest.raises(service_repo.PromotionError, match=r"^could not update service repo \(address hidden\): "):
         staging.promote()
     assert service_repo.head(dest) == old
     assert service_repo.head_of(dest, "refs/remotes/origin/main") == old_upstream
