@@ -330,6 +330,7 @@ def test_the_subtitle_mode_of_the_service_counts(choice: Choice) -> None:
     with pytest.raises(EngineError, match="Required subtitle language"):
         choice.downloader(**request)
     assert "selected" not in choice.parts(**request)[0]
+    assert agree(choice, **request, sdh_mode="in_addition")["video"] == "avc-sdr"
 
 
 def test_a_streaming_profile_decides_before_any_list(choice: Choice) -> None:
