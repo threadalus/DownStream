@@ -1008,7 +1008,11 @@ def test_a_double_click_goes_back_to_the_search_as_one_click_does(
     late = hold(screen, "/api/missing")
     link = screen.get_by_role("main").get_by_role("link", name=TITLES[kind][3], exact=True)
     if second == "before":
-        link.evaluate("link => { link.click(); setTimeout(() => link.click()); }")
+        link.evaluate("""link => {
+            const second = { bubbles: true, cancelable: true, detail: 2 };  // as a browser marks the second press
+            link.click();
+            setTimeout(() => link.dispatchEvent(new MouseEvent("click", second)));
+        }""")
     elif second == "at-once":
         link.dblclick()
     else:
