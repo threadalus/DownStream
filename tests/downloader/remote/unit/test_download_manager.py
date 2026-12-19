@@ -775,6 +775,7 @@ def test_a_long_relayed_message_of_many_lines_keeps_its_reason_on_one_line(
     )
     assert error.error_code is APIErrorCode.GEOFENCE
     assert error.message.startswith("Server error [GEOFENCE]: line 0 of the page 100%")
+    assert error.message.count(" of the page 100%") == 20_000
     assert error.message.endswith("token=***")
     assert error.message.isprintable()
 
