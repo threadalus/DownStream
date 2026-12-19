@@ -365,6 +365,16 @@ def test_a_service_moved_to_a_worker_drops_its_qualities_without_asking_the_work
     assert app.seasons() == {}
 
 
+def test_this_installs_downstream_yaml_is_no_option_of_a_worker(install, monkeypatch):
+    app = install(SINGLE)
+    app.save(lambda config: config["service_defaults"].update({"STAN": {"worker": "box"}}))
+    engine = app.sync.current_coordinator().engine
+    monkeypatch.setattr(app.sync, "resolve_worker", lambda *_: ("box", engine))
+    app.hourly_pass()
+    app.options("downstream.yaml", {"profile": "second"})
+    assert app.seasons() == {"1": "1080", "2": "1080"}
+
+
 def test_a_refused_option_value_stops_neither_the_page_nor_the_pass(install):
     app = install(SINGLE)
     app.hourly_pass()
@@ -543,6 +553,16 @@ def test_a_process_that_could_not_save_its_key_takes_the_one_another_saved(insta
     app.web._quality_stamp_keys[app.folder / "quality_stamps.key"] = b"2" * 32
     assert app.seasons() == {"1": "1080", "2": "1080"}
     assert app.hourly_pass(1) == []
+
+
+def test_a_key_that_was_cut_short_is_replaced(install):
+    app = install(SINGLE)
+    app.options("series", {"--proxy": PROXY})
+    key = app.folder / "quality_stamps.key"
+    key.write_bytes(b"short")
+    app.hourly_pass()
+    assert len(key.read_bytes()) == 32
+    assert app.seasons() == {"1": "1080", "2": "1080"}
 
 
 @pytest.mark.parametrize("show", [SINGLE, MULTI], ids=["single", "multi"])
