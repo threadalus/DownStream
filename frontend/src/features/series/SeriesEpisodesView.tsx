@@ -93,6 +93,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
   const [downloadError, setDownloadError] = useState('');
   const [tracksOpen, setTracksOpen] = useState(false);
   const [tracksEps, setTracksEps] = useState<SeriesEpisode[]>([]);
+  const [listingFailed, setListingFailed] = useState(false);
 
   const mountedRef = useRef(true);
   const episodesSeqRef = useRef(0);
@@ -115,7 +116,6 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
     series,
     config: u,
     episodes,
-    probeIfMissing: true,
   });
   const qtRef = useRef(qt);
   useEffect(() => {
@@ -213,14 +213,18 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
   }, [runtime, series.tvdbId]);
 
   useEffect(() => {
-    void qtRef.current
-      .readListing()
-      .catch(() => null)
-      .then((p) => {
+    void qtRef.current.readListing().then(
+      (p) => {
         if (mountedRef.current) {
           qtRef.current.onProbeLoaded(p);
         }
-      });
+      },
+      () => {
+        if (mountedRef.current) {
+          setListingFailed(true);
+        }
+      },
+    );
     fetchEpisodes();
     loadUpgrades();
   }, [fetchEpisodes, loadUpgrades]);
@@ -776,6 +780,8 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
     });
   };
 
+  const checking = qt.refreshing || qt.checking.size > 0;
+
   return (
     <>
       <div className="eptop">
@@ -947,8 +953,30 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                 >
                   {allShownFolded ? 'Expand All' : 'Collapse All'}
                 </button>
+                {qt.unchecked.size || checking || qt.checked || listingFailed || qt.error ? (
+                  <button
+                    className="btn sm"
+                    type="button"
+                    data-check=""
+                    aria-busy={checking ? 'true' : undefined}
+                    aria-label={checking ? 'Checking' : undefined}
+                    onClick={() => {
+                      if (!checking) {
+                        qt.check();
+                      }
+                    }}
+                  >
+                    {checking ? <span className="spin" /> : 'Check Episodes'}
+                  </button>
+                ) : null}
               </div>
             </div>
+            {qt.checked && qt.error ? (
+              <p className="fnote bad" role="alert">
+                <Icon name="alert" />
+                {`Check Failed: ${qt.error}`}
+              </p>
+            ) : null}
             <div className="ep-filters" role="group" aria-label="Filter by status">
               {EP_FILTERS.map(([k, lbl]) => (
                 <button
@@ -1011,11 +1039,17 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                           : `${String(sec.visibleIds.size)}/${String(sec.list.length)}`}
                       </span>
                       <span data-sq={sn}>
-                        <SeasonPills
-                          season={seasonAvail}
-                          checking={qt.checking.has(sn)}
-                          resolveServiceName={svc}
-                        />
+                        {qt.unchecked.has(sn) && !checking ? (
+                          <span className="qpill muted">
+                            {qt.incomplete ? 'Check incomplete' : 'Not Checked Yet'}
+                          </span>
+                        ) : (
+                          <SeasonPills
+                            season={seasonAvail}
+                            checking={checking && qt.unchecked.has(sn)}
+                            resolveServiceName={svc}
+                          />
+                        )}
                       </span>
                     </div>
                     <div className="ep-services">
