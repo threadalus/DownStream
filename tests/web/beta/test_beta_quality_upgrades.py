@@ -266,7 +266,8 @@ def test_quality_asks_for_posters_near_the_screen_and_keeps_their_space(long_lis
     assert len(long_list.asked) < 60, f"{len(long_list.asked)} of 120 posters requested on opening"
     assert 120 not in long_list.asked
 
-    boxes = """() => [...document.querySelectorAll('.serrow')].slice(0, 3).flatMap(row => {
+    # Only the two rows just drawn: one further down has a stand-in height until the browser draws it.
+    boxes = """() => [...document.querySelectorAll('.serrow')].slice(0, 2).flatMap(row => {
         const top = document.querySelector('.serrow').getBoundingClientRect().top;
         return [row, row.querySelector('.thumb')].map(el => {
             const box = el.getBoundingClientRect();
