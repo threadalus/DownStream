@@ -574,7 +574,7 @@
   @container main (width < 680px) {
     .dv-seg { margin-bottom: var(--s1); border: 0; padding: 0; }
     .dv-seg .seg .n { margin-left: var(--s1); color: var(--label-2); font-weight: 500; }
-    .dv-seg:has([value="use"]:checked) + .devcols .dv-list, .dv-seg:has([value="devices"]:checked) + .devcols .dv-use { display: none; }
+    .devcols[data-show="use"] .dv-list, .devcols[data-show="devices"] .dv-use { display: none; }
     /* the switch already says In Use: its heading stays for screen readers only */
     .dv-use .sec { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
     .dv-use .group { margin-top: var(--s5); }

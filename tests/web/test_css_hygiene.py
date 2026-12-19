@@ -73,3 +73,18 @@ def test_no_css_at_import_waterfalls():
     assert not imports, "Avoid unversioned CSS @import waterfalls (declare versioned deps explicitly): " + ", ".join(
         imports
     )
+
+
+def test_only_the_shared_segments_ask_has_about_checked():
+    """A rule like this for one screen froze Select All on another for 5 seconds in WebKit (#728)."""
+    shared = ".seg label:has(:checked)"
+    found, uses = [], 0
+    for path in _css_files():
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf8"), flags=re.S)
+        for selector in re.findall(r"([^{};]+)\{", text):
+            uses += selector.count(shared)
+            # shortcut: a list with :has() in one selector and :checked in a later one fails too; split the rule.
+            if re.search(r":has\(.*:checked", selector.replace(shared, ""), flags=re.S):
+                found.append(f"{path.relative_to(ROOT).as_posix()} `{' '.join(selector.split())}`")
+    assert uses, f"`{shared}` has gone: update this check"
+    assert not found, "Set a class or data attribute from the component instead of :has(:checked): " + ", ".join(found)
