@@ -143,7 +143,9 @@ export function LanguagesScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pollError, setPollError] = useState('');
   const [checkError, setCheckError] = useState('');
-  const [goError, setGoError] = useState<{ title: string; text: string } | null>(null);
+  const [goError, setGoError] = useState<{ title: string; text: string; nth: number } | null>(
+    null,
+  );
   const [busyBtn, setBusyBtn] = useState<string | null>(null);
   const [reviewPending, setReviewPending] = useState<ProfileReviewPending | null>(null);
   const [pendingFocus, setPendingFocus] = useState<{ sel: string; seq: number } | null>(null);
@@ -157,7 +159,6 @@ export function LanguagesScreen() {
   const dataRef = useRef<LanguagesPayload | null>(null);
   const takenRef = useRef(taken);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const calloutRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     dataRef.current = data;
@@ -528,14 +529,16 @@ export function LanguagesScreen() {
           return;
         }
         const message = caught instanceof Error ? caught.message : String(caught);
-        setGoError({
+        setGoError((prev) => ({
           title: kind === 'preferred' ? 'Not Watched' : 'Not Queued',
           text: message,
-        });
-        queueMicrotask(() => {
-          calloutRef.current?.focus();
-        });
-        say(queued.size > 0 ? `${plural(queued.size, 'episode')} queued. ${message}` : message);
+          nth: (prev?.nth ?? 0) + 1,
+        }));
+        focusSelector('.callout');
+        // The message is an alert: only what it leaves out is said here.
+        if (queued.size > 0) {
+          say(`${plural(queued.size, 'episode')} queued`);
+        }
       } finally {
         if (mountedRef.current) {
           if (queued.size > 0) {
@@ -1068,7 +1071,8 @@ export function LanguagesScreen() {
         </>
       )}
       {goError ? (
-        <div ref={calloutRef} className="group callout" role="alert" tabIndex={-1}>
+        // Drawn anew for each failure: an alert that doesn't change isn't announced again.
+        <div key={goError.nth} className="group callout" role="alert" tabIndex={-1}>
           <div className="banner">
             <Glyph tone="bad" large icon="x" />
             <div>

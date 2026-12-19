@@ -11,6 +11,7 @@ from beta_harness import (
     AUDIO,
     SETTLED,
     _until_route,
+    activate,
     ask_audio,
     assert_accessible,
     configured,
@@ -803,7 +804,7 @@ def test_a_download_refused_part_way_retries_only_what_was_refused(downstream, t
     expect(tick(page, 1)).to_have_count(0)
     expect(tick(page, 2)).not_to_be_checked()
     expect(tick(page, 3)).to_be_checked()  # still to send
-    expect(page.locator("#live")).to_have_text(f"1 episode queued. {BUSY}")
+    expect(page.locator("#live")).to_have_text("1 episode queued")  # the refusal itself is the alert
 
     page.get_by_role("button", name="Download Again 1").click()
     confirm = page.get_by_role("alertdialog", name="Replace 1 Episode?")
@@ -863,7 +864,7 @@ def test_a_review_that_fails_says_why_and_can_be_tried_again(downstream, tmp_pat
     banner = page.get_by_role("alert").filter(has_text="Not Queued")
     expect(banner).to_be_visible()
     expect(banner).to_contain_text(why)
-    expect(page.locator("#live")).to_have_text(why)
+    expect(banner).to_be_focused()
     button = page.get_by_role("button", name="Download Again 1")
     expect(button).not_to_have_attribute("aria-busy", "true")
     assert_accessible(page)
@@ -1287,3 +1288,132 @@ def test_a_check_that_lists_only_queued_episodes_says_so(downstream, tmp_path, p
     check_again(page)
     expect(page.locator("#live")).to_have_text("1 episode queued")
     expect(queued).to_be_visible()
+
+
+# #612: a failure takes the focus and is said once, by the message or by #live. `heard` is what a screen reader is given.
+HEARD = r"""
+window.heard = [];
+new MutationObserver((changes) => {
+  const spoken = new Set();
+  for (const change of changes) {
+    for (const node of change.type === "characterData" ? [change.target] : change.addedNodes) {
+      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      if (!el || node.id === "live") continue;  // the region itself, moved into a sheet or out of it
+      const region = el.closest("[role=alert], #live");
+      for (const said of region ? [region] : el.querySelectorAll("[role=alert]")) spoken.add(said);
+    }
+  }
+  for (const said of spoken) {
+    const text = said.innerText.replace(/\s+/g, " ").trim();
+    if (text) heard.push(text);
+  }
+}).observe(document, { childList: true, characterData: true, subtree: true });
+"""
+
+
+def listen(page: Page) -> None:
+    page.clock.install()
+    page.add_init_script(HEARD)
+
+
+def heard(page: Page) -> list[str]:
+    """Everything announced so far, with what a timer still held back."""
+    page.clock.run_for(1_000)
+    return page.evaluate("heard")
+
+
+def refuse(route: Route) -> None:
+    route.fulfill(status=429, body=BUSY, content_type="text/plain")
+
+
+@pytest.mark.parametrize(
+    "kind, path, title",
+    [("accepted", "ui/download", "Not Queued"), ("preferred", "languages/wait", "Not Watched")],
+    ids=["download", "watch"],
+)
+def test_each_failure_takes_the_focus_and_is_said_once(downstream, tmp_path, page, kind, path, title):
+    listen(page)
+    answer(page, "languages", scan(items=[{**PREFERRED, "lacks": kind}]))
+    asked = hold(page, path)
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    tick(page, 2).check()
+    for n in (1, 2):  # the same failure twice in a row
+        activate(page.locator(f"[data-go={kind}]"))
+        if kind == "accepted":
+            page.get_by_role("alertdialog").get_by_role("button", name="Replace").click()
+        _until_route(page, lambda n=n: len(asked) == n)
+        refuse(asked[-1])
+        expect(page.get_by_role("main").locator("[aria-busy=true]")).to_have_count(0)
+        expect(page.get_by_role("alert").filter(has_text=title)).to_be_focused()
+        assert heard(page) == [f"{title} {BUSY}"] * n
+    assert_accessible(page)
+
+
+def test_a_partial_failure_takes_the_focus_and_says_how_many_were_queued(downstream, tmp_path, page):
+    listen(page)
+    answer(page, "languages", scan(items=LACKING))
+    reviews, downloads = hold(page, "profiles/preview"), hold(page, "ui/download")
+    languages_with_a_profile(downstream, tmp_path, page)
+    download_again(page, 1, 3)
+    _until_route(page, lambda: len(reviews) == 1)
+    reviews[0].fulfill(json=reports(1001, 1003))
+    redownload(page, second_source_for=1001)
+    _until_route(page, lambda: len(downloads) == 1)
+    downloads[0].fulfill(json={})
+    _until_route(page, lambda: len(downloads) == 2)
+    refuse(downloads[1])
+    expect(page.get_by_role("alert").filter(has_text="Not Queued")).to_be_focused()
+    assert sorted(heard(page)) == ["1 episode queued", f"Not Queued {BUSY}"]
+
+
+def test_a_failure_after_a_redraw_takes_the_focus_and_keeps_it(downstream, tmp_path, page):
+    listen(page)
+    polls, downloads = hold(page, "languages", "GET"), hold(page, "ui/download")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1)
+
+    def redraw() -> None:
+        n = len(polls)
+        polls[-1].fulfill(json=scan(items=LACKING, scan={**CHECKING, "done": n, "total": 9}))
+        expect(on_screen(page, f"{n} of 9", exact=True)).to_be_visible()
+        _until_route(page, lambda: len(polls) > n)
+
+    redraw()
+    download_again(page, 1)
+    _until_route(page, lambda: len(downloads) == 1)
+    redraw()
+    refuse(downloads[0])
+    banner = page.get_by_role("alert").filter(has_text="Not Queued")
+    expect(banner).to_be_focused()
+    redraw()
+    expect(banner).to_be_focused()
+    assert heard(page) == [f"Not Queued {BUSY}"]
+
+
+def test_what_follows_a_failure_leaves_the_focus_where_it_was_used(downstream, tmp_path, page):
+    answer(page, "languages", scan(items=LACKING))
+    answer(page, "languages/check", {"running": True}, method="POST")
+    downloads = hold(page, "ui/download")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    download_again(page, 1)
+    _until_route(page, lambda: len(downloads) == 1)
+    refuse(downloads[0])
+    banner = page.get_by_role("alert").filter(has_text="Not Queued")
+    expect(banner).to_be_visible()
+
+    activate(page.locator(GO))
+    page.get_by_role("alertdialog").get_by_role("button", name="Cancel").click()
+    expect(page.locator(GO)).to_be_focused()
+    expect(banner).to_be_visible()
+
+    check = page.get_by_role("button", name="Check", exact=True)
+    activate(check)
+    expect(banner).to_have_count(0)
+    expect(page.locator("#live")).to_have_text("3 episodes without their audio")
+    expect(check).to_be_focused()
+
+    download_again(page, 1)
+    _until_route(page, lambda: len(downloads) == 2)
+    downloads[1].fulfill(json={})
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    expect(page.get_by_role("heading", name="Languages", exact=True)).to_be_focused()
