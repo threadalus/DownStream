@@ -529,6 +529,18 @@ async def test_a_clear_is_still_recorded_when_a_section_of_the_config_is_damaged
 
 
 @both_buttons
+@pytest.mark.parametrize("damaged", [3, {"Box": 3}, [3]])
+async def test_a_clear_is_still_recorded_when_the_workers_list_is_damaged(today, button, damaged):
+    today.configure("Box", route="Box")
+    today.signed_out("Box")
+    path = today.coord.config_store.config_path()
+    config = yaml.safe_load(path.read_text())
+    path.write_text(yaml.safe_dump({**config, "settings": {**config["settings"], "workers": damaged}}))
+    await today.clear(button)
+    assert today.records() == {"STAN@Box": "unknown"}
+
+
+@both_buttons
 @pytest.mark.parametrize("damage", [None, "{", "[]", '{"Box": 3}'])
 @pytest.mark.parametrize("name", ["authentication.json", "authentication-cleared.json"])
 async def test_a_clear_works_with_damaged_or_missing_records(today, button, damage, name):
