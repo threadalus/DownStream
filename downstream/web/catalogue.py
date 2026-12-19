@@ -46,7 +46,7 @@ class Shelf:
         self.lock = asyncio.Lock()
         self._pending_save = False
         self.current = None
-        self.asked = 0.0  # when this process last asked for what `current` holds
+        self.asked = 0.0  # start of the last successful library fetch for `current`
         self.on_refresh: Callable[[dict], None] | None = None
 
     async def _publish(self, snapshot):
@@ -54,6 +54,8 @@ class Shelf:
             if snapshot and snapshot["source"] != self.source():
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             self.current = snapshot
+            if snapshot is None:
+                self.asked = 0.0
             self.artwork.publish(self.name, snapshot["data"]["art"] if snapshot else {})
 
     def _notify_refresh(self, data):
@@ -79,9 +81,13 @@ class Shelf:
             if self.source() != source:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             if not self.current:
-                saved = await asyncio.to_thread(self.db.get_cache_entry, "catalogue.v1", self.name)
+                keys = [self.name, "tv.asked"] if self.name == "tv" else [self.name]
+                entries = await asyncio.to_thread(self.db.get_cache_entries, "catalogue.v1", keys)
+                saved = entries.get(self.name)
                 if saved and saved["source"] == source and self.source() == source:
                     await self._publish(saved)
+                    stamp = entries.get("tv.asked", {})
+                    self.asked = stamp["at"] if stamp.get("source") == source else 0.0
                     self._notify_refresh(saved["data"])
             if self.current and not refresh:
                 return self.current["data"]
@@ -99,8 +105,12 @@ class Shelf:
                     if str(row["tvdbId"]) in overrides:
                         row["nextAiring"] = overrides[str(row["tvdbId"])]
             record = {"source": source, "data": data}
+            # Confirm unchanged TV listings without rewriting the entire catalogue every minute.
+            updates = {"tv.asked": {"source": source, "at": asked}} if self.name == "tv" else {}
             if record != self.current or self._pending_save:
-                await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)
+                updates[self.name] = record
+            if updates:
+                await asyncio.to_thread(self.db.set_cache_entries, "catalogue.v1", updates)
                 self._pending_save = False
             if self.source() != source:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")

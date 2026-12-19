@@ -15483,7 +15483,12 @@ async def missing(request):
             target = coord.sonarr_target()
             if cache and target.url and request.query.get("refresh") != "1":
                 shelf = request.app[catalogue.SHELVES]["tv"]
-                snapshot = await shelf.read() or {"series": []}
+                try:
+                    snapshot = await shelf.read() or {"series": []}
+                except web.HTTPServiceUnavailable:
+                    if coord.sonarr_target() == target:
+                        raise
+                    return web.json_response({"items": [], "incomplete": True})
                 items, incomplete = await asyncio.to_thread(
                     saved_missing, snapshot, shelf.asked, target, cache, days_arg
                 )

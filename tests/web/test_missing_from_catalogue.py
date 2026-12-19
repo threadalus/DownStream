@@ -439,6 +439,21 @@ async def test_a_connection_changed_while_changed_series_are_read_ends_the_round
         assert server.sonarr.addresses[before:] == []
 
 
+async def test_a_connection_changed_during_the_library_fetch_gives_no_old_rows(server, monkeypatch):
+    server.sonarr.show(1, ep(1))
+    server.connect(managed=[1])
+    async with server.running():
+        fetch = server.shelf.fetch
+
+        def changed():
+            data = fetch()
+            server.connect(B)
+            return data
+
+        monkeypatch.setattr(server.shelf, "fetch", changed)
+        assert await server.listed() == ([], True)
+
+
 async def test_a_connection_changed_while_the_list_is_read_gives_no_old_rows(server, monkeypatch):
     server.sonarr.show(1, ep(1))
     server.connect(managed=[1])
@@ -512,6 +527,20 @@ async def test_a_download_deleted_before_the_next_sync_is_missing_again_after_it
         assert await server.listed() == ([101], False)
         assert await server.sync() == []  # the library looks as it did before the download
         assert await server.listed() == ([100, 101], False)
+
+    server.sonarr.down = requests.ConnectionError("offline")
+    async with server.running():
+        assert await server.listed() == ([100, 101], False)
+
+
+async def test_a_disconnected_library_forgets_its_last_sync(server):
+    server.sonarr.show(1, ep(1))
+    server.connect(managed=[1])
+    async with server.running():
+        await server.sync()
+        server.connect(B)
+        assert await server.shelf.read(cached_only=True) is None
+        assert server.shelf.asked == 0
 
 
 async def test_a_download_stays_off_the_list_until_its_changed_series_is_read_again(server):
