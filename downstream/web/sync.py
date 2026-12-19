@@ -3128,7 +3128,7 @@ def probe_backend(service: str, config: Mapping | None) -> str:
     if name:
         # Records use the name in Settings, as resolve_worker does: the route may differ in case.
         workers = (cfg.get("settings") or {}).get("workers")
-        workers = workers if isinstance(workers, list) else ()  # a damaged section names no worker
+        workers = workers if isinstance(workers, (list, tuple)) else ()  # a damaged section names no worker
         name = str((current_coordinator().worker_config(name, workers=workers) or {}).get("name") or name)
     return name
 
