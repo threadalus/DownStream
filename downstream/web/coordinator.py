@@ -44,7 +44,7 @@ from downstream.web import jobs, recheck, state_db
 from downstream.web.config_store import ConfigStore, SettingsSnapshot
 from downstream.web.files import no_credentials
 from downstream.web.push import Push
-from downstream.web.sonarr import HttpSonarrClient, SonarrClient, SonarrTarget
+from downstream.web.sonarr import HttpSonarrClient, SonarrClient, SonarrEpisodesCache, SonarrTarget
 
 log = logging.getLogger("downstream.web.coordinator")
 
@@ -392,7 +392,7 @@ class JobCoordinator:
         self.imported_at: dict[int, float] = {}
         self.title_matches: dict[tuple[Any, ...], tuple[float, float | None, dict[str, Any] | None]] = {}
         self.root_folders_cache: tuple[SonarrTarget, float, list[dict[str, Any]]] | None = None
-        self.broadcast_episodes_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+        self.broadcast_episodes_cache = SonarrEpisodesCache()
         self.held_state: dict[str, Any] = {"pushed": None, "failures": 0, "tried": None}
         self.auth_cleanup_state: dict[str, Any] = {"retry_at": 0.0, "retry_index": 0, "retry_owners": ()}
         self.busy_episodes: set[str] = set()
