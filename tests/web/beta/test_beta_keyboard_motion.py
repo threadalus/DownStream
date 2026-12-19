@@ -206,7 +206,7 @@ def test_quick_moves_each_land_during_the_fade_before(downstream, tmp_path, scre
     nav.get_by_role("link", name="Schedule").click(timeout=2_000)
     page.wait_for_function(FADING)
     page.evaluate("() => document.getAnimations().forEach(a => { if (a.playState === 'paused') a.finish(); })")
-    page.wait_for_function("() => !document.documentElement.matches(':active-view-transition')")
+    page.wait_for_function("() => !document.documentElement.matches(':active-view-transition, [data-fading]')")
     nav.get_by_role("link", name="Home").click(timeout=2_000)
     expect(page.get_by_role("heading", name="Home", exact=True)).to_be_focused()
 
