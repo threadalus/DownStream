@@ -456,6 +456,42 @@ def test_stop_kills_and_reaps_a_worker_that_ignores_sigterm(child_watcher: str, 
     assert worker.returncode in ((-signal.SIGKILL,) if child_watcher == "pidfd" else (-signal.SIGKILL, 255))
 
 
+def test_a_worker_that_outlives_its_kill_is_reported(downloads: Downloads) -> None:
+    """The system can hold a killed process, so the wait for it has a limit."""
+    downloads.start_processes(kind="stubborn")
+    [worker] = downloads.processes
+    downloads.owner.leave("stopped")
+    downloads.monkeypatch.setattr(worker, "kill", lambda: None)
+    downloads.monkeypatch.setattr(job_channel, "KILL_WAIT", 0.1)
+
+    with pytest.raises(TimeoutError, match="outlived its kill"):
+        within(lambda: asyncio.run(worker.stop(grace=0.1)))
+
+
+def test_a_startup_sweep_that_never_ends_holds_shutdown_only_until_the_limit(downloads: Downloads) -> None:
+    started, finish = threading.Event(), threading.Event()
+
+    def sweep() -> None:
+        started.set()
+        finish.wait()
+
+    downloads.monkeypatch.setattr(download_manager, "sweep_job_dirs", sweep)
+    downloads.monkeypatch.setattr(download_manager, "OTHER_LOOP_LIMIT", 0.2)
+
+    async def make() -> DownloadQueueManager:  # on the owner, so the sweep is the owner's task
+        return DownloadQueueManager(max_concurrent_downloads=1)
+
+    try:
+        downloads.manager = downloads.owner.call(make())
+        assert started.wait(LIMIT)
+        [job] = downloads.start()
+        downloads.owner.leave("stopped")
+        shut_down(downloads.manager)
+        downloads.assert_recorded_once(job)
+    finally:
+        finish.set()
+
+
 def test_a_worker_that_fails_to_stop_leaves_the_rest_of_shutdown_to_finish(
     downloads: Downloads, caplog: pytest.LogCaptureFixture
 ) -> None:
