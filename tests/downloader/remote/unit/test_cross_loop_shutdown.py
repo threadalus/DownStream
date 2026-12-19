@@ -464,13 +464,14 @@ def test_a_worker_that_fails_to_stop_leaves_the_rest_of_shutdown_to_finish(
     downloads.owner.leave("stopped")
 
     async def fail(grace: float = 5) -> None:
-        raise OSError("cannot signal this worker")
+        raise OSError("cannot signal this worker https://cdn.example/v.mpd?token=hunter2")
 
     downloads.monkeypatch.setattr(broken, "stop", fail)
 
     shut_down(downloads.manager)
     assert_gone(healthy.process.pid)
-    assert "cannot signal this worker" in caplog.text
+    assert "cannot signal this worker https://cdn.example/v.mpd" in caplog.text
+    assert "hunter2" not in caplog.text
     downloads.assert_recorded_once(first)
     downloads.assert_recorded_once(second)
 

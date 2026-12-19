@@ -5,6 +5,7 @@ import logging
 import sys
 import threading
 import time
+import traceback
 import uuid
 from collections import deque
 from collections.abc import Callable, Coroutine
@@ -183,7 +184,7 @@ async def _finish_all(what: str, calls: list[Coroutine[Any, Any, None]]) -> None
     """Run every call to its end, and log the ones that fail, so that none keeps the others from finishing."""
     for error in await asyncio.gather(*calls, return_exceptions=True):
         if isinstance(error, Exception):
-            log.error(f"{what} failed during shutdown: {error}", exc_info=error)
+            log.error(f"{what} failed during shutdown: {redact_text(''.join(traceback.format_exception(error)))}")
 
 
 def _collected() -> bool:
