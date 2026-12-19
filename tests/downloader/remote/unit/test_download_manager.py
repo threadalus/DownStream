@@ -706,6 +706,19 @@ def test_a_relayed_failure_without_an_api_code_gets_the_nearest_one(
     assert (error.error_code.value, error.message) == (code, message)
 
 
+def test_a_pending_remote_session_does_not_ask_the_user_to_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = relayed_failure(
+        tmp_path,
+        monkeypatch,
+        "Server error [INVALID_INPUT]: Session authentication not complete (status: authenticating) (ref 1a2b3c)",
+        "INVALID_INPUT",
+    )
+    assert error.error_code == APIErrorCode.INVALID_INPUT
+    assert error.message == "The remote session is still starting. Try again shortly. (ref 1a2b3c)"
+
+
 def test_a_relayed_failure_with_an_empty_reason_still_says_something(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

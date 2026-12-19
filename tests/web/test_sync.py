@@ -1249,6 +1249,7 @@ def test_http_context_does_not_turn_a_server_permission_failure_into_a_login_fai
         "Server error [SESSION_NOT_FOUND]: Session not found or expired: 0b1c (ref 1a2b3c)",
         "Server error [SESSION_NOT_FOUND]: The server is shutting down (ref 1a2b3c)",
         "The remote session has ended",
+        "The remote session is still starting. Try again shortly. (ref 1a2b3c)",
         "The session channel closed before the remote server was ready",
         "The remote server at https://tv.example:8786 refused the session channel: HTTP 403",
         "The remote server sent malformed session: another session_id",
@@ -1265,6 +1266,20 @@ def test_a_lost_session_with_a_remote_server_is_not_a_login_failure(cause):
 
     assert not login_failure(cause)
     assert login_failure(f"{cause}. Please log in again")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "[INVALID_INPUT]: Invalid input: Stan request was denied (HTTP 401)",
+        "[INVALID_INPUT]: Invalid input: SBS session refresh failed with HTTP 403",
+        "[FORBIDDEN]: Service cookies expired",
+    ],
+)
+def test_a_remote_service_login_failure_survives_the_server_error_code(reason):
+    from downstream.web.sync import login_failure
+
+    assert login_failure(f"Server error {reason} (ref 1a2b3c)")
 
 
 def test_the_session_of_a_service_is_still_a_login_failure():

@@ -612,6 +612,9 @@ def perform_download(
             code = APIErrorCode.NETWORK_ERROR
         with suppress(ValueError):  # not an API code
             code = APIErrorCode(exc.kind)
+        pending = "Server error [INVALID_INPUT]: Session authentication not complete (status: authenticating)"
+        if code == APIErrorCode.INVALID_INPUT and reason.startswith(pending):
+            reason = "The remote session is still starting. Try again shortly." + reason.removeprefix(pending)
         raise APIError(code, reason) from None  # the traceback would show the unmasked message
 
     except SystemExit as exc:
