@@ -89,6 +89,7 @@ class World:
     finished: set[str] = field(default_factory=set)  # downloads done whose result no run has recorded yet
     unconfirmed: dict[tuple[str, str], tuple[str, str] | None] = field(default_factory=dict)  # submission -> attempt
     publishes: Counter[str] = field(default_factory=Counter)  # files moved into the library, less those moved out
+    delivered: dict[Path, set[str]] = field(default_factory=dict)  # staging folder -> its files now in the library
     sent: list[tuple[dict, datetime]] = field(default_factory=list)
     trace: list[str] = field(default_factory=list)
     counter: int = 0
@@ -370,13 +371,20 @@ def publish(world: World, attempt: Attempt, run: sync.EpisodeRun) -> str:
     out = world.downloads / "series"
     video = library.outputs(covered[0])[0]
     assert attempt.staging is not None
-    if owns(world, attempt) and sync._published_attempt(child, world.coord):
+    if owns(world, attempt) and published(world, attempt):
         world.trace.append(f"redeliver {attempt.attempt_id}")
     outcome, _ = sync._publish_staged_direct_outputs(
         run, attempt.staging, out, [video], str(attempt.staging), require_video=True
     )
     rescan(world)  # told to import: Sonarr takes the one file for every episode it covers
     return outcome
+
+
+def published(world: World, attempt: Attempt) -> bool:
+    """Whether the library has every file of an attempt's download, going by the moves seen here and not by the journal."""
+    _, child = fresh(world, attempt.job_id, attempt.item_id)
+    names = set(world.library.outputs(covered_episodes(world, child)[0]))
+    return attempt.staging is not None and world.delivered.get(attempt.staging) == names
 
 
 def tracked_move(world: World, real, src: Path, dst: Path, on_copy=None) -> None:
@@ -389,6 +397,10 @@ def tracked_move(world: World, real, src: Path, dst: Path, on_copy=None) -> None
     for path, change in ((Path(dst), 1), (Path(src), -1)):
         if path.is_relative_to(world.downloads) and ".downstream-staging" not in path.parts:
             world.publishes[path.relative_to(world.downloads).as_posix()] += change
+        elif change < 0:
+            world.delivered.setdefault(path.parent, set()).add(path.name)
+        else:
+            world.delivered[path.parent].discard(path.name)
     if world.kill_at == (world.moves, True):
         raise Killed
 
@@ -487,13 +499,16 @@ def base_options(job: jobs.DownstreamJob) -> dict:
 
 def restart(world: World) -> None:
     """The process dies: the built-in engine's downloads die with it, save one already published, which its record
-    answers for; a remote worker's keep running and it keeps the ones that finished. A fresh process reconciles every attempt it had, then settles each publish a kill left part
-    done whose attempt will not resume, before resubmitting anything."""
+    answers for; a remote worker's keep running and it keeps the ones that finished. A fresh process reconciles every
+    attempt it had, then settles each publish a kill left part done whose attempt will not resume, before resubmitting
+    anything."""
     before = world.store.load()
-    published = {
+    kept = {attempt.attempt_id for attempt in world.inflight if owns(world, attempt) and published(world, attempt)}
+    answered = {
         child.attempt_job_id for _, child in world.children() if sync._published_attempt(child, world.coord) is not None
     }
-    lost = world.running[BUILTIN] - published
+    assert answered == kept, f"the records answer for {sorted(answered)}, but {sorted(kept)} were published"
+    lost = world.running[BUILTIN] - kept
     world.inflight = [a for a in world.inflight if a.attempt_id not in lost]
     world.finished -= lost
     world.running[BUILTIN] -= lost
