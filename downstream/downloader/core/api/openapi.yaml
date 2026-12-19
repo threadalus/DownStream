@@ -488,6 +488,11 @@ paths:
                     form as on `/api/session/create`. The service reads it from `ctx.parent.params`.
 
                     '
+                download_params:
+                  type: object
+                  additionalProperties: true
+                  description: The parameters of a download job for the same title, as on `/api/download`. The answer then
+                    says in `selected` which of the tracks that job keeps.
                 credentials:
                   type: object
                   additionalProperties: true
@@ -527,6 +532,25 @@ paths:
                       cookies or cache.
 
                       '
+                  selected:
+                    type: object
+                    description: The tracks that the download job of `download_params` keeps under this server's config. Each
+                      entry of `episodes` has its own. Absent without a priority list for the job, and when the listing cannot
+                      tell.
+                    properties:
+                      video:
+                        type: array
+                        description: Track IDs. For a hybrid, its base comes first.
+                        items:
+                          type: string
+                      audio:
+                        type: array
+                        description: Track IDs
+                        items:
+                          type: string
+                      hybrid:
+                        type: boolean
+                        description: Whether the job makes a hybrid of the video tracks
         '400':
           description: Invalid request, or the service refused the codec or range (FILTERS_REJECTED)
         '409':

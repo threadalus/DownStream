@@ -469,6 +469,16 @@ def _match_climbed_video_id(
     return None
 
 
+def _hybrid_cap(request: Mapping[str, Any]) -> int | None:
+    """The top of the request's video bitrate range in kb/s, which the picker keeps for a hybrid."""
+    raw_vbr = request.get("vbitrate_range")
+    if isinstance(raw_vbr, str) and "-" in raw_vbr:
+        _, _, hi_s = raw_vbr.partition("-")
+        if hi_s.strip().isdigit() and int(hi_s.strip()) > 0:
+            return int(hi_s.strip())
+    return None
+
+
 def _default_video_id(
     video: Sequence[Mapping[str, Any]],
     ladder: Mapping[str, Any] | None,
@@ -513,12 +523,7 @@ def _default_video_id(
             want_hybrid = quality.is_hybrid_range(raw_r)
             gen_dv = bool(request.get("generate_dv"))
             hybrid_ok = want_hybrid and quality.parts_satisfy_hybrid(filtered, generate_dv=gen_dv)
-            req_max_kbps: int | None = None
-            raw_vbr = request.get("vbitrate_range")
-            if isinstance(raw_vbr, str) and "-" in raw_vbr:
-                _, _, hi_s = raw_vbr.partition("-")
-                if hi_s.strip().isdigit() and int(hi_s.strip()) > 0:
-                    req_max_kbps = int(hi_s.strip())
+            req_max_kbps = _hybrid_cap(request)
             for item in video:
                 if str(item["id"]) in matched_ids:
                     item_r = quality.norm_range_name(item.get("range"))
@@ -817,8 +822,12 @@ def compute_default_selection(
     config: Mapping[str, Any] | None,
     request: Mapping[str, Any] | None,
     parts: Sequence[Mapping[str, Any]] | None,
+    kept: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute default track selections reflecting what DownStream downloads for this show and request."""
+    """Compute default track selections reflecting what DownStream downloads for this show and request.
+
+    ``kept`` has the row ids of the video and audio that the downloader itself keeps. They are the default unless a
+    quality ladder or a streaming profile decides."""
     req = request if isinstance(request, Mapping) else {}
     raw_parts = [p for p in (parts or ()) if isinstance(p, Mapping)]
     ladder = (
@@ -857,9 +866,14 @@ def compute_default_selection(
             "estimate": decision.public(),
         }
     default_video, video_range, video_max_kbps = _default_video_id(video, ladder, req, raw_parts)
+    default_audio = _default_audio_ids(audio, ladder, req, raw_parts)
+    if kept is not None and not ladder:
+        default_video, default_audio = kept["video"], kept["audio"]
+        video_range = "HYBRID" if kept["hybrid"] else ""
+        video_max_kbps = _hybrid_cap(req) if kept["hybrid"] else None
     defaults: dict[str, Any] = {
         "video": default_video,
-        "audio": _default_audio_ids(audio, ladder, req, raw_parts),
+        "audio": default_audio,
         "subtitles": _default_subtitle_ids(subtitles, audio, ladder, req, raw_parts),
         "chapters": bool(chapters) and not bool(req.get("no_chapters")) and not chapters_only_blocked,
     }
@@ -868,6 +882,27 @@ def compute_default_selection(
     if video_max_kbps:
         defaults["video_max_kbps"] = video_max_kbps
     return defaults
+
+
+def _kept_rows(
+    parts: Sequence[Mapping[str, Any]],
+    video_rows: Mapping[tuple[int, str], str],
+    audio_rows: Mapping[tuple[int, str], str],
+) -> dict[str, Any] | None:
+    """The rows that the downloader keeps, from the ``selected`` of each part. None when a part has none to read, such
+    as from a worker that does not send it. The picker has one video, so it is the first one of the first part. Both
+    maps give the row of a part number and a track id."""
+    videos: list[tuple[str, bool]] = []
+    audio: list[str] = []
+    try:
+        for n, part in enumerate(parts):
+            selected = part["selected"]
+            videos += [(video_rows[n, track], bool(selected["hybrid"])) for track in selected["video"]]
+            audio += [audio_rows[n, track] for track in selected["audio"]]
+    except (KeyError, TypeError):
+        return None
+    video, hybrid = videos[0] if videos else (None, False)
+    return {"video": video, "hybrid": hybrid, "audio": list(dict.fromkeys(audio))}
 
 
 def build_season_tracks(
@@ -884,8 +919,9 @@ def build_season_tracks(
     seen_video: set[str] = set()
     seen_video_sig: dict[str, tuple[Any, ...]] = {}
     video_pairs: list[tuple[dict[str, Any], int, int]] = []
+    video_rows: dict[tuple[int, str], str] = {}
     v_idx = 0
-    for part in raw_parts:
+    for n, part in enumerate(raw_parts):
         for raw in part.get("video") or ():
             if not isinstance(raw, Mapping):
                 continue
@@ -899,6 +935,8 @@ def build_season_tracks(
             )
             tid = _stable_id(raw, "v", v_idx, seen_video, seen_video_sig, v_sig)
             v_idx += 1
+            raw_id = str(raw.get("id") or "").strip()
+            video_rows[n, raw_id] = tid or raw_id  # a row of an earlier part that this track repeats has its id
             if not tid:
                 continue
             item = _normalize_video_track(raw, tid, runtime_minutes)
@@ -911,8 +949,9 @@ def build_season_tracks(
     seen_audio: set[str] = set()
     seen_audio_sig: dict[str, tuple[Any, ...]] = {}
     audio: list[dict[str, Any]] = []
+    audio_rows: dict[tuple[int, str], str] = {}
     a_idx = 0
-    for part in raw_parts:
+    for n, part in enumerate(raw_parts):
         for raw in part.get("audio") or ():
             if not isinstance(raw, Mapping):
                 continue
@@ -927,6 +966,8 @@ def build_season_tracks(
             )
             tid = _stable_id(raw, "a", a_idx, seen_audio, seen_audio_sig, a_sig)
             a_idx += 1
+            raw_id = str(raw.get("id") or "").strip()
+            audio_rows[n, raw_id] = tid or raw_id
             if not tid:
                 continue
             audio.append(_normalize_audio_track(raw, tid, runtime_minutes))
@@ -974,7 +1015,8 @@ def build_season_tracks(
                 }
             )
 
-    defaults = compute_default_selection(video, audio, subtitles, chapters, show, config, request, raw_parts)
+    kept = _kept_rows(raw_parts, video_rows, audio_rows)
+    defaults = compute_default_selection(video, audio, subtitles, chapters, show, config, request, raw_parts, kept)
     return {
         "video": video,
         "audio": audio,

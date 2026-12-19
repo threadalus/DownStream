@@ -6962,10 +6962,13 @@ def list_tracks(
     engine: SyncEngine | None = None,
     *,
     deadline: float | None = None,
+    for_choice: bool = False,
 ) -> list[dict]:
     """The episode's tracks on the Service, nothing downloaded: one entry per part ([] when the Service has no such
     episode). For a quality ladder, the ranges and codecs of its steps are asked for: a Service lists only those; if an
-    adapter refuses those filters with INVALID_PARAMETERS or FILTERS_REJECTED, retry once unfiltered."""
+    adapter refuses those filters with INVALID_PARAMETERS or FILTERS_REJECTED, retry once unfiltered. ``for_choice`` asks
+    the worker for ``selected`` too: the tracks of the part that a download of ``request`` keeps, when a priority list
+    ranks them."""
     eng = engine or current_coordinator().engine
     keep = {
         "profile",
@@ -6977,6 +6980,9 @@ def list_tracks(
         "service_params",
     }
     base = {k: v for k, v in request.items() if k in keep}
+    if for_choice:
+        left_out = keep | {"service", "title_id", "wanted", "output_dir"}  # named beside it, or not about tracks
+        base["download_params"] = {k: v for k, v in request.items() if k not in left_out}
     asked = dict(base)
     if ladder:
         ranges = {step.get("range") or "" for step in ladder["steps"]}

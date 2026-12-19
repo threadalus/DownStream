@@ -94,9 +94,9 @@ from downstream.downloader.core.run_plan import (
     PlanError,
     RunOutcome,
     RunStopped,
-    bitrate_range,
     check_options,
-    sdh_mode_of,
+    language_choices,
+    track_selection,
 )
 from downstream.downloader.core.service import grow_session_pool
 from downstream.downloader.core.services import ROUTING_PARAMS, Services
@@ -108,21 +108,18 @@ from downstream.downloader.core.titles.episode import Episode
 from downstream.downloader.core.tracks import Audio, Subtitle, Tracks, Video
 from downstream.downloader.core.tracks.attachment import Attachment
 from downstream.downloader.core.tracks.priority import PRIORITY_CONFIG, requested_ranges
-from downstream.downloader.core.tracks.selection import Kept, Skip, TrackSelection, generated_dv_ranges
+from downstream.downloader.core.tracks.selection import Kept, Skip, TrackSelection
 from downstream.downloader.core.tracks.subtitle_convert import PYCAPTION_WRITERS, SUBSTATION, build_ass_style
 from downstream.downloader.core.tracks.subtitle_template import TemplateError, render_file_stem, run_templates
 from downstream.downloader.core.tracks.track import Track, assert_fragments_decrypted, fix_data_reference_indexes
 from downstream.downloader.core.utilities import (
     SDH_MODES,
-    every_subtitle,
     find_font_with_fallbacks,
     get_debug_logger,
     get_system_fonts,
-    inherited_exclusions,
     init_debug_logger,
     log_event,
     matching_languages,
-    partition_exclusions,
     resolve_sort_langs,
     sdh_mode_filter,
     suggest_font_packages,
@@ -443,6 +440,19 @@ def apply_service_dl_overrides(ctx: click.Context, service_dl_config: dict[str, 
             log.debug(f"Applied service dl override '{name}': {ctx.params[name]}")
         except Exception as e:
             log.warning(f"Failed to apply service dl override '{name}'={value!r}: {e}")
+
+
+def apply_run_config(ctx: click.Context, service: str, log: logging.Logger) -> None:
+    """Fill ``ctx.params`` from ``services.<TAG>.dl`` and the configured priority lists."""
+    # a remote run takes the server's service config, so a local one must not fill its AUTO range
+    is_relayed = bool(ctx.params.get("remote"))
+    service_dl_config = {} if is_relayed else ((ci_get(config.services, service) or {}).get("dl") or {})
+    range_auto = (
+        ctx.get_parameter_source("range_") in (None, ParameterSource.DEFAULT)
+        and normalize_dl_config(service_dl_config).get("range_") is None
+    )
+    apply_service_dl_overrides(ctx, service_dl_config, log)
+    apply_priority_lists(ctx.params, range_auto)
 
 
 def apply_default_language(
@@ -1663,15 +1673,7 @@ class dl:
 
         self.service = Services.get_tag(ctx.invoked_subcommand)
         self.vault_service = Services.get_vault_tag(self.service)
-        # a remote run takes the server's service config, so a local one must not fill its AUTO range
-        is_relayed = bool(ctx.params.get("remote"))
-        service_dl_config = {} if is_relayed else ((ci_get(config.services, self.service) or {}).get("dl") or {})
-        range_auto = (
-            ctx.get_parameter_source("range_") in (None, ParameterSource.DEFAULT)
-            and normalize_dl_config(service_dl_config).get("range_") is None
-        )
-        apply_service_dl_overrides(ctx, service_dl_config, self.log)
-        apply_priority_lists(ctx.params, range_auto)
+        apply_run_config(ctx, self.service, self.log)
 
         # Refresh locals Click bound before the overrides ran.
         no_proxy = ctx.params.get("no_proxy", no_proxy)
@@ -2091,45 +2093,61 @@ class dl:
         self.follow_cdm_client()
         start_time = time.monotonic()
 
-        lang, lang_excl = partition_exclusions(lang)
-        v_lang, v_lang_excl = partition_exclusions(v_lang)
-        a_lang, a_lang_excl = partition_exclusions(a_lang)
-        s_lang, s_lang_excl = partition_exclusions(s_lang)
-        forced_s_lang, fsl_excl = partition_exclusions(forced_s_lang)
-        # exclusion-only use falls back to the flag's own default; -vl/-al have none, they cascade to -l
-        if lang_excl and not lang:
-            lang = ["orig"]
-        if s_lang_excl and not s_lang:
-            s_lang = ["all"]
-        video_excl = inherited_exclusions(v_lang, v_lang_excl, lang_excl)
-        audio_excl = inherited_exclusions(a_lang, a_lang_excl, lang_excl)
+        # after the service overrides merged into config.subtitle, which check_options ran before
+        selection = track_selection(
+            quality=quality,
+            vcodec=vcodec,
+            acodec=acodec,
+            vbitrate=vbitrate,
+            abitrate=abitrate,
+            vbitrate_range=vbitrate_range,
+            abitrate_range=abitrate_range,
+            range_=range_,
+            channels=channels,
+            no_atmos=no_atmos,
+            lang=lang,
+            v_lang=v_lang,
+            a_lang=a_lang,
+            s_lang=s_lang,
+            forced_s_lang=forced_s_lang,
+            require_audio=require_audio,
+            require_video=require_video,
+            require_subs=require_subs,
+            forced_subs=forced_subs,
+            forced_subs_only=forced_subs_only,
+            sdh_mode=sdh_mode,
+            exact_lang=exact_lang,
+            video_only=video_only,
+            audio_only=audio_only,
+            subs_only=subs_only,
+            chapters_only=chapters_only,
+            no_subs=no_subs,
+            no_audio=no_audio,
+            no_chapters=no_chapters,
+            no_video=no_video,
+            no_attachments=no_attachments,
+            audio_description=audio_description,
+            audio_description_only=audio_description_only,
+            worst=worst,
+            best_available=best_available,
+            generate_dv=generate_dv,
+            range_fallback=range_fallback,
+            range_priority=range_priority,
+            vcodec_priority=vcodec_priority,
+            acodec_priority=acodec_priority,
+            audio_quality_priority=audio_quality_priority,
+        )
+        sdh_mode = selection.sdh_mode
 
         ctx = service.ctx
-        parent_params = ctx.parent.params if ctx and ctx.parent else None
-        if parent_params is not None:
-            # services read the raw ctx params, they must never see a '-xx' token
-            for name, includes, excludes in (
-                ("lang", lang, lang_excl),
-                ("v_lang", v_lang, v_lang_excl),
-                ("a_lang", a_lang, a_lang_excl),
-                ("s_lang", s_lang, s_lang_excl),
-                ("forced_s_lang", forced_s_lang, fsl_excl),
-            ):
-                if excludes and name in parent_params:
-                    parent_params[name] = includes
-
-        if audio_description_only:
-            audio_description = True
-
-        # again after the service overrides merged into config.subtitle, which check_options ran before
-        sdh_mode = sdh_mode_of(sdh_mode)
-
-        if forced_s_lang or fsl_excl or forced_subs_only:
-            # services read forced_subs from raw ctx params, so the implication must be pushed there too
-            forced_subs = True
-            if any(map(every_subtitle, forced_s_lang)):
-                forced_s_lang = []
-            if parent_params is not None:
+        if ctx and ctx.parent:
+            # services read the raw ctx params: they must never see a '-xx' token, and must see an implied forced_subs
+            parent_params = ctx.parent.params
+            asked, excluded = language_choices(
+                {"lang": lang, "v_lang": v_lang, "a_lang": a_lang, "s_lang": s_lang, "forced_s_lang": forced_s_lang}
+            )
+            parent_params.update({name: asked[name] for name in asked if excluded[name] and name in parent_params})
+            if asked["forced_s_lang"] or excluded["forced_s_lang"] or forced_subs_only:
                 parent_params["forced_subs"] = True
 
         if skip_dl:
@@ -2158,18 +2176,6 @@ class dl:
                 proxy_requested=self.proxy_requested,
             )
 
-        vbitrate_min, vbitrate_max = bitrate_range(vbitrate_range, "--vbitrate-range", "6000-7000") or (None, None)
-        abitrate_min, abitrate_max = bitrate_range(abitrate_range, "--abitrate-range", "128-256") or (None, None)
-
-        if not acodec:
-            acodec = []
-        elif isinstance(acodec, Audio.Codec):
-            acodec = [acodec]
-        elif isinstance(acodec, str) or (
-            isinstance(acodec, list) and not all(isinstance(v, Audio.Codec) for v in acodec)
-        ):
-            acodec = AUDIO_CODEC_LIST.convert(acodec)
-
         try:
             sub_format, ass_style = subtitle_look(
                 sub_format,
@@ -2196,7 +2202,6 @@ class dl:
 
         if generate_dv and Video.Range.DV in range_ and Video.Range.HYBRID not in range_:
             self.log.warning("--generate-dv ignored: DV is in the selected ranges")
-        range_, generated_dv_bases = generated_dv_ranges(range_, generate_dv)
 
         if cdm_only is None:
             vaults_only = None
@@ -2453,55 +2458,6 @@ class dl:
             "generate_dv": generate_dv,
         }
 
-        selection = TrackSelection(
-            quality=quality,
-            vcodec=vcodec,
-            acodec=acodec,
-            vbitrate=vbitrate,
-            abitrate=abitrate,
-            vbitrate_min=vbitrate_min,
-            vbitrate_max=vbitrate_max,
-            abitrate_min=abitrate_min,
-            abitrate_max=abitrate_max,
-            range_=range_,
-            generated_dv_bases=generated_dv_bases,
-            channels=channels,
-            no_atmos=no_atmos,
-            lang=lang,
-            v_lang=v_lang,
-            a_lang=a_lang,
-            s_lang=s_lang,
-            video_excl=video_excl,
-            audio_excl=audio_excl,
-            s_lang_excl=s_lang_excl,
-            fsl_excl=fsl_excl,
-            forced_s_lang=forced_s_lang,
-            require_audio=require_audio,
-            require_video=require_video,
-            require_subs=require_subs,
-            forced_subs=forced_subs,
-            forced_subs_only=forced_subs_only,
-            sdh_mode=sdh_mode,
-            exact_lang=exact_lang,
-            video_only=video_only,
-            audio_only=audio_only,
-            subs_only=subs_only,
-            chapters_only=chapters_only,
-            no_subs=no_subs,
-            no_audio=no_audio,
-            no_chapters=no_chapters,
-            no_video=no_video,
-            no_attachments=no_attachments,
-            audio_description=audio_description,
-            audio_description_only=audio_description_only,
-            worst=worst,
-            best_available=best_available,
-            generate_dv=generate_dv,
-            range_fallback=range_fallback,
-            range_priority=range_priority or [],
-            vcodec_priority=vcodec_priority or [],
-        )
-
         post_script_pending: dict[Any, int] = {}
         for candidate in titles:
             if title_wanted(candidate, wanted):
@@ -2705,24 +2661,11 @@ class dl:
                     )
 
             with console.status("Sorting tracks by language and bitrate...", spinner="dots"):
-                audio_priority = config.audio.get("language_priority") or []
+                selection.sort(title, config.audio.get("language_priority") or [])
                 subtitle_priority = config.subtitle.get("language_priority") or []
-
-                title.tracks.sort_videos(
-                    by_language=resolve_sort_langs(v_lang or lang, title.language, exact=exact_lang),
-                    exact_match=exact_lang,
-                )
-                title.tracks.sort_audio(
-                    by_language=resolve_sort_langs(
-                        [*audio_priority, *(a_lang or lang)], title.language, exact=exact_lang
-                    ),
-                    codec_priority=acodec_priority,
-                    channel_priority=audio_quality_priority,
-                    exact_match=exact_lang,
-                )
                 title.tracks.sort_subtitles(
                     by_language=resolve_sort_langs(
-                        [*subtitle_priority, *(s_lang or [])], title.language, exact=exact_lang
+                        [*subtitle_priority, *(selection.s_lang or [])], title.language, exact=exact_lang
                     ),
                     type_priority=config.subtitle.get("type_priority"),
                     group_by=config.subtitle.get("group_by"),
@@ -2731,7 +2674,7 @@ class dl:
 
             music = isinstance(title, Song)
             if list_:
-                redraw_header([audio for audio in title.tracks.audio if not acodec or audio.codec in acodec])
+                redraw_header([a for a in title.tracks.audio if not selection.acodec or a.codec in selection.acodec])
                 available_tracks, _ = title.tracks.tree(music=music)
                 print_listing(listing_panel(available_tracks, "Available Tracks"))
                 continue
