@@ -116,6 +116,10 @@ class Server:
         if not r.ok:
             raise RuntimeError(r.text())
 
+    def episodes_read(self, page: Page) -> None:
+        """Every episode in the local catalogue, which a new server fills in the background: Catch-Up's list is whole."""
+        harness.wait_until(lambda: not page.request.get(f"{self.url}/api/missing").json()["incomplete"], 15)
+
 
 async def _hold_automatic_sync() -> None:
     """Stand in for the hourly sweep. It never downloads.

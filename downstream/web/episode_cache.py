@@ -13,6 +13,10 @@ ROWS = "episodes.v1"
 INDEX = "episode_versions.v1"
 MAX_AGE = 86400
 DAILY_BATCH = 10
+# Series with no saved episodes, read one at a time after each library sync (a minute apart).
+BACKFILL_BATCH = 50
+RETRY_SECONDS = 300
+GIVE_UP_AFTER = 3  # failures in a row: Sonarr itself is in trouble, not one series
 LOG = logging.getLogger(__name__)
 
 
@@ -33,14 +37,16 @@ def version(series):
 
 
 class Episodes:
-    def __init__(self, db, fetch):
+    def __init__(self, db, fetch, connected=lambda target: True):
         self.db = db
         self.fetch = fetch
+        self.connected = connected
         self.initialized = False
         self.locks = WeakValueDictionary()
         self.library = {}
         self.quality = {}
         self.new = set()
+        self.failed = {}
         self.ready = asyncio.Event()
 
     @staticmethod
@@ -51,6 +57,7 @@ class Episodes:
         if self.initialized:
             self.new.update(library.keys() - self.library.keys())
         self.new.intersection_update(library)
+        self.failed = {key: at for key, at in self.failed.items() if key in library}
         self.initialized = True
         self.library = library
         self.ready.set()
@@ -71,10 +78,18 @@ class Episodes:
         saved = self.quality.get(self.key(target, series_id))
         return saved[1] if saved and saved[0] == revision else []
 
-    def save(self, key, rows, revision):
+    def save(self, key, rows, revision, asked):
         with self.db.write() as conn:
             self.db.upsert_cache_entries_in(conn, ROWS, {key: rows})
-            self.db.upsert_cache_entries_in(conn, INDEX, {key: [revision, time.time()]})
+            self.db.upsert_cache_entries_in(conn, INDEX, {key: [revision, asked]})
+
+    def saved(self, target, series_ids):
+        """{series id: (rows, revision, when Sonarr was asked)} of the series read so far. Never asks Sonarr."""
+        keys = {self.key(target, sid): sid for sid in series_ids}
+        with self.db.read() as conn:
+            index = self.db.get_cache_entries_in(conn, INDEX, list(keys))
+            rows = self.db.get_cache_entries_in(conn, ROWS, list(keys))
+        return {sid: (rows[key], *index[key]) for key, sid in keys.items() if key in rows and key in index}
 
     async def read(self, target, series_id, *, refresh=False):
         key = self.key(target, series_id)
@@ -88,10 +103,12 @@ class Episodes:
                 if saved is not None:
                     return saved
             revision = self.library[key][2] if key in self.library else None
+            asked = time.time()
             rows = await asyncio.to_thread(self.fetch, target, series_id)
-            await asyncio.to_thread(self.save, key, rows, revision)
+            await asyncio.to_thread(self.save, key, rows, revision, asked)
             self.quality[key] = (revision, self.disk_heights(rows))
             self.new.discard(key)
+            self.failed.pop(key, None)
             return rows
 
     async def refresh(self):
@@ -119,10 +136,32 @@ class Episodes:
         for key in [*due, *(key for _, key in sorted(overdue)[:DAILY_BATCH])]:
             if key in self.library:
                 target, series_id, _ = self.library[key]
+                if not self.connected(target):
+                    return
                 try:
                     await self.read(target, series_id, refresh=key in index)
                 except Exception as exc:
                     LOG.warning("Keeping cached episodes after %s", type(exc).__name__)
+        await self.backfill(index.keys() | due)
+
+    async def backfill(self, tried):
+        """Read the next series with no saved episodes, in the library's order. What is saved is the progress, so a
+        restart goes on from there. A newer library ends the round, so its changed series never wait for the rest."""
+        library, now = self.library, time.time()
+        unread = [key for key in library if key not in tried and now - self.failed.get(key, 0) >= RETRY_SECONDS]
+        unread.sort(key=lambda key: self.failed.get(key, 0))  # the ones that failed go last
+        failures = 0
+        for key in unread[:BACKFILL_BATCH]:
+            target, series_id, _ = library[key]
+            if self.library is not library or failures == GIVE_UP_AFTER or not self.connected(target):
+                return
+            try:
+                await self.read(target, series_id)
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                self.failed[key] = time.time()
+                LOG.warning("Could not read the episodes of Sonarr series %s (%s)", series_id, type(exc).__name__)
 
     async def sync(self):
         while True:

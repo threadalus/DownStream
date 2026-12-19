@@ -357,6 +357,7 @@ def test_episode_disclosure_motion_and_focus(
 ):
     server = downstream(configured(tmp_path))
     server.log_in(screen)
+    server.episodes_read(screen)
     screen.emulate_media(reduced_motion=motion)
     screen.goto(f"{server.url}/#/{route}")
     toggle = screen.locator(selector)
@@ -774,6 +775,7 @@ def test_downloads_live_tracks_idle_collapse_history_filters_and_job_controls(do
 def test_catchup_toggle_stays_in_place_and_leaves_space_for_the_title(downstream, tmp_path, screen: Page, motion):
     server = downstream(configured(tmp_path))
     server.log_in(screen)
+    server.episodes_read(screen)
     screen.emulate_media(reduced_motion=motion)
     screen.goto(f"{server.url}/#/downloads/catchup")
     card = screen.get_by_role("region", name="Harbor Lights")
@@ -815,6 +817,7 @@ def test_catchup_cards_collapsed_by_default_with_expand_and_select_all(downstrea
     cfg["series"][900002] = {"service": "ATVP", "title": SERIES[1][3]}
     server = downstream(cfg)
     server.log_in(page)
+    server.episodes_read(page)
     page.goto(f"{server.url}/#/downloads/catchup")
     card = page.get_by_role("region", name="The Long Field")
     expect(card).to_be_visible()

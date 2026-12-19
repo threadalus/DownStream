@@ -106,6 +106,8 @@ def test_desktop_selection_bar_matches_page(downstream, tmp_path, page: Page, sc
     server.log_in(page)
     if route == "upgrades":
         checked(server, page)
+    else:
+        server.episodes_read(page)
     page.goto(f"{server.url}/#/downloads/{route}")
     expect(page.get_by_role("heading", name="Harbor Lights")).to_be_visible()
     bar = page.get_by_role("toolbar", name="Selection")
@@ -154,6 +156,7 @@ def test_navigation_artwork_controls_and_badges(downstream, tmp_path, page: Page
     server.sonarr.changed[1] = {"images": images}
     server.sonarr.changed[2] = {"images": images, "monitored": False}
     server.log_in(page)
+    server.episodes_read(page)
     page.goto(f"{server.url}/#/downloads/catchup")
     display(page, scheme, reduce=reduce, more=more)
     assert_material(paint(page.get_by_role("toolbar", name="Selection")), opaque=reduce)
