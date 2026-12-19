@@ -755,6 +755,14 @@ class StanSession:
             generation_at_entry = self._generation
         if renewal_due is None:
             renewal_due = self.renewal_due(state)
+
+        def superseded_result() -> bool | None:
+            with self.lock:
+                if self._generation == generation_at_entry:
+                    return None
+                current_value = self._state.session_value
+                return bool(current_value and current_value != token)
+
         if verify_session and not renewal_due:
             if not endpoints_loaded:
                 self._load_endpoints()
@@ -764,12 +772,11 @@ class StanSession:
             client_id = require_string(state.get("clientId"), "stored client id")
             device_id = require_string(state.get("deviceID"), "stored device id")
             denied = self._paired_session_denied(token, client_id)
-            with self.lock:
-                if self._generation != generation_at_entry:
-                    # A newer transition (e.g. cookie fallback) landed
-                    # during the probe; do not overwrite it with this
-                    # stale paired state.
-                    return False
+            superseded = superseded_result()
+            if superseded is not None:
+                # A newer transition (e.g. cookie fallback) landed during
+                # the probe; do not overwrite it with this stale state.
+                return superseded
             if denied:
                 if emit_rejected:
                     self._lifecycle.session_rejected("pairing")
@@ -807,11 +814,11 @@ class StanSession:
                 # concurrency service can tell. A token it still honours is
                 # adopted unchanged below; its renewal is retried next run.
                 denied = self._paired_session_denied(token, client_id)
-                with self.lock:
-                    if self._generation != generation_at_entry:
-                        # A newer transition landed during the probe; do
-                        # not overwrite it with this stale paired state.
-                        return False
+                superseded = superseded_result()
+                if superseded is not None:
+                    # A newer transition landed during the probe; do not
+                    # overwrite it with this stale paired state.
+                    return superseded
                 if denied:
                     if emit_rejected:
                         self._lifecycle.session_rejected("pairing")
@@ -828,6 +835,11 @@ class StanSession:
             else:
                 renewed = True
             if renewed:
+                superseded = superseded_result()
+                if superseded is not None:
+                    # A newer transition landed during renewal; do not
+                    # persist or adopt the renewal over it.
+                    return superseded
                 state.pop("rejected", None)
                 if state.get("profileId") == "":
                     self.require_usable_paired_token(state["jwToken"])
