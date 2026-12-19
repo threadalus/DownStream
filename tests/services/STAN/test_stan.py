@@ -7713,6 +7713,33 @@ def test_a_second_sign_in_that_adopts_the_session_during_the_check_is_paired_ove
     assert instance._auth.snapshot.session_value == paired
 
 
+def test_sign_in_renews_a_due_session_without_checking_it(tmp_path: Path) -> None:
+    renewed = encoded_session(int(time.time()) + 3600)
+    write_paired_state(tmp_path / "stan-session.json", encoded_session(int(time.time()) + 30))
+    renewal = StubResponse({"jwToken": renewed})
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), renewal, probe_healthy()])
+
+    instance.authenticate(None, None)
+
+    assert checks_sent(instance) == []
+    assert instance._auth.snapshot.session_value == renewed
+
+
+def test_sign_in_pairs_over_a_rejected_session_without_checking_it(tmp_path: Path, monkeypatch: Any) -> None:
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, encoded_session(int(time.time()) + 86400))
+    state = json.loads(session_file.read_text(encoding="utf-8"))
+    session_file.write_text(json.dumps({**state, "rejected": True}), encoding="utf-8")
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), probe_healthy()])
+    pairings: list[bool] = []
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pairings.append(True))
+
+    instance.authenticate(None, None)
+
+    assert checks_sent(instance) == []
+    assert pairings == [True]
+
+
 @pytest.mark.parametrize("released", [True, False], ids=["released", "kept"])
 def test_sign_in_waits_for_a_run_that_locked_the_session_during_the_check(
     tmp_path: Path, monkeypatch: Any, released: bool
