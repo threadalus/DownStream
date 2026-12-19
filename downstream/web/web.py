@@ -11904,7 +11904,10 @@ def refresh_service_lists(now: datetime) -> int:
                     partial=partial,
                 )
                 # when every season asked failed, only those now remote are saved: the rest are asked again next hour
-                answered = {k: partial.get(k) for k, v in outcomes.items() if qualities is not None or v == "remote"}
+                # a season that failed beside one that didn't keeps what it has
+                answered = {
+                    k: (qualities or {}).get(k) for k, v in outcomes.items() if qualities is not None or v == "remote"
+                }
                 if whole and qualities is not None:
                     keep_service_list(
                         tvdb,

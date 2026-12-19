@@ -829,6 +829,20 @@ def test_an_option_changed_for_a_source_that_is_down_is_asked_though_the_page_as
     assert app.hourly_pass(2) == []
 
 
+def test_a_season_that_fails_when_its_source_is_back_keeps_the_quality_it_has(install):
+    app = install(MULTI)
+    app.heights = {"STAN": 2160, "NF": 1080}
+    app.hourly_pass()
+    app.down = {"STAN listing"}
+    app.sync_lists()
+    app.options("service defaults", {"--profile": "second"})
+    app.ask_page()
+    assert app.winners() == {"1": "NF 1080", "2": "NF 1080"}
+    app.down = {"STAN S01E01", "NF S01E01"}
+    app.hourly_pass(1)
+    assert app.winners() == {"1": "NF 1080", "2": "STAN 2160"}
+
+
 def test_asking_for_one_season_again_leaves_the_others_to_their_weekly_check(install):
     app = install({"sources": [*MULTI["sources"], {"service": "BINGE", "title": "binge-show"}]})
     app.heights = {"STAN": 1080, "NF": 2160, "BINGE": 720}
@@ -903,7 +917,7 @@ def test_a_season_now_remote_loses_its_quality_though_every_other_season_fails(
     app.down = {"STAN"}
     assert app.hourly_pass(WEEK) == ["STAN S01E01"]
     assert app.seasons() == {"1": "1080"}
-    assert app.row().get("qualities_checked") in (None, checked)  # the pass is not complete
+    assert app.row()["qualities_checked"] == checked  # the pass is not complete
     assert app.hourly_pass(WEEK + 1) == ["STAN S01E01"]  # so it is asked again the next hour
     app.down, app.height = set(), 2160
     assert app.hourly_pass(WEEK + 2) == ["STAN S01E01"]
