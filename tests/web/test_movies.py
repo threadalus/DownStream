@@ -1859,9 +1859,11 @@ def test_the_plain_entry_of_a_film_written_twice_counts_everywhere(page, quoted_
         write(films)
         made = (await (await browser.post("/api/backup", headers=PAGE, json=password)).json())["text"]
         assert "hunter2" not in made and "other" not in made
-        restored = await browser.post("/api/restore", headers=PAGE, json={**password, "text": made})
-        assert restored.status == 200, await restored.text()
-        assert web.read_config()["movies"] == {603: plain}
+        for existing in (films, {quoted: plain}):  # the credentials come from the file that is there
+            write(existing)
+            restored = await browser.post("/api/restore", headers=PAGE, json={**password, "text": made})
+            assert restored.status == 200, await restored.text()
+            assert web.read_config()["movies"] == {603: plain}
 
     run(steps)
 
