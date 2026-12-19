@@ -7330,6 +7330,30 @@ def test_auth_only_sign_in_fails_on_unexpected_probe_error(tmp_path: Path, monke
         instance.authenticate(cookie_jar(cookie_value), None)
 
 
+def test_auth_only_sign_in_aborts_adoption_when_a_transition_lands_during_the_probe(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints())])
+
+    def probe_during_transition(token: str, client_id: str) -> bool:
+        instance._auth.begin_session_transition()
+        return False
+
+    monkeypatch.setattr(instance._auth, "_paired_session_denied", probe_during_transition)
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: None)
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    # The mid-probe transition owns the session now: the stale paired state
+    # is neither adopted nor marked rejected on disk.
+    assert instance._auth.snapshot.session_value != paired
+    assert json.loads(session_file.read_text(encoding="utf-8")).get("rejected") is not True
+
+
 def test_auth_only_sign_in_starts_pairing_when_only_cookies_exist_and_session_file_configured(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

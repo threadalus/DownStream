@@ -751,6 +751,8 @@ class StanSession:
             return False
         token = require_string(state.get("jwToken"), "stored session token")
         renewed = False
+        with self.lock:
+            generation_at_entry = self._generation
         if renewal_due is None:
             renewal_due = self.renewal_due(state)
         if verify_session and not renewal_due:
@@ -761,7 +763,14 @@ class StanSession:
                 profile_id = ""
             client_id = require_string(state.get("clientId"), "stored client id")
             device_id = require_string(state.get("deviceID"), "stored device id")
-            if self._paired_session_denied(token, client_id):
+            denied = self._paired_session_denied(token, client_id)
+            with self.lock:
+                if self._generation != generation_at_entry:
+                    # A newer transition (e.g. cookie fallback) landed
+                    # during the probe; do not overwrite it with this
+                    # stale paired state.
+                    return False
+            if denied:
                 if emit_rejected:
                     self._lifecycle.session_rejected("pairing")
                 self.mark_stored_session_rejected(
@@ -797,7 +806,13 @@ class StanSession:
                 # a denial alone is not evidence of revocation: only the
                 # concurrency service can tell. A token it still honours is
                 # adopted unchanged below; its renewal is retried next run.
-                if self._paired_session_denied(token, client_id):
+                denied = self._paired_session_denied(token, client_id)
+                with self.lock:
+                    if self._generation != generation_at_entry:
+                        # A newer transition landed during the probe; do
+                        # not overwrite it with this stale paired state.
+                        return False
+                if denied:
                     if emit_rejected:
                         self._lifecycle.session_rejected("pairing")
                     self.mark_stored_session_rejected(
