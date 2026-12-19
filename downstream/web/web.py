@@ -16644,12 +16644,16 @@ def session_value(auth: dict) -> str:
 
 
 def read_session(value: str) -> tuple[int, str, str] | None:
-    """(expires, what was signed, signature) of "expires.nonce.signature", or of the older "expires.signature"."""
+    """(expires, what was signed, signature) of "expires.nonce.signature", or of the older "expires.signature".
+    None for anything else: a cookie that can't be read counts as none."""
     signed, _, signature = value.rpartition(".")
     expires = signed.partition(".")[0]
-    if not (expires.isascii() and expires.isdigit() and signature):
+    if not (value.isascii() and expires.isdigit() and signature):  # raw bytes fail in encode()
         return None
-    return int(expires), signed, signature
+    try:
+        return int(expires), signed, signature
+    except ValueError:  # int() refuses thousands of digits
+        return None
 
 
 def from_proxy(request) -> bool:

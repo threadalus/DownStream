@@ -5908,6 +5908,68 @@ def test_a_session_cookie_with_a_non_ascii_digit_is_refused_not_a_500(tmp_path, 
     assert status == 200 and session["logged_in"] is False  # refused, not a 500, and not let in
 
 
+async def raw_answer(server, method, path, cookie, body=b""):
+    """(status, head, body) with the session cookie sent as raw bytes: aiohttp's client can't send bytes that aren't text."""
+    reader, writer = await asyncio.open_connection(server.host, server.port)
+    head = f"{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-DownStream: 1\r\nContent-Length: {len(body)}"
+    writer.write(head.encode() + b"\r\nCookie: downloader_session=" + cookie + b"\r\n\r\n" + body)
+    answer_head, _, answer = (await reader.read()).partition(b"\r\n\r\n")
+    writer.close()
+    return int(answer_head.split()[1]), answer_head.decode(), answer
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(b"9" * 5000 + b".NONCE.SIGNATURE", id="expiry too long"),
+        pytest.param(b"9" * 5000 + b".SIGNATURE", id="expiry too long, old format"),
+        pytest.param(b"0" * 5000 + b"EXPIRES.NONCE.SIGNATURE", id="expiry padded with zeros"),
+        pytest.param(b"EXPIRES.NONCE.\xff\xfe", id="signature not text"),
+        pytest.param(b"EXPIRES.\xff.SIGNATURE", id="nonce not text"),
+        pytest.param(b"\xff.NONCE.SIGNATURE", id="expiry not text"),
+        pytest.param(b"EXPIRES.NONCE.SIGNATURE; downloader_session=EXPIRES.NONCE.\xff", id="a valid one before it"),
+        pytest.param(b'"EXPIRES.\\000.SIGNATURE"', id="quoted NUL"),
+        pytest.param("\u0663\u0663.NONCE.SIGNATURE".encode(), id="Arabic digits"),
+        pytest.param(b"-EXPIRES.NONCE.SIGNATURE", id="negative expiry"),
+        pytest.param(b"9" * 4000 + b".NONCE.SIGNATURE", id="huge expiry"),
+        pytest.param(b"EXPIRES.NONCE." + b"a" * 7000, id="long signature"),
+        pytest.param(b"EXPIRES.NONCE.", id="no signature"),
+        pytest.param(b".NONCE.SIGNATURE", id="no expiry"),
+        pytest.param(b"EXPIRES..SIGNATURE", id="empty nonce"),
+        pytest.param(b"EXPIRES.NONCE.SIGNATURE.SIGNATURE", id="four parts"),
+        pytest.param(b"SIGNATURE", id="one part"),
+        pytest.param(b"", id="empty"),
+    ],
+)
+def test_a_session_cookie_that_cannot_be_read_counts_as_signed_out(tmp_path, monkeypatch, bad):
+    # #630: an expiry int() refuses, or bytes that aren't text, made every route answer 500
+    from aiohttp.test_utils import TestServer
+
+    web, valid = signed_in_web(tmp_path, monkeypatch)
+    for name, part in zip((b"EXPIRES", b"NONCE", b"SIGNATURE"), valid.encode().split(b"."), strict=True):
+        bad = bad.replace(name, part)
+
+    async def go():
+        async with TestServer(web.build_app(register_loops=False)) as server:
+            status, _, page = await raw_answer(server, "GET", "/api/session", bad)
+            assert status == 200 and json.loads(page)["logged_in"] is False
+            assert page == (await raw_answer(server, "GET", "/api/session", b""))[2]  # as without a cookie
+            for path in ("/api/status", "/api/inbox"):
+                status, _, text = await raw_answer(server, "GET", path, bad)
+                assert (status, text) == (401, b"Sign in first")
+
+            status, head, text = await raw_answer(server, "POST", "/api/logout", bad)
+            assert (status, json.loads(text)) == (200, {"logged_in": False})
+            assert "downloader_session=" in head and "Max-Age=0" in head
+            assert not web.LOGGED_OUT_FILE.exists()
+
+            status, head, _ = await raw_answer(server, "POST", "/api/login", bad, b'{"password": "made-up-password"}')
+            replaced = re.search(r"downloader_session=([^;]+)", head).group(1).encode()
+            assert status == 200 and (await raw_answer(server, "GET", "/api/inbox", replaced))[0] == 200
+
+    asyncio.run(go())
+
+
 def test_two_sessions_made_in_the_same_second_log_out_separately(tmp_path, monkeypatch):
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
