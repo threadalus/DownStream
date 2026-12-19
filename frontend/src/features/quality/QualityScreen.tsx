@@ -1,3 +1,4 @@
+import { CancelledError } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import {
   useCallback,
@@ -11,6 +12,7 @@ import {
 import { isManaged } from '../series/seriesHelpers';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
+import { stateQueryOptions, type StatePayload } from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -706,10 +708,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const runtime = useAppRuntime();
   const navigate = useNavigate();
   const { state: appState } = useAppState();
-  const appStateRef = useRef(appState);
-  useEffect(() => {
-    appStateRef.current = appState;
-  }, [appState]);
   const baseId = useId();
 
   const [loading, setLoading] = useState(true);
@@ -763,18 +761,21 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
 
   useEffect(() => {
     let cancelled = false;
+    // 'static' takes the state already here, else joins the read useAppState has started.
+    const readState = (): Promise<StatePayload | null> =>
+      runtime.queryClient
+        .query({
+          ...stateQueryOptions(runtime.http),
+          queryFn: ({ signal }) => runtime.fetchState(signal),
+          staleTime: 'static',
+        })
+        .catch((caught: unknown) =>
+          // A cancelled read says nothing about the state: wait for the one that replaces it.
+          caught instanceof CancelledError && !cancelled ? readState() : null,
+        );
     void Promise.all([
       runtime.http.request<UiConfigResponse>('/api/ui/config'),
-      appStateRef.current
-        ? Promise.resolve(appStateRef.current)
-        : runtime.http
-            .request<{
-              config?: QualityConfig;
-              series?: SeriesItem[];
-              services?: string[];
-              service_names?: Record<string, string>;
-            }>('/api/state')
-            .catch(() => null),
+      readState(),
       profiles || Boolean(ladder) || Boolean(preset)
         ? runtime.http.request<TemplatesPayload>('/api/profiles/preview', {
             method: 'POST',
