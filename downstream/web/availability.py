@@ -1111,7 +1111,8 @@ _SEASON_NUMBER = re.compile(r"\d{1,9}")
 # The types the probe writes for each cached field that winners and the view read. Other fields pass through.
 _TRACK: dict[str, Any] = {
     **dict.fromkeys(("height", "width", "bitrate"), _number),
-    **dict.fromkeys(("codec", "range", "language"), _text),
+    **dict.fromkeys(("codec", "range", "language", "name"), _text),
+    "data": {"audio_variant": _flag},
     **dict.fromkeys(("atmos", "is_original", "is_original_lang", "descriptive", "hdr10_base", "hdr10plus"), _flag),
     **dict.fromkeys(("forced", "sdh", "cc"), _flag),
     "channels": lambda value: _number(value) or (isinstance(value, str) and bool(_CHANNELS.fullmatch(value))),
