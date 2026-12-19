@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from downstream.downloader.core import binaries
-from downstream.downloader.core.utils.redact import no_credentials, redact_text
+from downstream.downloader.core.utils.redact import redact_text
 
 log = logging.getLogger("services")
 
@@ -436,24 +436,31 @@ def stage_service_repo(
 
 def _fast_forwards(url: str, branch: str | None, staged: Path, sha: str, dest: Path, live_head: str) -> bool:
     """Whether ``sha`` descends from ``live_head``. Logs why not, without Git's own text: it can hold the URL's secrets."""
-    # from the URL, as dest.name starts at the last @, even one inside a query; a quote or < ends what is redacted
-    name = re.split(r"[\s\"<>\\?#&]", slug(no_credentials(url)), maxsplit=1)[0]
+    # named by the live copy's services, as any part of the URL, or of the folder named after it, can be a secret
+    try:
+        tags = service_tags(dest)
+    except OSError:
+        tags = []  # validation reads the same files next, and raises
+    # the repo chose these names, so repr() escapes a line break or a terminal code in them
+    listed = ", ".join(repr(tag)[1:-1][:40] for tag in tags[:5])
+    more = f" and {len(tags) - 5} more" if len(tags) > 5 else ""
+    commit = live_head[:12]
+    name = f"the service repo with {listed}{more} (at {commit})" if tags else f"the service repo at {commit}"
     try:
         if _descends(url, branch, staged, sha, dest, live_head):
             return True
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.warning(
-            "could not check the history of service repo %s, using existing copy until the next refresh: %s",
+            "could not check the history of %s, using existing copy until the next refresh: %s",
             name,
             stderr_text(e, dest) if isinstance(e, subprocess.TimeoutExpired) else "git could not read it",
         )
         return False
     log.warning(
-        "did not update service repo %s, using existing copy: upstream commit %s does not descend from %s, the one in use"
+        "did not update %s, using existing copy: upstream commit %s does not descend from the one in use"
         " (set services_repo_force to move to it and discard local changes)",
         name,
         sha[:12],
-        live_head[:12],
     )
     return False
 
@@ -694,6 +701,11 @@ def head_of(dest: Path, ref: str) -> str | None:
     except subprocess.TimeoutExpired:
         return None
     return r.stdout.decode(errors="ignore").strip() if r.returncode == 0 else None
+
+
+def service_tags(dest: Path) -> list[str]:
+    """The tag of every service in the clone at ``dest``."""
+    return sorted({p.parent.stem for p in dest.glob("*/__init__.py") if not p.parent.stem.startswith("_")})
 
 
 def local_dirty_services(dest: Path) -> list[str]:

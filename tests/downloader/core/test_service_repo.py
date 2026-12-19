@@ -1103,7 +1103,8 @@ def test_rewritten_upstream_keeps_the_live_copy(upstream, caplog, rewrite):
     staging = service_repo.StagedServiceRepos()
     staging.stage([upstream.spec], data_dir=upstream.data)
     [warning] = warnings_in(caplog)
-    assert REFUSED in warning and dest.name in warning and "services_repo_force" in warning
+    assert REFUSED in warning and f"EXAMPLE (at {old[:12]})" in warning and "services_repo_force" in warning
+    assert dest.name not in warning
     assert_live_copy_stays(upstream, staging, before, old)
 
     caplog.clear()
@@ -1307,7 +1308,7 @@ def test_a_check_that_cannot_finish_keeps_the_live_copy(upstream, caplog, monkey
     staging = service_repo.StagedServiceRepos()
     staging.stage([upstream.spec], data_dir=upstream.data)
     [warning] = warnings_in(caplog)
-    assert UNCHECKED in warning and dest.name in warning
+    assert UNCHECKED in warning and f"EXAMPLE (at {old[:12]})" in warning and dest.name not in warning
     assert REFUSED not in warning and "services_repo_force" not in warning
     assert_live_copy_stays(upstream, staging, before, old)
 
@@ -1364,12 +1365,17 @@ def test_a_check_with_no_room_for_the_history_keeps_the_live_copy(upstream, capl
         "https://git.invalid/o/svc.git?mail=u@d.test&k=hunter2",
         "https://git.invalid/o/svc.git?k=a@hunter2",
         'https://git.invalid/o/svc.git?k=a"hunter2',
+        # the addresses #244 was parked for; the fifth, in DownStream's own folder, is in test_service_repo_credentials.py
+        'https://git.invalid/o/svc.git?k=a"b@hunter2',
+        "https://git.invalid/o/svc.git;jsessionid=hunter2",
+        "ssh://hunter2?tail@git.invalid/o/svc.git",
+        "file:///srv/my repos/my svc.git",
     ],
 )
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_new_warnings_hide_the_credentials_of_the_url(upstream, caplog, monkeypatch, url, fails):
     set_git_config(monkeypatch, f"url.{upstream.spec}.insteadOf", url)
-    spec = f"{url}@main"
+    spec = f"{url}@main" if url.startswith("https://") else url  # the other two can't name a branch
     dest = upstream.base / service_repo.parse_spec(spec)[2]
     service_repo.shallow_clone(url, "main", dest)
     old = service_repo.head(dest)
@@ -1387,7 +1393,8 @@ def test_the_new_warnings_hide_the_credentials_of_the_url(upstream, caplog, monk
     finish_reload(staging)
     assert service_repo.head(dest) == old
     [warning] = warnings_in(caplog)
-    assert (UNCHECKED if fails else REFUSED) in warning and "git.invalid__o__svc" in warning
+    assert (UNCHECKED if fails else REFUSED) in warning and f"EXAMPLE (at {old[:12]})" in warning
+    assert not any(part in warning for part in (url, dest.name, "git.invalid", "svc"))
     assert not any(secret in caplog.text for secret in ("hunter2", "ter2", "bob"))
 
 
