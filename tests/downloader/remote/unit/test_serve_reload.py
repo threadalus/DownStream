@@ -7,6 +7,7 @@ import base64
 import importlib
 import logging
 import os
+import shutil
 import sys
 import threading
 import uuid
@@ -28,6 +29,7 @@ from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.events import bus
 from downstream.downloader.core.api.auth_policy import dashboard_authentication
+from downstream.downloader.core.api.request_cache import key_namespace
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.api.session_store import SessionStore
 from downstream.downloader.core.api.stats import stats
@@ -702,6 +704,100 @@ async def test_a_request_skips_a_root_it_cannot_read(
     assert not any("987654321" in warning for warning in warnings)
 
 
+def _identity_file(root: Path, api_key: str) -> Path:
+    return _cache_file(root, f"_identity/{key_namespace(api_key)}/EXAMPLE", "device", "987654321")
+
+
+@pytest.fixture
+def evict(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Callable[..., list[str]]:
+    """Run the background clean-up of removed API keys to its end, without an error, and return its warnings."""
+
+    def run(*args: object, **kwargs: object) -> list[str]:
+        errors: list[threading.ExceptHookArgs] = []
+        monkeypatch.setattr(threading, "excepthook", errors.append)
+        running_before = set(threading.enumerate())
+        with caplog.at_level(logging.WARNING):
+            server_runtime._evict_identity_cache_off_loop(*args, **kwargs)  # type: ignore[arg-type]
+            for thread in set(threading.enumerate()) - running_before:
+                thread.join(5)
+                assert not thread.is_alive()
+        assert [error.exc_value for error in errors] == []
+        return [record.getMessage() for record in caplog.records]
+
+    return run
+
+
+@needs_permissions
+@pytest.mark.parametrize("unreadable", ["a", "a/_identity", "b", "b/_identity"])
+def test_removed_keys_lose_their_files_under_every_root_the_server_can_read(
+    evict: Callable[..., list[str]], tmp_path: Path, unreadable: str
+) -> None:
+    roots = [tmp_path / name for name in "ab"]  # a reload moved the cache from a, and b is live
+    removed = [_identity_file(root, key) for root in roots for key in ("gone", "gone too")]
+    kept = [_identity_file(root, "kept") for root in roots]
+    kept += [
+        _cache_file(root, f"{tag}/k/s/EXAMPLE", "login", "1") for root in roots for tag in ("_requests", "_sessions")
+    ]
+    blocked = tmp_path / unreadable
+
+    blocked.chmod(0)
+    try:
+        warnings = evict(["gone", "gone too"], cache_roots=roots)
+    finally:
+        blocked.chmod(0o700)
+
+    assert [path for path in removed if path.exists()] == [path for path in removed if path.is_relative_to(blocked)]
+    assert all(path.exists() for path in kept)
+    assert len(warnings) == 1
+    assert str(blocked) in warnings[0]
+    assert "Permission denied" in warnings[0]
+    assert "gone" not in warnings[0] and "987654321" not in warnings[0]
+
+
+@pytest.mark.parametrize("added_back", ["the key being cleaned", "the next key"])
+def test_a_key_added_back_during_the_clean_up_keeps_the_files_not_yet_removed(
+    evict: Callable[..., list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, added_back: str
+) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    names = {key_namespace(key): key for key in ("one", "two")}
+    files = {(root, key): _identity_file(root, key) for root in (a, b) for key in names.values()}
+    users: set[str] = set()
+    cleaned: list[str] = []
+    rmtree = shutil.rmtree
+
+    def rmtree_then_add_back(path: Path) -> None:
+        rmtree(path)
+        cleaned.append(names[path.name])
+        if not users:
+            users.update(cleaned if added_back == "the key being cleaned" else set(names.values()) - set(cleaned))
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree_then_add_back)
+    assert evict(names.values(), cache_roots=(a, b), is_revoked=lambda key: key not in users) == []
+
+    (back,) = users
+    (other,) = set(names.values()) - users
+    expected = {(b, back)} if added_back == "the key being cleaned" else {(a, back), (b, back)}
+    assert {place for place, path in files.items() if path.exists()} == expected
+    assert cleaned.count(other) == 2
+
+
+def test_a_root_that_vanishes_during_the_clean_up_does_not_stop_it(
+    evict: Callable[..., list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    files = [_identity_file(root, "gone") for root in (a, b)]
+    rmtree = shutil.rmtree
+
+    def vanish_first(path: Path) -> None:
+        if a.exists():
+            rmtree(a)
+        rmtree(path)
+
+    monkeypatch.setattr(shutil, "rmtree", vanish_first)
+    assert evict(["gone"], cache_roots=(tmp_path / "missing", a, b)) == []
+    assert not any(path.exists() for path in files)
+
+
 def test_reload_with_a_limit_changes_the_job_share_only(running: tuple[web.Application, Path]) -> None:
     app, path = running
     _write(path, users={"old": {"devices": ["dev"]}}, global_speed_limit="6M")
@@ -737,7 +833,6 @@ def test_autoreview_r1_reload_and_runtime_edge_cases(
     """Regression coverage for Candidate 2 autoreview R1 findings (validation, topology, cache move, CWD precedence)."""
     import time
 
-    from downstream.downloader.core.api.request_cache import key_namespace
     from downstream.downloader.core.server_runtime import (
         ServerRuntime,
         ServerRuntimeOptions,

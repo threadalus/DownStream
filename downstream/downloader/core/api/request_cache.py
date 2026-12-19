@@ -8,7 +8,6 @@ import functools
 import hashlib
 import logging
 import os
-import shutil
 import uuid
 import zlib
 from collections.abc import Iterable
@@ -43,26 +42,6 @@ def api_key_namespace(policy: KeyPolicy | None) -> str:
 def key_namespace(api_key: str) -> str:
     """The PBKDF2 behind :func:`api_key_namespace`, kept per key: 100k rounds cost about 20 ms a call."""
     return hashlib.pbkdf2_hmac("sha256", api_key.encode(), b"downstream-session-ns", 100_000).hex()[:12]
-
-
-def cleanup_cache_dir(cache_tag: str | None, *, cache_root: Path | None = None) -> None:
-    """Remove a session/request/identity cache directory and empty parents under ``cache_root``."""
-    if not cache_tag:
-        return
-    base_dir = Path(cache_root) if cache_root is not None else config.directories.cache
-    cache_dir = base_dir / cache_tag
-    if cache_dir.is_dir():
-        try:
-            shutil.rmtree(cache_dir)
-        except Exception as e:
-            log.warning(f"Failed to remove session cache {cache_dir}: {e}")
-    for parent in cache_dir.parents:
-        if parent == base_dir:
-            break
-        try:
-            parent.rmdir()
-        except OSError:
-            break
 
 
 def write_client_cache(cache_data: Any, cache_tag: str, *, cache_root: Path | None = None) -> None:
@@ -160,11 +139,18 @@ def warn_no_identity_cache(service: str) -> None:
 
 
 def drop_identity_cache(api_keys: Iterable[str], *, cache_root: Path | None = None) -> None:
-    """Delete the identity cache directories of API keys the server no longer has."""
-    base_dir = Path(cache_root) if cache_root is not None else config.directories.cache
-    if (base_dir / "_identity").is_dir():
-        for api_key in api_keys:
-            cleanup_cache_dir(f"_identity/{key_namespace(api_key)}", cache_root=base_dir)
+    """Delete the identity cache directories of API keys the server no longer has, or warn that it can't read them."""
+    base_dir = Path(cache_root if cache_root is not None else config.directories.cache)
+    identity_dir = base_dir / "_identity"
+    try:
+        os.listdir(identity_dir)  # Python 3.14's is_dir() hides the error of a directory it cannot read
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        log.warning(f"Skipping identity cache {identity_dir}: {e}")
+        return
+    for api_key in api_keys:
+        SessionStore.cleanup_cache_dir(f"_identity/{key_namespace(api_key)}", cache_roots=[base_dir])
 
 
 class RequestCache:
