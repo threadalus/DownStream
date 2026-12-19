@@ -7326,7 +7326,7 @@ def test_auth_only_sign_in_fails_on_unexpected_probe_error(tmp_path: Path, monke
         lambda: pytest.fail("an inconclusive probe must not re-pair"),
     )
 
-    with pytest.raises(ValueError, match="paired session check failed"):
+    with pytest.raises(ValueError, match="paired check failed"):
         instance.authenticate(cookie_jar(cookie_value), None)
 
 

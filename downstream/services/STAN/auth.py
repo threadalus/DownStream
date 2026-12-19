@@ -866,7 +866,7 @@ class StanSession:
             "POST",
             f"{concurrency_url}/streams",
             service="Stan",
-            operation="paired session check",
+            operation="paired check",
             raise_on_outage=True,
             data={
                 "jwToken": token,
@@ -895,7 +895,7 @@ class StanSession:
             # streams are busy: that says nothing about session health.
             return False
         if response.status_code >= 400:
-            raise ValueError("Stan paired session check failed; check account access")
+            raise ValueError("Stan paired check failed; check account access")
         # Programme "1" unexpectedly allocated: release the lock best-effort,
         # with the same parameters and token header StreamLease sends.
         try:
@@ -908,7 +908,7 @@ class StanSession:
                     "DELETE",
                     f"{concurrency_url}/unlock",
                     service="Stan",
-                    operation="paired session check release",
+                    operation="paired check release",
                     params={
                         "form": "json",
                         "schema": "1.0",
@@ -924,10 +924,10 @@ class StanSession:
                 )
                 if unlock.status_code >= 400:
                     logging.getLogger("STAN").warning(
-                        "Stan paired session check could not release its probe lock (HTTP %s)", unlock.status_code
+                        "Stan paired check could not release its probe lock (HTTP %s)", unlock.status_code
                     )
         except (ValueError, ProviderRequestError, requests.RequestException):
-            logging.getLogger("STAN").warning("Stan paired session check could not release its probe lock")
+            logging.getLogger("STAN").warning("Stan paired check could not release its probe lock")
         return False
 
     def adopt_paired_session(
