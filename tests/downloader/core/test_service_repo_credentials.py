@@ -596,6 +596,10 @@ def test_text_that_could_hold_a_secret_folder_name_is_hidden():
     spec = "https://example.com/t/madeup/x/repo.git"
     name = service_repo.parse_spec(spec)[2]
     assert service_repo.may_name_folder(f"bad suffix {Path(name).suffix}", Path(name), spec)
+    spec = "https://example.com/x/repo.git?token=выдуманный"
+    name = service_repo.parse_spec(spec)[2]
+    for text in ("the value выдуманный", json.dumps(name)):
+        assert service_repo.may_name_folder(text, Path(name), spec), text
     for text in ("the value madeup", "/data/madeup", "bad token"):
         assert service_repo.may_name_folder(text, Path(service_repo.parse_spec(HIDDEN_SPEC)[2]), HIDDEN_SPEC)
 

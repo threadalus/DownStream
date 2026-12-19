@@ -202,6 +202,7 @@ def may_name_folder(text: str, dest: Path, address: str) -> bool:
     if all(word in said for word in words):
         return True
     likely = re.search(r"[^\w.-]", dest.name, re.ASCII) or "__" in text or FOLDER_PATH_RE.search(text)
+    words += re.findall(r"[^\W_]+", name)  # with the letters of other alphabets
     return bool(likely) and any(len(word) > 3 and word in said for word in words)
 
 
