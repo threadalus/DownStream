@@ -11,7 +11,7 @@ import os
 import shutil
 import uuid
 import zlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ from downstream.downloader.core.api.sanitize import (
     safe_cache_payload,
     sanitize_log,
 )
+from downstream.downloader.core.api.session_store import CacheRoots, SessionStore
 from downstream.downloader.core.cacher import Cacher, write_cache_file
 from downstream.downloader.core.config import config
 from downstream.downloader.core.remote_protocol import APIErrorCode
@@ -62,17 +63,6 @@ def cleanup_cache_dir(cache_tag: str | None, *, cache_root: Path | None = None) 
             parent.rmdir()
         except OSError:
             break
-
-
-def _cleanup_all(cache_tags: Sequence[str | None]) -> None:
-    for tag in cache_tags:
-        cleanup_cache_dir(tag)
-
-
-async def remove_cache_dirs(cache_tags: Sequence[str | None]) -> None:
-    """Remove temporary cache directories on a worker thread."""
-    if any(cache_tags):
-        await asyncio.to_thread(_cleanup_all, cache_tags)
 
 
 def write_client_cache(cache_data: Any, cache_tag: str, *, cache_root: Path | None = None) -> None:
@@ -183,6 +173,7 @@ class RequestCache:
     def __init__(self) -> None:
         self.tag: str | None = None
         self.client_auth = False
+        self.cache_roots = CacheRoots()
 
     def attach(
         self,
@@ -212,10 +203,10 @@ class RequestCache:
     async def finalize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Return ``payload``, plus the updated ``cache`` for a client that logged in itself."""
         if self.tag and self.client_auth:
-            cache_data = await asyncio.to_thread(collect_cache_files, self.tag)
+            cache_data = await asyncio.to_thread(collect_cache_files, self.tag, cache_roots=self.cache_roots)
             if cache_data:
                 payload["cache"] = cache_data
         return payload
 
     async def cleanup(self) -> None:
-        await remove_cache_dirs([self.tag])
+        await SessionStore.remove_cache_dirs([(self.tag, self.cache_roots)])

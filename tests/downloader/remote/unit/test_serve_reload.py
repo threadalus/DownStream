@@ -30,12 +30,17 @@ from downstream.downloader.core.api.events import bus
 from downstream.downloader.core.api.auth_policy import dashboard_authentication
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.api.session_store import SessionStore
+from downstream.downloader.core.api.stats import stats
 from downstream.downloader.core.config import config
 from downstream.downloader.core.engine import EmbeddedEngine
 
 pytestmark = pytest.mark.unit
 
 LOG = logging.getLogger("serve")
+needs_permissions = pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: -1)() == 0,
+    reason="requires POSIX directory permissions as non-root",
+)
 requests_downloader = importlib.import_module("downstream.downloader.core.downloaders.requests")
 
 
@@ -497,10 +502,7 @@ async def test_no_root_is_missed_when_the_cache_moves_again_as_a_session_ends(
         assert not (root / "_sessions").exists()
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" or getattr(os, "geteuid", lambda: -1)() == 0,
-    reason="requires POSIX directory permissions as non-root",
-)
+@needs_permissions
 @pytest.mark.parametrize("ending", ["close", "expire", "shutdown"])
 async def test_an_unreadable_root_is_skipped_with_a_warning(
     move_cache: Callable[[Path], None], tmp_path: Path, caplog: pytest.LogCaptureFixture, ending: str
@@ -540,6 +542,164 @@ async def test_an_unreadable_root_is_skipped_with_a_warning(
     warnings = [record.getMessage() for record in caplog.records]
     assert len(warnings) == (2 if ending == "close" else 1)  # a close reads the files, then removes them
     assert all(str(b / tag) in warning and "987654321" not in warning for warning in warnings)
+
+
+@pytest.fixture
+def serve_requests(
+    move_cache: Callable[[Path], None], example_service: None, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Callable[[str, str], None]], None]:
+    """Answer list and search requests with a service that runs ``work(title, cache_tag)`` on its worker thread."""
+    monkeypatch.setattr(stats, "mode", "remote_only")
+
+    def serve(work: Callable[[str, str], None]) -> None:
+        def launch(purpose, data, service, title, profile, policy, request_cache):  # type: ignore[no-untyped-def]
+            instance = SimpleNamespace()
+            request_cache.attach(instance, data, service, True, policy)
+
+            def answer() -> list[object]:
+                work(title, instance.cache.service_tag)
+                return []
+
+            instance.get_titles = instance.search = answer
+            return service_launch.Launched(instance, None, None)
+
+        monkeypatch.setattr(service_launch, "launch_served", launch)
+
+    return serve
+
+
+@pytest.mark.parametrize("request_kind", ["list_titles", "search"])
+@pytest.mark.parametrize("moves", ["b", "bc", "ba"])
+async def test_a_request_returns_and_removes_its_files_when_the_cache_moves_during_it(
+    move_cache: Callable[[Path], None],
+    serve_requests: Callable[[Callable[[str, str], None]], None],
+    tmp_path: Path,
+    request_kind: str,
+    moves: str,
+) -> None:
+    roots = {tmp_path / name for name in "a" + moves}
+    others = {
+        _cache_file(root, tag, "login", "9")
+        for root in roots
+        for tag in ("_requests/k/other/EXAMPLE", "_sessions/k/s/EXAMPLE", "_identity/k/EXAMPLE")
+    }
+    tags = []
+
+    def work(title: str, tag: str) -> None:
+        tags.append(tag)
+        _cache_file(tmp_path / "a", tag, "start", "1")
+        for number, name in enumerate(moves, 2):
+            move_cache(tmp_path / name)
+            for key in ("login", f"after{number}"):
+                _cache_file(tmp_path / name, tag, key, str(number))
+
+    serve_requests(work)
+    answer = await getattr(EmbeddedEngine().catalogue, request_kind)("EXAMPLE", "t")
+
+    expected = {"start": b"1", "login": b"%d" % (len(moves) + 1)}
+    assert _values(answer.cache or {}) == expected | {f"after{n}": b"%d" % n for n in range(2, len(moves) + 2)}
+    assert {path for root in roots for path in root.rglob("*") if path.is_file()} == others
+    assert not any((root / tags[0]).parent.exists() for root in roots)
+
+
+@pytest.mark.parametrize("ending", ["fails", "is_cancelled"])
+async def test_a_request_that_does_not_finish_leaves_no_files_when_the_cache_moves_during_it(
+    move_cache: Callable[[Path], None],
+    serve_requests: Callable[[Callable[[str, str], None]], None],
+    tmp_path: Path,
+    ending: str,
+) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    moved, resume = threading.Event(), threading.Event()
+
+    def work(title: str, tag: str) -> None:
+        _cache_file(a, tag, "login", "1")
+        move_cache(b)
+        _cache_file(b, tag, "login", "2")
+        moved.set()
+        assert resume.wait(5)
+        raise RuntimeError("boom")
+
+    serve_requests(work)
+    request = asyncio.create_task(EmbeddedEngine().catalogue.list_titles("EXAMPLE", "t"))
+    try:
+        assert await asyncio.to_thread(moved.wait, 5)
+        if ending == "fails":
+            resume.set()
+        else:
+            request.cancel()
+        with pytest.raises(APIError if ending == "fails" else asyncio.CancelledError):
+            await request
+        for root in (a, b):
+            assert root.is_dir()
+            assert not (root / "_requests").exists()
+    finally:
+        resume.set()
+
+
+async def test_two_requests_of_one_key_keep_their_own_files_when_the_cache_moves_between_them(
+    move_cache: Callable[[Path], None],
+    serve_requests: Callable[[Callable[[str, str], None]], None],
+    tmp_path: Path,
+) -> None:
+    a, b = tmp_path / "a", tmp_path / "b"
+    written = {"1": threading.Event(), "2": threading.Event()}
+    resume = {"1": threading.Event(), "2": threading.Event()}
+    files = {}
+
+    def work(title: str, tag: str) -> None:
+        files[title] = _cache_file(config.directories.cache, tag, "login", title)
+        written[title].set()
+        assert resume[title].wait(5)
+
+    serve_requests(work)
+    catalogue = EmbeddedEngine().catalogue
+    first = asyncio.create_task(catalogue.list_titles("EXAMPLE", "1"))
+    assert await asyncio.to_thread(written["1"].wait, 5)
+    await asyncio.to_thread(move_cache, b)
+    second = asyncio.create_task(catalogue.list_titles("EXAMPLE", "2"))
+    assert await asyncio.to_thread(written["2"].wait, 5)
+    assert files["1"].parents[2].name == files["2"].parents[2].name  # the API key's directory, under both roots
+
+    resume["1"].set()
+    first_cache = (await first).cache
+    assert files["2"].read_text() == "2"
+    resume["2"].set()
+    assert _values((await second).cache or {}) == {"login": b"2"}
+    assert _values(first_cache or {}) == {"login": b"1"}
+    for root in (a, b):
+        assert not (root / "_requests").exists()
+
+
+@needs_permissions
+@pytest.mark.parametrize("unreadable", ["a", "b"])
+async def test_a_request_skips_a_root_it_cannot_read(
+    move_cache: Callable[[Path], None],
+    serve_requests: Callable[[Callable[[str, str], None]], None],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    unreadable: str,
+) -> None:
+    readable = "b" if unreadable == "a" else "a"
+
+    def work(title: str, tag: str) -> None:
+        _cache_file(tmp_path / "a", tag, "a", "1")
+        move_cache(tmp_path / "b")
+        _cache_file(tmp_path / "b", tag, "b", "987654321")
+        (tmp_path / unreadable).chmod(0)
+
+    serve_requests(work)
+    try:
+        with caplog.at_level(logging.WARNING):
+            answer = await EmbeddedEngine().catalogue.list_titles("EXAMPLE", "t")
+    finally:
+        (tmp_path / unreadable).chmod(0o700)
+    assert set(answer.cache or {}) == {readable}
+    assert not (tmp_path / readable / "_requests").exists()
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == 2  # one when it reads the files, one when it removes them
+    assert all(str(tmp_path / unreadable / "_requests") in warning for warning in warnings)
+    assert not any("987654321" in warning for warning in warnings)
 
 
 def test_reload_with_a_limit_changes_the_job_share_only(running: tuple[web.Application, Path]) -> None:
