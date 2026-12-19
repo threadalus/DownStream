@@ -1698,6 +1698,11 @@ def test_direct_public_title_ids(tmp_path, title):
                 "credential",
                 "jwt",
                 "passwd",
+                "X-Amz-Signature",
+                "hdnts",
+                "hmac",
+                "Policy",
+                "Key-Pair-Id",
             )
         ],
     ],

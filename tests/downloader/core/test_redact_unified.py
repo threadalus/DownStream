@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -15,6 +18,8 @@ from downstream.downloader.core.utils.redact import (
     no_credentials,
     redact,
     redact_all,
+    redact_query_params,
+    redact_query_string,
     redact_secrets,
     redact_text,
 )
@@ -104,8 +109,6 @@ def test_public_preset_and_no_credentials_redact_local_filesystem_paths(monkeypa
 
 
 def test_json_cookie_redaction_preserves_valid_json_structure() -> None:
-    import json
-
     raw = '{"Cookie": "sid=secret-1", "Set-Cookie": "s=secret-2; Path=/", "status": 200}'
     cleaned = redact_text(raw)
     assert json.loads(cleaned) == {"Cookie": "***", "Set-Cookie": "***", "status": 200}
@@ -127,9 +130,6 @@ def test_redact_handles_none_empty_and_invalid_preset() -> None:
 
 
 def test_parameter_redaction_is_linear_and_handles_angle_brackets_and_comma_api_keys() -> None:
-    import json
-    import time
-
     start = time.monotonic()
     assert redact_text("password" * 50_000) == "password" * 50_000
     assert redact_text("password" * 50_000 + "=secret") == "password" * 50_000 + f"={REDACTED}"
@@ -206,3 +206,87 @@ def test_gluetun_env_redaction_is_case_insensitive_and_masks_values() -> None:
     assert safe["AUTH_HEADER"] == "***"
     assert "hunter2" not in safe["HTTP_PROXY"]
     assert safe["SERVER_COUNTRIES"] == "Australia"
+
+
+SIGNING_NAMES = ("sig", "Signature", "X-Amz-Signature", "hdnts", "hmac", "Policy", "Key-Pair-Id")
+LINK = "https://c.example.com/a.mpd?x=1&NAME=EXAMPLE&y=2"
+
+
+@pytest.mark.parametrize(
+    "name", dict.fromkeys(form for name in SIGNING_NAMES for form in (name, name.lower(), name.upper()))
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(f"Refused {LINK} (403)", id="plain"),
+        pytest.param("failed: NAME=EXAMPLE", id="no-link"),
+        pytest.param("https://c.example.com/a.mpd?NAME=EXAMPLE&y=2", id="first"),
+        pytest.param("https://c.example.com/a.mpd?x=1;NAME=EXAMPLE&y=2", id="semicolon"),
+        pytest.param(LINK.replace("&", "&amp;"), id="html"),
+        pytest.param("https://c.example.com/a.mpd?x=1#NAME=EXAMPLE&y=2", id="fragment"),
+        pytest.param(f"{LINK}&NAME=EXAMPLE&z=3", id="repeated"),
+        pytest.param("https://c.example.com/a.mpd?x=1&NAME=&y=2", id="empty"),
+        pytest.param("https://c.example.com/a.mpd?x=1&NAME=EXAMPLE\nnext line", id="line-end"),
+        pytest.param(json.dumps({"url": "https://c.example.com/a?NAME=EXAMPLE", "y": 2}), id="json"),
+        pytest.param(json.dumps(json.dumps({"url": "https://c.example.com/a?NAME=EXAMPLE"})), id="json-escaped-quotes"),
+        pytest.param(json.dumps({"url": LINK}).replace("&", "\\u0026"), id="json-escaped-ampersand"),
+        pytest.param(repr({"url": "https://c.example.com/a?NAME=EXAMPLE", "y": 2}), id="repr"),
+        pytest.param(quote(LINK, safe=""), id="encoded-once"),
+        pytest.param(quote(quote(LINK, safe=""), safe=""), id="encoded-twice"),
+        pytest.param(quote(LINK.replace("NAME=EXAMPLE", "NAME="), safe=""), id="encoded-empty"),
+        pytest.param(quote("https://c.example.com/a#NAME=EXAMPLE", safe=""), id="encoded-fragment"),
+        pytest.param(f"https://c.example.com/go?next={quote(LINK, safe='')}&z=3", id="encoded-in-a-link"),
+        pytest.param(f"next%3D{quote(quote(LINK, safe=''), safe='')}%26z%3D3", id="encoded-twice-in-an-encoded-link"),
+    ],
+)
+def test_signing_values_are_masked_and_the_rest_of_the_link_stays(name: str, text: str) -> None:
+    raw = text.replace("NAME", name)
+    assert redact_secrets(raw) == raw.replace("EXAMPLE", REDACTED)
+
+
+def test_an_ampersand_encoded_more_often_than_its_parameter_is_masked_with_the_value() -> None:
+    assert redact_secrets("/a?sig=EX%26AMPLE&y=2") == f"/a?sig={REDACTED}&y=2"
+    assert redact_secrets("%2Fa%3Fsig%3DEX%2526AMPLE%26y%3D2") == f"%2Fa%3Fsig%3D{REDACTED}%26y%3D2"
+    # A plain parameter after an encoded one: its own %26 is still part of its value.
+    assert redact_secrets("/a%3Fsig%3DEX?token=AM%26PLE&y=2") == f"/a%3Fsig%3D{REDACTED}&y=2"
+
+
+@pytest.mark.parametrize("name", ["design", "signal", "policyholder", "sigma", "assignee"])
+def test_names_that_only_look_like_signing_names_stay(name: str) -> None:
+    link = LINK.replace("NAME", name)
+    for text in (link, json.dumps({"url": link}), quote(link, safe=""), quote(quote(link, safe=""), safe="")):
+        assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize("name", [*SIGNING_NAMES, "token", "key", "jwt", "session", "credential", "access_key"])
+def test_every_text_helper_hides_the_same_parameters(name: str) -> None:
+    link = LINK.replace("NAME", name)
+    masked = link.replace("EXAMPLE", REDACTED)
+    assert redact_secrets(link) == redact_text(link) == mask_credentials(link) == masked
+    assert redact_query_string(link.partition("?")[2]) == masked.partition("?")[2]
+    assert redact_query_params({"x": "1", name: "EXAMPLE", "next": link}) == {"x": "1", name: REDACTED, "next": masked}
+    assert display_argument(link) in (REDACTED, masked)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("x" * 1_000_000, id="no-ampersand"),
+        pytest.param("x=1&" * 250_000, id="ampersands"),
+        pytest.param("design" * 160_000 + "=1", id="one-long-name"),
+        pytest.param("%" + "25" * 500_000, id="percent-signs"),
+        pytest.param("x%3D1%26" * 125_000, id="encoded"),
+        pytest.param("\\" * 1_000_000, id="backslashes"),
+    ],
+)
+def test_a_one_megabyte_line_is_handled_in_linear_time(line: str) -> None:
+    start = time.monotonic()
+    assert redact_secrets(line) == line
+    assert time.monotonic() - start < 1.0
+    assert redact_secrets(f"{line} sig=EXAMPLE") == f"{line} sig={REDACTED}"
+
+
+def test_a_one_megabyte_line_of_closed_values_is_handled_in_linear_time() -> None:
+    start = time.monotonic()
+    assert redact_secrets("<sig=a>" * 140_000) == f"<sig={REDACTED}>" * 140_000
+    assert time.monotonic() - start < 1.0

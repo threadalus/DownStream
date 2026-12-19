@@ -16,6 +16,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping
 from enum import Enum
+from functools import cache
 from pathlib import Path
 from typing import Literal, overload
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -40,19 +41,25 @@ URL_USERINFO_RE = re.compile(r"(?<=://)[^/@]+@")
 CREDENTIALS = re.compile(r"//[^/\s]+@")
 CREDENTIALS_WITH_REST = re.compile(r"//([^/\s]+)@((?:[^\s\"<>\\]|\\(?!\"))*)")
 
+# The secret parameter names every pattern that masks a value shares: the first list matches inside a longer name,
+# the second only a whole name.
+_PRIVATE_NAME_PART = (
+    r"password|passwd|pwd|token|api[_-]?key|access[_-]?key|auth[_-]?key|secret|signature|hmac|credential|session[_-]?id"
+)
+_PRIVATE_NAME = r"key|sig|jwt|session|auth(?:orization)?|device[_-]?(?:code|id|secret)|hdnts|policy|key[_-]?pair[_-]?id"
+PRIVATE_PARAM_NAME_RE = re.compile(rf"(?i)(?:{_PRIVATE_NAME_PART}|^(?:{_PRIVATE_NAME})$)")
+
 # Secret-bearing query parameters and key=value pairs in free text.
 # Scanned linearly via KEY_EQ_RE (one pass over key= tokens) and classified with
-# _SENSITIVE_PARAM_KEY_RE to avoid both quadratic backtracking and non-secret keys swallowing
+# PRIVATE_PARAM_NAME_RE to avoid both quadratic backtracking and non-secret keys swallowing
 # subsequent semicolon-delimited secret params (e.g. "?a=1;device_code=secret").
-KEY_EQ_RE = re.compile(r"(?<![\w-])([\w-]+)=")
-_SENSITIVE_VAL_RE = re.compile(r"[^&#\s\"]+")
-_SENSITIVE_PARAM_KEY_RE = re.compile(
-    r"(?i)(?:password|passwd|pwd|token|api[_-]?key|secret|^(?:device[_-]?(?:code|id|secret)|auth(?:orization)?)$)"
+# A link inside a link or JSON spells ? & = as %3F %26 %3D, as %253F %2526 %253D, or & as \u0026.
+KEY_EQ_RE = re.compile(
+    r"(?:%(?:25)?[0-7][0-9A-F]|\\u00[0-7][0-9A-F]|(?<![\w-]))([\w-]+)(?=(=|%(?:25)?3D))", re.IGNORECASE
 )
 # Exported compatibility pattern for callers referencing the combined regex.
 SENSITIVE_QUERY_PARAM_RE = re.compile(
-    r"(?i)(?<![\w-])((?:[\w-]*(?:password|passwd|pwd|token|api[_-]?key|secret)[\w-]*"
-    r"|device[_-]?(?:code|id|secret)|auth(?:orization)?)=)([^&#\s\"]+)"
+    rf"(?i)(?<![\w-])((?:[\w-]*(?:{_PRIVATE_NAME_PART})[\w-]*|{_PRIVATE_NAME})=)([^&#\s\"]+)"
 )
 # Legacy alias used by web/files.py re-exports.
 SENSITIVE_QUERY = SENSITIVE_QUERY_PARAM_RE
@@ -104,13 +111,8 @@ PRIVATE_QUERY_KEY = re.compile(
     r"sig|signature|session|jwt|credential|device[_-]?(?:code|id|secret))(?:=|[&#]|$)",
     re.I,
 )
-PRIVATE_PARAM_NAME_RE = re.compile(
-    r"(?i)(?:password|passwd|pwd|token|api[_-]?key|access[_-]?key|auth[_-]?key|secret|signature|hmac|credential|"
-    r"session[_-]?id|^(?:key|sig|jwt|session|auth(?:orization)?|device[_-]?(?:code|id|secret))$)"
-)
 _PRIVATE_EMBEDDED_KV_RE = re.compile(
-    r"(?i)((?:^|[~;,?&]|%3[Ff]|%26)(?:[\w-]*(?:password|passwd|pwd|token|api[_-]?key|access[_-]?key|auth[_-]?key|"
-    r"secret|signature|hmac|credential|session[_-]?id)[\w-]*|key|sig|jwt|session|auth(?:orization)?)"
+    rf"(?i)((?:^|[~;,?&]|%3[Ff]|%26)(?:[\w-]*(?:{_PRIVATE_NAME_PART})[\w-]*|{_PRIVATE_NAME})"
     r"(?:=|%3[Dd]))(?:(?!%26|%3[Ff]|%3[Bb]|%23)[^~;,&#\s\"])+"
 )
 
@@ -137,8 +139,18 @@ def _mask_userinfo_public(match: re.Match[str]) -> str:
     return f"//{REDACTED}@{after}"
 
 
+@cache
+def _sensitive_val_re(depth: int, closers: str) -> re.Pattern[str]:
+    """A value up to its & or #, a space, a double quote or one of ``closers``.
+
+    ``depth`` is how often its "=" is percent-encoded. An & or # encoded more often than that is part of the value.
+    """
+    encoded_end = ("", "(?!2[36])", "(?!(?:25)?2[36])")[depth]
+    return re.compile(rf"(?:[^&#\s\"\\%{closers}]|\\(?!u002[36])|%{encoded_end})+", re.IGNORECASE)
+
+
 def _mask_sensitive_params(text: str) -> str:
-    if "=" not in text:
+    if "=" not in text and "%" not in text:
         return text
     out: list[str] = []
     pos = 0
@@ -150,12 +162,9 @@ def _mask_sensitive_params(text: str) -> str:
     for match in KEY_EQ_RE.finditer(text):
         if match.start() < pos:
             continue
-        if not _SENSITIVE_PARAM_KEY_RE.search(match.group(1)):
+        if not PRIVATE_PARAM_NAME_RE.search(match.group(1)):
             continue
-        val_match = _SENSITIVE_VAL_RE.match(text, match.end())
-        if val_match is None:
-            continue
-        val = val_match.group(0)
+        closers = ""
         # Track enclosing '<' / "'" wrapper state incrementally in one forward O(N) pass so
         # multi-parameter URLs ("<https://...?token=a&secret=b>prose") and single-quoted dicts
         # ("{'url': 'https://...?token=k'}") preserve closing delimiters without quadratic rescans
@@ -178,17 +187,22 @@ def _mask_sensitive_params(text: str) -> str:
                         in_single_quote = True
                 prev_ch = ch
             scan_pos = match.start()
-            if angle_depth > 0 and ">" in val:
-                val = val.split(">", 1)[0]
-            if in_single_quote and "'" in val:
-                val = val.split("'", 1)[0]
+            closers = ">" * (angle_depth > 0) + "'" * in_single_quote
+        val_start = match.end(2)
+        depth = len(match.group(2)) // 2  # "=" is 0, "%3D" is 1, "%253D" is 2
+        val_match = _sensitive_val_re(depth, closers).match(text, val_start)
+        if val_match is None:
+            continue
+        if depth and re.search(r"[?=]", val_match.group(0)):  # a plain query starts inside it, and may end later
+            val_match = _sensitive_val_re(0, closers).match(text, val_start) or val_match
+        val = val_match.group(0)
         parens = val.count(")") - val.count("(")
         brackets = val.count("]") - val.count("[")
         angles = val.count(">") - val.count("<")
         end = len(val)
         while end:
             ch = val[end - 1]
-            if ch in ".,;:!?'\"":
+            if ch in ".,;:!?'\"\\":
                 end -= 1
             elif ch == ")" and parens > 0:
                 parens -= 1
@@ -202,13 +216,13 @@ def _mask_sensitive_params(text: str) -> str:
             else:
                 break
         if end:
-            out.append(text[pos : match.end()])
+            out.append(text[pos:val_start])
             out.append(REDACTED)
-            pos = match.end() + end
+            pos = val_start + end
         else:
-            out.append(text[pos : match.end()])
+            out.append(text[pos:val_start])
             out.append(REDACTED)
-            pos = match.end() + len(val)
+            pos = val_start + len(val)
     if not out:
         return text
     out.append(text[pos:])
