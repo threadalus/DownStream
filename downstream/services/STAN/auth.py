@@ -43,7 +43,11 @@ from downstream.services._common.payloads import (
     cookie_value,
     jwt_expiry,
 )
-from downstream.services._common.provider_http import ProviderUnavailableError, request as provider_request
+from downstream.services._common.provider_http import (
+    ProviderRequestError,
+    ProviderUnavailableError,
+    request as provider_request,
+)
 from downstream.services._common.session_files import (
     SessionFileBusyError,
     SessionFileLockError,
@@ -789,32 +793,40 @@ class StanSession:
                     profile_id,
                 )
             except SessionDeniedError:
-                if emit_rejected:
-                    self._lifecycle.session_rejected("pairing")
-                self.mark_stored_session_rejected(
-                    token=token,
-                    profile_id=profile_id,
-                    client_id=client_id,
-                    device_id=device_id,
-                )
-                # A renewal the login service refuses is a dead session, not a
-                # reason to stop: fall back to cookies or a fresh pairing.
-                return False
-            renewed = True
-            state.pop("rejected", None)
-            if state.get("profileId") == "":
-                self.require_usable_paired_token(state["jwToken"])
-                # The renewed token is already in memory: a failed write warns and the run continues.
-                self.store_session_state_locked(state)
+                # The login service also refuses renewal of live tokens, so
+                # a denial alone is not evidence of revocation: only the
+                # concurrency service can tell. A token it still honours is
+                # adopted unchanged below; its renewal is retried next run.
+                if self._paired_session_denied(token, client_id):
+                    if emit_rejected:
+                        self._lifecycle.session_rejected("pairing")
+                    self.mark_stored_session_rejected(
+                        token=token,
+                        profile_id=profile_id,
+                        client_id=client_id,
+                        device_id=device_id,
+                    )
+                    # A session both services refuse is dead, not a reason
+                    # to stop: fall back to cookies or a fresh pairing.
+                    return False
+                endpoints_loaded = True
             else:
-                try:
-                    self.adopt_paired_session(state, load_endpoints=not endpoints_loaded)
-                finally:
-                    # The renewal was accepted: persist it even when adoption
-                    # fails at the endpoint load, so the renewed token survives
-                    # to the next run instead of being re-minted from the old.
+                renewed = True
+            if renewed:
+                state.pop("rejected", None)
+                if state.get("profileId") == "":
+                    self.require_usable_paired_token(state["jwToken"])
+                    # The renewed token is already in memory: a failed write warns and the run continues.
                     self.store_session_state_locked(state)
-                return True
+                else:
+                    try:
+                        self.adopt_paired_session(state, load_endpoints=not endpoints_loaded)
+                    finally:
+                        # The renewal was accepted: persist it even when adoption
+                        # fails at the endpoint load, so the renewed token survives
+                        # to the next run instead of being re-minted from the old.
+                        self.store_session_state_locked(state)
+                    return True
         else:
             if state.get("profileId") == "" and not endpoints_loaded:
                 self._load_endpoints()
@@ -872,25 +884,29 @@ class StanSession:
             headers={"Content-Type": FORM_CONTENT_TYPE},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        if response.status_code == 404:
-            return False
         error_code = _provider_error_code(response)
+        if response.status_code == 404 and error_code == "Streamco.Concurrency.VideoNotFound":
+            return False
         if error_code == "Streamco.Concurrency.InvalidMPXToken" or _is_login_denial(response, error_code):
             return True
         if response.status_code >= 400:
             raise ValueError("Stan paired session check failed; check account access")
-        # Programme "1" unexpectedly allocated: release the lock best-effort.
+        # Programme "1" unexpectedly allocated: release the lock best-effort,
+        # with the same parameters and token header StreamLease sends.
         try:
             payload = response.json()
             concurrency = payload.get("concurrency") if isinstance(payload, dict) else None
             if isinstance(concurrency, dict) and concurrency.get("lockID"):
-                provider_request(
+                common_access_token = response.headers.get("common-access-token")
+                unlock = provider_request(
                     self._http(),
                     "DELETE",
                     f"{concurrency_url}/unlock",
                     service="Stan",
                     operation="paired session check release",
                     params={
+                        "form": "json",
+                        "schema": "1.0",
                         "_clientId": client_id,
                         "_id": str(concurrency["lockID"]),
                         "_sequenceToken": str(concurrency.get("lockSequenceToken", 1)),
@@ -898,9 +914,14 @@ class StanSession:
                         "appName": TV_DEVICE["appName"],
                         "jwToken": token,
                     },
+                    headers={"common-access-token": common_access_token} if common_access_token else {},
                     timeout=REQUEST_TIMEOUT_SECONDS,
                 )
-        except (ValueError, requests.RequestException):
+                if unlock.status_code >= 400:
+                    logging.getLogger("STAN").warning(
+                        "Stan paired session check could not release its probe lock (HTTP %s)", unlock.status_code
+                    )
+        except (ValueError, ProviderRequestError, requests.RequestException):
             logging.getLogger("STAN").warning("Stan paired session check could not release its probe lock")
         return False
 
