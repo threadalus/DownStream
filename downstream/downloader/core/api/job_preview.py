@@ -82,12 +82,15 @@ def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPol
         apply_default_language(ctx, load_service_config(service), own.get("dl") or {})
         if any(ctx.params.get(name) for name in ("remote", *UNLISTED_INPUTS)):
             return None
-        if not any(ctx.params[name] for name in PRIORITY_CONFIG):
-            return None
-        # dl merges services.<TAG>.audio over audio for its run
-        own_audio = own.get("audio")
+        # dl merges services.<TAG>.audio and .subtitle over audio and subtitle for its run
+        own_audio, own_subtitle = own.get("audio"), own.get("subtitle")
         audio = {**config.audio, **(own_audio if isinstance(own_audio, dict) else {})}
-        return JobPreview(track_selection(**ctx.params), audio.get("language_priority") or [])
+        languages = audio.get("language_priority") or []
+        if not languages and not any(ctx.params[name] for name in PRIORITY_CONFIG):
+            return None
+        if not ctx.params["sdh_mode"] and isinstance(own_subtitle, dict):
+            ctx.params["sdh_mode"] = own_subtitle.get("sdh_mode")
+        return JobPreview(track_selection(**ctx.params), languages)
     except Exception as e:  # the tracks are listed even so
         log.warning(f"Could not tell which tracks a {service} download keeps: {no_credentials(e)}")
         return None

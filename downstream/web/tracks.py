@@ -889,13 +889,17 @@ def _kept_rows(
     video_rows: Mapping[tuple[int, str], str],
     audio_rows: Mapping[tuple[int, str], str],
 ) -> dict[str, Any] | None:
-    """The rows that the downloader keeps, from the ``selected`` of each part. None when a part has none to read, such
+    """The rows that the downloader keeps, from the ``selected`` of each part it keeps. None when no part has one, such
     as from a worker that does not send it. The picker has one video, so it is the first one of the first part. Both
     maps give the row of a part number and a track id."""
+    if not any("selected" in part for part in parts):
+        return None
     videos: list[tuple[str, bool]] = []
     audio: list[str] = []
     try:
         for n, part in enumerate(parts):
+            if "selected" not in part:  # a download skips this part
+                continue
             selected = part["selected"]
             videos += [(video_rows[n, track], bool(selected["hybrid"])) for track in selected["video"]]
             audio += [audio_rows[n, track] for track in selected["audio"]]

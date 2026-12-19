@@ -26,7 +26,7 @@ from downstream.downloader.core.engine import EmbeddedEngine, RemoteWorkerEngine
 from downstream.downloader.core.engine.sync_adapter import SyncEngine, get_default_loop_bridge
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.titles import Episode, Series
-from downstream.downloader.core.tracks import Audio, Tracks, Video
+from downstream.downloader.core.tracks import Audio, Subtitle, Tracks, Video
 from downstream.downloader.core.tracks.selection import TrackSelection
 from downstream.downloader.core.update_checker import UpdateChecker
 from downstream.web import quality, sync, tracks
@@ -299,6 +299,26 @@ def test_a_quality_ladder_decides_before_any_list(choice: Choice) -> None:
     assert default == choice.picker(**laddered)
 
 
+def test_a_language_priority_alone_ranks_the_variants_of_a_language(choice: Choice) -> None:
+    choice.tracks = Tracks(
+        [VIDEOS[2], audio("gb", language="en-GB", kbps=640), audio("au", language="en-AU", kbps=448)]
+    )
+    config.audio["language_priority"] = ["en-AU"]
+    request = {"lang": ["en"]}
+    assert choice.picker(**request)["audio"] == choice.downloader(**request)["audio"] == ["au"]
+
+
+def test_the_subtitle_mode_of_the_service_counts(choice: Choice) -> None:
+    sdh = Subtitle(id_="sdh", url="https://cdn.example/sdh", language="en", codec=Subtitle.Codec.WebVTT, sdh=True)
+    choice.tracks = Tracks([*VIDEOS, *AUDIO, sdh])
+    request = {"require_subs": ["en"], "vcodec_priority": ["AVC"]}
+    assert agree(choice, **request)["video"] == "avc-sdr"
+    config.services["AMZN"] = {"subtitle": {"sdh_mode": "off"}}
+    with pytest.raises(EngineError, match="Required subtitle language"):
+        choice.downloader(**request)
+    assert "selected" not in choice.parts(**request)[0]
+
+
 def test_a_streaming_profile_decides_before_any_list(choice: Choice) -> None:
     profiled = {"show": {"service": "AMZN", "title": "show"}, "web_config": config_for("Maximum Quality")}
     default = choice.picker(**profiled, vcodec_priority=["AVC"], acodec_priority=["AAC"])
@@ -351,6 +371,14 @@ def test_every_part_of_a_split_episode_adds_its_audio(choice: Choice) -> None:
         ("AAC", "5.1", 192),
         ("AAC", "5.1", 193),
     ]
+
+
+def test_a_part_that_the_job_skips_leaves_the_choice_to_the_others(choice: Choice) -> None:
+    kept, skipped = choice.parts(vcodec_priority=["AVC"], acodec_priority=["AAC"])[0], choice.parts(a_lang=["ja"])[0]
+    assert "selected" not in skipped
+    for parts in ([kept, skipped], [skipped, kept]):
+        default = tracks.build_season_tracks(parts, show=SHOW, config={}, request={})["defaults"]
+        assert (default["video"], default["audio"]) == ("avc-sdr", ["aac-51"])
 
 
 def test_a_worker_that_does_not_send_its_choice_leaves_the_default_as_before(choice: Choice) -> None:
