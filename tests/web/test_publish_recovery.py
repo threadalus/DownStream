@@ -610,6 +610,19 @@ def test_a_live_attempts_part_publish_to_the_same_folder_is_left_alone(make, mon
     assert [p.read_bytes() for p in world.journals] == [journal]
 
 
+def test_a_run_whose_item_was_retried_meanwhile_leaves_the_newer_attempts_publish_alone(make, monkeypatch):
+    """It read the item before the retry, and has not asked for its own download yet."""
+    world = make()
+    batch, journal = live_part_publish(world, monkeypatch, files={})
+    before, held = world.contents(), world.child(batch)
+    stale = jobs.replace(held, state="waiting", attempt_job_id=None, attempt_history=())
+
+    world.sync.run_direct_child(world.sync.job_store().get_job(batch), stale)
+
+    assert world.contents() == before and [p.read_bytes() for p in world.journals] == [journal]
+    assert world.card("stale") and world.child(batch) == held and len(world.engine.asked) == 1
+
+
 def test_a_live_attempts_part_publish_is_known_without_its_history_entry(make, monkeypatch):
     world = make()
     _, journal = live_part_publish(world, monkeypatch, files={})

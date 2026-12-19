@@ -10408,6 +10408,9 @@ def _submit_direct(
     if staging_root.is_symlink():
         raise JobFailed("Invalid staging directory")
     staging = staging_root / run.id
+    held = run.durable_child()
+    if held is not None and held.attempt_job_id not in (None, child.attempt_job_id):
+        raise jobs.AttemptConflict("A newer attempt of this item is already downloading")  # its publish is live
     for settle in (True, False):  # what an earlier attempt of this item left, and cannot be cleared, fails it now
         _other_publishes(run, staging, (), settle=settle)
     staging.mkdir(parents=True, exist_ok=True)
