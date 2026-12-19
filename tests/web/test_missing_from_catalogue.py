@@ -402,6 +402,25 @@ async def test_a_changed_connection_never_shows_the_old_rows(server, change):
         assert (await server.client.get("/api/missing")).status == 502
 
 
+async def test_a_connection_changed_while_changed_series_are_read_ends_the_round(server):
+    for sid in range(1, 4):
+        server.sonarr.show(sid, ep(1))
+    server.connect(managed=range(1, 4))
+    async with server.running():
+        await server.sync()
+        for sid in range(1, 4):
+            server.sonarr.show(sid, ep(1), ep(2))
+        reading, send = held(server.sonarr, 1)
+        server.sonarr.hold = dict.fromkeys(range(1, 4), (reading, send))
+        await server.start_sync()
+        await happened(reading)
+        server.connect(B)
+        before = len(server.sonarr.addresses)
+        send.set()
+        await server.idle()
+        assert server.sonarr.addresses[before:] == []
+
+
 async def test_a_connection_changed_while_the_list_is_read_gives_no_old_rows(server, monkeypatch):
     server.sonarr.show(1, ep(1))
     server.connect(managed=[1])

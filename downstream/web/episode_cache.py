@@ -136,6 +136,8 @@ class Episodes:
         for key in [*due, *(key for _, key in sorted(overdue)[:DAILY_BATCH])]:
             if key in self.library:
                 target, series_id, _ = self.library[key]
+                if not self.connected(target):
+                    return
                 try:
                     await self.read(target, series_id, refresh=key in index)
                 except Exception as exc:
