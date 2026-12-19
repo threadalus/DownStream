@@ -1,7 +1,6 @@
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { LiveRunCard } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   Banner,
@@ -18,6 +17,8 @@ import {
   type DownloadPreviewBody,
   type ProfileReport,
 } from '../../ui/index';
+import type { MergedRunCard } from '../series/types';
+import { useLiveRunCards } from '../series/useLiveMergedRuns';
 
 interface MissingEpisode {
   tvdbId: number;
@@ -290,122 +291,53 @@ export function CatchUpScreen() {
     scheduleSentCheckRef.current = scheduleSentCheck;
   }, [scheduleSentCheck]);
 
-  // Replicate legacy series.js liveRuns(): SSE live stream + /api/runs?live=1 queue polling with 1-poll holdover.
-  useEffect(() => {
-    let streamed: RunCardLike[] = [];
-    let waiting: RunCardLike[] = [];
-    let left: RunCardLike[] = [];
-    let ids: string | null = null;
-    let polls = 0;
-    let againTimer: number | null = null;
-    let alive = true;
+  // What is going on or waiting is not offered, and the list is read again when a download ends.
+  const takeLiveRuns = useCallback((combined: readonly MergedRunCard[]) => {
+    const now = new Set<number>();
+    for (const c of combined) {
+      if (typeof c.episodeId === 'number') {
+        now.add(c.episodeId);
+      }
+    }
+    const prevGoing = goingRef.current;
+    const ended = [...prevGoing].some((id) => !now.has(id));
+    let sentChanged = false;
+    for (const id of now) {
+      if (sentRef.current.delete(id)) {
+        sentChanged = true;
+      }
+      seenDuringDownloadRef.current?.add(id);
+    }
+    if (sentChanged) {
+      setSentIds(new Set(sentRef.current.keys()));
+    }
 
-    const emitCombined = () => {
-      const idsNow = new Set(streamed.map((c) => c.id));
-      const episodeIds = new Set(streamed.map((c) => c.episodeId));
-      const combined = [
-        ...streamed,
-        ...waiting.filter((w) => !idsNow.has(w.id)),
-        ...left.filter((w) => !episodeIds.has(w.episodeId)),
-      ];
-
-      const now = new Set<number>();
-      for (const c of combined) {
-        if (typeof c.episodeId === 'number') {
-          now.add(c.episodeId);
+    const prevSig = [...prevGoing].join(',');
+    const nextSig = [...now].join(',');
+    if (prevSig === nextSig) {
+      return;
+    }
+    goingRef.current = now;
+    setGoing(now);
+    setSelected((prev) => {
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (!now.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
         }
       }
-      const prevGoing = goingRef.current;
-      const ended = [...prevGoing].some((id) => !now.has(id));
-      let sentChanged = false;
-      for (const id of now) {
-        if (sentRef.current.delete(id)) {
-          sentChanged = true;
-        }
-        seenDuringDownloadRef.current?.add(id);
-      }
-      if (sentChanged) {
-        setSentIds(new Set(sentRef.current.keys()));
-      }
-
-      const prevSig = [...prevGoing].join(',');
-      const nextSig = [...now].join(',');
-      if (prevSig === nextSig) {
-        return;
-      }
-      goingRef.current = now;
-      setGoing(now);
-      setSelected((prev) => {
-        let changed = false;
-        const next = new Set<number>();
-        for (const id of prev) {
-          if (!now.has(id)) {
-            next.add(id);
-          } else {
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-      if (ended && !itemsRef.current) {
-        staleRef.current = true;
-      } else if (itemsRef.current && ended) {
-        loadRef.current(daysRef.current, false, true, false);
-      }
-    };
-
-    const pollQueue = () => {
-      const mine = ++polls;
-      if (againTimer !== null) {
-        window.clearTimeout(againTimer);
-        againTimer = null;
-      }
-      const scheduleMore = (errored: boolean) => {
-        if (alive && mine === polls && (errored || waiting.length > 0 || left.length > 0)) {
-          againTimer = window.setTimeout(pollQueue, 3000);
-        }
-      };
-      void runtime.http.request('/api/runs?live=1').then(
-        (raw) => {
-          if (!alive || mine !== polls) {
-            return;
-          }
-          const cards = asRunList(raw);
-          const nowWaiting = cards.filter((c) => Boolean(c.waiting));
-          const nowIds = new Set(nowWaiting.map((c) => c.id));
-          left = waiting.filter((w) => !nowIds.has(w.id));
-          waiting = nowWaiting;
-          emitCombined();
-          scheduleMore(false);
-        },
-        () => {
-          scheduleMore(true);
-        },
-      );
-    };
-
-    const handleLive = (cards: LiveRunCard[], queue: string) => {
-      const nextSig = [queue, ...cards.map((c) => c.id).sort()].join();
-      streamed = cards;
-      if (nextSig !== ids) {
-        ids = nextSig;
-        pollQueue();
-      }
-      emitCombined();
-    };
-
-    const unsubscribe = runtime.live.subscribe(handleLive);
-    pollQueue();
-
-    return () => {
-      alive = false;
-      unsubscribe();
-      if (againTimer !== null) {
-        window.clearTimeout(againTimer);
-      }
-      polls += 1;
-    };
-  }, [runtime.http, runtime.live]);
+      return changed ? next : prev;
+    });
+    if (ended && !itemsRef.current) {
+      staleRef.current = true;
+    } else if (itemsRef.current && ended) {
+      loadRef.current(daysRef.current, false, true, false);
+    }
+  }, []);
+  useLiveRunCards(takeLiveRuns);
 
   const seriesByTvdb = useMemo(() => {
     const map = new Map<number, SeriesArtItem>();

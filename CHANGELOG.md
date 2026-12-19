@@ -6,6 +6,16 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.13] - 2026-12-20
+
+### Security
+
+- Error messages and logs hid the signature of a signed streaming link, also when the link was percent-encoded. The rest of the link stayed readable. (#702)
+
+### Fixed
+
+- Stopped asking the server twice for the menu's counts and the download queue when you moved between screens. (#723)
+
 ## [2.0.12] - 2026-12-20
 
 ### Security
