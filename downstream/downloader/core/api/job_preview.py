@@ -21,9 +21,6 @@ from downstream.downloader.core.utils.redact import no_credentials
 
 log = logging.getLogger("api")
 
-# These change the title language or the bitrates after the listing, so a listing cannot tell what the job keeps.
-UNLISTED_INPUTS = ("enrich", "real_video_bitrate", "real_audio_bitrate")
-
 
 @dataclass(frozen=True)
 class JobPreview:
@@ -80,7 +77,8 @@ def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPol
         apply_run_config(ctx, service, log)
         own = ci_get(config.services, service) or {}
         apply_default_language(ctx, load_service_config(service), own.get("dl") or {})
-        if any(ctx.params.get(name) for name in ("remote", *UNLISTED_INPUTS)):
+        # --enrich can change the title language after the listing
+        if ctx.params.get("remote") or ctx.params.get("enrich"):
             return None
         # dl merges services.<TAG>.audio and .subtitle over audio and subtitle for its run
         own_audio, own_subtitle = own.get("audio"), own.get("subtitle")

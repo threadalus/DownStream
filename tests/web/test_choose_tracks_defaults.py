@@ -276,7 +276,20 @@ def test_an_unknown_name_in_a_list_leaves_the_default_as_before(
     assert default["video"] == "hevc-dv"
 
 
+def test_a_hybrid_that_the_job_generates_keeps_the_range_it_names(choice: Choice) -> None:
+    choice.tracks = Tracks([*HYBRID_VIDEOS[:2], *AUDIO])
+    default = agree(choice, range=["HDR10"], generate_dv=True, vcodec_priority=["AV1"])
+    assert default["video"] == "hevc-hdr10-1080"
+    assert "video_range" not in default
+
+
 # what stays as before
+
+
+def test_a_job_that_takes_its_language_from_metadata_gives_no_choice(choice: Choice) -> None:
+    request = {"vcodec_priority": ["AVC"], "anilist_id": "21"}
+    assert "selected" in choice.parts(**request)[0]
+    assert "selected" not in choice.parts(**request, enrich=True)[0]
 
 
 @pytest.mark.parametrize("request_", [{}, {"quality": [1080]}, {"range": ["HDR10"]}, {"a_lang": ["fr"]}])
