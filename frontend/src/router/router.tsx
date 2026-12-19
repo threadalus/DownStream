@@ -765,6 +765,7 @@ export function createAppRouter(options: CreateAppRouterOptions = {}) {
         // Ignore already-settled transitions.
       }
       activeTransition = null;
+      delete document.documentElement.dataset['fading'];
     }
     if (
       should &&
@@ -774,6 +775,8 @@ export function createAppRouter(options: CreateAppRouterOptions = {}) {
       const state = { ran: false };
       const wrapped = () => {
         state.ran = true;
+        // The browser has its picture of the old screen: from here base.css keeps the new one live.
+        document.documentElement.dataset['fading'] = '';
         return fn();
       };
       const vt = (
@@ -784,6 +787,7 @@ export function createAppRouter(options: CreateAppRouterOptions = {}) {
         void vt.finished.finally(() => {
           if (activeTransition === vt) {
             activeTransition = null;
+            delete document.documentElement.dataset['fading'];
           }
         });
       }
