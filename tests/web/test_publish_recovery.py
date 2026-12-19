@@ -6,6 +6,7 @@ restarts the queue over the same data folder.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib
 import json
@@ -34,6 +35,7 @@ ENV = {
     "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
 }
 ENOSPC = OSError(errno.ENOSPC, "No space left on device")
+OLDER_KEYS = {"src", "dst", "had_original", "backups", "ino", "size", "mtime"}  # of a journal entry up to 2.0.10
 
 
 class Engine:
@@ -179,6 +181,19 @@ class World:
     def card(self, outcome: str) -> dict:
         return next(c for c in self.sync.list_run_cards() if c.get("outcome") == outcome)
 
+    def last_cause(self) -> str:
+        return max(self.sync.list_run_cards(), key=lambda c: c["id"])["cause"]
+
+    def forget_history(self) -> None:
+        """The person clears the history, or it is pruned."""
+        self.sync.delete_run_cards([c["id"] for c in self.sync.list_run_cards()], remove_sidecars=False)
+
+    def download_elsewhere(self) -> str:
+        """Another item, of no interest to the one under test, holds an attempt."""
+        batch = self.admit(title="elsewhere", out=self.downloads / "elsewhere")
+        self.sync.job_store().start_child_attempt(batch, self.child(batch).id, "elsewhere-attempt")
+        return batch
+
     def contents(self, folder: Path | None = None) -> dict[str, str]:
         folder = folder or self.out
         return {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*")) if p.is_file()}
@@ -196,6 +211,12 @@ def downloaded(turn: int, *names: str, numbered: str = "") -> dict[str, str]:
 
 
 OLD = {"movie.mkv": "old movie.mkv", "movie.en.srt": "old movie.en.srt"}
+
+
+def as_an_older_release_wrote_it(journal: Path) -> None:
+    """Without the item and attempt it belongs to."""
+    entries = json.loads(journal.read_text())
+    journal.write_text(json.dumps([{k: v for k, v in entry.items() if k in OLDER_KEYS} for entry in entries]))
 
 
 def put(folder: Path, files: dict[str, str]) -> None:
@@ -343,6 +364,38 @@ def test_a_publish_that_could_not_be_marked_or_undone_is_replaced_by_the_retry(m
     world.assert_nothing_left()
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_publish_that_could_not_be_marked_is_undone_by_its_own_cleanup(make, monkeypatch, interrupted):
+    """Every file was moved, then the mark and each move back failed once."""
+    world = make()
+    if interrupted:  # so that a remote worker's download is published by a resumed run
+        kill_at(world, "refuse", "move-1")
+        world.boot()
+        world.batches = [job.id for job in world.sync.job_store().load()]
+    else:
+        world.admit("refuse")
+    write, move, failing = world.sync._write_journal, world.sync._move_with_exdev_fallback, []
+
+    def mark_fails(journal, entries):
+        if all(entry.get("done") for entry in entries):
+            failing.extend(FILES)
+            raise ENOSPC
+        return write(journal, entries)
+
+    def move_back_fails(src, dst, *args):
+        if failing:
+            failing.pop()
+            raise ENOSPC
+        return move(src, dst, *args)
+
+    monkeypatch.setattr(world.sync, "_write_journal", mark_fails)
+    monkeypatch.setattr(world.sync, "_move_with_exdev_fallback", move_back_fails)
+
+    assert world.run() == "failed"
+
+    assert world.contents() == {} and world.journals == []
+
+
 def test_a_complete_failed_publish_of_another_item_is_undone_too(make, monkeypatch):
     world = make()
     put(world.out, OLD)
@@ -370,20 +423,70 @@ def test_the_same_film_added_again_clears_what_the_deleted_download_left(make, m
     world.assert_nothing_left(undelivered=1)  # the deleted item's marker, which no other item reads
 
 
-def test_a_leftover_nobody_owns_stays_while_another_download_might_own_it(make, monkeypatch):
+@pytest.mark.parametrize("who", ["the item", "another item"])
+@pytest.mark.parametrize("policy", ["keep_both", "refuse"])
+def test_a_leftover_is_cleared_without_its_history_entry_while_another_download_runs(make, monkeypatch, policy, who):
     world = make()
-    fail_rollback(world, monkeypatch, "keep_both")
+    batch = fail_rollback(world, monkeypatch, policy)
+    world.forget_history()
+    world.download_elsewhere()
+
+    if who == "the item":
+        assert world.retry(batch) == "completed"
+    else:
+        assert world.run(world.admit(policy, title="again")) == "completed"
+
+    assert world.contents() == downloaded(2) and len(world.engine.asked) == 2
+    world.assert_nothing_left(undelivered=who != "the item")
+
+
+def test_the_sweep_clears_a_leftover_without_its_history_entry_while_another_download_runs(make, monkeypatch):
+    world = make()
+    fail_rollback(world, monkeypatch, "refuse")
+    world.forget_history()
+    world.download_elsewhere()
+
+    world.sweep()
+
+    assert world.contents() == {} and world.journals == []
+
+
+@pytest.mark.parametrize("way_out", ["the files are moved away", "the other download ends"])
+def test_a_leftover_nobody_owns_stays_while_another_download_might_own_it(make, monkeypatch, way_out):
+    """A journal of 2.0.10 or earlier does not say whose it is, and its history entry is gone."""
+    world = make()
+    put(world.out, OLD)
+    with monkeypatch.context() as patch:
+        break_restores(world, patch)
+        fail_rollback(world, monkeypatch, "replace")
     journal = world.journals[0]
-    world.sync.delete_run_cards([journal.stem], remove_sidecars=False)
-    other = world.admit(title="other", out=world.downloads / "elsewhere")
-    world.sync.job_store().start_child_attempt(other, world.child(other).id, "other-attempt")
+    as_an_older_release_wrote_it(journal)
+    world.forget_history()
+    elsewhere = world.download_elsewhere()
+    before, kept = world.contents(), journal.read_bytes()
+    originals = {name for name in before if name.startswith(".downstream-backup-")}
+    again = world.admit("refuse", title="again")
 
-    batch = world.admit("keep_both")
-    assert world.run(batch) == "failed"
+    assert world.run(again) == "failed"
+    world.sweep()
 
-    assert "movie.mkv" in world.card("failed")["cause"] and "interrupted download" in world.card("failed")["cause"]
-    assert world.contents() == downloaded(1, "movie.mkv")
-    assert journal in world.journals
+    cause = world.last_cause()
+    assert "cannot tell" in cause and "Finish or stop your other downloads, or move these files" in cause
+    assert all(name in cause for name in {"movie.mkv", *originals}) and "free space" not in cause
+    assert world.contents() == before and journal.read_bytes() == kept
+
+    if way_out == "the other download ends":
+        world.sync.job_store().stop_child(elsewhere, world.child(elsewhere).id)
+        assert world.retry(again) == "failed"  # the originals are back, so now they are in the way
+        assert "Destination file already exists" in world.last_cause() and world.contents() == OLD
+        return
+    for name in before:
+        (world.out / name).rename(world.root / name.lstrip("."))
+    assert world.retry(again) == "completed"
+    assert list(world.contents()) == sorted(FILES)
+    world.sync.job_store().stop_child(elsewhere, world.child(elsewhere).id)
+    world.sweep()  # the record it left behind claims nothing, and goes without touching the new files
+    assert list(world.contents()) == sorted(FILES) and world.journals == []
 
 
 # ---- Files no journal claims ----
@@ -424,12 +527,13 @@ def test_a_persons_own_file_where_an_original_belongs_fails_the_retry_by_name(ma
 
     for _ in range(2):  # it fails the same way each time, and loses nothing
         assert world.retry(batch) == "failed"
-        cause = max(world.sync.list_run_cards(), key=lambda c: c["id"])["cause"]
+        cause = world.last_cause()
         backup = next(p for p in world.out.iterdir() if p.read_text() == "old movie.mkv")
         assert f"Left in the output folder: movie.mkv, {backup.name} (the original movie.mkv). " in cause
         assert "Nothing was published" in cause
         assert world.contents()["movie.mkv"] == "mine" and world.contents()["movie.en.srt"] == "old movie.en.srt"
         assert [p.read_bytes() for p in world.journals] == [journal]
+        assert len(world.engine.asked) == 1  # it fails before the download, not after it
 
     (world.out / "movie.mkv").unlink()  # out of the way: the original goes back, then the new file replaces it
     assert world.retry(batch) == "completed"
@@ -445,9 +549,9 @@ def test_a_retry_fails_by_name_while_the_leftover_still_cannot_be_cleared(make, 
         break_moves(world, patch, good=0)
         assert world.retry(batch) == "failed"
 
-    cause = max(world.sync.list_run_cards(), key=lambda c: c["id"])["cause"]
+    cause = world.last_cause()
     assert "movie.mkv" in cause and "Nothing was published" in cause
-    assert world.contents() == downloaded(1, "movie.mkv")
+    assert world.contents() == downloaded(1, "movie.mkv") and len(world.engine.asked) == 1
     assert [p.read_bytes() for p in world.journals] == [journal]
 
 
@@ -461,7 +565,7 @@ def test_an_unreadable_journal_fails_the_retry_and_touches_nothing(make, monkeyp
 
     assert world.retry(batch) == "failed"
 
-    assert journal.name in max(world.sync.list_run_cards(), key=lambda c: c["id"])["cause"]
+    assert journal.name in world.last_cause() and len(world.engine.asked) == 1
     assert world.contents() == downloaded(1, "movie.mkv") and journal.read_bytes() == before
     # It names no files, so another title's download to the same folder goes on.
     world.engine.files = ("other.mkv",)
@@ -504,6 +608,67 @@ def test_a_live_attempts_part_publish_to_the_same_folder_is_left_alone(make, mon
 
     assert world.contents() == {**before, **added}
     assert [p.read_bytes() for p in world.journals] == [journal]
+
+
+def test_a_live_attempts_part_publish_is_known_without_its_history_entry(make, monkeypatch):
+    world = make()
+    _, journal = live_part_publish(world, monkeypatch, files={})
+    world.forget_history()
+    before = world.contents()
+
+    assert world.run(world.admit("refuse", title="second")) == "failed"
+    assert "Another download has not finished publishing movie.mkv. Resume or stop it" in world.last_cause()
+    assert world.run(world.admit("keep_both", title="third")) == "completed"
+
+    assert world.contents() == {**before, **downloaded(3, numbered=" (1)")}
+    assert [p.read_bytes() for p in world.journals] == [journal]
+
+
+@pytest.mark.parametrize("noted_in", ["the journal", "the history"])  # up to 2.0.10, only in the history
+@pytest.mark.parametrize("cleared_by", ["another item", "the sweep"])
+def test_an_ended_attempts_leftover_is_cleared_while_its_item_holds_a_newer_one(
+    make, monkeypatch, cleared_by, noted_in
+):
+    world = make()
+    batch = fail_rollback(world, monkeypatch, "refuse")
+    if noted_in == "the history":
+        as_an_older_release_wrote_it(world.journals[0])
+    store = world.sync.job_store()
+    store.retry_item(batch, world.child(batch).id)
+    store.start_child_attempt(batch, world.child(batch).id, "newer-attempt")
+
+    if cleared_by == "another item":
+        assert world.run(world.admit("refuse", title="other")) == "completed"
+    else:
+        world.sweep()
+
+    assert world.contents() == (downloaded(2) if cleared_by == "another item" else {})
+    assert world.journals == []
+
+
+def test_a_publish_finished_while_its_settling_waited_for_the_folder_is_left_alone(make, monkeypatch):
+    world = make()
+    fail_rollback(world, monkeypatch, "refuse")
+    journal, lock = world.journals[0], world.sync._publish_lock
+
+    @contextlib.contextmanager
+    def finished_first(folder):
+        """Whoever held the folder's lock moved the rest and marked the journal done."""
+        with lock(folder):
+            entries = json.loads(journal.read_text())
+            for entry in entries:
+                if Path(entry["src"]).exists():
+                    os.replace(entry["src"], entry["dst"])
+            journal.write_text(json.dumps([{**entry, "done": True} for entry in entries]))
+            yield
+
+    monkeypatch.setattr(world.sync, "_publish_lock", finished_first)
+    staging = world.downloads / ".downstream-staging" / journal.stem
+    staging.mkdir(parents=True, exist_ok=True)
+
+    assert not world.sync._discard_staging(staging, world.sync.COORDINATOR, undo=True, forget=True)
+
+    assert downloaded(1, "movie.mkv").items() <= world.contents().items() and world.journals == [journal]
 
 
 def test_a_name_a_live_attempt_has_set_aside_is_not_taken(make, monkeypatch):
@@ -857,6 +1022,80 @@ def test_a_paused_item_is_reported_from_its_record_after_a_restart(make):
     world.assert_nothing_left()
 
 
+@pytest.mark.parametrize("point", ["move-3", "cleaned"])
+def test_a_finished_publish_is_reported_without_its_history_entry(make, point):
+    world = make()
+    kill_at(world, "keep_both", point)
+    world.boot()
+    world.forget_history()
+
+    world.restart()
+
+    assert world.child().state == "completed" and len(world.engine.asked) == 1
+    assert world.contents() == downloaded(1)
+    world.assert_nothing_left()
+
+
+def test_only_the_current_attempts_record_answers_for_an_item(make):
+    """It was stopped after a kill and retried, and that attempt is picked up again before the next start."""
+    world = make()
+    kill_at(world, "keep_both", "cleaned")
+    world.boot()
+    store = world.sync.job_store()
+    batch = store.load()[0].id
+    store.stop_child(batch, world.child(batch).id)
+    store.retry_item(batch, world.child(batch).id)
+    store.start_child_attempt(batch, world.child(batch).id, "newer-attempt")
+
+    assert world.run(batch) == "completed"
+
+    assert len(world.engine.asked) == 2
+    assert world.contents() == {**downloaded(1), **downloaded(2, numbered=" (1)")}
+
+
+def test_a_kill_while_a_retry_clears_the_leftover_ends_with_one_complete_copy(make, monkeypatch):
+    world = make()
+    batch = fail_rollback(world, monkeypatch, "keep_both", good=2)
+    world.sync.job_store().retry_item(batch, world.child(batch).id)
+    kill_resumed_run(world, batch, "world.sync._move_with_exdev_fallback")  # one of the two is out of the way
+    assert len(world.engine.asked) == 1 and len(world.journals) == 1
+
+    world.restart()
+
+    assert world.child().state == "completed" and len(world.engine.asked) == 2
+    assert world.contents() == downloaded(2)
+    world.assert_nothing_left()
+
+
+def test_a_completed_items_files_are_never_undone(make, monkeypatch):
+    """Killed before its journal was marked done. The resumed run completes the item, then cannot write to the data
+    folder: not the mark, nor its card at first, so the history says it failed."""
+    world = make()
+    put(world.out, OLD)
+    kill_at(world, "replace", "move-3")
+    world.boot()
+    world.batches = [job.id for job in world.sync.job_store().load()]
+    save, full = world.sync.EpisodeRun.save, [True]
+
+    def save_fails_once(run):
+        if run.card.get("outcome") and full:
+            full.pop()
+            raise ENOSPC
+        return save(run)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.sync.EpisodeRun, "save", save_fails_once)
+        patch.setattr(world.sync, "_write_journal", lambda *_: (_ for _ in ()).throw(ENOSPC))
+        assert world.run() == "completed"
+    assert world.card("failed") and downloaded(1).items() <= world.contents().items()
+
+    world.restart()
+
+    assert world.child().state == "completed" and world.contents() == downloaded(1)
+    assert len(world.engine.asked) == 1
+    world.assert_nothing_left()
+
+
 @pytest.mark.parametrize("change", ["gone", "replaced"])
 def test_a_published_file_that_is_no_longer_there_is_not_claimed(make, change):
     world = make()
@@ -879,6 +1118,19 @@ def test_a_published_file_that_is_no_longer_there_is_not_claimed(make, change):
     assert world.engine.asked[1]["force"] is True  # the marker stayed, so the retry downloads it again
     assert world.contents() == downloaded(2)
     world.assert_nothing_left()
+
+
+def test_a_share_that_is_not_connected_at_the_restart_is_named_before_a_second_download(make):
+    world = make()
+    kill_at(world, "keep_both", "cleaned")
+    world.out.rename(world.root / "share")
+
+    world.restart()
+
+    cause = world.card("failed")["cause"]
+    assert world.child().state == "failed" and len(world.engine.asked) == 1
+    assert "their folder is no longer there: movie.mkv, " in cause and "connect it and look for them" in cause
+    assert world.contents(world.root / "share") == downloaded(1)
 
 
 @pytest.mark.parametrize("point", ["move-3", "done", "cleaned"])
@@ -946,14 +1198,12 @@ def test_the_record_stays_until_the_outcome_is_saved(make, monkeypatch):
 
 
 def test_a_journal_of_the_release_before_is_still_read(make):
-    """2.0.9 wrote the same entries without a done mark, and dropped the journal once the files were in place."""
+    """Up to 2.0.10 a journal had no done mark, did not say whose it was, and went once the files were in place."""
     world = make()
     put(world.out, OLD)
     kill_at(world, "replace", "move-3")
-    entries = json.loads(world.journals[0].read_text())
-    assert {frozenset(entry) for entry in entries} == {
-        frozenset({"src", "dst", "had_original", "backups", "ino", "size", "mtime"})
-    }
+    assert all(OLDER_KEYS <= set(entry) for entry in json.loads(world.journals[0].read_text()))  # so it can read ours
+    as_an_older_release_wrote_it(world.journals[0])
 
     world.restart()
 

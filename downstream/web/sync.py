@@ -2958,7 +2958,7 @@ class EpisodeRun:
         with contextlib.suppress(OSError):
             child = self.durable_child()
             if child is None or child.state in jobs.TERMINAL_CHILD_STATES:
-                undo = self.card.get("outcome") != "downloaded"
+                undo = _publish_failed(self.card, self.coordinator)
                 _discard_staging(self.publish_staging, self.coordinator, undo=undo, forget=True)
 
     def take_over_failures(self, batch: str | None = None, automatic: bool = False) -> None:
@@ -9944,20 +9944,34 @@ def _publish_journals(coord: JobCoordinator) -> list[Path]:
     return sorted((coord.runs_dir() / "publish-journals").glob("*.json"))
 
 
-def _publish_is_live(card: Mapping, coord: JobCoordinator) -> bool:
-    """Whether a journal's run card names the attempt its item still holds, so that attempt can publish again.
+def _publish_owner(entries: list[PublishEntry], card: Mapping | None) -> tuple[str, str] | None:
+    """The IDs of the item and attempt a journal belongs to. Its run card can be deleted at any time, so the journal
+    names them itself; one of 2.0.10 or earlier does not, and has only the card. None when neither says."""
+    entry = entries[0][0] if entries else {}
+    if entry.get("item"):
+        return str(entry["item"]), str(entry.get("attempt") or "")
+    return (str(card.get("childId") or ""), str(card.get("job_id") or "")) if card is not None else None
+
+
+def _publish_is_live(owner: tuple[str, str], coord: JobCoordinator) -> bool:
+    """Whether the item a journal belongs to still holds the attempt that wrote it, so that attempt can publish again.
 
     Ask after reading the journal. An attempt starts before it publishes and its ID is never used again once it ends,
     so the one found ended here stays ended while its journal is settled.
     """
-    attempt = coord.live_attempts().get(str(card.get("childId") or ""))
-    return attempt is not None and card.get("job_id") in (None, "", attempt)
+    item, attempt = owner
+    live = coord.live_attempts().get(item)
+    return live is not None and attempt in ("", live)
 
 
-def _publish_failed(card: Mapping | None) -> bool:
+def _publish_failed(card: Mapping | None, coord: JobCoordinator) -> bool:
     """Whether a journal's run reported a failure, so even a complete set of its files goes and the originals return.
-    A kill leaves no outcome: a complete set is then a finished download."""
-    return card is not None and card.get("outcome") not in (None, "", "downloaded")
+    A kill leaves no outcome: a complete set is then a finished download. So is that of a completed item, whatever its
+    card says: the card is saved after the item, and that can fail."""
+    if card is None or card.get("outcome") in (None, "", "downloaded"):
+        return False
+    job = coord.job_store().get_job(str(card.get("batch") or ""))
+    return not any(c.id == card.get("childId") and c.state == "completed" for c in (job.children if job else ()))
 
 
 def settle_publish_journals(coordinator: JobCoordinator | None = None) -> None:
@@ -9968,14 +9982,17 @@ def settle_publish_journals(coordinator: JobCoordinator | None = None) -> None:
     """
     coord = current_coordinator(coordinator)
     for journal in _publish_journals(coord):
+        staging = _staging_root(coord) / journal.stem
         try:
             card = read_run_card(journal.stem, coordinator=coord, strict=True)
-            # Without its run card, it may belong to any attempt still live.
-            if coord.live_attempts() if card is None else _publish_is_live(card, coord):
+            owner = _publish_owner(_read_publish_journal(staging, coord), card)
+            # When nothing says whose it is, it may belong to any attempt still live.
+            if coord.live_attempts() if owner is None else _publish_is_live(owner, coord):
                 continue
+            undo = _publish_failed(card, coord)
         except OSError:
             continue
-        _discard_staging(_staging_root(coord) / journal.stem, coord, undo=_publish_failed(card), forget=True)
+        _discard_staging(staging, coord, undo=undo, forget=True)
 
 
 def _published_attempt(child: jobs.JobChild, coord: JobCoordinator) -> tuple[Path, list[PublishEntry]] | None:
@@ -9987,14 +10004,15 @@ def _published_attempt(child: jobs.JobChild, coord: JobCoordinator) -> tuple[Pat
         card = None
         with contextlib.suppress(OSError):
             card = read_run_card(journal.stem, coordinator=coord, strict=True)
-        if card and card.get("childId") == child.id and card.get("job_id") == child.attempt_job_id:
-            staging = _staging_root(coord) / journal.stem
-            try:
-                entries = _read_publish_journal(staging, coord)
-            except OSError as exc:
+        staging, held = _staging_root(coord) / journal.stem, (child.id, child.attempt_job_id)
+        try:
+            entries = _read_publish_journal(staging, coord)
+        except OSError as exc:
+            if _publish_owner([], card) == held:
                 raise _unreadable_publish(journal) from exc
-            if _publish_finished(entries):
-                return staging, entries
+            continue
+        if _publish_owner(entries, card) == held and _publish_finished(entries):
+            return staging, entries
     return None
 
 
@@ -10007,10 +10025,16 @@ def _finish_published(run: EpisodeRun, child: jobs.JobChild, staging: Path, entr
         attempt_generation=child.attempt_generation,
         output_files=[str(dst) for _, _, dst, _ in entries],
     )
-    if gone := [dst.name for item, _, dst, backups in entries if not _published_by_journal(item, dst, backups)]:
+    if gone := [dst for item, _, dst, backups in entries if not _published_by_journal(item, dst, backups)]:
+        names = ", ".join(dst.name for dst in gone)
+        if not any(dst.parent.is_dir() for dst in gone):
+            raise JobFailed(
+                f"DownStream restarted after downloading these files, and their folder is no longer there: {names}. If "
+                "it is on a drive or share, connect it and look for them before you retry. A retry downloads them again."
+            )
         raise JobFailed(
             f"DownStream restarted after downloading these files, and they were moved or replaced since: "
-            f"{', '.join(gone)}. Retry to download them again."
+            f"{names}. Retry to download them again."
         )
     with contextlib.suppress(OSError):
         # Marks it done if the kill came first: once reported as downloaded, nothing may take it for a part publish.
@@ -10032,17 +10056,28 @@ def _unreadable_publish(journal: Path) -> JobFailed:
     )
 
 
-def _unsettled_publish(entries: list[PublishEntry]) -> JobFailed:
+def _left_behind(entries: list[PublishEntry]) -> list[str]:
+    """What a part-done publish still has in the output folder: its own files, and the originals it set aside."""
     left = []
     for item, _, dst, backups in entries:
         originals = [f"{p.name} (the original {dst.name})" for p in backups if p.exists()]
         if _published_by_journal(item, dst, backups) or (originals and dst.exists()):
             left.append(dst.name)
         left += originals
+    return left
+
+
+def _unsettled_publish(left: list[str], *, unknown: bool = False) -> JobFailed:
+    names = ", ".join(left)
+    if unknown:
+        return JobFailed(
+            "An interrupted download left files in the output folder, and DownStream cannot tell whether another "
+            f"download still needs them. Nothing was published. Left in the output folder: {names}. Finish or stop "
+            "your other downloads, or move these files, then retry."
+        )
     return JobFailed(
-        f"DownStream could not clean up after an interrupted download. Nothing was published. Left in the output "
-        f"folder: {', '.join(left) or 'nothing'}. Check the folder's free space and permissions, or move these files, "
-        "then retry."
+        "DownStream could not clean up after an interrupted download. Nothing was published. Left in the output "
+        f"folder: {names}. Check the downloads folder's free space and permissions, or move these files, then retry."
     )
 
 
@@ -10050,9 +10085,9 @@ def _other_publishes(run: EpisodeRun, staging: Path, wanted: Sequence[Path], *, 
     """Deal with the part-done publishes of other attempts, before this one picks its names in ``wanted``.
 
     With ``settle``, each one that a dead attempt left at those names, or an earlier attempt of this item anywhere, is
-    finished or undone. Without, under the folder locks that stop any other publish there, one still left fails this
-    publish, unless its attempt is live. The destinations that part-done publishes still claim are returned, for this
-    one to treat as taken.
+    finished or undone. Without, under the folder locks that stop any other publish there, one with files still there
+    fails this publish, unless its attempt is live. The destinations that part-done publishes still claim are returned,
+    for this one to treat as taken.
     """
     coord, item = run.coordinator, run.card.get("childId")
     names = {_name_key(dst) for dst in wanted}
@@ -10062,27 +10097,30 @@ def _other_publishes(run: EpisodeRun, staging: Path, wanted: Sequence[Path], *, 
             continue
         other = _staging_root(coord) / journal.stem
         card = read_run_card(journal.stem, coordinator=coord, strict=True)
-        # An item has one live attempt, and this run holds its own: an earlier attempt of the same item has ended.
-        same_item = bool(item) and card is not None and card.get("childId") == item
         try:
             entries = _read_publish_journal(other, coord)
         except OSError as exc:
-            if same_item and not settle:
+            if not settle and item and card is not None and card.get("childId") == item:
                 raise _unreadable_publish(journal) from exc
             continue  # it names no files that can be trusted: whatever is there is an ordinary collision
         if not entries or _publish_done(entries):
             continue
+        owner = _publish_owner(entries, card)
+        # An item has one live attempt, and this run holds its own: an earlier attempt of the same item has ended.
+        same_item = bool(item) and owner is not None and owner[0] == item
         at_names = {_name_key(p) for _, src, dst, _ in entries for p in (dst, dst.with_name(src.name))} & names
-        if at_names and not same_item and card is not None and _publish_is_live(card, coord):
+        if at_names and not same_item and owner is not None and _publish_is_live(owner, coord):
             taken = {_name_key(dst) for _, _, dst, _ in entries}
             claimed.update((dst, journal) for dst in wanted if _name_key(dst) in taken)
         elif at_names or same_item:
-            # Without its run card, it may belong to any other attempt still live.
-            unknown = card is None and any(live != item for live in coord.live_attempts())
+            # When nothing says whose it is, it may belong to any other attempt still live.
+            unknown = owner is None and any(live != item for live in coord.live_attempts())
             if settle and not unknown:
-                _discard_staging(other, coord, undo=_publish_failed(card), forget=True)
+                _discard_staging(other, coord, undo=_publish_failed(card, coord), forget=True)
             elif not settle:
-                raise _unsettled_publish(entries)
+                if left := _left_behind(entries):
+                    raise _unsettled_publish(left, unknown=unknown)
+                continue  # nothing of it is there any more, so it claims no name
         claimed.update((dst, journal) for _, _, dst, _ in entries)
     return claimed
 
@@ -10108,8 +10146,8 @@ def _publish_staged_direct_outputs(
     run.publish_staging = staging_resolved
     try:
         kept = _settle_publish_journal(staging_resolved, coord)
-        if kept is None:
-            raise _unsettled_publish(_read_publish_journal(staging_resolved, coord))
+        if kept is None and (left := _left_behind(_read_publish_journal(staging_resolved, coord))):
+            raise _unsettled_publish(left)
     except OSError as exc:
         raise JobFailed(f"Failed to recover an interrupted publish: {no_credentials(exc)}") from exc
     if kept:
@@ -10259,6 +10297,8 @@ def _publish_staged_direct_outputs(
                 stamp = src.stat()
                 entries.append(
                     {
+                        "item": run.card.get("childId"),
+                        "attempt": run.card.get("job_id"),
                         "src": str(src),
                         "dst": str(dst),
                         "had_original": effective_policy == "replace" and dst.exists(),
@@ -10368,6 +10408,8 @@ def _submit_direct(
     if staging_root.is_symlink():
         raise JobFailed("Invalid staging directory")
     staging = staging_root / run.id
+    for settle in (True, False):  # what an earlier attempt of this item left, and cannot be cleared, fails it now
+        _other_publishes(run, staging, (), settle=settle)
     staging.mkdir(parents=True, exist_ok=True)
     _validate_staging_dir(staging, coord)
     remote = seen_by_worker(backend_name, staging, coord)
