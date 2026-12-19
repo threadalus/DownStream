@@ -6962,7 +6962,8 @@ class Listing(list[dict]):
     def __init__(self, found: TrackList) -> None:
         super().__init__(found.episodes)
         self.unchecked: dict[str, str] = {}
-        for row in found.raw.get("unavailable_reasons") or []:
+        raw = found.raw if isinstance(found.raw, dict) else {}  # a malformed reply is left to the caller, as before
+        for row in raw.get("unavailable_reasons") or []:
             if row["error_code"] != APIErrorCode.NO_CONTENT:
                 season, number = re.findall(r"\d+", row["episode"])[:2]  # S1E02, or S1E02.1 for a part
                 self.unchecked[f"S{int(season):02}E{int(number):02}"] = no_credentials(row["message"])
