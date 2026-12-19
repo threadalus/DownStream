@@ -84,7 +84,7 @@ import threading
 import unicodedata
 import uuid
 import time
-from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -2958,7 +2958,7 @@ class EpisodeRun:
         with contextlib.suppress(OSError):
             child = self.durable_child()
             if child is None or child.state in jobs.TERMINAL_CHILD_STATES:
-                undo = _publish_failed(self.card, self.coordinator)
+                undo = _publish_failed(self.card, _publish_owner([], self.card), self.coordinator)
                 _discard_staging(self.publish_staging, self.coordinator, undo=undo, forget=True)
 
     def take_over_failures(self, batch: str | None = None, automatic: bool = False) -> None:
@@ -9589,15 +9589,17 @@ def _delivered(coord: JobCoordinator, child: jobs.JobChild) -> None:
         _unpublished_marker(coord, child).unlink(missing_ok=True)
 
 
-def _keep_both_stem(dst: Path, tails: list[str], claimed: Container[Path]) -> str:
+def _keep_both_stem(dst: Path, tails: list[str], claimed: Iterable[Path]) -> str:
     """First ``<stem> (n)`` free for ``dst`` and for each companion ``<stem> (n)<tail>``, cut to fit the longest name."""
     ends = [dst.suffix, *tails]
     longest = max(ends, key=lambda end: len(end.encode()))
+    taken = {_name_key(p) for p in claimed}
     n = 1
     while len((tail := f" ({n}){longest}").encode()) < 255:
         fitted = fit_utf8_name(dst.stem, tail)
         stem = fitted[: len(fitted) - len(longest)]
-        if not any((p := dst.with_name(stem + end)).exists() or p.is_symlink() or p in claimed for end in ends):
+        names = [dst.with_name(stem + end) for end in ends]
+        if not any(p.exists() or p.is_symlink() or _name_key(p) in taken for p in names):
             return stem
         n += 1
     raise JobFailed(f"Destination file already exists: {dst.name}")
@@ -9833,8 +9835,8 @@ def _read_publish_journal(staging: Path, coord: JobCoordinator) -> list[PublishE
                 raise ValueError("path outside the downloads folder")
             if type(item["ino"]) is not int or type(item["size"]) is not int or type(item["mtime"]) not in (int, float):
                 raise ValueError("bad file stamp")
-            if type(item["had_original"]) is not bool:
-                raise ValueError("bad original")
+            if type(item["had_original"]) is not bool or type(item.get("run", "")) is not str:
+                raise ValueError("bad original or run")
             entries.append((item, src, dst, backups))
     except (KeyError, TypeError, ValueError) as exc:
         raise OSError(f"Invalid publish journal {journal.name}") from exc
@@ -9964,14 +9966,27 @@ def _publish_is_live(owner: tuple[str, str], coord: JobCoordinator) -> bool:
     return live is not None and attempt in ("", live)
 
 
-def _publish_failed(card: Mapping | None, coord: JobCoordinator) -> bool:
-    """Whether a journal's run reported a failure, so even a complete set of its files goes and the originals return.
-    A kill leaves no outcome: a complete set is then a finished download. So is that of a completed item, whatever its
-    card says: the card is saved after the item, and that can fail."""
-    if card is None or card.get("outcome") in (None, "", "downloaded"):
+def _publish_card(journal: Path, entries: list[PublishEntry], coord: JobCoordinator) -> dict | None:
+    """The history entry of the run that wrote a journal. A resumed run publishes from the staging folder the journal
+    is named after, so the journal names its run; one written before that has only the folder's."""
+    run = entries[0][0].get("run") if entries else None
+    return read_run_card(run or journal.stem, coordinator=coord, strict=True)
+
+
+def _publish_failed(card: Mapping | None, owner: tuple[str, str] | None, coord: JobCoordinator) -> bool:
+    """Whether the run that wrote a journal failed, so even a complete set of its files goes and the originals return.
+
+    Its history entry says so, or its item ended failed: the entry can be cleared, or not saved on the full disk that
+    failed the publish. A kill leaves neither, and a complete set is then a finished download. So is that of a completed
+    item, whatever its card says: the card is saved after the item, and that can fail.
+    """
+    item = owner[0] if owner else ""
+    child = next((c for job in coord.job_store().load() for c in job.children if c.id == item), None)
+    if child is not None and child.state == "completed":
         return False
-    job = coord.job_store().get_job(str(card.get("batch") or ""))
-    return not any(c.id == card.get("childId") and c.state == "completed" for c in (job.children if job else ()))
+    return (card is not None and card.get("outcome") not in (None, "", "downloaded")) or (
+        child is not None and child.state == "failed"
+    )
 
 
 def settle_publish_journals(coordinator: JobCoordinator | None = None) -> None:
@@ -9984,12 +9999,13 @@ def settle_publish_journals(coordinator: JobCoordinator | None = None) -> None:
     for journal in _publish_journals(coord):
         staging = _staging_root(coord) / journal.stem
         try:
-            card = read_run_card(journal.stem, coordinator=coord, strict=True)
-            owner = _publish_owner(_read_publish_journal(staging, coord), card)
+            entries = _read_publish_journal(staging, coord)
+            card = _publish_card(journal, entries, coord)
+            owner = _publish_owner(entries, card)
             # When nothing says whose it is, it may belong to any attempt still live.
             if coord.live_attempts() if owner is None else _publish_is_live(owner, coord):
                 continue
-            undo = _publish_failed(card, coord)
+            undo = _publish_failed(card, owner, coord)
         except OSError:
             continue
         _discard_staging(staging, coord, undo=undo, forget=True)
@@ -10106,8 +10122,11 @@ def _other_publishes(run: EpisodeRun, staging: Path, wanted: Sequence[Path], *, 
         if not entries or _publish_done(entries):
             continue
         owner = _publish_owner(entries, card)
-        # An item has one live attempt, and this run holds its own: an earlier attempt of the same item has ended.
         same_item = bool(item) and owner is not None and owner[0] == item
+        # An item has one live attempt. Asked after reading the journal: one this run does not hold is newer, and
+        # this run is stale; any other attempt of the item has ended, and stays so.
+        if same_item and (held := coord.live_attempts().get(item)) and held != run.card.get("job_id"):
+            raise jobs.AttemptConflict("A newer attempt of this item is already downloading")
         at_names = {_name_key(p) for _, src, dst, _ in entries for p in (dst, dst.with_name(src.name))} & names
         if at_names and not same_item and owner is not None and _publish_is_live(owner, coord):
             taken = {_name_key(dst) for _, _, dst, _ in entries}
@@ -10116,7 +10135,10 @@ def _other_publishes(run: EpisodeRun, staging: Path, wanted: Sequence[Path], *, 
             # When nothing says whose it is, it may belong to any other attempt still live.
             unknown = owner is None and any(live != item for live in coord.live_attempts())
             if settle and not unknown:
-                _discard_staging(other, coord, undo=_publish_failed(card, coord), forget=True)
+                # This item downloads again: with no history of that attempt, nothing says it did not fail.
+                publisher = _publish_card(journal, entries, coord)
+                undo = (same_item and publisher is None) or _publish_failed(publisher, owner, coord)
+                _discard_staging(other, coord, undo=undo, forget=True)
             elif not settle:
                 if left := _left_behind(entries):
                     raise _unsettled_publish(left, unknown=unknown)
@@ -10258,7 +10280,14 @@ def _publish_staged_direct_outputs(
             # Under keep_both a video and its companions are numbered together when any of their names is taken.
             group = [dst, *(dst.with_name(dst.stem + t) for t in tails)] if effective_policy == "keep_both" else [dst]
             if any(p.exists() or p.is_symlink() or claimed_dsts.get(p, rel_path) != rel_path for p in group):
-                if effective_policy == "skip":
+                if effective_policy == "keep_both":
+                    numbered_stems[rel_path] = _keep_both_stem(dst, tails, claimed_dsts)
+                    dst = dst.with_name(numbered_stems[rel_path] + dst.suffix)
+                elif dst in others:  # not there yet, or not to stay: never skipped as if it were
+                    raise JobFailed(
+                        f"Another download has not finished publishing {dst.name}. Resume or stop it, then retry."
+                    )
+                elif effective_policy == "skip":
                     skipped_count += 1
                     skipped_list = run.card.get("skipped_files")
                     if not isinstance(skipped_list, list):
@@ -10267,13 +10296,6 @@ def _publish_staged_direct_outputs(
                     if str(dst) not in skipped_list:
                         skipped_list.append(str(dst))
                     continue
-                if effective_policy == "keep_both":
-                    numbered_stems[rel_path] = _keep_both_stem(dst, tails, claimed_dsts)
-                    dst = dst.with_name(numbered_stems[rel_path] + dst.suffix)
-                elif dst in others:
-                    raise JobFailed(
-                        f"Another download has not finished publishing {dst.name}. Resume or stop it, then retry."
-                    )
                 elif effective_policy != "replace":
                     raise JobFailed(f"Destination file already exists: {dst.name}")
             claimed_dsts[dst] = rel_path
@@ -10299,6 +10321,7 @@ def _publish_staged_direct_outputs(
                     {
                         "item": run.card.get("childId"),
                         "attempt": run.card.get("job_id"),
+                        "run": run.id,
                         "src": str(src),
                         "dst": str(dst),
                         "had_original": effective_policy == "replace" and dst.exists(),
