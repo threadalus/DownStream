@@ -2,7 +2,7 @@ import { useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { queryKeys, type MoviesPayload } from '../../query/index';
+import { queryKeys } from '../../query/index';
 import {
   EmptyState,
   FailedScreen,
@@ -156,8 +156,8 @@ function MoviesShelfView() {
         const now = ++askedRef.current;
         const source = snapshot
           ? Promise.resolve(snapshot)
-          : runtime.http
-              .request<MoviesPayload>(refresh ? '/api/movies?refresh=1' : '/api/movies')
+          : runtime
+              .fetchMovies(refresh)
               .then((res) => asMoviesPayload(res) ?? { radarr: false, movies: [] });
 
         void source.then(
@@ -168,7 +168,6 @@ function MoviesShelfView() {
             shownRef.current = now;
             const isFirst = seenEndedRef.current === null;
             if (!snapshot) {
-              runtime.queryClient.setQueryData(queryKeys.movies, data);
               seenEndedRef.current = data.ended ?? 0;
             }
             setLoadError(null);
