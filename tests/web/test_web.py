@@ -1541,7 +1541,7 @@ def test_a_read_only_folder_says_why_a_downloader_save_failed(downloader_save, f
     assert _folder_contents(history) == before
 
 
-@pytest.fixture(params=["broken link", "folder", "unreadable file"])
+@pytest.fixture(params=["broken link", "folder", "pipe", "unreadable file"])
 def odd_version(request, downloader_save):
     """A history entry named like a version that can't be read, older than the three that can."""
     import os
@@ -1552,6 +1552,8 @@ def odd_version(request, downloader_save):
         odd.symlink_to(downloader_save.history / "gone.yaml")
     elif request.param == "folder":
         odd.mkdir()
+    elif request.param == "pipe":
+        os.mkfifo(odd)  # opening it would wait for a writer
     else:
         odd.write_text("tag: odd\n")
         odd.chmod(0)

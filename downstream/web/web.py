@@ -7177,9 +7177,11 @@ def config_versions() -> list[dict]:
     versions = []
     for p in sorted(CONFIG_HISTORY.glob("*.yaml"), reverse=True):
         try:
+            if not p.is_file():  # a broken link, a folder, or a pipe, which would block when opened
+                continue
             with p.open("rb") as kept:
                 stat = os.fstat(kept.fileno())
-        except OSError:  # a broken link, a folder, or a file it may not read or that is gone: none can be restored
+        except OSError:  # it may not be read, or is gone
             continue
         versions.append(
             {
@@ -7197,9 +7199,8 @@ def _downloader_disk_error(
     check: str = "it can open downstream.yaml",
 ) -> web.HTTPBadGateway:
     """What failed, the system's reason without the path it names, and what to check."""
-    return web.HTTPBadGateway(
-        text=f"DownStream could not {failed} ({error.strerror or type(error).__name__}). Check that {check}, then try again."
-    )
+    reason = no_credentials(error.strerror or type(error).__name__)
+    return web.HTTPBadGateway(text=f"DownStream could not {failed} ({reason}). Check that {check}, then try again.")
 
 
 def yaml_problem(text: str) -> str | None:
@@ -7658,9 +7659,11 @@ def _apply_downloader_fields(text: str, fields: dict, removed: list[list[str]] |
 
 def _downloader_version(version: str) -> str:
     if VERSION_ID.fullmatch(version):
+        kept = CONFIG_HISTORY / f"{version}.yaml"
         try:
-            return (CONFIG_HISTORY / f"{version}.yaml").read_text(encoding="utf8")
-        except (FileNotFoundError, IsADirectoryError):
+            if kept.is_file():
+                return kept.read_text(encoding="utf8")
+        except FileNotFoundError:
             pass
         except OSError as e:
             raise _downloader_disk_error(
