@@ -637,3 +637,27 @@ async def test_a_lend_while_the_client_loads_another_kind_keeps_the_borrowed_dev
 
     assert service.ctx.obj.cdm is DEVICE
     await assert_lent(entry)
+
+
+async def test_a_lend_while_the_followed_stand_in_is_put_in_place_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry, _ = await create()
+    service = entry.service_instance
+    workers: list[threading.Thread] = []
+
+    def borrow() -> None:
+        service.ctx.obj.cdm = lend(service)
+
+    def lend_meanwhile(*_: Any) -> object:
+        workers.append(threading.Thread(target=borrow))
+        workers[0].start()
+        workers[0].join(0.2)  # it waits for the follow; without the lock it would finish here and be replaced
+        return object()
+
+    monkeypatch.setattr(service_launch, "client_device_cdm", lend_meanwhile)
+    service.cdm_client = "tv"
+
+    service_launch.follow_served_client(service)
+    workers[0].join(WAIT)
+
+    assert service.ctx.obj.cdm is DEVICE
+    await assert_lent(entry)
