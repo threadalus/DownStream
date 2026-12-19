@@ -24,6 +24,7 @@ from beta_harness import (
     on_screen,
     save_config,
     wait_until,
+    with_radarr,
 )
 from downstream.web import offsite
 
@@ -1880,6 +1881,133 @@ def test_a_late_save_does_not_bring_movies_back_after_removing_radarr(downstream
     page.get_by_role("navigation").get_by_role("link", name="Library").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Movies", exact=True)).to_be_hidden()
+
+
+LIBRARY_LINK = {True: "#/movies", False: "#/series"}  # with Radarr and without, once Movies was the last tab open
+BACKUPS = pytest.mark.parametrize("backed_up", [True, False], ids=["backup-with-radarr", "backup-without-radarr"])
+
+
+def visit_movies(downstream, tmp_path, page: Page, *, radarr: bool):
+    """Movies opened with Radarr set up or not: the server, and the sidebar's Library link."""
+    page.set_viewport_size({"width": 1280, "height": 800})
+    server = visit(downstream, tmp_path, page, "movies", (with_radarr if radarr else configured)(tmp_path))
+    library = page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Library")
+    expect(library).to_have_attribute("href", LIBRARY_LINK[radarr])
+    page.evaluate("window.sameDocument = true")  # gone after a reload
+    return server, library
+
+
+def settings_place(page: Page, name: str):
+    """Settings, then one of its places, from anywhere in the app."""
+    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
+    page.get_by_role("main").get_by_role("link", name=re.compile(rf"^{name}\b")).click()
+
+
+def save_radarr(page: Page, *, radarr: bool):
+    """Radarr's address typed or cleared in Connections, and Save pressed."""
+    settings_place(page, "Connections")
+    region = page.get_by_role("region", name="Radarr")
+    region.get_by_label("URL").fill(RADARR_URL if radarr else "")
+    if radarr:
+        region.get_by_label("API Key").fill(RADARR_KEY)
+    page.get_by_role("button", name="Save", exact=True).click()
+
+
+def restore_backup(page: Page, server, backup, *, radarr: bool):
+    """A backup with Radarr or without it, restored from Maintenance."""
+    backup.write_text(server.web.backup_text((with_radarr if radarr else configured)(backup.parent)))
+    settings_place(page, "Maintenance")
+    page.get_by_role("button", name="Restore From Backup").click()
+    sheet = page.get_by_role("dialog")
+    with page.expect_file_chooser() as chooser:
+        sheet.get_by_role("button", name="Choose File").click()
+    chooser.value.set_files(backup)
+    sheet.get_by_label("Password").fill(PASSWORD)
+    sheet.get_by_role("button", name="Restore").click()
+    expect(sheet).to_be_hidden()
+    assert bool(server.config()["settings"].get("radarr_url")) is radarr
+
+
+def hold_first_state(page: Page) -> list:
+    """The next state answer, as the server gives it now, held until the test lets it go. Later ones go through."""
+    held = []
+    page.route("**/api/state", lambda route: route.fallback() if held else held.append((route, route.fetch())))
+    return held
+
+
+def answer_late(page: Page, route, response):
+    """A held answer let go, and the page given the time to draw it. A request the page gave up on has no answer."""
+    ended = []
+    for event in ("requestfinished", "requestfailed"):
+        page.on(event, lambda request: ended.append(request))
+    route.fulfill(response=response)
+    while not (route.request.failure or route.request in ended):
+        page.wait_for_timeout(20)
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def expect_library(page: Page, library, *, radarr: bool):
+    """The Library link, then the Movies tab it leads to, in the document the test started with."""
+    expect(library).to_have_attribute("href", LIBRARY_LINK[radarr])
+    library.click()
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Movies", exact=True)).to_be_visible(visible=radarr)
+    assert page.evaluate("window.sameDocument")
+
+
+@BACKUPS
+def test_movies_follows_a_restored_backup_without_a_reload(downstream, tmp_path, page: Page, backed_up):
+    server, library = visit_movies(downstream, tmp_path, page, radarr=backed_up)
+    save_radarr(page, radarr=not backed_up)
+    expect(library).to_have_attribute("href", LIBRARY_LINK[not backed_up])
+    restore_backup(page, server, tmp_path / "backup.yaml", radarr=backed_up)
+    expect_library(page, library, radarr=backed_up)
+
+
+@BACKUPS
+@pytest.mark.parametrize("asked", ["before-the-save", "before-the-restore"])
+def test_a_state_answer_from_before_a_restore_does_not_undo_it(downstream, tmp_path, page: Page, backed_up, asked):
+    """The late answer says the opposite of the backup. A save between the two says the same as the backup."""
+    server, library = visit_movies(downstream, tmp_path, page, radarr=backed_up != (asked == "before-the-save"))
+    if asked == "before-the-restore":
+        save_radarr(page, radarr=not backed_up)
+        expect(library).to_have_attribute("href", LIBRARY_LINK[not backed_up])
+    held = hold_first_state(page)
+    settings_place(page, "Maintenance")  # each screen asks again
+    while not held:
+        page.wait_for_timeout(20)
+    if asked == "before-the-save":
+        save_radarr(page, radarr=backed_up)
+        expect(library).to_have_attribute("href", LIBRARY_LINK[backed_up])
+    restore_backup(page, server, tmp_path / "backup.yaml", radarr=backed_up)
+    expect(library).to_have_attribute("href", LIBRARY_LINK[backed_up])
+    answer_late(page, *held[0])
+    expect_library(page, library, radarr=backed_up)
+
+
+@BACKUPS
+def test_the_first_state_answer_does_not_undo_a_restore_made_before_it(downstream, tmp_path, page: Page, backed_up):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    held = hold_first_state(page)
+    start = (configured if backed_up else with_radarr)(tmp_path)
+    server = visit(downstream, tmp_path, page, "settings", start)
+    restore_backup(page, server, tmp_path / "backup.yaml", radarr=backed_up)
+    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Library").click()
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()  # its own ask joined the held one
+    answer_late(page, *held[0])
+    expect(page.get_by_role("button", name="Movies", exact=True)).to_be_visible(visible=backed_up)
+
+
+@BACKUPS
+def test_a_save_answered_after_a_restore_does_not_undo_it(downstream, tmp_path, page: Page, backed_up):
+    server, library = visit_movies(downstream, tmp_path, page, radarr=backed_up)
+    held = hold_saves(page)
+    save_radarr(page, radarr=not backed_up)
+    save = held_one(page, held)
+    response = save.fetch()  # saved before the restore, its answer still on the way
+    restore_backup(page, server, tmp_path / "backup.yaml", radarr=backed_up)
+    answer_late(page, save, response)
+    expect_library(page, library, radarr=backed_up)
 
 
 def test_radarr_is_tested_and_saved_in_settings_without_its_key_coming_back(downstream, tmp_path, page: Page):

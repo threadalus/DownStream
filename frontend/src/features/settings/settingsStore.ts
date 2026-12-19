@@ -210,6 +210,13 @@ export class SettingsStore {
     await this.reader?.drop();
   }
 
+  /** Once a backup is restored: forgets the saved Radarr address and any save still on its way. */
+  settingsRestored(): void {
+    this.lastRadarrSave = ++this.saveOrder;
+    this.latestRadarrUrl = undefined;
+    this.runtime.configRestored();
+  }
+
   async saveSettings(
     before: SettingsConfig,
     changes: Record<string, unknown>,

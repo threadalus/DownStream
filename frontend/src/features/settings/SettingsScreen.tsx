@@ -2855,6 +2855,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       <RestoreBackupSheet
         open={restoreBackupOpen}
         onRestored={async () => {
+          store.settingsRestored();
           await store.dropAllDrafts();
         }}
         onClose={() => {
