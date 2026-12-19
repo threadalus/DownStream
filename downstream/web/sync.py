@@ -9946,7 +9946,7 @@ def _publish_journals(coord: JobCoordinator) -> list[Path]:
 
 def _publish_owner(entries: list[PublishEntry], card: Mapping | None) -> tuple[str, str] | None:
     """The IDs of the item and attempt a journal belongs to. Its run card can be deleted at any time, so the journal
-    names them itself; one of 2.0.10 or earlier does not, and has only the card. None when neither says."""
+    names them itself; one of an earlier release does not, and has only the card. None when neither says."""
     entry = entries[0][0] if entries else {}
     if entry.get("item"):
         return str(entry["item"]), str(entry.get("attempt") or "")

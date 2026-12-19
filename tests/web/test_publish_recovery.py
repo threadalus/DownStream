@@ -35,7 +35,7 @@ ENV = {
     "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
 }
 ENOSPC = OSError(errno.ENOSPC, "No space left on device")
-OLDER_KEYS = {"src", "dst", "had_original", "backups", "ino", "size", "mtime"}  # of a journal entry up to 2.0.10
+OLDER_KEYS = {"src", "dst", "had_original", "backups", "ino", "size", "mtime"}  # before it named an owner
 
 
 class Engine:
@@ -364,9 +364,10 @@ def test_a_publish_that_could_not_be_marked_or_undone_is_replaced_by_the_retry(m
     world.assert_nothing_left()
 
 
+@pytest.mark.parametrize("rounds", [1, 2])  # after two, only the cleanup that follows the saved outcome is left
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_a_publish_that_could_not_be_marked_is_undone_by_its_own_cleanup(make, monkeypatch, interrupted):
-    """Every file was moved, then the mark and each move back failed once."""
+def test_a_publish_that_could_not_be_marked_is_undone_by_its_own_cleanup(make, monkeypatch, interrupted, rounds):
+    """Every file was moved, then the mark failed, and so did each move back, ``rounds`` times."""
     world = make()
     if interrupted:  # so that a remote worker's download is published by a resumed run
         kill_at(world, "refuse", "move-1")
@@ -378,7 +379,7 @@ def test_a_publish_that_could_not_be_marked_is_undone_by_its_own_cleanup(make, m
 
     def mark_fails(journal, entries):
         if all(entry.get("done") for entry in entries):
-            failing.extend(FILES)
+            failing.extend([*FILES] * rounds)
             raise ENOSPC
         return write(journal, entries)
 
@@ -453,7 +454,7 @@ def test_the_sweep_clears_a_leftover_without_its_history_entry_while_another_dow
 
 @pytest.mark.parametrize("way_out", ["the files are moved away", "the other download ends"])
 def test_a_leftover_nobody_owns_stays_while_another_download_might_own_it(make, monkeypatch, way_out):
-    """A journal of 2.0.10 or earlier does not say whose it is, and its history entry is gone."""
+    """A journal of an earlier release does not say whose it is, and its history entry is gone."""
     world = make()
     put(world.out, OLD)
     with monkeypatch.context() as patch:
@@ -637,7 +638,7 @@ def test_a_live_attempts_part_publish_is_known_without_its_history_entry(make, m
     assert [p.read_bytes() for p in world.journals] == [journal]
 
 
-@pytest.mark.parametrize("noted_in", ["the journal", "the history"])  # up to 2.0.10, only in the history
+@pytest.mark.parametrize("noted_in", ["the journal", "the history"])  # an earlier release has it only in the history
 @pytest.mark.parametrize("cleared_by", ["another item", "the sweep"])
 def test_an_ended_attempts_leftover_is_cleared_while_its_item_holds_a_newer_one(
     make, monkeypatch, cleared_by, noted_in
@@ -1211,7 +1212,7 @@ def test_the_record_stays_until_the_outcome_is_saved(make, monkeypatch):
 
 
 def test_a_journal_of_the_release_before_is_still_read(make):
-    """Up to 2.0.10 a journal had no done mark, did not say whose it was, and went once the files were in place."""
+    """In earlier releases a journal had no done mark, did not say whose it was, and went once the files were in place."""
     world = make()
     put(world.out, OLD)
     kill_at(world, "replace", "move-3")
