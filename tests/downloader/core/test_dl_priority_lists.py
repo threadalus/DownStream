@@ -388,6 +388,20 @@ def test_the_fetch_helper_reports_a_failure_that_says_nothing_about_the_title(
         Service.get_tracks_for_variants(service, None, fetch)  # type: ignore[arg-type]
 
 
+def test_the_fetch_helper_reports_a_failed_hdr10p_request_for_the_dv_conversion() -> None:
+    def fetch(title: Any, codec: Any, range_: Video.Range) -> Tracks:
+        if range_ == Video.Range.HDR10:
+            return Tracks(video("hdr10", range_))
+        raise ValueError("login session expired" if range_ == Video.Range.HDR10P else "no manifest")
+
+    service = SimpleNamespace(
+        track_request=TrackRequest(ranges=[Video.Range.HYBRID], generate_dv=True, range_fallback=True),
+        log=logging.getLogger("priority-test"),
+    )
+    with pytest.raises(ValueError, match="login session expired"):
+        Service.get_tracks_for_variants(service, None, fetch)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("error", [ValueError("no manifest"), FiltersRejected("SDR only"), SystemExit(1)], ids=repr)
 @pytest.mark.parametrize("flag", ["range_fallback", "best_available"])
 def test_the_fetch_helper_still_skips_a_range_for_a_missing_manifest_a_refusal_or_an_exit(
