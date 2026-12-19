@@ -15318,8 +15318,9 @@ async def upgrades(request, again=False):
     if upgrade_checks != checks and not again:  # one ended during the read: the list may be from before it
         return await upgrades(request, again=True)
     # and one started since is said, else the page would stop reading; so is one that ended during the second read
-    if upgrade_scan["running"] or upgrade_checks != checks:
-        scan = {**upgrade_scan, "running": True}
+    now = dict(upgrade_scan)
+    if now["running"] or upgrade_checks != checks:
+        scan = {**now, "running": True, "stop": now["running"] and now["stop"]}
     return web.json_response(
         {
             "scan": {

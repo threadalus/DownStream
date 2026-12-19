@@ -11760,6 +11760,13 @@ def test_upgrades_reads_twice_at_most_when_check_follows_check(tmp_path, monkeyp
     assert reads.listed() == {"running": False, "episodes": [3], "new date": True, "errors": 0, "stopped": False}
 
 
+def test_upgrades_does_not_say_stopping_once_the_stopped_check_is_over(tmp_path, monkeypatch):
+    reads = UpgradeReads(reloaded_web(tmp_path, monkeypatch), monkeypatch)
+    reads.outcome, reads.during["sonarr"] = "stopped", lambda: reads.check("clicked")
+    scan = json.loads(asyncio.run(reads.web.upgrades(reads.request())).text)["scan"]
+    assert (scan["running"], scan["stopping"]) == (True, False)
+
+
 def test_upgrades_reads_everything_once_without_a_check(tmp_path, monkeypatch):
     reads = UpgradeReads(reloaded_web(tmp_path, monkeypatch), monkeypatch)
     once = ["state", "results", "cards", "sonarr", "movies"]
