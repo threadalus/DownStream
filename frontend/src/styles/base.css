@@ -325,22 +325,23 @@ dialog[open]::backdrop { background: var(--scrim); }
 }
 @container app (min-width: 1500px) { .app > * { --pad: 64px; } }
 
-.side, .tabbar { view-transition-name: nav; }
-.top-utils { view-transition-name: top-utils; }
-.floating-progress { view-transition-name: floating-progress; }
-::view-transition-group(nav), ::view-transition-new(nav),
-::view-transition-group(top-utils), ::view-transition-new(top-utils),
-::view-transition-group(floating-progress), ::view-transition-new(floating-progress) { animation: none; }
-::view-transition-old(nav),
-::view-transition-old(top-utils),
-::view-transition-old(floating-progress) { display: none; }
+/* A browser sends no click to a screen it shows as a picture. So only the old screen is one: it fades off the live new
+   screen, which looks the same as a picture of the new one fading in on top. An empty box stands in for that picture. */
+::view-transition { pointer-events: none; }
+:root[data-fading] { view-transition-name: none; }
+:root[data-fading] body::before { content: ""; position: fixed; inset: 0; z-index: -1; view-transition-name: root; }
+/* The navigation changes at once, so the old screen stops where the tab bar or the sidebar starts. */
+::view-transition-group(root) { animation: var(--fade) fade-off; background: var(--bg);
+  clip-path: inset(0 0 calc(63px + env(safe-area-inset-bottom, 0px)) 0); }
+@media (min-width: 701px) { ::view-transition-group(root) { clip-path: inset(0 0 0 86px); } }
 ::view-transition-old(root) { animation: var(--fade) fade-out; }
-::view-transition-new(root) { animation: var(--fade) fade-in; }
+::view-transition-new(root) { animation: var(--fade) fade-in; visibility: hidden; }  /* empty, but WebKit would scroll it, not the page */
+@keyframes fade-off { from { opacity: 0.55; } to { opacity: 0; } }
 @keyframes fade-out { from { opacity: 1; } to { opacity: 0.45; } }
 @keyframes fade-in { from { opacity: 0.45; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --fade: 0ms linear both; }
-  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+  ::view-transition-group(root), ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
   .sk { animation: none; }
   .bar i, progress.bar::-webkit-progress-value { transition: none; }
   .sync .swap > * { scale: 1 !important; filter: none !important; }
