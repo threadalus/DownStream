@@ -337,6 +337,14 @@ def test_reload_returns_to_a_title_taller_than_the_window(downstream, tmp_path, 
     assert library.place(200) == pytest.approx(before, abs=3)
 
 
+def test_a_title_low_in_the_window_moves_up_when_the_window_shrinks(downstream, tmp_path, page, monkeypatch):
+    library = LongLibrary(downstream, tmp_path, page, monkeypatch, SHORT)
+    library.scroll_to(197, 600)
+    library.title(197).locator(".lib-open").evaluate("el => el.focus({preventScroll: true})")  # the title to keep
+    page.set_viewport_size({"width": 670, "height": 700})
+    assert 0 < library.place(197) < 350  # it would still fit at 600, but only just
+
+
 def test_reload_at_the_top_and_the_bottom_stays_there(downstream, tmp_path, page, monkeypatch):
     # Taller than the placeholder, so the bottom can't be reached until the posters load.
     library = LongLibrary(downstream, tmp_path, page, monkeypatch, (1000, 1700))
