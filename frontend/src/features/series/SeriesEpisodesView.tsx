@@ -93,6 +93,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
   const [downloadError, setDownloadError] = useState('');
   const [tracksOpen, setTracksOpen] = useState(false);
   const [tracksEps, setTracksEps] = useState<SeriesEpisode[]>([]);
+  const [listingFailed, setListingFailed] = useState(false);
 
   const mountedRef = useRef(true);
   const episodesSeqRef = useRef(0);
@@ -218,7 +219,11 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
           qtRef.current.onProbeLoaded(p);
         }
       },
-      () => {},
+      () => {
+        if (mountedRef.current) {
+          setListingFailed(true);
+        }
+      },
     );
     fetchEpisodes();
     loadUpgrades();
@@ -948,7 +953,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                 >
                   {allShownFolded ? 'Expand All' : 'Collapse All'}
                 </button>
-                {qt.unchecked.size || qt.checked ? (
+                {qt.unchecked.size || checking || qt.checked || listingFailed || qt.error ? (
                   <button
                     className="btn sm"
                     type="button"

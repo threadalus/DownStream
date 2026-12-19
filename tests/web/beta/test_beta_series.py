@@ -2943,12 +2943,12 @@ def test_the_episode_list_shows_an_unchecked_series_and_checks_it_on_request(dow
     assert_accessible(screen)
 
     answers = held(screen, "probe/qualities")
-    check.click()
+    check.press("Enter")
     until(screen, lambda: bool(answers))
     expect(season).to_have_text("Checking quality…")
     busy = screen.get_by_role("button", name="Checking")
     expect(busy).to_have_attribute("aria-busy", "true")
-    busy.click()  # one check at a time
+    busy.press("Enter")  # one check at a time
     answers[0].continue_()
     expect(season.locator(".qpill").first).to_have_text("1080p")
     expect(screen.locator('[data-ep="1003"] .qavail').get_by_role("img", name="Apple TV+")).to_be_visible()
@@ -2994,6 +2994,24 @@ def test_the_episode_list_says_unchecked_only_once_it_knows(downstream, tmp_path
     open_episodes(server, page)
     expect(page.get_by_text(UNCHECKED)).to_have_count(0)  # an unread listing is not a missing one
     assert sent == []
+
+
+@pytest.mark.parametrize("unread", ["probe/900001", "series/900001/availability?cached=1"])
+def test_a_check_stays_at_hand_when_the_saved_answer_cant_be_read(downstream, tmp_path, page, unread):
+    server = signed_in(downstream, tmp_path, page)
+    save_listing(server, (1,), {"1": {"video": "720p AVC SDR"}})
+    page.route(f"**/api/{unread}", lambda route: route.fulfill(status=502, body=DOWN))
+    open_episodes(server, page)
+    check = page.get_by_role("button", name="Check Episodes")
+    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    answers = held(page, "probe/qualities")
+    check.press("Enter")
+    until(page, lambda: bool(answers))
+    expect(page.get_by_role("button", name="Checking")).to_be_focused()
+    assert answers[0].request.post_data_json["refresh"] is True  # no season is known to lack an answer, so ask for all
+    answers[0].continue_()
+    expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("1080p")
+    expect(check).to_be_focused()
 
 
 def test_a_listing_saved_while_the_episode_list_is_open_answers_the_manual_check(downstream, tmp_path, page):
