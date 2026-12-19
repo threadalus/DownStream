@@ -1501,3 +1501,127 @@ def test_download_again_sends_nothing_once_its_only_episode_is_watched(downstrea
     expect(page.get_by_role("button", name="Download Again", exact=True)).to_be_disabled()
     expect(page.get_by_role("heading", name="Languages", exact=True)).to_be_focused()
     assert not downloads
+
+
+# #628: an answer is sent once, and a refresh already on its way does not undo a change made on the screen.
+ADD, WHOLE = "[data-aq=add]", "[data-aq=whole]"
+LEAVING = re.compile(r"\bleaving\b")
+
+
+def pause_timers(page: Page) -> None:
+    """The page's timers wait for page.clock.run_for, so a question stays in its fade for as long as a test needs."""
+    page.clock.pause_at(page.evaluate("Date.now()") / 1_000 + 1)
+
+
+def asked_about(page: Page, episode: int):
+    return page.locator(f'[data-audio="{episode}"]')
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_an_answered_question_takes_no_more_answers(downstream, tmp_path, page, motion):
+    page.emulate_media(reduced_motion=motion)
+    page.clock.install()
+    answers = hold(page, "audio-upgrade/1004")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    ask_audio(1004, watched=True)
+    page.reload()
+    question = asked_about(page, 1004)
+    expect(question).to_be_visible()
+    pause_timers(page)
+
+    def answer_again() -> None:
+        for button in (ADD, ADD, WHOLE):
+            question.locator(button).click()
+        for button in (ADD, ADD, WHOLE):
+            question.locator(button).press("Enter")
+
+    question.locator(ADD).click()
+    answer_again()  # before it is taken
+    _until_route(page, lambda: len(answers) == 1)
+    answers[0].fulfill(json={})
+    expect(question).to_have_class(LEAVING)
+    answer_again()
+    page.clock.run_for(1_000)
+    expect(question).to_have_count(0)
+    expect(page.locator("#live")).to_have_text("Adding the audio to Harbor Lights S01E04")
+    assert len(answers) == 1
+
+
+def test_another_question_can_be_answered_during_the_fade_and_again_once_refused(downstream, tmp_path, page):
+    page.clock.install()
+    answers = hold(page, r"audio-upgrade/\d+")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    ask_audio(1003, watched=True)
+    ask_audio(1004, watched=True)
+    page.reload()
+    first, second = asked_about(page, 1003), asked_about(page, 1004)
+    expect(second).to_be_visible()
+    pause_timers(page)
+    first.locator(ADD).click()
+    _until_route(page, lambda: len(answers) == 1)
+    answers[0].fulfill(json={})
+    expect(first).to_have_class(LEAVING)
+
+    second.locator(ADD).click()
+    _until_route(page, lambda: len(answers) == 2)
+    refuse(answers[1])
+    expect(second.get_by_role("alert")).to_have_text(BUSY)
+    page.clock.run_for(1_000)
+    expect(first).to_have_count(0)
+
+    second.locator(ADD).click()
+    _until_route(page, lambda: len(answers) == 3)
+    answers[2].fulfill(json={})
+    expect(second).to_have_class(LEAVING)
+    second.locator(ADD).click()
+    page.clock.run_for(1_000)
+    expect(second).to_have_count(0)
+    assert [route.request.url.rsplit("/", 1)[1] for route in answers] == ["1003", "1004", "1004"]
+
+
+@pytest.mark.parametrize("late", ["list", "queue"])
+def test_a_refresh_sent_before_watching_does_not_undo_it(downstream, tmp_path, page, late):
+    """late: which of the older refresh's two answers comes after the watch request's."""
+    hold(page, "runs/live", "GET")
+    runs: list[Route] = []
+    page.route(re.compile(r"/api/runs\?live=1$"), lambda route: runs.append(route))
+    polls, waits = hold(page, "languages", "GET"), hold(page, "languages/wait")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1 and len(runs) == 1)
+    runs[0].fulfill(json=[])
+    polls[0].fulfill(json=scan(items=[PREFERRED], scan=CHECKING))
+    _until_route(page, lambda: len(polls) == 2)
+    if late == "queue":
+        polls[1].fulfill(json=scan(items=[PREFERRED]))
+        _until_route(page, lambda: len(runs) == 2)
+
+    tick(page, 2).check()
+    page.locator(WATCH).click()
+    _until_route(page, lambda: len(waits) == 1)
+    waits[0].fulfill(json={"watched": 1})
+    watching = on_screen(page, "Watching", exact=True)
+    expect(watching).to_be_visible()
+    page.evaluate(
+        """() => {
+            window.undone = 0;
+            new MutationObserver(() => { undone += document.querySelectorAll("[data-pick]").length; })
+                .observe(document.body, { childList: true, subtree: true });
+        }"""
+    )
+    if late == "queue":
+        runs[1].fulfill(json=[])
+    else:
+        polls[1].fulfill(json=scan(items=[PREFERRED], scan=CHECKING))
+    _until_route(page, lambda: len(polls) == 3)  # it asks on
+    expect(watching).to_be_visible()
+
+    watched = {**PREFERRED, "waiting": True}
+    polls[2].fulfill(json=scan(items=[watched], scan={**CHECKING, "done": 1, "total": 2}))
+    expect(on_screen(page, "1 of 2", exact=True)).to_be_visible()
+    _until_route(page, lambda: len(polls) == 4)
+    polls[3].fulfill(json=scan(items=[watched]))
+    _until_route(page, lambda: len(runs) == (3 if late == "queue" else 2))
+    runs[-1].fulfill(json=[])
+    expect(on_screen(page, re.compile(r"^Checked 2 Nov"))).to_be_visible()
+    expect(watching).to_be_visible()
+    assert page.evaluate("undone") == 0

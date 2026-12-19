@@ -538,6 +538,10 @@ export function LanguagesScreen() {
             dataRef.current = updated;
             return updated;
           });
+          // A refresh already on its way was sent before this, so a new one takes its place.
+          if (dataRef.current?.scan.running) {
+            void load();
+          }
         }
         focusSelector('h1');
         say(
@@ -569,14 +573,15 @@ export function LanguagesScreen() {
         }
       }
     },
-    [begin, confirm, end, focusSelector, hasProfileLadder, pickedOf, reviewDownload, runtime.http, take],
+    [begin, confirm, end, focusSelector, hasProfileLadder, load, pickedOf, reviewDownload, runtime.http, take],
   );
 
   const handleAnswer = useCallback(
     async (item: AudioQuestionItem, choice: 'add' | 'whole') => {
       const episode = item.action.episode;
       const key = `aq:${String(episode)}:${choice}`;
-      if (!begin(key)) {
+      // An answered question still shows its buttons while it fades out.
+      if (askedMap[episode]?.leaving || !begin(key)) {
         return;
       }
       let caughtErr: unknown = null;
@@ -640,7 +645,7 @@ export function LanguagesScreen() {
         );
       }
     },
-    [askCounts, begin, end, focusSelector, isMounted, runtime.http],
+    [askCounts, askedMap, begin, end, focusSelector, isMounted, runtime.http],
   );
 
   const backNav = (
