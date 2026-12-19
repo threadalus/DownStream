@@ -1253,6 +1253,10 @@ def test_http_context_does_not_turn_a_server_permission_failure_into_a_login_fai
         "The remote server at https://tv.example:8786 refused the session channel: HTTP 403",
         "The remote server sent malformed session: another session_id",
         "Server error [FORBIDDEN]: Server account access is required (ref 1a2b3c)",
+        "Server error [FORBIDDEN]: Session access denied (ref 1a2b3c)",
+        "Server error [FORBIDDEN]: Server licensing is not enabled for this session on this service (ref 1a2b3c)",
+        "Server error [TRACK_NOT_FOUND]: Track not found in session: v1 (ref 1a2b3c)",
+        "Server error [INVALID_INPUT]: Session authentication not complete (status: authenticating) (ref 1a2b3c)",
         "The new remote session licenses differently from the lost one",
     ],
 )

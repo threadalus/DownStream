@@ -599,7 +599,7 @@ def perform_download(
         # masked again once control characters, which can split a name from its secret, are gone
         reason = no_credentials(sanitize_log(no_credentials(exc.message)))
         # the masking can't read a percent-encoded address, header or parameter, so the whole word goes
-        reason = re.sub(r"[^\s\"'<>]+", lambda word: REDACTED if ENCODED_SECRET.search(word[0]) else word[0], reason)
+        reason = re.sub(r'[^\s"<>]+', lambda word: REDACTED if ENCODED_SECRET.search(word[0]) else word[0], reason)
         if exc.kind == ClientErrorKind.AUTH:
             # a failed login comes without a code, so its words tell another fault from a refused sign-in
             reason = reason.removeprefix("Remote auth failed: ")

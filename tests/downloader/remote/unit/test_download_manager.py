@@ -759,6 +759,9 @@ def test_a_failed_remote_login_gets_the_code_its_words_name(
         "Cookie%253A%2520sid%253DZQXWVK",
         "Authorization%3A%20Bearer%20ZQX%20WVK",
         "X-Api-Key%3A%20ZQX%22WVK",
+        "Cookie%3A%20sid%3DZQX'WVK",  # encodeURIComponent leaves a quote as it is
+        "https%3a%2f%2fcdn.example%2fa.mpd%3fs%3dZQX'WVK",
+        "s%3DZQXWVK",
         "https%3A%2F%2Fuser%3AZQX%2FWVK%40cdn.example%2Fa.mpd",
         "https%253A%252F%252Fuser%253AZQXWVK%2540cdn.example%252Fa.mpd",
         "https%3A%2F%2Fcdn.example%2Fa.mpd%3Fs%3DZQX%20WVK",
