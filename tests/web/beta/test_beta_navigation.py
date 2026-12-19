@@ -791,6 +791,11 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
     focused = screen.locator("[data-ep-link]:focus")
     expect(focused).to_have_count(1)
     expect(focused).to_be_in_viewport(ratio=1)
+    assert focused.evaluate("""el => {
+        const links = [...document.querySelectorAll("[data-ep-link]")];
+        const above = links[links.indexOf(el) - 1].getBoundingClientRect();
+        return above.top < el.closest(".scroll").getBoundingClientRect().top;
+    }""")  # the first one in view
 
 
 def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, tmp_path, screen, monkeypatch):
@@ -808,7 +813,7 @@ def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, 
     expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
 
 
-@pytest.mark.parametrize("act", ["scrolls", "types", "taps", "opens"])
+@pytest.mark.parametrize("act", ["scrolls", "types", "taps", "opens", "clicks-only"])
 def test_late_episodes_leave_a_person_who_has_moved_on_alone(downstream, tmp_path, screen, monkeypatch, act):
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
@@ -822,6 +827,9 @@ def test_late_episodes_leave_a_person_who_has_moved_on_alone(downstream, tmp_pat
         screen.keyboard.press(tab_key(screen))
     elif act == "taps":
         screen.get_by_role("heading", name="Harbor Lights", exact=True).click()
+    elif act == "clicks-only":  # as a screen reader can
+        screen.get_by_role("main").get_by_role("link", name="TV Shows", exact=True).focus()
+        screen.get_by_role("heading", name="Harbor Lights", exact=True).dispatch_event("click")
     else:
         screen.get_by_role("button", name="Search everything").click()
         expect(screen.get_by_role("dialog", name="Search everything")).to_be_visible()

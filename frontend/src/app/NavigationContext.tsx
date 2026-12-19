@@ -154,7 +154,8 @@ export function useMovedOn(): RefObject<boolean> {
     const note = () => {
       movedOn.current = true;
     };
-    const signs = ['mousedown', 'touchstart', 'wheel', 'keydown', 'input'];
+    // A screen reader can send a click with no press before it.
+    const signs = ['mousedown', 'touchstart', 'wheel', 'keydown', 'input', 'click'];
     for (const sign of signs) {
       window.addEventListener(sign, note, { capture: true, passive: true });
     }
