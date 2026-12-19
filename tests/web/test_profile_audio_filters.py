@@ -185,6 +185,16 @@ def test_the_workers_audio_priorities_do_not_replace_the_choice(
     assert download(request, listed) == listed["audio"][:2]
 
 
+def test_the_workers_channel_priority_does_not_replace_the_choice(
+    monkeypatch: pytest.MonkeyPatch, download: Download
+) -> None:
+    monkeypatch.setattr(worker_config, "audio", {"channel_priority": ["5.1"]})
+    # a filter for 5.1.4 keeps 6 channels too, so only the channel priority tells these apart
+    listed = part(*(audio("en", 768, channels="5.1.4"), audio("en", 640), audio("fr", 640, channels="5.1.4")))
+    request = queued([listed], {"a_lang": ["en", "fr"]})
+    assert download(request, listed) == [listed["audio"][0], listed["audio"][2]]
+
+
 def test_an_alternate_mix_kept_beside_the_choice_replaces_nothing(download: Download) -> None:
     mix = audio("en", 768, original=False, name="Commentary", data={"audio_variant": True})
     listed = part(ENGLISH, mix, FRENCH)
