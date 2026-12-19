@@ -315,6 +315,27 @@ def test_hero_banners_full_bleed_no_veil_no_split_slab(downstream, tmp_path, scr
     _assert_artwork_fits(page, ".sc-art")
 
 
+def test_the_artwork_behind_a_card_is_blurred_small_and_looks_full_size(downstream, tmp_path, screen: Page):
+    """WebKit blurs on the processor, so the cost follows the size that gets blurred (#724)."""
+    fanart = _seed_art_svg(screen)
+    server = downstream(configured(tmp_path))
+    _with_fanart(server, fanart)
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/downloads/catchup")
+    image = screen.locator(".amb img").first
+    expect(image).to_be_visible()
+    blurred, shown, card, radius, scale = image.evaluate("""img => {
+        const style = getComputedStyle(img), box = e => { const b = e.getBoundingClientRect();
+            return [b.width, b.height, b.x + b.width / 2, b.y + b.height / 2]; };
+        return [[parseFloat(style.width), parseFloat(style.height)], box(img), box(img.parentElement),
+            parseFloat(style.filter.match(/blur\\((.+?)px\\)/)[1]), parseFloat(style.scale)];
+    }""")
+    assert blurred == pytest.approx([card[0] / 2, card[1] / 2], abs=0.1)
+    # On screen: a 44px blur at 1.3 times the card's size, around its centre
+    assert radius * scale == pytest.approx(44 * 1.3)
+    assert shown == pytest.approx([card[0] * 1.3, card[1] * 1.3, card[2], card[3]], abs=0.5)
+
+
 @pytest.mark.parametrize(
     "route,initials",
     [("series/900001", "HL"), ("series/900001/episodes/1001", "HL"), (f"movies/{FILM['tmdbId']}", "TL")],
