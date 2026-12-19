@@ -155,6 +155,15 @@ class RequestAuth:
     generation: int
 
 
+@dataclass(frozen=True, slots=True)
+class SessionCheck:
+    """Stan's answer about one stored token, and the session generation it was asked in."""
+
+    token: str
+    generation: int
+    denied: bool
+
+
 class StanSession:
     """Coordinate Stan's paired TV session, web cookies, CAS persistence, and renewals."""
 
@@ -309,6 +318,7 @@ class StanSession:
             "state": None,
             "endpoints_loaded": False,
             "renewal_due": False,
+            "check": None,
         }
         deferred_cookies = False
 
@@ -319,6 +329,28 @@ class StanSession:
                 locked_info["state"] = state
                 locked_info["endpoints_loaded"] = endpoints_loaded
                 locked_info["renewal_due"] = renewal_due
+                if (
+                    not verify_saved_session
+                    or state is None
+                    or renewal_due
+                    or self.is_rejected_session(state)
+                    or not isinstance(token := state.get("jwToken"), str)
+                ):
+                    yield
+                    return
+                client_id = require_string(state.get("clientId"), "stored client id")
+                generation = self.generation
+            # Reported now too, so a check that fails is reported against pairing.
+            self._lifecycle.session_present("pairing")
+            # Other runs need the lock while Stan answers. One check is enough: a token that
+            # another run stores meanwhile has just come from Stan, so it is adopted unchecked.
+            locked_info["check"] = SessionCheck(token, generation, self._paired_session_denied(token, client_id))
+            with self._session_state_under_lock(endpoints_loaded=True) as (
+                locked_info["session_path"],
+                locked_info["state"],
+                locked_info["endpoints_loaded"],
+                locked_info["renewal_due"],
+            ):
                 yield
 
         def read_state() -> JsonObject | None:
@@ -343,7 +375,7 @@ class StanSession:
                 state,
                 endpoints_loaded=locked_info["endpoints_loaded"],
                 renewal_due=locked_info["renewal_due"],
-                verify_session=verify_saved_session,
+                check=locked_info["check"],
                 emit_rejected=False,
             )
 
@@ -477,7 +509,7 @@ class StanSession:
 
     @contextmanager
     def _session_state_under_lock(
-        self,
+        self, *, endpoints_loaded: bool = False
     ) -> Generator[tuple[Path | None, JsonObject | None, bool, bool], None, None]:
         """Hold the session-file lock and yield its path, state, endpoint-load flag and renewal decision.
 
@@ -488,9 +520,10 @@ class StanSession:
         is held. Only a new pairing still loads them under the lock, which it
         keeps for the whole approval anyway. The renewal decision is made once
         per locked read and handed on, so adoption never re-reads the clock
-        and cannot find the token newly due while locked.
+        and cannot find the token newly due while locked. ``endpoints_loaded``
+        means this run already fetched them, as Sign In has when it reads the
+        state again after its check.
         """
-        endpoints_loaded = False
         while True:
             with self._store().lock() as session_path:
                 state = self.read_session_state()
@@ -730,26 +763,34 @@ class StanSession:
         *,
         endpoints_loaded: bool = False,
         renewal_due: bool | None = None,
-        verify_session: bool = False,
+        check: SessionCheck | None = None,
         emit_rejected: bool = True,
     ) -> bool:
-        """Adopt the stored paired session, renewing it first when expired or verifying.
+        """Adopt the stored paired session, renewing it first when expired.
 
         ``endpoints_loaded`` means the caller already fetched the endpoint
         groups outside the session lock, so no configuration request is made
         while the lock is held. ``renewal_due`` is the caller's decision for
-        this state; None decides from the clock now. ``verify_session`` forces
-        a live concurrency-service check even when the local JWT expiry is
-        still in the future, without emitting ``session_expired``. Renewal
-        cannot serve as that check: Stan's login service refuses renewal of
-        even brand-new paired tokens (measured live 2026-12-19), so a
-        renewal denial cannot tell a revoked token from a healthy one.
+        this state; None decides from the clock now. ``check`` is what Sign In
+        learned about the stored session from the concurrency service, with the
+        lock released. A refusal counts only when ``state`` still holds the
+        token it is about. Renewal cannot serve as that check: Stan's login
+        service refuses renewal of even brand-new paired tokens (measured live
+        2026-12-19), so a renewal denial cannot tell a revoked token from a
+        healthy one.
         """
+        token = require_string(state.get("jwToken"), "stored session token")
+        if check is not None:
+            with self.lock:
+                current_value = self._state.session_value
+                if self._generation != check.generation and current_value != token:
+                    # A newer transition (e.g. cookie fallback) landed during
+                    # the check; do not overwrite it with this stored state.
+                    return bool(current_value)
         if self.is_rejected_session(state):
             if emit_rejected:
                 self._lifecycle.session_rejected("pairing")
             return False
-        token = require_string(state.get("jwToken"), "stored session token")
         renewed = False
         with self.lock:
             generation_at_entry = self._generation
@@ -763,31 +804,19 @@ class StanSession:
                 current_value = self._state.session_value
                 return bool(current_value and current_value != token)
 
-        if verify_session and not renewal_due:
-            if not endpoints_loaded:
-                self._load_endpoints()
+        if check is not None and check.denied and check.token == token:
+            if emit_rejected:
+                self._lifecycle.session_rejected("pairing")
             profile_id = state.get("profileId")
             if not isinstance(profile_id, str):
                 profile_id = ""
-            client_id = require_string(state.get("clientId"), "stored client id")
-            device_id = require_string(state.get("deviceID"), "stored device id")
-            denied = self._paired_session_denied(token, client_id)
-            superseded = superseded_result()
-            if superseded is not None:
-                # A newer transition (e.g. cookie fallback) landed during
-                # the probe; do not overwrite it with this stale state.
-                return superseded
-            if denied:
-                if emit_rejected:
-                    self._lifecycle.session_rejected("pairing")
-                self.mark_stored_session_rejected(
-                    token=token,
-                    profile_id=profile_id,
-                    client_id=client_id,
-                    device_id=device_id,
-                )
-                return False
-            endpoints_loaded = True
+            self.mark_stored_session_rejected(
+                token=token,
+                profile_id=profile_id,
+                client_id=require_string(state.get("clientId"), "stored client id"),
+                device_id=require_string(state.get("deviceID"), "stored device id"),
+            )
+            return False
         if renewal_due:
             self._lifecycle.session_expired("pairing")
             # The stored token is inside its refresh margin: renew through the
