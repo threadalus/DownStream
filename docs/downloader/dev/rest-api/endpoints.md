@@ -385,13 +385,15 @@ When you give both `season` and `episode`, the server combines them into a `"{se
           "subtitles": [ ... ]
         }
       ],
-      "unavailable_episodes": [
-        { "title": { "id": "ep-2" }, "error": "..." }
+      "unavailable_episodes": ["S1E02", "S1E03"],
+      "unavailable_reasons": [
+        { "episode": "S1E02", "error_code": "NO_CONTENT", "message": "Invalid input: no manifest" },
+        { "episode": "S1E03", "error_code": "AUTH_FAILED", "message": "Authentication failed: session expired" }
       ]
     }
     ```
 
-The server sorts tracks by bitrate, descending. Episodes the server cannot get go into `unavailable_episodes`, rather than failing the whole request. Track objects here do **not** include a download `url`. Only the remote session endpoints give segment URLs.
+The server sorts tracks by bitrate, descending. Episodes the server cannot get go into `unavailable_episodes`, rather than failing the whole request. `unavailable_reasons` has one entry for each of them, in the same order. Only `NO_CONTENT` there means that the service lacks the episode. Any other [error code](errors.md#error-code-catalogue) says nothing about that: ask for the episode again later. An older server does not send `unavailable_reasons`. Track objects here do **not** include a download `url`. Only the remote session endpoints give segment URLs.
 
 The `drm` array on a track is a list of `{type, pssh?, kids?, content_keys?, license_url?}` objects. Only a `widevine`, `playready` or `clearkeycenc` entry carries `content_keys`.
 
@@ -402,9 +404,10 @@ Every track carries the same fields as a local track: `is_original_lang`, `name`
 | `200` | - | Tracks returned. |
 | `400` | `INVALID_INPUT` | Missing `service` or `title_id`. |
 | `400` | `INVALID_PARAMETERS` | Invalid `wanted` range, or an invalid `dl` value. |
-| `400` | `FILTERS_REJECTED` | The service refused the codec or range. For several episodes: none was listed, and it refused the filters for at least one. `details.refused_episodes` names those, and `details.unavailable_episodes` the ones that failed for another reason. |
+| `400` | `FILTERS_REJECTED` | The service refused the codec or range. For several episodes: none was listed, and it refused the filters for at least one. `details.refused_episodes` names those, and `details.unavailable_episodes` the ones that failed for another reason, with `details.unavailable_reasons`. |
 | `400` | `INVALID_SERVICE` | Unknown or disallowed service. |
-| `404` | `NO_CONTENT` | No matching episodes, or all matches failed and none for its filters. |
+| `404` | `NO_CONTENT` | No matching episodes, or the service lacks every matching episode. |
+| any | `AUTH_FAILED`, `GEOFENCE`, `NETWORK_ERROR` and others | Nothing was listed, and not because the service lacks it. For several episodes, this is the first such failure, and `details.unavailable_reasons` has the reason of each episode. |
 
 ---
 

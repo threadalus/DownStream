@@ -516,6 +516,27 @@ paths:
                 type: object
                 additionalProperties: true
                 properties:
+                  unavailable_episodes:
+                    type: array
+                    items:
+                      type: string
+                    description: With several episodes, the ones that could not be listed, such as `S1E02`, or `S1E02.1` for
+                      a part
+                  unavailable_reasons:
+                    type: array
+                    description: Why, with one entry for each of `unavailable_episodes`. An older server does not send it.
+                    items:
+                      type: object
+                      properties:
+                        episode:
+                          type: string
+                          example: S1E02
+                        error_code:
+                          type: string
+                          example: AUTH_FAILED
+                          description: NO_CONTENT when the service lacks the episode. Any other code says nothing about that.
+                        message:
+                          type: string
                   cache:
                     type: object
                     additionalProperties:

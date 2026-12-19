@@ -353,6 +353,52 @@ def test_the_fetch_helper_reports_no_refusal_once_a_combo_was_accepted(sdr: str)
     assert [v.id for v in tracks.videos] == (["sdr"] if sdr == "tracks" else [])
 
 
+@pytest.mark.parametrize("flag", ["range_fallback", "best_available"])
+@pytest.mark.parametrize(
+    "wanted, failing",
+    [("DV", "DV"), ("DV", "every"), ("HYBRID", "HDR10"), ("HYBRID", "DV"), ("HYBRID", "every")],
+)
+@pytest.mark.parametrize(
+    "reason",
+    ["Stan login session expired; sign in and export STAN.txt again", "Not available in your region", "Read timeout"],
+    ids=["sign-in", "region", "network"],
+)
+def test_the_fetch_helper_reports_a_failure_that_says_nothing_about_the_title(
+    reason: str, wanted: str, failing: str, flag: str
+) -> None:
+    def fetch(title: Any, codec: Any, range_: Video.Range) -> Tracks:
+        if range_ == Video.Range.VIVID:
+            raise ValueError("no VIVID")
+        if failing in ("every", range_.name):
+            raise ValueError(reason)
+        return Tracks(video(range_.name, range_))
+
+    service = SimpleNamespace(
+        track_request=TrackRequest(ranges=[Video.Range[wanted], Video.Range.SDR], **{flag: True}),
+        log=logging.getLogger("priority-test"),
+    )
+    with pytest.raises(ValueError, match=reason):
+        Service.get_tracks_for_variants(service, None, fetch)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("error", [ValueError("no manifest"), FiltersRejected("SDR only"), SystemExit(1)], ids=repr)
+@pytest.mark.parametrize("flag", ["range_fallback", "best_available"])
+def test_the_fetch_helper_still_skips_a_range_for_a_missing_manifest_a_refusal_or_an_exit(
+    flag: str, error: BaseException
+) -> None:
+    def fetch(title: Any, codec: Any, range_: Video.Range) -> Tracks:
+        if range_ == Video.Range.DV:
+            raise error
+        return Tracks(video(range_.name, range_))
+
+    service = SimpleNamespace(
+        track_request=TrackRequest(ranges=[Video.Range.DV, Video.Range.HDR10], **{flag: True}),
+        log=logging.getLogger("priority-test"),
+    )
+    tracks = Service.get_tracks_for_variants(service, None, fetch)  # type: ignore[arg-type]
+    assert [v.id for v in tracks.videos] == ["HDR10"]
+
+
 def test_the_fetch_helper_falls_back_to_sdr_for_a_requested_resolution_no_listed_range_has() -> None:
     asked: list[Video.Range] = []
 

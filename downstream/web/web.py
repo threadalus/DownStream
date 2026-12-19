@@ -14241,6 +14241,16 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
         if only:
             seen = {k: v for k, v in seen.items() if k not in {str(w[3]["id"]) for w in work}}  # asked afresh
         upgrade_scan["total"] = len(work)
+
+        def unanswered(serie: dict, show: dict, ladder: dict, missed: Mapping[str, tuple], why: object) -> None:
+            """Note the episodes a service could not tell about."""
+            upgrade_scan["errors"] += 1
+            failed.update(w[3]["id"] for w in missed.values())  # their last finds stay until they are asked,
+            # unless judged elsewhere (#572); --generate-dv either way, as an outage can't tell it
+            here = {sonarr_sync.ladder_stamp(ladder, show, config, dv) for dv in (False, True)} | {None}
+            elsewhere.update(w[3]["id"] for w in missed.values() if judged.get(str(w[3]["id"])) not in here)
+            print(f"Upgrades: {serie['title']} {', '.join(missed)}: {why}", flush=True)
+
         ask: dict[tuple, list] = {}
         multi_ask: dict[tuple, list] = {}
         multi_state: dict[int, dict] = {}
@@ -14376,6 +14386,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                         "expected_sources": len(src_numbers),
                         "completed_sources": 0,
                         "failed_sources": 0,
+                        "absent_sources": 0,
                         "any_generate_dv": False,
                     }
                     for page, ep_code in src_numbers:
@@ -14450,15 +14461,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                     asked = True
                     listed = sonarr_sync.list_tracks(show, config, request, ladder) or []
                 except (EngineError, ValueError) as err:
-                    upgrade_scan["errors"] += 1
-                    failed.update(w[3]["id"] for w in wanted.values())  # their last finds stay until they are asked,
-                    # unless judged elsewhere (#572); --generate-dv either way, as an outage can't tell it
-                    here = {sonarr_sync.ladder_stamp(ladder, show, config, dv) for dv in (False, True)} | {None}
-                    elsewhere.update(w[3]["id"] for w in wanted.values() if judged.get(str(w[3]["id"])) not in here)
-                    print(
-                        f"Upgrades: {serie['title']} {', '.join(wanted)}: {err}",
-                        flush=True,
-                    )
+                    unanswered(serie, show, ladder, wanted, err)
                     continue
                 finally:
                     upgrade_scan["done"] += len(chunk)
@@ -14474,7 +14477,11 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                 stamp = sonarr_sync.ladder_stamp(
                     ladder, show, config, bool(request.get("generate_dv"))
                 )  # as climb judges it
+                unchecked = getattr(listed, "unchecked", {})
                 for key, (serie_, show_, ladder_, e, track, step) in wanted.items():
+                    if why := unchecked.get(key.split(".")[0]):
+                        unanswered(serie, show, ladder, {key: wanted[key]}, why)
+                        continue
                     resolved_target = [show_["service"], str(show_.get("title") or ""), key]
                     parts = by_key.get(key.split(".")[0])
                     if parts is None:  # left out of the answer, not on the service now: kept as such, asked
@@ -14558,7 +14565,14 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                 if len(wanted_map) == 1 and listed and not by_key:
                     by_key[next(iter(wanted_map)).split(".")[0]] = listed
                 gen_dv = bool(request.get("generate_dv"))
+                unchecked = getattr(listed, "unchecked", {})
                 for ep_code, ep_entries in wanted_map.items():
+                    if why := unchecked.get(ep_code.split(".")[0]):
+                        upgrade_scan["errors"] += 1
+                        for ep_id, _, _ in ep_entries:
+                            multi_state[ep_id]["failed_sources"] += 1
+                        print(f"Upgrades: {serie['title']} ({page['service']}) {ep_code}: {why}", flush=True)
+                        continue
                     parts = by_key.get(ep_code.split(".")[0])
                     for ep_id, entry_page, entry_ladder in ep_entries:
                         st = multi_state[ep_id]
@@ -14566,6 +14580,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                         if gen_dv:
                             st["any_generate_dv"] = True
                         if not parts:
+                            st["absent_sources"] += 1
                             continue
                         series_lad = st["work"][2]
                         if entry_ladder is None:
@@ -14693,7 +14708,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                     "groups": track.get("ours", ""),
                     "ladder": stamp,
                     "targets": st["resolved_targets"],
-                    **({"absent": True} if not st["candidates"] else {}),
+                    **({"absent": True} if st["absent_sources"] == st["expected_sources"] else {}),
                 }
         with sonarr_sync.upgrades_lock:  # a download's own answer noted while this check ran stays (by mj23au)
             for k, v in read_json(upgrades_seen_file(), {}).items():

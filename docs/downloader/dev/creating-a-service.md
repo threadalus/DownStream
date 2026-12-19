@@ -526,6 +526,10 @@ When the service never offers the requested codec or range, raise `FiltersReject
 `downstream.downloader.core.service`. A caller then lists the title again without the filters. For a title
 that has no such track or no manifest, raise a plain `ValueError`.
 
+The helper does not skip a `ValueError` whose message reads as a failed sign-in, a region block or an outage.
+Words such as "login", "token", "region" or "connection" in the message do that, so keep them out of the
+message for a missing manifest.
+
 !!! note "What the helper merges"
     The helper adds the video, audio and subtitle tracks of every manifest.
     From a later manifest, it skips a track that has the ID of a held track. It

@@ -406,7 +406,8 @@ class Service(TitleSource):
 
         With ``range_fallback``, a range the title lacks is skipped, and SDR is fetched when no listed
         range returned a video track, or none at a resolution ``-q`` asked for. When the service refused
-        every combo, the first ``FiltersRejected`` is raised.
+        every combo, the first ``FiltersRejected`` is raised. A failure that says nothing about the title,
+        such as an expired session, is raised at once.
 
         Args:
             title: The title to process.
@@ -414,6 +415,15 @@ class Service(TitleSource):
         """
         all_tracks = Tracks()
         first = True
+
+        def lacks(error: ValueError | SystemExit) -> bool:
+            """Whether the title or service lacks the combo. An exit gives no reason, so it counts as lacking."""
+            from downstream.downloader.core.api.errors import listing_error  # lazy: the api package imports this module
+
+            return isinstance(error, SystemExit) or listing_error(error).code in (
+                APIErrorCode.NO_CONTENT,
+                APIErrorCode.FILTERS_REJECTED,
+            )
 
         def merge(tracks: Tracks) -> None:
             nonlocal first
@@ -433,7 +443,7 @@ class Service(TitleSource):
                 try:
                     tracks = fetch_fn(title, codec=codec_val, range_=range_val)
                 except (ValueError, SystemExit) as e:
-                    if self.track_request.best_available or self.track_request.range_fallback:
+                    if (self.track_request.best_available or self.track_request.range_fallback) and lacks(e):
                         codec_name = codec_val.name if codec_val else "default"
                         self.log.warning(f" - {range_val.name}/{codec_name} not available, skipping ({e})")
                         skipped.append(e)
@@ -463,7 +473,7 @@ class Service(TitleSource):
                                 merge(hdr_tracks)
                             hdr_error, hdr_tracks = None, vivid_tracks
                     if hdr_error:
-                        if self.track_request.best_available:
+                        if self.track_request.best_available and lacks(hdr_error):
                             self.log.warning(f" - HDR10 not available for HYBRID, skipping ({hdr_error})")
                             skipped.append(hdr_error)
                             continue
@@ -472,7 +482,9 @@ class Service(TitleSource):
 
                     try:
                         dv_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.DV)
-                    except (ValueError, SystemExit):
+                    except (ValueError, SystemExit) as e:
+                        if not lacks(e):
+                            raise
                         self.log.info(" - No DolbyVision manifest available for HYBRID")
                         dv_tracks = Tracks()
                     merge(dv_tracks)
@@ -481,7 +493,9 @@ class Service(TitleSource):
                         # the HDR10 request may not return HDR10+, which the conversion needs as its base
                         try:
                             hdr10p_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.HDR10P)
-                        except (ValueError, SystemExit):
+                        except (ValueError, SystemExit) as e:
+                            if not lacks(e):
+                                raise
                             self.log.info(" - No HDR10+ manifest available for HYBRID")
                         else:
                             merge(hdr10p_tracks)

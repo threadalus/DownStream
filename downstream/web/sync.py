@@ -107,6 +107,7 @@ from downstream.downloader.core.engine import (
     EngineError,
     PromptState,
     SyncEngine,
+    TrackList,
     get_default_engine,
     get_default_loop_bridge,
 )
@@ -6954,6 +6955,19 @@ def _is_filter_rejection(error: EngineError) -> bool:
     return False
 
 
+class Listing(list[dict]):
+    """The episodes a Service listed. ``unchecked`` has why it could not tell about others, by SxxEyy: a failed sign-in,
+    a region block or an outage, not a missing episode. An older worker gives no reason, so none are in it."""
+
+    def __init__(self, found: TrackList) -> None:
+        super().__init__(found.episodes)
+        self.unchecked: dict[str, str] = {}
+        for row in found.raw.get("unavailable_reasons") or []:
+            if row["error_code"] != APIErrorCode.NO_CONTENT:
+                season, number = re.findall(r"\d+", row["episode"])[:2]  # S1E02, or S1E02.1 for a part
+                self.unchecked[f"S{int(season):02}E{int(number):02}"] = no_credentials(row["message"])
+
+
 def list_tracks(
     show: dict,
     config: dict,
@@ -7002,7 +7016,7 @@ def list_tracks(
             if e.code is APIErrorCode.NO_CONTENT or NOT_LISTED.search(str(e)):
                 return []
             raise
-        return found.episodes
+        return Listing(found)
 
     try:
         return _fetch(asked, eng)

@@ -186,6 +186,9 @@ CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
 
 RETRYABLE = {APIErrorCode.NETWORK_ERROR, APIErrorCode.RATE_LIMITED, APIErrorCode.SERVICE_UNAVAILABLE}
 
+MISSING = {APIErrorCode.INVALID_INPUT, APIErrorCode.NOT_FOUND, APIErrorCode.NO_CONTENT}
+"""The codes of a title that the service lacks. A missing manifest is a plain ``ValueError``, so INVALID_INPUT."""
+
 RNET_ERRORS = tuple(v for v in vars(rnet.exceptions).values() if isinstance(v, type) and issubclass(v, Exception))
 
 
@@ -285,10 +288,19 @@ def categorize_exception(
     return categorized(code, str(root if code == APIErrorCode.INVALID_PROXY else exc), context)
 
 
-def filters_rejected(exc: BaseException) -> bool:
-    """Whether the service refused the requested codec or range, here or on a ``remote_services`` server."""
-    error = categorize_exception(exc)
-    return APIErrorCode.FILTERS_REJECTED in (error.code, error.details.get("remote_code"))
+def listing_error(exc: BaseException, context: dict[str, Any] | None = None) -> APIError:
+    """The APIError of a title whose tracks could not be listed, with one code on every route.
+
+    A title that the service lacks has NO_CONTENT. A failure on a ``remote_services`` server has the code it gave there.
+    """
+    error = categorize_exception(exc, context)
+    remote = error.details.get("remote_code")
+    code = APIErrorCode(remote) if remote in APIErrorCode.__members__ else error.code
+    if code in MISSING:
+        code = APIErrorCode.NO_CONTENT
+    if code is error.code:
+        return error
+    return APIError(code, error.message, error.details, retryable=code in RETRYABLE)
 
 
 def handle_api_exception(
