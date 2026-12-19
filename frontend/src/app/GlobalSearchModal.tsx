@@ -10,7 +10,7 @@ import {
 import { queryKeys, type MoviesPayload } from '../query/index';
 import { Icon, SafeImage, ServiceLogos, qualityName } from '../ui/index';
 import { useAppRuntime, useAppState, type AppRuntime } from './AppRuntimeContext';
-import { useNavigation } from './NavigationContext';
+import { useMovedOn, useNavigation } from './NavigationContext';
 
 interface SearchResultItem {
   readonly id: string;
@@ -76,10 +76,16 @@ function scoreMatch(
   return 3;
 }
 
+function itemSelector(item: SearchResultItem): string {
+  return `[data-gs-item="${CSS.escape(item.id)}"]`;
+}
+
+/** The best 24 matches, and the one gone back to even where late results outrank it. */
 function rankSearchItems(
   items: readonly SearchResultItem[],
   trimmed: string,
   tokens: readonly string[],
+  returnedTo: string | null,
 ): SearchResultItem[] {
   if (tokens.length === 0) {
     return [];
@@ -92,7 +98,9 @@ function rankSearchItems(
     }
   }
   scored.sort((a, b) => a.score - b.score || a.item.title.localeCompare(b.item.title));
-  return scored.slice(0, 24).map((s) => s.item);
+  return scored
+    .map((s) => s.item)
+    .filter((item, index) => index < 24 || itemSelector(item) === returnedTo);
 }
 
 function openDialog(dialog: HTMLDialogElement): void {
@@ -241,6 +249,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Read once: these change while the dialog is open, and reopening it would move focus back to the search box.
   const [restored] = useState({ scrollTop: savedScrollTop, itemSelector: pendingSearchItemSelector });
+  const movedOnRef = useMovedOn();
 
   const [moviesRaw, setMoviesRaw] = useState<unknown>(() =>
     runtime.queryClient.getQueryData(queryKeys.movies),
@@ -275,11 +284,23 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       closeGlobalSearch();
     };
     dialog.addEventListener('cancel', onCancel);
+    // The second press of the double-click that opened this was meant for the page before.
+    // A layout effect listens before useMovedOn does, so that press isn't taken for moving on.
+    const ignoreSecondPress = (event: UIEvent) => {
+      if (event.detail > 1 && !movedOnRef.current) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener('mousedown', ignoreSecondPress, true);
+    window.addEventListener('click', ignoreSecondPress, true);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      window.removeEventListener('mousedown', ignoreSecondPress, true);
+      window.removeEventListener('click', ignoreSecondPress, true);
       closeDialog(dialog);
     };
-  }, [restored, clearPendingSearchItemSelector, closeGlobalSearch]);
+  }, [restored, movedOnRef, clearPendingSearchItemSelector, closeGlobalSearch]);
 
   const search = (next: string) => {
     if (bodyRef.current) {
@@ -442,17 +463,29 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   const tokens = useMemo(() => trimmed.split(/\s+/).filter(Boolean), [trimmed]);
 
   const matchedMovies = useMemo(
-    () => rankSearchItems(movieItems, trimmed, tokens),
-    [movieItems, trimmed, tokens],
+    () => rankSearchItems(movieItems, trimmed, tokens, restored.itemSelector),
+    [movieItems, trimmed, tokens, restored],
   );
   const matchedSeries = useMemo(
-    () => rankSearchItems(seriesItems, trimmed, tokens),
-    [seriesItems, trimmed, tokens],
+    () => rankSearchItems(seriesItems, trimmed, tokens, restored.itemSelector),
+    [seriesItems, trimmed, tokens, restored],
   );
   const matchedEpisodes = useMemo(
-    () => rankSearchItems(episodeItems, trimmed, tokens),
-    [episodeItems, trimmed, tokens],
+    () => rankSearchItems(episodeItems, trimmed, tokens, restored.itemSelector),
+    [episodeItems, trimmed, tokens, restored],
   );
+
+  // Late results can move the one gone back to, or bring it: return to it each time until the person moves on.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body || !restored.itemSelector || movedOnRef.current) {
+      return;
+    }
+    body.scrollTop = restored.scrollTop;
+    const target = body.querySelector<HTMLElement>(restored.itemSelector);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }, [restored, movedOnRef, matchedMovies, matchedSeries, matchedEpisodes]);
 
   const handleOpenItem = (event: MouseEvent<HTMLAnchorElement>, item: SearchResultItem) => {
     if (
@@ -473,7 +506,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       fromGlobalSearch: {
         query,
         scrollTop: currentScrollTop,
-        itemSelector: `[data-gs-item="${CSS.escape(item.id)}"]`,
+        itemSelector: itemSelector(item),
         originPath: pathname,
       },
     });
