@@ -23,6 +23,7 @@ export {
   LIBRARY_TAB_STORAGE_KEY,
   NavigationProvider,
   RETURN_TITLE_STORAGE_KEY,
+  useMovedOn,
   useNavigation,
   type ActiveOverlay,
   type BellSubview,
