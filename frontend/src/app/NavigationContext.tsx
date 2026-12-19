@@ -50,6 +50,7 @@ export interface GlobalSearchReturnState {
 export interface ReturnAnchor {
   readonly scrollTop: number;
   readonly focusSelector?: string;
+  readonly season?: number;
   readonly fromGlobalSearch?: GlobalSearchReturnState;
 }
 
@@ -133,6 +134,26 @@ const NavigationContext = createContext<NavigationContextValue | null>(null);
 
 function isDetailRoute(pathname: string): boolean {
   return /^\/series\/\d+(?:\/|$)/.test(pathname) || /^\/movies\/\d+(?:\/|$)/.test(pathname);
+}
+
+/** Set once the person presses, types or scrolls: a late restore must then leave focus and scroll alone. */
+export function useMovedOn(): RefObject<boolean> {
+  const movedOn = useRef(false);
+  useEffect(() => {
+    const note = () => {
+      movedOn.current = true;
+    };
+    const signs = ['mousedown', 'touchstart', 'wheel', 'keydown', 'input'];
+    for (const sign of signs) {
+      window.addEventListener(sign, note, { capture: true, passive: true });
+    }
+    return () => {
+      for (const sign of signs) {
+        window.removeEventListener(sign, note, { capture: true });
+      }
+    };
+  }, []);
+  return movedOn;
 }
 
 function readStoredLibraryTab(): LibraryTab {
@@ -303,10 +324,10 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
         setStoredLibraryTab('series');
         writeStoredLibraryTab('series');
       }
-      // A saved search lasts until its title is left, or it would reopen when the title is opened another way.
+      // What a title saved lasts until it is left, or it would return when the title is opened another way.
       if (!isDetailRoute(nextPath)) {
-        for (const [routeKey, anchor] of anchorsRef.current) {
-          if (anchor.fromGlobalSearch) {
+        for (const routeKey of anchorsRef.current.keys()) {
+          if (isDetailRoute(routeKey)) {
             anchorsRef.current.delete(routeKey);
           }
         }

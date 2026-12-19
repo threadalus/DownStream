@@ -10,7 +10,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
+import { useAppRuntime, useAppState, useMovedOn, useNavigation } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import {
   formatDiskPills,
@@ -147,7 +147,9 @@ export function SeriesOverviewView({
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(
+    () => peekReturnAnchor(`/series/${String(series.tvdbId)}`)?.season ?? null,
+  );
   const [healthOverride, setHealthOverride] = useState<{
     set: boolean;
     value: SeriesHealthEntry | undefined;
@@ -173,6 +175,7 @@ export function SeriesOverviewView({
   const pickerTriggerRef = useRef<HTMLElement | null>(null);
   const didAutoCheckRef = useRef<number | null>(null);
   const didRestoreAnchorRef = useRef(false);
+  const movedOnRef = useMovedOn();
   const episodesSeqRef = useRef(0);
   const probeSeqRef = useRef(0);
   const upgradesSeqRef = useRef(0);
@@ -443,19 +446,32 @@ export function SeriesOverviewView({
     if (anchor.fromGlobalSearch) {
       saveReturnAnchor(routeKey, { scrollTop: 0, fromGlobalSearch: anchor.fromGlobalSearch });
     }
-    const container = document.querySelector<HTMLElement>('.scroll');
-    if (container) {
-      container.scrollTop = anchor.scrollTop;
+    const root = rootRef.current;
+    const container = root?.closest<HTMLElement>('.scroll');
+    if (!root || !container || movedOnRef.current) {
+      return;
     }
-    const target = rootRef.current?.querySelector<HTMLElement>(anchor.focusSelector);
-    if (target) {
-      queueMicrotask(() => {
-        if (target.isConnected) {
-          target.focus({ preventScroll: true });
-        }
-      });
+    container.scrollTop = anchor.scrollTop;
+    const view = container.getBoundingClientRect();
+    const inView = (link: HTMLElement) => {
+      const box = link.getBoundingClientRect();
+      return box.top >= view.top && box.bottom <= view.bottom;
+    };
+    const target =
+      root.querySelector<HTMLElement>(anchor.focusSelector) ??
+      [...root.querySelectorAll<HTMLElement>('[data-ep-link]')].find(inView);
+    if (!target) {
+      return;
     }
-  }, [episodes, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
+    if (!inView(target)) {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+    queueMicrotask(() => {
+      if (target.isConnected) {
+        target.focus({ preventScroll: true });
+      }
+    });
+  }, [episodes, movedOnRef, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
 
   const bySeason = useMemo(() => {
     const map = new Map<number, SeriesEpisode[]>();
@@ -891,6 +907,7 @@ export function SeriesOverviewView({
     saveReturnAnchor(routeKey, {
       scrollTop,
       focusSelector: `[data-ep-link="${String(ep.id)}"]`,
+      season: ep.seasonNumber,
       ...(fromGlobalSearch ? { fromGlobalSearch } : {}),
     });
     void navigate({
@@ -1145,6 +1162,7 @@ export function SeriesOverviewView({
               className="cell go"
               type="button"
               onClick={() => {
+                movedOnRef.current = false;
                 setEpisodesError('');
                 fetchEpisodes();
               }}

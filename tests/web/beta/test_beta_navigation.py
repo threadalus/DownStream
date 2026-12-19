@@ -550,7 +550,10 @@ TITLES = {  # a search result: its name, its Library key, its path and its own b
 }
 
 
-def harbor(downstream, tmp_path, page: Page, monkeypatch) -> list[Route]:
+EPISODES = re.compile(r"/api/series/1/episodes(\?.*)?$")  # of Harbor Lights
+
+
+def harbor(downstream, tmp_path, page: Page, monkeypatch, *, seasons: int = 1) -> list[Route]:
     """Signed in at Home, with more titles named Harbor than the search dialog shows at once and more episodes of Harbor
     Lights than its page does. Each request for those episodes is held until episodes_arrive()."""
     server = downstream(with_radarr(tmp_path))
@@ -561,8 +564,11 @@ def harbor(downstream, tmp_path, page: Page, monkeypatch) -> list[Route]:
     server.sonarr.radarr = [FILM, *(dict(FILM, id=i, tmdbId=700000 + i, title=f"Harbor {i}") for i in more)]
     for n in range(6, 30):
         airing(server.sonarr, 1, n, n)
+    if seasons == 2:
+        airing(server.sonarr, 1, 99, 99)
+        server.sonarr.added[-1]["seasonNumber"] = 2
     held: list[Route] = []
-    page.route(re.compile(r"/api/series/1/episodes(\?.*)?$"), lambda route: held.append(route))
+    page.route(EPISODES, lambda route: held.append(route))
     server.log_in(page)
     page.goto(f"{server.url}/#/")
     expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
@@ -715,3 +721,133 @@ def test_leaving_a_search_result_by_the_navigation_forgets_the_search(
     expect(screen).to_have_url(re.compile(rf"#{library}$"))
     expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     expect(screen.get_by_role("dialog")).to_have_count(0)
+
+
+def redrawn(page: Page) -> None:
+    """Two frames have been drawn, so whatever a screen does as it opens has been done."""
+    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+
+def open_harbor_lights(page: Page, held: list[Route]) -> None:
+    place(page, "Library").click()
+    page.locator('[data-item-key="900001"] .lib-open').click()
+    episodes_arrive(page, held, ".season-tabs")
+    # Otherwise the browser moves the list itself when something above it loads late.
+    page.locator(".scroll").evaluate("el => { el.style.overflowAnchor = 'none'; }")
+
+
+def open_episode(page: Page, held: list[Route], number: int = 15) -> int:
+    """Opens the episode from its series page, scrolled down to it: returns how far."""
+    offset = click_scrolled_to(page.locator(f'[data-ep-link="{1000 + number}"]'), ".scroll")
+    episodes_arrive(page, held, f'h1:text-is("Episode {number}")')
+    return offset
+
+
+def back_to_harbor_lights(page: Page, held: list[Route]) -> None:
+    """Back on the series page, its episodes still to arrive."""
+    back(page, "Back to Harbor Lights")
+    expect(page).to_have_url(re.compile(r"#/series/900001$"))
+    until(page, lambda: held)
+    redrawn(page)
+
+
+@pytest.mark.parametrize("season", [1, 2], ids=["latest-season", "earlier-season"])
+@pytest.mark.parametrize("late", [False, True], ids=["at-once", "late"])
+def test_back_from_an_episode_returns_to_it_on_the_series_page(downstream, tmp_path, screen, monkeypatch, late, season):
+    held = harbor(downstream, tmp_path, screen, monkeypatch, seasons=season)
+    open_harbor_lights(screen, held)
+    if season == 2:  # the page opens at its latest season
+        screen.get_by_role("button", name="Season 1", exact=True).click()
+    offset = open_episode(screen, held)
+    if late:
+        back_to_harbor_lights(screen, held)
+        episodes_arrive(screen, held, '[data-ep-link="1015"]')
+    else:
+        screen.unroute(EPISODES)
+        back(screen, "Back to Harbor Lights")
+    expect(screen.locator('[data-ep-link="1015"]')).to_be_focused()
+    expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/series$"))
+    expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    expect(screen.get_by_role("dialog")).to_have_count(0)
+
+
+def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream, tmp_path, screen, monkeypatch):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    offset = open_episode(screen, held)
+    back_to_harbor_lights(screen, held)
+    route = held.pop()
+    answer = route.fetch()
+    route.fulfill(response=answer, json=[episode for episode in answer.json() if episode["id"] != 1015])
+    expect(screen.locator('[data-ep-link="1014"]')).to_be_visible()
+    expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+    focused = screen.locator("[data-ep-link]:focus")
+    expect(focused).to_have_count(1)
+    expect(focused).to_be_in_viewport(ratio=1)
+
+
+def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, tmp_path, screen, monkeypatch):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    offset = open_episode(screen, held)
+    back_to_harbor_lights(screen, held)
+    held.pop().fulfill(status=502, body="Sonarr did not answer")
+    again = screen.locator("#episodes").get_by_role("button", name="Try Again")
+    expect(again).to_be_visible()
+    expect(screen.get_by_role("heading", name="Harbor Lights", exact=True)).to_be_focused()
+    again.click()
+    episodes_arrive(screen, held, '[data-ep-link="1015"]')
+    expect(screen.locator('[data-ep-link="1015"]')).to_be_focused()
+    expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+
+
+@pytest.mark.parametrize("act", ["scrolls", "types", "taps", "opens"])
+def test_late_episodes_leave_a_person_who_has_moved_on_alone(downstream, tmp_path, screen, monkeypatch, act):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    open_episode(screen, held)
+    back_to_harbor_lights(screen, held)
+    scroll = screen.locator(".scroll")
+    if act == "scrolls":
+        scroll.hover()
+        screen.mouse.wheel(0, 5)
+    elif act == "types":
+        screen.keyboard.press(tab_key(screen))
+    elif act == "taps":
+        screen.get_by_role("heading", name="Harbor Lights", exact=True).click()
+    else:
+        screen.get_by_role("button", name="Search everything").click()
+        expect(screen.get_by_role("dialog", name="Search everything")).to_be_visible()
+    redrawn(screen)
+    scroll.evaluate("el => { window.focusBefore = document.activeElement; window.topBefore = el.scrollTop; }")
+    episodes_arrive(screen, held)
+    redrawn(screen)
+    assert screen.evaluate("document.activeElement === window.focusBefore")
+    assert scroll.evaluate("el => el.scrollTop <= window.topBefore")  # WebKit itself goes back to 0 as the page grows
+
+
+def test_a_series_opened_again_from_the_library_starts_at_its_top(downstream, tmp_path, screen, monkeypatch):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    open_episode(screen, held)
+    back(screen, "Back to Harbor Lights")  # then away again before the episodes arrive
+    back(screen, "TV Shows")
+    expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    held.clear()
+    open_harbor_lights(screen, held)
+    redrawn(screen)
+    expect(screen.get_by_role("heading", name="Harbor Lights", exact=True)).to_be_focused()
+    expect(screen.locator(".scroll")).to_have_js_property("scrollTop", 0)
+
+
+def test_back_from_an_episode_shows_it_in_a_window_of_another_size(downstream, tmp_path, screen, monkeypatch):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    open_episode(screen, held, 28)
+    screen.set_viewport_size({"width": 390 if wide(screen) else 1280, "height": 500})
+    back_to_harbor_lights(screen, held)
+    episodes_arrive(screen, held, '[data-ep-link="1028"]')
+    expect(screen.locator('[data-ep-link="1028"]')).to_be_focused()
+    expect(screen.locator('[data-ep-link="1028"]')).to_be_in_viewport(ratio=1)

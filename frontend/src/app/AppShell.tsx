@@ -278,30 +278,6 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
       return;
     }
 
-    const pendingAnchor = peekReturnAnchor(pathname);
-    if (pendingAnchor && !pendingAnchor.fromGlobalSearch) {
-      const raf = requestAnimationFrame(() => {
-        const anchor = consumeReturnAnchor(pathname);
-        if (!anchor) {
-          return;
-        }
-        if (scrollRef.current) {
-          scrollRef.current.scrollTop = anchor.scrollTop;
-        }
-        if (anchor.focusSelector) {
-          const target = mainRef.current?.querySelector<HTMLElement>(anchor.focusSelector);
-          target?.focus({ preventScroll: true });
-        }
-      });
-      return () => {
-        cancelAnimationFrame(raf);
-      };
-    }
-
-    if (pendingAnchor) {
-      return;
-    }
-
     const main = mainRef.current;
     if (!main) {
       return;
@@ -336,12 +312,43 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
       focusedHeading = heading;
     };
 
-    focusHeading();
     const observer = new MutationObserver(() => {
       focusHeading();
     });
-    observer.observe(main, { childList: true, subtree: true });
+    const watchHeading = () => {
+      focusHeading();
+      observer.observe(main, { childList: true, subtree: true });
+    };
+
+    let raf = 0;
+    if (peekReturnAnchor(pathname)) {
+      raf = requestAnimationFrame(() => {
+        const anchor = peekReturnAnchor(pathname);
+        if (!anchor) {
+          return;
+        }
+        const target = anchor.focusSelector
+          ? main.querySelector<HTMLElement>(anchor.focusSelector)
+          : null;
+        if (anchor.focusSelector && !target) {
+          // Left for the screen to restore once it has drawn the target.
+          watchHeading();
+          return;
+        }
+        if (anchor.fromGlobalSearch) {
+          return;
+        }
+        consumeReturnAnchor(pathname);
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = anchor.scrollTop;
+        }
+        target?.focus({ preventScroll: true });
+      });
+    } else {
+      watchHeading();
+    }
     return () => {
+      cancelAnimationFrame(raf);
       observer.disconnect();
     };
   }, [
