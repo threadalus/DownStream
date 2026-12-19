@@ -10,7 +10,7 @@ EVIDENCE = {
     "sources_answer": (bool, "every lookup behind the activity reply works"),
     "work_count": (int, "no work starts between two idle replies"),
 }
-# No release offers any of it, so a live measurement is unavailable today. docs/web/benchmark.md says why.
+# The benchmark collects none of it, because no release can show the last two. docs/web/benchmark.md says why.
 RELEASED_BUILD: dict[str, bool | int] = {}
 IDLE = {
     "running": 0,
@@ -29,7 +29,7 @@ def refusal(evidence):
         for name, (kind, proof) in EVIDENCE.items()
         if type(evidence.get(name)) is not kind or evidence[name] is False
     ]
-    return "unavailable, because nothing read-only shows that " + ", that ".join(missing) if missing else None
+    return "unavailable, because there was no read-only evidence that " + ", that ".join(missing) if missing else None
 
 
 def check(evidence, activity, sample):
