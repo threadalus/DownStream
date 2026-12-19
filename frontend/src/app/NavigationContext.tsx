@@ -51,7 +51,7 @@ export interface ReturnAnchor {
   readonly scrollTop: number;
   readonly focusSelector?: string;
   readonly season?: number;
-  readonly fromGlobalSearch?: GlobalSearchReturnState;
+  readonly fromGlobalSearch?: GlobalSearchReturnState | undefined;
 }
 
 export type ActiveOverlay =
@@ -132,8 +132,19 @@ export interface NavigationContextValue {
 
 const NavigationContext = createContext<NavigationContextValue | null>(null);
 
-function isDetailRoute(pathname: string): boolean {
-  return /^\/series\/\d+(?:\/|$)/.test(pathname) || /^\/movies\/\d+(?:\/|$)/.test(pathname);
+/** The path of the title a page belongs to: /series/1 for each of that series' pages. */
+function titlePath(pathname: string): string | undefined {
+  return /^\/(?:series|movies)\/\d+(?=\/|$)/.exec(pathname)?.[0];
+}
+
+/** Where the search a title was opened from is saved: under the title, or the episode opened. */
+function savedSearchKey(
+  anchors: ReadonlyMap<string, ReturnAnchor>,
+  title: string | undefined,
+): string | undefined {
+  return [...anchors.keys()].find(
+    (routeKey) => anchors.get(routeKey)?.fromGlobalSearch && titlePath(routeKey) === title,
+  );
 }
 
 /** Set once the person presses, types or scrolls: a late restore must then leave focus and scroll alone. */
@@ -324,22 +335,31 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
         setStoredLibraryTab('series');
         writeStoredLibraryTab('series');
       }
-      // What a title saved lasts until it is left, or it would return when the title is opened another way.
-      if (!isDetailRoute(nextPath)) {
-        for (const routeKey of anchorsRef.current.keys()) {
-          if (isDetailRoute(routeKey)) {
-            anchorsRef.current.delete(routeKey);
-          }
+      // What a title saved lasts until it is left, or it would return when the title is opened another way. Only the
+      // title this one was searched for from keeps its place, as going back returns there.
+      const anchors = anchorsRef.current;
+      const title = titlePath(nextPath);
+      const search = anchors.get(savedSearchKey(anchors, title) ?? '')?.fromGlobalSearch;
+      const origin = titlePath(search?.originPath ?? '');
+      for (const [routeKey, anchor] of anchors) {
+        const owner = titlePath(routeKey);
+        if (!owner || owner === title) {
+          continue;
+        }
+        if (owner === origin && anchor.focusSelector) {
+          anchors.set(routeKey, { ...anchor, fromGlobalSearch: undefined });
+        } else {
+          anchors.delete(routeKey);
         }
       }
     });
   }, [router]);
 
-  const activeTitleLabel = isDetailRoute(pathname) ? rawTitleLabel : null;
+  const activeTitleLabel = titlePath(pathname) ? rawTitleLabel : null;
 
   // Clear persisted ds:return:title when navigating off detail routes.
   useEffect(() => {
-    if (!isDetailRoute(pathname)) {
+    if (!titlePath(pathname)) {
       writeReturnTitle(null);
     }
   }, [pathname]);
@@ -358,7 +378,7 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
   const setActiveTitleLabel = useCallback(
     (label: string | null) => {
       setRawTitleLabel(label);
-      if (isDetailRoute(pathname)) {
+      if (titlePath(pathname)) {
         writeReturnTitle(label);
       } else if (label === null) {
         writeReturnTitle(null);
@@ -448,12 +468,14 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
     } else {
       setPendingSearchItemSelector(null);
     }
-    setOverlay({
+    const next: ActiveOverlay = {
       kind: 'global-search',
       returnFocus,
       query: options.query ?? (current.kind === 'global-search' ? current.query : ''),
       scrollTop: options.scrollTop ?? (current.kind === 'global-search' ? current.scrollTop : 0),
-    });
+    };
+    overlayRef.current = next; // before it is drawn, for goBackTo
+    setOverlay(next);
   }, []);
 
   const closeGlobalSearch = useCallback((options: CloseOverlayOptions = {}) => {
@@ -558,10 +580,15 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
 
   const goBackTo = useCallback(
     (fallbackPath: string) => {
-      const currentAnchor = anchorsRef.current.get(pathname);
-      if (currentAnchor?.fromGlobalSearch) {
-        const searchState = currentAnchor.fromGlobalSearch;
-        anchorsRef.current.delete(pathname);
+      if (overlayRef.current.kind === 'global-search') {
+        return; // a double-click: the first click has gone back
+      }
+      const title = titlePath(pathname);
+      const leavesTitle = titlePath(fallbackPath) !== title;
+      const routeKey = (leavesTitle && savedSearchKey(anchorsRef.current, title)) || pathname;
+      const searchState = anchorsRef.current.get(routeKey)?.fromGlobalSearch;
+      if (searchState) {
+        anchorsRef.current.delete(routeKey);
         const target = searchState.originPath || fallbackPath;
         if (target && target !== pathname) {
           void router.navigate({ to: target, viewTransition: true });

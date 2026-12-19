@@ -430,9 +430,9 @@ export function SeriesOverviewView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [series.tvdbId, managed]);
 
-  // Restore scroll and episode focus when returning from Episode Detail.
+  // Restore scroll and episode focus when returning from Episode Detail, which opening Available Services is not.
   useEffect(() => {
-    if (!episodes || didRestoreAnchorRef.current) {
+    if (!episodes || focusServices || didRestoreAnchorRef.current) {
       return;
     }
     didRestoreAnchorRef.current = true;
@@ -471,7 +471,7 @@ export function SeriesOverviewView({
         target.focus({ preventScroll: true });
       }
     });
-  }, [episodes, movedOnRef, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
+  }, [episodes, focusServices, movedOnRef, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
 
   const bySeason = useMemo(() => {
     const map = new Map<number, SeriesEpisode[]>();
