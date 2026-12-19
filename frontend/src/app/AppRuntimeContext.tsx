@@ -83,6 +83,7 @@ export interface AppRuntime {
     edits?: unknown,
     extra?: Record<string, unknown>,
   ): Promise<T>;
+  configRestored(): void;
   registerResetHook(hook: () => void): () => void;
   resetSession(
     nextSession?: SessionPayload | null,
@@ -287,6 +288,14 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     return saved;
   }
 
+  // A restore replaces every setting, so saves and state answers from before it are out of date.
+  function configRestored(): void {
+    appliedSaveSeq = ++saveSeq;
+    // Cancelled first: a refetch joins a first load still running instead of replacing it.
+    void queryClient.cancelQueries({ queryKey: queryKeys.state, exact: true });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.state, exact: true });
+  }
+
   function registerResetHook(hook: () => void): () => void {
     resetHooks.add(hook);
     return () => {
@@ -401,6 +410,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     fetchState,
     updateSignIns,
     saveConfig,
+    configRestored,
     registerResetHook,
     resetSession,
     checkSessionOnResume,
