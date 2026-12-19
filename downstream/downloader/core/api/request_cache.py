@@ -8,10 +8,9 @@ import functools
 import hashlib
 import logging
 import os
-import shutil
 import uuid
 import zlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +25,7 @@ from downstream.downloader.core.api.sanitize import (
     safe_cache_payload,
     sanitize_log,
 )
+from downstream.downloader.core.api.session_store import CacheRoots, SessionStore
 from downstream.downloader.core.cacher import Cacher, write_cache_file
 from downstream.downloader.core.config import config
 from downstream.downloader.core.remote_protocol import APIErrorCode
@@ -42,37 +42,6 @@ def api_key_namespace(policy: KeyPolicy | None) -> str:
 def key_namespace(api_key: str) -> str:
     """The PBKDF2 behind :func:`api_key_namespace`, kept per key: 100k rounds cost about 20 ms a call."""
     return hashlib.pbkdf2_hmac("sha256", api_key.encode(), b"downstream-session-ns", 100_000).hex()[:12]
-
-
-def cleanup_cache_dir(cache_tag: str | None, *, cache_root: Path | None = None) -> None:
-    """Remove a session/request/identity cache directory and empty parents under ``cache_root``."""
-    if not cache_tag:
-        return
-    base_dir = Path(cache_root) if cache_root is not None else config.directories.cache
-    cache_dir = base_dir / cache_tag
-    if cache_dir.is_dir():
-        try:
-            shutil.rmtree(cache_dir)
-        except Exception as e:
-            log.warning(f"Failed to remove session cache {cache_dir}: {e}")
-    for parent in cache_dir.parents:
-        if parent == base_dir:
-            break
-        try:
-            parent.rmdir()
-        except OSError:
-            break
-
-
-def _cleanup_all(cache_tags: Sequence[str | None]) -> None:
-    for tag in cache_tags:
-        cleanup_cache_dir(tag)
-
-
-async def remove_cache_dirs(cache_tags: Sequence[str | None]) -> None:
-    """Remove temporary cache directories on a worker thread."""
-    if any(cache_tags):
-        await asyncio.to_thread(_cleanup_all, cache_tags)
 
 
 def write_client_cache(cache_data: Any, cache_tag: str, *, cache_root: Path | None = None) -> None:
@@ -170,11 +139,18 @@ def warn_no_identity_cache(service: str) -> None:
 
 
 def drop_identity_cache(api_keys: Iterable[str], *, cache_root: Path | None = None) -> None:
-    """Delete the identity cache directories of API keys the server no longer has."""
-    base_dir = Path(cache_root) if cache_root is not None else config.directories.cache
-    if (base_dir / "_identity").is_dir():
-        for api_key in api_keys:
-            cleanup_cache_dir(f"_identity/{key_namespace(api_key)}", cache_root=base_dir)
+    """Delete the identity cache directories of API keys the server no longer has, or warn that it can't read them."""
+    base_dir = Path(cache_root if cache_root is not None else config.directories.cache)
+    identity_dir = base_dir / "_identity"
+    try:
+        os.listdir(identity_dir)  # Python 3.14's is_dir() hides the error of a directory it cannot read
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        log.warning(f"Skipping identity cache {identity_dir}: {e}")
+        return
+    for api_key in api_keys:
+        SessionStore.cleanup_cache_dir(f"_identity/{key_namespace(api_key)}", cache_roots=[base_dir])
 
 
 class RequestCache:
@@ -183,6 +159,7 @@ class RequestCache:
     def __init__(self) -> None:
         self.tag: str | None = None
         self.client_auth = False
+        self.cache_roots = CacheRoots()
 
     def attach(
         self,
@@ -212,10 +189,10 @@ class RequestCache:
     async def finalize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Return ``payload``, plus the updated ``cache`` for a client that logged in itself."""
         if self.tag and self.client_auth:
-            cache_data = await asyncio.to_thread(collect_cache_files, self.tag)
+            cache_data = await asyncio.to_thread(collect_cache_files, self.tag, cache_roots=self.cache_roots)
             if cache_data:
                 payload["cache"] = cache_data
         return payload
 
     async def cleanup(self) -> None:
-        await remove_cache_dirs([self.tag])
+        await SessionStore.remove_cache_dirs([(self.tag, self.cache_roots)])
