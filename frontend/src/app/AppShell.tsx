@@ -265,14 +265,17 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     );
   }, [mainKey, pathname, peekReturnAnchor, scrollRef]);
 
-  // Route change effects: badge/sync refresh, restore Back anchor or focus h1.
+  // Badge and sync refresh, once a move: mainKey changes first and the pathname after it.
   useEffect(() => {
     clearSyncError();
     void askCounts();
     if (!routeMeta.skipCheckSync) {
       void checkSync();
     }
+  }, [pathname, routeMeta.skipCheckSync, askCounts, checkSync, clearSyncError]);
 
+  // Restore Back anchor or focus h1.
+  useEffect(() => {
     if (!didMountRef.current) {
       didMountRef.current = true;
       return;
@@ -347,10 +350,6 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   }, [
     mainKey,
     pathname,
-    routeMeta.skipCheckSync,
-    askCounts,
-    checkSync,
-    clearSyncError,
     peekReturnAnchor,
     consumeReturnAnchor,
     scrollRef,
