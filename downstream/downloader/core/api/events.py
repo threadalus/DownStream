@@ -64,11 +64,12 @@ class EventBus:
                 _put_drop(queue, item)
             else:
                 assert self._loop is not None
-                self._loop.call_soon_threadsafe(_put_drop, queue, item)
+                with suppress(RuntimeError):  # the subscriber's loop has closed
+                    self._loop.call_soon_threadsafe(_put_drop, queue, item)
 
 
 def _put_drop(queue: asyncio.Queue, item: dict[str, Any]) -> None:
-    with suppress(asyncio.QueueFull):
+    with suppress(asyncio.QueueFull, RuntimeError):  # RuntimeError: as in put_latest
         queue.put_nowait(item)
 
 
@@ -81,6 +82,8 @@ def put_latest(queue: asyncio.Queue, item: dict[str, Any] | None) -> None:
             queue.get_nowait()
         with suppress(asyncio.QueueFull):
             queue.put_nowait(item)
+    except RuntimeError:
+        return  # the item is in the queue, but the listener waits for it on a loop that has closed
 
 
 bus = EventBus()
