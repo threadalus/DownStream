@@ -460,7 +460,8 @@ paths:
                       type: string
                   default: []
                   description: Video codec(s) to ask the service for, with the spellings that `/api/download` takes. An empty
-                    list leaves the choice to the service. Read only when the body has `service_params`, which can be `{}`.
+                    list leaves the choice to the service. A service that refuses the codec fails with FILTERS_REJECTED. Read
+                    only when the body has `service_params`, which can be `{}`.
                 range_:
                   oneOf:
                   - type: string
@@ -470,14 +471,15 @@ paths:
                   default:
                   - SDR
                   description: Dynamic range(s) to ask the service for, with the spellings that `/api/download` takes in `range`.
-                    Here the name ends in an underscore, and `range` is ignored. Read only when the body has `service_params`,
-                    which can be `{}`.
+                    Here the name ends in an underscore, and `range` is ignored. A service that refuses the range fails with
+                    FILTERS_REJECTED. Read only when the body has `service_params`, which can be `{}`.
                 range_fallback:
                   type: boolean
                   default: false
-                  description: With `true`, a listed range the title lacks is skipped, and SDR is listed when none of them
-                    gives a track. Without it, a listed range the title lacks fails the request, with FILTERS_REJECTED when
-                    the service refused it. Only the JSON value `true` turns it on.
+                  description: With `true`, a listed range that the service can't give for the title is skipped, except `HYBRID`.
+                    SDR is added when the listed ranges give no video track, or none in a language or resolution the request
+                    asks for. Without it, the first listed range that the service fails on fails the title. Only the JSON value
+                    `true` turns it on.
                 dl_params:
                   type: object
                   description: 'The dl track selection (lang, v_lang, a_lang, s_lang, acodec, forced_subs, exact_lang), in
