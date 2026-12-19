@@ -168,11 +168,11 @@ def _lacks_samples(
     if row.get("status") != "found" or row.get("probe_failed") or not isinstance(seasons, Mapping):
         return False
     return not _turned_off(ladder, show, tag) and any(
-        _SEASON_NUMBER.fullmatch(key)
+        _SEASON_NUMBER.fullmatch(str(key))
         and isinstance(season, Mapping)
         and isinstance(season.get("quality"), Mapping)
         and "sample_parts" not in season["quality"]
-        and _season_estimate(_season_ladder(ladder, show, config, key), show, config, key, tag, ())
+        and _season_estimate(_season_ladder(ladder, show, config, key), show, config, key, row, ())
         for key, season in seasons.items()
     )
 
@@ -1210,14 +1210,16 @@ def _season_estimate(
     show: Mapping[str, Any] | None,
     config: Mapping[str, Any] | None,
     season: str,
-    tag: str,
+    row: Mapping[str, Any],
     evidence: Sequence[Mapping[str, Any]],
 ) -> profiles.Decision | None:
     if ladder and "profile" not in ladder:
         return None
+    tag = str(row["service"])
     if _turned_off(ladder, show, tag):
         evidence = ()
-    page = next((src for src in sources.series_sources(show) if src["service"] == tag), {"service": tag})
+    pages = [src for src in sources.series_sources(show) if src["service"] == tag] or [{"service": tag}]
+    page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
     if str(season).isdigit():
         page = sync.season_page(page, int(season))
     ladder = ladder or sync.ladder_of(page, dict(config or {}))
@@ -1404,7 +1406,7 @@ def _evaluate_rows(
                     evidence, ladder=active, generate_dv=_gen_dv(tag)
                 )
                 audio_label = str((evidence or {}).get("audio") or "")
-                choice = _season_estimate(active, show, config, key, tag, (evidence or {}).get("sample_parts") or [])
+                choice = _season_estimate(active, show, config, key, row, (evidence or {}).get("sample_parts") or [])
                 estimate = choice.public() if choice else None
                 rebuilt = dict(season_info)
                 rebuilt_seasons[key] = rebuilt

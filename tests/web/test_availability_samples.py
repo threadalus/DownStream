@@ -190,6 +190,46 @@ async def test_malformed_cached_seasons_do_not_stop_the_check_for_samples(tmp_pa
     assert (await series.view())["winners"] == fresh["winners"]
 
 
+def test_a_season_number_that_is_not_text_does_not_stop_the_refresh() -> None:
+    rows = [{"service": "AAAA", "status": "found", "url": PAGES["AAAA"], "seasons": {1: {"quality": {"height": 1080}}}}]
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+    plan = availability.plan_availability_refresh(
+        [{"tag": "AAAA"}],
+        {},
+        {"checked": now.isoformat(), "services": rows},
+        config=profiles.templates(),
+        show={"sources": SOURCES},
+        now=now,
+    )
+
+    assert [service["tag"] for service in plan.to_probe] == ["AAAA"]
+
+
+@pytest.mark.parametrize("refused", [0, 1])
+async def test_two_listings_on_one_service_are_each_judged_by_their_own_profile(tmp_path: Path, refused: int) -> None:
+    pages = [PAGES["AAAA"], PAGES["AAAA"] + "-extended"]
+    names = [HDR, HDR]
+    names[refused] = "Refuses everything"
+    listings = [{"service": "AAAA", "title": page, "ladder": name} for page, name in zip(pages, names)]
+    series = Series(tmp_path, {"series": {"sources": listings}})
+    strict = deepcopy(next(ladder for ladder in series.config["quality_ladders"] if ladder["name"] == HDR))
+    strict["name"], strict["profile"]["min_score"] = "Refuses everything", 5000
+    series.config["quality_ladders"].append(strict)
+    for found in (series.engine.catalogue.titles, series.engine.catalogue.tracks):
+        found[("AAAA", pages[1])] = found[("AAAA", pages[0])]
+
+    fresh = await series.view()
+
+    assert fresh["winners"]["1"]["url"] == pages[1 - refused]
+    reasons = {
+        row["url"]: row["seasons"]["1"]["quality"]["estimate"]["reasons"]
+        for row in fresh["services"]
+        if row["service"] == "AAAA"
+    }
+    assert reasons == {pages[refused]: ["Minimum score 5000 not met"], pages[1 - refused]: []}
+
+
 async def test_a_service_that_lists_no_tracks_is_not_checked_on_every_view(tmp_path: Path) -> None:
     series = Series(tmp_path, BELOW_THE_SERIES["sources"])
     series.engine.catalogue.tracks[("AAAA", PAGES["AAAA"])] = {"episodes": []}
