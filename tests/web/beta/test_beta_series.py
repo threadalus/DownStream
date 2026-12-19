@@ -2971,7 +2971,7 @@ def test_the_episode_list_shows_an_unchecked_series_and_checks_it_on_request(dow
 
     screen.reload()
     expect(season.locator(".qpill").first).to_have_text("1080p")
-    expect(screen.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(on_screen(screen, UNCHECKED)).to_have_count(0)
     expect(check).to_have_count(0)
     assert sent == ["probe/qualities"]
 
@@ -2996,16 +2996,16 @@ def test_the_episode_list_says_unchecked_only_once_it_knows(downstream, tmp_path
         page.goto(f"{server.url}/#/series/900001/episodes")
     until(page, lambda: bool(listing))
     expect(page.locator('[data-ep="1003"]')).to_be_visible()
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)
     listing[0].continue_()
     expect(page.locator('[data-sq="1"] .qpill').first).to_have_text("720p")
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)
 
     replace(page, "probe/900001", 502, DOWN)
     page.goto(f"{server.url}/#/series")
     expect(page.locator("[data-ep]")).to_have_count(0)
     open_episodes(server, page)
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)  # an unread listing is not a missing one
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)  # an unread listing is not a missing one
     assert sent == []
 
 
@@ -3016,7 +3016,7 @@ def test_a_check_stays_at_hand_when_the_saved_answer_cant_be_read(downstream, tm
     page.route(f"**/api/{unread}", lambda route: route.fulfill(status=502, body=DOWN))
     open_episodes(server, page)
     check = page.get_by_role("button", name="Check Episodes")
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)
     answers = held(page, "probe/qualities")
     check.press("Enter")
     until(page, lambda: bool(answers))
@@ -3153,11 +3153,11 @@ def test_an_episode_page_shows_the_saved_listing_until_it_is_checked(downstream,
     until(page, lambda: bool(listing))
     found = page.get_by_role("region", name="Available On")
     expect(found.get_by_role("button", name="Check Episode")).to_be_visible()
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)  # not known yet
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)  # not known yet
     listing[0].continue_()
     expect(found.get_by_role("img", name="Apple TV+")).to_be_visible()
     expect(found).to_contain_text("720p")
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)
     assert sent == []
 
 
@@ -3267,7 +3267,7 @@ def test_a_saved_answer_that_cant_be_read_says_why(downstream, tmp_path, page, w
     expect(page.get_by_role("alert")).to_have_text(DOWN)
     expect(page.locator("[data-check]")).to_be_visible()
     expect(page.locator("main .sk")).to_have_count(0)
-    expect(page.get_by_text(UNCHECKED)).to_have_count(0)
+    expect(on_screen(page, UNCHECKED)).to_have_count(0)
     page.unroute_all()
     page.locator("[data-check]").press("Enter")
     expect(page.locator('[data-sq="1"], [data-found]')).to_contain_text("1080p")
