@@ -1,12 +1,15 @@
-"""Availability reads the sign-in record of the engine that probes each service (#286)."""
+"""Availability reads the sign-in record of the engine that probes each service (#286), and a cache clear resets it (#670)."""
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.downloader.core.api.errors import EngineError
@@ -69,13 +72,40 @@ class World:
             self.coord,
         )
 
-    def signed_in(self, backend: str, *, state: str = "validated") -> None:
+    def signed_in(self, backend: str, *, state: str = "validated", service: str = "STAN") -> None:
         with self.web.sonarr_sync.on_coordinator(self.coord):
-            self.web.sonarr_sync.record_authentication_observation("STAN", backend, state, self.now.isoformat())
+            self.web.sonarr_sync.record_authentication_observation(service, backend, state, self.now.isoformat())
 
-    def refuse_once(self, backend: str) -> None:
+    def signed_out(self, backend: str, *, service: str = "STAN") -> None:
+        self.signed_in(backend, state="needs_user_action", service=service)
+
+    def records(self) -> dict[str, str]:
+        """Every saved sign-in, by the key its checks look it up with."""
+        with self.web.sonarr_sync.on_coordinator(self.coord):
+            return {key: status["state"] for key, status in self.web.authentication_status([], []).items()}
+
+    async def clear(self, button: str) -> None:
+        """A Clear button of Settings › Downloader."""
+        response = await self.client.post(f"/api/downloader/{button}", headers={"X-DownStream": "1"}, json={})
+        assert response.status == 200, await response.text()
+        self.later(minutes=1)  # a clear is stamped with the real time, which this clock started from
+
+    def refuse_once(self, backend: str, request: str = "catalogue.search") -> None:
         """The engine's next STAN request fails as signed out, whatever its sign-in record says."""
-        self.engines[backend].fail_next("catalogue.search", EngineError(APIErrorCode.AUTH_FAILED, "Sign in again"))
+        self.engines[backend].fail_next(request, EngineError(APIErrorCode.AUTH_FAILED, "Sign in again"))
+
+    def offline(self, **_) -> None:
+        raise EngineError(APIErrorCode.NETWORK_ERROR, "No route to host")
+
+    def replace(self, backend: str, engine) -> None:
+        """Make ``engine`` first: making one writes the cookie files again, which is a reason to ask by itself."""
+        self.engines[backend] = engine
+        self.coord.set_worker_engine(backend, engine)
+
+    def route(self, service: str, worker: str) -> None:
+        config = self.web.read_config(self.coord)
+        defaults = {**config["service_defaults"], service: {"worker": worker}}
+        self.web.write_config({**config, "service_defaults": defaults}, self.coord)
 
     def later(self, **delta) -> None:
         self.now += timedelta(**delta)
@@ -89,6 +119,11 @@ class World:
         rows = (await response.json())["services"]
         status = next((row["status"] for row in rows if row["service"] == "STAN"), None)
         return status, {name: n for name, engine in self.engines.items() if (n := _probe_call_count(engine))}
+
+    async def message(self) -> str:
+        """What the series page says under STAN."""
+        rows = (await (await self.client.get(f"/api/series/{FBI}/availability")).json())["services"]
+        return next(row["error"] for row in rows if row["service"] == "STAN")
 
     async def services(self, library: str = "tv") -> list[str]:
         response = await self.client.get("/api/availability/rechecks?services=1")
@@ -283,3 +318,230 @@ async def test_a_worker_that_is_not_configured_any_more_never_borrows_the_built_
     world.signed_in("Gone", state="needs_user_action")
     world.signed_in(BUILT_IN)
     assert "STAN" not in await world.services()
+
+
+# ---- Clearing the cache (#670) ----
+
+ONE, ALL = "cache/STAN/clear", "maintenance/clear-cache"
+both_buttons = pytest.mark.parametrize("button", [ONE, ALL])
+
+
+@pytest.fixture
+def today(world):
+    """``world`` on today's clock: a clear is stamped with the real time, and only newer records outlive it."""
+    world.now = datetime.now(timezone.utc)
+    return world
+
+
+@both_buttons
+@pytest.mark.parametrize(
+    ("workers", "route", "backend"),
+    [
+        (("Box",), "Box", "Box"),
+        (("Box",), "bOX", "Box"),
+        (("Box",), "  box ", "Box"),
+        ((" Box ",), "box", " Box "),
+        (("Attic", "Box"), "box", "Box"),
+    ],
+)
+async def test_a_cleared_cache_brings_the_workers_service_back(today, button, workers, route, backend):
+    today.configure(*workers, route=route)
+    today.signed_out(backend)
+    assert await today.check() == (None, {})
+    assert "STAN" not in await today.services()
+
+    await today.clear(button)
+    assert "STAN" in await today.services()
+    status, asked = await today.check()
+    assert status == "found" and set(asked) == {backend}
+    assert await today.check() == ("found", {})
+
+
+@both_buttons
+async def test_a_cleared_cache_brings_a_linked_service_back(today, button):
+    today.configure("Box", route="box", show={"service": "STAN", "title": STAN_PAGE})
+    today.signed_out("Box")
+    assert await today.check() == ("needs_auth", {})
+    await today.clear(button)
+    status, asked = await today.check()
+    assert status == "found" and set(asked) == {"Box"}
+
+
+@both_buttons
+@pytest.mark.parametrize("backend", [BUILT_IN, "Box"])
+async def test_a_linked_service_still_signed_out_after_the_clear_goes_out_again(today, button, backend):
+    """A worker's service goes out as the built-in engine's does, with the same message."""
+    today.configure("Box", route=backend, show={"service": "STAN", "title": STAN_PAGE})
+    today.signed_out(backend)
+    assert await today.check() == ("needs_auth", {})
+    assert await today.message() == "Sign in required"
+
+    await today.clear(button)
+    today.refuse_once(backend, "catalogue.list_titles")
+    assert await today.check() == ("needs_auth", {backend: 1})
+    assert await today.message() == "Sign in again"
+    assert await today.check() == ("needs_auth", {})
+
+    today.later(minutes=1)
+    today.signed_out(backend)  # the next download there fails too
+    assert await today.check() == ("needs_auth", {})
+    assert await today.message() == "Sign in required"
+
+
+@both_buttons
+@pytest.mark.parametrize("backend", [BUILT_IN, "Box"])
+async def test_a_service_still_signed_out_after_the_clear_goes_out_again(today, button, backend):
+    today.configure("Box", route=backend)
+    today.signed_out(backend)
+    await today.clear(button)
+    today.refuse_once(backend)
+    assert await today.check() == ("needs_auth", {backend: 1})
+    assert await today.check() == ("needs_auth", {})
+
+    today.later(minutes=1)
+    today.signed_out(backend)
+    assert "STAN" not in await today.services()
+    assert await today.check() == (None, {})
+
+
+@pytest.mark.parametrize(
+    ("button", "built_in"),
+    [(ONE, {"STAN": "unknown", "NINE": "needs_user_action"}), (ALL, {"STAN": "unknown", "NINE": "unknown"})],
+)
+async def test_a_clear_leaves_every_other_workers_and_services_record_alone(today, button, built_in):
+    """The built-in engine's records are cleared as before: its cache is the one that was emptied."""
+    today.configure("Box", "Attic", route="box")
+    for service in ("STAN", "NINE"):
+        for backend in (BUILT_IN, "Box", "Attic"):
+            today.signed_out(backend, service=service)
+    others = {key: "needs_user_action" for key in ("NINE@Box", "STAN@Attic", "NINE@Attic")}
+    await today.clear(button)
+    assert today.records() == {**built_in, "STAN@Box": "unknown", **others}
+
+
+@both_buttons
+async def test_a_service_on_the_built_in_engine_clears_no_workers_record(today, button):
+    """A worker written on a series has never routed a check, so a clear doesn't follow it either."""
+    today.configure("Box", show={"service": "STAN", "title": STAN_PAGE, "worker": "Box"})
+    today.signed_out(BUILT_IN)
+    today.signed_out("Box")
+    await today.clear(button)
+    assert today.records() == {"STAN": "unknown", "STAN@Box": "needs_user_action"}
+    status, asked = await today.check()
+    assert status == "found" and set(asked) == {BUILT_IN}
+
+
+async def test_clearing_all_caches_clears_each_service_on_its_own_worker(today):
+    today.configure("Box", "Attic", route="Box")
+    today.route("NINE", "attic")
+    for service in ("STAN", "NINE"):
+        for backend in ("Box", "Attic"):
+            today.signed_out(backend, service=service)
+    await today.clear(ALL)
+    out = "needs_user_action"
+    assert today.records() == {"STAN@Box": "unknown", "NINE@Attic": "unknown", "STAN@Attic": out, "NINE@Box": out}
+
+
+@both_buttons
+async def test_a_clear_finds_the_record_of_a_route_written_by_hand_in_another_case(today, button):
+    today.configure("Box")
+    today.route("stan", "box")
+    today.signed_out("Box")
+    assert "STAN" not in await today.services()
+    await today.clear(button)
+    assert today.records()["STAN@Box"] == "unknown"
+    assert "STAN" in await today.services()
+
+
+@both_buttons
+async def test_a_clear_works_for_a_worker_that_is_not_configured_any_more(today, button):
+    today.configure("Box", route="Gone")
+    today.signed_out("Gone")
+    today.signed_out("Box")
+    assert await today.check() == (None, {})
+    await today.clear(button)
+    assert today.records()["STAN@Box"] == "needs_user_action"
+    assert await today.check() == ("error", {})  # as for any route to a missing worker
+
+
+@both_buttons
+async def test_a_clear_never_asks_the_worker_so_it_works_while_it_is_offline(today, button):
+    today.configure("Box", route="Box")
+    working = today.engine()
+    today.signed_out("Box")
+    today.engines["Box"].on_call("system.health", today.offline)
+    today.engines["Box"].calls.clear()
+    await today.clear(button)
+    assert today.engines["Box"].calls == []
+    assert (await today.check())[0] == "error"  # asked, and not called signed out
+
+    today.replace("Box", working)
+    today.later(days=1)
+    status, asked = await today.check()
+    assert status == "found" and set(asked) == {"Box"}
+
+
+@both_buttons
+async def test_a_clear_during_a_check_is_not_lost_when_the_check_is_saved(today, button):
+    """The check began before the clear, so its answer is saved under the old sign-in state and asked for again."""
+    today.configure("Box", route="Box", show={"service": "STAN", "title": STAN_PAGE})
+    working = today.engine()
+    today.signed_in("Box")
+    asked, answer = threading.Event(), threading.Event()  # the engine can run on another loop than this test
+
+    async def held(*_args, **_kwargs):
+        asked.set()
+        assert await asyncio.to_thread(answer.wait, 10)
+        raise EngineError(APIErrorCode.AUTH_FAILED, "Sign in again")
+
+    today.engines["Box"].on_call("catalogue.list_titles", held)
+    checking = asyncio.create_task(today.check())
+    assert await asyncio.to_thread(asked.wait, 10)
+    await today.clear(button)
+    answer.set()
+    assert (await checking)[0] == "needs_auth"
+
+    today.replace("Box", working)
+    status, calls = await today.check()
+    assert status == "found" and set(calls) == {"Box"}
+
+
+@both_buttons
+@pytest.mark.parametrize("ends", ["validated", "needs_user_action"])
+async def test_a_download_that_ends_after_the_clear_has_the_last_word(today, button, ends):
+    today.configure("Box", route="Box")
+    today.signed_out("Box")
+    today.engines["Box"].on_call("jobs.list", lambda **_: [{"service": "STAN", "status": "downloading"}])
+    await today.clear(button)
+    today.signed_in("Box", state=ends)
+    assert today.records()["STAN@Box"] == ends
+    assert ("STAN" in await today.services()) is (ends == "validated")
+
+
+@both_buttons
+@pytest.mark.parametrize("damaged", ["settings", "service_defaults"])
+async def test_a_clear_is_still_recorded_when_a_section_of_the_config_is_damaged(today, button, damaged):
+    today.signed_out(BUILT_IN)
+    path = today.coord.config_store.config_path()
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), damaged: 3}))
+    await today.clear(button)
+    assert today.records() == {"STAN": "unknown"}
+
+
+@both_buttons
+@pytest.mark.parametrize("damage", [None, "{", "[]", '{"Box": 3}'])
+@pytest.mark.parametrize("name", ["authentication.json", "authentication-cleared.json"])
+async def test_a_clear_works_with_damaged_or_missing_records(today, button, damage, name):
+    today.configure("Box", route="Box")
+    card = {"service": "STAN", "backend": "Box", "auth_failures": {"STAN": today.now.isoformat()}}
+    today.signed_out("Box")
+    path = today.coord.data_path(name)
+    path.unlink(missing_ok=True) if damage is None else path.write_text(damage)
+
+    def state() -> str:
+        with today.web.sonarr_sync.on_coordinator(today.coord):
+            return today.web.authentication_status([card], [])["STAN@Box"]["state"]
+
+    assert state() == "needs_user_action"  # the download's own record still says so
+    await today.clear(button)
+    assert state() == "unknown"
