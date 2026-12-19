@@ -513,6 +513,7 @@ async def test_a_download_that_ends_after_the_clear_has_the_last_word(today, but
     today.signed_out("Box")
     today.engines["Box"].on_call("jobs.list", lambda **_: [{"service": "STAN", "status": "downloading"}])
     await today.clear(button)
+    assert today.records()["STAN@Box"] == "unknown"
     today.signed_in("Box", state=ends)
     assert today.records()["STAN@Box"] == ends
     assert ("STAN" in await today.services()) is (ends == "validated")
