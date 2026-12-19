@@ -141,7 +141,7 @@ class StartReservation:
             if self._coordinator._active_reservations.get(self.batch) is self:
                 self._coordinator._active_reservations.pop(self.batch, None)
                 self._coordinator.reserved_starts.discard(self.batch)
-                self._coordinator.release_slot(self.batch, keep_place=True)  # handed over by an audio pass
+                self._coordinator._leave_lines(self.batch, keep_number=True)  # handed over by an audio pass
 
     def __enter__(self) -> StartReservation:
         return self
@@ -1299,11 +1299,15 @@ class JobCoordinator:
         with self.capacity_lock:
             self.running_jobs.pop(batch, None)
         self.batch_jobs.pop(batch, None)
-        job = (store or self.job_store()).get_job(batch)
-        active = bool(job and job.state in jobs.ACTIVE_JOB_STATES)
-        if not active:
-            self.paused_jobs.discard(batch)
-        self.release_slot(batch, keep_place=active and (batch in self.paused_jobs or self.pause_all_active))
+        keep_number = True  # when the store can't be read, there may be work left
+        try:
+            job = (store or self.job_store()).get_job(batch)
+            active = bool(job and job.state in jobs.ACTIVE_JOB_STATES)
+            if not active:
+                self.paused_jobs.discard(batch)
+            keep_number = active and (batch in self.paused_jobs or self.pause_all_active)
+        finally:
+            self._leave_lines(batch, keep_number=keep_number)
 
     def start_direct_worker(
         self,
@@ -1356,13 +1360,17 @@ class JobCoordinator:
                         self.running_jobs[batch] = others[-1]
                     else:
                         self.running_jobs.pop(batch)
-            durable = self.job_store().get_job(batch) if batch and last else None
-            active = bool(durable and durable.state in jobs.ACTIVE_JOB_STATES)
-            if batch and last and not active:
-                self.paused_jobs.discard(batch)
-                self.job_options.pop(batch, None)
-            if last:
-                self.release_slot(batch, keep_place=active or self.pause_all_active)
+            if batch and last:
+                keep_number = True  # when the store can't be read, there may be work left
+                try:
+                    durable = self.job_store().get_job(batch)
+                    active = bool(durable and durable.state in jobs.ACTIVE_JOB_STATES)
+                    if not active:
+                        self.paused_jobs.discard(batch)
+                        self.job_options.pop(batch, None)
+                    keep_number = active or self.pause_all_active
+                finally:
+                    self._leave_lines(batch, keep_number=keep_number)
 
     def register_audio_pass(
         self,
@@ -1402,7 +1410,7 @@ class JobCoordinator:
                 if handoff:
                     reservation = self._claim_reservation_locked(batch)
         if not others and reservation is None and batch in self.job_order:
-            self.release_slot(batch, keep_place=True)
+            self._leave_lines(batch, keep_number=True)
         return reservation
 
     def track_sync_thread(self, thread: threading.Thread, *, whole_sync: bool = False) -> None:
@@ -1829,6 +1837,20 @@ class JobCoordinator:
                         while job in line:
                             line.remove(job)
             self.slots.notify_all()
+
+    def _leave_lines(self, batch: str, *, keep_number: bool) -> None:
+        """Take ``batch``, with no workers left, out of every slot and line.
+
+        With its number kept, its next worker still goes before the batches picked after it.
+        """
+        with self.slots:
+            number = self.job_order.get(batch)
+            self.release_slot(batch)
+            for line in self.slot_line.values():
+                while batch in line:
+                    line.remove(batch)
+            if keep_number and number is not None:
+                self.job_order[batch] = number
 
     def await_job_resume(
         self,
