@@ -7,7 +7,7 @@ import {
   useState,
   type MouseEvent,
 } from 'react';
-import { queryKeys, type MoviesPayload } from '../query/index';
+import { queryKeys } from '../query/index';
 import { Icon, SafeImage, ServiceLogos, qualityName } from '../ui/index';
 import { useAppRuntime, useAppState, type AppRuntime } from './AppRuntimeContext';
 import { useNavigation } from './NavigationContext';
@@ -292,11 +292,10 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   useEffect(() => {
     let cancelled = false;
     if (!runtime.queryClient.getQueryData(queryKeys.movies) && hasRadarr) {
-      void runtime.http
-        .request<MoviesPayload>('/api/movies')
+      void runtime
+        .fetchMovies()
         .then((res) => {
           if (!cancelled) {
-            runtime.queryClient.setQueryData(queryKeys.movies, res);
             setMoviesRaw(res);
           }
         })

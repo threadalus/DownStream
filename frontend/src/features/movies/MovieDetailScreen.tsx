@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
-import { queryKeys, type MoviesPayload } from '../../query/index';
+import { queryKeys } from '../../query/index';
 import {
   ServiceOfferList,
   buildSignInHref,
@@ -213,13 +213,12 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       const run = (keepDraft: boolean) => {
         const now = ++askedRef.current;
         const shown = shownRef.current;
-        void runtime.http.request<MoviesPayload>(refresh ? '/api/movies?refresh=1' : '/api/movies').then(
+        void runtime.fetchMovies(refresh).then(
           (raw) => {
             if (!mountedRef.current || now <= shownRef.current) {
               return;
             }
             shownRef.current = now;
-            runtime.queryClient.setQueryData(queryKeys.movies, raw);
             const data = asMoviesPayload(raw);
             if (!data) {
               return;
