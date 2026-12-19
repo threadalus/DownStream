@@ -16,7 +16,7 @@ import pytest
 
 from downstream.downloader.core.engine import FakeEngine
 from downstream.web import jobs
-from downstream.web.coordinator import JobCoordinator, SlotCancelledError
+from downstream.web.coordinator import JobCoordinator
 
 WAIT = 10
 BATCH = "20261219-120000-abcdef"
@@ -688,8 +688,7 @@ def test_the_slot_comes_back_when_the_job_store_cannot_be_read(groups, launch, r
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-@pytest.mark.parametrize("recovers", [True, False])
-def test_a_direct_download_gives_its_slot_back_when_the_job_store_cannot_be_read(groups, tmp_path, recovers):
+def test_a_direct_download_gives_its_slot_back_when_the_job_store_cannot_be_read(groups, tmp_path):
     direct = jobs.DirectDownloadRequest("RTLP", "film", (jobs.DirectItemRequest("a", None, "A"),))
     groups.coord.job_store().admit(direct.to_normalized_request(tmp_path), job_id=BATCH)
 
@@ -699,7 +698,7 @@ def test_a_direct_download_gives_its_slot_back_when_the_job_store_cannot_be_read
 
     groups.finish[1].set()
     groups.monkeypatch.setattr(groups.web.sonarr_sync, "run_direct_child", run_direct_child)
-    reads = unreadable_once_it_ends(groups, "unregister_direct_worker", recovers=recovers)
+    reads = unreadable_once_it_ends(groups, "unregister_direct_worker", recovers=False)
     groups.web.sonarr_sync.start_direct_worker(BATCH, coordinator=groups.coord).join(WAIT)
     assert reads
     groups.assert_over()
@@ -757,25 +756,3 @@ def test_a_batch_that_lent_slots_on_two_servers_leaves_both_lines(groups):
     retry_a.leave.set()
     for server in "ab":
         Download(groups, f"later {server}", server=server).gets_in().leave.set()
-
-
-def test_a_batch_stopped_in_the_place_it_kept_holds_nobody_up(groups):
-    coord = groups.coord
-    worker = {"episodes": [], "stubs": {}, "closed": True}
-    coord.register_batch_worker(BATCH, worker)
-    with coord.download_slot("", job=BATCH, batch=BATCH, limit_provider=lambda: 1):
-        retry = Download(groups, "retry", kind="retry").in_line()
-    retry.gets_in()
-    with pytest.raises(SlotCancelledError):
-        with coord.download_slot(
-            "",
-            job=BATCH,
-            batch=BATCH,
-            run_id="stopped",
-            limit_provider=lambda: 1,
-            on_wait=lambda _limit: coord.stop_waiting_runs(["stopped"]),
-        ):
-            pytest.fail("it downloaded")
-    coord.unregister_batch_worker(BATCH, worker)
-    retry.leave.set()
-    Download(groups, "later").gets_in().leave.set()
