@@ -68,11 +68,19 @@ interface TargetTestResult {
   error?: string;
 }
 
-type PushStatusKind = '' | 'home' | 'unsupported' | 'blocked' | 'off' | 'on';
+type PushStatusKind =
+  | 'checking'
+  | 'failed'
+  | 'home'
+  | 'unsupported'
+  | 'blocked'
+  | 'off'
+  | 'on';
 
 interface PushInfo {
   state: PushStatusKind;
   sub?: PushSubscription;
+  error?: string;
 }
 
 const PUSH_SAID: Partial<Record<PushStatusKind, string>> = {
@@ -379,7 +387,7 @@ export function NotificationsScreen() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [config, setConfig] = useState<NotificationsConfig | null>(null);
-  const [push, setPush] = useState<PushInfo>({ state: '' });
+  const [push, setPush] = useState<PushInfo>({ state: 'checking' });
   const [pushBusy, setPushBusy] = useState(false);
   const [pushTesting, setPushTesting] = useState(false);
 
@@ -393,6 +401,7 @@ export function NotificationsScreen() {
   const [refusal, setRefusal] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const pushCheckRef = useRef(0);
   const editsRef = useRef(0);
   const configRef = useRef(config);
 
@@ -414,37 +423,34 @@ export function NotificationsScreen() {
     }
   }, []);
 
+  // Only the latest lookup counts: the browser can answer an earlier one after it, or never.
   const refreshPush = useCallback(async () => {
-    try {
-      const next = await readPushState(runtime.http);
-      if (!mountedRef.current) {
-        return;
-      }
-      setPush(next);
-    } catch (caught: unknown) {
-      if (!mountedRef.current) {
-        return;
-      }
-      setPush({ state: 'off' });
-      showRefusal(caught instanceof Error ? caught.message : String(caught));
+    pushCheckRef.current += 1;
+    const check = pushCheckRef.current;
+    const next = await readPushState(runtime.http).catch((caught: unknown): PushInfo => {
+      const reason = caught instanceof Error ? caught.message : String(caught);
+      return { state: 'failed', error: `Couldn’t check this device. ${reason}` };
+    });
+    if (!mountedRef.current || check !== pushCheckRef.current) {
+      return;
     }
-  }, [runtime, showRefusal]);
+    setPush(next);
+    if (next.error) {
+      say(next.error);
+    }
+  }, [runtime]);
 
   const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
+    void refreshPush();
+  }, [reloadTick, refreshPush]);
+
+  useEffect(() => {
     let cancelled = false;
-    void Promise.all([
-      runtime.http.request<{ config: NotificationsConfig }>('/api/ui/config'),
-      readPushState(runtime.http).then(
-        (info): { info: PushInfo; err: string | null } => ({ info, err: null }),
-        (caught: unknown): { info: PushInfo; err: string | null } => ({
-          info: { state: 'off' },
-          err: caught instanceof Error ? caught.message : String(caught),
-        }),
-      ),
-    ])
-      .then(([answer, pushResult]) => {
+    void runtime.http
+      .request<{ config: NotificationsConfig }>('/api/ui/config')
+      .then((answer) => {
         if (cancelled) {
           return;
         }
@@ -463,13 +469,9 @@ export function NotificationsScreen() {
 
         setConfig(normalizedConfig);
         configRef.current = normalizedConfig;
-        setPush(pushResult.info);
         setMsgForm(messagesFromConfig(normalizedConfig.notifications));
         setMsgDirty(false);
         setLoading(false);
-        if (pushResult.err !== null) {
-          showRefusal(pushResult.err);
-        }
       })
       .catch((caught: unknown) => {
         if (cancelled) {
@@ -481,7 +483,7 @@ export function NotificationsScreen() {
     return () => {
       cancelled = true;
     };
-  }, [reloadTick, runtime, showRefusal]);
+  }, [reloadTick, runtime]);
 
   const handlePushToggle = async (checked: boolean) => {
     if (pushBusy) {
@@ -505,6 +507,14 @@ export function NotificationsScreen() {
     }
     if (mountedRef.current) {
       await refreshPush();
+      setPushBusy(false);
+    }
+  };
+
+  const handlePushRetry = async () => {
+    setPushBusy(true);
+    await refreshPush();
+    if (mountedRef.current) {
       setPushBusy(false);
     }
   };
@@ -654,6 +664,7 @@ export function NotificationsScreen() {
         onRetry={() => {
           setLoading(true);
           setLoadError(null);
+          setPush({ state: 'checking' });
           setReloadTick((n) => n + 1);
         }}
       />
@@ -716,45 +727,72 @@ export function NotificationsScreen() {
             <div className="sec">
               <h2 id="nt-d">This Device</h2>
             </div>
-            <div className="group" data-push="">
-              {pushUnavailable ? (
-                <div className="cell">
-                  <span>Notifications</span>
-                  <span className="trail">{pushUnavailable}</span>
-                </div>
-              ) : (
-                <>
-                  <label className="cell">
+            {push.state === 'checking' ? (
+              <>
+                <Skeleton rows={1} />
+                <span className="sr" role="status">
+                  Checking this device
+                </span>
+              </>
+            ) : (
+              <div className="group" data-push="">
+                {pushUnavailable ? (
+                  <div className="cell">
                     <span>Notifications</span>
-                    <input
-                      className="switch"
-                      type="checkbox"
-                      role="switch"
-                      name="push"
-                      checked={push.state === 'on'}
-                      disabled={pushBusy}
-                      onChange={(e) => {
-                        void handlePushToggle(e.target.checked);
-                      }}
-                    />
-                  </label>
-                  {push.state === 'on' ? (
+                    <span className="trail">{pushUnavailable}</span>
+                  </div>
+                ) : push.state === 'failed' ? (
+                  <div className="cell">
+                    <div>
+                      <span>Notifications</span>
+                      <div className="s bad">{push.error}</div>
+                    </div>
                     <button
-                      className="cell go"
+                      className="btn sm"
                       type="button"
-                      data-push-test=""
-                      aria-busy={pushTesting ? 'true' : undefined}
-                      aria-label={pushTesting ? 'Sending' : undefined}
+                      aria-busy={pushBusy ? 'true' : undefined}
+                      aria-label={pushBusy ? 'Checking' : undefined}
                       onClick={() => {
-                        void handlePushTest();
+                        void handlePushRetry();
                       }}
                     >
-                      <span>{pushTesting ? <span className="spin" /> : 'Send a Test'}</span>
+                      {pushBusy ? <span className="spin" /> : 'Try Again'}
                     </button>
-                  ) : null}
-                </>
-              )}
-            </div>
+                  </div>
+                ) : (
+                  <>
+                    <label className="cell">
+                      <span>Notifications</span>
+                      <input
+                        className="switch"
+                        type="checkbox"
+                        role="switch"
+                        name="push"
+                        checked={push.state === 'on'}
+                        disabled={pushBusy}
+                        onChange={(e) => {
+                          void handlePushToggle(e.target.checked);
+                        }}
+                      />
+                    </label>
+                    {push.state === 'on' ? (
+                      <button
+                        className="cell go"
+                        type="button"
+                        data-push-test=""
+                        aria-busy={pushTesting ? 'true' : undefined}
+                        aria-label={pushTesting ? 'Sending' : undefined}
+                        onClick={() => {
+                          void handlePushTest();
+                        }}
+                      >
+                        <span>{pushTesting ? <span className="spin" /> : 'Send a Test'}</span>
+                      </button>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            )}
           </section>
 
           <section aria-labelledby="nt-t" data-targets="">
