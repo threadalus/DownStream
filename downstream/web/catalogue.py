@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from collections.abc import Callable
 
 from aiohttp import web
@@ -45,6 +46,7 @@ class Shelf:
         self.lock = asyncio.Lock()
         self._pending_save = False
         self.current = None
+        self.asked = 0.0  # when this process last asked for what `current` holds
         self.on_refresh: Callable[[dict], None] | None = None
 
     async def _publish(self, snapshot):
@@ -86,6 +88,7 @@ class Shelf:
             if cached_only:
                 return None
             marker = self.marker() if self.marker else 0
+            asked = time.time()
             data = await asyncio.to_thread(self.fetch)
             if self.source() != source:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
@@ -104,6 +107,7 @@ class Shelf:
             initial = self.current is None
             await self._publish(record)
             self.published = marker
+            self.asked = asked
             self._notify_refresh(data)
             if initial and self.marker and self.marker() != marker:
                 self.wake.set()

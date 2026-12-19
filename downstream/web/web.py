@@ -13870,27 +13870,30 @@ def missing_of_managed(
 
 
 def saved_missing(
-    snapshot: Mapping, target: sonarr.SonarrTarget, cache: episode_cache.Episodes, days: int | None
+    snapshot: Mapping, synced: float, target: sonarr.SonarrTarget, cache: episode_cache.Episodes, days: int | None
 ) -> tuple[list[dict], bool]:
-    """missing_of_managed from the local catalogue, and whether the list is incomplete: a managed series' episodes are
-    not read yet, or were read before its last change."""
+    """missing_of_managed from the local catalogue, whose library was read at `synced`, and whether the list is
+    incomplete: a managed series' episodes are not read yet, or were read before its last change."""
     shows = series_by_id(_read_config_readonly())["series"]
     library = [s for s in snapshot["series"] if sources.managed(shows.get(s["tvdbId"])) and s["monitored"] is not False]
     versions = snapshot.get("versions", {})
     saved = cache.saved(target, [s["id"] for s in library])
-    incomplete = any(s["id"] not in saved or saved[s["id"]][1] != versions.get(str(s["id"]), "") for s in library)
+    unread = any(s["id"] not in saved for s in library)
     library = [s for s in library if s["id"] in saved]
+    changed = {s["tvdbId"] for s in library if saved[s["id"]][1] != versions.get(str(s["id"]), "")}
     items = _missing_items(((s, saved[s["id"]][0]) for s in library), days)
-    # downloaded since its series was read: the saved row does not say so until the next library sync
+    # Downloaded since its series was read: the saved row does not say so until the series is read again. A later sync
+    # that found the series unchanged says the file is gone again.
     asked = {s["tvdbId"]: saved[s["id"]][2] for s in library}
+    since = {tvdb: at if tvdb in changed else max(at, synced) for tvdb, at in asked.items()}
     runs = sonarr_sync.latest_runs_for_episodes([i["episodeId"] for i in items])
     return [
         i
         for i in items
         if (run := runs.get(i["episodeId"]) or {}).get("outcome") != "downloaded"
         or not (done := run.get("imported") or run.get("ended"))  # an old record can lack it
-        or sonarr_sync.parse_time(done).timestamp() <= asked[i["tvdbId"]]
-    ], incomplete
+        or sonarr_sync.parse_time(done).timestamp() <= since[i["tvdbId"]]
+    ], unread or bool(changed)
 
 
 def _missing_items(
@@ -15479,8 +15482,11 @@ async def missing(request):
         with sonarr_sync.on_coordinator(coord):
             target = coord.sonarr_target()
             if cache and target.url and request.query.get("refresh") != "1":
-                snapshot = await request.app[catalogue.SHELVES]["tv"].read() or {"series": []}
-                items, incomplete = await asyncio.to_thread(saved_missing, snapshot, target, cache, days_arg)
+                shelf = request.app[catalogue.SHELVES]["tv"]
+                snapshot = await shelf.read() or {"series": []}
+                items, incomplete = await asyncio.to_thread(
+                    saved_missing, snapshot, shelf.asked, target, cache, days_arg
+                )
                 if coord.sonarr_target() != target:  # another Sonarr's: nothing of the new one is read yet
                     items, incomplete = [], True
             else:

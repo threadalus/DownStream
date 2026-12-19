@@ -175,7 +175,8 @@ def server(tmp_path, monkeypatch):
             return clock[0].astimezone(tz)
 
     monkeypatch.setattr(web, "datetime", Now)
-    monkeypatch.setattr(episode_cache, "time", SimpleNamespace(time=lambda: clock[0].timestamp()))
+    for module in (catalogue, episode_cache):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock[0].timestamp()))
     # the test runs each round itself
     monkeypatch.setattr(catalogue, "STARTUP_DELAY", 3600)
     sonarr = Library(lambda: clock[0])
@@ -499,6 +500,35 @@ async def test_a_download_hides_its_episode_only_when_it_was_imported_after_the_
         await server.sync()
         downloaded(server, **times)
         assert await server.listed() == (listed, False)
+
+
+async def test_a_download_deleted_before_the_next_sync_is_missing_again_after_it(server):
+    server.sonarr.show(1, ep(1), ep(2))
+    server.connect(managed=[1])
+    async with server.running():
+        await server.sync()
+        server.later(seconds=10)
+        downloaded(server, ended=server.clock[0].isoformat())  # and its file deleted in Sonarr before the next sync
+        assert await server.listed() == ([101], False)
+        assert await server.sync() == []  # the library looks as it did before the download
+        assert await server.listed() == ([100, 101], False)
+
+
+async def test_a_download_stays_off_the_list_until_its_changed_series_is_read_again(server):
+    server.sonarr.show(1, ep(1), ep(2))
+    server.connect(managed=[1])
+    async with server.running():
+        await server.sync()
+        server.later(seconds=10)
+        downloaded(server, ended=server.clock[0].isoformat())
+        server.sonarr.eps[1][0]["hasFile"] = True
+        reading, send = held(server.sonarr, 1)
+        await server.start_sync()
+        await happened(reading)
+        assert await server.listed() == ([101], True)
+        send.set()
+        await server.idle()
+        assert await server.listed() == ([101], False)
 
 
 async def test_a_series_that_changed_is_incomplete_until_it_is_read_again(server):
