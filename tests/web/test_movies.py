@@ -2500,6 +2500,13 @@ def test_where_and_listing_handle_on_disk_states_stale_replace_and_expired_pendi
     # Active download on an On Disk movie shows Downloading
     assert movies.where(movie, {"replace": active_rep}, {603}, downloads, url=URL) == ("downloading", "")
 
+    # Handed to Radarr now, or a scan of it that may still be running, shows Downloading
+    movies.importing.add(603)
+    assert movies.where(movie, {}, set(), downloads, url=URL) == ("downloading", "")
+    movies.importing.discard(603)
+    scan = {"pending": {"old": None, "at": time.time(), "url": URL}}
+    assert movies.where(MATRIX, scan, set(), downloads, url=URL) == ("downloading", "")
+
     # Failed replacement download shows On Disk + failure reason (even after replace permission is retired)
     assert movies.where(
         movie, {"failed": {"why": "Licence refused", "at": 20.0, "old": 5, "url": URL}}, set(), downloads, url=URL

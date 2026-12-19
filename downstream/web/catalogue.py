@@ -96,7 +96,9 @@ class Shelf:
                     if str(row["tvdbId"]) in overrides:
                         row["nextAiring"] = overrides[str(row["tvdbId"])]
             record = {"source": source, "data": data}
-            if record != self.current or self._pending_save:
+            if unchanged := record == self.current:
+                record = self.current  # the object itself tells its readers that nothing changed (#542)
+            if not unchanged or self._pending_save:
                 await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)
                 self._pending_save = False
             if self.source() != source:
@@ -104,10 +106,10 @@ class Shelf:
             initial = self.current is None
             await self._publish(record)
             self.published = marker
-            self._notify_refresh(data)
+            self._notify_refresh(record["data"])
             if initial and self.marker and self.marker() != marker:
                 self.wake.set()
-            return data
+            return record["data"]
 
     async def set_monitored(self, source, identity, monitored):
         async with self.lock:

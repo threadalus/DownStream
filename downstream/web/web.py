@@ -2909,12 +2909,15 @@ async def movie_list(request):
             if not snapshot or shelf.current["source"] != catalogue.fingerprint((url, key)):
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             ended = shelf.published
-        found = await asyncio.to_thread(
-            movies.listing, url, key, coord, library=snapshot["movies"] if snapshot else None
-        )
+        # compressed here, in the coding shared_compress would pick: it would compress the same reply for every reader
+        accepted = request.headers.get("Accept-Encoding", "").lower()
+        coding = next((c for c in ("deflate", "gzip") if c in accepted), "")
+        library = snapshot["movies"] if snapshot else None
+        body = await asyncio.to_thread(movies.listing_reply, url, key, coord, ended, coding, library=library)
     except (requests.RequestException, ValueError) as e:
         raise web.HTTPBadGateway(text=radarr.radarr_failure(e))
-    return web.json_response({"radarr": True, "movies": found, "ended": ended})
+    headers = {"Content-Encoding": coding} if coding else None
+    return web.Response(body=body, content_type="application/json", charset="utf-8", headers=headers)
 
 
 async def monitor_title(request):

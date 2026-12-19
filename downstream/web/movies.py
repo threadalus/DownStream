@@ -34,11 +34,13 @@ import secrets
 import shutil
 import threading
 import time
+import zlib
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import langcodes
 import requests
@@ -1500,6 +1502,11 @@ def setup_of(entry: dict) -> dict:
     return {k: entry[k] for k in SETUP if entry.get(k)}
 
 
+def may_still_import(pending: Mapping) -> bool:
+    """A scan Radarr may still be importing (its poll cut short) is no failure yet: the next sync checks it."""
+    return time.time() - float(pending.get("at") or 0) <= sonarr_sync.IMPORT_WAIT
+
+
 def where(
     movie: dict,
     own: dict,
@@ -1509,10 +1516,13 @@ def where(
     *,
     url: str = "",
     has_waiting: bool | None = None,
+    handed: bool | None = None,
+    scanning: bool | None = None,
 ) -> tuple[str, str]:
     """(status, why): imported, downloading (or handed to Radarr), else missing; why, the last thing that went wrong,
     while it still counts: a file an import failed on waits for a Retry, not a download, and so does a download that
-    failed before any video (`job_failed`, its newest job's), unless told since."""
+    failed before any video (`job_failed`, its newest job's), unless told since. has_waiting, handed (in `importing`)
+    and scanning (may_still_import): as the caller read them, else read now."""
     tmdb = int(movie["tmdbId"])
     norm_url = url.rstrip("/")
     has_file = bool(movie.get("hasFile"))
@@ -1541,9 +1551,10 @@ def where(
         since = max(float(told.get("at") or 0), imported_at if has_file else 0.0)
         if job_failed[0] > since and (not has_file or (replace is not None and job_failed[0] >= replace_at)):
             why = job_failed[1]
-    # a scan Radarr may still be importing (its poll cut short) is no failure yet: the next sync checks it
-    fresh = bool(active_pending and time.time() - float(active_pending.get("at") or 0) <= sonarr_sync.IMPORT_WAIT)
-    if tmdb in busy or tmdb in importing or fresh or (active_wait and not why):
+    if handed is None:
+        handed = tmdb in importing
+    fresh = bool(active_pending and (may_still_import(active_pending) if scanning is None else scanning))
+    if tmdb in busy or handed or fresh or (active_wait and not why):
         return "downloading", ""
     if has_file:
         return "imported", why
@@ -1902,60 +1913,137 @@ def _release_date(value: object) -> str | None:
         return None
 
 
+class ListingInputs(NamedTuple):
+    """All the movie list is made from, read before it is made: the same inputs always make the same list."""
+
+    library: list[dict]
+    config: Mapping
+    state: dict
+    url: str
+    key: str
+    downloads: Path
+    handed: frozenset[int]  # to Radarr right now (`importing`)
+    busy: set[int]
+    job_failures: dict[int, tuple[float, str]]
+    scanning: set[str]  # may_still_import: the clock alone takes a movie out
+    waiting: set[int]  # its download left a video for Radarr
+
+    def same(self, other: ListingInputs) -> bool:
+        """The library, config and state are replaced when they change, never edited: the same object is the same
+        content. The rest is read again each time and compared by value."""
+        return all(mine is its for mine, its in zip(self[:3], other[:3])) and self[3:] == other[3:]
+
+
+def _listing_inputs(url: str, key: str, coord, library: list[dict] | None) -> ListingInputs:
+    with importing_lock:  # before the state: an import writes its outcome there, then leaves `importing`
+        handed = frozenset(importing)
+    config = coord.config_store.read_raw()
+    state, busy, downloads = read_state(coord), active_movies(coord), coord.downloads_dir()
+    job_failures = failed_downloads(coord)
+    if library is None:
+        library = radarr.radarr_movies(url, key)
+    try:
+        with os.scandir(downloads) as scan:
+            folders = {e.name for e in scan if e.name.startswith("radarr-")}
+    except FileNotFoundError:
+        folders = set()
+    except OSError:
+        folders = None  # A mount can allow access by name without allowing directory listing.
+    pending = {tmdb: own["pending"] for tmdb, own in state.items() if isinstance(own.get("pending"), dict)}
+    ids = {m["tmdbId"] for m in library if isinstance(m.get("tmdbId"), int)}
+    return ListingInputs(
+        library=library,
+        config=config,
+        state=state,
+        url=url,
+        key=key,
+        downloads=downloads,
+        handed=handed,
+        busy=busy,
+        job_failures=job_failures,
+        scanning={tmdb for tmdb, scan in pending.items() if may_still_import(scan)},
+        waiting={t for t in ids if (folders is None or f"radarr-{t}" in folders) and waiting(t, downloads)},
+    )
+
+
+def _listed(inputs: ListingInputs) -> list[dict]:
+    """Only from `inputs`: anything read here instead could change without the kept reply being dropped."""
+    url, key, config = inputs.url, inputs.key, inputs.config
+    entries = movie_entries(config)
+    out = []
+    for m in inputs.library:
+        if not isinstance(m.get("tmdbId"), int):
+            continue
+        if m.get("movieFile") and not isinstance(m["movieFile"], dict):
+            m = {**m, "movieFile": {}}
+        art = {i.get("coverType"): i.get("remoteUrl") for i in m.get("images") or [] if isinstance(i, dict)}
+        entry = entries.get(m["tmdbId"]) or {}
+        own = inputs.state.get(str(m["tmdbId"])) or {}
+        tmdb = m["tmdbId"]
+        has_waiting = tmdb in inputs.waiting
+        status, why = where(
+            m,
+            own,
+            inputs.busy,
+            inputs.downloads,
+            inputs.job_failures.get(tmdb),
+            url=url,
+            has_waiting=has_waiting,
+            handed=tmdb in inputs.handed,
+            scanning=str(tmdb) in inputs.scanning,
+        )
+        search = last_search(own, entry, config, m, any_file=True)
+        out.append(
+            {
+                "id": m.get("id"),
+                "tmdbId": m["tmdbId"],
+                "movieFileId": (m.get("movieFile") or {}).get("id") if m.get("hasFile") else None,
+                "title": str(m.get("title") or ""),
+                "year": m.get("year") or None,
+                "inCinemas": _release_date(m.get("inCinemas")),
+                "digitalRelease": _release_date(m.get("digitalRelease")),
+                "physicalRelease": _release_date(m.get("physicalRelease")),
+                "overview": str(m.get("overview") or ""),
+                "poster": art.get("poster"),
+                "fanart": art.get("fanart"),
+                "monitored": bool(m.get("monitored")),
+                "status": status,
+                "file": _file_summary(m["movieFile"]) if m.get("hasFile") and m.get("movieFile") else None,
+                "why": said(why, key),
+                "waiting": has_waiting if (not m.get("hasFile") or _active_replace(own, m, url) is not None) else False,
+                "setup": setup_of(entry),
+                "search": {k: v for k, v in search.items() if k != "service_signatures"} if search else None,
+            }
+        )
+    return sorted(out, key=lambda m: m["title"].lower())
+
+
 def listing(url: str, key: str, coord, *, library: list[dict] | None = None) -> list[dict]:
     """Every movie Radarr has, with its art, its preferences, its last search and where it stands, by title."""
     with sonarr_sync.on_coordinator(coord) as coord:
-        config = coord.config_store.read_raw()
-        entries = movie_entries(config)
-        state, busy, downloads = read_state(coord), active_movies(coord), coord.downloads_dir()
-        job_failures = failed_downloads(coord)
-        out = []
-        if library is None:
-            library = radarr.radarr_movies(url, key)
-        try:
-            with os.scandir(downloads) as scan:
-                folders = {e.name for e in scan if e.name.startswith("radarr-")}
-        except FileNotFoundError:
-            folders = set()
-        except OSError:
-            folders = None  # A mount can allow access by name without allowing directory listing.
-        for m in library:
-            if not isinstance(m.get("tmdbId"), int):
-                continue
-            if m.get("movieFile") and not isinstance(m["movieFile"], dict):
-                m = {**m, "movieFile": {}}
-            art = {i.get("coverType"): i.get("remoteUrl") for i in m.get("images") or [] if isinstance(i, dict)}
-            entry = entries.get(m["tmdbId"]) or {}
-            own = state.get(str(m["tmdbId"])) or {}
-            tmdb = m["tmdbId"]
-            has_waiting = (folders is None or f"radarr-{tmdb}" in folders) and bool(waiting(tmdb, downloads))
-            status, why = where(m, own, busy, downloads, job_failures.get(tmdb), url=url, has_waiting=has_waiting)
-            search = last_search(own, entry, config, m, any_file=True)
-            out.append(
-                {
-                    "id": m.get("id"),
-                    "tmdbId": m["tmdbId"],
-                    "movieFileId": (m.get("movieFile") or {}).get("id") if m.get("hasFile") else None,
-                    "title": str(m.get("title") or ""),
-                    "year": m.get("year") or None,
-                    "inCinemas": _release_date(m.get("inCinemas")),
-                    "digitalRelease": _release_date(m.get("digitalRelease")),
-                    "physicalRelease": _release_date(m.get("physicalRelease")),
-                    "overview": str(m.get("overview") or ""),
-                    "poster": art.get("poster"),
-                    "fanart": art.get("fanart"),
-                    "monitored": bool(m.get("monitored")),
-                    "status": status,
-                    "file": _file_summary(m["movieFile"]) if m.get("hasFile") and m.get("movieFile") else None,
-                    "why": said(why, key),
-                    "waiting": has_waiting
-                    if (not m.get("hasFile") or _active_replace(own, m, url) is not None)
-                    else False,
-                    "setup": setup_of(entry),
-                    "search": {k: v for k, v in search.items() if k != "service_signatures"} if search else None,
-                }
-            )
-        return sorted(out, key=lambda m: m["title"].lower())
+        return _listed(_listing_inputs(url, key, coord, library))
+
+
+def listing_reply(
+    url: str, key: str, coord, ended: int, coding: str = "", *, library: list[dict] | None = None
+) -> bytes:
+    """The listing as /api/movies sends it: JSON, compressed as `coding` (deflate or gzip) says. Takes a while: not on
+    the event loop. The last one is kept, alone, and sent again while its inputs are the same (#542)."""
+    with sonarr_sync.on_coordinator(coord) as coord:
+        inputs = _listing_inputs(url, key, coord, library)
+        saved = coord._movies_cache
+        with coord._movies_lock:  # two readers at once make one list
+            kept = coord._movies_response
+            if kept is None or kept[1] != ended or not kept[0].same(inputs):
+                body = json.dumps({"radarr": True, "movies": _listed(inputs), "ended": ended}).encode()
+                kept = (inputs, ended, {"": body})
+                if saved is not None and saved[1] is inputs.state:  # else the state could not be read: never kept
+                    coord._movies_response = kept
+            bodies = kept[2]
+            if coding not in bodies:
+                wbits = zlib.MAX_WBITS + (16 if coding == "gzip" else 0)
+                bodies[coding] = zlib.compress(bodies[""], wbits=wbits)
+            return bodies[coding]
 
 
 def connected_radarr(coord) -> tuple[str, str]:
