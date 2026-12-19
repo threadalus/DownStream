@@ -4926,10 +4926,15 @@ def broadcast_plans(
         while True:
             plans = []
             target = coord.sonarr_target()
-            for tvdb, serie in _sonarr_client(coord).series_by_tvdb(target, set(shows)).items():
-                if tvdb in shows:
-                    episodes = series_episodes(serie["id"], fresh, target)
-                    plans.append((serie, episodes, broadcast_dates(shows[tvdb], episodes)))
+            try:
+                for tvdb, serie in _sonarr_client(coord).series_by_tvdb(target, set(shows)).items():
+                    if tvdb in shows:
+                        episodes = series_episodes(serie["id"], fresh, target)
+                        plans.append((serie, episodes, broadcast_dates(shows[tvdb], episodes)))
+            except Exception:
+                if coord.sonarr_target().connection_key == target.connection_key:
+                    raise
+                continue  # the Sonarr that failed is no longer the one to ask
             if coord.sonarr_target().connection_key == target.connection_key:
                 return plans
 

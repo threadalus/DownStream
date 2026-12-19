@@ -156,6 +156,28 @@ def test_a_switch_while_planning_leaves_one_sonarr_in_the_plans(sync, fake, mome
     ]
 
 
+@pytest.mark.parametrize("call", ["series_list", "episodes"])
+def test_an_error_from_the_sonarr_switched_away_from_does_not_fail_the_planning(sync, fake, call):
+    connect(sync, A)
+    answer = fake._handlers[call]
+
+    def down(target, **kwargs):
+        if target.url == A:
+            connect(sync, B)
+            raise ConnectionError("A is down")
+        return answer(target, **kwargs)
+
+    fake.on_call(call, down)
+    assert [serie["from"] for serie, _, _ in sync.broadcast_plans(CONFIG)] == [B, B]
+
+
+def test_an_error_from_the_configured_sonarr_is_still_raised(sync, fake):
+    connect(sync, A)
+    fake.set_error("episodes", ConnectionError("A is down"))
+    with pytest.raises(ConnectionError):
+        sync.broadcast_plans(CONFIG)
+
+
 def test_planning_begun_on_the_old_sonarr_leaves_the_new_ones_episodes_kept(sync, fake):
     connect(sync, A)
     with fake.late(sync.broadcast_plans, CONFIG):
