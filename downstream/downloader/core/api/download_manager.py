@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import threading
 import uuid
 from collections import deque
@@ -11,7 +12,6 @@ from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote
 
 from downstream.downloader.core.api.events import bus, publish_service_event, put_latest
 from downstream.downloader.core.api.job_channel import (
@@ -494,6 +494,9 @@ def client_sent_keys(params: dict[str, Any]) -> set[str] | None:
     return keys
 
 
+ENCODED_SECRET = re.compile(r"%(?:25)*(?:3A|3D|40)", re.IGNORECASE)  # ":", "=" or "@", encoded once or more
+
+
 def perform_download(
     job_id: str,
     service: str,
@@ -593,13 +596,15 @@ def perform_download(
         raise APIError(APIErrorCode.DOWNLOAD_ERROR, f"Download failed: {exc.reason}") from exc
 
     except RemoteError as exc:
-        # masked before and after decoding: a secret can be percent-encoded, or hold an encoded space
-        reason = no_credentials(sanitize_log(unquote(no_credentials(exc.message))))
+        # masked again once control characters, which can split a name from its secret, are gone
+        reason = no_credentials(sanitize_log(no_credentials(exc.message)))
+        # the masking can't read a percent-encoded address, header or parameter, so the whole word goes
+        reason = re.sub(r"[^\s\"'<>]+", lambda word: REDACTED if ENCODED_SECRET.search(word[0]) else word[0], reason)
         if exc.kind == ClientErrorKind.AUTH:
-            # a failed login comes without a code, so its words tell a region or network fault from a refused sign-in
+            # a failed login comes without a code, so its words tell another fault from a refused sign-in
             reason = reason.removeprefix("Remote auth failed: ")
-            guess = keyword_code(reason.lower(), exc)
-            if guess not in {APIErrorCode.GEOFENCE, APIErrorCode.INVALID_PROXY, *RETRYABLE}:
+            guess = keyword_code(reason.lower(), Exception(reason))
+            if guess not in {APIErrorCode.GEOFENCE, APIErrorCode.INVALID_PROXY, APIErrorCode.DRM_ERROR, *RETRYABLE}:
                 guess = APIErrorCode.AUTH_FAILED
             raise categorized(guess, reason, {}) from None
         code = APIErrorCode.DOWNLOAD_ERROR

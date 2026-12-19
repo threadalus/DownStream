@@ -4465,9 +4465,10 @@ LOGIN = re.compile(
 FILES_REFUSED = re.compile(r"download worker failed.*\b40[13]\b", re.IGNORECASE | re.DOTALL)
 
 
-# DownStream's own session with a remote server, which says nothing about the login to the service
+# DownStream's own session with a remote server and what that server lets it do: neither is the login to the service
 REMOTE_SESSION = re.compile(
-    r"/api/session\S*|remote session|session channel(?: closed before the login ended)?|\[SESSION_NOT_FOUND\](?:: Session not found or expired)?",
+    r"/api/session\S*|remote session|session channel(?:: HTTP 40[13])?|malformed session: another session_id|"
+    r"\[FORBIDDEN\]|\[SESSION_NOT_FOUND\](?:: Session not found or expired)?",
     re.IGNORECASE,
 )
 

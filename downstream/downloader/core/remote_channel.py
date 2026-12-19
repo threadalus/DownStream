@@ -460,7 +460,9 @@ class WebSocketChannel:
                 f"Remote auth failed: {self.error or 'Authentication failed on server'}", ClientErrorKind.AUTH
             )
         if not self.thread.is_alive():
-            raise RemoteError("The session channel closed before the login ended", APIErrorCode.SESSION_NOT_FOUND)
+            raise RemoteError(
+                "The session channel closed before the remote server was ready", APIErrorCode.SESSION_NOT_FOUND
+            )
         seen = self.messages.log_seq
         if not pause(AUTH_POLL_INTERVAL, self.changed) and self.status == AuthStatus.AUTHENTICATING:
             self.messages.note_waiting(seen)

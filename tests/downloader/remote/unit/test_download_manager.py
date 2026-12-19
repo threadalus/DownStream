@@ -721,6 +721,12 @@ def test_a_relayed_failure_with_an_empty_reason_still_says_something(
         ("Blocked in your region", "GEOFENCE", "Content not available in your region: Blocked in your region"),
         ("Connection reset by peer", "NETWORK_ERROR", "Network error occurred: Connection reset by peer"),
         ("The proxy refused", "INVALID_PROXY", "The proxy for this session failed: The proxy refused"),
+        (
+            "No entry at https://a.example/in?proxy=1",
+            "AUTH_FAILED",
+            "Authentication failed: No entry at https://a.example/in",
+        ),
+        ("EXAMPLE requires a Widevine CDM", "DRM_ERROR", "DRM error: EXAMPLE requires a Widevine CDM"),
         ("Too many requests", "RATE_LIMITED", "Rate limit exceeded: Too many requests"),
     ],
 )
@@ -750,6 +756,13 @@ def test_a_failed_remote_login_gets_the_code_its_words_name(
         "password=ZQX%20WVK",
         "token%3DZQX%0AWVK",
         "Cookie%3A%20sid%3DZQXWVK",
+        "Cookie%253A%2520sid%253DZQXWVK",
+        "Authorization%3A%20Bearer%20ZQX%20WVK",
+        "X-Api-Key%3A%20ZQX%22WVK",
+        "https%3A%2F%2Fuser%3AZQX%2FWVK%40cdn.example%2Fa.mpd",
+        "https%253A%252F%252Fuser%253AZQXWVK%2540cdn.example%252Fa.mpd",
+        "https%3A%2F%2Fcdn.example%2Fa.mpd%3Fs%3DZQX%20WVK",
+        "https://user:ZQX%20WVK%40cdn.example/a.mpd",
         "https%3A%2F%2Fuser%3AZQXWVK%40cdn.example%2Fa.mpd",
         "https%3A%2F%2Fcdn.example%2Fa.mpd%3FSignature%3DZQXWVK%26Policy%3DZQXWVK",
     ],
@@ -764,6 +777,16 @@ def test_a_relayed_failure_masks_the_secrets_of_the_remote_message(
     assert "Refused by the service: " in error.message
     for text in (error.message, shown):
         assert "ZQX" not in text and "WVK" not in text
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["Title '100%dead' not found", "Title 'What%3FWhere' not found", "Failed reading Show%231/ep.mkv", "50%20Off"],
+)
+def test_a_relayed_failure_keeps_a_percent_sign_that_hides_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    assert relayed_failure(tmp_path, monkeypatch, message, "NOT_FOUND").message == message
 
 
 def test_a_long_relayed_message_of_many_lines_keeps_its_reason_on_one_line(

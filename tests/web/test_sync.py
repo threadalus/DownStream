@@ -1249,7 +1249,10 @@ def test_http_context_does_not_turn_a_server_permission_failure_into_a_login_fai
         "Server error [SESSION_NOT_FOUND]: Session not found or expired: 0b1c (ref 1a2b3c)",
         "Server error [SESSION_NOT_FOUND]: The server is shutting down (ref 1a2b3c)",
         "The remote session has ended",
-        "The session channel closed before the login ended",
+        "The session channel closed before the remote server was ready",
+        "The remote server at https://tv.example:8786 refused the session channel: HTTP 403",
+        "The remote server sent malformed session: another session_id",
+        "Server error [FORBIDDEN]: Server account access is required (ref 1a2b3c)",
         "The new remote session licenses differently from the lost one",
     ],
 )
