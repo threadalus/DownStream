@@ -738,15 +738,17 @@ def test_the_sweep_asks_who_is_live_now_not_when_the_queue_was_read(make, monkey
 
 
 def test_the_sweep_leaves_a_journal_without_a_card_while_any_attempt_is_live(make, monkeypatch):
+    """One of an earlier release does not say whose it is, so with its history entry gone it may be any live one's."""
     world = make()
-    live, journal = live_part_publish(world, monkeypatch, files={})
-    world.sync.delete_run_cards([world.journals[0].stem], remove_sidecars=False)
-    before = world.contents()
+    fail_rollback(world, monkeypatch, "refuse")
+    as_an_older_release_wrote_it(world.journals[0])
+    world.forget_history()
+    elsewhere, before, journal = world.download_elsewhere(), world.contents(), world.journals[0].read_bytes()
 
     world.sweep()
     assert world.contents() == before and [p.read_bytes() for p in world.journals] == [journal]
 
-    world.sync.job_store().stop_child(live, world.child(live).id)
+    world.sync.job_store().stop_child(elsewhere, world.child(elsewhere).id)
     world.sweep()
     assert world.contents() == {} and world.journals == []
 

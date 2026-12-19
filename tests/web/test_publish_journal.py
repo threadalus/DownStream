@@ -590,8 +590,13 @@ def test_startup_missing_run_row_preserves_staging_only_when_live_attempts_exist
         _publish(sync, run, stage, out)
     monkeypatch.setattr(sync, "_move_with_exdev_fallback", real_move)
 
-    # Delete the run row from SQLite to simulate a pruned/missing run card.
+    # Delete the run row from SQLite to simulate a pruned/missing run card, from a journal of an earlier release that
+    # does not name its item: nothing says whose it is.
     sync.delete_run_cards([run.id], coordinator=sync.COORDINATOR, remove_sidecars=False)
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+    older = {"src", "dst", "had_original", "backups", "ino", "size", "mtime"}
+    entries = json.loads(journal.read_text())
+    journal.write_text(json.dumps([{k: v for k, v in entry.items() if k in older} for entry in entries]))
     store = sync.job_store()
     store.start_child_attempt(run.card["batch"], run.card["childId"], "attempt-live", backend="")
 
