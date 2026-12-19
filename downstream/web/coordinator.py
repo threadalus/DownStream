@@ -398,6 +398,9 @@ class JobCoordinator:
         self.busy_episodes: set[str] = set()
         self.busy_lock = threading.Condition()
         self._movies_cache: tuple[state_db.CacheToken, dict[str, dict[str, Any]]] | None = None
+        self._movies_lock = threading.Lock()
+        # The last movie list sent: what it was made from, its count of imports ended, its body per content coding.
+        self._movies_response: tuple[Any, int, dict[str, bytes]] | None = None
         self._public_config_cache: tuple[tuple, Mapping, dict] | None = None
         self._backups_cache: tuple[tuple, dict] | None = None
         self._run_summary_cache: RunSummary | None = None
