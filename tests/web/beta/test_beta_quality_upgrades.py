@@ -17,11 +17,14 @@ from beta_harness import (
     NOW,
     SERIES,
     SETTLED,
+    _until_route,
     assert_accessible,
     checked,
     jobs_for,
     on_screen,
     save_config,
+    series,
+    tab_key,
     upgradable,
     upgrades,
     wait_until,
@@ -36,6 +39,8 @@ CHANGED = (
     "Nothing was replaced: Sonarr's file for The Long Field S01E01 has changed since this list loaded. "
     "Load the list again to see what is still worth replacing."
 )  # as web.py file_changed words it
+# Real posters are 2:3, like the space the page keeps for them.
+POSTER = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300"/>'
 SLOW = 5_000  # the page reads a running check again every 1.5 s
 
 
@@ -221,6 +226,113 @@ def test_quality_lists_services_series_and_release_groups(downstream, tmp_path, 
     assert saved["settings"]["upgrade_other_groups"] is True
     expect(on_screen(page, "No Group")).to_be_visible()
     expect(page.get_by_role("link", name=re.compile(r"^Archival "))).to_contain_text("1 Series")
+
+
+@pytest.fixture
+def long_list(downstream, tmp_path, screen, monkeypatch):
+    """120 managed series, far more than fit on the screen. asked has each poster requested; held, once set, keeps its answer."""
+    config = upgradable(tmp_path)
+    config["series"] = {900000 + n: {"service": "ATVP", "title": SERIES[0][3]} for n in range(1, 121)}
+    server = downstream(config)
+    show = server.web.series_entry(series(1))
+    shows = [
+        dict(show, id=n, tvdbId=900000 + n, title=f"Show {n:03}", poster=f"/services/ATVP.png?poster={n}")
+        for n in range(1, 121)
+    ]
+    monkeypatch.setattr(server.web, "sonarr_series", lambda: shows)
+    server.asked, server.held = set(), None
+
+    def answer(route: Route) -> None:
+        n = int(route.request.url.rpartition("=")[2])
+        server.asked.add(n)
+        if server.held is None:
+            route.fulfill(content_type="image/svg+xml", body=POSTER)
+        else:
+            server.held[n] = route
+
+    screen.route("**/services/ATVP.png?poster=*", answer)
+    server.log_in(screen)
+    return server
+
+
+def test_quality_asks_for_posters_near_the_screen_and_keeps_their_space(long_list, screen):
+    long_list.held = {}
+    screen.goto(f"{long_list.url}/#/settings/quality")
+    rows = screen.locator(".serrow")
+    expect(rows).to_have_count(120)
+    rows.nth(1).scroll_into_view_if_needed()  # WebKit asks only for the rows on the screen
+    _until_route(screen, lambda: {1, 2} <= long_list.held.keys())
+    screen.evaluate("document.fonts.ready")
+    assert len(long_list.asked) < 60, f"{len(long_list.asked)} of 120 posters requested on opening"
+    assert 120 not in long_list.asked
+
+    # Only the two rows just drawn: one further down has a stand-in height until the browser draws it.
+    boxes = """() => [...document.querySelectorAll('.serrow')].slice(0, 2).flatMap(row => {
+        const top = document.querySelector('.serrow').getBoundingClientRect().top;
+        return [row, row.querySelector('.thumb')].map(el => {
+            const box = el.getBoundingClientRect();
+            return [box.top - top, box.width, box.height];
+        });
+    })"""
+    waiting = screen.evaluate(boxes)
+    assert waiting[1][1:] == [32, 48]
+    long_list.held.pop(1).fulfill(content_type="image/svg+xml", body=POSTER)
+    long_list.held.pop(2).abort()
+    expect(rows.nth(0).locator("img")).to_have_js_property("naturalWidth", 200)
+    expect(rows.nth(1).locator("img")).to_have_js_property("complete", True)
+    assert screen.evaluate(boxes) == waiting  # neither the poster that came nor the one that failed moved a row
+
+    held, long_list.held = long_list.held, None
+    for route in held.values():
+        route.fulfill(content_type="image/svg+xml", body=POSTER)
+    screen.wait_for_function("""() => {
+        const sc = document.querySelector('.scroll');
+        sc.scrollTop = sc.scrollHeight;
+        return [...document.querySelectorAll('.serrow img')].at(-1).naturalWidth > 0;
+    }""")
+    assert 120 in long_list.asked
+    assert 60 not in long_list.asked  # passed over by the jump to the end
+
+
+def test_a_series_far_down_quality_is_found_edited_checked_and_saved(long_list, screen):
+    screen.goto(f"{long_list.url}/#/settings/quality")
+    expect(screen.locator(".serrow")).to_have_count(120)
+    last = screen.locator(".serrow").last
+    ladder = last.get_by_label("Quality Priority for Show 120")
+    assert screen.evaluate("window.find('Show 120', false, false, true) && String(getSelection())") == "Show 120"
+
+    screen.locator(".serrow summary").nth(118).focus()
+    screen.keyboard.press(tab_key(screen))
+    expect(ladder).to_be_focused()
+    expect(ladder).to_be_in_viewport()
+    expect(last.locator("img")).to_have_js_property("naturalWidth", 200)
+
+    ladder.select_option("Archival")
+    last.locator("summary").press("Enter")
+    for n in range(2):
+        last.get_by_role("button", name="Add Season").press("Enter")
+        season = last.get_by_label("Season number").nth(n)
+        expect(season).to_be_focused()
+        season.fill("1")
+        last.get_by_label("Season profile").nth(n).select_option("1080p")
+    # WebKit brings an edited field back on the screen a frame later, so scroll away after that.
+    screen.locator(".scroll").evaluate("""el => new Promise(done => requestAnimationFrame(() =>
+        requestAnimationFrame(() => { el.scrollTop = 0; done(); })))""")
+    expect(last).not_to_be_in_viewport()
+    save = screen.get_by_role("button", name="Save")
+    save.click()
+    expect(season).to_be_focused()  # the season chosen twice, brought back on the screen
+    expect(season).to_be_in_viewport()
+    assert season.evaluate("el => el.validationMessage") == "Choose each season once"
+    expect(save).to_be_enabled()
+    assert "ladder" not in long_list.config()["series"][900120]
+
+    season.fill("2")
+    expect(ladder).to_have_value("Archival")
+    save.click()
+    wait_until(lambda: long_list.config()["series"][900120].get("ladder") == "Archival")
+    assert long_list.config()["series"][900120]["season_ladders"] == {"1": "1080p", "2": "1080p"}
+    expect(save).to_be_disabled()
 
 
 def test_a_group_set_in_downstream_names_no_screen_the_beta_lacks(downstream, tmp_path, page):

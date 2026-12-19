@@ -1410,7 +1410,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                             className={`thumb mini${s.poster ? '' : ' none'}`}
                             aria-hidden={s.poster ? undefined : 'true'}
                           >
-                            {s.poster ? <SafeImage src={s.poster} alt="" /> : <Icon name="series" />}
+                            {s.poster ? <SafeImage src={s.poster} alt="" decoding="async" loading="lazy" /> : <Icon name="series" />}
                           </span>
                           <div>
                             <div className="t ell">{s.title}</div>
