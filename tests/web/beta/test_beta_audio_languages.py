@@ -11,6 +11,7 @@ from beta_harness import (
     AUDIO,
     SETTLED,
     _until_route,
+    activate,
     ask_audio,
     assert_accessible,
     configured,
@@ -803,7 +804,7 @@ def test_a_download_refused_part_way_retries_only_what_was_refused(downstream, t
     expect(tick(page, 1)).to_have_count(0)
     expect(tick(page, 2)).not_to_be_checked()
     expect(tick(page, 3)).to_be_checked()  # still to send
-    expect(page.locator("#live")).to_have_text(f"1 episode queued. {BUSY}")
+    expect(page.locator("#live")).to_have_text("1 episode queued")  # the refusal itself is the alert
 
     page.get_by_role("button", name="Download Again 1").click()
     confirm = page.get_by_role("alertdialog", name="Replace 1 Episode?")
@@ -863,7 +864,7 @@ def test_a_review_that_fails_says_why_and_can_be_tried_again(downstream, tmp_pat
     banner = page.get_by_role("alert").filter(has_text="Not Queued")
     expect(banner).to_be_visible()
     expect(banner).to_contain_text(why)
-    expect(page.locator("#live")).to_have_text(why)
+    expect(banner).to_be_focused()
     button = page.get_by_role("button", name="Download Again 1")
     expect(button).not_to_have_attribute("aria-busy", "true")
     assert_accessible(page)
@@ -1287,3 +1288,340 @@ def test_a_check_that_lists_only_queued_episodes_says_so(downstream, tmp_path, p
     check_again(page)
     expect(page.locator("#live")).to_have_text("1 episode queued")
     expect(queued).to_be_visible()
+
+
+# #612: a failure takes the focus and is said once, by the message or by #live. `heard` is what a screen reader is given.
+HEARD = r"""
+window.heard = [];
+new MutationObserver((changes) => {
+  const spoken = new Set();
+  for (const change of changes) {
+    for (const node of change.type === "characterData" ? [change.target] : change.addedNodes) {
+      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      if (!el || node.id === "live") continue;  // the region itself, moved into a sheet or out of it
+      const region = el.closest("[role=alert], #live");
+      for (const said of region ? [region] : el.querySelectorAll("[role=alert]")) spoken.add(said);
+    }
+  }
+  for (const said of spoken) {
+    const text = said.innerText.replace(/\s+/g, " ").trim();
+    if (text) heard.push(text);
+  }
+}).observe(document, { childList: true, characterData: true, subtree: true });
+"""
+
+
+def listen(page: Page) -> None:
+    page.clock.install()
+    page.add_init_script(HEARD)
+
+
+def heard(page: Page) -> list[str]:
+    """Everything announced so far, with what a timer still held back."""
+    page.clock.run_for(1_000)
+    return page.evaluate("heard")
+
+
+def refuse(route: Route) -> None:
+    route.fulfill(status=429, body=BUSY, content_type="text/plain")
+
+
+@pytest.mark.parametrize(
+    "kind, path, title",
+    [("accepted", "ui/download", "Not Queued"), ("preferred", "languages/wait", "Not Watched")],
+    ids=["download", "watch"],
+)
+def test_each_failure_takes_the_focus_and_is_said_once(downstream, tmp_path, page, kind, path, title):
+    listen(page)
+    answer(page, "languages", scan(items=[{**PREFERRED, "lacks": kind}]))
+    asked = hold(page, path)
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    tick(page, 2).check()
+    for n in (1, 2):  # the same failure twice in a row
+        activate(page.locator(f"[data-go={kind}]"))
+        if kind == "accepted":
+            page.get_by_role("alertdialog").get_by_role("button", name="Replace").click()
+        _until_route(page, lambda n=n: len(asked) == n)
+        refuse(asked[-1])
+        expect(page.get_by_role("main").locator("[aria-busy=true]")).to_have_count(0)
+        expect(page.get_by_role("alert").filter(has_text=title)).to_be_focused()
+        assert heard(page) == [f"{title} {BUSY}"] * n
+    assert_accessible(page)
+
+
+def test_a_partial_failure_takes_the_focus_and_says_how_many_were_queued(downstream, tmp_path, page):
+    listen(page)
+    answer(page, "languages", scan(items=LACKING))
+    reviews, downloads = hold(page, "profiles/preview"), hold(page, "ui/download")
+    languages_with_a_profile(downstream, tmp_path, page)
+    download_again(page, 1, 3)
+    _until_route(page, lambda: len(reviews) == 1)
+    reviews[0].fulfill(json=reports(1001, 1003))
+    redownload(page, second_source_for=1001)
+    _until_route(page, lambda: len(downloads) == 1)
+    downloads[0].fulfill(json={})
+    _until_route(page, lambda: len(downloads) == 2)
+    refuse(downloads[1])
+    expect(page.get_by_role("alert").filter(has_text="Not Queued")).to_be_focused()
+    assert sorted(heard(page)) == ["1 episode queued", f"Not Queued {BUSY}"]
+
+
+def test_a_failure_after_a_redraw_takes_the_focus_and_keeps_it(downstream, tmp_path, page):
+    listen(page)
+    polls, downloads = hold(page, "languages", "GET"), hold(page, "ui/download")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1)
+
+    def redraw() -> None:
+        n = len(polls)
+        polls[-1].fulfill(json=scan(items=LACKING, scan={**CHECKING, "done": n, "total": 9}))
+        expect(on_screen(page, f"{n} of 9", exact=True)).to_be_visible()
+        _until_route(page, lambda: len(polls) > n)
+
+    redraw()
+    download_again(page, 1)
+    _until_route(page, lambda: len(downloads) == 1)
+    redraw()
+    refuse(downloads[0])
+    banner = page.get_by_role("alert").filter(has_text="Not Queued")
+    expect(banner).to_be_focused()
+    redraw()
+    expect(banner).to_be_focused()
+    assert heard(page) == [f"Not Queued {BUSY}"]
+
+
+def test_what_follows_a_failure_leaves_the_focus_where_it_was_used(downstream, tmp_path, page):
+    answer(page, "languages", scan(items=LACKING))
+    answer(page, "languages/check", {"running": True}, method="POST")
+    downloads = hold(page, "ui/download")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    download_again(page, 1)
+    _until_route(page, lambda: len(downloads) == 1)
+    refuse(downloads[0])
+    banner = page.get_by_role("alert").filter(has_text="Not Queued")
+    expect(banner).to_be_visible()
+
+    activate(page.locator(GO))
+    page.get_by_role("alertdialog").get_by_role("button", name="Cancel").click()
+    expect(page.locator(GO)).to_be_focused()
+    expect(banner).to_be_visible()
+
+    check = page.get_by_role("button", name="Check", exact=True)
+    activate(check)
+    expect(banner).to_have_count(0)
+    expect(page.locator("#live")).to_have_text("3 episodes without their audio")
+    expect(check).to_be_focused()
+
+    download_again(page, 1)
+    _until_route(page, lambda: len(downloads) == 2)
+    downloads[1].fulfill(json={})
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    expect(page.get_by_role("heading", name="Languages", exact=True)).to_be_focused()
+
+
+# #613: an episode already being watched has no checkbox, so it is neither counted nor sent, however it was picked.
+def refresh(page: Page, polls: list[Route], items: list[dict], *watched: int) -> None:
+    """The running check's next answer, with these episodes watched. It is drawn once the page asks for another."""
+    n = len(polls)
+    found = [{**item, "waiting": item["number"] in watched} for item in items]
+    polls[-1].fulfill(json=scan(items=found, scan=CHECKING))
+    _until_route(page, lambda: len(polls) > n)
+
+
+@pytest.mark.parametrize(
+    "kind, path, name",
+    [("accepted", "ui/download", "Download Again"), ("preferred", "languages/wait", "Watch for French")],
+    ids=["download", "watch"],
+)
+def test_an_episode_watched_elsewhere_is_neither_counted_nor_sent(downstream, tmp_path, page, kind, path, name):
+    items = [{**item, "lacks": kind, "want": "fr"} for item in LACKING[:2]]
+    polls, asked = hold(page, "languages", "GET"), hold(page, path)
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1)
+    refresh(page, polls, items)
+    ticked = page.locator("input.tick:checked")
+    tick(page, 1).check()
+    tick(page, 2).check()
+    expect(page.get_by_role("button", name=f"{name} 2", exact=True)).to_be_enabled()
+
+    refresh(page, polls, items, 1)
+    expect(ticked).to_have_count(1)
+    one = page.get_by_role("button", name=f"{name} 1", exact=True)
+    expect(one).to_be_enabled()
+
+    refresh(page, polls, items, 1, 2)  # the only one still ticked
+    expect(ticked).to_have_count(0)
+    expect(page.get_by_role("button", name=name, exact=True)).to_be_disabled()
+
+    refresh(page, polls, items, 1)
+    one.click()
+    if kind == "accepted":
+        page.get_by_role("alertdialog", name="Replace 1 Episode?").get_by_role("button", name="Replace").click()
+    _until_route(page, lambda: len(asked) == 1)
+    assert sent(asked) == [[1002]]
+
+
+@pytest.mark.parametrize("asking", ["confirmation", "review"])
+def test_an_episode_watched_while_download_again_asks_is_not_sent(downstream, tmp_path, page, asking):
+    polls = hold(page, "languages", "GET")
+    reviews, downloads = hold(page, "profiles/preview"), hold(page, "ui/download")
+    languages_with_a_profile(downstream, tmp_path, page)
+    _until_route(page, lambda: len(polls) == 1)
+    refresh(page, polls, LACKING)
+    tick(page, 1).check()
+    tick(page, 3).check()
+    page.locator(GO).click()
+    if asking == "confirmation":
+        refresh(page, polls, LACKING, 1)
+    page.get_by_role("alertdialog").get_by_role("button", name="Replace").click()
+    _until_route(page, lambda: len(reviews) == 1)
+    if asking == "review":
+        refresh(page, polls, LACKING, 1)
+    reviews[0].fulfill(json=reports(1001, 1003))
+    redownload(page)
+    _until_route(page, lambda: len(downloads) == 1)
+    assert sent(downloads) == [[1003]]
+    assert list(downloads[0].request.post_data_json["profile_stamps"]) == ["1003"]  # the server refuses any other
+    downloads[0].fulfill(json={})
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    expect(on_screen(page, "Watching", exact=True)).to_be_visible()
+    assert len(downloads) == 1
+
+
+def test_download_again_sends_nothing_once_its_only_episode_is_watched(downstream, tmp_path, page):
+    polls, downloads = hold(page, "languages", "GET"), hold(page, "ui/download")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1)
+    refresh(page, polls, LACKING)
+    tick(page, 1).check()
+    page.locator(GO).click()
+    refresh(page, polls, LACKING, 1)
+    page.get_by_role("alertdialog").get_by_role("button", name="Replace").click()
+    expect(page.locator("#live")).to_have_text("0 episodes queued")
+    expect(page.get_by_role("button", name="Download Again", exact=True)).to_be_disabled()
+    expect(page.get_by_role("heading", name="Languages", exact=True)).to_be_focused()
+    assert not downloads
+
+
+# #628: an answer is sent once, and a refresh already on its way does not undo a change made on the screen.
+ADD, WHOLE = "[data-aq=add]", "[data-aq=whole]"
+LEAVING = re.compile(r"\bleaving\b")
+
+
+def pause_timers(page: Page) -> None:
+    """The page's timers wait for page.clock.run_for, so a question stays in its fade for as long as a test needs."""
+    page.clock.pause_at(page.evaluate("Date.now()") / 1_000 + 1)
+
+
+def asked_about(page: Page, episode: int):
+    return page.locator(f'[data-audio="{episode}"]')
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_an_answered_question_takes_no_more_answers(downstream, tmp_path, page, motion):
+    page.emulate_media(reduced_motion=motion)
+    page.clock.install()
+    answers = hold(page, "audio-upgrade/1004")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    ask_audio(1004, watched=True)
+    page.reload()
+    question = asked_about(page, 1004)
+    expect(question).to_be_visible()
+    pause_timers(page)
+
+    def answer_again() -> None:
+        for button in (ADD, ADD, WHOLE):
+            question.locator(button).click()
+        for button in (ADD, ADD, WHOLE):
+            question.locator(button).press("Enter")
+
+    question.locator(ADD).click()
+    answer_again()  # before it is taken
+    _until_route(page, lambda: len(answers) == 1)
+    answers[0].fulfill(json={})
+    expect(question).to_have_class(LEAVING)
+    answer_again()
+    page.clock.run_for(1_000)
+    expect(question).to_have_count(0)
+    expect(page.locator("#live")).to_have_text("Adding the audio to Harbor Lights S01E04")
+    assert len(answers) == 1
+
+
+def test_another_question_can_be_answered_during_the_fade_and_again_once_refused(downstream, tmp_path, page):
+    page.clock.install()
+    answers = hold(page, r"audio-upgrade/\d+")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    ask_audio(1003, watched=True)
+    ask_audio(1004, watched=True)
+    page.reload()
+    first, second = asked_about(page, 1003), asked_about(page, 1004)
+    expect(second).to_be_visible()
+    pause_timers(page)
+    first.locator(ADD).click()
+    _until_route(page, lambda: len(answers) == 1)
+    answers[0].fulfill(json={})
+    expect(first).to_have_class(LEAVING)
+
+    second.locator(ADD).click()
+    _until_route(page, lambda: len(answers) == 2)
+    refuse(answers[1])
+    expect(second.get_by_role("alert")).to_have_text(BUSY)
+    page.clock.run_for(1_000)
+    expect(first).to_have_count(0)
+
+    second.locator(ADD).click()
+    _until_route(page, lambda: len(answers) == 3)
+    answers[2].fulfill(json={})
+    expect(second).to_have_class(LEAVING)
+    second.locator(ADD).click()
+    page.clock.run_for(1_000)
+    expect(second).to_have_count(0)
+    assert [route.request.url.rsplit("/", 1)[1] for route in answers] == ["1003", "1004", "1004"]
+
+
+@pytest.mark.parametrize("late", ["list", "queue"])
+def test_a_refresh_sent_before_watching_does_not_undo_it(downstream, tmp_path, page, late):
+    """late: which of the older refresh's two answers comes after the watch request's."""
+    hold(page, "runs/live", "GET")
+    runs: list[Route] = []
+    page.route(re.compile(r"/api/runs\?live=1$"), lambda route: runs.append(route))
+    polls, waits = hold(page, "languages", "GET"), hold(page, "languages/wait")
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    _until_route(page, lambda: len(polls) == 1 and len(runs) == 1)
+    runs[0].fulfill(json=[])
+    polls[0].fulfill(json=scan(items=[PREFERRED], scan=CHECKING))
+    _until_route(page, lambda: len(polls) == 2)
+    if late == "queue":
+        polls[1].fulfill(json=scan(items=[PREFERRED]))
+        _until_route(page, lambda: len(runs) == 2)
+
+    tick(page, 2).check()
+    page.locator(WATCH).click()
+    _until_route(page, lambda: len(waits) == 1)
+    waits[0].fulfill(json={"watched": 1})
+    watching = on_screen(page, "Watching", exact=True)
+    expect(watching).to_be_visible()
+    page.evaluate(
+        """() => {
+            window.undone = 0;
+            new MutationObserver(() => { undone += document.querySelectorAll("[data-pick]").length; })
+                .observe(document.body, { childList: true, subtree: true });
+        }"""
+    )
+    if late == "queue":
+        runs[1].fulfill(json=[])
+    else:
+        polls[1].fulfill(json=scan(items=[PREFERRED], scan=CHECKING))
+    _until_route(page, lambda: len(polls) == 3)  # it asks on
+    expect(watching).to_be_visible()
+
+    watched = {**PREFERRED, "waiting": True}
+    polls[2].fulfill(json=scan(items=[watched], scan={**CHECKING, "done": 1, "total": 2}))
+    expect(on_screen(page, "1 of 2", exact=True)).to_be_visible()
+    _until_route(page, lambda: len(polls) == 4)
+    polls[3].fulfill(json=scan(items=[watched]))
+    _until_route(page, lambda: len(runs) == (3 if late == "queue" else 2))
+    runs[-1].fulfill(json=[])
+    expect(on_screen(page, re.compile(r"^Checked 2 Nov"))).to_be_visible()
+    expect(watching).to_be_visible()
+    assert page.evaluate("undone") == 0
