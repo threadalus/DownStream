@@ -4,6 +4,7 @@ sees it. A refusal shows in the server's own words, so each test asks the server
 import base64
 import re
 
+import pytest
 import yaml
 
 from playwright.sync_api import Page, expect
@@ -273,3 +274,89 @@ def test_routes_as_downloader_yaml_writes_them(downstream, tmp_path, screen: Pag
     expect(default).to_have_value("")
     default.select_option(WIDEVINE)
     wait_until(lambda: f"default: {WIDEVINE}" in (tmp_path / YAML).read_text())
+
+
+def reads(server) -> tuple[int, int]:
+    """How often the engine was asked for the device inventory, and for the service list."""
+    engine = server.downloader.engine
+    return len(engine.recorded("cdm.inventory")), len(engine.recorded("catalogue.list_services"))
+
+
+def counted(downstream, tmp_path, page: Page):
+    """Signed in, where only the Devices screen asks the engine: /api/state, which every screen opens with and which also
+    lists the services, is answered from a copy."""
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    devised(server)
+    state = page.request.get(f"{server.url}/api/state").json()
+    page.route("**/api/state", lambda route: route.fulfill(json=state))
+    server.downloader.engine.calls.clear()
+    return server
+
+
+def opened(page: Page, server, hash: str, heading: str) -> None:
+    page.goto(f"{server.url}/{hash}")
+    expect(page.get_by_role("heading", name=heading, level=1)).to_be_visible()
+
+
+def test_each_visit_reads_the_devices_and_services_once(downstream, tmp_path, page: Page):
+    """One read for the devices, what uses them and the services, and a new one each visit (#570)."""
+    server = counted(downstream, tmp_path, page)
+    opened(page, server, "#/services/devices", "Devices")
+    expect(card(page, WIDEVINE)).to_contain_text("Default")
+    expect(card(page, PLAYREADY)).to_be_visible()
+    expect(page.get_by_label("Widevine for Default")).to_have_value(WIDEVINE)
+    expect(page.get_by_label("Widevine for Disney+")).to_have_value("")
+    assert reads(server) == (1, 1)
+
+    # Meanwhile a device arrives, another goes, a route changes and a service is removed
+    opened(page, server, "#/downloads/stats", "Stats")
+    folder = tmp_path / "downloader"
+    (folder / "WVDs" / "new_l3.wvd").write_bytes(device_file("Widevine"))
+    (folder / "PRDs" / f"{PLAYREADY}.prd").unlink()
+    config = yaml.safe_load((tmp_path / YAML).read_text())
+    (tmp_path / YAML).write_text(yaml.safe_dump({**config, "cdm": {"default": "new_l3", "ATVP": WIDEVINE}}))
+    server.downloader.services = [s for s in server.downloader.services if s["tag"] != "DSNP"]
+    opened(page, server, "#/services/devices", "Devices")
+    expect(card(page, "new_l3")).to_contain_text("Default")
+    expect(card(page, PLAYREADY)).to_have_count(0)
+    expect(page.get_by_label("Widevine for Default")).to_have_value("new_l3")
+    expect(page.get_by_label("Widevine for Apple TV+")).to_have_value(WIDEVINE)
+    expect(page.get_by_label("Widevine for Disney+")).to_have_count(0)
+    assert reads(server) == (2, 2)
+
+
+@pytest.mark.parametrize("failed", ["inventory", "services", "inventory and services"])
+def test_a_failed_read_leaves_the_rest_and_is_not_kept(downstream, tmp_path, page: Page, failed: str):
+    server = counted(downstream, tmp_path, page)
+    engine, refusal = server.downloader.engine, "The engine did not answer"
+    if "inventory" in failed:
+        engine.fail_next("cdm.inventory", server.downloader.error(503, refusal))
+    if "services" in failed:
+        engine.fail_next("catalogue.list_services", server.downloader.error(503, refusal))
+    opened(page, server, "#/services/devices", "Devices")
+    expect(card(page, WIDEVINE)).to_contain_text("Default")  # from the folders when the engine can't say
+    expect(page.get_by_label("Widevine for Default")).to_have_value(WIDEVINE)
+    expect(on_screen(page, refusal)).to_have_count(1 if "inventory" in failed else 0)
+    expect(page.get_by_label("Widevine for Apple TV+")).to_have_count(0 if "services" in failed else 1)
+    assert reads(server) == (1, 1)
+
+    opened(page, server, "#/downloads/stats", "Stats")
+    opened(page, server, "#/services/devices", "Devices")
+    expect(card(page, WIDEVINE)).to_contain_text("Google Pixel 6")
+    expect(page.get_by_label("Widevine for Apple TV+")).to_have_count(1)
+    expect(on_screen(page, refusal)).to_have_count(0)
+    assert reads(server) == (2, 2)
+
+
+def test_try_again_reads_the_devices_and_services_once(downstream, tmp_path, page: Page):
+    server = counted(downstream, tmp_path, page)
+    page.route(re.compile(r"/api/cdm(/routes)?$"), lambda route: route.abort())
+    page.goto(f"{server.url}/#/services/devices")
+    expect(page.get_by_role("heading", name="Can’t Load Devices")).to_be_visible()
+    assert reads(server) == (0, 0)
+    page.unroute(re.compile(r"/api/cdm(/routes)?$"))
+    page.get_by_role("button", name="Try Again").click()
+    expect(card(page, WIDEVINE)).to_contain_text("Default")
+    expect(page.get_by_label("Widevine for Default")).to_have_value(WIDEVINE)
+    assert reads(server) == (1, 1)
