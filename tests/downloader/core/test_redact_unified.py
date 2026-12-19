@@ -263,7 +263,9 @@ def test_every_text_helper_hides_the_same_parameters(name: str) -> None:
     link = LINK.replace("NAME", name)
     masked = link.replace("EXAMPLE", REDACTED)
     assert redact_secrets(link) == redact_text(link) == mask_credentials(link) == masked
-    assert redact_query_string(link.partition("?")[2]) == masked.partition("?")[2]
+    for amp in ("&", "&amp;"):
+        raw, safe = (text.replace("&", amp).partition("?")[2] for text in (link, masked))
+        assert redact_secrets(raw) == redact_query_string(raw) == safe
     assert redact_query_params({"x": "1", name: "EXAMPLE", "next": link}) == {"x": "1", name: REDACTED, "next": masked}
     assert display_argument(link) in (REDACTED, masked)
 

@@ -47,7 +47,8 @@ _PRIVATE_NAME_PART = (
     r"password|passwd|pwd|token|api[_-]?key|access[_-]?key|auth[_-]?key|secret|signature|hmac|credential|session[_-]?id"
 )
 _PRIVATE_NAME = r"key|sig|jwt|session|auth(?:orization)?|device[_-]?(?:code|id|secret)|hdnts|policy|key[_-]?pair[_-]?id"
-PRIVATE_PARAM_NAME_RE = re.compile(rf"(?i)(?:{_PRIVATE_NAME_PART}|^(?:{_PRIVATE_NAME})$)")
+# "amp;" is left on a name when a query with HTML-escaped ampersands is split at "&".
+PRIVATE_PARAM_NAME_RE = re.compile(rf"(?i)(?:{_PRIVATE_NAME_PART}|^(?:amp;)?(?:{_PRIVATE_NAME})$)")
 
 # Secret-bearing query parameters and key=value pairs in free text.
 # Scanned linearly via KEY_EQ_RE (one pass over key= tokens) and classified with
