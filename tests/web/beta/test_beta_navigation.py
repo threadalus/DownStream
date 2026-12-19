@@ -813,7 +813,7 @@ def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, 
     expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
 
 
-@pytest.mark.parametrize("act", ["scrolls", "types", "taps", "opens", "clicks-only"])
+@pytest.mark.parametrize("act", ["scrolls", "types", "taps", "opens", "touches", "clicks-only"])
 def test_late_episodes_leave_a_person_who_has_moved_on_alone(downstream, tmp_path, screen, monkeypatch, act):
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
@@ -827,6 +827,8 @@ def test_late_episodes_leave_a_person_who_has_moved_on_alone(downstream, tmp_pat
         screen.keyboard.press(tab_key(screen))
     elif act == "taps":
         screen.get_by_role("heading", name="Harbor Lights", exact=True).click()
+    elif act == "touches":  # a phone scrolls with no press and no wheel
+        scroll.dispatch_event("touchstart")
     elif act == "clicks-only":  # as a screen reader can
         screen.get_by_role("main").get_by_role("link", name="TV Shows", exact=True).focus()
         screen.get_by_role("heading", name="Harbor Lights", exact=True).dispatch_event("click")
