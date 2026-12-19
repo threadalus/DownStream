@@ -168,6 +168,15 @@ def test_downloader_out_of_reach_and_a_log_it_cannot_give(downstream, tmp_path, 
     expect(page.get_by_role("heading", name="Maintenance")).to_be_visible()
 
 
+def test_settings_that_cannot_be_read_say_why(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/downloader")
+    (tmp_path / YAML_PATH).write_text("tag: [never closed\n")
+    reason = page.request.get(f"{server.url}/api/downloader/settings").json()["error"]
+    assert "line" in reason
+    page.reload()
+    expect(page.get_by_role("alert").filter(has_text=reason)).to_be_visible()
+
+
 def test_upkeep_and_a_cache_refused_say_so_on_their_row(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/downloader")
     row = page.locator(".cell", has=page.get_by_role("button", name="Clear the Apple TV+ cache"))

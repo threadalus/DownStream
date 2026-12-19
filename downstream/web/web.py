@@ -7174,14 +7174,33 @@ def fingerprint(text: str) -> str:
 
 
 def config_versions() -> list[dict]:
-    return [
-        {
-            "id": p.stem,
-            "at": datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat(),
-            "size": p.stat().st_size,
-        }
-        for p in sorted(CONFIG_HISTORY.glob("*.yaml"), reverse=True)
-    ]
+    versions = []
+    for p in sorted(CONFIG_HISTORY.glob("*.yaml"), reverse=True):
+        try:
+            if not p.is_file():  # a broken link, a folder, or a pipe, which would block when opened
+                continue
+            with p.open("rb") as kept:
+                stat = os.fstat(kept.fileno())
+        except OSError:  # it may not be read, or is gone
+            continue
+        versions.append(
+            {
+                "id": p.stem,
+                "at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
+                "size": stat.st_size,
+            }
+        )
+    return versions
+
+
+def _downloader_disk_error(
+    error: OSError,
+    failed: str = "read Downloader settings",
+    check: str = "it can open downstream.yaml",
+) -> web.HTTPBadGateway:
+    """What failed, the system's reason without the path it names, and what to check."""
+    reason = no_credentials(error.strerror or type(error).__name__)
+    return web.HTTPBadGateway(text=f"DownStream could not {failed} ({reason}). Check that {check}, then try again.")
 
 
 def yaml_problem(text: str) -> str | None:
@@ -7227,15 +7246,22 @@ def _write_downloader_yaml_file(path: Path, old: str, new: str) -> tuple[Path, b
     """Keep the file as it was, then write the new one (non-destructively migrating legacy engine YAML).
 
     Old versions go last, so a failed write leaves the history as it was and a crash loses no version."""
-    write_path = _writable_downloader_yaml(path)
-    archive = _archive_downloader_yaml(old)
     try:
-        write_path.parent.mkdir(parents=True, exist_ok=True)
-        write_atomic(write_path, new)
-    except Exception:
-        with suppress(OSError):  # the write's own error is the one to report
-            archive.unlink(missing_ok=True)
-        raise
+        write_path = _writable_downloader_yaml(path)
+        archive = _archive_downloader_yaml(old)
+        try:
+            write_path.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(write_path, new)
+        except Exception:
+            with suppress(OSError):  # the write's own error is the one to report
+                archive.unlink(missing_ok=True)
+            raise
+    except OSError as e:
+        raise _downloader_disk_error(
+            e,
+            "save Downloader settings",
+            "its data folder and Downloader's config folder have free space and can be written to",
+        ) from e
     try:
         _prune_downloader_yaml()
     except OSError as e:  # the new file is in place: the next save prunes again
@@ -7318,10 +7344,14 @@ DOWNLOADER_SERVE_INTS: dict[str, tuple[int, int, int]] = {
 
 
 def _read_downloader_settings(path: Path) -> dict:
-    if not path.is_file():
-        return {"exists": False, "read_only": True, "settings": {}, "serve": {}, "advanced": []}
-    text = cdm.regular(path).read_text(encoding="utf8")
-    if problem := yaml_problem(text):
+    try:
+        if not path.is_file():
+            return {"exists": False, "read_only": True, "settings": {}, "serve": {}, "advanced": []}
+        text = cdm.regular(path).read_text(encoding="utf8")
+        problem = yaml_problem(text)
+    except OSError as e:  # told, not raised: this also answers a save that worked
+        problem = _downloader_disk_error(e).text
+    if problem:
         return {"exists": True, "read_only": True, "error": problem, "settings": {}, "serve": {}, "advanced": []}
     raw = yaml.safe_load(text) or {}
     if not isinstance(raw, dict):
@@ -7363,6 +7393,8 @@ async def downloader_settings(request):
         path = _configured_downloader_yaml(str(raw_dir)) if raw_dir else _engine(request).system.paths().config
     except (EngineError, cdm.CdmError) as e:
         raise web.HTTPBadRequest(text=no_credentials(e))
+    except OSError as e:
+        raise _downloader_disk_error(e) from e
 
     if request.method == "GET":
         try:
@@ -7380,9 +7412,12 @@ async def downloader_settings(request):
         from ruamel.yaml import YAML
 
         with cdm.ROUTE_LOCK:
-            if not path.is_file():
-                raise web.HTTPNotFound(text=f"No downstream.yaml in {path.parent}")
-            old_text = cdm.regular(path).read_text(encoding="utf8")
+            try:
+                if not path.is_file():
+                    raise web.HTTPNotFound(text=f"No downstream.yaml in {path.parent}")
+                old_text = cdm.regular(path).read_text(encoding="utf8")
+            except OSError as e:
+                raise _downloader_disk_error(e) from e
             if body.get("base") and body["base"] != fingerprint(old_text):
                 raise web.HTTPConflict(
                     text="downstream.yaml changed since you opened Downloader: reload the page and try again"
@@ -7624,10 +7659,16 @@ def _apply_downloader_fields(text: str, fields: dict, removed: list[list[str]] |
 
 def _downloader_version(version: str) -> str:
     if VERSION_ID.fullmatch(version):
+        kept = CONFIG_HISTORY / f"{version}.yaml"
         try:
-            return (CONFIG_HISTORY / f"{version}.yaml").read_text(encoding="utf8")
+            if kept.is_file():
+                return kept.read_text(encoding="utf8")
         except FileNotFoundError:
             pass
+        except OSError as e:
+            raise _downloader_disk_error(
+                e, "read that saved version", "it can open the files in its data folder"
+            ) from e
     raise web.HTTPNotFound(text="That saved version is no longer available. Reload settings to refresh the list.")
 
 
@@ -7638,6 +7679,8 @@ async def downloader_yaml(request):
         path = (await asyncio.to_thread(cdm_paths))[0]
     except (EngineError, cdm.CdmError) as exc:
         raise web.HTTPBadRequest(text=no_credentials(exc)) from exc
+    except OSError as exc:
+        raise _downloader_disk_error(exc) from exc
     version = str(body.get("id") or "")
 
     def read() -> str:
@@ -7647,6 +7690,8 @@ async def downloader_yaml(request):
             raise web.HTTPBadRequest(text=no_credentials(exc)) from exc
         except FileNotFoundError as exc:
             raise web.HTTPNotFound(text=f"No downstream.yaml in {path.parent}") from exc
+        except OSError as exc:
+            raise _downloader_disk_error(exc) from exc
 
     if request.match_info["action"] == "fields":
         text = await asyncio.to_thread(read)

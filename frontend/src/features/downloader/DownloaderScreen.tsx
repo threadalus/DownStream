@@ -73,6 +73,7 @@ interface DownloaderStatus {
 export interface DownloaderSettingsPayload {
   exists?: boolean;
   read_only?: boolean;
+  error?: string;
   base?: string;
   restart?: boolean;
   advanced?: string[];
@@ -956,7 +957,9 @@ export function DownloaderScreen() {
             />
           ) : (
             <p className="fnote bad" role="alert">
-              {ds?.exists === false ? 'No downstream.yaml' : 'Cannot read Downloader settings. Check downstream.yaml on disk.'}
+              {ds?.exists === false
+                ? 'No downstream.yaml'
+                : (ds?.error ?? 'Cannot read Downloader settings. Check downstream.yaml on disk.')}
             </p>
           )}
 
