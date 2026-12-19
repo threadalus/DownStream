@@ -52,7 +52,14 @@ from downstream.services._common.session_files import (
     ensure_user_present,
 )
 
-from .pairing import FORM_CONTENT_TYPE, DevicePairing, SessionDeniedError, _is_login_denial, renew_paired_token
+from .pairing import (
+    FORM_CONTENT_TYPE,
+    DevicePairing,
+    SessionDeniedError,
+    _is_login_denial,
+    _provider_error_code,
+    renew_paired_token,
+)
 from .session import REQUEST_TIMEOUT_SECONDS, RenewalDeferred
 
 
@@ -728,8 +735,11 @@ class StanSession:
         groups outside the session lock, so no configuration request is made
         while the lock is held. ``renewal_due`` is the caller's decision for
         this state; None decides from the clock now. ``verify_session`` forces
-        a live login-service renewal check even when the local JWT expiry is
-        still in the future, without emitting ``session_expired``.
+        a live concurrency-service check even when the local JWT expiry is
+        still in the future, without emitting ``session_expired``. Renewal
+        cannot serve as that check: Stan's login service refuses renewal of
+        even brand-new paired tokens (measured live 2026-12-19), so a
+        renewal denial cannot tell a revoked token from a healthy one.
         """
         if self.is_rejected_session(state):
             if emit_rejected:
@@ -739,9 +749,27 @@ class StanSession:
         renewed = False
         if renewal_due is None:
             renewal_due = self.renewal_due(state)
-        if renewal_due or verify_session:
-            if renewal_due:
-                self._lifecycle.session_expired("pairing")
+        if verify_session and not renewal_due:
+            if not endpoints_loaded:
+                self._load_endpoints()
+            profile_id = state.get("profileId")
+            if not isinstance(profile_id, str):
+                profile_id = ""
+            client_id = require_string(state.get("clientId"), "stored client id")
+            device_id = require_string(state.get("deviceID"), "stored device id")
+            if self._paired_session_denied(token, client_id):
+                if emit_rejected:
+                    self._lifecycle.session_rejected("pairing")
+                self.mark_stored_session_rejected(
+                    token=token,
+                    profile_id=profile_id,
+                    client_id=client_id,
+                    device_id=device_id,
+                )
+                return False
+            endpoints_loaded = True
+        if renewal_due:
+            self._lifecycle.session_expired("pairing")
             # The stored token is inside its refresh margin: renew through the
             # login service before adopting it.
             if not endpoints_loaded:
@@ -809,6 +837,72 @@ class StanSession:
                 self.store_session_state_required(state)
         self.adopt_paired_session(state, load_endpoints=not endpoints_loaded)
         return True
+
+    def _paired_session_denied(self, token: str, client_id: str) -> bool:
+        """Report whether the concurrency service rejects the paired token.
+
+        A stream allocation for a nonexistent programme allocates no lock:
+        a live token answers 404 ``VideoNotFound`` while a revoked one
+        answers 403 ``InvalidMPXToken`` (measured live 2026-12-19 against
+        fresh and revoked paired sessions). Login-service reads and
+        renewal answer identically for both, so this is the only cheap
+        live discriminator.
+        """
+        concurrency_url = self._endpoint("concurrency", "v1")
+        response = provider_request(
+            self._http(),
+            "POST",
+            f"{concurrency_url}/streams",
+            service="Stan",
+            operation="paired session check",
+            raise_on_outage=True,
+            data={
+                "jwToken": token,
+                "programId": "1",
+                "appName": TV_DEVICE["appName"],
+                "appVersion": TV_DEVICE["appVersion"],
+                "clientId": client_id,
+                "format": "dash",
+                "capabilities.drm": TV_DEVICE["drm"],
+                "quality": "high",
+                "mediapackagev2": "true",
+                "encryption": "cenc",
+                "position": "0",
+            },
+            headers={"Content-Type": FORM_CONTENT_TYPE},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        if response.status_code == 404:
+            return False
+        error_code = _provider_error_code(response)
+        if error_code == "Streamco.Concurrency.InvalidMPXToken" or _is_login_denial(response, error_code):
+            return True
+        if response.status_code >= 400:
+            raise ValueError("Stan paired session check failed; check account access")
+        # Programme "1" unexpectedly allocated: release the lock best-effort.
+        try:
+            payload = response.json()
+            concurrency = payload.get("concurrency") if isinstance(payload, dict) else None
+            if isinstance(concurrency, dict) and concurrency.get("lockID"):
+                provider_request(
+                    self._http(),
+                    "DELETE",
+                    f"{concurrency_url}/unlock",
+                    service="Stan",
+                    operation="paired session check release",
+                    params={
+                        "_clientId": client_id,
+                        "_id": str(concurrency["lockID"]),
+                        "_sequenceToken": str(concurrency.get("lockSequenceToken", 1)),
+                        "_encryptedLock": "STAN",
+                        "appName": TV_DEVICE["appName"],
+                        "jwToken": token,
+                    },
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                )
+        except (ValueError, requests.RequestException):
+            logging.getLogger("STAN").warning("Stan paired session check could not release its probe lock")
+        return False
 
     def adopt_paired_session(
         self,

@@ -7196,6 +7196,10 @@ def test_cookie_fallback_marks_rejected_paired_session_on_disk(tmp_path: Path) -
     assert stored["rejected"] is True
 
 
+def _probe_endpoints() -> dict[str, object]:
+    return {**login_endpoints(), "concurrency": {"v1": "https://api.stan.com.au/concurrency/v1"}}
+
+
 def test_auth_only_sign_in_validates_unexpired_paired_session_and_pairs_on_denial_despite_cookies(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -7207,8 +7211,8 @@ def test_auth_only_sign_in_validates_unexpired_paired_session_and_pairs_on_denia
     instance = _make_auth_only_service(
         tmp_path,
         [
-            StubResponse(login_endpoints()),
-            StubResponse({"errors": [{"code": "Streamco.Login.InvalidLogin"}]}, status_code=403),
+            StubResponse(_probe_endpoints()),
+            StubResponse({"errors": [{"code": "Streamco.Concurrency.InvalidMPXToken"}]}, status_code=403),
         ],
     )
     paired_calls: list[bool] = []
@@ -7224,18 +7228,21 @@ def test_auth_only_sign_in_validates_unexpired_paired_session_and_pairs_on_denia
     assert paired_calls == [True]
 
 
-def test_auth_only_sign_in_renews_healthy_paired_session_without_re_pairing(tmp_path: Path, monkeypatch: Any) -> None:
+def test_auth_only_sign_in_keeps_healthy_paired_session_without_re_pairing(tmp_path: Path, monkeypatch: Any) -> None:
+    # Live Stan refuses renewal of even brand-new paired tokens, so Sign In
+    # validates the stored token against the concurrency service instead:
+    # a bogus programme answers 404 VideoNotFound for a live token, and a
+    # healthy session is adopted unchanged (no renewal, no re-pairing).
     expiry = int(time.time()) + 3600
     paired = encoded_session(expiry + 86400 * 90)
-    renewed = encoded_session(expiry + 86400 * 120)
     cookie_value = encoded_session(expiry)
     session_file = tmp_path / "stan-session.json"
     write_paired_state(session_file, paired)
     instance = _make_auth_only_service(
         tmp_path,
         [
-            StubResponse(login_endpoints()),
-            StubResponse({"jwToken": renewed}),
+            StubResponse(_probe_endpoints()),
+            StubResponse({"errors": [{"code": "Streamco.Concurrency.VideoNotFound"}]}, status_code=404),
         ],
     )
     monkeypatch.setattr(
@@ -7249,8 +7256,8 @@ def test_auth_only_sign_in_renews_healthy_paired_session_without_re_pairing(tmp_
     instance.authenticate(cookie_jar(cookie_value), None)
 
     assert instance._auth.snapshot.paired is True
-    assert instance._auth.snapshot.session_value == renewed
-    assert json.loads(session_file.read_text(encoding="utf-8"))["jwToken"] == renewed
+    assert instance._auth.snapshot.session_value == paired
+    assert json.loads(session_file.read_text(encoding="utf-8"))["jwToken"] == paired
     assert all(event.state.value != "session_expired" for event in observed)
 
 
