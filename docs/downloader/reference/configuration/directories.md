@@ -65,7 +65,7 @@ directories:
     `host/owner/repo`, and only when the address is `owner/repo`, `git@host:owner/repo` or an
     `https://`, `http://` or `ssh://` address with exactly an owner and a repo. Any other address,
     such as one with a `?` or a subgroup, shows as `(address hidden)`, and Git's own error is
-    hidden with it. An `@branch` with a `/` or a `.` in it hides the address too.
+    hidden with it. An `@branch` with a `/` in it hides the address too.
 
 !!! warning "Automatic and manual refresh behave differently"
     The **automatic** 24 h-TTL refresh that happens during a normal `dl`/`search` run

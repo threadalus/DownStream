@@ -72,19 +72,20 @@ SHORTHAND_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 CREDENTIALS_RE = re.compile(r"[^/?#]*|[^/?#@\[]*:\d*[^\d/?#@][^/?#@]*[/?#][^@]*")
 
 # The whole of an address whose host, owner and repo can't be part of a password. Git, parse_spec() and the redaction
-# each split an odd address in a different place, so don't widen this to print more of them: a branch with a / or a .
-# can be the host after a password that holds an @.
+# each split an odd address in a different place, so don't widen this to print more of them: a branch with a / can be
+# the host and path after a password that holds a / or an @. One with a . can only be a host without a path, and Git
+# reads the host before the first /, so that address never worked.
 KNOWN_ADDRESS_RE = re.compile(
     r"(?:(?:https?|ssh)://(?:(?P<user>[\w.~%+-]+)(?::(?P<password>[\w.~%+-]*))?@)?(?P<host>[\w.-]+)(?::\d+)?/"
     r"|git@(?P<scp_host>[\w.-]+):|)"
-    r"(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?(?:@[\w-]+)?",
+    r"(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?(?:@[\w.-]+)?",
     re.ASCII,
 )
 
 # Two more addresses whose clone's folder is named after the host, owner and repo only, so its name can be printed, but
 # not the address: any password without a / ? # or \, and a shorthand with any branch that can't be a host and a path.
 PLAIN_FOLDER_RE = re.compile(
-    r"(?:https?|ssh)://[^/?#\\\s]*@[\w.-]+(?::\d+)?/[\w.-]+/[\w.-]+(?:@[\w-]+)?"
+    r"(?:https?|ssh)://[^/?#\\\s]*@[\w.-]+(?::\d+)?/[\w.-]+/[\w.-]+(?:@[\w.-]+)?"
     r"|[\w.-]+/[\w.-]+@(?:[^/:\s]*|[^/.:\s]+/[^/:\s]+(?<!\.git))",
     re.ASCII,
 )
@@ -284,7 +285,7 @@ def clone(url: str, branch: str | None, dest: Path, stamp: Path) -> Path | None:
         return None
     try:
         shallow_clone(url, branch, dest)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.error("failed to clone service repo %s: %s", name, stderr_text(e, dest, address))
         return None
     write_stamp(stamp)
@@ -295,23 +296,19 @@ def clone(url: str, branch: str | None, dest: Path, stamp: Path) -> Path | None:
 def shallow_clone(url: str, branch: str | None, dest: Path) -> None:
     """``git clone --depth 1`` into ``dest``; a failed clone leaves no half-cloned dir that sticks on retries.
 
-    It never deletes a folder that was there before, or that it can't check, whatever the caller found.
+    It makes ``dest`` itself, so it only ever deletes its own folder. When it can't, because another refresh was first,
+    it raises without running Git, which would clone into a folder that is still empty and clear it on a failure.
     """
-    try:
-        os.lstat(dest)
-        new = False
-    except (OSError, ValueError) as e:
-        new = isinstance(e, FileNotFoundError)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    os.mkdir(dest)
     args = [str(binaries.Git), "clone", "--depth", "1"]
     if branch:
         args += ["-b", branch]
     args += ["--", url, str(dest)]
     try:
         _run_git(args, check=True, timeout=GIT_NETWORK_TIMEOUT)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        if new:
-            shutil.rmtree(dest, ignore_errors=True)
+    except BaseException:  # Ctrl+C too: Git leaves the folder it was given
+        shutil.rmtree(dest, ignore_errors=True)
         raise
 
 
@@ -417,7 +414,7 @@ def stage_service_repo(
     staged = root / dest_name
     try:
         shallow_clone(url, branch, staged)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.warning(
             "could not stage service repo %s, validating the existing copy: %s",
             shown_address(spec),
@@ -739,6 +736,11 @@ def write_stamp(stamp: Path) -> None:
         pass
 
 
+def _plain_spelling(text: str) -> str:
+    """``text`` without percent-encoding, upper case or a + for a space, to find a secret Git wrote its own way."""
+    return unquote(text).replace("+", " ").casefold()
+
+
 def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = False) -> str:
     """Why a Git command on the clone at ``dest`` failed, without credentials.
 
@@ -761,6 +763,7 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     parts = [(part, match[part]) for match in known for part in ("user", "password")]
     secrets = {value for part, value in parts if value and (part, value) != ("user", "git")}
     text = redact_text(text, secrets)
-    if any(unquote(secret) in unquote(text) for secret in secrets):  # Git wrote it in another encoding
+    owners = {_plain_spelling(match["owner"]) for match in known}  # printed in the repo's name anyway
+    if any((plain := _plain_spelling(s)) not in owners and plain in _plain_spelling(text) for s in secrets):
         return HIDDEN_ERROR
     return text

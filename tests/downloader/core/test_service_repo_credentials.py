@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -123,6 +124,7 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
 def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     """Take ``spec`` through every message a service repo has, and return all the text a person could read."""
     caplog.clear()
+    shutil.rmtree(base, ignore_errors=True)  # an earlier address can have the same folder name
     said: list[object] = []
     config.directories.services = [spec]
     url, branch, folder = service_repo.parse_spec(spec)
@@ -194,6 +196,8 @@ ORDINARY = [
     ("git@example.com:x/repo.git", "example.com/x/repo"),
     ("owner/repo", "github.com/owner/repo"),
     ("owner/repo@branch", "github.com/owner/repo"),
+    ("owner/repo@v1.2.3", "github.com/owner/repo"),
+    ("https://someuser:madeup@example.com/x/repo.git@v1.2.3", "example.com/x/repo"),
 ]
 
 # the addresses that #658 failed on, and others that Git, parse_spec() and the redaction each split their own way
@@ -494,35 +498,75 @@ def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):
     assert path.is_dir() and edited_clone.edit.exists()
 
 
-@pytest.mark.parametrize("lstat_fails", [False, True])
-def test_a_failed_clone_deletes_only_the_folder_it_made(lstat_fails, base, monkeypatch):
-    git = FakeGit(monkeypatch)
-    git.fails = {"clone"}
-    live, new = base / "live", base / "new"
-    live.mkdir(parents=True)
-    (live / "edit.py").write_text("mine")
-    if lstat_fails:
-        real_lstat, failed = os.lstat, []
-
-        def lstat(path, *args, **kwargs):
-            if path == live and not failed:  # the disk is back by the time the clone has failed
-                failed.append(path)
-                raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
-            return real_lstat(path, *args, **kwargs)
-
-        monkeypatch.setattr(os, "lstat", lstat)
-    with pytest.raises(subprocess.CalledProcessError):
-        service_repo.shallow_clone("https://example.com/x/repo.git", None, live)
-    assert (live / "edit.py").read_text() == "mine"
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("git", 120.0), KeyboardInterrupt(), OSError("no git")])
+def test_a_failed_clone_deletes_the_folder_it_made(failure, base, monkeypatch):
+    FakeGit(monkeypatch)
+    dest = base / "new"
 
     def half_clone(args, **kwargs):
-        (new / ".git").mkdir(parents=True)
-        raise subprocess.TimeoutExpired(args, 120.0)
+        (dest / ".git").mkdir(parents=True)
+        raise failure
 
     monkeypatch.setattr(service_repo.subprocess, "run", half_clone)
-    with pytest.raises(subprocess.TimeoutExpired):
-        service_repo.shallow_clone("https://example.com/x/repo.git", None, new)
-    assert not new.exists()
+    with pytest.raises(type(failure)):
+        service_repo.shallow_clone("https://example.com/x/repo.git", None, dest)
+    assert not dest.exists()
+
+
+def test_a_failed_clone_leaves_a_folder_it_did_not_make(base, monkeypatch, caplog):
+    """Two refreshes can both find a repo missing. The second must not touch the folder the first one made, not even
+    while it is still empty, because Git clones into an empty folder and clears it when that fails."""
+    git = FakeGit(monkeypatch)
+    url, _, folder = service_repo.parse_spec(HIDDEN_SPEC)
+    dest = base / folder
+
+    def second_refresh(args, **kwargs):
+        monkeypatch.setattr(service_repo.subprocess, "run", git.run)
+        assert service_repo.clone(url, "main", dest, base / "stamp") is None
+        assert service_repo.stage_service_repo(HIDDEN_SPEC, base / "other", base) is None
+        assert dest.is_dir() and not git.calls
+        return git.run(args, **kwargs)
+
+    monkeypatch.setattr(service_repo.subprocess, "run", second_refresh)
+    service_repo.shallow_clone(url, "main", dest)
+    assert dest.is_dir()
+    exists = os.strerror(errno.EEXIST)
+    assert caplog.messages == [
+        f"failed to clone service repo (address hidden): {exists}",
+        f"could not stage service repo (address hidden), validating the existing copy: {exists}",
+    ]
+
+
+@pytest.mark.parametrize(
+    "login, text, hidden",
+    [
+        ("user:MixedCase9", "fatal: mixedcase9 failed", True),
+        ("MadeToken", "fatal: MADETOKEN failed", True),
+        ("user:p%20ss", "fatal: p+ss failed", True),
+        ("user:p+ss", "fatal: p%20ss failed", True),
+        ("user:p%2Bss", "fatal: p+ss failed", True),
+        ("Owner:madeup", "fatal: unable to access 'https://host.example/owner/repo/': no such host", False),
+    ],
+)
+def test_git_text_is_hidden_when_it_spells_a_secret_its_own_way(login, text, hidden):
+    """The owner is printed in the repo's name anyway, so a user name that is the same word hides nothing."""
+    error = subprocess.CalledProcessError(128, "git", stderr=text.encode())
+    dest = Path("host.example__owner__repo")
+    shown = service_repo.stderr_text(error, dest, f"https://{login}@host.example/owner/repo")
+    assert shown == (service_repo.HIDDEN_ERROR if hidden else text)
+
+
+@pytest.mark.parametrize("spec", ["https://github.com/owner/repo@v1.2.3", "owner/repo@v1.2.3"])
+def test_a_missing_version_is_named(spec, base, monkeypatch, caplog):
+    FakeGit(monkeypatch)
+    reason = "fatal: Remote branch v1.2.3 not found in upstream origin"
+
+    def no_such_version(args, **kwargs):
+        raise subprocess.CalledProcessError(128, args, stderr=reason.encode())
+
+    monkeypatch.setattr(service_repo.subprocess, "run", no_such_version)
+    assert service_repo.resolve_service_repo(spec) is None
+    assert caplog.messages == [f"failed to clone service repo github.com/owner/repo: {reason}"]
 
 
 @pytest.mark.parametrize("unreadable", ["is_dir", "glob", "is_file"])
@@ -558,7 +602,8 @@ ORDINARY_ERRORS = [
         ("https://someuser:made!up@example.com/x/repo.git@main", True),
         ("https://someuser:made@up@example.com/x/repo.git", True),
         ("https://gitlab.com/group/team/repo.git", False),
-        ("https://example.com/x/repo.git@v1.2", False),
+        ("https://example.com/x/repo.git@v1.2", True),
+        ("https://someuser:made!up@example.com/x/repo.git@v1.2", True),
         ("https://example.com/x/repo.git@feature/foo", False),
         ("file:///srv/x/repo.git", False),
         (HIDDEN_SPEC, False),
