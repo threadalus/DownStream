@@ -4,6 +4,18 @@ Empirical log of ambitious tasks tried and blocked under real verification. Re-r
 
 ---
 
+## [2026-12-19] Stan HD/UHD entitlement for NAS-minted sessions (all capped `ent=sd`)
+
+- **Status:** `OPEN`
+- **Diagnosis:** `impossible` — root cause identified 2026-12-19: Stan Android TV 5.25.0's `login` and `renewSession` calls carry `playIntegrityNonce` + `playIntegrityToken` (genuine Google Play Integrity tokens minted on-device; `RetrofitLoginService`, `PlayIntegrityCredentialsResolver`). Integrity-less renewals succeed but are stamped `ent=sd` server-side. Play Integrity tokens are Google-signed per device and app instance and cannot be minted on the Linux NAS.
+- **Goal:** Restore Stan 1080p (last achieved 2026-12-15 16:53 AEDT, `Drag Race Down Under S04E06` 1080p HEVC) after every NAS-minted session began returning 360p/540p.
+- **Context:** Live NAS `downstream` container; `downstream/services/STAN/`; account token claims `streams: hd`, `priceName: standardv6`, `status: active`; the same account plays/downloads 4K/1080p in the real Stan app on Apple TV from the same home IP.
+- **Failing check:** Every session minted from the NAS — Android TV pairing (generic and Sony BRAVIA UHD-capable device specs), Samsung TV pairing, Apple TV pairing, web-cookie exchange, and SHIELD double-exchange (attached vinetrimmer reference flow) — returns `media.quality="low"`, `maxQuality=low`, DRM `sessionId` entitlement `"ent": "sd"` from both `POST /concurrency/v1/streams` and the legacy programme stream URLs. Eliminated live: quality/screenSize/features/DRM-system/CDM (local L1/L3 WVDs, remote PlayReady SL3000 and Widevine L3), manifest proxy, TLS fingerprint (Chrome/Safari/OkHttp JA3), app version, integrity form fields at guest mint, and device-capability (`uhd`/`hdr` deviceCap still SD). Entitlement follows the token's mint provenance, unchanged by any request field.
+- **Also measured:** Renewal with the adapter's device payload returns `Streamco.Login.InvalidLogin` even for brand-new tokens, while a SHIELD-shaped renewal payload (fixed 16-hex client/device ids, full Android codec-name lists, no `sdk` field; from a supplied reference client) succeeds — for guest-paired and bare-activation tokens alike — yet the renewed tokens still return `ent=sd`, as does the reference client's full bare-activation → renew → `/streams` sequence in all four of its video profiles. Login-service reads cannot distinguish live from revoked tokens, while a bogus-programme `/streams` probe can (404 `VideoNotFound` vs 403 `InvalidMPXToken`). Adopting the SHIELD renewal/device shape in the adapter is a separate, still-unbisected fix.
+- **Next time, try:** Done 2026-12-19 — 5.25.0 decompiled (APKMirror via browser download); the mined 5.24.0 contract's session shapes are unchanged except the Play Integrity fields above, cached at startup (`cacheIntegrityCredentials`) and sent on login and every renewal. Re-open only if a legitimate integrity-capable Android TV runtime becomes available to mint sessions (e.g. a real device proxied as a session minter), or Stan relaxes the gate. Tight red loop: streams `sessionId` entitlement decode (`ent=sd` today). Review/kill date `2027-01-05` with the parked entries below.
+
+---
+
 ## [2026-12-06] Stan UHD and HDR10/Dolby Vision live profile comparison (#609)
 
 - **Status:** `OPEN`

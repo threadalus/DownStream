@@ -6,6 +6,28 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.11] - 2026-12-20
+
+### Fixed
+
+- Fixed Stan Sign In so it no longer discards a healthy paired session and asks you to pair again. (#682)
+
+## [2.0.10] - 2026-12-19
+
+### Fixed
+
+- Stopped a movie search from replacing a file that changed after the search. Movies now asks you to search again first. (#660)
+- Fixed services on a worker still showing that they needed a sign-in, or being skipped, after you had signed in on that worker. (#668)
+- Fixed one damaged saved availability result hiding a series' results or being recommended for a season. (#666)
+- Fixed a subtitle language of `best` downloading no subtitles. It now gives the same subtitles as `all`, in any letter case, for series and movies. (#665)
+
+## [2.0.9] - 2026-12-19
+
+### Fixed
+
+- Fixed Languages queuing the same episodes twice after a second click, a partly refused request or leaving the screen, and showed why a download review failed. (#606)
+- Fixed a series retry or a resumed queue letting an extra batch download over the limit when its episodes used different settings. (#650)
+
 ## [2.0.8] - 2026-12-19
 
 ### Fixed

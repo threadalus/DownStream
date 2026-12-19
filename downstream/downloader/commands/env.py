@@ -12,6 +12,7 @@ from downstream.downloader.core import binaries
 from downstream.downloader.core.config import POSSIBLE_CONFIG_PATHS, config, config_path
 from downstream.downloader.core.console import console, listing_table, print_wide
 from downstream.downloader.core.constants import context_settings
+from downstream.downloader.core.service_repo import shown_address
 from downstream.downloader.core.services import Services, load_all
 from downstream.downloader.core.temp import SLOTS_DIR, TASK_PREFIX, is_stale
 
@@ -400,7 +401,7 @@ def info() -> None:
         attr_value = rows[name]
 
         if isinstance(attr_value, list):
-            paths_str = "\n".join(str(p.resolve()) if isinstance(p, Path) else str(p) for p in attr_value)
+            paths_str = "\n".join(str(p.resolve()) if isinstance(p, Path) else shown_address(p) for p in attr_value)
             table.add_row(name.title(), paths_str)
         else:
             path = attr_value.resolve()

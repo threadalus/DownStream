@@ -111,6 +111,7 @@ from downstream.downloader.core.engine import (
     get_default_loop_bridge,
 )
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
+from downstream.downloader.core.utilities import every_subtitle
 from downstream.migration import legacy_web_config_path, resolve_env
 from downstream.web import i18n, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
@@ -3107,6 +3108,23 @@ def configured_worker_for_service(
     if not isinstance(entry, Mapping):
         return ""
     return str(entry.get("worker") or "").strip()
+
+
+def probe_authentication(
+    service: str,
+    auth_status: Mapping[str, Mapping[str, object]],
+    config: Mapping | None,
+) -> Mapping[str, object]:
+    """The ``authentication_status`` entry of the engine that probes ``service``: its worker, else the built-in one."""
+    cfg = config or {}
+    name = configured_worker_for_service(service, cfg)
+    if name:
+        # Records use the name in Settings, as resolve_worker does: the route may differ in case.
+        workers = (cfg.get("settings") or {}).get("workers") or ()
+        name = str((current_coordinator().worker_config(name, workers=workers) or {}).get("name") or name)
+    record = auth_status.get(_authentication_setup_key(service, name))
+    # A worker never signed in to has no entry. Read it as authentication_status reads a service without evidence.
+    return record if isinstance(record, Mapping) else {"state": "unknown"}
 
 
 def seen_by_worker(
@@ -7842,7 +7860,7 @@ def apply_ladder_tracks(
     missing = {
         base_lang(w)
         for w in request.get("s_lang") or []
-        if str(w) not in ("all", "orig") and not str(w).startswith("-")
+        if str(w) != "orig" and not every_subtitle(w) and not str(w).startswith("-")
     } - have
     if missing and (fixed := subs_dropped(request, missing)):
         request.clear()

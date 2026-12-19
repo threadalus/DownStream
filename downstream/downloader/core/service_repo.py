@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -7,13 +8,15 @@ import shutil
 import subprocess  # nosec B404 - git is resolved via binaries.find, args are composed locally
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from downstream.downloader.core import binaries
-from downstream.downloader.core.utils.redact import no_credentials
+from downstream.downloader.core.utils.redact import no_credentials, redact_text
 
 log = logging.getLogger("services")
 
@@ -21,9 +24,9 @@ log = logging.getLogger("services")
 class DirtyServiceRepo(Exception):
     """A clone has uncommitted or unpushed local changes. downstream refuses to refresh it, to protect them."""
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        super().__init__(str(path))
+    def __init__(self, path: Path, name: str) -> None:
+        self.path = path  # never print it: the folder is named after the address, which can hold a password
+        super().__init__(f"service repo {name} has local changes")
 
 
 DEFAULT_TTL = 24 * 60 * 60  # refresh at most once a day (mirrors UpdateChecker)
@@ -64,6 +67,32 @@ def stamp_for(dest: Path) -> Path:
 
 SHORTHAND_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
+# What stands between `://` and an `@` that ends the credentials of an address, so never starts a branch: no path,
+# or a `user:password` whose password holds a / ? or #, which can't be a host and its port.
+CREDENTIALS_RE = re.compile(r"[^/?#]*|[^/?#@\[]*:\d*[^\d/?#@][^/?#@]*[/?#][^@]*")
+
+# The whole of an address whose host, owner and repo can't be part of a password. Git, parse_spec() and the redaction
+# each split an odd address in a different place, so don't widen this to print more of them: a branch with a / can be
+# the host and path after a password that holds a / or an @. One with a . can only be a host without a path, and Git
+# reads the host before the first /, so that address never worked.
+KNOWN_ADDRESS_RE = re.compile(
+    r"(?:(?:https?|ssh)://(?:(?P<user>[\w.~%+-]+)(?::(?P<password>[\w.~%+-]*))?@)?(?P<host>[\w.-]+)(?::\d+)?/"
+    r"|git@(?P<scp_host>[\w.-]+):|)"
+    r"(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?(?:@[\w.-]+)?",
+    re.ASCII,
+)
+
+# Two more addresses whose clone's folder is named after the host, owner and repo only, so its name can be printed, but
+# not the address: any password without a / ? # or \, and a shorthand with any branch that can't be a host and a path.
+PLAIN_FOLDER_RE = re.compile(
+    r"(?:https?|ssh)://[^/?#\\\s]*@[\w.-]+(?::\d+)?/[\w.-]+/[\w.-]+(?:@[\w.-]+)?"
+    r"|[\w.-]+/[\w.-]+@(?:[^/:\s]*|[^/.:\s]+/[^/:\s]+(?<!\.git))",
+    re.ASCII,
+)
+HIDDEN_ADDRESS = "(address hidden)"
+HIDDEN_ERROR = "Git's message is hidden, because it can repeat a password in the address. Run Git yourself to see it"
+FOLDER_PATH_RE = re.compile(r"(?<![\w.:/-])[\\/]|\b[A-Za-z]:[\\/]|_repos[\\/]")  # an absolute path, or one to a clone
+
 JUNK_GLOBS = ("**/__pycache__/**", "**/*.pyc", "**/*.pyo", "**/.DS_Store")
 JUNK = tuple(f":(glob){g}" for g in JUNK_GLOBS)
 NOT_JUNK = (".", *(f":(exclude,glob){g}" for g in JUNK_GLOBS))
@@ -83,7 +112,7 @@ def discard_junk_workdir(dest: Path) -> None:
             input=changed.stdout,
         )
     except subprocess.TimeoutExpired:
-        log.warning("timed out cleaning bytecode in service repo at %s", dest)
+        log.warning("timed out cleaning bytecode in service repo %s", clone_name(dest))
 
 
 def is_repo_spec(value: object) -> bool:
@@ -103,7 +132,10 @@ def parse_spec(spec: str) -> tuple[str, str | None, str]:
     branch: str | None = None
     url = spec
     if not is_ssh and "@" in spec:
-        url, branch = spec.rsplit("@", 1)
+        before, after = spec.rsplit("@", 1)
+        scheme, sep, rest = before.partition("://")
+        if not sep or scheme == "file" or not CREDENTIALS_RE.fullmatch(rest):
+            url, branch = before, after
     if SHORTHAND_RE.match(url) and not url.startswith(("http", "ssh", "git@")):
         url = f"https://github.com/{url}"
     return url, branch, slug(url)
@@ -115,6 +147,91 @@ def slug(url: str) -> str:
     cleaned = re.sub(r"^[a-z]+://", "", url).split("@")[-1].replace(":", "/")
     cleaned = re.sub(r"\.git$", "", cleaned)
     return "__".join(p for p in cleaned.split("/") if p)
+
+
+def shown_address(spec: str) -> str:
+    """``host/owner/repo`` for a message, or ``HIDDEN_ADDRESS`` for any address that could hold a password elsewhere."""
+    known = KNOWN_ADDRESS_RE.fullmatch(spec)
+    if not known:
+        return HIDDEN_ADDRESS
+    return f"{known['host'] or known['scp_host'] or 'github.com'}/{known['owner']}/{known['repo']}"
+
+
+def configured_address(dest: Path) -> str:
+    """The entry of ``directories.services`` that the clone at ``dest`` belongs to, or "" when none does."""
+    from downstream.downloader.core.config import config  # lazy: avoid config <-> service_repo import cycle
+
+    entries = config.directories.services
+    for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
+        if isinstance(entry, str) and is_repo_spec(entry) and parse_spec(entry)[2] == dest.name:
+            return entry
+    return ""
+
+
+def clone_addresses(dest: Path) -> list[str]:
+    """Every address Git can repeat for the clone at ``dest``: the configured one, then those in the clone's config."""
+    try:
+        listed = _run_git([str(binaries.Git), "-C", str(dest), "remote", "-v"]).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        listed = b""
+    addresses = {"origin": ""}
+    for line in listed.decode(errors="replace").splitlines():
+        if not line.endswith(" (push)"):
+            # a line this can't read, such as half of an address with a line break, gives an unknown address
+            remote, _, address = line.partition("\t")
+            addresses[remote] = re.sub(r" \(fetch\)( \[.*\])?$", "", address)
+    configured = configured_address(dest)
+    return [*([configured] if configured else []), *addresses.values()]
+
+
+def clone_name(dest: Path) -> str:
+    """The name to print for the clone at ``dest``, whose folder name can hold a password."""
+    return shown_address(clone_addresses(dest)[0])
+
+
+def may_name_folder(text: str, dest: Path, address: str) -> bool:
+    """True if ``text`` can hold the folder name of the clone at ``dest``, or a part of it that could be a password.
+
+    ``address`` is the one the folder is named after. A whole name, however it is escaped, has every word of the folder
+    in it. One long word is enough when the text has a path, or when the name has a character that no plain one has.
+    """
+    plain = KNOWN_ADDRESS_RE.fullmatch(address) or PLAIN_FOLDER_RE.fullmatch(address)
+    if plain and parse_spec(address)[2] == dest.name:
+        return False
+    name, said = (f"{part} {unquote(part)}".lower() for part in (dest.name, text))
+    words = re.findall(r"[a-z0-9]+", name)
+    if all(word in said for word in words):
+        return True
+    likely = re.search(r"[^\w.-]", dest.name, re.ASCII) or "__" in text or FOLDER_PATH_RE.search(text)
+    words += re.findall(r"[^\W_]+", name)  # with the letters of other alphabets
+    return bool(likely) and any(len(word) > 3 and word in said for word in words)
+
+
+@contextmanager
+def unnamed_folder(spec: str | None) -> Iterator[None]:
+    """Keep the path out of a disk error on the clone of ``spec``, or leave the error alone for None, a plain folder."""
+    try:
+        yield
+    except OSError as e:
+        if spec is None or e.filename is None:
+            raise
+        raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
+
+
+def clone_stat(dest: Path, spec: str) -> os.stat_result | None:
+    """The clone folder at ``dest``, or None when there is none.
+
+    A folder that can't be checked raises. Taken as missing, it would be cloned over, or its services would vanish.
+    """
+    with unnamed_folder(spec):
+        try:
+            return os.stat(dest)
+        except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError: a null byte in the name
+            return None
+        except OSError as e:
+            if e.errno in (errno.ENAMETOOLONG, errno.EINVAL, errno.ELOOP):  # no folder can be there
+                return None
+            raise
 
 
 def repos_base(service_entries: Any = None, *, data_dir: Path | None = None) -> Path:
@@ -153,7 +270,7 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
 
-    if not dest.exists():
+    if not clone_stat(dest, spec):
         return clone(url, branch, dest, stamp)
     if is_stale(stamp, ttl):
         force_sync(dest, stamp) if force else pull(dest, stamp)
@@ -161,29 +278,36 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
 
 
 def clone(url: str, branch: str | None, dest: Path, stamp: Path) -> Path | None:
+    address = f"{url}@{branch}" if branch else url
+    name = shown_address(address)
     if not binaries.Git:
-        log.error("git not found on PATH; cannot fetch service repo %s", url)
+        log.error("git not found on PATH; cannot fetch service repo %s", name)
         return None
     try:
         shallow_clone(url, branch, dest)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.error("failed to clone service repo %s: %s", url, stderr_text(e))
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        log.error("failed to clone service repo %s: %s", name, stderr_text(e, dest, address))
         return None
     write_stamp(stamp)
-    log.info("cloned service repo %s", url)
+    log.info("cloned service repo %s", name)
     return dest
 
 
 def shallow_clone(url: str, branch: str | None, dest: Path) -> None:
-    """``git clone --depth 1`` into ``dest``; a failed clone leaves no half-cloned dir that sticks on retries."""
+    """``git clone --depth 1`` into ``dest``; a failed clone leaves no half-cloned dir that sticks on retries.
+
+    It makes ``dest`` itself, so it only ever deletes its own folder. When it can't, because another refresh was first,
+    it raises without running Git, which would clone into a folder that is still empty and clear it on a failure.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
+    os.mkdir(dest)
     args = [str(binaries.Git), "clone", "--depth", "1"]
     if branch:
         args += ["-b", branch]
     args += ["--", url, str(dest)]
     try:
         _run_git(args, check=True, timeout=GIT_NETWORK_TIMEOUT)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except BaseException:  # Ctrl+C too: Git leaves the folder it was given
         shutil.rmtree(dest, ignore_errors=True)
         raise
 
@@ -195,11 +319,15 @@ def pull(dest: Path, stamp: Path) -> None:
     discard_junk_workdir(dest)
     # never clobber local edits: refuse to refresh a dirty clone and let the caller exit cleanly
     if is_dirty(dest):
-        raise DirtyServiceRepo(dest)
+        raise DirtyServiceRepo(dest, clone_name(dest))
     try:
         _run_git([str(binaries.Git), "-C", str(dest), "pull", "--ff-only"], check=True, timeout=GIT_NETWORK_TIMEOUT)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning("could not update service repo at %s, using existing copy: %s", dest, stderr_text(e))
+        log.warning(
+            "could not update service repo %s, using existing copy: %s",
+            clone_name(dest),
+            stderr_text(e, dest, *clone_addresses(dest)),
+        )
     write_stamp(stamp)  # stamp regardless so a flaky remote can't trigger a fetch every run (force overrides)
 
 
@@ -213,7 +341,7 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     url, branch, dest_name = parse_spec(spec)
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
-    if not dest.exists():
+    if not clone_stat(dest, spec):
         return clone(url, branch, dest, stamp), ["cloned (new)"]
     if not binaries.Git:
         return dest, []
@@ -273,7 +401,7 @@ def stage_service_repo(
         return None
     dest = base / dest_name
     live_head = None
-    if dest.exists():
+    if clone_stat(dest, spec):
         if not is_stale(stamp_for(dest), ttl):
             return None
         if not force and is_dirty(dest):
@@ -287,8 +415,12 @@ def stage_service_repo(
     staged = root / dest_name
     try:
         shallow_clone(url, branch, staged)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning("could not stage service repo %s, validating the existing copy: %s", url, stderr_text(e))
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        log.warning(
+            "could not stage service repo %s, validating the existing copy: %s",
+            shown_address(spec),
+            stderr_text(e, staged, spec),
+        )
         if live_head is None:
             return None
         return StagedServiceRepo(spec=spec, dest=dest, path=dest, sha=live_head, force=force, live_head=live_head)
@@ -313,7 +445,7 @@ def _fast_forwards(url: str, branch: str | None, staged: Path, sha: str, dest: P
         log.warning(
             "could not check the history of service repo %s, using existing copy until the next refresh: %s",
             name,
-            stderr_text(e) if isinstance(e, subprocess.TimeoutExpired) else "git could not read it",
+            stderr_text(e, dest) if isinstance(e, subprocess.TimeoutExpired) else "git could not read it",
         )
         return False
     log.warning(
@@ -363,10 +495,10 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     and one whose HEAD moved since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
     """
-    dest = staged.dest
+    dest, name = staged.dest, shown_address(staged.spec)
     if staged.path == dest:  # pinned: validation read the live clone as it is
         return lambda: None
-    if not dest.exists():
+    if not clone_stat(dest, staged.spec):
         dest.parent.mkdir(parents=True, exist_ok=True)
         staged.path.rename(dest)
 
@@ -377,7 +509,7 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     git = str(binaries.Git)
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
-        raise DirtyServiceRepo(dest)
+        raise DirtyServiceRepo(dest, name)
     if head(dest) != staged.live_head:
         raise PromotionError("it changed while the reload ran")
     tracked = upstream_ref(dest)
@@ -402,7 +534,8 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
         try:
             restore_head()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            log.error("could not restore service repo %s after a failed reset: %s", dest, stderr_text(e))
+            detail = stderr_text(e, dest, staged.spec, local=True)
+            log.error("could not restore service repo %s after a failed reset: %s", name, detail)
         raise
     if tracked:
         try:
@@ -412,7 +545,8 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
             try:
                 restore_head()
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                log.error("could not restore service repo %s after a failed promotion: %s", dest, stderr_text(e))
+                detail = stderr_text(e, dest, staged.spec, local=True)
+                log.error("could not restore service repo %s after a failed promotion: %s", name, detail)
             raise
 
     return undo
@@ -440,7 +574,11 @@ def surviving_untracked_services(dest: Path, staged: Path) -> list[Path]:
             [str(binaries.Git), "-C", str(dest), "ls-files", "-z", "--", ":(glob,icase)*/__init__.py"], check=True
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning("could not list the untracked services at %s, validating without them: %s", dest, stderr_text(e))
+        log.warning(
+            "could not list the untracked services of service repo %s, validating without them: %s",
+            clone_name(dest),
+            stderr_text(e, dest, *clone_addresses(dest), local=True),
+        )
         return []
     # compare files, not names: a disk can ignore letter case or normalise accents, and so name a tracked file its own way
     tracked = {_file_id(dest / name) for name in os.fsdecode(listed.stdout).split("\0") if name}
@@ -465,7 +603,7 @@ class StagedServiceRepos:
     def __init__(self) -> None:
         self.root: Path | None = None
         self.repos: list[StagedServiceRepo] = []
-        self._undo: list[Callable[[], None]] = []
+        self._undo: list[tuple[StagedServiceRepo, Callable[[], None]]] = []
 
     def stage(self, service_entries: Any, *, data_dir: Path | None = None, force: bool = False) -> None:
         """Stage every missing or stale repo spec in ``service_entries`` (blocking: git subprocesses)."""
@@ -498,7 +636,7 @@ class StagedServiceRepos:
         """Make every staged revision live, or none: on a failure, put back those before it and raise ``PromotionError``."""
         for staged in self.repos:
             try:
-                self._undo.append(promote_staged_repo(staged))
+                self._undo.append((staged, promote_staged_repo(staged)))
             except (
                 DirtyServiceRepo,
                 PromotionError,
@@ -510,8 +648,9 @@ class StagedServiceRepos:
                 if isinstance(e, DirtyServiceRepo):
                     detail = "it has local changes (set services_repo_force to discard them)"
                 else:
-                    detail = stderr_text(e).partition("\n")[0]
-                raise PromotionError(f"could not update service repo {staged.dest.name}: {detail}") from e
+                    detail = stderr_text(e, staged.dest, staged.spec, local=True).partition("\n")[0]
+                # from None: the first error holds Git's command line, and so the folder name
+                raise PromotionError(f"could not update service repo {shown_address(staged.spec)}: {detail}") from None
 
     def commit(self) -> None:
         """Keep the promoted revisions once their config applied, stamped so discovery does not refetch them."""
@@ -523,10 +662,15 @@ class StagedServiceRepos:
     def rollback(self) -> None:
         """Put back every live clone that was promoted but not committed, newest first."""
         while self._undo:
+            staged, undo = self._undo.pop()
             try:
-                self._undo.pop()()
+                undo()
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                log.error("could not restore a service repo after the reload failed: %s", stderr_text(e))
+                log.error(
+                    "could not restore service repo %s after the reload failed: %s",
+                    shown_address(staged.spec),
+                    stderr_text(e, staged.dest, staged.spec, local=True),
+                )
 
     def cleanup(self) -> None:
         """Put back uncommitted promotions, then delete the staging dir and whatever was not promoted out of it."""
@@ -557,7 +701,7 @@ def local_dirty_services(dest: Path) -> list[str]:
     try:
         r = _run_git([str(binaries.Git), "-C", str(dest), "diff", "--name-only", "HEAD", "--", *NOT_JUNK])
     except subprocess.TimeoutExpired:
-        log.warning("timed out listing local dirty services in %s", dest)
+        log.warning("timed out listing local dirty services in service repo %s", clone_name(dest))
         return []
     if r.returncode != 0:
         return []
@@ -599,7 +743,11 @@ def force_sync(dest: Path, stamp: Path) -> None:
         _run_git([git, "-C", str(dest), "fetch", "--depth", "1", "origin"], check=True, timeout=GIT_NETWORK_TIMEOUT)
         _run_git([git, "-C", str(dest), "reset", "--hard", "@{u}"], check=True)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning("could not force-refresh service repo at %s, using existing copy: %s", dest, stderr_text(e))
+        log.warning(
+            "could not force-refresh service repo %s, using existing copy: %s",
+            clone_name(dest),
+            stderr_text(e, dest, *clone_addresses(dest)),
+        )
     write_stamp(stamp)
 
 
@@ -617,7 +765,7 @@ def is_dirty(dest: Path) -> bool:
         # local commits ahead of upstream (committed but not pushed); no upstream → treat as clean
         ahead = _run_git([git, "-C", str(dest), "rev-list", "--count", "@{u}..HEAD"])
     except subprocess.TimeoutExpired:
-        log.warning("timed out checking dirty state of service repo at %s; treating as dirty", dest)
+        log.warning("timed out checking dirty state of service repo %s; treating as dirty", clone_name(dest))
         return True
     if ahead.returncode == 0:
         try:
@@ -642,9 +790,37 @@ def write_stamp(stamp: Path) -> None:
         pass
 
 
-def stderr_text(e: BaseException) -> str:
+def _plain_spelling(text: str) -> str:
+    """``text`` without percent-encoding, upper case or a + for a space, to find a secret Git wrote its own way."""
+    return unquote(text).replace("+", " ").casefold()
+
+
+def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = False) -> str:
+    """Why a Git command on the clone at ``dest`` failed, without credentials.
+
+    ``addresses`` are all the addresses Git had, first the one the folder is named after. Git's own text is kept only
+    when each of them has a known shape, as no redaction can find the secret in one that doesn't. A ``local`` command
+    has no use for an address, so its text is kept unless it has one anyway or can hold the folder name.
+    """
     if isinstance(e, subprocess.TimeoutExpired):
         return f"timed out after {e.timeout}s"
-    if isinstance(e, subprocess.CalledProcessError):
-        return (e.stderr or b"").decode(errors="ignore").strip()
-    return str(e)
+    if isinstance(e, OSError):
+        return e.strerror or type(e).__name__  # its full text names the folder
+    if not isinstance(e, subprocess.CalledProcessError):
+        return str(e)
+    text = (e.stderr or b"").decode(errors="ignore").strip()
+    known = [match for address in addresses if (match := KNOWN_ADDRESS_RE.fullmatch(address))]
+    unknown = len(known) < len(addresses)
+    if (unknown and (not local or re.search("://|@", unquote(text)))) or may_name_folder(text, dest, addresses[0]):
+        return HIDDEN_ERROR
+    # `git` is the user name every ssh address has, and masking it would garble the message
+    parts = [(part, match[part]) for match in known for part in ("user", "password")]
+    secrets = {value for part, value in parts if value and (part, value) != ("user", "git")}
+    text = redact_text(text, secrets)
+    # a user name that is also the owner is printed in the repo's name anyway, but a password never counts as one
+    owners = {_plain_spelling(match["owner"]) for match in known}
+    passwords = {match["password"] for match in known}
+    checked = {_plain_spelling(s) for s in secrets if s in passwords or _plain_spelling(s) not in owners}
+    if any(secret in _plain_spelling(text) for secret in checked):
+        return HIDDEN_ERROR
+    return text
