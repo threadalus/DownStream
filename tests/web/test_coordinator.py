@@ -1739,13 +1739,14 @@ def test_isolated_inbox_webhook_terminal_and_null_card_resilience(tmp_path: Path
             assert mine_b is True
 
     # Broadcast episode cache invalidation on EpisodeRun.finish clears only the owning coordinator's cache.
-    sync._broadcast_episodes[1] = (time.monotonic(), [{"id": 1}])
-    coord_a.broadcast_episodes_cache[1] = (time.monotonic(), [{"id": 2}])
+    asked = lambda coord: sum(op == "episodes" and kw["series_id"] == 1 for op, _, kw in coord.sonarr.calls)
+    for coord in (coord_a, coord_b):
+        sync.series_episodes(1, coordinator=coord)
     run_cache = sync.EpisodeRun(ep_a, {"service": "ATVP"}, "manual", "S01E01", None, coordinator=coord_a)
     run_cache.finish("downloaded")
-    assert coord_a.broadcast_episodes_cache == {}
-    assert 1 in sync._broadcast_episodes
-    sync._broadcast_episodes.clear()
+    for coord in (coord_a, coord_b):
+        sync.series_episodes(1, coordinator=coord)
+    assert (asked(coord_a), asked(coord_b)) == (2, 1)
 
     # 5. Sonarr series cache, release_slot timezone, and service listing / sent notifications stay coordinator-scoped.
     cfg_a_tz = coord_a.config_store.read_copy()
