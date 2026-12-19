@@ -6,11 +6,15 @@ that start the real Git only ever connect to a closed port on this machine.
 
 from __future__ import annotations
 
+import errno
+import json
 import logging
+import os
 import random
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, unquote
 
 import click
@@ -140,21 +144,24 @@ def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     service_repo.pull(dest, stamp)
     service_repo.force_sync(dest, stamp)
     said.append(services.refresh_and_reload())
-    (dest / "EXAMPLE").mkdir(exist_ok=True)
-    (dest / "EXAMPLE" / "__init__.py").write_text("raise ImportError(f'cannot import name x ({__file__})')\n")
+    staged_dest = base / ".staging-x" / folder  # where a reload keeps the clone until it goes live
+    inits = [clone / "EXAMPLE" / "__init__.py" for clone in (dest, staged_dest)]
     service_repo.surviving_untracked_services(dest, base / ".staging-x")
     stamp.unlink()
     service_repo.stage_service_repo(spec, base, base / ".staging-x")
 
-    said.append(services._scan_service_dirs([dest, dest])[1])
-    with pytest.raises(RuntimeError) as broken:
-        services.load_service(dest / "EXAMPLE" / "__init__.py")
-    said.append(broken.value)
+    for init in inits:
+        init.parent.mkdir(parents=True, exist_ok=True)
+        for raised in ("f'cannot import name x ({__file__})'", "__file__.split('/')[-3]", "repr(__file__)"):
+            init.write_text(f"raise ImportError({raised})\n")
+            with pytest.raises(RuntimeError) as broken:
+                services.load_service(init)
+            said.append(broken.value)
+        said.append(services.shown_path(init.parent / "config.yaml"))
+    said.append(services._scan_service_dirs([dest, staged_dest])[1])
 
     staging = service_repo.StagedServiceRepos()
-    staged = service_repo.StagedServiceRepo(
-        spec=spec, dest=dest, path=base / ".staging-x" / folder, sha="1", live_head="0123abc"
-    )
+    staged = service_repo.StagedServiceRepo(spec=spec, dest=dest, path=staged_dest, sha="1", live_head="0123abc")
     for fails in ({"fetch"}, {"reset"}, {"update-ref"}, set()):
         git.fails, git.dirty = fails, not fails
         staging.repos = [staged]
@@ -422,3 +429,214 @@ def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
         service_repo.pull(base / service_repo.parse_spec(url)[2], base / "stamp")
     assert caplog.text.count("timed out after 120.0s") == 2
     assert "madeup" not in caplog.text
+
+
+HIDDEN_SPEC = "https://example.com/x/repo.git?token=madeup@main"
+
+
+@pytest.fixture
+def edited_clone(base, monkeypatch) -> SimpleNamespace:
+    """A live clone with a local edit, whose folder the disk fails to read, and a Git that refuses to clone over it."""
+    git = FakeGit(monkeypatch)
+    git.fails = {"clone"}
+    dest = base / service_repo.parse_spec(HIDDEN_SPEC)[2]
+    edit = dest / "EXAMPLE" / "__init__.py"
+    edit.parent.mkdir(parents=True)
+    edit.write_text("X = 'local'\n")
+    config.directories.services = [HIDDEN_SPEC]
+    broken = {dest}
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if path in broken:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    return SimpleNamespace(git=git, dest=dest, edit=edit, broken=broken)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda base: service_repo.resolve_service_repo(HIDDEN_SPEC),
+        lambda base: service_repo.refresh_repo(HIDDEN_SPEC),
+        lambda base: service_repo.stage_service_repo(HIDDEN_SPEC, base, base / ".staging-x"),
+        lambda base: services.discover_services(),
+        lambda base: services.refresh_and_reload(),
+        lambda base: services.discover_candidate_service_paths([HIDDEN_SPEC]),
+        lambda base: services.discover_candidate_service_paths([HIDDEN_SPEC], data_dir=base / "other"),
+    ],
+    ids=["resolve", "refresh", "stage", "discover", "reload", "candidate", "candidate-live-fallback"],
+)
+def test_a_clone_the_disk_cannot_read_is_never_taken_as_missing(read, base, edited_clone, caplog):
+    """A brief disk error must not clone over local edits, delete them or drop the services, nor name the folder."""
+    with pytest.raises(OSError) as unreadable:
+        read(base)
+    strerror = os.strerror(errno.EIO)
+    assert str(unreadable.value) == f"[Errno {errno.EIO}] could not read service repo (address hidden): {strerror}"
+    assert unreadable.value.__suppress_context__ and unreadable.value.filename is None
+    assert edited_clone.edit.read_text() == "X = 'local'\n"
+    assert not [call for call in edited_clone.git.calls if "clone" in call]
+    assert "madeup" not in caplog.text
+    edited_clone.broken.clear()
+    assert services.discover_candidate_service_paths([HIDDEN_SPEC]) == [edited_clone.edit]
+
+
+def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):
+    staging = service_repo.StagedServiceRepos()
+    path = base / ".staging-x" / edited_clone.dest.name
+    path.mkdir(parents=True)
+    staging.repos = [service_repo.StagedServiceRepo(spec=HIDDEN_SPEC, dest=edited_clone.dest, path=path, sha="1")]
+    with pytest.raises(service_repo.PromotionError) as refused:
+        staging.promote()
+    assert str(refused.value).endswith(os.strerror(errno.EIO)) and "madeup" not in str(refused.value)
+    assert path.is_dir() and edited_clone.edit.exists()
+
+
+@pytest.mark.parametrize("lstat_fails", [False, True])
+def test_a_failed_clone_deletes_only_the_folder_it_made(lstat_fails, base, monkeypatch):
+    git = FakeGit(monkeypatch)
+    git.fails = {"clone"}
+    live, new = base / "live", base / "new"
+    live.mkdir(parents=True)
+    (live / "edit.py").write_text("mine")
+    if lstat_fails:
+        real_lstat, failed = os.lstat, []
+
+        def lstat(path, *args, **kwargs):
+            if path == live and not failed:  # the disk is back by the time the clone has failed
+                failed.append(path)
+                raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(subprocess.CalledProcessError):
+        service_repo.shallow_clone("https://example.com/x/repo.git", None, live)
+    assert (live / "edit.py").read_text() == "mine"
+
+    def half_clone(args, **kwargs):
+        (new / ".git").mkdir(parents=True)
+        raise subprocess.TimeoutExpired(args, 120.0)
+
+    monkeypatch.setattr(service_repo.subprocess, "run", half_clone)
+    with pytest.raises(subprocess.TimeoutExpired):
+        service_repo.shallow_clone("https://example.com/x/repo.git", None, new)
+    assert not new.exists()
+
+
+@pytest.mark.parametrize("unreadable", ["is_dir", "glob", "is_file"])
+def test_a_service_folder_the_disk_stops_reading_is_not_named(unreadable, base, edited_clone, monkeypatch):
+    def fail(self, *args, **kwargs):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
+
+    edited_clone.broken.clear()
+    monkeypatch.setattr(Path, unreadable, fail)
+    with pytest.raises(OSError, match=r"could not read service repo \(address hidden\): ") as error:
+        services._scan_service_dirs([edited_clone.dest])
+    assert "madeup" not in str(error.value)
+    if unreadable != "is_dir":  # candidate discovery reads the live clone's own files beside a staged one
+        staged = {edited_clone.dest.name: base / ".staging-x" / edited_clone.dest.name}
+        with pytest.raises(OSError, match=r"could not read service repo \(address hidden\): ") as error:
+            services.discover_candidate_service_paths([HIDDEN_SPEC], staged=staged)
+        assert "madeup" not in str(error.value)
+
+
+ORDINARY_ERRORS = [
+    "width / height must be positive",
+    "endpoint '/api/v1/login' not found",
+    "No module named 'absent'",
+    "cannot open '/etc/ssl/cert.pem'",
+]
+
+
+@pytest.mark.parametrize(
+    "spec, safe_folder",
+    [
+        ("owner/repo@v1.2", True),
+        ("owner/repo@feature/foo", True),
+        ("https://someuser:made!up@example.com/x/repo.git@main", True),
+        ("https://someuser:made@up@example.com/x/repo.git", True),
+        ("https://gitlab.com/group/team/repo.git", False),
+        ("https://example.com/x/repo.git@v1.2", False),
+        ("https://example.com/x/repo.git@feature/foo", False),
+        ("file:///srv/x/repo.git", False),
+        (HIDDEN_SPEC, False),
+    ],
+)
+@pytest.mark.parametrize("staged", [False, True])
+def test_an_ordinary_import_error_is_shown_for_any_address(spec, safe_folder, staged, base):
+    """Only text that could hold the folder's name is hidden, and only when that name could hold a password."""
+    config.directories.services = [spec]
+    init = base / (".staging-x" if staged else "") / service_repo.parse_spec(spec)[2] / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    for message in ORDINARY_ERRORS:
+        init.write_text(f"raise ValueError({message!r})\n")
+        with pytest.raises(RuntimeError) as error:
+            services.load_service(init)
+        assert str(error.value) == f"EXAMPLE: failed to import - ValueError: {message} (__init__.py)"
+    init.write_text("raise ValueError(__file__)\n")
+    with pytest.raises(RuntimeError) as error:
+        services.load_service(init)
+    assert (str(init) in str(error.value)) is safe_folder
+
+
+def test_text_that_could_hold_a_secret_folder_name_is_hidden():
+    """The name whole, escaped, decoded or in part."""
+    for spec in (
+        'https://example.com/x/repo.git?token=made%40up"hidden@main',
+        "https://example.com/t/madeup/x/repo.git",
+        "https://made/up/hidden@example.com/x/repo.git",
+        "made/up@example.com/x/repo.git",
+    ):
+        name = service_repo.parse_spec(spec)[2]
+        path = f"/data/services_repos/{name}/EXAMPLE"
+        for text in (name, path, repr(path), json.dumps(path), unquote(path), quote(path), path.upper()):
+            assert service_repo.may_name_folder(f"cannot read {text}", Path(name), spec), (spec, text)
+    spec = "https://example.com/t/madeup/x/repo.git"
+    name = service_repo.parse_spec(spec)[2]
+    assert service_repo.may_name_folder(f"bad suffix {Path(name).suffix}", Path(name), spec)
+    for text in ("the value madeup", "/data/madeup", "bad token"):
+        assert service_repo.may_name_folder(text, Path(service_repo.parse_spec(HIDDEN_SPEC)[2]), HIDDEN_SPEC)
+
+
+@pytest.mark.parametrize(
+    "spec, name",
+    [("https://someuser:madeup@example.com/x/repo.git", "example.com/x/repo"), (HIDDEN_SPEC, "(address hidden)")],
+)
+def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch, caplog):
+    """Both last resorts: a promotion that can't put HEAD back, and a reload that can't undo a finished one."""
+    git = FakeGit(monkeypatch, service_repo.parse_spec(spec)[0])
+    dest = base / service_repo.parse_spec(spec)[2]
+    dest.mkdir(parents=True)
+    staged = service_repo.StagedServiceRepo(
+        spec=spec, dest=dest, path=base / ".staging-x" / dest.name, sha="1", live_head="0123abc"
+    )
+    staging = service_repo.StagedServiceRepos()
+    staging.repos = [staged]
+
+    def reset_fails_after_update_ref(args, **kwargs):
+        if args[3] == "update-ref":
+            git.fails = {"update-ref", "reset"}
+        return git.run(args, **kwargs)
+
+    monkeypatch.setattr(service_repo.subprocess, "run", reset_fails_after_update_ref)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    [first] = caplog.messages
+
+    caplog.clear()
+    monkeypatch.setattr(service_repo.subprocess, "run", git.run)
+    git.fails = set()
+    staging.promote()
+    git.fails = {"reset"}
+    staging.rollback()
+    [second] = caplog.messages
+
+    hidden = spec == HIDDEN_SPEC
+    for line, when in ((first, "a failed promotion"), (second, "the reload failed")):
+        start = f"could not restore service repo {name} after {when}: "
+        assert line.startswith(start)
+        assert (line == start + service_repo.HIDDEN_ERROR) is hidden
+        assert hidden or "no such host" in line
+        assert "madeup" not in line and "someuser" not in line

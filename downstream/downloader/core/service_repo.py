@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -7,7 +8,8 @@ import shutil
 import subprocess  # nosec B404 - git is resolved via binaries.find, args are composed locally
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -76,6 +78,14 @@ KNOWN_ADDRESS_RE = re.compile(
     r"(?:(?:https?|ssh)://(?:(?P<user>[\w.~%+-]+)(?::(?P<password>[\w.~%+-]*))?@)?(?P<host>[\w.-]+)(?::\d+)?/"
     r"|git@(?P<scp_host>[\w.-]+):|)"
     r"(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?(?:@[\w-]+)?",
+    re.ASCII,
+)
+
+# Two more addresses whose clone's folder is named after the host, owner and repo only, so its name can be printed, but
+# not the address: any password without a / ? # or \, and a shorthand with any branch that can't be a host and a path.
+PLAIN_FOLDER_RE = re.compile(
+    r"(?:https?|ssh)://[^/?#\\\s]*@[\w.-]+(?::\d+)?/[\w.-]+/[\w.-]+(?:@[\w-]+)?"
+    r"|[\w.-]+/[\w.-]+@(?:[^/:\s]*|[^/.:\s]+/[^/:\s]+(?<!\.git))",
     re.ASCII,
 )
 HIDDEN_ADDRESS = "(address hidden)"
@@ -179,9 +189,47 @@ def clone_name(dest: Path) -> str:
 
 
 def may_name_folder(text: str, dest: Path, address: str) -> bool:
-    """True if ``text`` can hold the path of the clone at ``dest`` and ``address`` doesn't show its name is safe."""
-    safe = KNOWN_ADDRESS_RE.fullmatch(address) and parse_spec(address)[2] == dest.name
-    return not safe and bool(FOLDER_PATH_RE.search(text))
+    """True if ``text`` can hold the folder name of the clone at ``dest``, or a part of it that could be a password.
+
+    ``address`` is the one the folder is named after. A whole name, however it is escaped, has every word of the folder
+    in it. One long word is enough when the text has a path, or when the name has a character that no plain one has.
+    """
+    plain = KNOWN_ADDRESS_RE.fullmatch(address) or PLAIN_FOLDER_RE.fullmatch(address)
+    if plain and parse_spec(address)[2] == dest.name:
+        return False
+    name, said = (f"{part} {unquote(part)}".lower() for part in (dest.name, text))
+    words = re.findall(r"[a-z0-9]+", name)
+    if all(word in said for word in words):
+        return True
+    likely = re.search(r"[^\w.-]", dest.name, re.ASCII) or "__" in text or FOLDER_PATH_RE.search(text)
+    return bool(likely) and any(len(word) > 3 and word in said for word in words)
+
+
+@contextmanager
+def unnamed_folder(spec: str | None) -> Iterator[None]:
+    """Keep the path out of a disk error on the clone of ``spec``, or leave the error alone for None, a plain folder."""
+    try:
+        yield
+    except OSError as e:
+        if spec is None or e.filename is None:
+            raise
+        raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
+
+
+def clone_stat(dest: Path, spec: str) -> os.stat_result | None:
+    """The clone folder at ``dest``, or None when there is none.
+
+    A folder that can't be checked raises. Taken as missing, it would be cloned over, or its services would vanish.
+    """
+    with unnamed_folder(spec):
+        try:
+            return os.stat(dest)
+        except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError: a null byte in the name
+            return None
+        except OSError as e:
+            if e.errno in (errno.ENAMETOOLONG, errno.EINVAL, errno.ELOOP):  # no folder can be there
+                return None
+            raise
 
 
 def repos_base(service_entries: Any = None, *, data_dir: Path | None = None) -> Path:
@@ -220,7 +268,7 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
 
-    if not os.path.exists(dest):  # Path.exists() can raise an error that names the folder
+    if not clone_stat(dest, spec):
         return clone(url, branch, dest, stamp)
     if is_stale(stamp, ttl):
         force_sync(dest, stamp) if force else pull(dest, stamp)
@@ -244,7 +292,15 @@ def clone(url: str, branch: str | None, dest: Path, stamp: Path) -> Path | None:
 
 
 def shallow_clone(url: str, branch: str | None, dest: Path) -> None:
-    """``git clone --depth 1`` into ``dest``; a failed clone leaves no half-cloned dir that sticks on retries."""
+    """``git clone --depth 1`` into ``dest``; a failed clone leaves no half-cloned dir that sticks on retries.
+
+    It never deletes a folder that was there before, or that it can't check, whatever the caller found.
+    """
+    try:
+        os.lstat(dest)
+        new = False
+    except (OSError, ValueError) as e:
+        new = isinstance(e, FileNotFoundError)
     dest.parent.mkdir(parents=True, exist_ok=True)
     args = [str(binaries.Git), "clone", "--depth", "1"]
     if branch:
@@ -253,7 +309,8 @@ def shallow_clone(url: str, branch: str | None, dest: Path) -> None:
     try:
         _run_git(args, check=True, timeout=GIT_NETWORK_TIMEOUT)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        shutil.rmtree(dest, ignore_errors=True)
+        if new:
+            shutil.rmtree(dest, ignore_errors=True)
         raise
 
 
@@ -286,7 +343,7 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     url, branch, dest_name = parse_spec(spec)
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
-    if not os.path.exists(dest):
+    if not clone_stat(dest, spec):
         return clone(url, branch, dest, stamp), ["cloned (new)"]
     if not binaries.Git:
         return dest, []
@@ -345,7 +402,7 @@ def stage_service_repo(
         return None
     dest = base / dest_name
     live_head = None
-    if os.path.exists(dest):
+    if clone_stat(dest, spec):
         if not is_stale(stamp_for(dest), ttl):
             return None
         if not force and is_dirty(dest):
@@ -389,7 +446,7 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     dest, name = staged.dest, shown_address(staged.spec)
     if staged.path == dest:  # pinned: validation read the live clone as it is
         return lambda: None
-    if not dest.exists():
+    if not clone_stat(dest, staged.spec):
         dest.parent.mkdir(parents=True, exist_ok=True)
         staged.path.rename(dest)
 
@@ -686,7 +743,7 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
 
     ``addresses`` are all the addresses Git had, first the one the folder is named after. Git's own text is kept only
     when each of them has a known shape, as no redaction can find the secret in one that doesn't. A ``local`` command
-    never reads an address, so there only the folder name can hold a secret.
+    has no use for an address, so its text is kept unless it has one anyway or can hold the folder name.
     """
     if isinstance(e, subprocess.TimeoutExpired):
         return f"timed out after {e.timeout}s"
@@ -696,7 +753,8 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
         return str(e)
     text = (e.stderr or b"").decode(errors="ignore").strip()
     known = [match for address in addresses if (match := KNOWN_ADDRESS_RE.fullmatch(address))]
-    if (not local and len(known) < len(addresses)) or may_name_folder(text, dest, addresses[0]):
+    unknown = len(known) < len(addresses)
+    if (unknown and (not local or re.search("://|@", unquote(text)))) or may_name_folder(text, dest, addresses[0]):
         return HIDDEN_ERROR
     # `git` is the user name every ssh address has, and masking it would garble the message
     parts = [(part, match[part]) for match in known for part in ("user", "password")]

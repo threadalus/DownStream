@@ -4,9 +4,9 @@ import ast
 import importlib.util
 import inspect
 import logging
-import os
 import platform
 import re
+import stat
 import sys
 import threading
 import time
@@ -24,7 +24,9 @@ from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import DEFAULT_SAMPLE
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.service_repo import (
+    STAGING_PREFIX,
     DirtyServiceRepo,
+    clone_stat,
     configured_address,
     head,
     is_repo_spec,
@@ -35,6 +37,7 @@ from downstream.downloader.core.service_repo import (
     resolve_service_repo,
     shown_address,
     surviving_untracked_services,
+    unnamed_folder,
 )
 from downstream.downloader.core.utilities import import_module_by_path
 from downstream.downloader.core.utils.collections import ci_get
@@ -47,8 +50,9 @@ SHADOWED: list[str] = []
 
 
 def _clone_spec(source: Path) -> str | None:
-    """The address of the clone at ``source``, "" if none is configured for it, or None for a plain folder."""
-    return configured_address(source) if source.parent.name.endswith("_repos") else None
+    """The address of the live or staged clone at ``source``, "" if none is configured, or None for a plain folder."""
+    base = source.parent.parent if source.parent.name.startswith(STAGING_PREFIX) else source.parent
+    return configured_address(source) if base.name.endswith("_repos") else None
 
 
 def shown_path(path: Path) -> str:
@@ -65,11 +69,12 @@ def _scan_service_dirs(
     seen: dict[str, Path] = {}
     shadowed: list[str] = []
     for service_dir in service_dirs:
-        if not service_dir.is_dir():
-            continue
-        for path in (*service_dir.glob("*/__init__.py"), *(extra or {}).get(service_dir, ())):
-            if not path.is_file():
+        with unnamed_folder(_clone_spec(service_dir)):
+            if not service_dir.is_dir():
                 continue
+            found = [*service_dir.glob("*/__init__.py"), *(extra or {}).get(service_dir, ())]
+            paths = [path for path in found if path.is_file()]
+        for path in paths:
             tag = path.parent.stem
             if tag.startswith("_"):
                 continue
@@ -102,17 +107,19 @@ def discover_candidate_service_paths(
             _, _, dest_name = parse_spec(entry)
             if staged and dest_name in staged:
                 service_dirs.append(staged[dest_name])
-                untracked[staged[dest_name]] = surviving_untracked_services(base / dest_name, staged[dest_name])
+                with unnamed_folder(entry):
+                    untracked[staged[dest_name]] = surviving_untracked_services(base / dest_name, staged[dest_name])
                 continue
             dest = base / dest_name
-            if os.path.isdir(dest):  # Path.is_dir() can raise an error that names the folder
+            if (found := clone_stat(dest, entry)) and stat.S_ISDIR(found.st_mode):
                 service_dirs.append(dest)
             else:
                 if live_base is None:
                     live_base = repos_base()
                 fallback_dest = live_base / dest_name
-                if fallback_dest != dest and os.path.isdir(fallback_dest):
-                    service_dirs.append(fallback_dest)
+                if fallback_dest != dest and (found := clone_stat(fallback_dest, entry)):
+                    if stat.S_ISDIR(found.st_mode):
+                        service_dirs.append(fallback_dest)
         else:
             service_dirs.append(Path(entry).expanduser())
     paths, _ = _scan_service_dirs(service_dirs, untracked)
