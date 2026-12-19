@@ -533,6 +533,22 @@ async def test_a_download_deleted_before_the_next_sync_is_missing_again_after_it
         assert await server.listed() == ([100, 101], False)
 
 
+async def test_a_sync_after_import_does_not_confirm_cached_pre_import_counts(server):
+    server.sonarr.show(1, ep(1), ep(2))
+    server.connect(managed=[1])
+    async with server.running():
+        await server.sync()
+        server.later(seconds=35)
+        assert await server.listed(refresh=1) == ([100, 101], False)
+        server.later(seconds=10)
+        downloaded(server, ended=server.clock[0].isoformat())
+        server.sonarr.eps[1][0]["hasFile"] = True
+        server.later(seconds=15)
+        await server.shelf.read(refresh=True)
+        await server.idle()
+        assert await server.listed() == ([101], False)
+
+
 async def test_a_disconnected_library_forgets_its_last_sync(server):
     server.sonarr.show(1, ep(1))
     server.connect(managed=[1])

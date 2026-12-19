@@ -1272,6 +1272,8 @@ def _service_names(entries):
 
 def _tv_catalogue(coord):
     with sonarr_sync.on_coordinator(coord):
+        # The shelf confirms imports as of this fetch. Cached counts can predate them.
+        clear_sonarr_series_cache(coord)
         series = sonarr_series()
         config = series_by_id(_read_config_readonly(coord))
         try:
