@@ -1,9 +1,9 @@
 """The dl front door: one run plan from a dl click parse, a REST API job or a served service, and what the run gave back."""
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 from click.core import ParameterSource
@@ -16,10 +16,14 @@ from downstream.downloader.core.providers.tvdb import SEASON_TYPES
 from downstream.downloader.core.remote_protocol import APIErrorCode, SessionCreate
 from downstream.downloader.core.utilities import (
     SDH_MODES,
+    every_subtitle,
     inherited_exclusions,
     kind_only_conflict,
     partition_exclusions,
 )
+
+if TYPE_CHECKING:
+    from downstream.downloader.core.tracks.selection import TrackSelection
 
 ID_PROVIDER_KEYS = {"tmdb": "tmdb_api_key", "tvdb": "tvdb_api_key", "omdb": "omdb_api_key"}
 PLAN_API_NAMES = {**DL_OPTION_API_NAMES, "cdm_name": "cdm", "server": "remote"}
@@ -124,6 +128,68 @@ def sdh_mode_of(flag: str | None) -> str:
     if sdh_mode not in SDH_MODES:
         raise PlanError(f"subtitle.sdh_mode must be one of {', '.join(SDH_MODES)}, not {sdh_mode!r}")
     return sdh_mode
+
+
+def language_choices(params: Mapping[str, Any]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """The languages that each dl language option asks for, and the ones it excludes with a leading '-', by dl name.
+
+    With only exclusions, an option falls back to its own default. ``v_lang`` and ``a_lang`` have none and stay empty,
+    because they fall back to ``lang``.
+    """
+    asked: dict[str, list[str]] = {}
+    excluded: dict[str, list[str]] = {}
+    for name in ("lang", "v_lang", "a_lang", "s_lang", "forced_s_lang"):
+        asked[name], excluded[name] = partition_exclusions(params.get(name))
+    for name, default in (("lang", "orig"), ("s_lang", "all")):
+        if excluded[name] and not asked[name]:
+            asked[name] = [default]
+    return asked, excluded
+
+
+def track_selection(**params: Any) -> "TrackSelection":
+    """The track selection that dl makes of its cast ``params``, by dl click name. A name that it does not use is
+    ignored. The dl run and the track listing that shows what a run would keep both build it here."""
+    from downstream.downloader.core.tracks import Audio
+    from downstream.downloader.core.tracks.priority import PRIORITY_CONFIG
+    from downstream.downloader.core.tracks.selection import TrackSelection, generated_dv_ranges
+    from downstream.downloader.core.utils.click_types import AUDIO_CODEC_LIST
+
+    asked, excluded = language_choices(params)
+    forced_s_lang = asked["forced_s_lang"]
+    acodec = params["acodec"] or []
+    if isinstance(acodec, Audio.Codec):
+        acodec = [acodec]
+    elif isinstance(acodec, str) or not all(isinstance(codec, Audio.Codec) for codec in acodec):
+        acodec = AUDIO_CODEC_LIST.convert(acodec)
+    vbitrate = bitrate_range(params["vbitrate_range"], "--vbitrate-range", "6000-7000") or (None, None)
+    abitrate = bitrate_range(params["abitrate_range"], "--abitrate-range", "128-256") or (None, None)
+    range_, generated_dv_bases = generated_dv_ranges(params["range_"], params["generate_dv"])
+    run = {
+        **{f.name: params[f.name] for f in fields(TrackSelection) if f.name in params},
+        **{name: params.get(name) or [] for name in PRIORITY_CONFIG},
+        "acodec": acodec,
+        "vbitrate_min": vbitrate[0],
+        "vbitrate_max": vbitrate[1],
+        "abitrate_min": abitrate[0],
+        "abitrate_max": abitrate[1],
+        "range_": range_,
+        "generated_dv_bases": generated_dv_bases,
+        "lang": asked["lang"],
+        "v_lang": asked["v_lang"],
+        "a_lang": asked["a_lang"],
+        "s_lang": asked["s_lang"],
+        "video_excl": inherited_exclusions(asked["v_lang"], excluded["v_lang"], excluded["lang"]),
+        "audio_excl": inherited_exclusions(asked["a_lang"], excluded["a_lang"], excluded["lang"]),
+        "s_lang_excl": excluded["s_lang"],
+        "fsl_excl": excluded["forced_s_lang"],
+        "forced_s_lang": [] if any(map(every_subtitle, forced_s_lang)) else forced_s_lang,
+        "forced_subs": bool(
+            params["forced_subs"] or forced_s_lang or excluded["forced_s_lang"] or params["forced_subs_only"]
+        ),
+        "audio_description": params["audio_description"] or params["audio_description_only"],
+        "sdh_mode": sdh_mode_of(params["sdh_mode"]),
+    }
+    return TrackSelection(**run)
 
 
 def check_options(params: Mapping[str, Any]) -> None:
