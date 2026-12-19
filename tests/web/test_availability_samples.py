@@ -25,6 +25,7 @@ SOURCES = [{"service": t, "title": PAGES[t], "ladder": p} for t, p in PER_SERVIC
 BELOW_THE_SERIES = {
     "sources": {"series": {"sources": SOURCES}},
     "services": {"service_defaults": {t: {"ladder": p} for t, p in PER_SERVICE.items()}},
+    "one season of an off series": {"series": {"ladder": "off", "season_ladders": {"1": HDR}}},
 }
 NO_PROFILE = {
     "legacy": {"settings": {"quality_ladder": "Legacy"}, **BELOW_THE_SERIES["services"]},
