@@ -754,6 +754,20 @@ def test_a_run_whose_item_was_retried_meanwhile_leaves_the_newer_attempts_publis
     assert world.card("stale") and world.child(batch) == held and len(world.engine.asked) == 1
 
 
+def test_a_run_whose_item_was_retried_meanwhile_does_not_download_it_again(make):
+    """The newer attempt has published nothing yet, so no record says the item is taken."""
+    world = make()
+    batch = world.admit("refuse")
+    stale = world.child(batch)
+    world.sync.job_store().start_child_attempt(batch, stale.id, "newer-attempt")
+
+    world.sync.run_direct_child(world.sync.job_store().get_job(batch), stale)
+
+    held = world.child(batch)
+    assert world.card("stale") and held.attempt_job_id == "newer-attempt" and held.state in jobs.ACTIVE_CHILD_STATES
+    assert world.engine.asked == [] and world.contents() == {}
+
+
 def newer_attempt_part_publishes(world: World, batch: str) -> tuple[bytes, Path]:
     """The item is stopped and retried, and its new attempt has moved its first file into the library."""
     store, item = world.sync.job_store(), world.child(batch).id
