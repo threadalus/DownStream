@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LiveRunCard } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
+  Banner,
   EmptyState,
   FailedScreen,
   Glyph,
@@ -29,6 +30,7 @@ interface MissingEpisode {
 
 interface MissingResponse {
   items: MissingEpisode[];
+  incomplete?: boolean;
 }
 
 interface RunCardLike {
@@ -53,6 +55,9 @@ interface ProfileReviewPending {
   resolve: (groups: DownloadPreviewBody[]) => void;
 }
 
+/** How soon a list the server is still filling is read again. */
+const FILLING_MS = 5_000;
+
 const DAYS: readonly (readonly [string, string])[] = [
   ['', 'All Time'],
   ['7', 'Last 7 Days'],
@@ -73,6 +78,7 @@ export function CatchUpScreen() {
   const { state: appState, svc } = useAppState();
 
   const [items, setItems] = useState<MissingEpisode[] | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const [days, setDays] = useState('');
   const [refusal, setRefusal] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -162,6 +168,7 @@ export function CatchUpScreen() {
           const nextItems = Array.isArray(answer.items) ? answer.items : [];
           itemsRef.current = nextItems;
           setItems(nextItems);
+          setIncomplete(answer.incomplete === true);
           setLoadError(null);
           if (focused) {
             restoreFilterFocusRef.current = true;
@@ -210,6 +217,18 @@ export function CatchUpScreen() {
   useEffect(() => {
     fetchMissing('', false, false);
   }, [fetchMissing]);
+
+  useEffect(() => {
+    if (!incomplete || !items) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      loadRef.current(daysRef.current, false, true, false);
+    }, FILLING_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [incomplete, items]);
 
   // Schedule 2s /api/runs check for sent episodes not yet observed on SSE.
   const scheduleSentCheckRef = useRef<() => void>(() => {});
@@ -469,13 +488,16 @@ export function CatchUpScreen() {
 
     try {
       const current = await runtime.http.request<MissingResponse>(
-        `/api/missing${days ? `?days=${encodeURIComponent(days)}` : ''}`,
+        `/api/missing?refresh=1${days ? `&days=${encodeURIComponent(days)}` : ''}`,
       );
       if (!isMounted()) return;
       const missing = new Set(current.items.map((item) => item.episodeId));
       const valid = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
       invalidCount = episodeIds.length - valid.length;
-      if (invalidCount && days === daysRef.current) setItems(current.items);
+      if (invalidCount && days === daysRef.current) {
+        setItems(current.items);
+        setIncomplete(current.incomplete === true);
+      }
       const body: DownloadPreviewBody = { episodeIds: valid };
       const groups = !valid.length ? [] : hasProfileLadder ? await reviewDownload(body) : [body];
       for (const group of groups) {
@@ -643,6 +665,14 @@ export function CatchUpScreen() {
             </div>
           </div>
         ) : null}
+        {incomplete && offered !== null ? (
+          <Banner
+            tone="neutral"
+            icon="clock"
+            title="List Not Complete Yet"
+            text="DownStream is still reading episodes from Sonarr, so some missing ones may not be here. The list fills in by itself. If this message stays, check that Sonarr is running."
+          />
+        ) : null}
       </div>
 
       <div data-k="list">
@@ -800,7 +830,7 @@ export function CatchUpScreen() {
               );
             })}
           </div>
-        ) : days ? (
+        ) : incomplete ? null : days ? (
           <EmptyState
             icon="check"
             title="Nothing Missing"

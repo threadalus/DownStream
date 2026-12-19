@@ -42,6 +42,7 @@ import {
 
 interface MissingPayload {
   readonly items?: readonly unknown[];
+  readonly incomplete?: boolean;
 }
 
 interface UpgradesPayload {
@@ -142,6 +143,7 @@ export function HomeScreen() {
     queryFn: () => runtime.http.request<MissingPayload>('/api/missing'),
     staleTime: 30_000,
     retry: false,
+    refetchInterval: (query) => (query.state.data?.incomplete ? 5_000 : false),
   });
 
   const upgradesQuery = useQuery<UpgradesPayload>({
@@ -220,6 +222,7 @@ export function HomeScreen() {
 
   const missingCount =
     missingQuery.data?.items !== undefined ? missingQuery.data.items.length : fallbackMissingSum;
+  const missingIncomplete = missingQuery.data?.incomplete === true;
   const upgradesCount = upgradesQuery.data?.items?.length ?? 0;
   const cdmSummary = useMemo(() => summarizeCdms(cdmQuery.data?.devices), [cdmQuery.data]);
 
@@ -519,8 +522,16 @@ export function HomeScreen() {
               <Icon name="chev" />
             </span>
             <div className="home-metric-val">
-              <b className="num">{String(missingCount)}</b>
-              <small>missing</small>
+              <b className="num">
+                {missingIncomplete && missingCount === 0 ? '—' : String(missingCount)}
+              </b>
+              <small>
+                {!missingIncomplete
+                  ? 'missing'
+                  : missingCount === 0
+                    ? 'Checking…'
+                    : 'missing so far'}
+              </small>
             </div>
           </a>
 

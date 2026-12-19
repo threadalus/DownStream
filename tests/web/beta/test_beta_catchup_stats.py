@@ -3,6 +3,7 @@ do not reach the state (a refusal, Sonarr down, no history)."""
 
 import json
 import re
+import threading
 
 import pytest
 from playwright.sync_api import Page, Route, expect
@@ -39,6 +40,8 @@ def both_managed(tmp_path) -> dict:
 def opened(downstream, tmp_path, page: Page, hash: str, config: dict | None = None, *, expand: bool = True):
     server = downstream(config or both_managed(tmp_path))
     server.log_in(page)
+    if hash == "#/downloads/catchup":
+        server.episodes_read(page)
     page.goto(f"{server.url}/{hash}")
     if expand and hash == "#/downloads/catchup":
         page.locator("[data-expand], .empty").first.wait_for()
@@ -85,6 +88,37 @@ def test_catch_up_filters_by_days_and_says_when_nothing_is_missing(downstream, t
     expect(screen.get_by_role("heading", name="Caught Up")).to_be_visible()
     expect(screen.get_by_label("Aired", exact=True)).to_have_value("")
     expect(screen.get_by_label("Aired", exact=True)).to_be_focused()  # where the design puts it, not lost on the page
+
+
+def test_a_list_still_being_read_is_never_shown_as_nothing_missing(downstream, tmp_path, screen):
+    server = downstream(both_managed(tmp_path))
+    answered, release = server.sonarr.answer, threading.Event()
+
+    def held(method, path, params, body):
+        if path == "episode" and "seriesId" in params:
+            release.wait(60)
+        return answered(method, path, params, body)
+
+    server.sonarr.answer = held
+    server.log_in(screen)
+    filling = screen.get_by_role("status").filter(has_text="List Not Complete Yet")
+    try:
+        screen.goto(f"{server.url}/#/")
+        expect(screen.get_by_role("link", name="Catch-up — Checking…")).to_be_visible()  # not "0 missing"
+        screen.goto(f"{server.url}/#/downloads/catchup")
+        expect(filling).to_be_visible()
+        expect(screen.locator(".empty")).to_have_count(0)  # not "Caught Up"
+        screen.get_by_label("Aired", exact=True).select_option(label="Last 7 Days")
+        expect(screen.get_by_label("Aired", exact=True)).to_be_enabled()  # the answer is shown
+        expect(filling).to_be_visible()
+        expect(screen.locator(".empty")).to_have_count(0)  # nor "Nothing Missing"
+        assert_accessible(screen)
+    finally:
+        release.set()
+    server.episodes_read(screen)
+    expect(filling).to_have_count(0, timeout=15_000)  # the page asks again by itself
+    expect(screen.get_by_role("region", name="Harbor Lights")).to_be_visible()
+    expect(screen.get_by_role("region", name="The Long Field")).to_be_visible()
 
 
 def test_catch_up_shows_a_refusal_and_keeps_the_selection(downstream, tmp_path, screen):

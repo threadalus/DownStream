@@ -154,6 +154,7 @@ def test_navigation_artwork_controls_and_badges(downstream, tmp_path, page: Page
     server.sonarr.changed[1] = {"images": images}
     server.sonarr.changed[2] = {"images": images, "monitored": False}
     server.log_in(page)
+    server.episodes_read(page)
     page.goto(f"{server.url}/#/downloads/catchup")
     display(page, scheme, reduce=reduce, more=more)
     assert_material(paint(page.get_by_role("toolbar", name="Selection")), opaque=reduce)

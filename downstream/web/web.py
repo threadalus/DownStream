@@ -32,7 +32,7 @@ import unicodedata
 import weakref
 import zlib
 import zoneinfo
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -1346,15 +1346,27 @@ def _catalogue_context(coord):
                 lambda: movies.imports_ended,
             ),
         }
-        cache = episode_cache.Episodes(db, functools.partial(_episode_rows, sonarr_sync._sonarr_client(coord)))
+        cache = episode_cache.Episodes(
+            db,
+            functools.partial(_episode_rows, sonarr_sync._sonarr_client(coord)),
+            lambda target: target == coord.sonarr_target(),
+        )
         app[episode_cache.CACHE] = cache
 
         def update_episodes(data):
             if "versions" not in data:
                 return
             target = coord.sonarr_target()
+            shows = series_by_id(_read_config_readonly(coord))["series"]
+            # The backfill's order: the managed series first, which Home and Catch-Up list, and those with gaps ahead.
+            later = {
+                str(s["id"]): (not sources.managed(shows.get(s["tvdbId"])), not s["missing"]) for s in data["series"]
+            }
             cache.publish(
-                {cache.key(target, sid): (target, sid, revision) for sid, revision in data["versions"].items()}
+                {
+                    cache.key(target, sid): (target, sid, revision)
+                    for sid, revision in sorted(data["versions"].items(), key=lambda item: later[item[0]])
+                }
             )
 
         shelves["tv"].on_refresh = update_episodes
@@ -13838,18 +13850,55 @@ def missing_of_managed(
 ) -> list[dict]:
     """The episodes DownStream could catch up on: monitored, aired, without a file, of the series it downloads (not
     Sonarr's whole wanted list: other series there are for other download clients), none already waiting in the
-    downloads folder; aired within `days` when given. Oldest first."""
+    downloads folder; aired within `days` when given. Oldest first. Asks Sonarr for each series with gaps: the check
+    before a download. Browsing reads saved_missing."""
     coord = sonarr_sync.current_coordinator(coordinator)
     config = sonarr_sync.read_file(coord) if coordinator is not None else sonarr_sync.read_file()
-    now = now or datetime.now(timezone.utc)
     managed = {int(k) for k, v in (config.get("series") or {}).items() if sources.managed(v)}
     client = sonarr_sync._sonarr_client(coord)
     target = sonarr_sync.sonarr_target(coordinator=coord)
+    library = client.series_by_tvdb(target, managed, max_age=MISSING_SERIES_TTL)
+    return _missing_items(
+        (
+            (series, client.episodes(target, series_id=series["id"]))
+            for tvdb, series in library.items()
+            if tvdb in managed and series.get("monitored", True) and not _has_no_missing_episodes(series)
+        ),
+        days,
+        now,
+    )
+
+
+def saved_missing(
+    snapshot: Mapping, target: sonarr.SonarrTarget, cache: episode_cache.Episodes, days: int | None
+) -> tuple[list[dict], bool]:
+    """missing_of_managed from the local catalogue, and whether the list is incomplete: a managed series' episodes are
+    not read yet, or were read before its last change."""
+    shows = series_by_id(_read_config_readonly())["series"]
+    library = [s for s in snapshot["series"] if sources.managed(shows.get(s["tvdbId"])) and s["monitored"] is not False]
+    versions = snapshot.get("versions", {})
+    saved = cache.saved(target, [s["id"] for s in library])
+    incomplete = any(s["id"] not in saved or saved[s["id"]][1] != versions.get(str(s["id"]), "") for s in library)
+    library = [s for s in library if s["id"] in saved]
+    items = _missing_items(((s, saved[s["id"]][0]) for s in library), days)
+    # downloaded since its series was read: the saved row does not say so until the next library sync
+    asked = {s["tvdbId"]: saved[s["id"]][2] for s in library}
+    runs = sonarr_sync.latest_runs_for_episodes([i["episodeId"] for i in items])
+    return [
+        i
+        for i in items
+        if (run := runs.get(i["episodeId"]) or {}).get("outcome") != "downloaded"
+        or sonarr_sync.parse_time(run["ended"]).timestamp() <= asked[i["tvdbId"]]
+    ], incomplete
+
+
+def _missing_items(
+    listed: Iterable[tuple[Mapping, list[dict]]], days: int | None, now: datetime | None = None
+) -> list[dict]:
+    now = now or datetime.now(timezone.utc)
     out = []
-    for tvdb, series in client.series_by_tvdb(target, managed, max_age=MISSING_SERIES_TTL).items():
-        if tvdb not in managed or not series.get("monitored", True) or _has_no_missing_episodes(series):
-            continue
-        for ep in client.episodes(target, series_id=series["id"]):
+    for series, episodes in listed:
+        for ep in episodes:
             aired = ep.get("airDateUtc") and sonarr_sync.parse_time(ep["airDateUtc"])
             if (
                 not ep.get("monitored", True)
@@ -13864,7 +13913,7 @@ def missing_of_managed(
             out.append(
                 {
                     "episodeId": ep["id"],
-                    "tvdbId": tvdb,
+                    "tvdbId": series["tvdbId"],
                     "series": series["title"],
                     "aired": ep["airDateUtc"],
                     "sxxeyy": f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}",
@@ -15415,19 +15464,29 @@ async def watch_upgrade_checks():
 
 
 async def missing(request):
-    """Activity's catch-up: what missing_of_managed finds, aired within ?days= when given."""
+    """The managed series' missing episodes, aired within ?days= when given, from the local catalogue. ?refresh=1 asks
+    Sonarr for them: Catch-Up's check before it downloads."""
     days = request.query.get("days", "")
     if days and not (days.isascii() and days.isdigit()):
         raise web.HTTPBadRequest(text="days is a number of days")
     coord = _coordinator(request)
     _reject_sonarr_selector(request.query)
+    cache = getattr(request, "app", {}).get(episode_cache.CACHE)
+    incomplete = False
     try:
         days_arg = int(days) if days else None
         with sonarr_sync.on_coordinator(coord):
-            items = await asyncio.to_thread(lambda: missing_of_managed(days_arg))
+            target = coord.sonarr_target()
+            if cache and target.url and request.query.get("refresh") != "1":
+                snapshot = await request.app[catalogue.SHELVES]["tv"].read() or {"series": []}
+                items, incomplete = await asyncio.to_thread(saved_missing, snapshot, target, cache, days_arg)
+                if coord.sonarr_target() != target:  # another Sonarr's: nothing of the new one is read yet
+                    items, incomplete = [], True
+            else:
+                items = await asyncio.to_thread(lambda: missing_of_managed(days_arg))
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
-    return web.json_response({"items": items})
+    return web.json_response({"items": items, "incomplete": incomplete})
 
 
 RUN_ID = re.compile(r"\d{8}-\d{6}-\d{6}-(?:\d+-S\d+E\d+|direct-[a-f0-9]{32})")
