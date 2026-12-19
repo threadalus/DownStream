@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.11] - 2026-12-20
+
+### Fixed
+
+- Fixed Stan Sign In so it no longer discards a healthy paired session and asks you to pair again. (#682)
+
 ## [2.0.10] - 2026-12-19
 
 ### Fixed
