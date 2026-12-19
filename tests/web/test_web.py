@@ -5868,6 +5868,73 @@ def test_logout_without_a_valid_session_answers_200_and_changes_nothing(tmp_path
     assert web.LOGGED_OUT_FILE.read_text() == revoked_list
 
 
+def damage_config(file, how):
+    if how in ("missing", "a folder in its place"):  # a folder: a real read error, also for root
+        file.unlink()
+        return file.mkdir() if how != "missing" else None
+    if how == "cut off before the secret":
+        how = file.read_text().partition("  secret:")[0]
+        assert "password:" in how
+    elif how == "a secret that isn't text":
+        how = re.sub(r"(?m)^  secret:.*$", "  secret: 5", file.read_text())
+        assert "secret: 5" in how
+    file.write_bytes(how if isinstance(how, bytes) else how.encode())
+
+
+READABLE_WITHOUT_SECRET = [
+    "auth: broken\n",
+    "auth:\n",
+    "",
+    "missing",
+    "cut off before the secret",
+    "a secret that isn't text",
+]
+UNREADABLE = ["auth: [broken", b"\xff\xfe", "- a list\n", "a folder in its place"]
+
+
+@pytest.mark.parametrize(
+    "how, at_startup",
+    [(how, False) for how in READABLE_WITHOUT_SECRET] + [(how, True) for how in READABLE_WITHOUT_SECRET + UNREADABLE],
+)
+def test_logout_is_not_a_success_while_the_session_cannot_be_checked(tmp_path, monkeypatch, how, at_startup):
+    # #617: without the signing secret no session is valid, which logout took for "already signed out"
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    web.sonarr_sync.PUSH.add({"endpoint": "https://push.example/owner", "keys": {"p256dh": "k", "auth": "a"}})
+    file = tmp_path / "config.yaml"
+    good = file.read_bytes()
+    damage_config(file, how)
+    if at_startup:
+        web = reloaded_web(tmp_path, monkeypatch)
+
+    assert logout_with(web, cookie, endpoint="https://push.example/owner") == (503, web.LOGOUT_NOT_SAVED, "0")
+    for harmless in (None, "5.nonce.signature", "9999999999.nonce.", "unreadable"):  # none, expired, not a session
+        assert logout_with(web, harmless) == (200, '{"logged_in": false}', "0")
+    assert not web.LOGGED_OUT_FILE.exists()
+    assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # no stranger turns the owner's notifications off
+
+    if file.is_dir():
+        file.rmdir()
+    file.write_bytes(good)
+    assert not refused_everywhere(web, cookie)  # the copy works again, as the answer said
+    assert logout_with(web, cookie)[0] == 200
+    assert refused_everywhere(web, cookie)
+
+
+@pytest.mark.parametrize("how", UNREADABLE)
+def test_logout_is_kept_while_the_server_still_has_the_settings_it_read_before(tmp_path, monkeypatch, how):
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    file = tmp_path / "config.yaml"
+    good = file.read_bytes()
+    damage_config(file, how)
+
+    assert logout_with(web, cookie)[0] == 200
+    if file.is_dir():
+        file.rmdir()
+    file.write_bytes(good)
+    web = reloaded_web(tmp_path, monkeypatch)  # a restart
+    assert refused_everywhere(web, cookie)
+
+
 def test_logout_of_a_session_already_signed_out_answers_200(tmp_path, monkeypatch):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
     logout_with(web, cookie)

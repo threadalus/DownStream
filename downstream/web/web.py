@@ -17541,6 +17541,9 @@ async def logout(request):
     with sonarr_sync.on_coordinator(coord):
         auth = read_auth()
     saved = True
+    session, secret = read_session(request.cookies.get(SESSION_COOKIE, "")), auth.get("secret")
+    if session and session[0] >= time.time() and not (isinstance(secret, str) and secret):
+        saved = False  # config.yaml is damaged: no secret to check it with, and a copy works again after the repair
     signature = session_signature(request, auth)
     # Not logged_in, which says no to a list it can't read too: the save then fails, and the answer says so
     if signature and signature not in (revoked_sessions(coord) or {}):
