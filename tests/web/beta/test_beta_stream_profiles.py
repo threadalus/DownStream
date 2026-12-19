@@ -1,7 +1,20 @@
+import re
+
 import pytest
 from playwright.sync_api import expect
 
-from beta_harness import SERIES, SETTLED, assert_accessible, configured, jobs_for, on_screen, wait_until
+from beta_harness import (
+    PASSWORD,
+    SERIES,
+    SETTLED,
+    _until_route,
+    assert_accessible,
+    configured,
+    jobs_for,
+    on_screen,
+    save_config,
+    wait_until,
+)
 from downstream.web.profiles import templates
 from downstream.web.sources import listing_id
 
@@ -85,6 +98,211 @@ def test_profile_actions_return_to_download_profiles(downstream, tmp_path, page)
     expect(saved.get_by_role("link", name="TV Copy")).to_have_count(0)
     page.get_by_role("link", name="Quality Assignments").click()
     expect(page.get_by_label("Default", exact=True)).to_have_value("1080p Quality HDR")
+
+
+STATE = re.compile(r"/api/state$")
+UI_CONFIG = re.compile(r"/api/ui/config$")
+SAVED = "settings/profiles/3"  # 1080p Balanced among the built-in profiles
+OPENED_DIRECTLY = pytest.mark.parametrize(
+    ("route", "called"),
+    [(SAVED, "1080p Balanced"), ("settings/profiles/new/1080p%20Quality%20HDR", "1080p Quality HDR")],
+    ids=["saved", "new"],
+)
+
+
+def state_reads(page) -> list:
+    """Every time the page asks for the application state from here on."""
+    reads = []
+    page.on("request", lambda request: reads.append(request) if STATE.search(request.url) else None)
+    return reads
+
+
+def hold_state(page) -> list:
+    """Each state answer, as the server gives it when asked, held until let_go."""
+    held = []
+    page.route(STATE, lambda route: held.append((route, route.fetch())))
+    return held
+
+
+def let_go(page, held: list) -> None:
+    """The held answers sent, and those asked for after them answered as usual."""
+    page.unroute(STATE)
+    for route, response in held:
+        route.fulfill(response=response)
+
+
+def expect_profile(page, called: str, *, series: bool = True) -> None:
+    """The profile's form open, offering the series the state lists to test it on."""
+    expect(page.get_by_label("Name", exact=True)).to_have_value(called)
+    listed = page.get_by_label("Test title").get_by_role("option", name="Harbor Lights")
+    expect(listed).to_have_count(1 if series else 0)
+
+
+def go(page, route: str) -> None:
+    page.evaluate("route => { location.hash = `#/${route}`; }", route)
+
+
+@OPENED_DIRECTLY
+def test_opening_a_profile_directly_reads_the_state_once(downstream, tmp_path, page, route, called):
+    reads, held = state_reads(page), hold_state(page)
+    with page.expect_response("**/api/profiles/preview"):  # asked for after the state
+        server_with_tracks(downstream, tmp_path, page, route, active=True)
+    _until_route(page, lambda: bool(held))
+    expect(page.get_by_label("Name", exact=True)).to_have_count(0)
+    let_go(page, held)
+    expect_profile(page, called)
+    assert len(reads) == 1
+
+
+@OPENED_DIRECTLY
+def test_a_profile_opens_when_the_state_cannot_be_read(downstream, tmp_path, page, route, called):
+    reads = state_reads(page)
+    page.route(STATE, lambda route: route.fulfill(status=502, content_type="text/plain", body="Restarting"))
+    server_with_tracks(downstream, tmp_path, page, route, active=True)
+    expect_profile(page, called, series=False)
+    assert len(reads) == 1
+
+
+def test_try_again_on_a_profile_reads_the_state_once_more(downstream, tmp_path, page):
+    reads = state_reads(page)
+    for path in (STATE, UI_CONFIG):
+        page.route(path, lambda route: route.fulfill(status=502, content_type="text/plain", body="Restarting"))
+    server_with_tracks(downstream, tmp_path, page, SAVED, active=True)
+    expect(page.get_by_role("heading", name="Can’t Load Download Profiles")).to_be_visible()
+    assert len(reads) == 1
+    page.unroute(STATE)
+    page.unroute(UI_CONFIG)
+    page.get_by_role("button", name="Try Again").click()
+    expect_profile(page, "1080p Balanced")
+    assert len(reads) == 2
+
+
+def test_a_profile_opened_in_the_app_is_saved_while_the_state_is_read_again(downstream, tmp_path, page):
+    """The state the app already has is enough to open the form, and the older answer doesn't undo the save."""
+    server = server_with_tracks(downstream, tmp_path, page, "settings/profiles", active=True)
+    saved = page.get_by_role("region", name="Saved Profiles")
+    expect(saved.get_by_role("link", name="1080p Balanced")).to_be_visible()
+    held = hold_state(page)
+    saved.get_by_role("link", name="1080p Balanced").click()
+    expect_profile(page, "1080p Balanced")
+    _until_route(page, lambda: bool(held))
+    page.get_by_label("Name", exact=True).fill("TV")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(saved.get_by_role("link", name="TV", exact=True)).to_be_visible()
+    with page.expect_response(STATE):
+        let_go(page, held)
+    saved.get_by_role("link", name="TV", exact=True).click()
+    expect_profile(page, "TV")
+    assert server.config()["quality_ladders"][3]["name"] == "TV"
+
+
+def test_a_profile_left_during_the_first_read_keeps_what_was_saved_meanwhile(downstream, tmp_path, page):
+    reads, held = state_reads(page), hold_state(page)
+    server = server_with_tracks(downstream, tmp_path, page, SAVED, active=True)
+    _until_route(page, lambda: bool(held))
+    go(page, "settings/automation")
+    late = page.get_by_label("Late Warning (hours)")
+    late.fill("37")
+    page.get_by_role("button", name="Save", exact=True).click()
+    wait_until(lambda: server.config()["settings"].get("late_warning_hours") == 37)
+    with page.expect_response(UI_CONFIG):
+        go(page, SAVED)
+    assert len(reads) == 1
+    let_go(page, held)
+    expect_profile(page, "1080p Balanced")
+    page.get_by_label("Name", exact=True).fill("TV")
+    page.get_by_role("button", name="Save", exact=True).click()  # refused if the form held the settings from before
+    expect(page.get_by_role("region", name="Saved Profiles").get_by_role("link", name="TV", exact=True)).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    go(page, "settings/automation")
+    expect(late).to_have_value("37")
+
+
+def test_reload_after_a_profile_conflict_reads_the_state_again_once(downstream, tmp_path, page):
+    server = server_with_tracks(downstream, tmp_path, page, SAVED, active=True)
+    expect_profile(page, "1080p Balanced")
+    ladders = server.config()["quality_ladders"]
+    ladders[3]["name"] = "Bedroom"
+    assert save_config(page, server.url, {"quality_ladders": ladders}).ok  # another tab
+    page.get_by_label("Name", exact=True).fill("TV")
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(on_screen(page, "Not Saved")).to_be_visible()
+    reads = state_reads(page)
+    page.get_by_role("button", name="Reload").click()
+    expect_profile(page, "Bedroom")
+    assert len(reads) == 1
+
+
+def test_a_session_that_ends_during_the_read_opens_the_profile_after_sign_in(downstream, tmp_path, page):
+    reads, held, configs, cancelled = state_reads(page), hold_state(page), [], []
+    page.on("requestfailed", lambda request: cancelled.append(request) if STATE.search(request.url) else None)
+    page.route(UI_CONFIG, lambda route: configs.append(route))
+    server_with_tracks(downstream, tmp_path, page, SAVED, active=True)
+    _until_route(page, lambda: bool(held and configs))
+    page.context.clear_cookies()
+    configs[0].continue_()
+    expect(page.get_by_role("heading", name="Session expired")).to_be_visible()
+    _until_route(page, lambda: len(cancelled) == len(reads))
+    page.unroute(UI_CONFIG)
+    page.unroute(STATE)
+    before = len(reads)
+    page.get_by_label("Password").fill(PASSWORD)
+    page.get_by_role("button", name="Sign In").click()
+    expect_profile(page, "1080p Balanced")
+    assert (before, len(reads)) == (1, 2)
+
+
+def test_a_profile_opens_in_the_session_that_replaced_the_one_reading(downstream, tmp_path, page):
+    reads, held = state_reads(page), hold_state(page)
+    server_with_tracks(downstream, tmp_path, page, SAVED, active=True)
+    _until_route(page, lambda: bool(held))
+
+    def signed_in_again(route) -> None:  # in another tab: the session's end is how the page tells two apart
+        session = route.fetch().json()
+        route.fulfill(json={**session, "expires": (session["expires"] or 0) + 60})
+
+    page.route("**/api/session", signed_in_again)
+    page.unroute(STATE)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect_profile(page, "1080p Balanced")
+    assert len(reads) == 2 and reads[0].failure
+
+
+def test_a_profile_opened_while_a_backup_is_restored_lists_its_series(downstream, tmp_path, page):
+    """Whether the restore lets the first read finish or cancels it and asks again."""
+    reads, held, restores = state_reads(page), hold_state(page), []
+    server = server_with_tracks(downstream, tmp_path, page, "settings/maintenance", active=True)
+    backup = tmp_path / "backup.yaml"
+    backup.write_text(server.web.backup_text({**configured(tmp_path), **templates()}))
+    page.route("**/api/restore", lambda route: restores.append((route, route.fetch())))
+    page.get_by_role("button", name="Restore From Backup").click()
+    sheet = page.get_by_role("dialog")
+    with page.expect_file_chooser() as chooser:
+        sheet.get_by_role("button", name="Choose File").click()
+    chooser.value.set_files(backup)
+    sheet.get_by_label("Password").fill(PASSWORD)
+    sheet.get_by_role("button", name="Restore").click()
+    _until_route(page, lambda: bool(restores and held))
+    with page.expect_response("**/api/profiles/preview"):
+        go(page, SAVED)
+    _until_route(page, lambda: len(held) == len(reads))
+    page.unroute(STATE)  # a read asked for once the restore ends is answered as usual
+    route, response = restores[0]
+    with page.expect_response("**/api/restore"):
+        route.fulfill(response=response)
+    let_go(page, held)
+    expect_profile(page, "1080p Balanced")
+
+
+def test_a_profile_that_no_longer_exists_leads_to_the_list_after_one_read(downstream, tmp_path, page):
+    reads, held = state_reads(page), hold_state(page)
+    with page.expect_response("**/api/profiles/preview"):
+        server = server_with_tracks(downstream, tmp_path, page, "settings/profiles/99", active=True)
+    _until_route(page, lambda: bool(held))
+    assert len(reads) == 1
+    let_go(page, held)
+    expect(page).to_have_url(f"{server.url}/#/settings/profiles")
+    expect(page.get_by_role("region", name="Saved Profiles").get_by_role("link", name="1080p Balanced")).to_be_visible()
 
 
 def test_legacy_conversion_stays_in_quality_until_saved(downstream, tmp_path, page):
