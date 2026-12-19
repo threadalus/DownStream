@@ -11614,6 +11614,205 @@ def test_upgrades_never_says_a_check_ended_without_what_it_found(tmp_path, monke
     assert listed()["scan"]["running"]  # one started while the list was read: the page keeps reading
 
 
+class UpgradeReads:
+    """GET /api/upgrades and the real start and end of a check, with Sonarr, Radarr and the services left out.
+
+    `steps` is what the route read, `during` runs a function at one of them. Before any check the list holds episode 1,
+    with 2 errors. Each check that gets an answer finds the next episode instead."""
+
+    BEFORE = "2026-12-17T00:00:00+00:00"
+
+    def __init__(self, web, monkeypatch):
+        self.web, self.monkeypatch = web, monkeypatch
+        self.steps, self.during, self.checking = [], {}, False
+        self.outcome, self.episode = "clean", 1
+        web.write_atomic(
+            web.UPGRADES_FILE,
+            json.dumps({"checked": self.BEFORE, "items": [self.find()], "stopped": False}),
+        )
+        web.upgrade_errors = 2
+        read, self.scan = web.read_json, web.scan_upgrades
+
+        def read_results(path, *args, **kwargs):
+            if path != web.UPGRADES_FILE or self.checking:  # the check reads this file too
+                return read(path, *args, **kwargs)
+            self.step("state")
+            last = read(path, *args, **kwargs)
+            self.step("results")
+            return last
+
+        async def read_movies(**_):
+            self.step("movies")
+
+        self.shelf = SimpleNamespace(read=read_movies, wake=threading.Event(), current=None)
+        monkeypatch.setattr(web, "read_json", read_results)
+        monkeypatch.setattr(web, "run_cards", lambda: self.step("cards") or [])
+        monkeypatch.setattr(
+            web, "files_now", lambda finds: self.step("sonarr") or {f["episodeId"]: f["episodeFileId"] for f in finds}
+        )
+        monkeypatch.setattr(web.movies, "radarr_setup", lambda coord: ("http://radarr.invalid", "key"))
+        monkeypatch.setattr(web.sonarr_sync, "read_file", lambda: {"series": {}})
+        monkeypatch.setattr(web, "upgrade_check_due", lambda now: set())
+        monkeypatch.setattr(web, "_scan_episode_upgrades", self.scan_episodes)
+        monkeypatch.setattr(web, "_scan_movie_upgrades", lambda *_: ([], set(), set()))
+
+    def find(self):
+        return {"tvdbId": 1, "sxxeyy": "S01E01", "episodeId": self.episode, "episodeFileId": 7}
+
+    def step(self, name):
+        assert len(self.steps) < 50, "the request keeps reading"
+        self.steps.append(name)
+        self.during.get(name, lambda: None)()
+
+    def scan_episodes(self, *_):
+        if self.outcome != "clean":
+            self.web.upgrade_scan["errors"] += 1
+        if self.outcome == "failed":
+            return None
+        if self.outcome == "raised":
+            raise RuntimeError("the check broke")
+        if self.outcome == "stopped":
+            asyncio.run(self.web.upgrades_action(SimpleNamespace(match_info={"action": "stop"})))
+        self.episode += 1
+        return self.web._EpisodeUpgrades({1}, [self.find()], set(), {}, False)
+
+    def check(self, start):
+        """A whole check, from the click or the schedule that starts it until it is over."""
+        over = threading.Event()
+
+        def scan(only=None):
+            try:
+                return self.scan(only)
+            except RuntimeError:
+                return False
+            finally:
+                over.set()
+
+        click = SimpleNamespace(match_info={"action": "check"}, can_read_body=False)
+        starts = {
+            "clicked": lambda: asyncio.run(self.web.upgrades_action(click)),
+            "scheduled": lambda: self.web.run_scheduled_upgrades(None),
+        }
+        self.monkeypatch.setattr(self.web, "scan_upgrades", scan)
+        self.checking = True
+        starter = threading.Thread(target=starts[start])
+        starter.start()
+        starter.join(5)
+        assert over.wait(5) and not self.web.upgrade_scan["running"]
+        self.checking = False
+
+    def once(self, start):
+        """That check, for the first time a step is reached only."""
+        left = [start]
+        return lambda: self.check(left.pop()) if left else None
+
+    def request(self):
+        return SimpleNamespace(query={}, app={self.web.catalogue.SHELVES: {"movies": self.shelf}})
+
+    def listed(self):
+        answer = json.loads(asyncio.run(self.web.upgrades(self.request())).text)
+        return {
+            "running": answer["scan"]["running"],
+            "episodes": [i["episodeId"] for i in answer["items"]],
+            "new date": answer["checked"] != self.BEFORE,
+            "errors": answer["errors"],
+            "stopped": answer["stopped"],
+        }
+
+
+@pytest.mark.parametrize("start", ["clicked", "scheduled"])
+@pytest.mark.parametrize("step", ["state", "results", "sonarr", "movies"])
+def test_upgrades_lists_what_a_check_inside_the_read_found(tmp_path, monkeypatch, step, start):
+    # #483: a check that another tab or the schedule started and ended while the list was read went unseen: the reply
+    # said no check runs, with the list from before it, and the page stopped reading
+    reads = UpgradeReads(reloaded_web(tmp_path, monkeypatch), monkeypatch)
+    reads.during[step] = reads.once(start)
+    assert reads.listed() == {"running": False, "episodes": [2], "new date": True, "errors": 0, "stopped": False}
+
+
+@pytest.mark.parametrize("start", ["clicked", "scheduled"])
+@pytest.mark.parametrize(
+    ("outcome", "episodes", "stopped"),
+    [("stopped", [2], True), ("failed", [1], False), ("raised", [1], False)],
+)
+def test_upgrades_gives_the_errors_and_stop_of_the_check_it_lists(
+    tmp_path, monkeypatch, outcome, episodes, stopped, start
+):
+    reads = UpgradeReads(reloaded_web(tmp_path, monkeypatch), monkeypatch)
+    reads.outcome, reads.during["sonarr"] = outcome, reads.once(start)
+    # a check that ended early never dates the list, and one without an answer keeps the last finds
+    assert reads.listed() == {
+        "running": False,
+        "episodes": episodes,
+        "new date": False,
+        "errors": 1,
+        "stopped": stopped,
+    }
+
+
+@pytest.mark.parametrize("step", ["state", "results", "sonarr", "movies"])
+def test_upgrades_reads_twice_at_most_when_check_follows_check(tmp_path, monkeypatch, step):
+    reads = UpgradeReads(reloaded_web(tmp_path, monkeypatch), monkeypatch)
+    reads.during[step] = lambda: reads.check("scheduled")
+    assert reads.listed()["running"]  # a check ended during the second read too: the page reads again
+    assert reads.steps.count("results") == 2
+    reads.during.clear()
+    assert reads.listed() == {"running": False, "episodes": [3], "new date": True, "errors": 0, "stopped": False}
+
+
+def test_upgrades_reads_everything_once_without_a_check(tmp_path, monkeypatch):
+    reads = UpgradeReads(reloaded_web(tmp_path, monkeypatch), monkeypatch)
+    once = ["state", "results", "cards", "sonarr", "movies"]
+    before = {"running": False, "episodes": [1], "new date": False, "errors": 2, "stopped": False}
+    assert reads.listed() == before and reads.steps == once
+    reads.check("clicked")  # over before the next request: nothing to read again
+    reads.steps.clear()
+    assert reads.listed()["episodes"] == [2] and reads.steps == once
+
+
+@pytest.mark.parametrize("cancels", [False, True], ids=["as DownStream runs", "server cancels it"])
+async def test_upgrades_ends_its_read_when_the_page_has_gone(tmp_path, monkeypatch, cancels):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    reads = UpgradeReads(web, monkeypatch)
+    asked, gone, checked = threading.Event(), threading.Event(), threading.Event()
+    left, ended = asyncio.Event(), asyncio.Event()
+
+    def check_once_the_page_has_gone():
+        asked.set()
+        assert gone.wait(5)
+        reads.check("scheduled")
+        checked.set()
+
+    async def route(request):
+        try:
+            return await web.upgrades(request)
+        finally:
+            ended.set()
+
+    app = web.web.Application()
+    app[web.catalogue.SHELVES] = {"movies": reads.shelf}
+    app.router.add_get("/api/upgrades", route)
+    reads.during["sonarr"] = check_once_the_page_has_gone
+    async with TestClient(TestServer(app)) as client:
+        connections = client.server.runner.server
+        connections.handler_cancellation = cancels  # the test server's default is True, web.run_app's False
+        lost = connections.connection_lost
+        monkeypatch.setattr(connections, "connection_lost", lambda *args: (lost(*args), left.set()))
+        page = asyncio.create_task(client.get("/api/upgrades"))
+        assert await asyncio.to_thread(asked.wait, 5)
+        page.cancel()
+        await asyncio.wait_for(left.wait(), 5)
+        gone.set()
+        await asyncio.wait_for(ended.wait(), 5)
+        assert await asyncio.to_thread(checked.wait, 5)
+        assert reads.steps.count("results") <= (1 if cancels else 2)
+        reads.during.clear()
+        answer = await (await client.get("/api/upgrades")).json()
+    assert not answer["scan"]["running"] and [i["episodeId"] for i in answer["items"]] == [reads.episode]
+
+
 @pytest.mark.parametrize(
     "keys",
     [(123,), ("123",), (123, "123"), ("123", 123)],

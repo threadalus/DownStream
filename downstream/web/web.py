@@ -13889,6 +13889,7 @@ upgrade_scan: dict = {
     "stop": False,
 }
 upgrade_errors = 0
+upgrade_checks = 0  # checks that ended, however they did: a reader compares it across its read (#483)
 upgrade_claim = (
     threading.Lock()
 )  # a check's running test and its claim as one step: the scheduled check runs in a worker thread
@@ -14762,7 +14763,7 @@ def _scan_movie_upgrades(
 
 def scan_upgrades(only: set | None = None) -> bool:
     """Keep each library's last findings when it is offline. Incomplete checks stay due."""
-    global upgrade_errors
+    global upgrade_errors, upgrade_checks
     upgrade_scan.update(running=True, done=0, total=0, series="", errors=0, stop=False)
     try:
         now = datetime.now(timezone.utc)
@@ -14849,6 +14850,7 @@ def scan_upgrades(only: set | None = None) -> bool:
         return not incomplete
     finally:
         upgrade_errors = upgrade_scan["errors"]
+        upgrade_checks += 1  # before it is said to be over: who sees no check running sees this one counted
         upgrade_scan.update(running=False, series="")
 
 
@@ -15259,10 +15261,10 @@ async def _movie_upgrade_items(request: web.Request, stored: list[dict]) -> list
     return await _run_ui_sync(movies.upgrade_listing, coord, snapshot["movies"], stored, url)
 
 
-async def upgrades(request):
+async def upgrades(request, again=False):
     """Show the last completed check and the progress of any current check."""
     _reject_sonarr_selector(request.query)
-    scan, errors = dict(upgrade_scan), upgrade_errors
+    checks, scan, errors = upgrade_checks, dict(upgrade_scan), upgrade_errors
     last = await asyncio.to_thread(read_json, UPGRADES_FILE, {})
     cards = await asyncio.to_thread(run_cards)
     # replaced since the check that found it (its own date when a service failed, else its series' on its own, else the
@@ -15313,8 +15315,11 @@ async def upgrades(request):
             }
         )
     items.extend(await _movie_upgrade_items(request, last.get("items") or []))
-    if upgrade_scan["running"]:  # and one started since is said, else the page would stop reading
-        scan = dict(upgrade_scan)
+    if upgrade_checks != checks and not again:  # one ended during the read: the list may be from before it
+        return await upgrades(request, again=True)
+    # and one started since is said, else the page would stop reading; so is one that ended during the second read
+    if upgrade_scan["running"] or upgrade_checks != checks:
+        scan = {**upgrade_scan, "running": True}
     return web.json_response(
         {
             "scan": {
