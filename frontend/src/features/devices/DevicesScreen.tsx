@@ -308,12 +308,10 @@ export function DevicesScreen() {
   }, []);
 
   const fetchCdm = useCallback(async () => {
-    const [answer, routeAns] = await Promise.all([
-      runtime.http
-        .request<CdmPayload>('/api/cdm')
-        .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))),
-      runtime.http.request<CdmRoutesPayload>('/api/cdm/routes').catch(() => null),
-    ]);
+    // It has the routes too: asking /api/cdm/routes as well reads every device and service twice (#570).
+    const answer = await runtime.http
+      .request<CdmPayload>('/api/cdm')
+      .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     if (!isMounted()) {
       return;
     }
@@ -323,7 +321,7 @@ export function DevicesScreen() {
     }
     dataRef.current = answer;
     setData(answer);
-    setRoutesOverlay(routeAns);
+    setRoutesOverlay(null);
   }, [isMounted, runtime.http]);
 
   const load = useCallback(async () => {
@@ -333,23 +331,20 @@ export function DevicesScreen() {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      runtime.http
-        .request<CdmPayload>('/api/cdm')
-        .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))),
-      runtime.http.request<CdmRoutesPayload>('/api/cdm/routes').catch(() => null),
-    ]).then(([answer, routeAns]) => {
-      if (!active || !isMounted()) {
-        return;
-      }
-      if (answer instanceof Error) {
-        setLoadError(answer.message);
-        return;
-      }
-      dataRef.current = answer;
-      setData(answer);
-      setRoutesOverlay(routeAns);
-    });
+    void runtime.http
+      .request<CdmPayload>('/api/cdm')
+      .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
+      .then((answer) => {
+        if (!active || !isMounted()) {
+          return;
+        }
+        if (answer instanceof Error) {
+          setLoadError(answer.message);
+          return;
+        }
+        dataRef.current = answer;
+        setData(answer);
+      });
     return () => {
       active = false;
     };
