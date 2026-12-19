@@ -19,6 +19,7 @@ import pytest
 from downstream.downloader.core.api import download_manager, job_channel
 from downstream.downloader.core.api.download_manager import DownloadJob, DownloadQueueManager, JobStatus
 from downstream.downloader.core.api.job_channel import JOB_DIR_PREFIX
+from downstream.downloader.core.remote_protocol import APIErrorCode, ClientErrorKind
 
 pytestmark = pytest.mark.unit
 
@@ -642,6 +643,140 @@ def test_perform_download_keeps_a_safe_system_exit_reason(
 
     assert exc_info.value.error_code is APIErrorCode.DOWNLOAD_ERROR
     assert exc_info.value.message == expected
+
+
+def relayed_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str, kind: Any) -> Any:
+    """The APIError of a job whose run printed a title heading and then met this RemoteError."""
+    import click
+
+    import downstream.downloader.commands.dl as dl_module
+    from downstream.downloader.core.api import download_manager
+    from downstream.downloader.core.api.errors import APIError
+    from downstream.downloader.core.remote_service import RemoteError
+    from downstream.downloader.core.services import Services
+
+    class FakeDl:
+        cli = dl_module.dl.cli
+
+        def __init__(self, ctx: click.Context, **kwargs: object) -> None:
+            pass
+
+        def result(self, **kwargs: object) -> None:
+            print("──── Show S01E01 ────")
+            raise RemoteError(message, kind)
+
+    class FakeService:
+        cli = click.Command("svc", callback=lambda title: object())
+
+    monkeypatch.setattr(dl_module, "dl", FakeDl)
+    monkeypatch.setattr(Services, "get_path", staticmethod(lambda service: tmp_path))
+    monkeypatch.setattr(Services, "load", staticmethod(lambda service: FakeService))
+
+    with pytest.raises(APIError) as raised:
+        download_manager.perform_download("job-1", "EXAMPLE", "t1", {})
+    return raised.value
+
+
+@pytest.mark.parametrize("code", list(APIErrorCode))
+def test_a_relayed_failure_keeps_the_code_and_message_of_the_remote_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: APIErrorCode
+) -> None:
+    message = f"Server error [{code.value}]: the remote reason (ref 1a2b3c)"
+    error = relayed_failure(tmp_path, monkeypatch, message, code.value)  # a plain string, as JSON gives it
+    assert (error.error_code, error.message) == (code, message)
+
+
+@pytest.mark.parametrize(
+    ("kind", "message", "code"),
+    [
+        (ClientErrorKind.CONNECT, "Could not connect to remote server at https://tv.example:8786", "NETWORK_ERROR"),
+        (ClientErrorKind.TIMEOUT, "Request to remote server timed out after 120s", "NETWORK_ERROR"),
+        (ClientErrorKind.TUNNEL_CLOSED, "The tunnel to the server closed", "NETWORK_ERROR"),
+        (ClientErrorKind.GRANTS_CHANGED, "The new remote session licenses differently", "DOWNLOAD_ERROR"),
+        (ClientErrorKind.UNKNOWN, "Server error [UNKNOWN]: the remote reason", "DOWNLOAD_ERROR"),
+        ("TEAPOT", "Server error [TEAPOT]: the remote reason", "DOWNLOAD_ERROR"),
+        (None, "Server error [None]: the remote reason", "DOWNLOAD_ERROR"),
+        (["AUTH_FAILED"], "Server error: the remote reason", "DOWNLOAD_ERROR"),
+    ],
+)
+def test_a_relayed_failure_without_an_api_code_gets_the_nearest_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Any, message: str, code: str
+) -> None:
+    error = relayed_failure(tmp_path, monkeypatch, message, kind)
+    assert (error.error_code.value, error.message) == (code, message)
+
+
+def test_a_relayed_failure_with_an_empty_reason_still_says_something(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = relayed_failure(tmp_path, monkeypatch, "Server error [GEOFENCE]: ", "GEOFENCE")
+    assert (error.error_code, error.message) == (APIErrorCode.GEOFENCE, "Server error [GEOFENCE]: ")
+
+
+@pytest.mark.parametrize(
+    ("reason", "code", "message"),
+    [
+        ("wrong code", "AUTH_FAILED", "Authentication failed: wrong code"),
+        ("Invalid password", "AUTH_FAILED", "Authentication failed: Invalid password"),
+        ("Blocked in your region", "GEOFENCE", "Content not available in your region: Blocked in your region"),
+        ("Connection reset by peer", "NETWORK_ERROR", "Network error occurred: Connection reset by peer"),
+        ("The proxy refused", "INVALID_PROXY", "The proxy for this session failed: The proxy refused"),
+        ("Too many requests", "RATE_LIMITED", "Rate limit exceeded: Too many requests"),
+    ],
+)
+def test_a_failed_remote_login_gets_the_code_its_words_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, code: str, message: str
+) -> None:
+    error = relayed_failure(tmp_path, monkeypatch, f"Remote auth failed: {reason}", ClientErrorKind.AUTH)
+    assert (error.error_code.value, error.message) == (code, message)
+
+
+@pytest.mark.parametrize("kind", ["DRM_ERROR", "FILTERS_REJECTED", "TEAPOT", ClientErrorKind.AUTH])
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "https://user:ZQXWVK@cdn.example/a.mpd",
+        "https://cdn.example/a.mpd?Policy=ZQXWVK&Signature=ZQXWVK&Key-Pair-Id=ZQXWVK",
+        "/v/seg.m4s?sig=ZQXWVK",
+        "password=ZQXWVK",
+        "api_key=ZQXWVK",
+        "X-Api-Key: ZQXWVK",
+        "Authorization: Bearer ZQXWVK",
+        "Cookie: sid=ZQXWVK; other=ZQXWVK",
+        "token=ZQX\r\nWVK",
+        "https://cdn.example/a.mpd?Signature=ZQX\nWVK&Policy=ZQX\nWVK",
+        "Cookie: sid=ZQX\nWVK",
+        "token%3DZQXWVK",
+        "password=ZQX%20WVK",
+        "token%3DZQX%0AWVK",
+        "Cookie%3A%20sid%3DZQXWVK",
+        "https%3A%2F%2Fuser%3AZQXWVK%40cdn.example%2Fa.mpd",
+        "https%3A%2F%2Fcdn.example%2Fa.mpd%3FSignature%3DZQXWVK%26Policy%3DZQXWVK",
+    ],
+)
+def test_a_relayed_failure_masks_the_secrets_of_the_remote_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leak: str, kind: str
+) -> None:
+    import traceback
+
+    error = relayed_failure(tmp_path, monkeypatch, f"Refused by the service: {leak}", kind)
+    shown = "".join(traceback.format_exception(error))  # the job keeps the traceback too
+    assert "Refused by the service: " in error.message
+    for text in (error.message, shown):
+        assert "ZQX" not in text and "WVK" not in text
+
+
+def test_a_long_relayed_message_of_many_lines_keeps_its_reason_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = "\n".join(f"line {n} of the page 100%" for n in range(20_000))
+    error = relayed_failure(
+        tmp_path, monkeypatch, f"Server error [GEOFENCE]: {page}%0A%1B[31m token=EXAMPLE", "GEOFENCE"
+    )
+    assert error.error_code is APIErrorCode.GEOFENCE
+    assert error.message.startswith("Server error [GEOFENCE]: line 0 of the page 100%")
+    assert error.message.endswith("token=***")
+    assert error.message.isprintable()
 
 
 def test_worker_relays_a_prompt_and_reads_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
