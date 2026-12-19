@@ -356,7 +356,14 @@ def test_the_fetch_helper_reports_no_refusal_once_a_combo_was_accepted(sdr: str)
 @pytest.mark.parametrize("flag", ["range_fallback", "best_available"])
 @pytest.mark.parametrize(
     "wanted, failing",
-    [("DV", "DV"), ("DV", "every"), ("HYBRID", "HDR10"), ("HYBRID", "DV"), ("HYBRID", "every")],
+    [
+        ("DV", "DV"),
+        ("DV", "every"),
+        ("HYBRID", "HDR10"),
+        ("HYBRID", "HDR10, not VIVID"),
+        ("HYBRID", "DV"),
+        ("HYBRID", "every"),
+    ],
 )
 @pytest.mark.parametrize(
     "reason",
@@ -367,9 +374,9 @@ def test_the_fetch_helper_reports_a_failure_that_says_nothing_about_the_title(
     reason: str, wanted: str, failing: str, flag: str
 ) -> None:
     def fetch(title: Any, codec: Any, range_: Video.Range) -> Tracks:
-        if range_ == Video.Range.VIVID:
+        if range_ == Video.Range.VIVID and failing != "HDR10, not VIVID":
             raise ValueError("no VIVID")
-        if failing in ("every", range_.name):
+        if failing == "every" or failing.split(",")[0] == range_.name:
             raise ValueError(reason)
         return Tracks(video(range_.name, range_))
 

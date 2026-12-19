@@ -25,7 +25,7 @@ from downstream.downloader.core.api import (
     session_store,
 )
 from downstream.downloader.core.api.auth_policy import api_key_authentication
-from downstream.downloader.core.api.errors import EngineError
+from downstream.downloader.core.api.errors import EngineError, listing_error
 from downstream.downloader.core.api.job_channel import JobPayload, WorkerResult
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.cacher import Cacher
@@ -350,6 +350,7 @@ def failed(route: SimpleNamespace, wanted: list[str], adapter: type[StandIn]) ->
 
 
 def codes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    assert len({row["episode"] for row in rows}) == len(rows)
     return {row["episode"]: row["error_code"] for row in rows}
 
 
@@ -395,7 +396,7 @@ def test_a_mixed_batch_says_why_each_episode_failed(route: SimpleNamespace, adap
     adapter.episodes = 4
     adapter.failing = {2: no_manifest, 3: amazon_refusal, 4: signed_out}
     found = route.engine.catalogue.list_tracks(adapter.tag, "show", wanted=["S01E01-S01E04"], options=route.extra).raw
-    assert numbers(found["episodes"]) == [1]
+    assert [ep["title"]["number"] for ep in found["episodes"]] == [1]
     assert found["unavailable_episodes"] == ["S1E02", "S1E03", "S1E04"]
     assert codes(found["unavailable_reasons"]) == {
         "S1E02": "NO_CONTENT",
@@ -578,6 +579,40 @@ def worker(raw: dict[str, Any] | EngineError) -> SyncEngine:
 def part(number: int, height: int = 1080, **title: Any) -> dict[str, Any]:
     video = [{"height": height, "codec": "AVC", "range": "SDR"}]
     return {"title": {"season": 1, "number": number, **title}, "video": video}
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+@pytest.mark.parametrize(
+    "odd",
+    [
+        "S1E02",
+        [None],
+        [{}],
+        [{"episode": "S1E02", "message": "no code"}],
+        [{"episode": None, "error_code": "AUTH_FAILED", "message": ""}],
+        [{"episode": "two", "error_code": "AUTH_FAILED", "message": ""}],
+        7,
+    ],
+    ids=repr,
+)
+def test_a_malformed_reason_never_stops_an_upgrade_check(library: SimpleNamespace, odd: Any) -> None:
+    good = {"episode": "S1E04", "error_code": "AUTH_FAILED", "message": SIGNED_OUT}
+    reasons = [*odd, good] if isinstance(odd, list) else odd
+    names = ["S1E02", "S1E04"]
+    after = library.check(
+        worker({"episodes": [part(1), part(3)], "unavailable_episodes": names, "unavailable_reasons": reasons})
+    )
+    assert after.found == [1, 3]
+    assert after.absent == ([2] if isinstance(odd, list) else [2, 4])  # without a reason: as from an older worker
+
+
+def test_a_remapped_listing_error_keeps_its_wait_and_its_proxy_refusal() -> None:
+    error = EngineError(
+        APIErrorCode.SERVICE_ERROR, "slow down", {"remote_code": "RATE_LIMITED"}, retry_after=9, proxy_refused=True
+    )
+    found = listing_error(error)
+    assert (found.code, found.http_status, found.retryable) == (APIErrorCode.RATE_LIMITED, 429, True)
+    assert (found.retry_after, found.proxy_refused) == (9, True)
 
 
 @pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)

@@ -300,7 +300,14 @@ def listing_error(exc: BaseException, context: dict[str, Any] | None = None) -> 
         code = APIErrorCode.NO_CONTENT
     if code is error.code:
         return error
-    return APIError(code, error.message, error.details, retryable=code in RETRYABLE)
+    return APIError(
+        code,
+        error.message,
+        error.details,
+        retryable=code in RETRYABLE,
+        retry_after=error.retry_after,
+        proxy_refused=error.proxy_refused,
+    )
 
 
 def handle_api_exception(

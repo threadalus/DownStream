@@ -459,6 +459,8 @@ class Service(TitleSource):
                     try:
                         hdr_tracks = fetch_fn(title, codec=codec_val, range_=Video.Range.HDR10)
                     except (ValueError, SystemExit) as e:
+                        if not lacks(e):
+                            raise
                         hdr_error, hdr_tracks = e, Tracks()
                     if not any(v.range in HYBRID_BASE_RANGES for v in hdr_tracks.videos):
                         try:
@@ -473,7 +475,7 @@ class Service(TitleSource):
                                 merge(hdr_tracks)
                             hdr_error, hdr_tracks = None, vivid_tracks
                     if hdr_error:
-                        if self.track_request.best_available and lacks(hdr_error):
+                        if self.track_request.best_available:
                             self.log.warning(f" - HDR10 not available for HYBRID, skipping ({hdr_error})")
                             skipped.append(hdr_error)
                             continue

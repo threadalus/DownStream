@@ -14249,7 +14249,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
             # unless judged elsewhere (#572); --generate-dv either way, as an outage can't tell it
             here = {sonarr_sync.ladder_stamp(ladder, show, config, dv) for dv in (False, True)} | {None}
             elsewhere.update(w[3]["id"] for w in missed.values() if judged.get(str(w[3]["id"])) not in here)
-            print(f"Upgrades: {serie['title']} {', '.join(missed)}: {why}", flush=True)
+            print(f"Upgrades: {serie['title']} {', '.join(missed)}: {no_credentials(why)}", flush=True)
 
         ask: dict[tuple, list] = {}
         multi_ask: dict[tuple, list] = {}
