@@ -93,7 +93,6 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
   const [downloadError, setDownloadError] = useState('');
   const [tracksOpen, setTracksOpen] = useState(false);
   const [tracksEps, setTracksEps] = useState<SeriesEpisode[]>([]);
-  const [listingFailed, setListingFailed] = useState(false);
 
   const mountedRef = useRef(true);
   const episodesSeqRef = useRef(0);
@@ -213,18 +212,6 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
   }, [runtime, series.tvdbId]);
 
   useEffect(() => {
-    void qtRef.current.readListing().then(
-      (p) => {
-        if (mountedRef.current) {
-          qtRef.current.onProbeLoaded(p);
-        }
-      },
-      () => {
-        if (mountedRef.current) {
-          setListingFailed(true);
-        }
-      },
-    );
     fetchEpisodes();
     loadUpgrades();
   }, [fetchEpisodes, loadUpgrades]);
@@ -953,7 +940,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                 >
                   {allShownFolded ? 'Expand All' : 'Collapse All'}
                 </button>
-                {qt.unchecked.size || checking || qt.checked || listingFailed || qt.error ? (
+                {qt.unchecked.size || checking || qt.incomplete || qt.error ? (
                   <button
                     className="btn sm"
                     type="button"
@@ -971,10 +958,10 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                 ) : null}
               </div>
             </div>
-            {qt.checked && qt.error ? (
+            {qt.error ? (
               <p className="fnote bad" role="alert">
                 <Icon name="alert" />
-                {`Check Failed: ${qt.error}`}
+                {qt.checked ? `Check Failed: ${qt.error}` : qt.error}
               </p>
             ) : null}
             <div className="ep-filters" role="group" aria-label="Filter by status">

@@ -34,7 +34,7 @@ export function seasonLines(row: AvailabilityServiceRow) {
   return lines;
 }
 
-const states: Record<string, string> = {
+export const states: Record<string, string> = {
   needs_confirmation: 'Needs Confirmation',
   excluded: 'Excluded',
   check_incomplete: 'Check incomplete',

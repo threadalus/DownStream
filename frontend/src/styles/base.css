@@ -381,7 +381,7 @@ dialog[open]::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: reduce) { .bar.busy i { animation: none; width: 100%; opacity: 0.4; } }
 .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tb-acts { display: flex; align-items: center; gap: var(--s3); }
-.sec .n { margin-left: 3px; font-weight: 500; color: var(--label-2); } .sec .btn { align-self: center; } .sec h2:focus { outline: 0; } .sec > .sk { width: 120px; height: 20px; }
+.sec .n { margin-left: 3px; font-weight: 500; color: var(--label-2); } .sec .btn, .sec > .sec-acts { align-self: center; } .sec h2:focus { outline: 0; } .sec > .sk { width: 120px; height: 20px; }
 .inline-err { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s3) var(--s4); color: var(--bad); font-size: var(--t-foot); }
 .inline-err .ic { width: 16px; height: 16px; margin-top: 1px; }
 .mt { font-family: var(--mono); font-size: 0.92em; font-variant-numeric: tabular-nums; }

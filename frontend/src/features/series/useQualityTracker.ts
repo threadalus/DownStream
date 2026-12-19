@@ -5,7 +5,7 @@ import {
   type SeriesAvailabilityResult,
   type UpgradeCandidate,
 } from '../../ui/index';
-import { aired, missingQualSeasons } from './seriesHelpers';
+import { aired, isManaged, missingQualSeasons } from './seriesHelpers';
 import type { AvailabilityResponse, ProbeResult, SeriesConfigEntry, SeriesEpisode, SeriesItem } from './types';
 
 export interface QualityTrackerOptions {
@@ -22,13 +22,13 @@ export interface QualityTrackerHandle {
   refreshing: boolean;
   error: string;
   checking: ReadonlySet<number>;
-  /** Both saved answers have been read. */
+  /** Both saved answers have been read, or a check asked for here has stood in for the listing. */
   ready: boolean;
   /** The seasons no saved check settles. */
   unchecked: ReadonlySet<number>;
   /** The last check left something out: `unchecked` is not simply new. */
   incomplete: boolean;
-  /** A check asked for here has ended. */
+  /** A check was asked for here. */
   checked: boolean;
   check: () => void;
   readListing: () => Promise<ProbeResult | null>;
@@ -44,6 +44,7 @@ export function useQualityTracker({
   discover = false,
 }: QualityTrackerOptions): QualityTrackerHandle {
   const runtime = useAppRuntime();
+  const managed = isManaged(config);
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [cached, setCached] = useState<AvailabilityResponse | null>(null);
   const [refreshing, setRefreshing] = useState(true);
@@ -189,6 +190,29 @@ export function useQualityTracker({
     return runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`);
   }, [runtime, series.tvdbId]);
 
+  // The series page reads its listing itself, in turn with its own check.
+  useEffect(() => {
+    if (discover) {
+      return;
+    }
+    const before = probeRef.current;
+    const asked = lookupRef.current;
+    void (managed ? readListing() : Promise.resolve(null)).then(
+      (saved) => {
+        if (mountedRef.current) {
+          // A check asked for since may have answered first: its listing is the newer one.
+          setProbe((now) => (now === before ? saved : now));
+          setProbeLoaded(true);
+        }
+      },
+      (cause: unknown) => {
+        if (mountedRef.current && asked === lookupRef.current) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
+      },
+    );
+  }, [discover, managed, readListing]);
+
   const onProbeLoaded = useCallback((loadedProbe: ProbeResult | null) => {
     probeRef.current = loadedProbe;
     setProbe(loadedProbe);
@@ -216,10 +240,10 @@ export function useQualityTracker({
     [config, episodes, probe, cached, upgrades],
   );
 
-  const ready = probeLoaded && cached !== null;
+  const ready = (probeLoaded || checked) && cached !== null;
   const rows = (cached?.services ?? []).filter((row) => !row.excluded);
-  const failed = rows.some((row) => row.status === 'error' || row.status === 'needs_auth');
-  const searched = rows.length > 0 && !failed;
+  const failed = rows.filter((row) => row.eligibility === 'check_incomplete');
+  const searched = rows.length > 0 && !failed.length;
   const unchecked = useMemo(() => {
     if (!ready || !episodes) {
       return new Set<number>();
@@ -229,8 +253,14 @@ export function useQualityTracker({
       : searched
         ? []
         : episodes.filter((e) => e.seasonNumber > 0 && aired(e)).map((e) => e.seasonNumber);
-    return new Set(seasons.filter((n) => !listing.seasons.get(n)?.winner));
-  }, [ready, episodes, probe, searched, listing]);
+    const settled = (n: number) => {
+      const winner = listing.seasons.get(n)?.winner;
+      return winner && !cached.services.some(
+        (row) => (row.display_service || row.service) === winner && row.seasons?.[String(n)]?.quality_stale,
+      );
+    };
+    return new Set(seasons.filter((n) => !settled(n)));
+  }, [ready, episodes, probe, searched, listing, cached]);
 
   const refresh = (query?: string) => {
     setRefreshing(true);
@@ -249,23 +279,22 @@ export function useQualityTracker({
     checking,
     ready,
     unchecked,
-    incomplete: checked || failed,
+    incomplete: checked || failed.length > 0,
     checked,
     check() {
-      setError('');
-      const asked =
-        config.service || config.sources?.length
-          ? fetchQualities([], !unchecked.size).catch((cause: unknown) => {
-              if (mountedRef.current) {
-                setError(cause instanceof Error ? cause.message : String(cause));
-              }
-            })
-          : refresh('?refresh=1');
-      void asked.then(() => {
+      setChecked(true);
+      if (!config.service && !config.sources?.length) {
+        void refresh('?refresh=1');
+        return;
+      }
+      void fetchQualities([], !unchecked.size).catch((cause: unknown) => {
         if (mountedRef.current) {
-          setChecked(true);
+          setError(cause instanceof Error ? cause.message : String(cause));
         }
       });
+      // That asks for the match's listing alone. A failure saved for a service stands until it is asked again.
+      const again = failed.map((row) => row.service).join(',');
+      void refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
     },
     readListing,
     setUpgrades,
