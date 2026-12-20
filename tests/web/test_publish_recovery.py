@@ -471,6 +471,31 @@ def test_a_resumed_runs_complete_publish_that_failed_is_undone(make, monkeypatch
     world.assert_nothing_left()
 
 
+def test_a_resumed_runs_failed_publish_is_undone_when_its_item_was_stopped_meanwhile(make, monkeypatch):
+    """The item says it was stopped, so only the history of the run that published says its download failed."""
+    world = make()
+    put(world.out, OLD)
+    kill_at(world, "replace", "move-1")
+    world.boot()
+    world.batches = [job.id for job in world.sync.job_store().load()]
+    store, mark = world.sync.job_store(), world.sync._mark_published
+
+    def stopped_as_it_marks(journal, entries):
+        store.stop_child(world.batches[0], world.child().id)
+        return mark(journal, entries)
+
+    with monkeypatch.context() as patch:
+        fill_the_disk_at_the_mark(world, patch)
+        patch.setattr(world.sync, "_mark_published", stopped_as_it_marks)
+        world.run()
+    assert world.child().state == "stopped" and world.card("failed") and world.journals
+
+    world.restart()
+
+    assert world.contents() == OLD
+    world.assert_nothing_left(undelivered=1)
+
+
 @pytest.mark.parametrize("then", ["restart", "retry"])
 @pytest.mark.parametrize("history", ["cleared", "not saved"])
 @pytest.mark.parametrize("policy", ["replace", "refuse", "keep_both"])
