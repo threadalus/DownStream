@@ -521,6 +521,27 @@ paths:
                 type: object
                 additionalProperties: true
                 properties:
+                  unavailable_episodes:
+                    type: array
+                    items:
+                      type: string
+                    description: With several episodes, the ones that could not be listed, such as `S1E02`, or `S1E02.1` for
+                      a part
+                  unavailable_reasons:
+                    type: array
+                    description: Why, with one entry for each of `unavailable_episodes`. An older server does not send it.
+                    items:
+                      type: object
+                      properties:
+                        episode:
+                          type: string
+                          example: S1E02
+                        error_code:
+                          type: string
+                          example: AUTH_FAILED
+                          description: NO_CONTENT when the service lacks the episode. Any other code says nothing about that.
+                        message:
+                          type: string
                   cache:
                     type: object
                     additionalProperties:
@@ -553,8 +574,13 @@ paths:
                         description: Whether the job makes a hybrid of the video tracks
         '400':
           description: Invalid request, or the service refused the codec or range (FILTERS_REJECTED)
+        '404':
+          description: No matching episodes, or the service lacks every one of them (NO_CONTENT)
         '409':
           description: The server stops, so it ends or does not start the remote login of the request (SERVER_DRAINING)
+        default:
+          description: Nothing was listed for another reason, such as a failed sign-in (401, AUTH_FAILED), a region block
+            (403, GEOFENCE) or an outage (424, NETWORK_ERROR)
   /api/download:
     post:
       summary: Download a title

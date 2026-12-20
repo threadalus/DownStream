@@ -1,12 +1,13 @@
-"""A service that refuses the codec or range filters of a track listing (#288), by every way a listing is asked for."""
+"""A service that refuses the filters of a track listing (#288) or fails it (#608), by every way one is asked for."""
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import logging
 from collections.abc import Callable, Iterator
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,13 +25,14 @@ from downstream.downloader.core.api import (
     session_store,
 )
 from downstream.downloader.core.api.auth_policy import api_key_authentication
-from downstream.downloader.core.api.errors import EngineError
+from downstream.downloader.core.api.errors import EngineError, listing_error
 from downstream.downloader.core.api.job_channel import JobPayload, WorkerResult
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.cacher import Cacher
 from downstream.downloader.core.config import config
 from downstream.downloader.core.engine import EmbeddedEngine, EngineConfig, FakeEngine, RemoteWorkerEngine, TrackList
 from downstream.downloader.core.engine.sync_adapter import SyncEngine, get_default_loop_bridge
+from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.downloader.core.service import Service, TrackRequest
 from downstream.downloader.core.services import Services
 from downstream.downloader.core.title_source import TitleSource
@@ -51,11 +53,23 @@ OTHER_FAILURES = [
     Exception("Not available in your region"),
     ConnectionError("Connection refused"),
 ]
+SIGNED_OUT = (
+    "Stan authentication failed: session expired or access was denied; export current Australian account cookies"
+)
+FAILURES = {  # as adapters raise them: the same type as a missing manifest
+    "AUTH_FAILED": SIGNED_OUT,
+    "GEOFENCE": "Not available in your region",
+    "NETWORK_ERROR": "Stan network request failed or returned invalid JSON",
+}
 REFUSED_LADDER = {"AMZN": quality.EVERY_TRACK, "STAN": AV1_ONLY}
 
 
 def no_manifest() -> Exception:
     return ValueError("Amazon returned no DASH manifest")
+
+
+def signed_out() -> Exception:
+    return ValueError(SIGNED_OUT)
 
 
 def amazon_refusal() -> Exception:
@@ -74,7 +88,8 @@ class StandIn(TitleSource):
 
     drm_type = "Widevine"
     tag = "AMZN"
-    failing: dict[int, Callable[[], Exception]] = {}
+    failing: dict[int, Callable[[], BaseException]] = {}
+    episodes = 2
     asked: list[dict[str, Any]] = []
     get_tracks_for_variants = Service.get_tracks_for_variants
 
@@ -102,7 +117,8 @@ class StandIn(TitleSource):
         return None
 
     def get_titles(self) -> Series:
-        return Series([Episode(id_=f"ep-{n}", service=StandIn, title="Show", season=1, number=n) for n in (1, 2)])
+        numbers = range(1, self.episodes + 1)
+        return Series([Episode(id_=f"ep-{n}", service=StandIn, title="Show", season=1, number=n) for n in numbers])
 
     def content(self, title: Episode) -> Tracks:
         if failure := self.failing.get(getattr(title, "number", 1)):  # a film has none
@@ -316,13 +332,321 @@ def test_a_sign_in_region_or_network_failure_is_never_a_refusal(
     adapter.failing = {1: lambda: failure, 2: lambda: failure}
     assert refusal(route, BATCH, adapter).code != "FILTERS_REJECTED"
     adapter.asked.clear()
-    ask(route, BATCH, quality.EVERY_TRACK, adapter)
+    with pytest.raises(EngineError, match=str(failure)):
+        ask(route, BATCH, quality.EVERY_TRACK, adapter)
     assert len(adapter.asked) == 1
 
     adapter.failing = {2: lambda: failure}  # beside a refused episode: named apart from it
     mixed = refusal(route, BATCH, adapter)
     assert mixed.details["refused_episodes"] == ["S1E01"]
     assert mixed.details["unavailable_episodes"] == ["S1E02"]
+
+
+def failed(route: SimpleNamespace, wanted: list[str], adapter: type[StandIn]) -> EngineError:
+    """The error of one listing without filters."""
+    with pytest.raises(EngineError) as caught:
+        route.engine.catalogue.list_tracks(adapter.tag, "show", wanted=wanted, options=route.extra)
+    return caught.value
+
+
+def codes(rows: list[dict[str, Any]]) -> dict[str, str]:
+    assert len({row["episode"] for row in rows}) == len(rows)
+    return {row["episode"]: row["error_code"] for row in rows}
+
+
+@pytest.mark.parametrize("code", FAILURES)
+def test_a_batch_that_fails_for_one_reason_reports_it(
+    route: SimpleNamespace, adapter: type[StandIn], code: str
+) -> None:
+    adapter.failing = {n: lambda: ValueError(FAILURES[code]) for n in (1, 2)}
+    error = failed(route, BATCH, adapter)
+    alone = failed(route, ["S01E01"], adapter)
+    assert (error.code, error.http_status) == (code, EngineError.default_http_status(code))  # type: ignore[arg-type]
+    assert error.retryable is (code == "NETWORK_ERROR")
+    assert FAILURES[code] in error.message and FAILURES[code] in alone.message
+    assert error.details["unavailable_episodes"] == ["S1E01", "S1E02"]
+    assert codes(error.details["unavailable_reasons"]) == {"S1E01": code, "S1E02": code}
+
+    with pytest.raises(EngineError) as caught:  # with range_fallback, which a ladder sets
+        ask(route, BATCH, quality.EVERY_TRACK, adapter)
+    assert caught.value.code == code
+
+
+def test_a_batch_that_fails_for_several_reasons_reports_the_first_that_is_not_a_missing_episode(
+    route: SimpleNamespace, adapter: type[StandIn]
+) -> None:
+    adapter.episodes = 4
+    adapter.failing = {
+        1: no_manifest,
+        2: signed_out,
+        3: lambda: ConnectionError("Connection refused"),
+        4: lambda: SystemExit(1),
+    }
+    error = failed(route, ["S01E01-S01E04"], adapter)
+    assert error.code == "AUTH_FAILED" and SIGNED_OUT in error.message
+    assert codes(error.details["unavailable_reasons"]) == {
+        "S1E01": "NO_CONTENT",
+        "S1E02": "AUTH_FAILED",
+        "S1E03": "NETWORK_ERROR",
+        "S1E04": "SERVICE_ERROR",
+    }
+
+
+def test_a_mixed_batch_says_why_each_episode_failed(route: SimpleNamespace, adapter: type[StandIn]) -> None:
+    adapter.episodes = 4
+    adapter.failing = {2: no_manifest, 3: amazon_refusal, 4: signed_out}
+    found = route.engine.catalogue.list_tracks(adapter.tag, "show", wanted=["S01E01-S01E04"], options=route.extra).raw
+    assert [ep["title"]["number"] for ep in found["episodes"]] == [1]
+    assert found["unavailable_episodes"] == ["S1E02", "S1E03", "S1E04"]
+    assert codes(found["unavailable_reasons"]) == {
+        "S1E02": "NO_CONTENT",
+        "S1E03": "FILTERS_REJECTED",
+        "S1E04": "AUTH_FAILED",
+    }
+    assert "no DASH manifest" in found["unavailable_reasons"][0]["message"]
+    assert SIGNED_OUT in found["unavailable_reasons"][2]["message"]
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+@pytest.mark.parametrize("failing", [(1, 2), (2,)], ids=["all", "some"])
+def test_the_reasons_of_a_batch_hold_no_secret(
+    route: SimpleNamespace, adapter: type[StandIn], failing: tuple[int, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    reason = "Login failed for https://me:hunter2@amazon.example/in?token=s3cr3t-value"
+    adapter.failing = {n: lambda: ValueError(reason) for n in failing}
+    if len(failing) == 2:
+        error = failed(route, BATCH, adapter)
+        answer = {"message": error.message, "details": error.details}
+    else:
+        answer = route.engine.catalogue.list_tracks(adapter.tag, "show", wanted=BATCH, options=route.extra).raw
+    logged = " ".join(r.getMessage() for r in caplog.records if r.name == "downstream.engine")
+    for text in (json.dumps(answer), logged):
+        assert "Login failed for" in text
+        assert "hunter2" not in text and "s3cr3t-value" not in text
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+def test_a_cancelled_batch_ends_as_cancelled_and_asks_no_further_episode(adapter: type[StandIn]) -> None:
+    started, release = Event(), Event()
+    asked: list[int] = []
+
+    def hang() -> Exception:
+        asked.append(1)
+        started.set()
+        assert release.wait(30)
+        return ValueError(SIGNED_OUT)
+
+    adapter.failing = {1: hang, 2: lambda: asked.append(2) or ValueError(SIGNED_OUT)}  # type: ignore[func-returns-value]
+
+    async def cancel() -> None:
+        listing = asyncio.create_task(EmbeddedEngine().catalogue.list_tracks(adapter.tag, "show", wanted=BATCH))
+        try:
+            assert await asyncio.to_thread(started.wait, 30)
+            listing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await listing
+        finally:
+            release.set()
+
+    asyncio.run(cancel())
+    assert asked == [1]
+
+
+@pytest.fixture
+def library(adapter: type[StandIn], monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespace:
+    """A series of four 720p files, each with an upgrade to 1080p that an earlier check found on the service."""
+    from downstream.web import web as module
+
+    sync_module = load(tmp_path, monkeypatch)
+    page = importlib.reload(module)
+    steps = [{"codec": "AVC", "range": "SDR", "min": h, "max": h} for h in (1080, 720)]
+    config_file = sync_module.read_file()
+    config_file["quality_ladders"] = [{"name": "L", "steps": steps}]
+    config_file["series"] = {1: {"service": adapter.tag, "title": "show", "ladder": "L"}}
+    files = [
+        {
+            "id": n,
+            "seriesId": 7,
+            "seasonNumber": 1,
+            "episodeNumber": n,
+            "hasFile": True,
+            "episodeFileId": 70 + n,
+            "episodeFile": {"id": 70 + n, "mediaInfo": {"resolution": "1280x720", "videoCodec": "h264"}},
+        }
+        for n in (1, 2, 3, 4)
+    ]
+    extra: dict[str, Any] = {}
+    monkeypatch.setattr(sync_module, "read_file", lambda *args: config_file)
+    monkeypatch.setattr(sync_module, "sonarr_series", lambda wanted: {1: {"id": 7, "tvdbId": 1, "title": "Show"}})
+    monkeypatch.setattr(sync_module, "sonarr_get", lambda path, **params: files)
+    monkeypatch.setattr(
+        sync_module,
+        "download_request",
+        lambda show, *args: {"service": show["service"], "title_id": "show", "wanted": [], **extra},
+    )
+    monkeypatch.setitem(sync_module.SETTINGS, "upgrade_recheck_days", 0)  # every check asks again
+    monkeypatch.setattr(page, "UPGRADE_PAUSE", 0)
+    adapter.episodes = 4
+
+    def check(engine: Any) -> SimpleNamespace:
+        sync_module.set_engine(engine)
+        complete = page.scan_upgrades()
+        seen = page.read_json(page.upgrades_seen_file(), {})
+        return SimpleNamespace(
+            complete=complete,
+            errors=page.upgrade_errors,
+            found=sorted(item["episodeId"] for item in page.read_json(page.UPGRADES_FILE, {})["items"]),
+            absent=sorted(int(id_) for id_, kept in seen.items() if kept.get("absent")),
+            kept=sorted(int(id_) for id_, kept in seen.items() if kept["item"]),
+        )
+
+    return SimpleNamespace(check=check, show=config_file["series"][1], config=config_file)
+
+
+def missing(adapter: type[StandIn]) -> list[int]:
+    """Episode 2 when it has no manifest. With ``range_fallback``, STAN lists it without tracks instead."""
+    return [2] if adapter.tag == "AMZN" else []
+
+
+WEB_ROUTES = pytest.mark.parametrize("route", ["engine", "http"], indirect=True)  # a relay's tracks are never checked
+
+
+@WEB_ROUTES
+@pytest.mark.parametrize("code", FAILURES)
+def test_an_upgrade_check_whose_batch_fails_keeps_every_earlier_find(
+    route: SimpleNamespace,
+    adapter: type[StandIn],
+    library: SimpleNamespace,
+    code: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = library.check(route.engine)
+    assert (first.complete, first.found, first.absent) == (True, [1, 2, 3, 4], [])
+    adapter.failing = {n: lambda: ValueError(FAILURES[code]) for n in (1, 2, 3, 4)}
+    after = library.check(route.engine)
+    assert (after.complete, after.errors) == (False, 1)
+    assert (after.found, after.kept, after.absent) == ([1, 2, 3, 4], [1, 2, 3, 4], [])
+    assert FAILURES[code] in capsys.readouterr().out
+
+
+@WEB_ROUTES
+def test_an_upgrade_check_stores_only_the_missing_episode_of_a_mixed_batch_as_absent(
+    route: SimpleNamespace, adapter: type[StandIn], library: SimpleNamespace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert library.check(route.engine).found == [1, 2, 3, 4]
+    adapter.failing = {2: no_manifest, 3: amazon_refusal, 4: signed_out}
+    after = library.check(route.engine)
+    assert (after.complete, after.errors) == (False, 2)
+    assert (after.found, after.kept, after.absent) == ([1, 3, 4], [1, 3, 4], missing(adapter))
+    told = capsys.readouterr().out
+    assert f"S01E04: Authentication failed: {SIGNED_OUT}" in told and "S01E02" not in told
+
+    adapter.failing = {2: no_manifest}  # signed in again
+    healed = library.check(route.engine)
+    assert (healed.complete, healed.errors, healed.found) == (True, 0, [1, 3, 4])
+    assert healed.absent == missing(adapter)
+
+
+@WEB_ROUTES
+def test_an_upgrade_check_of_several_services_waits_for_the_one_that_failed(
+    route: SimpleNamespace, adapter: type[StandIn], library: SimpleNamespace
+) -> None:
+    other = {"AMZN": "STAN", "STAN": "AMZN"}[adapter.tag]
+    listed = [{"service": adapter.tag, "title": "show"}, {"service": other, "title": "show"}]
+    library.config["series"][1] = {"ladder": "L", "sources": listed}
+    library.config["settings"] = {"service_priority": [other, adapter.tag]}
+    assert library.check(route.engine).found == [1, 2, 3, 4]
+    adapter.failing = {2: no_manifest, 3: amazon_refusal, 4: signed_out}
+    after = library.check(route.engine)
+    assert (after.complete, after.errors) == (False, 4)  # both services answer alike
+    assert (after.found, after.kept, after.absent) == ([1, 3, 4], [1, 3, 4], missing(adapter))
+
+
+def worker(raw: dict[str, Any] | EngineError) -> SyncEngine:
+    """A worker that gives this answer to every listing."""
+    engine = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+
+    def answer(*args: Any, **kwargs: Any) -> TrackList:
+        if isinstance(raw, EngineError):
+            raise raw
+        return TrackList(raw=raw)
+
+    engine.on_call("catalogue.list_tracks", answer)
+    return engine.sync()
+
+
+def part(number: int, height: int = 1080, **title: Any) -> dict[str, Any]:
+    video = [{"height": height, "codec": "AVC", "range": "SDR"}]
+    return {"title": {"season": 1, "number": number, **title}, "video": video}
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+@pytest.mark.parametrize(
+    "odd",
+    [
+        "S1E02",
+        [None],
+        [{}],
+        [{"episode": "S1E02", "message": "no code"}],
+        [{"episode": None, "error_code": "AUTH_FAILED", "message": ""}],
+        [{"episode": "two", "error_code": "AUTH_FAILED", "message": ""}],
+        7,
+    ],
+    ids=repr,
+)
+def test_a_malformed_reason_never_stops_an_upgrade_check(library: SimpleNamespace, odd: Any) -> None:
+    good = {"episode": "S1E04", "error_code": "AUTH_FAILED", "message": SIGNED_OUT}
+    reasons = [*odd, good] if isinstance(odd, list) else odd
+    names = ["S1E02", "S1E04"]
+    after = library.check(
+        worker({"episodes": [part(1), part(3)], "unavailable_episodes": names, "unavailable_reasons": reasons})
+    )
+    assert after.found == [1, 3]
+    assert after.absent == ([2] if isinstance(odd, list) else [2, 4])  # without a reason: as from an older worker
+
+
+def test_a_remapped_listing_error_keeps_its_wait_and_its_proxy_refusal() -> None:
+    error = EngineError(
+        APIErrorCode.SERVICE_ERROR, "slow down", {"remote_code": "RATE_LIMITED"}, retry_after=9, proxy_refused=True
+    )
+    found = listing_error(error)
+    assert (found.code, found.http_status, found.retryable) == (APIErrorCode.RATE_LIMITED, 429, True)
+    assert (found.retry_after, found.proxy_refused) == (9, True)
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+def test_an_older_worker_that_gives_no_reason_is_read_as_before(library: SimpleNamespace) -> None:
+    names = ["S1E02", "S1E03", "S1E04"]
+    some = library.check(worker({"episodes": [part(1)], "unavailable_episodes": names}))
+    assert (some.complete, some.found, some.absent) == (True, [1], [2, 3, 4])
+    none = library.check(
+        worker(
+            EngineError(
+                APIErrorCode.NO_CONTENT,
+                "No available episodes found. Unavailable: S1E01, S1E02, S1E03, S1E04",
+                details={"unavailable_episodes": ["S1E01", *names]},
+            )
+        )
+    )
+    assert (none.complete, none.found, none.absent) == (True, [], [1, 2, 3, 4])
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+def test_an_episode_with_a_part_that_failed_is_not_judged_by_its_other_part(library: SimpleNamespace) -> None:
+    rest = [part(n) for n in (2, 3, 4)]
+    assert library.check(worker({"episodes": [part(1), *rest]})).found == [1, 2, 3, 4]
+    failed_part = {"episode": "S1E01.2", "error_code": "AUTH_FAILED", "message": "Authentication failed"}
+    after = library.check(
+        worker(
+            {
+                "episodes": [part(1, height=720, part=1), *rest],
+                "unavailable_episodes": ["S1E01.2"],
+                "unavailable_reasons": [failed_part],
+            }
+        )
+    )
+    assert (after.complete, after.found, after.kept, after.absent) == (False, [1, 2, 3, 4], [1, 2, 3, 4], [])
 
 
 @pytest.fixture(params=["local", "relay"])

@@ -23,7 +23,7 @@ from downstream.downloader.core.api import (
     service_launch,
     service_options,
 )
-from downstream.downloader.core.api.errors import EngineError, filters_rejected
+from downstream.downloader.core.api.errors import EngineError, listing_error
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.engine.runtime import EngineRuntime
 from downstream.downloader.core.engine.types import (
@@ -42,6 +42,16 @@ from downstream.downloader.core.utils.redact import redact_path
 from downstream.downloader.core.wire import serialize_title, serialize_tracks
 
 log = logging.getLogger("downstream.engine")
+
+
+def _unavailable(failures: list[tuple[str, EngineError]]) -> dict[str, Any]:
+    """The episodes of a batch that could not be listed, and beside them why."""
+    return {
+        "unavailable_episodes": [key for key, _ in failures],
+        "unavailable_reasons": [
+            {"episode": key, "error_code": error.code.value, "message": error.message} for key, error in failures
+        ],
+    }
 
 
 class EmbeddedCatalogue:
@@ -394,8 +404,7 @@ class EmbeddedCatalogue:
 
                         if len(matching_titles) > 1 and all(isinstance(t, Episode) for t in matching_titles):
                             episodes_data = []
-                            failed_episodes = []
-                            refused_episodes = []
+                            failures: list[tuple[str, EngineError]] = []
                             sorted_titles = sorted(matching_titles, key=lambda t: (t.season, t.number, t.part or 0))
                             for title in sorted_titles:
                                 try:
@@ -409,17 +418,19 @@ class EmbeddedCatalogue:
                                     )
                                 except (SystemExit, Exception) as exc:
                                     key = f"S{title.season}E{title.number:02d}{service_options.part_key_suffix(title.part)}"
-                                    failed_episodes.append(key)
-                                    if filters_rejected(exc):
-                                        refused_episodes.append(key)
-                                    log.debug("Skipping unavailable episode %sx%s: %s", title.season, title.number, exc)
+                                    error = listing_error(
+                                        exc, {"operation": "list_tracks", "service": service, "title_id": title_id}
+                                    )
+                                    failures.append((key, error))
+                                    log.debug("Skipping unavailable episode %s: %s", key, error.message)
                                     continue
 
                             if episodes_data:
                                 response: dict[str, Any] = {"episodes": episodes_data}
-                                if failed_episodes:
-                                    response["unavailable_episodes"] = failed_episodes
+                                if failures:
+                                    response.update(_unavailable(failures))
                                 return TrackList(raw=await request_cache.finalize_payload(response))
+                            refused_episodes = [k for k, e in failures if e.code is APIErrorCode.FILTERS_REJECTED]
                             if refused_episodes:  # whether the service has these is not known yet
                                 raise EngineError(
                                     APIErrorCode.FILTERS_REJECTED,
@@ -429,18 +440,20 @@ class EmbeddedCatalogue:
                                         "service": normalized_service,
                                         "title_id": title_id,
                                         "refused_episodes": refused_episodes,
-                                        "unavailable_episodes": [
-                                            e for e in failed_episodes if e not in refused_episodes
-                                        ],
+                                        **_unavailable([f for f in failures if f[0] not in refused_episodes]),
                                     },
                                 )
+                            for _, error in failures:
+                                if error.code is not APIErrorCode.NO_CONTENT:
+                                    error.details = {**error.details, **_unavailable(failures)}
+                                    raise error
                             raise EngineError(
                                 APIErrorCode.NO_CONTENT,
-                                f"No available episodes found. Unavailable: {', '.join(failed_episodes)}",
+                                f"No available episodes found. Unavailable: {', '.join(key for key, _ in failures)}",
                                 details={
                                     "service": normalized_service,
                                     "title_id": title_id,
-                                    "unavailable_episodes": failed_episodes,
+                                    **_unavailable(failures),
                                 },
                             )
                         first_title = matching_titles[0]
