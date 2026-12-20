@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from contextlib import asynccontextmanager
 
 import pytest
 from aiohttp import web
@@ -307,6 +308,97 @@ async def test_connection_changes_while_the_stream_checks_the_movie_cache(db, tm
     shelf = catalogue.Shelf(db, "movies", lambda: source, lambda: fresh, artwork.Artwork(tmp_path), lambda: 9)
     assert await shelf.import_marker() == 9
     assert await shelf.read() == fresh
+    assert await shelf.import_marker() == 9
+
+
+async def test_saved_movie_marker_is_stable_across_publication(db, tmp_path):
+    saved = {"art": {}, "movies": ["Saved"]}
+    db.set_cache_entry("catalogue.v1", "movies", {"source": "one", "data": saved})
+    art = artwork.Artwork(tmp_path)
+    shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: pytest.fail("live read"), art, lambda: 9)
+    markers = []
+
+    @asynccontextmanager
+    async def publication():
+        markers.append(await shelf.import_marker())
+        yield
+        markers.append(await shelf.import_marker())
+
+    art.publication_lock = publication()
+    assert await shelf.read() == saved
+    assert markers == [8, 8]
+
+
+async def test_a_slow_cache_lookup_cannot_restore_a_superseded_movie_list(db, tmp_path, monkeypatch):
+    refreshing, reading, release = threading.Event(), threading.Event(), threading.Event()
+    source = "one"
+    old = {"art": {}, "movies": ["Old"]}
+    new = {"art": {}, "movies": ["New"]}
+    libraries = iter([old, new])
+
+    def fetch():
+        library = next(libraries)
+        if library is new:
+            refreshing.set()
+            assert reading.wait(5)
+        return library
+
+    shelf = catalogue.Shelf(db, "movies", lambda: source, fetch, artwork.Artwork(tmp_path), lambda: 9)
+    assert await shelf.read() == old
+    get_entry = db.get_cache_entry
+
+    def slow_lookup(store, name):
+        snapshot = get_entry(store, name)
+        reading.set()
+        assert release.wait(5)
+        return snapshot
+
+    monkeypatch.setattr(db, "get_cache_entry", slow_lookup)
+    refresh = asyncio.create_task(shelf.read(refresh=True))
+    assert await asyncio.to_thread(refreshing.wait, 2)
+    source = ""
+    assert await shelf.read() is None
+    source = "one"
+    live = asyncio.create_task(shelf.import_marker())
+    try:
+        assert await refresh == new
+    finally:
+        release.set()
+    assert await live == 9
+
+    source = ""
+    assert await shelf.read() is None
+    source = "one"
+    assert await shelf.read() == new
+
+
+async def test_disconnect_and_reconnect_keeps_the_saved_movie_marker_one_behind(db, tmp_path):
+    source = "one"
+    saved = {"art": {}, "movies": ["Saved"]}
+    db.set_cache_entry("catalogue.v1", "movies", {"source": source, "data": saved})
+    shelf = catalogue.Shelf(
+        db, "movies", lambda: source, lambda: pytest.fail("live read"), artwork.Artwork(tmp_path), lambda: 9
+    )
+    assert await shelf.read() == saved
+    assert shelf.published == await shelf.import_marker() == 8
+    source = ""
+    assert await shelf.read() is None
+    assert shelf.published == await shelf.import_marker() == 9
+    source = "one"
+    assert await shelf.read() == saved
+    assert shelf.published == await shelf.import_marker() == 8
+
+
+async def test_movie_marker_follows_a_changed_connection_before_a_warm_shelf_reloads(db, tmp_path):
+    source = "one"
+    saved = {"art": {}, "movies": ["Saved"]}
+    db.set_cache_entry("catalogue.v1", "movies", {"source": source, "data": saved})
+    shelf = catalogue.Shelf(
+        db, "movies", lambda: source, lambda: pytest.fail("live read"), artwork.Artwork(tmp_path), lambda: 9
+    )
+    assert await shelf.read() == saved
+    assert await shelf.import_marker() == 8
+    source = "two"
     assert await shelf.import_marker() == 9
 
 

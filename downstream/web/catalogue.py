@@ -41,8 +41,7 @@ class Shelf:
         self.loop = asyncio.get_running_loop()
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
-        self._cache_lock = asyncio.Lock()
-        self._saved: dict | None = None
+        self._saved: asyncio.Task[dict] | None = None
         self._pending_save = False
         self.current = None
         self.on_refresh: Callable[[dict], None] | None = None
@@ -60,19 +59,20 @@ class Shelf:
         return {}
 
     async def _saved_snapshot(self) -> dict:
-        # The live stream and the first page share the cache lookup, never the wait for Radarr.
-        async with self._cache_lock:
-            if self._saved is None:
-                self._saved = await asyncio.to_thread(self._read_saved)
-            return self._saved
+        # Share the lookup itself so its completion cannot overwrite a later invalidation.
+        if self._saved is None:
+            self._saved = asyncio.create_task(asyncio.to_thread(self._read_saved))
+        return await asyncio.shield(self._saved)
 
-    async def _publish(self, snapshot):
+    async def _publish(self, snapshot, *, published: int | None = None):
         async with self.artwork.publication_lock:
             if snapshot and snapshot["source"] != self.source():
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
-            self.current = snapshot
             if snapshot is None and self.marker:
                 self.published = self.marker()
+            elif published is not None:
+                self.published = published
+            self.current = snapshot
             self.artwork.publish(self.name, snapshot["data"]["art"] if snapshot else {})
 
     def _notify_refresh(self, data):
@@ -100,9 +100,7 @@ class Shelf:
             if not self.current:
                 saved = await self._saved_snapshot()
                 if saved.get("source") == source and self.source() == source:
-                    await self._publish(saved)
-                    if self.marker:
-                        self.published -= 1
+                    await self._publish(saved, published=self.published - 1 if self.marker else 0)
                     self._notify_refresh(saved["data"])
             if self.current and not refresh:
                 return self.current["data"]
@@ -126,9 +124,8 @@ class Shelf:
             if self.source() != source:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             initial = self.current is None
-            await self._publish(record)
+            await self._publish(record, published=marker)
             self._saved = None
-            self.published = marker
             self._notify_refresh(data)
             if initial and self.marker and self.marker() != marker:
                 self.wake.set()
