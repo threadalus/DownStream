@@ -364,6 +364,8 @@ async def test_a_scheduled_refusal_stops_only_that_service_on_that_worker(world)
     world.route("STAN", "Attic")
     assert (await world.check())[0] == "found"
     assert _calls_for_service(world.engines["Attic"], "STAN")
+    world.route("STAN", "Box")
+    assert await world.check() == ("needs_auth", {})
 
 
 async def test_a_refusal_also_holds_off_other_series_in_the_same_scan(world):
