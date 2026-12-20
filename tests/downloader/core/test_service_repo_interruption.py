@@ -332,3 +332,83 @@ def test_a_spec_cannot_name_the_parent_of_the_clone_directory(checkout, route):
     run_route(up, route)
     assert up.edit.read_text() == "# unsaved\n"
     assert not (up.outer / ".git" / "FETCH_HEAD").exists()
+
+
+def test_inherited_command_config_cannot_change_clone(checkout, monkeypatch):
+    up = checkout
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.bare")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'core.worktree'='.'")
+    assert service_repo.resolve_service_repo(up.spec) == up.dest
+    assert service_repo.head(up.dest) == git("-C", up.repo, "rev-parse", "HEAD")
+    assert not any(k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")) for k in service_repo._git_env())
+
+
+def test_dangling_clone_link_is_preserved(checkout):
+    up = checkout
+    up.base.mkdir()
+    up.dest.symlink_to(up.base / "offline", target_is_directory=True)
+    for route in ROUTES:
+        run_route(up, route)
+        assert up.dest.is_symlink()
+        assert not up.dest.exists()
+
+
+def test_recovery_keeps_local_git_metadata(checkout):
+    up = checkout
+    git("init", "-q", up.dest)
+    (up.dest / ".git" / "personal").write_text("keep")
+    run_route(up, "start")
+    [saved] = up.base.rglob("personal")
+    assert saved.read_text() == "keep"
+    assert_complete(up)
+
+
+@pytest.mark.parametrize("relative", ["mine", ".git/refs/heads/mine"])
+def test_publish_preserves_changes_after_last_check(checkout, monkeypatch, relative):
+    up = checkout
+    git("init", "-q", up.dest)
+    metadata = (up.dest / ".git").stat()
+    original = service_repo._clone_state
+    calls = 0
+
+    def changed(dest, spec):
+        nonlocal calls
+        state = original(dest, spec)
+        if dest == up.dest:
+            calls += 1
+            if calls == 2:
+                (dest / relative).write_text("added")
+        return state
+
+    monkeypatch.setattr(service_repo, "_clone_state", changed)
+    assert service_repo.resolve_service_repo(up.spec) is None
+    assert (up.dest / relative).read_text() == "added"
+    assert os.path.samestat(metadata, (up.dest / ".git").stat())
+
+
+def test_concurrent_winner_is_used_and_never_rolled_back(checkout):
+    up = checkout
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage(up.entries)
+        run_route(up, "start")
+        winner = up.dest.stat()
+        assert service_repo.clone(up.spec, None, up.dest, service_repo.stamp_for(up.dest)) == up.dest
+        staging.promote()
+        staging.rollback()
+        assert os.path.samestat(up.dest.stat(), winner)
+        assert_complete(up)
+    finally:
+        staging.cleanup()
+
+
+@pytest.mark.skipif(os.pathsep != ":", reason="POSIX path separator")
+def test_colon_in_parent_still_isolates_git(checkout):
+    up = checkout
+    dest = up.base / "media:local" / "repo"
+    dest.mkdir(parents=True)
+    assert service_repo.head(dest) is None
+    service_repo.shallow_clone(up.spec, None, dest)
+    assert service_repo.head(dest) == git("-C", up.repo, "rev-parse", "HEAD")

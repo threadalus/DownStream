@@ -1039,9 +1039,10 @@ def warnings_in(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "services" and r.levelname == "WARNING"]
 
 
-def set_git_config(monkeypatch, key: str, value: str) -> None:
-    for name, text in (("COUNT", "1"), ("KEY_0", key), ("VALUE_0", value)):
-        monkeypatch.setenv(f"GIT_CONFIG_{name}", text)
+def set_git_config(monkeypatch, folder: Path, key: str, value: str) -> None:
+    cfg = folder / "gitconfig"
+    subprocess.run([service_repo.binaries.Git, "config", "--file", cfg, key, value], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
 
 
 def finish_reload(staging) -> None:
@@ -1201,7 +1202,7 @@ def test_upstream_ahead_of_the_live_commit_is_adopted(upstream, caplog, monkeypa
 
     With protocol 0 a server refuses to send a commit asked for by its hash, unless a branch is at it.
     """
-    set_git_config(monkeypatch, "protocol.version", protocol)
+    set_git_config(monkeypatch, upstream.repo.parent, "protocol.version", protocol)
     upstream.commit("X = 'live'\n")
     dest = live_clone(upstream)
     advance(upstream)
@@ -1229,7 +1230,7 @@ def test_upstream_ahead_of_the_live_commit_is_adopted(upstream, caplog, monkeypa
 @pytest.mark.parametrize("annotate", [[], ["-a", "-m", "v1"]], ids=["lightweight", "annotated"])
 def test_a_spec_pinned_to_a_tag_follows_the_tag_forward_only(upstream, caplog, monkeypatch, annotate):
     url = "https://git.invalid/o/svc.git"
-    set_git_config(monkeypatch, f"url.{upstream.spec}.insteadOf", url)
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     dest = upstream.base / service_repo.parse_spec(f"{url}@v1")[2]
 
     def move_tag(text: str, *checkout: str) -> str:
@@ -1378,7 +1379,7 @@ def test_a_check_with_no_room_for_the_history_keeps_the_live_copy(upstream, capl
 )
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_new_warnings_hide_the_credentials_of_the_url(upstream, caplog, monkeypatch, url, fails):
-    set_git_config(monkeypatch, f"url.{upstream.spec}.insteadOf", url)
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     spec = f"{url}@main" if url.startswith("https://") else url  # the other two can't name a branch
     dest = upstream.base / service_repo.parse_spec(spec)[2]
     service_repo.shallow_clone(url, "main", dest)

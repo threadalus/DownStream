@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess  # nosec B404 - git is resolved via binaries.find, args are composed locally
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -43,6 +44,12 @@ def _git_env() -> dict[str, str]:
     env = dict(os.environ)
     for key in ("DIR", "WORK_TREE", "COMMON_DIR", "INDEX_FILE", "OBJECT_DIRECTORY", "SHALLOW_FILE", "NAMESPACE"):
         env.pop(f"GIT_{key}", None)
+    # A parent Git command exports its -c settings to subprocesses, including core.worktree.
+    for key in tuple(env):
+        if key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS") or key.startswith(
+            ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+        ):
+            del env[key]
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
@@ -61,13 +68,7 @@ def _run_git(
         parent = str(dest.resolve().parent)
         metadata = dest / ".git"
         # Keep Git's normal ownership check. An explicit GIT_DIR would bypass it.
-        if (
-            os.pathsep in parent
-            or dest.is_symlink()
-            or metadata.is_symlink()
-            or metadata.is_file()
-            or (metadata / "commondir").exists()
-        ):
+        if dest.is_symlink() or metadata.is_symlink() or metadata.is_file() or (metadata / "commondir").exists():
             refused = subprocess.CompletedProcess(args, 128, b"", b"Git cannot isolate this service repo")
             if check:
                 refused.check_returncode()
@@ -86,7 +87,26 @@ def _run_git(
         kwargs["check"] = True
     if input is not None:
         kwargs["input"] = input
-    return subprocess.run(args, **kwargs)  # nosec B603
+    with ExitStack() as cleanup:
+        ceiling = env.get("GIT_CEILING_DIRECTORIES", "")
+        if "-C" in args[1:3] and os.pathsep in ceiling:
+            # Git resolves symlinks after splitting the path list, so a colon stays inside one path.
+            alias = Path(cleanup.enter_context(tempfile.TemporaryDirectory())) / "parent"
+            if os.pathsep in str(alias):
+                raise OSError(errno.EINVAL, "Cannot isolate service repo")
+            alias.symlink_to(ceiling, target_is_directory=True)
+            env["GIT_CEILING_DIRECTORIES"] = str(alias)
+        if workspace_fd is not None and sys.platform == "win32":
+            import msvcrt
+
+            # The marker cannot be deleted while Git holds this duplicate, even after its parent dies.
+            inherited = os.dup(workspace_fd)
+            cleanup.callback(os.close, inherited)
+            os.set_inheritable(inherited, True)
+            startup = subprocess.STARTUPINFO()
+            startup.lpAttributeList = {"handle_list": [msvcrt.get_osfhandle(inherited)]}
+            kwargs["startupinfo"] = startup
+        return subprocess.run(args, **kwargs)  # nosec B603
 
 
 def stamp_for(dest: Path) -> Path:
@@ -254,14 +274,14 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
         raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
 
 
-def clone_stat(dest: Path, spec: str) -> os.stat_result | None:
+def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:
     """The clone folder at ``dest``, or None when there is none.
 
     A folder that can't be checked raises. Taken as missing, it would be cloned over, or its services would vanish.
     """
     with unnamed_folder(spec):
         try:
-            return os.stat(dest)
+            return os.stat(dest, follow_symlinks=follow_symlinks)
         except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError: a null byte in the name
             return None
         except OSError as e:
@@ -308,11 +328,11 @@ def _unborn(metadata: Path) -> bool:
 
 def _clone_state(dest: Path, spec: str) -> Literal["missing", "empty", "unborn", "present"]:
     """Decide from disk alone. A failed Git command says nothing about local changes."""
-    found = clone_stat(dest, spec)
+    found = clone_stat(dest, spec, follow_symlinks=False)
     if found is None:
         return "missing"
     with unnamed_folder(spec):
-        if not stat.S_ISDIR(found.st_mode) or stat.S_ISLNK(dest.lstat().st_mode):
+        if not stat.S_ISDIR(found.st_mode):
             return "present"
         with os.scandir(dest) as entries:
             entry = next(entries, None)
@@ -397,8 +417,10 @@ def _sweep_workspaces(base: Path) -> None:
                 # The name alone cannot identify a directory someone replaced after a crash.
                 if lock.read(128) != str(root.stat().st_ino).encode():
                     continue
+            if sys.platform == "win32":
+                marker.unlink()  # fails while a surviving Git process holds the handle
             shutil.rmtree(root)
-            marker.unlink()
+            marker.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -424,18 +446,50 @@ def _workspace(base: Path) -> Iterator[tuple[Path, int]]:
         yield root, lock.fileno()
 
 
-def _publish(source: Path, dest: Path, spec: str) -> None:
+def _same_clone(source: Path, dest: Path) -> bool:
+    """Only reuse a concurrent download if its source, revision and working tree match."""
+    if not (sha := head(source)) or head(dest) != sha:
+        return False
+    git = str(binaries.Git)
+    origin = _run_git([git, "-C", str(dest), "config", "--get", "remote.origin.url"])
+    expected = _run_git([git, "-C", str(source), "config", "--get", "remote.origin.url"])
+    if origin.returncode or expected.returncode or not origin.stdout or origin.stdout != expected.stdout:
+        return False
+    changes = _run_git([git, "-C", str(dest), "status", "--porcelain"])
+    return changes.returncode == 0 and not changes.stdout
+
+
+def _publish(source: Path, dest: Path, spec: str) -> bool:
     """Recheck under the lock in case another download finished or someone added files during validation."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
         state = _clone_state(dest, spec)
         if state == "present":
+            # Another caller can publish the same checkout during our download. Never undo its work.
+            if _same_clone(source, dest):
+                return False
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
         if state == "unborn":
-            shutil.rmtree(dest / ".git")
-        if state != "missing":
-            dest.rmdir()  # fails if a file appeared
-        source.rename(dest)
+            # Never recursively delete live metadata. Retain the old folder outside the staging
+            # sweep, including custom hooks, configuration and writes through open descriptors.
+            recovery = Path(tempfile.mkdtemp(prefix=".recovered-", dir=dest.parent))
+            saved = recovery / "original"
+            try:
+                dest.rename(saved)
+                if _clone_state(saved, spec) != "unborn":
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+                source.rename(dest)
+            except BaseException:
+                if saved.exists() and not os.path.lexists(dest):
+                    saved.rename(dest)
+                with suppress(OSError):
+                    recovery.rmdir()
+                raise
+        else:
+            if state == "empty":
+                dest.rmdir()  # fails if a file appeared
+            source.rename(dest)
+        return True
 
 
 def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | None = None) -> None:
@@ -649,7 +703,8 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     if staged.path == dest:  # pinned: validation read the live clone as it is
         return lambda: None
     if staged.live_head is None:
-        _publish(staged.path, dest, staged.spec)
+        if not _publish(staged.path, dest, staged.spec):
+            return lambda: None
 
         def unrename() -> None:
             dest.rename(staged.path)
