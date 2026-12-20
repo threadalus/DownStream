@@ -330,14 +330,9 @@ def _evict_identity_cache_off_loop(
 
     def _evict() -> None:
         with _identity_evict_lock:
-            still_removed = frozenset(k for k in removed if is_revoked is None or is_revoked(k))
-            if not still_removed:
-                return
-            if not roots:
-                drop_identity_cache(still_removed)
-                return
-            for root in roots:
-                drop_identity_cache(still_removed, cache_root=root)
+            for root in roots or (None,):
+                # A generator checks each key just before its files go, as a reload can add it back meanwhile.
+                drop_identity_cache((k for k in removed if is_revoked is None or is_revoked(k)), cache_root=root)
 
     # PBKDF2 key derivation + recursive directory removal: always keep off the event loop.
     threading.Thread(target=_evict, daemon=True).start()
