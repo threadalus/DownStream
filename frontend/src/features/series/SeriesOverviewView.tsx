@@ -147,9 +147,9 @@ export function SeriesOverviewView({
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [selectedSeason, setSelectedSeason] = useState<number | null>(
-    () => peekReturnAnchor(`/series/${String(series.tvdbId)}`)?.season ?? null,
-  );
+  const routeKey = `/series/${String(series.tvdbId)}`;
+  const [returnAnchor] = useState(() => peekReturnAnchor(routeKey));
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(returnAnchor?.season ?? null);
   const [healthOverride, setHealthOverride] = useState<{
     set: boolean;
     value: SeriesHealthEntry | undefined;
@@ -174,7 +174,6 @@ export function SeriesOverviewView({
   const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
   const pickerTriggerRef = useRef<HTMLElement | null>(null);
   const didAutoCheckRef = useRef<number | null>(null);
-  const didRestoreAnchorRef = useRef(false);
   const movedOnRef = useMovedOn();
   const episodesSeqRef = useRef(0);
   const probeSeqRef = useRef(0);
@@ -430,35 +429,26 @@ export function SeriesOverviewView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [series.tvdbId, managed]);
 
-  // Restore scroll and episode focus when returning from Episode Detail, which opening Available Services is not.
-  useEffect(() => {
-    if (!episodes || focusServices || didRestoreAnchorRef.current) {
+  // Claim the return before AppShell's next frame can focus a freshly drawn episode.
+  useLayoutEffect(() => {
+    const selector = returnAnchor?.focusSelector;
+    if (!episodes || focusServices || !selector) {
       return;
     }
-    didRestoreAnchorRef.current = true;
-    const routeKey = `/series/${String(series.tvdbId)}`;
-    const anchor = peekReturnAnchor(routeKey);
-    // Without an episode, it is a saved search, which goBackTo needs.
-    const selector = anchor?.focusSelector;
-    if (!selector) {
-      return;
-    }
-    consumeReturnAnchor(routeKey);
-    if (anchor.fromGlobalSearch) {
-      saveReturnAnchor(routeKey, { scrollTop: 0, fromGlobalSearch: anchor.fromGlobalSearch });
+    // A refetch or effect replay still needs the original position, but must leave newer returns alone.
+    if (peekReturnAnchor(routeKey) === returnAnchor) {
+      consumeReturnAnchor(routeKey);
+      if (returnAnchor.fromGlobalSearch) {
+        saveReturnAnchor(routeKey, { scrollTop: 0, fromGlobalSearch: returnAnchor.fromGlobalSearch });
+      }
     }
     const root = rootRef.current;
     const container = root?.closest<HTMLElement>('.scroll');
     if (!root || !container || movedOnRef.current) {
       return;
     }
-    // The upgrade button and service listings can move the episodes after their first layout.
-    const observer = new ResizeObserver(() => {
-      if (movedOnRef.current) {
-        observer.disconnect();
-        return;
-      }
-      container.scrollTop = anchor.scrollTop;
+    const restore = () => {
+      container.scrollTop = returnAnchor.scrollTop;
       const view = container.getBoundingClientRect();
       const inView = (link: HTMLElement) => {
         const box = link.getBoundingClientRect();
@@ -471,10 +461,22 @@ export function SeriesOverviewView({
         target.scrollIntoView({ block: 'nearest' });
       }
       target?.focus({ preventScroll: true });
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      restore();
+      return;
+    }
+    // The upgrade button and service listings can move the episodes after their first layout.
+    const observer = new ResizeObserver(() => {
+      if (movedOnRef.current) {
+        observer.disconnect();
+        return;
+      }
+      restore();
     });
     observer.observe(root);
     return () => { observer.disconnect(); };
-  }, [episodes, focusServices, movedOnRef, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
+  }, [episodes, focusServices, movedOnRef, returnAnchor, routeKey, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor]);
 
   const bySeason = useMemo(() => {
     const map = new Map<number, SeriesEpisode[]>();
@@ -905,7 +907,6 @@ export function SeriesOverviewView({
   ) => {
     event.preventDefault();
     const scrollTop = document.querySelector<HTMLElement>('.scroll')?.scrollTop ?? 0;
-    const routeKey = `/series/${String(series.tvdbId)}`;
     const fromGlobalSearch = peekReturnAnchor(routeKey)?.fromGlobalSearch;
     saveReturnAnchor(routeKey, {
       scrollTop,
@@ -1165,7 +1166,9 @@ export function SeriesOverviewView({
               className="cell go"
               type="button"
               onClick={() => {
-                movedOnRef.current = false;
+                if (returnAnchor && peekReturnAnchor(routeKey) === returnAnchor) {
+                  movedOnRef.current = false;
+                }
                 setEpisodesError('');
                 fetchEpisodes();
               }}

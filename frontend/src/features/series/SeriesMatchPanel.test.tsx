@@ -1,4 +1,4 @@
-import { act, useState } from 'react';
+import { Activity, act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   RouterProvider,
@@ -13,6 +13,7 @@ import {
   AppRuntimeProvider,
   NavigationProvider,
   createAppRuntime,
+  useNavigation,
   type AppRuntime,
 } from '../../app/index';
 import { queryKeys } from '../../query/index';
@@ -135,6 +136,7 @@ afterEach(() => {
   activeRuntime = null;
   resetAnnouncer();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('ServiceOfferList and formatDiskPills', () => {
@@ -542,6 +544,75 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
           (r.body as Record<string, unknown>)['replace'] === true,
       ),
     ).toBe(true);
+  });
+
+  it('keeps the episode in view after the series is hidden and shown again', async () => {
+    const state = makeState();
+    const runtime = makeRuntime(state);
+    const resizes = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resize: () => void) {}
+      observe() { resizes.add(this.resize); }
+      disconnect() { resizes.delete(this.resize); }
+    });
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      if (url.includes('/episodes')) {
+        return Promise.resolve([{ id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot' }]);
+      }
+      if (url.includes('/availability')) return Promise.resolve({ services: [] });
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    type Mode = 'hidden' | 'visible';
+    let show: (mode: Mode) => void;
+    function SeriesReturn() {
+      const { saveReturnAnchor } = useNavigation();
+      const [mode, setMode] = useState<Mode | null>(null);
+      useEffect(() => {
+        saveReturnAnchor('/series/900001', { scrollTop: 240, focusSelector: '[data-ep-link="101"]', season: 1 });
+        show = setMode;
+      }, [saveReturnAnchor]);
+      return mode && (
+        <Activity mode={mode}>
+          <div className="scroll">
+            <SeriesOverviewView
+              state={state}
+              series={SAMPLE_SERIES}
+              config={SAMPLE_CONFIG}
+              autoCheck={false}
+              onConsumeAutoCheck={vi.fn()}
+              onSavedForRecheck={vi.fn()}
+              onConfigUpdated={vi.fn()}
+            />
+          </div>
+        </Activity>
+      );
+    }
+
+    await mountInRouter(runtime, '/series/900001', () => <SeriesReturn />);
+    await act(async () => {
+      show('visible');
+      await Promise.resolve();
+    });
+    const scroll = appEl.querySelector<HTMLElement>('.scroll');
+    if (!scroll) throw new Error('Missing series scroll container');
+    const episode = appEl.querySelector('[data-ep-link="101"]');
+    for (const resize of resizes) resize();
+    expect(document.activeElement).toBe(episode);
+    act(() => { show('hidden'); });
+    expect(resizes.size).toBe(0);
+    await act(async () => {
+      show('visible');
+      await Promise.resolve();
+    });
+    scroll.scrollTop = 0;
+    for (const resize of resizes) resize();
+    expect(scroll.scrollTop).toBe(240);
+    expect(document.activeElement).toBe(episode);
+    act(() => { show('hidden'); });
+    expect(resizes.size).toBe(0);
   });
 
   it('renders SeriesOverviewView hold banner, season tabs, sticky batch toolbar, and quick picker', async () => {

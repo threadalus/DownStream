@@ -938,20 +938,42 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
     expect_first_episode_in_view(screen, offset)
 
 
-@pytest.mark.parametrize("moved_on", [False, True], ids=["at-episode", "tabbed-away"])
+@pytest.mark.parametrize(
+    "arrival, moved_on",
+    [("held", False), ("held", True), ("cached", False), ("refetched", False)],
+    ids=["at-episode", "tabbed-away", "cached", "refetched"],
+)
 def test_late_services_keep_the_returned_episode_in_view_until_you_move_on(
-    downstream, tmp_path, screen, monkeypatch, moved_on
+    downstream, tmp_path, screen, monkeypatch, arrival, moved_on
 ):
+    if arrival == "refetched":
+        screen.add_init_script(WIRE)
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
+    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible()
     screen.wait_for_function(SETTLED)
     open_episode(screen, held)
     services = hold(screen, "/api/series/900001/availability")
-    back_to_harbor_lights(screen, held)
-    episodes_arrive(screen, held)
+    if arrival == "cached":
+        episodes = screen.request.get(f"{screen.url.split('#')[0]}api/series/1/episodes").json()
+        screen.route(EPISODES, lambda route: route.fulfill(json=episodes))
+        back(screen, "Back to Harbor Lights")
+    else:
+        back_to_harbor_lights(screen, held)
+        episodes_arrive(screen, held)
     episode = screen.locator('[data-ep-link="1015"]')
     expect(episode).to_be_focused()
     expect(episode).to_be_in_viewport(ratio=1)
+    if arrival == "refetched":
+        screen.evaluate(SAY, [RUNNING])
+        expect(screen.locator("[data-floating-progress]")).to_be_visible()
+        screen.evaluate(SAY, [])
+        until(screen, lambda: held)
+        route = held.pop()
+        answer = route.fetch()
+        refreshed = [dict(ep, title="Revised") if ep["id"] == 1015 else ep for ep in answer.json()]
+        route.fulfill(response=answer, json=refreshed)
+        expect(episode).to_contain_text("Revised")
     if moved_on:
         screen.keyboard.press(tab_key(screen))
         expect(episode).not_to_be_focused()
@@ -970,7 +992,12 @@ def test_late_services_keep_the_returned_episode_in_view_until_you_move_on(
         expect(episode).to_be_in_viewport(ratio=1)
 
 
-def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, tmp_path, screen, monkeypatch):
+@pytest.mark.parametrize("observer", [True, False], ids=["resize-observer", "no-resize-observer"])
+def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(
+    downstream, tmp_path, screen, monkeypatch, observer
+):
+    if not observer:
+        screen.add_init_script("delete window.ResizeObserver")
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
     offset = open_episode(screen, held)
