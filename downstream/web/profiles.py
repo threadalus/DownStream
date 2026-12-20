@@ -3,15 +3,26 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
+from downstream.downloader.core.run_plan import bitrate_range
+from downstream.downloader.core.tracks import Audio, Tracks
+from downstream.downloader.core.tracks.selection import filter_audio, select_best_audio
+from downstream.downloader.core.utilities import every_subtitle
+from downstream.downloader.core.wire import deserialize_audio, enum_get
+
 from . import quality
 
 Row = Mapping[str, Any]
+
+AUDIO_REPLACED = (
+    "This service lists another audio track that the download would take instead of the one this profile chose. "
+    "Choose fewer audio languages or another service."
+)
 
 EXAMPLES = (
     ("hevc", "HEVC", "codec", "HEVC", 100),
@@ -226,10 +237,17 @@ def compact(track: Row) -> dict:
 
 def sample_parts(parts: Sequence[Row]) -> list[dict]:
     """Keep track evidence for re-scoring estimates without caching provider URLs or credentials."""
+
+    def evidence(track: Row) -> dict:
+        row = compact(track)
+        if (track.get("data") or {}).get("audio_variant"):  # the download keeps these beside the main audio
+            row.update(name=track.get("name"), data={"audio_variant": True})
+        return row
+
     return [
         {
             **{
-                key: [compact(t) for t in part.get(key) or []]
+                key: [evidence(t) for t in part.get(key) or []]
                 for key in ("video", "audio", "subtitles")
                 if part.get(key) is not None
             },
@@ -341,38 +359,108 @@ def _subtitles(part: Row, policy: Row, req: Row, show: Row) -> list[dict] | None
         if req.get("forced_subs_only") and not forced:
             return None
         if show.get("_manual_profile") and any(
-            not any(lang(t, c) for t in forced) for c in codes if not c.startswith("-") and c != "all"
+            not any(lang(t, c) for t in forced) for c in codes if not c.startswith("-") and not every_subtitle(c)
         ):
             return None
         selected.extend(forced)
     return selected
 
 
-def _options(parts: list[dict]) -> dict:
-    video, audio = parts[0]["video"], parts[0]["audio"]
-    opts: dict = dict(
-        quality=[video["height"]],
-        vcodec=[video["codec"]],
-        range=[video["range"]],
-        a_lang=[audio["language"]],
+def _bitrate_options(key: str, rates: list) -> dict:
+    if not all(rates):
+        return {}
+    if min(rates) == max(rates):
+        return {key: rates[0]}
+    return {f"{key}_range": f"{min(rates)}-{max(rates)}"}
+
+
+def _audio_options(parts: list[dict]) -> dict:
+    chosen = [[p["audio"], *p.get("other_audio", [])] for p in parts]
+    audio = chosen[0][0]
+    opts = dict(
+        a_lang=[a["language"] for a in chosen[0]],
         acodec=[audio["codec"]],
         exact_lang=True,
+        **_bitrate_options("abitrate", [a.get("bitrate") for tracks in chosen for a in tracks]),
     )
-    for kind, key in (("video", "vbitrate"), ("audio", "abitrate")):
-        rates = [p[kind].get("bitrate") for p in parts]
-        if kind == "audio":
-            rates += [a.get("bitrate") for p in parts for a in p.get("other_audio", [])]
-        if all(rates):
-            if min(rates) == max(rates):
-                opts[key] = rates[0]
-            else:
-                opts[f"{key}_range"] = f"{min(rates)}-{max(rates)}"
-    if parts[0].get("other_audio"):
-        opts["a_lang"].extend(a["language"] for a in parts[0]["other_audio"])
     if re.fullmatch(r"\d+(?:\.\d+)?", str(audio.get("channels"))):
         opts["channels"] = float(audio["channels"])
     if audio.get("atmos") is False:
         opts["no_atmos"] = True
+    return opts
+
+
+def _listed_audio(part: Row) -> list[Audio]:
+    """The part's audio in the downloader's order, each track with its place in the listing as its id.
+
+    The languages asked for are left out: they order the languages, never the tracks within one.
+    """
+    tracks = Tracks()
+    for i, row in enumerate(part.get("audio") or []):
+        try:
+            track = deserialize_audio({**row, "id": str(i)})
+            track.data.update(row.get("data") or {})
+        except (TypeError, ValueError):
+            continue  # unreadable, so never kept: a profile that chose it is refused
+        tracks.audio.append(track)
+    tracks.sort_audio()
+    return tracks.audio
+
+
+def _kept_audio(listed: list[Audio], opts: Row, described: bool) -> list[Audio]:
+    """The listed audio that the downloader keeps for these options."""
+    tracks = Tracks()
+    tracks.audio = list(listed)
+    codecs = [enum_get(Audio.Codec, c) for c in opts["acodec"]]
+    low, high = bitrate_range(opts.get("abitrate_range"), "--abitrate-range", "128-256") or (None, None)
+    filter_audio(
+        tracks,
+        acodec=codecs,
+        channels=opts.get("channels"),
+        no_atmos=opts.get("no_atmos", False),
+        abitrate=opts.get("abitrate"),
+        abitrate_min=low,
+        abitrate_max=high,
+        audio_description=described,
+        audio_description_only=described,
+    )
+    return select_best_audio(tracks.audio, opts["a_lang"], codecs, audio_description=described, exact_lang=True)
+
+
+def _audio_check(parts: Sequence[Row], described: bool) -> Callable[[list[dict]], bool]:
+    """A test of whether the download keeps exactly the audio chosen for every part."""
+    listed = [_listed_audio(p) for p in parts]
+    kept: dict[str, list[tuple[set, set]]] = {}
+
+    def downloads(chosen: list[dict]) -> bool:
+        opts = _audio_options(chosen)
+        # Many choices share their filters. The order of the languages does not change what is kept.
+        key = repr({**opts, "a_lang": sorted(opts["a_lang"])})
+        if key not in kept:
+            kept[key] = []
+            for part, tracks in zip(parts, listed):
+                rows = [
+                    (t, tuple(compact(part["audio"][int(t.id)]).items())) for t in _kept_audio(tracks, opts, described)
+                ]
+                # An alternate mix is kept beside the main audio and replaces nothing.
+                kept[key].append(
+                    ({row for t, row in rows if not t.data.get("audio_variant")}, {row for _, row in rows})
+                )
+        approved = ({tuple(a.items()) for a in [p["audio"], *p.get("other_audio", [])]} for p in chosen)
+        return all(main <= tracks <= every for (main, every), tracks in zip(kept[key], approved))
+
+    return downloads
+
+
+def _options(parts: list[dict]) -> dict:
+    video = parts[0]["video"]
+    opts: dict = dict(
+        quality=[video["height"]],
+        vcodec=[video["codec"]],
+        range=[video["range"]],
+        **_bitrate_options("vbitrate", [p["video"].get("bitrate") for p in parts]),
+        **_audio_options(parts),
+    )
     subtitles = parts[0]["subtitles"]
     if langs := list(dict.fromkeys(t["language"] for t in subtitles if not t.get("forced"))):
         opts["s_lang"] = langs
@@ -430,6 +518,25 @@ def _points(rules: list[Row], part: Row, service: str) -> tuple[int, bool]:
 
 def select(
     ladder: Row, service: str, parts: Sequence[Row], request: Row | None = None, show: Row | None = None
+) -> Decision:
+    """The profile's best choice, when the download keeps its audio, else its best choice that the download keeps."""
+    choice = _choose(ladder, service, parts, request, show)
+    if choice.reasons:
+        return choice
+    downloads = _audio_check(parts, bool((request or {}).get("audio_description_only")))
+    if downloads(choice.parts):
+        return choice
+    choice = _choose(ladder, service, parts, request, show, downloads)
+    return Decision(service, reasons=[AUDIO_REPLACED]) if choice.reasons else choice
+
+
+def _choose(
+    ladder: Row,
+    service: str,
+    parts: Sequence[Row],
+    request: Row | None,
+    show: Row | None,
+    downloads: Callable[[list[dict]], bool] | None = None,
 ) -> Decision:
     req, source = request or {}, show or {}
     policy = ladder["profile"]
@@ -489,14 +596,33 @@ def select(
         first = group[0]
         return first.get("codec"), first.get("channels"), first.get("atmos")
 
-    compatible: dict[tuple, list[dict]] = {}
+    def rates(group: list[dict]) -> list[int]:
+        return [t.get("bitrate") or 0 for t in group]
+
+    compatible: dict[tuple, list[list[dict]]] = {}
     for code in dict.fromkeys(required):
         for group in audio:
             if matches(group[0], code):
-                key = (code, format_key(group))
-                prior = compatible.get(key)
-                if prior is None or quality.audio_track_rank_key(group[0]) > quality.audio_track_rank_key(prior[0]):
-                    compatible[key] = group
+                compatible.setdefault((code, format_key(group)), []).append(group)
+
+    def bundled(primary: list[dict], cap: int | None = None) -> list[list[dict]] | None:
+        """The primary audio with the best partner per required language, none above the cap."""
+        selected = [primary]
+        for code in required:
+            if any(matches(group[0], code) for group in selected):
+                continue
+            partners = compatible.get((code, format_key(primary)), [])
+            if cap is None:
+                partner = max(partners, key=lambda g: quality.audio_track_rank_key(g[0]), default=None)
+            else:
+                partner = max((g for g in partners if max(rates(g)) <= cap), key=rates, default=None)
+            if partner is None:
+                return None
+            selected.append(partner)
+        return selected
+
+    def kept(bundle: list[list[dict]]) -> bool:
+        return not downloads or downloads([dict(audio=first, other_audio=rest) for first, *rest in zip(*bundle)])
 
     bundles = []
     for primary in audio:
@@ -504,16 +630,15 @@ def select(
             continue
         if required and not any(lang(primary[0], code) for code in required):
             continue
-        selected = [primary]
-        for code in required:
-            if any(matches(group[0], code) for group in selected):
-                continue
-            partner = compatible.get((code, format_key(primary)))
-            if partner is None:
-                break
-            selected.append(partner)
-        else:
+        selected = bundled(primary)
+        if selected and not kept(selected):
+            # Partners at lower bitrates narrow the range sent, down to the primary track's own bitrate.
+            caps = sorted({max(*rates(primary), *rates(g)) for g in audio}, reverse=True)
+            lower = (bundled(primary, cap) for cap in caps)
+            selected = next((bundle for bundle in lower if bundle and kept(bundle)), None)
+        if selected:
             bundles.append(selected)
+
     if not bundles:
         return Decision(service, reasons=["Required audio unavailable or unknown"])
     video = _common_tracks(

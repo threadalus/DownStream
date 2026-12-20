@@ -21,6 +21,7 @@ from downstream.downloader.core.tracks.video import HDR10_RANGES, HYBRID_BASE_RA
 from downstream.downloader.core.utilities import (
     as_requested,
     embedded_audio_langs,
+    every_subtitle,
     find_missing_langs,
     matched_language_tags,
     matching_languages,
@@ -129,7 +130,7 @@ class TrackSelection:
         excluded = resolve_sort_langs(self.s_lang_excl, title.language, exact=self.exact_lang)
         if excluded and matched_language_tags(excluded, [caption.language], self.exact_lang, every_variant=True):
             return True
-        if not self.s_lang or "all" in self.s_lang:
+        if not self.s_lang or any(map(every_subtitle, self.s_lang)):
             return False
         s_lang = resolve_sort_langs(self.s_lang, title.language, exact=self.exact_lang)
         if not s_lang:
@@ -207,7 +208,7 @@ class TrackSelection:
             ("video", self.require_video if keep_videos else [], [v.language for v in title.tracks.videos]),
             (
                 "subtitle",
-                self.require_subs if keep_subtitles else [],
+                [tok for tok in self.require_subs if not every_subtitle(tok)] if keep_subtitles else [],
                 [
                     t.language
                     for t in title.tracks.subtitles
@@ -493,7 +494,7 @@ class TrackSelection:
                         s_excl_r, [t.language for t in title.tracks.subtitles], self.exact_lang, every_variant=True
                     )
                     title.tracks.select_subtitles(lambda x: str(x.language) not in drop)
-                if keep_subtitles and s_lang and "all" not in s_lang:
+                if keep_subtitles and s_lang and not any(map(every_subtitle, s_lang)):
                     s_orig_token = orig_token(s_lang, title.language, self.exact_lang)
                     s_lang = resolve_sort_langs(s_lang, title.language, exact=self.exact_lang)
                     # the pool selection draws from: forced tracks count only when -fs keeps them
@@ -547,41 +548,22 @@ class TrackSelection:
                         if not title.tracks.subtitles:
                             return Skip("There's no forced subtitle track for the selected languages.", kind_only=True)
 
-            if keep_audio and self.audio_description_only:
-                title.tracks.select_audio(lambda x: x.descriptive)
-                if not title.tracks.audio:
-                    return Skip("There's no audio description track.", kind_only=True)
+            if keep_audio:
+                skip = filter_audio(
+                    title.tracks,
+                    acodec=self.acodec,
+                    channels=channels,
+                    no_atmos=self.no_atmos,
+                    abitrate=self.abitrate,
+                    abitrate_min=abitrate_min,
+                    abitrate_max=abitrate_max,
+                    audio_description=self.audio_description,
+                    audio_description_only=self.audio_description_only,
+                )
+                if skip:
+                    return skip
             # might have no audio tracks if part of the video, e.g. transport stream hls
             if keep_audio and len(title.tracks.audio) > 0:
-                if not self.audio_description:
-                    title.tracks.select_audio(lambda x: not x.descriptive)
-                    if not title.tracks.audio:
-                        return Skip("Audio description only, use --audio-description...")
-                if self.acodec:
-                    title.tracks.select_audio(lambda x: x.codec in self.acodec)
-                    if not title.tracks.audio:
-                        codec_names = ", ".join(c.name for c in self.acodec)
-                        return Skip(f"No audio tracks matching codecs: {codec_names}")
-                if channels:
-                    title.tracks.select_audio(
-                        lambda x: bool(x.channels and math.ceil(Audio.channel_total(x.channels)) == math.ceil(channels))
-                    )
-                    if not title.tracks.audio:
-                        return Skip(f"There's no {channels} Audio Track...")
-                if self.no_atmos:
-                    title.tracks.audio = [x for x in title.tracks.audio if not x.atmos]
-                    if not title.tracks.audio:
-                        return Skip("No non-Atmos audio tracks available...")
-                if self.abitrate:
-                    title.tracks.select_audio(lambda x: bool(x.bitrate and x.bitrate // 1000 == self.abitrate))
-                    if not title.tracks.audio:
-                        return Skip(f"There's no {self.abitrate}kbps Audio Track...")
-                if abitrate_min is not None and abitrate_max is not None:
-                    title.tracks.select_audio(
-                        lambda x: bool(x.bitrate and abitrate_min <= x.bitrate // 1000 <= abitrate_max)
-                    )
-                    if not title.tracks.audio:
-                        return Skip(f"No Audio Track in {abitrate_min}-{abitrate_max}kbps range...")
                 if audio_excl_r:
                     drop = matched_language_tags(
                         audio_excl_r, [t.language for t in title.tracks.audio], self.exact_lang, every_variant=True
@@ -646,6 +628,55 @@ class TrackSelection:
             if not (title.tracks.videos or title.tracks.audio or title.tracks.subtitles or title.tracks.chapters):
                 return Skip("There's no track left for the selected options.", kind_only=True)
         return Kept(title.tracks, range_)
+
+
+def filter_audio(
+    tracks: Tracks,
+    *,
+    acodec: list[Audio.Codec],
+    channels: float | None,
+    no_atmos: bool,
+    abitrate: int | None,
+    abitrate_min: int | None,
+    abitrate_max: int | None,
+    audio_description: bool,
+    audio_description_only: bool,
+) -> Skip | None:
+    """Narrow tracks.audio to the tracks every audio flag but the languages keeps, or return the reason to skip."""
+    if audio_description_only:
+        tracks.select_audio(lambda x: x.descriptive)
+        if not tracks.audio:
+            return Skip("There's no audio description track.", kind_only=True)
+    if not tracks.audio:
+        return None
+    if not audio_description:
+        tracks.select_audio(lambda x: not x.descriptive)
+        if not tracks.audio:
+            return Skip("Audio description only, use --audio-description...")
+    if acodec:
+        tracks.select_audio(lambda x: x.codec in acodec)
+        if not tracks.audio:
+            codec_names = ", ".join(c.name for c in acodec)
+            return Skip(f"No audio tracks matching codecs: {codec_names}")
+    if channels:
+        tracks.select_audio(
+            lambda x: bool(x.channels and math.ceil(Audio.channel_total(x.channels)) == math.ceil(channels))
+        )
+        if not tracks.audio:
+            return Skip(f"There's no {channels} Audio Track...")
+    if no_atmos:
+        tracks.audio = [x for x in tracks.audio if not x.atmos]
+        if not tracks.audio:
+            return Skip("No non-Atmos audio tracks available...")
+    if abitrate:
+        tracks.select_audio(lambda x: bool(x.bitrate and x.bitrate // 1000 == abitrate))
+        if not tracks.audio:
+            return Skip(f"There's no {abitrate}kbps Audio Track...")
+    if abitrate_min is not None and abitrate_max is not None:
+        tracks.select_audio(lambda x: bool(x.bitrate and abitrate_min <= x.bitrate // 1000 <= abitrate_max))
+        if not tracks.audio:
+            return Skip(f"No Audio Track in {abitrate_min}-{abitrate_max}kbps range...")
+    return None
 
 
 def select_best_audio(

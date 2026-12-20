@@ -60,7 +60,7 @@ def load_service_config(tag: str, local: bool = True) -> dict:
     *local* False leaves out the file, for a service that runs on a remote server. The parsed file is kept
     until its mtime or size changes; each caller gets its own copy to change.
     """
-    from downstream.downloader.core.services import Services
+    from downstream.downloader.core.services import Services, shown_path
 
     service_config: dict = {}
     if local:
@@ -73,7 +73,7 @@ def load_service_config(tag: str, local: bool = True) -> dict:
             stamp = (stat.st_mtime_ns, stat.st_size)
             hit = SERVICE_YAML.get(path)
             if not hit or hit[0] != stamp:
-                hit = SERVICE_YAML[path] = (stamp, load_yaml(path) or {})
+                hit = SERVICE_YAML[path] = (stamp, load_yaml(path, name=shown_path(path)) or {})
             service_config = copy.deepcopy(hit[1])
     merge_dict(copy.deepcopy(ci_get(config.services, tag) or {}), service_config)
     return service_config

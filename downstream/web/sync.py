@@ -111,6 +111,7 @@ from downstream.downloader.core.engine import (
     get_default_loop_bridge,
 )
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
+from downstream.downloader.core.utilities import every_subtitle
 from downstream.migration import legacy_web_config_path, resolve_env
 from downstream.web import i18n, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
@@ -1902,13 +1903,24 @@ def read_authentication_clears() -> dict[str, dict[str, str]]:
     }
 
 
-def record_authentication_clear(service: str | None = None, backend: str = "") -> None:
-    """Downloader's saved sign-ins were cleared, for one service or for all of a backend's: what was confirmed
-    before is no longer evidence, and the services read "not checked yet" until a check or download confirms them."""
+def record_authentication_clear(service: str | None = None) -> None:
+    """Downloader's saved sign-ins were cleared, for one service or for all of them: what was confirmed before is
+    no longer evidence, and the services read "not checked yet" until a check or download confirms them.
+    A service sent to a worker is cleared there too, or a worker signed in again is never asked."""
     clears_path = current_coordinator().data_path(AUTHENTICATION_CLEARS_FILE.name)
+    config = current_coordinator().config_store.read_normalized()
     with authentication_lock:
+        if service:
+            tags = {service}
+        else:  # a route written by hand can spell its service in another case than the records do
+            recorded = read_authentication_observations().values()
+            tags = {*config["service_defaults"], *(tag for services in recorded for tag in services)}
         clears = read_authentication_clears()
-        clears.setdefault(backend, {})[service or ALL_SERVICES] = datetime.now(timezone.utc).isoformat()
+        cleared_at = datetime.now(timezone.utc).isoformat()
+        clears.setdefault("", {})[service or ALL_SERVICES] = cleared_at
+        for tag in tags:
+            if worker := probe_backend(tag, config):
+                clears.setdefault(worker, {})[tag] = cleared_at
         write_atomic(clears_path, json.dumps(clears))
 
 
@@ -3126,6 +3138,29 @@ def configured_worker_for_service(
     if not isinstance(entry, Mapping):
         return ""
     return str(entry.get("worker") or "").strip()
+
+
+def probe_backend(service: str, config: Mapping | None) -> str:
+    """The engine that probes ``service``, as its sign-ins are saved: its worker's name, else '' for the built-in one."""
+    cfg = config or {}
+    name = configured_worker_for_service(service, cfg)
+    if name:
+        # Records use the name in Settings, as resolve_worker does: the route may differ in case.
+        workers = (cfg.get("settings") or {}).get("workers")
+        workers = workers if isinstance(workers, (list, tuple)) else ()  # a damaged section names no worker
+        name = str((current_coordinator().worker_config(name, workers=workers) or {}).get("name") or name)
+    return name
+
+
+def probe_authentication(
+    service: str,
+    auth_status: Mapping[str, Mapping[str, object]],
+    config: Mapping | None,
+) -> Mapping[str, object]:
+    """The ``authentication_status`` entry of the engine that probes ``service``: its worker, else the built-in one."""
+    record = auth_status.get(_authentication_setup_key(service, probe_backend(service, config)))
+    # A worker never signed in to has no entry. Read it as authentication_status reads a service without evidence.
+    return record if isinstance(record, Mapping) else {"state": "unknown"}
 
 
 def seen_by_worker(
@@ -7789,7 +7824,8 @@ def apply_ladder_tracks(
             - {"no_chapters", "require_video", "require_audio", "require_subs", "audio_description_only", "sdh_mode"}
         ) | {"generate_dv", "best_available", "range_fallback", "range_priority", "acodec_priority", "vcodec_priority"}:
             request.pop(key, None)
-        request.update(choice.options)
+        # empty lists clear the worker's own audio priorities, which could rank other audio over the choice
+        request.update(choice.options, acodec_priority=[], audio_quality_priority=[])
         return choice.tier
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = quality.blind_step(ladder, episodes, found)
@@ -7861,7 +7897,7 @@ def apply_ladder_tracks(
     missing = {
         base_lang(w)
         for w in request.get("s_lang") or []
-        if str(w) not in ("all", "orig") and not str(w).startswith("-")
+        if str(w) != "orig" and not every_subtitle(w) and not str(w).startswith("-")
     } - have
     if missing and (fixed := subs_dropped(request, missing)):
         request.clear()
