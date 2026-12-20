@@ -277,6 +277,61 @@ async def test_managed_daily_refresh_and_due_discovery_use_separate_clocks(tmp_p
     assert ui._read_availability_entry(coord, "349422")["checked"] == now.isoformat()
 
 
+@pytest.mark.parametrize("match", [{}, {"service": "STAN", "title": "https://www.stan.com.au/watch/fbi"}])
+@pytest.mark.parametrize("before", ["never checked", "failed yesterday"])
+async def test_the_daily_refresh_after_a_restart_checks_a_managed_series_with_no_listing(
+    tmp_path, monkeypatch, match, before
+):
+    """#548: opening its pages no longer checks it, so this refresh has to."""
+    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
+    from downstream.web import sonarr
+    from downstream.web.coordinator import JobCoordinator
+    from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
+
+    ui = _reload_web(tmp_path, monkeypatch)
+    library = sonarr.FakeSonarr(series=[{"id": 1, "tvdbId": 349422, "title": "FBI", "year": 2018, "monitored": True}])
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+    def started():
+        engine = _seed_fbi_fake_engine(tmp_path)
+        return engine, JobCoordinator(data_dir=tmp_path, sonarr=library, engine=engine, clock=lambda: now)
+
+    def stan(coord):
+        services = (ui._read_availability_entry(coord, "349422") or {}).get("services", [])
+        return {row["status"] for row in services if row["service"] == "STAN"}
+
+    engine, coord = started()
+    ui.write_config(
+        {
+            **ui.read_config(coord),
+            "series": {349422: {"managed": True, **match}},
+            "settings": {
+                "sonarr_url": "http://main",
+                "sonarr_api_key": "main",
+                "country": "AU",
+                "cookies_dir": str(tmp_path / "cookies"),
+            },
+        },
+        coord,
+    )
+    if before == "failed yesterday":
+
+        def down(*args, **kwargs):
+            raise EngineError(APIErrorCode.SERVICE_ERROR, "Stan is down", http_status=502)
+
+        engine.on_call("catalogue.search", down)
+        engine.on_call("catalogue.list_titles", down)
+        await ui._refresh_managed(coord)
+        assert stan(coord) == {"error"}
+        now += timedelta(days=1)
+    else:
+        assert stan(coord) == set()
+
+    _, coord = started()
+    await ui._refresh_managed(coord)
+    assert stan(coord) == {"found"}
+
+
 def test_priority_ties_use_alphabetical_service_and_then_verified_match():
     config = {"settings": {"service_priority": ["ZZZ"]}}
     show = {"service_priority": []}

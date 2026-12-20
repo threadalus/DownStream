@@ -21,7 +21,8 @@ To convert an existing priority, open **Settings → Downloads → Quality**, ch
 Quality tier first compares scores within the best eligible tier. Highest score compares all eligible tiers
 and uses tier to break a tie. Existing service and track preferences settle remaining ties. A rule contributes
 once to the selected stream. DownStream does not combine points from competing audio tracks. For a multipart
-episode the same download filters must work across its parts. Access restrictions and rejection rules always win.
+episode the same download filters must work across its parts. A source is rejected when its download would take
+other audio than the profile chose. Access restrictions and rejection rules always win.
 
 Use service tags such as `NF`, `AMZN` and `ATVP`, audio codecs such as `EC3` (Dolby Digital Plus), video codecs
 such as `HEVC`, ranges such as `HDR10P` (HDR10+), and language tags such as `en` or `fr-CA`. Use `true` or `false`
