@@ -84,6 +84,12 @@ directories:
     rewritten. `refresh-services` can't move a clone of a tag, so delete its folder in `_repos/`:
     the next reload or command clones it again.
 
+    If a reload makes a new clone available and then fails, DownStream moves that clone
+    to `_repos/.recovered-*/checkout`. The warning names the recovery folder. A program
+    may still be writing to a file it opened before the reload failed. Once those writes
+    finish, copy out any edits you need before removing the recovery folder. DownStream
+    keeps the folder even if the clone looks unchanged.
+
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,
     and discards any local edits in `_repos/`. Runs between refreshes do not touch the

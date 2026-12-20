@@ -615,3 +615,101 @@ def test_first_download_loses_empty_folder_between_stat_and_scan(checkout, monke
     monkeypatch.setattr(service_repo, "clone_stat", raced)
     run_route(up, route)
     assert_complete(up)
+
+
+@pytest.mark.parametrize("failure", ["second promotion", "config rejected"])
+def test_rollback_preserves_writes_to_a_published_checkout(checkout, tmp_path, monkeypatch, caplog, failure):
+    up = checkout
+    other = tmp_path / "other.git"
+    git("clone", "-q", up.repo, other)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([*up.entries, other.as_uri()])
+    promote = service_repo.promote_staged_repo
+
+    def fail_second(staged):
+        if staged.dest == up.dest:
+            return promote(staged)
+        (up.dest / "personal").write_text("keep")
+        (up.dest / ".git" / "info" / "exclude").write_text("personal\n")
+        if failure == "second promotion":
+            raise service_repo.PromotionError("second promotion failed")
+        return promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
+    try:
+        if failure == "second promotion":
+            with pytest.raises(service_repo.PromotionError):
+                staging.promote()
+        else:
+            staging.promote()
+    finally:
+        staging.cleanup()
+    assert not up.dest.exists()
+    assert up.edit.read_text() == "# unsaved\n"
+    run_route(up, "start")  # a later sweep must not delete recovery files
+    [saved] = up.base.rglob("personal")
+    assert saved.read_text() == "keep"
+    assert (saved.parent / ".git" / "info" / "exclude").read_text() == "personal\n"
+    assert str(saved.parent.relative_to(up.base)) in caplog.text
+    assert str(tmp_path) not in caplog.text
+
+
+def test_rollback_leaves_a_replacement_checkout_at_its_live_path(checkout, tmp_path):
+    up = checkout
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage(up.entries)
+        staging.promote()
+        up.dest.rename(tmp_path / "moved")
+        up.dest.mkdir()
+        (up.dest / "mine").write_text("keep")
+    finally:
+        staging.cleanup()
+    assert (up.dest / "mine").read_text() == "keep"
+
+
+def test_a_write_through_an_open_file_survives_rollback(checkout):
+    up = checkout
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage(up.entries)
+        staging.promote()
+        with (up.dest / "ONE" / "__init__.py").open("a") as handle:
+            staging.rollback()
+            handle.write("# last edit\n")
+    finally:
+        staging.cleanup()
+    assert not up.dest.exists()
+    [saved] = up.base.rglob("ONE/__init__.py")
+    assert saved.read_text() == "# ONE\n# last edit\n"
+
+
+@pytest.mark.parametrize("failure", ["create", "move"])
+def test_failed_withdrawal_keeps_the_only_copy(checkout, monkeypatch, caplog, failure):
+    up = checkout
+    staging = service_repo.StagedServiceRepos()
+    staging.stage(up.entries)
+    try:
+        staging.promote()
+        (up.dest / "mine").write_text("keep")
+        if failure == "create":
+
+            def full(*args, **kwargs):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            monkeypatch.setattr(service_repo.tempfile, "mkdtemp", full)
+        else:
+            rename = service_repo.Path.rename
+
+            def locked(path, target):
+                if path == up.dest:
+                    raise PermissionError(errno.EACCES, "Access denied")
+                return rename(path, target)
+
+            monkeypatch.setattr(service_repo.Path, "rename", locked)
+    finally:
+        staging.cleanup()
+    assert (up.dest / "mine").read_text() == "keep"
+    assert not list(up.base.glob(".recovered-*"))
+    assert "could not restore service repo" in caplog.text
+    assert str(up.outer.parent) not in caplog.text

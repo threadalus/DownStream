@@ -787,13 +787,32 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     if staged.path == dest:  # pinned: validation read the live clone as it is
         return lambda: None
     if staged.live_head is None:
+        published = staged.path.lstat()
         if not _publish(staged.path, dest, staged.spec):
             return lambda: None
 
-        def unrename() -> None:
-            dest.rename(staged.path)
+        def withdraw() -> None:
+            # Even a clean checkout can have open writers. Never put a once-live
+            # folder back under staging, where cleanup would unlink their files.
+            with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
+                if not os.path.samestat(published, dest.lstat()):
+                    log.warning("Service repo %s was replaced during reload. Left the replacement in place.", name)
+                    return
+                recovery = Path(tempfile.mkdtemp(prefix=".recovered-", dir=dest.parent))
+                saved = recovery / "checkout"
+                try:
+                    dest.rename(saved)
+                except OSError:
+                    with suppress(OSError):
+                        recovery.rmdir()
+                    raise
+                log.warning(
+                    "Reload failed. Check %s in the service repositories folder for edits to %s.",
+                    saved.relative_to(dest.parent),
+                    name,
+                )
 
-        return unrename
+        return withdraw
     git = str(binaries.Git)
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
