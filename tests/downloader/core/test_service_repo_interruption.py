@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import errno
+import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -617,17 +620,24 @@ def test_first_download_loses_empty_folder_between_stat_and_scan(checkout, monke
     assert_complete(up)
 
 
+@pytest.mark.parametrize("relative", [False, True])
 @pytest.mark.parametrize("failure", ["second promotion", "config rejected"])
-def test_rollback_preserves_writes_to_a_published_checkout(checkout, tmp_path, monkeypatch, caplog, failure):
+def test_rollback_preserves_writes_to_a_published_checkout(checkout, tmp_path, monkeypatch, caplog, failure, relative):
     up = checkout
+    entries = up.entries
+    if relative:
+        monkeypatch.chdir(tmp_path)
+        entries = [up.outer.relative_to(tmp_path), up.spec]
     other = tmp_path / "other.git"
     git("clone", "-q", up.repo, other)
     staging = service_repo.StagedServiceRepos()
-    staging.stage([*up.entries, other.as_uri()])
+    staging.stage([*entries, other.as_uri()])
+    root = staging.root
+    first, second = staging.repos
     promote = service_repo.promote_staged_repo
 
     def fail_second(staged):
-        if staged.dest == up.dest:
+        if staged == first:
             return promote(staged)
         (up.dest / "personal").write_text("keep")
         (up.dest / ".git" / "info" / "exclude").write_text("personal\n")
@@ -638,34 +648,160 @@ def test_rollback_preserves_writes_to_a_published_checkout(checkout, tmp_path, m
     monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
     try:
         if failure == "second promotion":
-            with pytest.raises(service_repo.PromotionError):
+            with pytest.raises(service_repo.PromotionError, match="second promotion failed"):
                 staging.promote()
         else:
             staging.promote()
     finally:
         staging.cleanup()
     assert not up.dest.exists()
+    assert not second.dest.exists()
+    assert not root.exists()
+    assert not list(up.base.glob(".lock.staging-*"))
     assert up.edit.read_text() == "# unsaved\n"
     run_route(up, "start")  # a later sweep must not delete recovery files
+    assert_complete(up)
     [saved] = up.base.rglob("personal")
+    assert not saved.parent.samefile(up.dest)
+    assert not (up.dest / "personal").exists()
     assert saved.read_text() == "keep"
     assert (saved.parent / ".git" / "info" / "exclude").read_text() == "personal\n"
     assert str(saved.parent.relative_to(up.base)) in caplog.text
     assert str(tmp_path) not in caplog.text
+    assert up.dest.name not in caplog.text
 
 
-def test_rollback_leaves_a_replacement_checkout_at_its_live_path(checkout, tmp_path):
-    up = checkout
+@contextmanager
+def rejected_reload(entries, **kwargs):
     staging = service_repo.StagedServiceRepos()
     try:
-        staging.stage(up.entries)
+        staging.stage(entries, **kwargs)
         staging.promote()
-        up.dest.rename(tmp_path / "moved")
-        up.dest.mkdir()
-        (up.dest / "mine").write_text("keep")
+        yield staging
     finally:
         staging.cleanup()
+
+
+def test_rollback_retains_an_untouched_checkout_outside_staging(checkout, tmp_path, monkeypatch, caplog):
+    up = checkout
+    monkeypatch.chdir(tmp_path)
+    with rejected_reload([up.spec], data_dir=up.outer.relative_to(tmp_path)) as staging:
+        [staged] = staging.repos
+        published = staged.dest.stat()
+    assert not staged.dest.exists()
+    base = up.outer / "services_repos"
+    [saved] = base.glob(".recovered-*/checkout")
+    assert os.path.samestat(saved.stat(), published)
+    assert service_repo.head(saved) == staged.sha
+    assert git("-C", saved, "status", "--porcelain") == ""
+    assert str(saved.relative_to(base)) in caplog.text
+    assert str(tmp_path) not in caplog.text
+
+
+def test_rollback_holds_the_publish_lock_while_moving_the_checkout(checkout, monkeypatch):
+    up = checkout
+    rename = service_repo.Path.rename
+
+    def can_publish():
+        try:
+            with service_repo.exclusive_file_lock(up.base / service_repo.PUBLISH_LOCK, timeout=0):
+                return True
+        except TimeoutError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        attempts = []
+
+        def check_lock(path, target):
+            if path == up.dest:
+                attempts.append(publisher.submit(can_publish).result())
+            return rename(path, target)
+
+        with rejected_reload(up.entries):
+            monkeypatch.setattr(service_repo.Path, "rename", check_lock)
+        assert attempts == [False]
+        assert publisher.submit(can_publish).result()
+
+
+@pytest.mark.parametrize("remove", ["move", "delete"])
+def test_rollback_leaves_a_replacement_checkout_at_its_live_path(checkout, tmp_path, remove):
+    up = checkout
+    with rejected_reload(up.entries):
+        if remove == "move":
+            up.dest.rename(tmp_path / "moved")
+        else:
+            shutil.rmtree(up.dest)  # Linux can immediately reuse the deleted directory's inode.
+        up.dest.mkdir()
+        (up.dest / "mine").write_text("keep")
     assert (up.dest / "mine").read_text() == "keep"
+    assert not list(up.base.glob(".recovered-*"))
+
+
+def test_rollback_leaves_a_symlink_to_the_published_checkout_in_place(checkout, tmp_path):
+    up = checkout
+    with rejected_reload(up.entries):
+        moved = up.dest.rename(tmp_path / "moved")
+        up.dest.symlink_to(moved, target_is_directory=True)
+    assert up.dest.is_symlink()
+    assert up.dest.samefile(moved)
+    assert not list(up.base.glob(".recovered-*"))
+
+
+@pytest.mark.parametrize("winner", [False, True])
+def test_replacement_arrives_during_withdrawal(checkout, tmp_path, monkeypatch, caplog, winner):
+    up = checkout
+    rename = service_repo.Path.rename
+    moved = tmp_path / "moved"
+    competing = tmp_path / "winner"
+    competing.mkdir()
+    identity = competing.stat()
+
+    def race(path, target):
+        if path != up.dest:
+            return rename(path, target)
+        rename(path, moved)
+        path.mkdir()
+        (path / "mine").write_text("replacement")
+        saved = rename(path, target)
+        if winner:
+            rename(competing, path)  # even an empty directory belongs to the new publisher
+        return saved
+
+    with rejected_reload(up.entries):
+        monkeypatch.setattr(service_repo.Path, "rename", race)
+    assert (moved / "ONE" / "__init__.py").read_text() == "# ONE\n"
+    if winner:
+        assert os.path.samestat(identity, up.dest.stat())
+        [saved] = up.base.glob(".recovered-*/checkout")
+        assert (saved / "mine").read_text() == "replacement"
+        assert str(saved.relative_to(up.base)) in caplog.text
+        assert "replacement" in caplog.text.lower()
+    else:
+        assert (up.dest / "mine").read_text() == "replacement"
+        assert not list(up.base.glob(".recovered-*"))
+    assert str(tmp_path) not in caplog.text
+    assert up.dest.name not in caplog.text
+
+
+@pytest.mark.parametrize("when", ["before rollback", "during rename"])
+def test_rollback_of_an_already_absent_checkout(checkout, tmp_path, monkeypatch, caplog, when):
+    up = checkout
+    rename = service_repo.Path.rename
+    moved = tmp_path / "moved"
+
+    def vanish(path, target):
+        if path == up.dest:
+            rename(path, moved)
+        return rename(path, target)
+
+    with rejected_reload(up.entries):
+        if when == "before rollback":
+            up.dest.rename(moved)
+        else:
+            monkeypatch.setattr(service_repo.Path, "rename", vanish)
+    assert (moved / "ONE" / "__init__.py").read_text() == "# ONE\n"
+    assert not list(up.base.glob(".recovered-*"))
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 def test_a_write_through_an_open_file_survives_rollback(checkout):
@@ -695,7 +831,7 @@ def test_failed_withdrawal_keeps_the_only_copy(checkout, monkeypatch, caplog, fa
         if failure == "create":
 
             def full(*args, **kwargs):
-                raise OSError(errno.ENOSPC, "No space left on device")
+                raise OSError(errno.ENOSPC, "No space left on device", str(up.dest))
 
             monkeypatch.setattr(service_repo.tempfile, "mkdtemp", full)
         else:
@@ -703,7 +839,7 @@ def test_failed_withdrawal_keeps_the_only_copy(checkout, monkeypatch, caplog, fa
 
             def locked(path, target):
                 if path == up.dest:
-                    raise PermissionError(errno.EACCES, "Access denied")
+                    raise PermissionError(errno.EACCES, "Access denied", str(path))
                 return rename(path, target)
 
             monkeypatch.setattr(service_repo.Path, "rename", locked)
@@ -713,3 +849,4 @@ def test_failed_withdrawal_keeps_the_only_copy(checkout, monkeypatch, caplog, fa
     assert not list(up.base.glob(".recovered-*"))
     assert "could not restore service repo" in caplog.text
     assert str(up.outer.parent) not in caplog.text
+    assert up.dest.name not in caplog.text
