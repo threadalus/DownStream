@@ -62,18 +62,28 @@ class Shelf:
         # Share the lookup itself so its completion cannot overwrite a later invalidation.
         if self._saved is None:
             self._saved = asyncio.create_task(asyncio.to_thread(self._read_saved))
+            self._saved.add_done_callback(self._discard_failed_lookup)
         return await asyncio.shield(self._saved)
+
+    def _discard_failed_lookup(self, lookup: asyncio.Task[dict]) -> None:
+        if (lookup.cancelled() or lookup.exception() is not None) and self._saved is lookup:
+            self._saved = None
 
     async def _publish(self, snapshot, *, published: int | None = None):
         async with self.artwork.publication_lock:
-            if snapshot and snapshot["source"] != self.source():
-                raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
+            if snapshot is not None:
+                self._saved = None
+            source_changed = snapshot is not None and snapshot["source"] != self.source()
+            if source_changed:
+                snapshot = None
             if snapshot is None and self.marker:
                 self.published = self.marker()
             elif published is not None:
                 self.published = published
             self.current = snapshot
             self.artwork.publish(self.name, snapshot["data"]["art"] if snapshot else {})
+            if source_changed:
+                raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
 
     def _notify_refresh(self, data):
         if self.on_refresh:
@@ -121,11 +131,8 @@ class Shelf:
             if record != self.current or self._pending_save:
                 await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)
                 self._pending_save = False
-            if self.source() != source:
-                raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             initial = self.current is None
             await self._publish(record, published=marker)
-            self._saved = None
             self._notify_refresh(data)
             if initial and self.marker and self.marker() != marker:
                 self.wake.set()
@@ -150,7 +157,6 @@ class Shelf:
                 self._pending_save = True
                 self.wake.set()
             await self._publish(record)
-            self._saved = None
 
     async def import_marker(self):
         if not self.marker:

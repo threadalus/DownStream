@@ -358,11 +358,18 @@ async def test_connection_changes_while_the_stream_checks_the_movie_cache(db, tm
     assert await shelf.import_marker() == 9
 
 
-async def test_saved_movie_marker_is_stable_across_publication(db, tmp_path):
-    saved = {"art": {}, "movies": ["Saved"]}
-    db.set_cache_entry("catalogue.v1", "movies", {"source": "one", "data": saved})
+@pytest.mark.parametrize("saved, expected", [(False, 9), (True, 8)])
+async def test_movie_marker_is_stable_across_publication(db, tmp_path, saved, expected):
+    library = {"art": {}, "movies": ["Movie"]}
+    if saved:
+        db.set_cache_entry("catalogue.v1", "movies", {"source": "one", "data": library})
+
+    def fetch():
+        assert not saved
+        return library
+
     art = artwork.Artwork(tmp_path)
-    shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: pytest.fail("live read"), art, lambda: 9)
+    shelf = catalogue.Shelf(db, "movies", lambda: "one", fetch, art, lambda: 9)
     markers = []
 
     @asynccontextmanager
@@ -372,8 +379,8 @@ async def test_saved_movie_marker_is_stable_across_publication(db, tmp_path):
         markers.append(await shelf.import_marker())
 
     art.publication_lock = publication()
-    assert await shelf.read() == saved
-    assert markers == [8, 8]
+    assert await shelf.read() == library
+    assert markers == [expected, expected]
 
 
 async def test_a_slow_cache_lookup_cannot_restore_a_superseded_movie_list(db, tmp_path, monkeypatch):
