@@ -356,6 +356,64 @@ class SonarrSeriesCache:
         return "official"
 
 
+@dataclass
+class _EpisodesCacheEntry:
+    connection: tuple[str, str] = field(repr=False)
+    turn: int
+    fetched_at: float
+    episodes: list[dict[str, Any]]
+
+
+class SonarrEpisodesCache:
+    """Each series' episodes, stamped with their connection: a series id means another series on another Sonarr.
+
+    Fetches and clears take turns from one counter, so an answer never replaces what was cleared or fetched after it
+    was asked for.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._turn = 0
+        self._cleared = 0
+        self._entries: dict[int, _EpisodesCacheEntry] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._turn += 1
+            self._cleared = self._turn
+            self._entries.clear()
+
+    def episodes(
+        self,
+        target: SonarrTarget,
+        series_id: int,
+        fetch: Callable[[], list[dict[str, Any]]],
+        *,
+        max_age: float,
+        target_resolver: Callable[[], SonarrTarget],
+    ) -> list[dict[str, Any]]:
+        """``target``'s episodes of the series, fetched when none under ``max_age`` seconds old are kept."""
+        with self._lock:
+            entry = self._entries.get(series_id)
+            if (
+                entry is not None
+                and entry.connection == target.connection_key
+                and time.monotonic() - entry.fetched_at < max_age
+            ):
+                return entry.episodes
+            self._turn += 1
+            turn = self._turn
+        episodes = fetch()
+        configured = target_resolver().connection_key == target.connection_key
+        with self._lock:
+            entry = self._entries.get(series_id)
+            if configured and turn > self._cleared and (entry is None or turn > entry.turn):
+                self._entries[series_id] = _EpisodesCacheEntry(
+                    connection=target.connection_key, turn=turn, fetched_at=time.monotonic(), episodes=episodes
+                )
+        return episodes
+
+
 @runtime_checkable
 class SonarrClient(Protocol):
     """Deep client interface for all Sonarr v5 operations scoped to explicit ``SonarrTarget`` instances."""
