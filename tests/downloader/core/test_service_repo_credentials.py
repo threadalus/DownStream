@@ -585,12 +585,10 @@ def edited_clone(base, monkeypatch) -> SimpleNamespace:
         lambda base: service_repo.resolve_service_repo(HIDDEN_SPEC),
         lambda base: service_repo.refresh_repo(HIDDEN_SPEC),
         lambda base: service_repo.stage_service_repo(HIDDEN_SPEC, base, base / ".staging-x"),
-        lambda base: services.discover_services(),
-        lambda base: services.refresh_and_reload(),
         lambda base: services.discover_candidate_service_paths([HIDDEN_SPEC]),
         lambda base: services.discover_candidate_service_paths([HIDDEN_SPEC], data_dir=base / "other"),
     ],
-    ids=["resolve", "refresh", "stage", "discover", "reload", "candidate", "candidate-live-fallback"],
+    ids=["resolve", "refresh", "stage", "candidate", "candidate-live-fallback"],
 )
 def test_a_clone_the_disk_cannot_read_is_never_taken_as_missing(read, base, edited_clone, caplog):
     """A brief disk error must not clone over local edits, delete them or drop the services, nor name the folder."""
@@ -604,6 +602,16 @@ def test_a_clone_the_disk_cannot_read_is_never_taken_as_missing(read, base, edit
     assert "madeup" not in caplog.text
     edited_clone.broken.clear()
     assert services.discover_candidate_service_paths([HIDDEN_SPEC]) == [edited_clone.edit]
+
+
+def test_discovery_and_refresh_report_an_unreadable_clone_without_its_address(edited_clone, caplog):
+    assert services.discover_services() == ([], [])
+    [failed] = services.refresh_and_reload()
+    assert failed["spec"] == "(address hidden)" and failed["updated"] is False
+    assert os.strerror(errno.EIO) in str(failed["load_errors"])
+    assert "madeup" not in str(failed) + caplog.text
+    assert edited_clone.edit.read_text() == "X = 'local'\n"
+    assert not edited_clone.git.calls
 
 
 def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):

@@ -1,0 +1,277 @@
+"""A folder that fails stat is neither a missing clone nor a removed service."""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from aiohttp import web
+from click.testing import CliRunner
+
+import downstream.services as services_pkg
+from downstream.downloader.commands import util
+from downstream.downloader.core import config as config_module
+from downstream.downloader.core import service_repo, services
+from downstream.downloader.core.api.download_manager import get_download_manager
+from downstream.downloader.core.api.routes import setup_routes
+from downstream.downloader.core.api.session_store import get_session_store
+from downstream.downloader.core.config import config
+from downstream.downloader.core.engine import EmbeddedEngine, EngineError
+
+pytestmark = pytest.mark.unit
+BROKEN = "https://reader:madeup@example.com/team/broken.git"
+GOOD = "https://example.com/team/working.git"
+
+
+def write_service(folder, tag, alias):
+    init = folder / tag / "__init__.py"
+    init.parent.mkdir(parents=True, exist_ok=True)
+    init.write_text(f"class {tag}:\n    ALIASES = ('{alias}',)\n")
+    return init
+
+
+@pytest.fixture(params=["local", "repo"])
+def folders(request, tmp_path, monkeypatch):
+    root = tmp_path / "services"
+    monkeypatch.setattr(config_module, "config_path", None)
+    monkeypatch.setattr(config_module, "config_load_error", None)
+    base = root / "_repos"
+    repo = request.param == "repo"
+    broken = base / "example.com__team__broken" if repo else tmp_path / "custom-services"
+    working = base / "example.com__team__working"
+    edit = write_service(broken, "HELD", "local-edit")
+    write_service(working, "WORKING", "old")
+    for folder in (broken, working):
+        service_repo.write_stamp(service_repo.stamp_for(folder))
+    entries = [str(root), BROKEN if repo else str(broken), GOOD]
+    cfg = tmp_path / "downstream.yaml"
+    cfg.write_text(yaml.safe_dump({"directories": {"services": entries}, "services_repo_force": True}))
+    monkeypatch.setattr(config_module, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(get_download_manager(), "list_jobs", lambda: [])
+    monkeypatch.setattr(get_session_store(), "list", lambda: [])
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    monkeypatch.setattr(
+        config.directories, "services", [root, BROKEN if repo else broken, GOOD, config.directories.builtin_services]
+    )
+    monkeypatch.setattr(config, "services_repo_force", False)
+    for name in (
+        "SERVICES",
+        "SHADOWED",
+        "LOAD_ERRORS",
+        "MODULES",
+        "ALIASES",
+        "LOADED_COMMITS",
+        "PENDING",
+        "PENDING_SINCE",
+    ):
+        monkeypatch.setattr(services, name, type(getattr(services, name))())
+    original = dict(vars(config))
+    try:
+        yield SimpleNamespace(
+            broken=broken,
+            working=working,
+            repo=repo,
+            edit=edit,
+            name="example.com/team/broken" if repo else "custom-services",
+        )
+    finally:
+        vars(config).clear()
+        vars(config).update(original)
+        for tag in ("HELD", "WORKING"):
+            sys.modules.pop(f"downstream.services.{tag}", None)
+            if hasattr(services_pkg, tag):
+                delattr(services_pkg, tag)
+
+
+@pytest.fixture(params=[errno.EACCES, errno.EIO], ids=["denied", "io"])
+def fail_stat(request, folders, monkeypatch):
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if path == folders.broken:
+            raise OSError(request.param, os.strerror(request.param), str(path))
+        return real_stat(path, *args, **kwargs)
+
+    def fail(enabled=True):
+        monkeypatch.setattr(os, "stat", stat if enabled else real_stat)
+        return os.strerror(request.param)
+
+    return fail
+
+
+def test_start_loads_the_other_sources(folders, fail_stat, caplog):
+    reason = fail_stat()
+    paths, _ = services.discover_services()
+    assert folders.edit not in paths
+    assert folders.working / "WORKING" / "__init__.py" in paths
+    assert config.directories.builtin_services / "SBS" / "__init__.py" in paths
+    [error] = [r.message for r in caplog.records if r.levelno >= logging.ERROR]
+    assert folders.name in error and reason in error and "DownStream" in error
+    assert "madeup" not in caplog.text
+    assert "local-edit" in folders.edit.read_text()
+
+
+@pytest.fixture
+def edited_repo(folders):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+
+    # The working repo has a tracked edit. Refresh must reset it even when the previous repo failed.
+    def git(*args):
+        subprocess.run([service_repo.binaries.Git, "-C", folders.working, *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    write_service(folders.working, "WORKING", "upstream")
+    git("add", "WORKING/__init__.py")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+    git("remote", "add", "origin", folders.working.as_uri())
+    git("fetch", "origin")
+    git("branch", "--set-upstream-to=origin/main")
+    return write_service(folders.working, "WORKING", "edited")
+
+
+@pytest.mark.parametrize("folders", ["repo"], indirect=True)
+def test_cli_refresh_continues(folders, fail_stat, caplog, edited_repo):
+    reason = fail_stat()
+    caplog.set_level(logging.INFO)
+    result = CliRunner().invoke(util.refresh_services)
+    assert result.exit_code == 0
+    assert "example.com/team/broken" in caplog.text and reason in caplog.text
+    assert "madeup" not in caplog.text
+    assert "Updated example.com/team/working !WORKING" in caplog.messages
+    assert "upstream" in edited_repo.read_text()
+    assert "local-edit" in folders.edit.read_text()
+
+
+async def test_refresh_updates_the_other_repo_and_keeps_the_running_service(
+    folders, fail_stat, caplog, edited_repo, monkeypatch, aiohttp_client
+):
+    assert services.reload_services(["HELD", "WORKING"]) == []
+    held = services.MODULES["HELD"]
+    reason = fail_stat()
+
+    monkeypatch.setattr(config, "serve", {"api_secret": "admin"})
+    app = web.Application()
+    app["config"] = {"users": {}}
+    setup_routes(app)
+    client = await aiohttp_client(app)
+    response = await client.post("/api/maintenance/refresh-services", headers={"X-Secret-Key": "admin"})
+    assert response.status == 200
+    result = await response.json()
+    assert result["refreshed"] is (not folders.repo)
+    assert result["repos"][-1]["updated"] and result["repos"][-1]["changes"] == ["!WORKING"]
+    if folders.repo:
+        failed = result["repos"][0]
+        assert failed["spec"] == folders.name and failed["updated"] is False
+        assert reason in str(failed["load_errors"])
+    assert "madeup" not in str(result) + caplog.text
+    assert sum(reason in line for line in caplog.messages) == 1
+    assert services.Services.get_tag("upstream") == "WORKING"
+    assert services.Services.get_tag("local-edit") == "HELD"
+    assert services.Services.get_path("HELD") == folders.edit.parent
+    assert services.ensure_loaded("HELD") is held
+    assert "local-edit" in folders.edit.read_text()
+
+
+def test_pending_update_waits_until_the_folder_can_be_checked(folders, fail_stat):
+    assert services.reload_services(["HELD"]) == []
+    running = services.MODULES["HELD"]
+    write_service(folders.working, "HELD", "fallback")
+    services.PENDING.add("HELD")
+    write_service(folders.broken, "HELD", "replacement")
+    fail_stat()
+    assert services.apply_pending() == []
+    assert services.ensure_loaded("HELD") is running
+    assert services_pkg.HELD.HELD is running
+    assert services.Services.get_path("HELD") == folders.edit.parent
+    assert services.PENDING == {"HELD"}
+    fail_stat(False)
+    assert services.apply_pending() == ["HELD"]
+    assert services.Services.get_tag("replacement") == "HELD"
+
+
+@pytest.mark.parametrize("light", [False, True], ids=["full", "config-only"])
+def test_reload_refuses_the_config_before_applying_it_then_recovers(folders, fail_stat, light):
+    assert services.reload_services(["HELD"]) == []
+    running = services.MODULES["HELD"]
+    directories = config.directories
+    engine = EmbeddedEngine()
+    reason = fail_stat()
+
+    def reload():
+        return asyncio.run(engine.system.reload(drain=not light, reload_services=not light))
+
+    if light:
+        outcome = reload()
+        assert not outcome.applied
+        message = outcome.error
+    else:
+        with pytest.raises(EngineError) as refused:
+            reload()
+        message = str(refused.value)
+    assert config.directories is directories and not config.services_repo_force
+    assert folders.name in message and reason in message and "madeup" not in message
+    assert "DownStream" in message and "try again" in message
+    assert services.ensure_loaded("HELD") is running
+    assert services.Services.get_path("HELD") == folders.edit.parent
+    fail_stat(False)
+    assert reload().applied and config.services_repo_force
+    assert "local-edit" in folders.edit.read_text()
+
+
+@pytest.mark.parametrize("error", [errno.EACCES, errno.EIO])
+def test_unreadable_relative_folder_is_not_mistaken_for_github_shorthand(tmp_path, monkeypatch, error):
+    monkeypatch.chdir(tmp_path)
+    folder = Path("team/private")
+    folder.mkdir(parents=True)
+    stat = os.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == folder:
+            raise OSError(error, os.strerror(error), str(path))
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unreadable)
+    candidate = config_module.Config(directories={"services": [str(folder)]})
+    assert candidate.directories.services == [folder, config.directories.builtin_services]
+
+
+def test_reload_without_a_config_file_keeps_the_running_service(folders, fail_stat, monkeypatch):
+    monkeypatch.setattr(config_module, "get_config_path", lambda: None)
+    assert services.reload_services(["HELD"]) == []
+    running = services.MODULES["HELD"]
+    engine = EmbeddedEngine()
+    monkeypatch.setattr(config_module, "config_load_error", "previous error")
+    reason = fail_stat()
+    with pytest.raises(EngineError) as refused:
+        asyncio.run(engine.system.reload())
+    assert config_module.config_load_error == "previous error"
+    assert folders.name in str(refused.value) and reason in str(refused.value)
+    assert services.ensure_loaded("HELD") is running
+    fail_stat(False)
+    assert asyncio.run(engine.system.reload()).applied
+    assert config_module.config_load_error is None
+
+
+def test_service_stays_loaded_if_access_fails_after_config_commit(folders, fail_stat, monkeypatch):
+    assert services.reload_services(["HELD"]) == []
+    running = services.MODULES["HELD"]
+    commit = service_repo.StagedServiceRepos.commit
+
+    def commit_then_lose_access(staging):
+        commit(staging)
+        fail_stat()
+
+    monkeypatch.setattr(service_repo.StagedServiceRepos, "commit", commit_then_lose_access)
+    result = asyncio.run(EmbeddedEngine().system.reload())
+    assert result.applied and "HELD" not in result.changed_services
+    assert services.ensure_loaded("HELD") is running
+    assert services.Services.get_path("HELD") == folders.edit.parent
