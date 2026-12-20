@@ -119,6 +119,24 @@ class TrackSelection:
     range_fallback: bool = False
     range_priority: list[str] = field(default_factory=list)
     vcodec_priority: list[str] = field(default_factory=list)
+    acodec_priority: list[str] = field(default_factory=list)
+    audio_quality_priority: list[str] = field(default_factory=list)
+
+    def sort(self, title: Title_T, audio_language_priority: Sequence[str] = ()) -> None:
+        """Rank the videos and the audio of the title, best first, because select() takes the first audio track of each
+        group. ``audio_language_priority`` is ``audio.language_priority`` of the config."""
+        title.tracks.sort_videos(
+            by_language=resolve_sort_langs(self.v_lang or self.lang, title.language, exact=self.exact_lang),
+            exact_match=self.exact_lang,
+        )
+        title.tracks.sort_audio(
+            by_language=resolve_sort_langs(
+                [*audio_language_priority, *(self.a_lang or self.lang)], title.language, exact=self.exact_lang
+            ),
+            codec_priority=self.acodec_priority,
+            channel_priority=self.audio_quality_priority,
+            exact_match=self.exact_lang,
+        )
 
     def rejects_caption(self, caption: Subtitle, title: Title_T) -> bool:
         """Whether an extracted Closed Caption is one the subtitle selection leaves out, in any sdh_mode that keeps CC.

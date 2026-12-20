@@ -335,6 +335,7 @@ Show the video, audio, and subtitle tracks for a title. For series, you can scop
 | `range_` | string / string[] | no | Dynamic range(s) to ask the service for, with the spellings that `POST /api/download` takes in `range`. The default is `SDR`. Here the name ends in an underscore, and `range` is ignored. A service that refuses the range fails with `FILTERS_REJECTED`. Read only when the body has `service_params`. |
 | `range_fallback` | bool | no | With `true`, a listed range that the service can't give for the title is skipped, except `HYBRID`. SDR is added when the listed ranges give no video track, or none in a language or resolution the request asks for. The default is `false`: the first listed range that the service fails on fails the title. Only the JSON value `true` turns it on. |
 | `dl_params` | object | no | The `dl` track selection that the service reads from `ctx.parent.params`: `lang`, `v_lang`, `a_lang`, `s_lang`, `acodec`, `forced_subs` and `exact_lang`, as on [`POST /api/session/create`](remote-sessions.md#post-apisessioncreate). Some services select the manifests they fetch from these values. |
+| `download_params` | object | no | The parameters of a download job for the same title, as on [`POST /api/download`](#post-apidownload). The answer then says in `selected` which of the tracks that job keeps. Any other type fails with `INVALID_PARAMETERS`. |
 
 When you give both `season` and `episode`, the server combines them into a `"{season}x{episode}"` selector. `part` narrows that to `"{season}x{episode}.{part}"`, one part of a [split episode](../creating-a-service.md#split-episodes). Without `part` you get every part of the episode. The server reads `part` only when you give both `season` and `episode`, and `wanted` takes precedence over all three. To scope a part by range, put it in `wanted` instead (`"S01E01.2"`).
 
@@ -392,6 +393,8 @@ When you give both `season` and `episode`, the server combines them into a `"{se
     ```
 
 The server sorts tracks by bitrate, descending. Episodes the server cannot get go into `unavailable_episodes`, rather than failing the whole request. Track objects here do **not** include a download `url`. Only the remote session endpoints give segment URLs.
+
+With `download_params`, each title also gets `selected`, such as `{"video": ["v-1"], "audio": ["a-1"], "hybrid": false}`. It holds the IDs of the video and audio tracks that the job keeps, under this server's config. The server picks them with the code that the job runs. With `hybrid` `true`, the first video is the base of the hybrid that the job makes. `selected` is absent when no [priority list](../../reference/configuration/download.md#video) applies to the job, when the server would refuse the job or the job would skip the title, when the job has `enrich`, `real_video_bitrate` or `real_audio_bitrate`, and when the service runs on a `remote` server. A job asks the service only for the ranges and codecs it wants, so on a service that answers by range the job can get other tracks than the listing has.
 
 The `drm` array on a track is a list of `{type, pssh?, kids?, content_keys?, license_url?}` objects. Only a `widevine`, `playready` or `clearkeycenc` entry carries `content_keys`.
 

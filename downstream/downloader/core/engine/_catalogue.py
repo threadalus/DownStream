@@ -16,6 +16,7 @@ from downstream.downloader.core import services as services_module
 from downstream.downloader.core.api import (
     auth_policy,
     http,
+    job_preview,
     relay_pool,
     request_cache as request_cache_mod,
     service_catalogue as service_catalogue_mod,
@@ -289,6 +290,13 @@ class EmbeddedCatalogue:
                         details={"service": service},
                     )
             http.require_fields(data, "service", "title_id")
+            download_params = data.pop("download_params", None)
+            if download_params is not None and not isinstance(download_params, dict):
+                raise EngineError(
+                    APIErrorCode.INVALID_PARAMETERS,
+                    "Invalid download_params parameter: must be an object",
+                    details={"service": service},
+                )
             profile = http.client_profile(data)
 
             server, info, data = await relay_pool.relay_target(data, eff_policy)
@@ -337,6 +345,12 @@ class EmbeddedCatalogue:
                     service_instance = launched.service
                     call = asyncio.to_thread
                     titles = await call(service_instance.get_titles)
+
+                preview = None
+                if download_params is not None and not server:
+                    preview = await asyncio.to_thread(
+                        job_preview.job_preview, download_params, normalized_service, title_id, eff_policy
+                    )
 
                 wanted_param = data.get("wanted")
                 season = data.get("season")
@@ -390,6 +404,7 @@ class EmbeddedCatalogue:
                                         {
                                             "title": serialize_title(title, service_instance),
                                             **serialize_tracks(tracks, title),
+                                            **(preview.selected(title, tracks, service_instance) if preview else {}),
                                         }
                                     )
                                 except (SystemExit, Exception) as exc:
@@ -438,6 +453,7 @@ class EmbeddedCatalogue:
                 response = {
                     "title": serialize_title(first_title, service_instance),
                     **serialize_tracks(tracks, first_title),
+                    **(preview.selected(first_title, tracks, service_instance) if preview else {}),
                 }
                 return TrackList(raw=await request_cache.finalize_payload(response))
             finally:
