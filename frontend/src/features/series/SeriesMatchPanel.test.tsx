@@ -32,7 +32,7 @@ import { AvailableServices, seasonLines } from './AvailableServices';
 import { EpisodeDetailView } from './EpisodeDetailView';
 import { EpisodeOffers, type EpisodeChoice } from './EpisodeOffers';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
-import { listingEdits, listingRowKey, sameListing, savedListings } from './listingEdits';
+import { listingEdits, listingIdentity, listingRowKey, sameListing, savedListings } from './listingEdits';
 import { orderName } from './seriesHelpers';
 import { SeriesOverviewView } from './SeriesOverviewView';
 import type { AppStateData, SeriesConfigEntry, SeriesEpisode, SeriesItem } from './types';
@@ -212,10 +212,18 @@ describe('ServiceOfferList and formatDiskPills', () => {
 describe('Listing corrections', () => {
   it('keeps listing identity stable and disambiguates duplicate rows', () => {
     const base = { service: 'ATVP', url: 'Severance', status: 'found' } as const;
-    expect(listingRowKey(base)).toBe(listingRowKey({ ...base, listing_id: 'subscription' }));
-    expect(listingRowKey({ ...base, catalog: 'itunes', listing_id: 'first' }, 1)).not.toBe(
-      listingRowKey({ ...base, catalog: 'itunes', listing_id: 'second' }),
+    expect(listingRowKey(base)).toBe(
+      listingRowKey({ ...base, catalog: 'subscription', listing_id: 'subscription' }),
     );
+    expect(listingRowKey(base, listingIdentity(base, [], 0))).not.toBe(
+      listingRowKey(base, listingIdentity(base, [], 1)),
+    );
+    expect(
+      listingRowKey({ ...base, listing_id: 'same' }, listingIdentity({ ...base, listing_id: 'same' }, [], 0)),
+    ).not.toBe(
+      listingRowKey({ ...base, listing_id: 'same' }, listingIdentity({ ...base, listing_id: 'same' }, [], 1)),
+    );
+    expect(listingIdentity(base, [{ service: 'ATVP', title: 'Severance' }], 3)).toBe('saved:0');
     expect(listingRowKey({ ...base, display_service: 'ITUNES' })).toBe(
       listingRowKey({ ...base, catalog: 'itunes', listing_id: 'itunes' }),
     );

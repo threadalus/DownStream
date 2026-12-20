@@ -32,10 +32,20 @@ export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow
   return item.service === row.service && item.title === row.url && catalog === listingCatalog(row);
 }
 
-export function listingRowKey(row: AvailabilityServiceRow, occurrence = 0) {
-  // Saved rows need the same identity before the availability response supplies listing_id.
+export function listingRowKey(row: AvailabilityServiceRow, identity?: string) {
   const base = [row.service, listingCatalog(row), row.url];
-  return JSON.stringify(occurrence ? [...base, occurrence] : base);
+  return JSON.stringify(identity === undefined ? base : [...base, identity]);
+}
+
+export function listingIdentity(
+  row: AvailabilityServiceRow,
+  saved: SeriesSourceEntry[],
+  occurrence: number,
+) {
+  const savedIndex = saved.findIndex((item) => sameListing(item, row));
+  if (savedIndex >= 0) return 'saved:' + String(savedIndex);
+  if (row.listing_id) return 'listing:' + row.listing_id + ':occurrence:' + String(occurrence);
+  return 'occurrence:' + String(occurrence);
 }
 
 export function listingLabel(row: AvailabilityServiceRow) {
