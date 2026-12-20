@@ -91,10 +91,11 @@ describe('session-scoped live SSE and counts controller', () => {
   it('keeps only unavailable activity in the current session and clears it on recovery', async () => {
     const remote = { service: 'STAN', message: 'Approve on TV' };
     const progress = { service: 'HMAX', observation: { state: 'renewing' } };
+    const setup = { service: 'ATVP', message: 'New local approval', setup: true };
     const fresh = { service: 'NF', run: 'r2', message: 'New approval' };
     const idle = { running: 0, queued: 0, approvals: [], authentication: [], audio_questions: 0 };
     const partial = {
-      running: 1, queued: 2, approvals: [fresh], authentication: [],
+      running: 1, queued: 2, approvals: [fresh, setup], authentication: [],
       inbox_error: 'Inbox unavailable', remote_sign_in_error: 'Server unavailable',
     };
     const fetchMock = vi.fn<typeof fetch>()
@@ -113,7 +114,7 @@ describe('session-scoped live SSE and counts controller', () => {
     session.enterApp();
     await live.askBusy();
     expect(await live.askBusy()).toEqual({
-      ...partial, approvals: [fresh, remote], authentication: [progress], audio_questions: 3,
+      ...partial, approvals: [fresh, setup, remote], authentication: [progress], audio_questions: 3,
     });
     session.enterSignIn();
     session.enterApp();
