@@ -94,6 +94,20 @@ class World:
         """The engine's next STAN request fails as signed out, whatever its sign-in record says."""
         self.engines[backend].fail_next(request, EngineError(APIErrorCode.AUTH_FAILED, "Sign in again"))
 
+    async def hold_refusal(self, backend: str):
+        """Pause a check between the engine receiving it and refusing it."""
+        asked, answer = threading.Event(), threading.Event()  # the engine can run on another loop than this test
+
+        async def held(*_args, **_kwargs):
+            asked.set()
+            assert await asyncio.to_thread(answer.wait, 10)
+            raise EngineError(APIErrorCode.AUTH_FAILED, "Sign in again")
+
+        self.engines[backend].on_call("catalogue.list_titles", held)
+        checking = asyncio.create_task(self.check())
+        assert await asyncio.to_thread(asked.wait, 10)
+        return answer, checking
+
     def offline(self, **_) -> None:
         raise EngineError(APIErrorCode.NETWORK_ERROR, "No route to host")
 
@@ -363,19 +377,53 @@ async def test_a_refusal_also_holds_off_other_series_in_the_same_scan(world):
     assert _probe_call_count(world.engines[BUILT_IN]) == 1
 
 
-@pytest.mark.parametrize("request_name", ["catalogue.list_titles", "catalogue.list_tracks"])
+@pytest.mark.parametrize("mode", ["partial", "full"])
+async def test_only_a_manual_library_recheck_retries_a_refused_service(world, mode):
+    world.configure("Box", route="Box", show={"service": "STAN", "title": STAN_PAGE})
+    world.refuse_once("Box", "catalogue.list_titles")
+    assert await world.check() == ("needs_auth", {"Box": 1})
+    settings = {**world.coord.settings(), "tv_recheck_days": 1, "tv_recheck_mode": mode}
+    assert await world.web._start_recheck(world.coord, "tv", settings)
+    await world.coord.rechecks["tv"].task
+    assert _probe_call_count(world.engines["Box"]) == 1
+    assert await world.web._start_recheck(world.coord, "tv", settings, mode)
+    await world.coord.rechecks["tv"].task
+    assert _probe_call_count(world.engines["Box"]) > 1
+    assert await world.check() == ("found", {})
+
+
+@pytest.mark.parametrize("request_name", ["catalogue.search", "catalogue.list_titles", "catalogue.list_tracks"])
 async def test_a_refusal_keeps_known_episodes_and_qualities_without_picking_a_winner(world, request_name):
-    world.configure(show={"service": "STAN", "title": STAN_PAGE})
+    if request_name != "catalogue.search":
+        other = STAN_PAGE + "-another"
+        catalogue = world.engines[BUILT_IN].catalogue
+        catalogue.titles["STAN", other] = catalogue.titles["STAN", STAN_PAGE]
+        catalogue.tracks["STAN", other] = catalogue.tracks["STAN", STAN_PAGE]
+        world.configure(show={"sources": [{"service": "STAN", "title": url} for url in (STAN_PAGE, other)]})
     assert (await world.check())[0] == "found"
     url = f"/api/series/{FBI}/availability"
-    before = (await (await world.client.get(url)).json())["services"][0]["seasons"]
-    assert before["1"]["episodes"] == 22 and before["1"]["quality"]["video"]
+    before = {row["url"]: row["seasons"] for row in (await (await world.client.get(url)).json())["services"]}
+    assert len(before) == (1 if request_name == "catalogue.search" else 2)
+    assert all(seasons["1"]["episodes"] == 22 and seasons["1"]["quality"]["video"] for seasons in before.values())
     world.refuse_once(BUILT_IN, request_name)
     for query in ("?refresh=1", "?cached=1"):
         view = await (await world.client.get(url + query)).json()
-        row = view["services"][0]
-        assert row["status"] == "needs_auth" and not view["winners"]
-        assert row["seasons"] == before
+        assert not view["winners"]
+        assert {row["url"]: row["seasons"] for row in view["services"] if row["status"] == "needs_auth"} == before
+
+
+async def test_a_late_refusal_cannot_block_a_newer_successful_refresh(world):
+    world.configure("Box", route="Box", show={"service": "STAN", "title": STAN_PAGE})
+    working = world.engine()
+    answer, checking = await world.hold_refusal("Box")
+    world.replace("Box", working)
+    try:
+        assert (await world.check("?refresh=1"))[0] == "found"
+    finally:
+        answer.set()
+        await checking
+    world.later(days=1)
+    assert (await world.check())[1] == {"Box": 1}
 
 
 async def test_a_linked_service_whose_worker_needs_sign_in_is_never_asked_over_and_over(world):
@@ -583,16 +631,7 @@ async def test_a_clear_during_a_check_is_not_lost_when_the_check_is_saved(today,
     today.configure("Box", route="Box", show={"service": "STAN", "title": STAN_PAGE})
     working = today.engine()
     today.signed_in("Box")
-    asked, answer = threading.Event(), threading.Event()  # the engine can run on another loop than this test
-
-    async def held(*_args, **_kwargs):
-        asked.set()
-        assert await asyncio.to_thread(answer.wait, 10)
-        raise EngineError(APIErrorCode.AUTH_FAILED, "Sign in again")
-
-    today.engines["Box"].on_call("catalogue.list_titles", held)
-    checking = asyncio.create_task(today.check())
-    assert await asyncio.to_thread(asked.wait, 10)
+    answer, checking = await today.hold_refusal("Box")
     await today.clear(button)
     answer.set()
     assert (await checking)[0] == "needs_auth"
