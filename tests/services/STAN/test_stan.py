@@ -6898,20 +6898,22 @@ def test_store_session_state_locked_rejects_symlink_target_on_replace(
     assert target.read_text(encoding="utf-8") == '{"keep":true}'
 
 
-def test_get_tracks_cleanup_synchronizes_with_concurrent_close() -> None:
+def test_get_tracks_cleanup_synchronizes_with_concurrent_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The lease releases its lock on a separate session, outside the stream allocation stub.
+    releases: list[tuple[str, str]] = []
+
+    def release(session: requests.Session, url: str, **kwargs: Any) -> StubResponse:
+        releases.append((url, kwargs["params"]["_id"]))
+        return StubResponse({})
+
+    monkeypatch.setattr(requests.Session, "delete", release)
     stream_payload = {
         "concurrency": {"lockID": "lock-1", "lockSequenceToken": "seq-1", "updateInterval": 60},
         "media": {"drm": {}, "videoUrl": "https://media.example.test/manifest.mpd"},
     }
     # Part 1: verify _auth.lock is held while removing lease/cleanup on error.
     lock_held_on_remove: list[bool] = []
-    guarded = service(
-        "51543",
-        [
-            StubResponse(stream_payload),
-            StubResponse({}, status_code=200),
-        ],
-    )
+    guarded = service("51543", [StubResponse(stream_payload)])
     guarded._endpoints = {"concurrency": {"v1": "https://api.stan.com.au/concurrency/v1"}}
     guarded._auth.replace_snapshot(
         playback_token=encoded_session(int(time.time()) + 3600),
@@ -6950,14 +6952,7 @@ def test_get_tracks_cleanup_synchronizes_with_concurrent_close() -> None:
     assert lock_held_on_remove == [True]
 
     # Part 2: concurrent close() on another thread before cleanup runs does not raise ValueError.
-    instance = service(
-        "51543",
-        [
-            StubResponse(stream_payload),
-            StubResponse({}, status_code=200),
-            StubResponse({}, status_code=200),
-        ],
-    )
+    instance = service("51543", [StubResponse(stream_payload)])
     instance._endpoints = {"concurrency": {"v1": "https://api.stan.com.au/concurrency/v1"}}
     instance._auth.replace_snapshot(
         playback_token=encoded_session(int(time.time()) + 3600),
@@ -6978,6 +6973,7 @@ def test_get_tracks_cleanup_synchronizes_with_concurrent_close() -> None:
     instance._load_tracks = load_tracks_with_concurrent_close  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="manifest parse boom"):
         instance._get_tracks_variant(title, Video.Codec.AVC, Video.Range.SDR)
+    assert releases == [("https://api.stan.com.au/concurrency/v1/unlock", "lock-1")] * 2
 
 
 def test_streamco_cookies_are_filtered_by_domain_and_expiry() -> None:

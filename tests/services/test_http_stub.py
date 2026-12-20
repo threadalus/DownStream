@@ -2,10 +2,41 @@
 
 from __future__ import annotations
 
+import socket
+from unittest.mock import Mock
+
 import pytest
 import requests
+import rnet
 
-from service_helpers import StubHTTPAdapter, make_response
+from service_helpers import StubHTTPAdapter, make_response, offline_provider
+
+
+def test_missed_http_stub_fails_even_when_the_provider_catches_the_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve = Mock(side_effect=OSError("unexpected DNS lookup"))
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    with requests.Session() as session:
+        session.trust_env = False
+        with pytest.raises(pytest.fail.Exception, match="getaddrinfo"):
+            with offline_provider():
+                try:
+                    session.get("https://provider.invalid/pair", timeout=1)
+                except Exception:
+                    pass
+    resolve.assert_not_called()
+
+
+def test_native_transport_and_direct_connections_cannot_bypass_dns_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    connect = Mock(side_effect=OSError("unexpected connection"))
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(rnet.BlockingClient, "request", connect)
+    with pytest.raises(pytest.fail.Exception, match="connect"):
+        with offline_provider(), socket.socket() as sock, pytest.raises(AssertionError):
+            sock.connect(("192.0.2.1", 443))
+    with pytest.raises(pytest.fail.Exception, match="request"):
+        with offline_provider(), pytest.raises(AssertionError):
+            rnet.BlockingClient().request(rnet.Method.GET, "https://provider.invalid/")
+    connect.assert_not_called()
 
 
 def test_stub_http_adapter_serves_json_bytes_and_custom_responses_through_real_session() -> None:

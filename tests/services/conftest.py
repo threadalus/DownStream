@@ -7,7 +7,7 @@ import another checkout's copy of the service they claim to test.
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from importlib import import_module
 from unittest.mock import Mock
@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 import urllib3.util.connection
-from service_helpers import SCHEDULER_SIGN_IN_WORDS, RecordedRequest, StubHTTPAdapter, make_response
+from service_helpers import SCHEDULER_SIGN_IN_WORDS, RecordedRequest, StubHTTPAdapter, make_response, offline_provider
 from requests import PreparedRequest
 from requests.adapters import HTTPAdapter
 
@@ -32,6 +32,15 @@ __all__ = [
     "StubHTTPAdapter",
     "make_response",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _offline(request: pytest.FixtureRequest) -> Iterator[None]:
+    if request.node.get_closest_marker("live"):
+        yield
+    else:
+        with offline_provider():
+            yield
 
 
 @pytest.fixture(autouse=True)

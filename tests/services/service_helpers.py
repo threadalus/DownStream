@@ -5,12 +5,18 @@ from __future__ import annotations
 import io
 import json
 import re
+import socket
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from ipaddress import ip_address
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import requests
+import rnet
 from requests import PreparedRequest
 from requests.adapters import BaseAdapter, HTTPAdapter
 from requests.structures import CaseInsensitiveDict
@@ -21,6 +27,65 @@ SCHEDULER_SIGN_IN_WORDS = re.compile(
     r"invalid token|access token|credential|authenticat",
     re.IGNORECASE,
 )
+
+
+@contextmanager
+def offline_provider() -> Iterator[None]:
+    """Allow local servers, but fail even if a provider catches a transport error."""
+    attempted: list[str] = []
+
+    def check(host: str | bytes | None, operation: str) -> None:
+        if isinstance(host, bytes):
+            host = host.decode("ascii")
+        if host in (None, "", "localhost"):
+            return
+        try:
+            if ip_address(host).is_loopback:
+                return
+        except ValueError:
+            pass
+        # Keep URLs, approval codes and credentials out of the failure.
+        attempted.append(operation)
+        raise AssertionError(f"Unexpected provider network call via {operation}")
+
+    def lookup(resolve: Callable[..., Any], name: str) -> Callable[..., Any]:
+        def guarded(host, *args, **kwargs):
+            check(host, name)
+            return resolve(host, *args, **kwargs)
+
+        return guarded
+
+    def direct(send: Callable[..., Any], name: str) -> Callable[..., Any]:
+        def guarded(sock, *args):
+            address = args[-1]
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                check(address[0], name)
+            return send(sock, *args)
+
+        return guarded
+
+    # rnet makes its own connections outside Python's socket module.
+    request = rnet.BlockingClient.request
+    websocket = rnet.BlockingClient.websocket
+
+    def guarded_request(client, method, url, **kwargs):
+        check(urlsplit(url).hostname, "request")
+        return request(client, method, url, **kwargs)
+
+    def guarded_websocket(client, url, **kwargs):
+        check(urlsplit(url).hostname, "websocket")
+        return websocket(client, url, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
+            patch.setattr(socket, name, lookup(getattr(socket, name), name))
+        for name in ("connect", "connect_ex", "sendto"):
+            patch.setattr(socket.socket, name, direct(getattr(socket.socket, name), name))
+        patch.setattr(rnet.BlockingClient, "request", guarded_request)
+        patch.setattr(rnet.BlockingClient, "websocket", guarded_websocket)
+        yield
+    if attempted:
+        pytest.fail(f"Unexpected provider network call via {attempted[0]}. Stub the transport.", pytrace=False)
 
 
 @dataclass(frozen=True, slots=True)
