@@ -218,6 +218,18 @@ async def test_republish_while_pruning_does_not_leave_broken_artwork(db, tmp_pat
     assert key in cache.pending or path.exists()
 
 
+@pytest.mark.parametrize("other_library", [False, True])
+async def test_first_movie_read_without_a_matching_snapshot_keeps_the_live_marker(db, tmp_path, other_library):
+    if other_library:
+        db.set_cache_entry("catalogue.v1", "movies", {"source": "old", "data": {"art": {}, "movies": ["Old"]}})
+    library = {"art": {}, "movies": ["New"]}
+    shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: library, artwork.Artwork(tmp_path), lambda: 9)
+
+    before = shelf.import_marker()
+    assert await shelf.read() == library
+    assert before == shelf.published == shelf.import_marker() == 9
+
+
 @pytest.mark.parametrize("live_stream", [False, True])
 async def test_import_during_cold_read_wakes_sync(db, tmp_path, live_stream):
     marker = 0
@@ -234,7 +246,7 @@ async def test_import_during_cold_read_wakes_sync(db, tmp_path, live_stream):
         assert await asyncio.to_thread(started.wait, 2)
         marker = 1
         if live_stream:
-            assert shelf.import_marker() == -1  # nothing read yet
+            assert shelf.import_marker() == 0  # the in-flight read predates this import
         assert shelf.wake.is_set() == live_stream
     finally:
         release.set()
@@ -250,9 +262,10 @@ async def test_the_first_read_after_a_restart_is_told_though_no_import_ended_sin
     library = {"art": {}, "movies": ["on disk"]}  # its import ended as that process stopped
 
     shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: library, art, lambda: 9)
-    assert (await shelf.read())["movies"] == ["downloading"]  # saved: what a page that reconnects now is answered
     saved = shelf.import_marker()
-    await shelf.read(refresh=True)
+    assert (await shelf.read())["movies"] == ["downloading"]  # saved: what a page that reconnects now is answered
+    assert saved == shelf.import_marker() == shelf.published == 8
+    assert (await shelf.read(refresh=True))["movies"] == ["on disk"]
     assert shelf.import_marker() == shelf.published == 9 != saved
     await shelf.read(refresh=True)
     assert shelf.import_marker() == 9  # told once
