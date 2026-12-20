@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import logging
 import os
@@ -13,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -771,6 +773,20 @@ def test_single_promotion_undo_leaves_a_recreated_directory(checkout):
     assert not list(up.base.glob(".recovered-*"))
 
 
+def test_non_posix_undo_recovers_the_directory_pinned_before_publication(tmp_path, monkeypatch):
+    source, dest = tmp_path / "staged", tmp_path / "live"
+    source.mkdir()
+    published = source.lstat()
+    staged = service_repo.StagedServiceRepo(spec="owner/repo", path=source, dest=dest, sha="1")
+    with monkeypatch.context() as patch:
+        patch.setattr(service_repo, "os", SimpleNamespace(name="nt", stat=os.stat))
+        undo = service_repo.promote_staged_repo(staged)
+    undo()
+    [saved] = tmp_path.glob(".recovered-*/checkout")
+    assert os.path.samestat(saved.lstat(), published)
+    assert not dest.exists()
+
+
 @pytest.mark.parametrize("winner", [False, True])
 def test_replacement_arrives_during_withdrawal(checkout, tmp_path, monkeypatch, caplog, winner):
     up = checkout
@@ -805,6 +821,76 @@ def test_replacement_arrives_during_withdrawal(checkout, tmp_path, monkeypatch, 
         assert not list(up.base.glob(".recovered-*"))
     assert str(tmp_path) not in caplog.text
     assert up.dest.name not in caplog.text
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32", "unsupported"])
+def test_restore_uses_only_exclusive_renames(tmp_path, monkeypatch, platform):
+    saved, dest = tmp_path / "saved", tmp_path / "live"
+    libc = Mock()
+    libc.renameat2.return_value = libc.renamex_np.return_value = 0
+    monkeypatch.setattr(service_repo, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(ctypes, "CDLL", Mock(return_value=libc))
+
+    if platform == "unsupported":
+        with pytest.raises(OSError) as failure:
+            service_repo._restore_replacement(saved, dest)
+        assert failure.value.errno == errno.ENOTSUP
+    elif platform == "win32":
+        rename = Mock()
+        monkeypatch.setattr(service_repo.Path, "rename", rename)
+        service_repo._restore_replacement(saved, dest)
+        rename.assert_called_once_with(dest)
+        assert not libc.mock_calls
+    else:
+        service_repo._restore_replacement(saved, dest)
+        if platform == "darwin":
+            libc.renamex_np.assert_called_once_with(os.fsencode(saved), os.fsencode(dest), 4)
+        else:
+            libc.renameat2.assert_called_once_with(-100, os.fsencode(saved), -100, os.fsencode(dest), 1)
+
+
+def test_rollback_names_the_recovery_folder_when_it_cannot_verify_the_move(checkout, monkeypatch, caplog):
+    up = checkout
+    lstat = service_repo.Path.lstat
+
+    def unreadable(path):
+        if path.name == "checkout" and path.parent.name.startswith(".recovered-"):
+            raise PermissionError(errno.EACCES, "Access denied", str(path))
+        return lstat(path)
+
+    with rejected_reload(up.entries):
+        (up.dest / "edit").write_text("keep")
+        monkeypatch.setattr(service_repo.Path, "lstat", unreadable)
+    [saved] = up.base.glob(".recovered-*/checkout")
+    assert not up.dest.exists()
+    assert (saved / "edit").read_text() == "keep"
+    assert "could not verify" in caplog.text
+    assert str(saved.relative_to(up.base)) in caplog.text
+    assert str(up.base) not in caplog.text
+
+
+def test_rollback_reports_a_failed_move_when_the_destination_reappears(checkout, tmp_path, monkeypatch, caplog):
+    up = checkout
+    rename = service_repo.Path.rename
+    moved = tmp_path / "moved"
+
+    def race(path, target):
+        if path != up.dest:
+            return rename(path, target)
+        rename(path, moved)
+        path.mkdir()
+        (path / "winner").write_text("new")
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+
+    with rejected_reload(up.entries):
+        (up.dest / "edit").write_text("keep")
+        monkeypatch.setattr(service_repo.Path, "rename", race)
+    assert (moved / "edit").read_text() == "keep"
+    assert (up.dest / "winner").read_text() == "new"
+    assert not list(up.base.glob(".recovered-*"))
+    assert "could not restore service repo" in caplog.text
+    assert ".recovered-" not in caplog.text
+    assert str(up.base) not in caplog.text
 
 
 @pytest.mark.parametrize("when", ["before rollback", "during rename"])
