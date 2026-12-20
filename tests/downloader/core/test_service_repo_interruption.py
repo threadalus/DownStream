@@ -153,6 +153,28 @@ def test_git_still_checks_ownership_of_the_local_clone(checkout, monkeypatch):
     assert service_repo.head(up.dest) is None
 
 
+def test_a_worktree_file_named_commondir_is_not_a_git_redirect(checkout):
+    up = checkout
+    service_repo.shallow_clone(up.spec, None, up.dest)
+    (up.dest / "commondir").write_text("ordinary file")
+    assert service_repo.head(up.dest) == git("-C", up.repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS path lookup")
+def test_git_cannot_use_a_folder_when_its_kernel_path_is_unavailable(checkout, monkeypatch):
+    up = checkout
+    service_repo.shallow_clone(up.spec, None, up.dest)
+    original = os.open
+
+    def unreadable(path, *args, **kwargs):
+        if path == up.dest:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", unreadable)
+    assert service_repo.head(up.dest) is None
+
+
 @pytest.mark.parametrize("key", ["GIT_QUARANTINE_PATH", "GIT_ALTERNATE_OBJECT_DIRECTORIES"])
 def test_first_clone_owns_its_objects_even_inside_a_git_hook(checkout, monkeypatch, key):
     up = checkout
@@ -539,6 +561,32 @@ def test_concurrent_winner_is_used_and_never_rolled_back(checkout):
         assert_complete(up)
     finally:
         staging.cleanup()
+
+
+@pytest.mark.parametrize("change", ["origin", "local edit"])
+def test_reload_rejects_a_different_winner_at_the_same_commit(checkout, change):
+    up = checkout
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage(up.entries)
+        [staged] = staging.repos
+        run_route(up, "start")
+        winner = up.dest.stat()
+        edit = up.dest / "ONE" / "__init__.py"
+        if change == "origin":
+            git("-C", up.dest, "remote", "set-url", "origin", up.outer.as_uri())
+        else:
+            edit.write_text("# local edit\n")
+        assert service_repo.head(up.dest) == staged.sha
+        with pytest.raises(service_repo.PromotionError):
+            staging.promote()
+        staging.rollback()
+    finally:
+        staging.cleanup()
+    assert os.path.samestat(up.dest.stat(), winner)
+    assert service_repo.head(up.dest) == staged.sha
+    assert git("-C", up.dest, "remote", "get-url", "origin") == (up.outer.as_uri() if change == "origin" else up.spec)
+    assert edit.read_text() == ("# local edit\n" if change == "local edit" else "# ONE\n")
 
 
 @pytest.mark.skipif(os.pathsep != ":", reason="POSIX path separator")
