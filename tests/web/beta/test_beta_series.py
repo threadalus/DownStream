@@ -1277,6 +1277,75 @@ def test_a_series_says_when_sonarr_lists_no_episodes_or_none_has_aired(downstrea
     expect(page.locator('[data-episode-row="5101"]')).not_to_contain_text("Missing")
 
 
+@pytest.mark.browser_context_args(timezone_id="UTC")
+@pytest.mark.parametrize("days", [1, -1])
+def test_missing_follows_release_across_series_pages(downstream, tmp_path, page, monkeypatch, days):
+    config = configured(tmp_path)
+    config["series"][900001].update(release_day=days, release_time="12:00")
+    server = signed_in(downstream, tmp_path, page, config)
+    release = NOW.replace(hour=12, minute=0, second=0) + timedelta(days=2)
+    server.sonarr.added.append(ep(1, 6, iso(release - timedelta(days=days)), seriesId=1, id=1006))
+    for now, missing in [(release - timedelta(seconds=1), False), (release, True)]:
+        page.clock.set_fixed_time(now)
+        monkeypatch.setattr(server.web.COORDINATOR, "now", lambda: now)
+        expected = "Missing" if missing else re.compile(r"· 12:00")
+        count = 3 if missing else 2
+        page.goto(f"{server.url}/#/series/900001")
+        expect(page.locator('[data-episode-row="1006"]')).to_contain_text(expected)
+        expect(page.locator("[data-batch-missing]")).to_have_text(f"Missing ({count})")
+        page.goto(f"{server.url}/#/series/900001/episodes")
+        expect(page.locator('[data-ep="1006"] .ep-pill')).to_contain_text(expected)
+        page.get_by_role("group", name="Filter by status").get_by_role("button", name=re.compile("^Missing")).click()
+        expect(page.locator('input[data-kind="miss"]')).to_have_count(count)
+        expect(page.locator('[data-ep="1006"]:visible')).to_have_count(int(missing))
+        page.goto(f"{server.url}/#/series/900001/episodes/1006")
+        expect(page.locator(".detail-pill")).to_contain_text(expected)
+
+        page.goto(f"{server.url}/#/series")
+        page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+        replace(page, "ui/download", 429, "Test queue is full")
+        with page.expect_request(re.compile(r"/api/ui/download$")) as asked:
+            page.get_by_role("button", name=f"Download {count} missing episodes").click()
+        assert asked.value.post_data_json["episodeIds"] == ([1003, 1004, 1006] if missing else [1003, 1004])
+
+
+@pytest.mark.browser_context_args(timezone_id="UTC")
+def test_home_orders_yesterdays_airings_by_release(downstream, tmp_path, page, monkeypatch):
+    config = configured(tmp_path)
+    config["series"][900001].update(release_time="10:00", release_day=1, release_gap=60)
+    config["series"][900002] = {"service": "ATVP", "title": SERIES[1][3]}
+    server = signed_in(downstream, tmp_path, page, config)
+    today = NOW.replace(hour=10, minute=0, second=0) + timedelta(days=2)
+    page.clock.set_fixed_time(today + timedelta(seconds=10))
+    monkeypatch.setattr(server.web.COORDINATOR, "now", lambda: today + timedelta(seconds=10))
+    for sid, number, when in [
+        (1, 6, today - timedelta(days=1)),
+        (1, 7, today - timedelta(days=1)),
+        (1, 8, today - timedelta(days=1)),
+        (2, 6, today + timedelta(minutes=30)),
+        (2, 7, today + timedelta(minutes=90)),
+    ]:
+        server.sonarr.added.append(ep(1, number, iso(when), seriesId=sid, id=sid * 1000 + number))
+    server.sonarr.changed[1] = {"nextAiring": iso(today + timedelta(days=5))}
+    server.sonarr.changed[2] = {"nextAiring": iso(today + timedelta(minutes=30))}
+    page.goto(f"{server.url}/#/")
+    hero = page.locator("[data-home-hero]")
+    expect(hero).to_contain_text("The Long Field")
+    expect(hero).to_contain_text("Upcoming · Today 10:30")
+    expect(hero).to_contain_text("S01E06")
+    expect(page.locator(".home-upcoming-time")).to_have_text(["11:00", "11:30", "12:00"])
+    expect(page.locator(".home-upcoming-title")).to_have_text(["Harbor Lights", "The Long Field", "Harbor Lights"])
+    expect(page.locator(".home-upcoming-sub")).to_have_text(
+        ["S01E07 · Episode 7", "S01E07 · Episode 7", "S01E08 · Episode 8"]
+    )
+    page.clock.set_fixed_time(today + timedelta(minutes=30))
+    page.reload()
+    expect(hero).to_contain_text("Harbor Lights")
+    expect(hero).to_contain_text("Upcoming · Today 11:00")
+    expect(hero).to_contain_text("S01E07")
+    expect(page.locator(".home-upcoming-time")).to_have_text(["11:30", "12:00"])
+
+
 @MELBOURNE
 def test_a_release_time_already_gone_is_not_coming_up(downstream, tmp_path, page):
     config = configured(tmp_path)
