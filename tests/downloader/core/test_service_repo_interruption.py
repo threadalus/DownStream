@@ -1,0 +1,334 @@
+"""A first service download inside a real, edited checkout. All Git traffic stays on disk."""
+
+from __future__ import annotations
+
+import errno
+import os
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from downstream.downloader.core import service_repo
+from downstream.downloader.core.config import config
+
+ROUTES = ("start", "force", "refresh-services", "reload")
+
+
+def git(*args):
+    return subprocess.check_output([service_repo.binaries.Git, *args], text=True).strip()
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    repo, outer = tmp_path / "services.git", tmp_path / "local"
+    git("init", "-q", "-b", "main", repo)
+    for tag in ("ONE", "TWO"):
+        (repo / tag).mkdir()
+        (repo / tag / "__init__.py").write_text(f"# {tag}\n")
+    (repo / ".gitattributes").write_text("TWO/* filter=pause\n")
+    git("-C", repo, "add", ".")
+    git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init")
+    git("clone", "-q", repo, outer)
+    edit = outer / "ONE" / "__init__.py"
+    edit.write_text("# unsaved\n")
+    spec = repo.as_uri()
+    entries = [outer, spec]
+    monkeypatch.setattr(config.directories, "services", entries)
+    base = outer / "_repos"
+    dest = base / service_repo.parse_spec(spec)[2]
+    return SimpleNamespace(repo=repo, spec=spec, entries=entries, edit=edit, outer=outer, base=base, dest=dest)
+
+
+def run_route(up, route):
+    if route == "reload":
+        staging = service_repo.StagedServiceRepos()
+        try:
+            staging.stage(up.entries)
+            staging.promote()
+            staging.commit()
+        finally:
+            staging.cleanup()
+    elif route == "refresh-services":
+        service_repo.refresh_repo(up.spec)
+    else:
+        service_repo.resolve_service_repo(up.spec, force=route == "force")
+
+
+def assert_complete(up):
+    assert up.edit.read_text() == "# unsaved\n"
+    assert git("-C", up.dest, "rev-parse", "--show-toplevel") == str(up.dest.resolve())
+    for tag in ("ONE", "TWO"):
+        assert (up.dest / tag / "__init__.py").read_text() == f"# {tag}\n"
+    assert service_repo.resolve_service_repo(up.spec, ttl=0) == up.dest
+    assert git("-C", up.dest, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("left", ["empty", "no-head", "unborn"])
+def test_retry_unfinished_clone(checkout, route, left):
+    up = checkout
+    up.dest.mkdir(parents=True)
+    if left == "no-head":
+        (up.dest / ".git").mkdir()
+    if left == "unborn":
+        git("init", "-q", up.dest)
+        git("-C", up.dest, "pack-refs", "--all")
+        service_repo.write_stamp(service_repo.stamp_for(up.dest))  # a previous failed pull can leave a fresh stamp
+    run_route(up, route)
+    assert_complete(up)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_local_folder_cannot_refresh_the_checkout_around_it(checkout, route):
+    up = checkout
+    up.dest.mkdir(parents=True)
+    local = up.dest / "mine"
+    local.write_text("keep")
+    before = (up.outer / ".git" / "HEAD").read_bytes()
+    run_route(up, route)
+    assert up.edit.read_text() == "# unsaved\n"
+    assert (up.outer / ".git" / "HEAD").read_bytes() == before
+    assert not (up.outer / ".git" / "FETCH_HEAD").exists()
+    assert local.read_text() == "keep"
+    assert service_repo.head(up.dest) is None
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_inherited_git_paths_cannot_redirect_a_refresh(checkout, monkeypatch, route):
+    up = checkout
+    service_repo.shallow_clone(up.spec, None, up.dest)
+    for key, path in (("DIR", ".git"), ("WORK_TREE", "."), ("INDEX_FILE", ".git/index")):
+        monkeypatch.setenv(f"GIT_{key}", str(up.outer / path))
+    run_route(up, route)
+    assert up.edit.read_text() == "# unsaved\n"
+    assert not (up.outer / ".git" / "FETCH_HEAD").exists()
+
+
+@pytest.mark.parametrize("failure", ["missing", "timeout", "ownership"])
+@pytest.mark.parametrize("left", ["file", "loose", "packed", "detached", "commit"])
+def test_git_failure_never_makes_a_folder_disposable(checkout, monkeypatch, failure, left):
+    up = checkout
+    sha = git("-C", up.repo, "rev-parse", "HEAD")
+    if left == "commit":
+        service_repo.shallow_clone(up.spec, None, up.dest)
+        keep = up.dest / "ONE" / "__init__.py"
+        keep.write_text("local edit")
+    else:
+        keep = (
+            up.dest
+            / {
+                "file": "mine",
+                "loose": ".git/refs/tags/v1",
+                "packed": ".git/packed-refs",
+                "detached": ".git/HEAD",
+            }[left]
+        )
+        keep.parent.mkdir(parents=True)
+        keep.write_text(f"{sha} refs/tags/v1\n" if left == "packed" else f"{sha}\n")
+    folder, file, contents = up.dest.stat(), keep.stat(), keep.read_bytes()
+
+    def refuse(args, **kwargs):
+        assert "clone" not in args
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        error = b"fatal: detected dubious ownership in repository"
+        if kwargs.get("check"):
+            raise subprocess.CalledProcessError(128, args, stderr=error)
+        return subprocess.CompletedProcess(args, 128, b"", error)
+
+    if failure == "missing":
+        monkeypatch.setattr(service_repo.binaries, "Git", None)
+    else:
+        monkeypatch.setattr(service_repo.subprocess, "run", refuse)
+    for route in ROUTES:
+        try:
+            run_route(up, route)
+        except service_repo.DirtyServiceRepo:
+            assert failure == "timeout" and route == "start"
+        assert os.path.samestat(up.dest.stat(), folder)
+        assert os.path.samestat(keep.stat(), file) and keep.read_bytes() == contents
+
+
+@contextmanager
+def paused_clone(up, stage, *, reload=False):
+    """Block real Git on a FIFO while reading config, serving the pack or checking out the second service."""
+    pipe = up.repo.parent / "pause"
+    os.mkfifo(pipe)
+    cfg = up.repo.parent / "gitconfig"
+    if stage == "transfer":
+        cfg.write_text(f'[includeIf "gitdir:{up.repo}/.git"]\n    path = "{pipe}"\n')
+    elif stage == "checkout":
+        cfg.write_text('[filter "pause"]\n    smudge = cat < "$PAUSE"\n')
+    else:
+        cfg = pipe
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=str(cfg), PAUSE=str(pipe))
+    code = """
+import sys
+from pathlib import Path
+from downstream.downloader.core import service_repo
+dest = Path(sys.argv[2])
+spec = sys.argv[1]
+if sys.argv[3] == "reload":
+    service_repo.StagedServiceRepos().stage([dest.parent.parent, spec])
+else:
+    service_repo.repos_base = lambda: dest.parent
+    service_repo.refresh_repo(spec)
+"""
+    cmd = [sys.executable, "-c", code, up.spec, up.dest, "reload" if reload else "refresh"]
+    with subprocess.Popen(cmd, env=env, start_new_session=True) as worker:
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+                    break
+                except OSError as e:
+                    if e.errno != errno.ENXIO or worker.poll() is not None or time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.01)
+            with os.fdopen(fd, "w"):
+                yield worker
+            worker.wait(timeout=5)
+        finally:
+            if worker.poll() is None:
+                os.killpg(worker.pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires FIFOs and SIGKILL")
+@pytest.mark.parametrize("stage", ["setup", "transfer", "checkout"])
+@pytest.mark.parametrize("reload", [False, True], ids=["refresh", "reload"])
+def test_killed_first_clone_recovers_on_restart(checkout, stage, reload):
+    up = checkout
+    with paused_clone(up, stage, reload=reload) as worker:
+        if stage == "setup":
+            assert any(p.is_dir() for p in up.base.iterdir())
+            assert not list(up.base.rglob(".git"))
+        else:
+            [metadata] = up.base.rglob(".git")
+            assert (metadata / "HEAD").is_file()
+            if stage == "transfer":
+                assert service_repo.head(metadata.parent) is None
+            else:
+                assert service_repo.head(metadata.parent)
+                assert (metadata / "index.lock").is_file()
+                assert (metadata.parent / "ONE" / "__init__.py").is_file()
+        os.killpg(worker.pid, signal.SIGKILL)
+        assert worker.wait(timeout=5) == -signal.SIGKILL
+    run_route(up, "start")
+    assert_complete(up)
+    assert [p for p in up.base.iterdir() if p.is_dir()] == [up.dest]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires FIFOs")
+def test_concurrent_first_downloads_keep_the_active_clone_and_the_winner(checkout):
+    up = checkout
+    with paused_clone(up, "checkout") as worker:
+        [active] = up.base.rglob("index.lock")
+        run_route(up, "refresh-services")
+        assert active.exists()
+        assert_complete(up)
+        winner = up.dest.stat()
+    assert worker.returncode == 0
+    assert os.path.samestat(up.dest.stat(), winner)
+    assert_complete(up)
+
+
+def test_reload_rechecks_the_unfinished_folder_before_publishing(checkout):
+    up = checkout
+    git("init", "-q", up.dest)
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage(up.entries)
+        assert staging.overrides
+        assert not (up.dest / "ONE").exists()
+        mine = up.dest / "mine"
+        mine.write_text("created during validation")
+        with pytest.raises(service_repo.PromotionError):
+            staging.promote()
+    finally:
+        staging.cleanup()
+    assert mine.read_text() == "created during validation"
+
+
+def test_older_checkout_with_a_commit_and_index_lock_needs_manual_repair(checkout):
+    up = checkout
+    service_repo.shallow_clone(up.spec, None, up.dest)
+    (up.dest / "TWO" / "__init__.py").unlink()
+    lock = up.dest / ".git" / "index.lock"
+    lock.touch()
+    with pytest.raises(service_repo.DirtyServiceRepo):
+        run_route(up, "start")
+    assert lock.exists() and not (up.dest / "TWO" / "__init__.py").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires FIFOs and SIGKILL")
+def test_git_still_owns_the_download_if_only_downstream_dies(checkout):
+    up = checkout
+    with paused_clone(up, "checkout") as worker:
+        [active] = up.base.rglob("index.lock")
+        worker.kill()
+        worker.wait(timeout=5)
+        try:
+            run_route(up, "refresh-services")
+            assert active.exists()
+        finally:
+            os.killpg(worker.pid, signal.SIGKILL)
+    assert_complete(up)
+
+
+def test_existing_service_repo_with_only_git_objects_is_preserved(checkout):
+    up = checkout
+    git("init", "-q", up.dest)
+    tree = git("-C", up.dest, "write-tree")
+    sha = git("-C", up.dest, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "unreferenced")
+    for route in ROUTES:
+        run_route(up, route)
+        assert git("-C", up.dest, "cat-file", "-t", sha) == "commit"
+        assert service_repo.head(up.dest) is None
+
+
+@pytest.mark.parametrize("link", ["gitfile", "symlink", "clone"])
+def test_a_redirect_to_the_parent_checkout_is_never_followed(checkout, link):
+    up = checkout
+    up.base.mkdir()
+    if link == "clone":
+        up.dest.symlink_to(up.outer, target_is_directory=True)
+    else:
+        up.dest.mkdir()
+        metadata = up.dest / ".git"
+        if link == "gitfile":
+            metadata.write_text(f"gitdir: {up.outer / '.git'}\n")
+        else:
+            metadata.symlink_to(up.outer / ".git", target_is_directory=True)
+    run_route(up, "refresh-services")
+    assert up.edit.read_text() == "# unsaved\n"
+    assert not (up.outer / ".git" / "FETCH_HEAD").exists()
+
+
+def test_workspaces_only_remove_their_own_folders(checkout):
+    up = checkout
+    mine = up.base / ".staging-personal"
+    mine.mkdir(parents=True)
+    (mine / "keep").write_text("unrelated")
+    (up.base / ".lock.staging-personal").touch()
+    run_route(up, "start")
+    assert (mine / "keep").read_text() == "unrelated"
+    assert_complete(up)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_spec_cannot_name_the_parent_of_the_clone_directory(checkout, route):
+    up = checkout
+    up.base.mkdir()
+    up.spec = "https://.."
+    up.entries[1] = up.spec
+    run_route(up, route)
+    assert up.edit.read_text() == "# unsaved\n"
+    assert not (up.outer / ".git" / "FETCH_HEAD").exists()
