@@ -26,7 +26,7 @@ import pytest
 
 from downstream.downloader.core.api import api_proxy, download_manager, job_channel
 from downstream.downloader.core.api.download_manager import DownloadJob, DownloadQueueManager, JobStatus
-from downstream.downloader.core.api.events import bus
+from downstream.downloader.core.api.events import bus, put_latest
 from downstream.downloader.core.api.job_channel import WorkerProcess
 
 pytestmark = pytest.mark.unit
@@ -421,6 +421,9 @@ def test_listeners_left_on_a_stranded_loop_do_not_block_shutdown(downloads: Down
         shut_down(downloads.manager)
     finally:
         bus.unsubscribe(dashboard)
+        # A closed loop never ran the dashboard callback. Release its pending queue getter before GC.
+        if downloads.owner.loop.is_closed():
+            put_latest(dashboard, None)
     downloads.assert_recorded_once(job)
     assert [stream.get_nowait()["event"], stream.get_nowait()] == ["cancelled", None]
 
@@ -689,3 +692,49 @@ def test_shutdown_on_the_jobs_own_loop_records_each_job_once(downloads: Download
     assert worker.returncode == -signal.SIGTERM
     downloads.assert_recorded_once(running)
     downloads.assert_recorded_once(queued)
+
+
+def test_active_job_cannot_publish_a_terminal_event(downloads: Downloads) -> None:
+    manager = downloads.manager
+    [job] = downloads.start()
+    queue = manager.subscribe(job.job_id)
+    reloads: list[bool] = []
+    downloads.monkeypatch.setattr(manager, "schedule_pending_reload", lambda: reloads.append(True))
+    assert manager.publish_terminal(job) is False
+    within(lambda: asyncio.run(manager._finalize_job(job)))
+    assert not downloads.records(job)
+    assert queue.empty()
+    assert reloads == []
+    assert job.completed_time is None
+    shut_down(manager)
+    downloads.assert_recorded_once(job)
+    assert queue.get_nowait()["event"] == "cancelled"
+    assert queue.get_nowait() is None
+    assert reloads == [True]
+
+
+def test_reap_skips_owner_wait_if_exit_collected_during_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    process = Mock(spec=asyncio.subprocess.Process, returncode=None, pid=123)
+    worker = WorkerProcess("test", process, {})
+    monkeypatch.setattr(os, "waitpid", lambda pid, flags: (pid, 0))
+    monkeypatch.setattr(worker, "kill", worker._collect_exit)
+    within(lambda: asyncio.run(worker.reap(grace=0)))
+    assert worker.returncode == 0
+    process.wait.assert_not_awaited()
+
+
+def test_terminate_is_refused_after_kill_before_exit_collection(downloads: Downloads) -> None:
+    downloads.start_processes(kind="stubborn")
+    [worker] = downloads.processes
+    downloads.owner.leave("stopped")
+    worker.kill()
+    assert worker.returncode is None
+    signals: list[int] = []
+    with downloads.monkeypatch.context() as patched:
+        patched.setattr(os, "killpg", lambda pid, sig: signals.append(sig))
+        assert worker.terminate() is False
+        assert signals == []
+    within(lambda: asyncio.run(worker.reap(grace=0)))
+    assert_gone(worker.process.pid)

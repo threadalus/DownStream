@@ -946,9 +946,10 @@ class DownloadQueueManager:
     def publish_terminal(self, job: DownloadJob) -> bool:
         """Publish a job's final state, close every listener's event stream, then apply staged service reloads.
 
-        False, and nothing more, when the job's final state is already out.
+        Return False if the job is still active or its final state is already out.
         """
-        if not self.publish(job, job.status.value):
+        status = job.status
+        if status not in TERMINAL_STATUSES or not self.publish(job, status.value):
             return False
         self._prune_retained_jobs(exclude_job_id=job.job_id)
         self.schedule_pending_reload()
@@ -958,7 +959,7 @@ class DownloadQueueManager:
         """Record an ended job and publish its terminal event; a second call for the same job adds neither."""
         completed_time = datetime.now()
         with job._terminal_lock:
-            if job.terminal_published:
+            if job.terminal_published or job.status not in TERMINAL_STATUSES:
                 return
             job.completed_time = job.completed_time or completed_time
             finalize_job_authentication(job)
