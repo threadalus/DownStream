@@ -283,6 +283,16 @@ async def test_a_failed_login_status_shows_the_server_error_without_control_char
     assert caught.value.message == "Remote auth failed: [2Jbadforged"
 
 
+def test_a_channel_that_closes_during_a_login_does_not_read_as_a_refused_login() -> None:
+    channel = channel_logging_to([])
+    channel.thread = cast(Any, SimpleNamespace(is_alive=lambda: False))
+    with pytest.raises(RemoteError) as caught:
+        channel.auth_step()
+    assert caught.value.kind == APIErrorCode.SESSION_NOT_FOUND
+    # the web app reads these words, and "login" would offer Sign In
+    assert caught.value.message == "The session channel closed before the remote server was ready"
+
+
 @pytest.mark.parametrize("answer", [{"license": None}, {}, {"license": "x"}, {"license": 5}])
 def test_a_relayed_licence_with_no_licence_is_one_click_error(answer: dict[str, Any]) -> None:
     service = RemoteService.__new__(RemoteService)

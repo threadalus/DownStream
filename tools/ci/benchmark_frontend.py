@@ -25,6 +25,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tools.ci import benchmark_live as live  # noqa: E402
 from tools.ci import benchmark_observer as observer  # noqa: E402
 from tools.ci.benchmark_journeys import journey_table  # noqa: E402
 from tools.ci.benchmark_scorecard import connection_failure, summarize  # noqa: E402
@@ -517,6 +518,7 @@ def main():
         "run_id": uuid.uuid4().hex,
         **identity,
         "runs": args.runs,
+        "live_measurement": live.refusal(live.RELEASED_BUILD),
         "cells": {},
         "load": host_load(),
     }

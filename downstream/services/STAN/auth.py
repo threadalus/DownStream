@@ -43,7 +43,11 @@ from downstream.services._common.payloads import (
     cookie_value,
     jwt_expiry,
 )
-from downstream.services._common.provider_http import ProviderUnavailableError, request as provider_request
+from downstream.services._common.provider_http import (
+    ProviderRequestError,
+    ProviderUnavailableError,
+    request as provider_request,
+)
 from downstream.services._common.session_files import (
     SessionFileBusyError,
     SessionFileLockError,
@@ -52,7 +56,14 @@ from downstream.services._common.session_files import (
     ensure_user_present,
 )
 
-from .pairing import FORM_CONTENT_TYPE, DevicePairing, SessionDeniedError, _is_login_denial, renew_paired_token
+from .pairing import (
+    FORM_CONTENT_TYPE,
+    DevicePairing,
+    SessionDeniedError,
+    _is_login_denial,
+    _provider_error_code,
+    renew_paired_token,
+)
 from .session import REQUEST_TIMEOUT_SECONDS, RenewalDeferred
 
 
@@ -728,8 +739,11 @@ class StanSession:
         groups outside the session lock, so no configuration request is made
         while the lock is held. ``renewal_due`` is the caller's decision for
         this state; None decides from the clock now. ``verify_session`` forces
-        a live login-service renewal check even when the local JWT expiry is
-        still in the future, without emitting ``session_expired``.
+        a live concurrency-service check even when the local JWT expiry is
+        still in the future, without emitting ``session_expired``. Renewal
+        cannot serve as that check: Stan's login service refuses renewal of
+        even brand-new paired tokens (measured live 2026-12-19), so a
+        renewal denial cannot tell a revoked token from a healthy one.
         """
         if self.is_rejected_session(state):
             if emit_rejected:
@@ -737,11 +751,45 @@ class StanSession:
             return False
         token = require_string(state.get("jwToken"), "stored session token")
         renewed = False
+        with self.lock:
+            generation_at_entry = self._generation
         if renewal_due is None:
             renewal_due = self.renewal_due(state)
-        if renewal_due or verify_session:
-            if renewal_due:
-                self._lifecycle.session_expired("pairing")
+
+        def superseded_result() -> bool | None:
+            with self.lock:
+                if self._generation == generation_at_entry:
+                    return None
+                current_value = self._state.session_value
+                return bool(current_value and current_value != token)
+
+        if verify_session and not renewal_due:
+            if not endpoints_loaded:
+                self._load_endpoints()
+            profile_id = state.get("profileId")
+            if not isinstance(profile_id, str):
+                profile_id = ""
+            client_id = require_string(state.get("clientId"), "stored client id")
+            device_id = require_string(state.get("deviceID"), "stored device id")
+            denied = self._paired_session_denied(token, client_id)
+            superseded = superseded_result()
+            if superseded is not None:
+                # A newer transition (e.g. cookie fallback) landed during
+                # the probe; do not overwrite it with this stale state.
+                return superseded
+            if denied:
+                if emit_rejected:
+                    self._lifecycle.session_rejected("pairing")
+                self.mark_stored_session_rejected(
+                    token=token,
+                    profile_id=profile_id,
+                    client_id=client_id,
+                    device_id=device_id,
+                )
+                return False
+            endpoints_loaded = True
+        if renewal_due:
+            self._lifecycle.session_expired("pairing")
             # The stored token is inside its refresh margin: renew through the
             # login service before adopting it.
             if not endpoints_loaded:
@@ -761,32 +809,51 @@ class StanSession:
                     profile_id,
                 )
             except SessionDeniedError:
-                if emit_rejected:
-                    self._lifecycle.session_rejected("pairing")
-                self.mark_stored_session_rejected(
-                    token=token,
-                    profile_id=profile_id,
-                    client_id=client_id,
-                    device_id=device_id,
-                )
-                # A renewal the login service refuses is a dead session, not a
-                # reason to stop: fall back to cookies or a fresh pairing.
-                return False
-            renewed = True
-            state.pop("rejected", None)
-            if state.get("profileId") == "":
-                self.require_usable_paired_token(state["jwToken"])
-                # The renewed token is already in memory: a failed write warns and the run continues.
-                self.store_session_state_locked(state)
+                # The login service also refuses renewal of live tokens, so
+                # a denial alone is not evidence of revocation: only the
+                # concurrency service can tell. A token it still honours is
+                # adopted unchanged below; its renewal is retried next run.
+                denied = self._paired_session_denied(token, client_id)
+                superseded = superseded_result()
+                if superseded is not None:
+                    # A newer transition landed during the probe; do not
+                    # overwrite it with this stale paired state.
+                    return superseded
+                if denied:
+                    if emit_rejected:
+                        self._lifecycle.session_rejected("pairing")
+                    self.mark_stored_session_rejected(
+                        token=token,
+                        profile_id=profile_id,
+                        client_id=client_id,
+                        device_id=device_id,
+                    )
+                    # A session both services refuse is dead, not a reason
+                    # to stop: fall back to cookies or a fresh pairing.
+                    return False
+                endpoints_loaded = True
             else:
-                try:
-                    self.adopt_paired_session(state, load_endpoints=not endpoints_loaded)
-                finally:
-                    # The renewal was accepted: persist it even when adoption
-                    # fails at the endpoint load, so the renewed token survives
-                    # to the next run instead of being re-minted from the old.
+                renewed = True
+            if renewed:
+                superseded = superseded_result()
+                if superseded is not None:
+                    # A newer transition landed during renewal; do not
+                    # persist or adopt the renewal over it.
+                    return superseded
+                state.pop("rejected", None)
+                if state.get("profileId") == "":
+                    self.require_usable_paired_token(state["jwToken"])
+                    # The renewed token is already in memory: a failed write warns and the run continues.
                     self.store_session_state_locked(state)
-                return True
+                else:
+                    try:
+                        self.adopt_paired_session(state, load_endpoints=not endpoints_loaded)
+                    finally:
+                        # The renewal was accepted: persist it even when adoption
+                        # fails at the endpoint load, so the renewed token survives
+                        # to the next run instead of being re-minted from the old.
+                        self.store_session_state_locked(state)
+                    return True
         else:
             if state.get("profileId") == "" and not endpoints_loaded:
                 self._load_endpoints()
@@ -809,6 +876,86 @@ class StanSession:
                 self.store_session_state_required(state)
         self.adopt_paired_session(state, load_endpoints=not endpoints_loaded)
         return True
+
+    def _paired_session_denied(self, token: str, client_id: str) -> bool:
+        """Report whether the concurrency service rejects the paired token.
+
+        A stream allocation for a nonexistent programme allocates no lock:
+        a live token answers 404 ``VideoNotFound`` while a revoked one
+        answers 403 ``InvalidMPXToken`` (measured live 2026-12-19 against
+        fresh and revoked paired sessions). Login-service reads and
+        renewal answer identically for both, so this is the only cheap
+        live discriminator.
+        """
+        concurrency_url = self._endpoint("concurrency", "v1")
+        response = provider_request(
+            self._http(),
+            "POST",
+            f"{concurrency_url}/streams",
+            service="Stan",
+            operation="paired check",
+            raise_on_outage=True,
+            data={
+                "jwToken": token,
+                "programId": "1",
+                "appName": TV_DEVICE["appName"],
+                "appVersion": TV_DEVICE["appVersion"],
+                "clientId": client_id,
+                "format": "dash",
+                "capabilities.drm": TV_DEVICE["drm"],
+                "quality": "high",
+                "mediapackagev2": "true",
+                "encryption": "cenc",
+                "position": "0",
+            },
+            headers={"Content-Type": FORM_CONTENT_TYPE},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        error_code = _provider_error_code(response)
+        if response.status_code == 404 and error_code == "Streamco.Concurrency.VideoNotFound":
+            return False
+        if error_code == "Streamco.Concurrency.InvalidMPXToken" or _is_login_denial(response, error_code):
+            return True
+        if error_code is not None and error_code.startswith("Streamco.Concurrency."):
+            # Other concurrency refusals (e.g. TooManyStreams, measured
+            # live as 409) mean the token resolved but the account's
+            # streams are busy: that says nothing about session health.
+            return False
+        if response.status_code >= 400:
+            raise ValueError("Stan paired check failed; check account access")
+        # Programme "1" unexpectedly allocated: release the lock best-effort,
+        # with the same parameters and token header StreamLease sends.
+        try:
+            payload = response.json()
+            concurrency = payload.get("concurrency") if isinstance(payload, dict) else None
+            if isinstance(concurrency, dict) and concurrency.get("lockID"):
+                common_access_token = response.headers.get("common-access-token")
+                unlock = provider_request(
+                    self._http(),
+                    "DELETE",
+                    f"{concurrency_url}/unlock",
+                    service="Stan",
+                    operation="paired check release",
+                    params={
+                        "form": "json",
+                        "schema": "1.0",
+                        "_clientId": client_id,
+                        "_id": str(concurrency["lockID"]),
+                        "_sequenceToken": str(concurrency.get("lockSequenceToken", 1)),
+                        "_encryptedLock": "STAN",
+                        "appName": TV_DEVICE["appName"],
+                        "jwToken": token,
+                    },
+                    headers={"common-access-token": common_access_token} if common_access_token else {},
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                )
+                if unlock.status_code >= 400:
+                    logging.getLogger("STAN").warning(
+                        "Stan paired check could not release its probe lock (HTTP %s)", unlock.status_code
+                    )
+        except (ValueError, ProviderRequestError, requests.RequestException):
+            logging.getLogger("STAN").warning("Stan paired check could not release its probe lock")
+        return False
 
     def adopt_paired_session(
         self,

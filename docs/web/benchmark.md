@@ -88,4 +88,28 @@ Keep outage and recovery probes separate. The comparator excludes disconnected a
 
 The runner starts an isolated server and accepts no production URL or login details. [#527](https://github.com/threadalus/DownStream/issues/527) tracks authenticated measurements, cold server trials on an isolated copy, fault cases and the full workflow matrix.
 
+### Live measurements are unavailable
+
+A live timing counts only if the server was idle throughout. A released build can't show that, so every saved result carries the reason in `live_measurement`. Use the isolated fixture, and report its results as isolated results.
+
+Asking `/api/busy` isn't enough. `tests/web/test_benchmark_live.py` runs the real handler offline and records what one read does:
+
+| Waiting on the server | What the read does |
+| --- | --- |
+| An audio question in an old `inbox.json` | Moves the inbox into the database and renames the file. A normal start has already done this, unless the file was malformed then. |
+| An audio question in a database table that can't be read | Replies as an idle server does. |
+| A remote sign-in approval, when the lookup fails | Replies as an idle server does. |
+| A leftover sign-in session | Closes the session, rewrites `authentication-sessions.json` and replies as an idle server does. |
+
+`check()` in `tools/ci/benchmark_live.py` holds the rule. It sends no activity request until reads that change nothing have shown all four of these:
+
+| Evidence | What a released build offers |
+| --- | --- |
+| The inbox has left its old file | The database in the data folder shows it. No API read does. |
+| No sign-in or cleanup is waiting | `authentication-sessions.json` in the data folder shows it. `/api/status` with `auth=1` or `full=1` acts on sign-ins, as `/api/busy` does. |
+| Every lookup behind the activity reply works | Nothing. After a failed lookup, the reply, the files and the database look the same as on an idle server. |
+| No work starts between two idle replies | Nothing complete. The database counts changes to saved downloads, but a remote approval that comes and goes leaves no record. |
+
+Access to the data folder therefore isn't enough either. If a later build offers all four, `check()` still refuses a sample when a reply is incomplete, work is running or waiting, or the evidence changed before the last reply. Two matching idle replies alone prove nothing about the time between them.
+
 Keep all raw samples, cookies, traces and snapshots private. Share aggregate observations only.

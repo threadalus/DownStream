@@ -49,7 +49,8 @@ def _season(number: int) -> dict[str, Any]:
         "bitrate": 768,
     }
     subtitle = {"codec": "SRT", "language": "en", "forced": False, "sdh": False, "cc": False}
-    parts = [{"video": [video], "audio": [audio], "subtitles": [subtitle]}]
+    mix = {**audio, "name": "Commentary", "data": {"audio_variant": True}}
+    parts = [{"video": [video], "audio": [audio, mix], "subtitles": [subtitle]}]
     evidence = quality.extract_season_quality(
         [{"video": [{**video, "layers": ["HDR10"]}], "audio": [audio]}], ladder=LEGACY
     )

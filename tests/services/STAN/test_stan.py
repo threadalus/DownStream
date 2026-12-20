@@ -179,7 +179,12 @@ def login_endpoints() -> dict[str, object]:
         "cat": {"v12": "https://api.stan.com.au/programs/v1/legacy"},
         "login": {"v1": "https://api.stan.com.au/login/v1"},
         "accounts": {"v1": "https://api.stan.com.au/accounts/v1"},
+        "concurrency": {"v1": "https://api.stan.com.au/concurrency/v1"},
     }
+
+
+def probe_denied() -> StubResponse:
+    return StubResponse({"errors": [{"code": "Streamco.Concurrency.InvalidMPXToken"}]}, status_code=403)
 
 
 def test_authentication_accepts_current_cookie_and_loads_live_endpoints() -> None:
@@ -1837,6 +1842,7 @@ def test_dead_paired_session_falls_back_to_cookies(tmp_path: Path) -> None:
         [
             StubResponse(login_endpoints()),
             StubResponse({"errors": [{"code": "Streamco.Login.UNAUTHORIZED"}]}, status_code=403),
+            probe_denied(),
             StubResponse(login_endpoints()),
             StubResponse(profiles_response()),
             StubResponse({"jwToken": exchanged}),
@@ -1871,6 +1877,7 @@ def test_dead_paired_session_repairs_with_pairing_without_cookies(
         [
             StubResponse(login_endpoints()),
             StubResponse({"errors": [{"code": "Streamco.Login.UNAUTHORIZED"}]}, status_code=403),
+            probe_denied(),
         ],
     )
     instance.observe_authentication = authentication_observations.append
@@ -5038,6 +5045,7 @@ def test_a_pairing_after_a_refused_renewal_replaces_the_dead_session_file(monkey
         [
             StubResponse(login_endpoints()),
             StubResponse({"errors": [{"code": "Streamco.Login.UNAUTHORIZED"}]}, status_code=403),
+            probe_denied(),
             StubResponse(login_endpoints()),
             StubResponse({"jwToken": "guest-token"}),
             StubResponse({"code": "1356989", "url": "https://api.stan.com.au/login/v1/activation-codes/?code=x"}),
@@ -5074,6 +5082,7 @@ def test_a_pairing_does_not_replace_a_peers_rotation_of_the_refused_session(monk
         [
             StubResponse(login_endpoints()),
             StubResponse({"errors": [{"code": "Streamco.Login.UNAUTHORIZED"}]}, status_code=403),
+            probe_denied(),
             StubResponse(login_endpoints()),
             StubResponse({"jwToken": "guest-token"}),
             StubResponse({"code": "1356989", "url": "https://api.stan.com.au/login/v1/activation-codes/?code=x"}),
@@ -6083,6 +6092,7 @@ def test_refused_expired_session_is_marked_rejected_for_later_runs(
         [
             StubResponse(login_endpoints()),
             StubResponse({"errors": [{"code": "Streamco.Login.InvalidLogin"}]}, status_code=403),
+            probe_denied(),
         ],
     )
     first._input_bridge = NoUserBridge()
@@ -7208,7 +7218,7 @@ def test_auth_only_sign_in_validates_unexpired_paired_session_and_pairs_on_denia
         tmp_path,
         [
             StubResponse(login_endpoints()),
-            StubResponse({"errors": [{"code": "Streamco.Login.InvalidLogin"}]}, status_code=403),
+            StubResponse({"errors": [{"code": "Streamco.Concurrency.InvalidMPXToken"}]}, status_code=403),
         ],
     )
     paired_calls: list[bool] = []
@@ -7222,12 +7232,20 @@ def test_auth_only_sign_in_validates_unexpired_paired_session_and_pairs_on_denia
     instance.authenticate(cookie_jar(cookie_value), None)
 
     assert paired_calls == [True]
+    probe_method, probe_url, probe_kwargs = instance.session.calls[1]
+    assert probe_method == "POST"
+    assert probe_url == "https://api.stan.com.au/concurrency/v1/streams"
+    assert probe_kwargs["data"]["programId"] == "1"
+    assert probe_kwargs["data"]["jwToken"] == paired
 
 
-def test_auth_only_sign_in_renews_healthy_paired_session_without_re_pairing(tmp_path: Path, monkeypatch: Any) -> None:
+def test_auth_only_sign_in_keeps_healthy_paired_session_without_re_pairing(tmp_path: Path, monkeypatch: Any) -> None:
+    # Live Stan refuses renewal of even brand-new paired tokens, so Sign In
+    # validates the stored token against the concurrency service instead:
+    # a bogus programme answers 404 VideoNotFound for a live token, and a
+    # healthy session is adopted unchanged (no renewal, no re-pairing).
     expiry = int(time.time()) + 3600
     paired = encoded_session(expiry + 86400 * 90)
-    renewed = encoded_session(expiry + 86400 * 120)
     cookie_value = encoded_session(expiry)
     session_file = tmp_path / "stan-session.json"
     write_paired_state(session_file, paired)
@@ -7235,7 +7253,7 @@ def test_auth_only_sign_in_renews_healthy_paired_session_without_re_pairing(tmp_
         tmp_path,
         [
             StubResponse(login_endpoints()),
-            StubResponse({"jwToken": renewed}),
+            StubResponse({"errors": [{"code": "Streamco.Concurrency.VideoNotFound"}]}, status_code=404),
         ],
     )
     monkeypatch.setattr(
@@ -7249,9 +7267,143 @@ def test_auth_only_sign_in_renews_healthy_paired_session_without_re_pairing(tmp_
     instance.authenticate(cookie_jar(cookie_value), None)
 
     assert instance._auth.snapshot.paired is True
-    assert instance._auth.snapshot.session_value == renewed
-    assert json.loads(session_file.read_text(encoding="utf-8"))["jwToken"] == renewed
+    assert instance._auth.snapshot.session_value == paired
+    assert json.loads(session_file.read_text(encoding="utf-8"))["jwToken"] == paired
     assert all(event.state.value != "session_expired" for event in observed)
+    probe_method, probe_url, probe_kwargs = instance.session.calls[1]
+    assert probe_method == "POST"
+    assert probe_url == "https://api.stan.com.au/concurrency/v1/streams"
+    assert probe_kwargs["data"]["programId"] == "1"
+    assert probe_kwargs["data"]["jwToken"] == paired
+
+
+def test_auth_only_sign_in_keeps_paired_session_when_probe_says_busy(tmp_path: Path, monkeypatch: Any) -> None:
+    # A busy-account refusal (409 TooManyStreams, measured live) means the
+    # token resolved; it says nothing about the session's health.
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse({"errors": [{"code": "Streamco.Concurrency.TooManyStreams"}]}, status_code=409),
+        ],
+    )
+    monkeypatch.setattr(
+        instance._auth,
+        "pair_interactively",
+        lambda: pytest.fail("busy probe must not re-pair"),
+    )
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    assert instance._auth.snapshot.paired is True
+    assert instance._auth.snapshot.session_value == paired
+
+
+def test_auth_only_sign_in_releases_an_unexpected_probe_lock(tmp_path: Path, monkeypatch: Any) -> None:
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse(
+                {"concurrency": {"lockID": "probe-lock", "lockSequenceToken": 7}},
+                headers={"common-access-token": "probe-cat"},
+            ),
+            StubResponse({}),
+        ],
+    )
+    monkeypatch.setattr(
+        instance._auth,
+        "pair_interactively",
+        lambda: pytest.fail("healthy paired session should not re-pair"),
+    )
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    assert instance._auth.snapshot.paired is True
+    unlock = [call for call in instance.session.calls if call[0] == "DELETE" and call[1].endswith("/unlock")]
+    assert len(unlock) == 1
+    assert unlock[0][2]["params"]["_id"] == "probe-lock"
+    assert unlock[0][2]["headers"]["common-access-token"] == "probe-cat"
+
+
+def test_auth_only_sign_in_fails_on_unexpected_probe_error(tmp_path: Path, monkeypatch: Any) -> None:
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse({"errors": [{"code": "Streamco.Internal.WidgetError"}]}, status_code=400),
+        ],
+    )
+    monkeypatch.setattr(
+        instance._auth,
+        "pair_interactively",
+        lambda: pytest.fail("an inconclusive probe must not re-pair"),
+    )
+
+    with pytest.raises(ValueError, match="paired check failed"):
+        instance.authenticate(cookie_jar(cookie_value), None)
+
+
+def test_auth_only_sign_in_aborts_adoption_when_a_transition_lands_during_the_probe(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    paired = encoded_session(int(time.time()) + 86400 * 90)
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints())])
+
+    def probe_during_transition(token: str, client_id: str) -> bool:
+        instance._auth.begin_session_transition()
+        return False
+
+    monkeypatch.setattr(instance._auth, "_paired_session_denied", probe_during_transition)
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: None)
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    # The mid-probe transition owns the session now: the stale paired state
+    # is neither adopted nor marked rejected on disk.
+    assert instance._auth.snapshot.session_value != paired
+    assert json.loads(session_file.read_text(encoding="utf-8")).get("rejected") is not True
+
+
+def test_auth_only_sign_in_aborts_adoption_when_a_transition_lands_during_the_renewal_probe(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    paired = encoded_session(int(time.time()) - 10)  # renewal due
+    cookie_value = encoded_session(int(time.time()) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints())])
+
+    def renewal_denied(*_args: object, **_kwargs: object) -> str:
+        raise SessionDeniedError("renewal denied")
+
+    def probe_during_transition(token: str, client_id: str) -> bool:
+        instance._auth.begin_session_transition()
+        return False
+
+    monkeypatch.setattr(auth_module, "renew_paired_token", renewal_denied)
+    monkeypatch.setattr(instance._auth, "_paired_session_denied", probe_during_transition)
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: None)
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    assert instance._auth.snapshot.session_value != paired
+    assert json.loads(session_file.read_text(encoding="utf-8")).get("rejected") is not True
 
 
 def test_auth_only_sign_in_starts_pairing_when_only_cookies_exist_and_session_file_configured(
