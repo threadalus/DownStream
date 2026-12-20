@@ -9,6 +9,7 @@ import stat
 import subprocess  # nosec B404 - git is resolved via binaries.find, args are composed locally
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
@@ -653,6 +654,7 @@ def pull(dest: Path, stamp: Path) -> None:
 
 
 # Keep the pre-reset revision until this process can report what changed to the running services.
+_refresh_locks: dict[Path, threading.Lock] = {}
 _unreported_resets: dict[Path, tuple[str | None, list[str]]] = {}
 
 
@@ -667,6 +669,11 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     if not _valid_clone_name(dest_name, spec):
         return None, []
     dest = repos_base() / dest_name
+    with _refresh_locks.setdefault(dest, threading.Lock()):
+        return _refresh_clone(spec, url, branch, dest)
+
+
+def _refresh_clone(spec: str, url: str, branch: str | None, dest: Path) -> tuple[Path | None, list[str]]:
     stamp = stamp_for(dest)
     if _clone_state(dest, spec) != "present":
         _unreported_resets.pop(dest, None)

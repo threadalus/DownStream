@@ -1494,8 +1494,6 @@ def schedule_pending_reload(tag: str | None = None) -> None:
 
     if not services.PENDING or (tag is not None and tag not in services.PENDING):
         return
-    # apply_pending computes its ready set before it takes RELOAD_LOCK, so concurrent
-    # session ends would each re-import the same tag; one in-flight task covers them all.
     if _reload_task is not None and not _reload_task.done():
         return
 

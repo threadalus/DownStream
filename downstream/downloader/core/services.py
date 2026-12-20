@@ -874,6 +874,7 @@ def reload_services(tags: Iterable[str], *, unreadable: dict[Path, str] | None =
         SHADOWED[:] = shadowed
         found = {path.parent.stem: path for path in paths}
         held = {tag for tag in wanted if tag in found and found[tag].parent.parent in failures}
+        _stage_updates(held)
         errors = [f"{tag}: {failures[found[tag].parent.parent]}" for tag in sorted(held)]
         if unreadable is None:
             reported = {found[tag].parent.parent for tag in held}
@@ -936,6 +937,14 @@ def repo_specs() -> list[str]:
     return [e for e in entries if isinstance(e, str) and is_repo_spec(e)]
 
 
+def _stage_updates(tags: Iterable[str]) -> None:
+    with RELOAD_LOCK:
+        now = time.time()
+        for tag in tags:
+            PENDING.add(tag)
+            PENDING_SINCE.setdefault(tag, now)
+
+
 def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
     """Force-sync every configured service repo and re-import the services that changed.
 
@@ -960,10 +969,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
                 unreadable[folder] = folder_read_error(spec, exc)
         tags.update(line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_"))
         deferred = sorted(tags & busy)
-        PENDING.update(deferred)
-        now = time.time()
-        for tag in deferred:
-            PENDING_SINCE.setdefault(tag, now)
+        _stage_updates(deferred)
         errors = reload_services(tags - busy, unreadable=unreadable)
         if folder in unreadable and not errors:
             errors.append(unreadable[folder])
@@ -1027,13 +1033,14 @@ def apply_pending(busy: set[str] | None = None) -> list[str]:
     running: the old module keeps serving, so calling it applied would tell the dashboard
     that code is live when it is not.
     """
-    max_age = staged_max_age()
-    now = time.time()
-    overdue = {tag for tag, since in PENDING_SINCE.items() if max_age and now - since >= max_age}
-    ready = sorted((PENDING - (busy or set())) | (PENDING & overdue))
-    if not ready:
-        return []
-    errors = reload_services(ready)
+    with RELOAD_LOCK:
+        max_age = staged_max_age()
+        now = time.time()
+        overdue = {tag for tag, since in PENDING_SINCE.items() if max_age and now - since >= max_age}
+        ready = sorted((PENDING - (busy or set())) | (PENDING & overdue))
+        if not ready:
+            return []
+        errors = reload_services(ready)
     for err in errors:
         log.error("Service reload failed: %s", err)
     failed = failed_tags(errors)

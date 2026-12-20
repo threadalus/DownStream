@@ -8,6 +8,8 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -187,7 +189,54 @@ def edited_repo(folders, working_repo):
 
 
 @pytest.mark.parametrize("folders", ["local"], indirect=True)
-@pytest.mark.parametrize("fault", ["stamp", "rev-parse", "diff", "offline"])
+def test_refresh_retries_after_discovery_loses_access(folders, edited_repo, monkeypatch):
+    assert services.reload_services(["WORKING"]) == []
+    assert services.MODULES["WORKING"].ALIASES == ("edited",)
+    scan = os.scandir
+
+    def deny_after_reset(path):
+        if Path(path) == folders.working and "upstream" in edited_repo.read_text():
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return scan(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", deny_after_reset)
+        [repo] = services.refresh_and_reload()
+        assert repo["changes"] == ["!WORKING"] and not repo["updated"] and repo["load_errors"]
+        assert services.apply_pending() == []
+        assert services.MODULES["WORKING"].ALIASES == ("edited",)
+    assert services.apply_pending({"WORKING"}) == []
+    assert services.apply_pending() == ["WORKING"]
+    assert services.MODULES["WORKING"].ALIASES == ("upstream",)
+    assert services.apply_pending() == []
+
+
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+def test_overlapping_refreshes_report_a_discarded_edit_once(folders, edited_repo, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    sync = service_repo.force_sync
+
+    def pause_first(dest, stamp):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return sync(dest, stamp)
+
+    monkeypatch.setattr(service_repo, "force_sync", pause_first)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(service_repo.refresh_repo, GOOD)
+        assert entered.wait(10)
+        second = workers.submit(service_repo.refresh_repo, GOOD)
+        wait([second], timeout=1)
+        release.set()
+        assert first.result()[1] == ["!WORKING"]
+        assert second.result()[1] == []
+    assert "upstream" in edited_repo.read_text()
+
+
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+@pytest.mark.parametrize("fault", ["stamp", "rev-parse", "diff", "offline", "offline-dirty", "before-reset"])
 def test_refresh_reloads_a_completed_reset_after_a_disk_error(folders, working_repo, fault, monkeypatch):
     git = working_repo
     git("checkout", "-qb", "next")
@@ -197,30 +246,41 @@ def test_refresh_reloads_a_completed_reset_after_a_disk_error(folders, working_r
     git("checkout", "-q", "main")
     git("fetch", "origin")
     git("branch", "--set-upstream-to=origin/next")
+    if fault == "offline-dirty":
+        write_service(folders.working, "WORKING", "dirty")
     assert services.reload_services(["WORKING"]) == []
-    assert services.MODULES["WORKING"].ALIASES == ("upstream",)
+    initial = "dirty" if fault == "offline-dirty" else "upstream"
+    assert services.MODULES["WORKING"].ALIASES == (initial,)
 
     operation = "write_stamp" if fault == "stamp" else "_run_git"
     original = getattr(service_repo, operation)
     failed = False
 
-    def fail_after_reset(*args, **kwargs):
+    def fail_during_refresh(*args, **kwargs):
         nonlocal failed
-        affected = fault == "offline" or (not failed and (fault == "stamp" or fault in args[0]))
+        if fault == "before-reset" and "reset" in args[0]:
+            failed = True
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        affected = fault.startswith("offline") or (not failed and (fault == "stamp" or fault in args[0]))
         if affected and "new-revision" in source.read_text():
             failed = True
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return original(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(service_repo, operation, fail_after_reset)
+        patch.setattr(service_repo, operation, fail_during_refresh)
         [repo] = services.refresh_and_reload()
-    assert failed and service_repo.head(folders.working) == new_head
-    if fault == "offline":
-        assert not repo["updated"] and repo["load_errors"]
+    assert failed
+    if fault == "before-reset":
+        assert not repo["updated"] and repo["load_errors"] and repo["changes"] == []
         assert services.MODULES["WORKING"].ALIASES == ("upstream",)
         [repo] = services.refresh_and_reload()
-    assert repo["changes"] == ["~WORKING"]
+    assert service_repo.head(folders.working) == new_head
+    if fault.startswith("offline"):
+        assert not repo["updated"] and repo["load_errors"]
+        assert services.MODULES["WORKING"].ALIASES == (initial,)
+        [repo] = services.refresh_and_reload()
+    assert repo["changes"] == (["!WORKING", "~WORKING"] if fault == "offline-dirty" else ["~WORKING"])
     assert services.MODULES["WORKING"].ALIASES == ("new-revision",)
     assert services.LOADED_COMMITS["WORKING"] == new_head
     assert services.refresh_and_reload()[0]["changes"] == []
