@@ -170,7 +170,7 @@ export function HomeScreen() {
 
   const moviesQuery = useQuery<MoviesPayload>({
     queryKey: queryKeys.movies,
-    queryFn: () => runtime.http.request<MoviesPayload>('/api/movies'),
+    queryFn: () => runtime.fetchMovies(),
     enabled: hasRadarr,
     staleTime: 30_000,
     retry: false,

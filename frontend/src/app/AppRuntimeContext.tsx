@@ -37,6 +37,7 @@ import {
   stampSessionStorageIdentity,
   stateQueryOptions,
   verifySessionStorageIdentity,
+  type MoviesPayload,
   type SetupDraftStore,
   type SignInLock,
   type StatePayload,
@@ -76,6 +77,7 @@ export interface AppRuntime {
   getLiveRunsSnapshot(): LiveRunsState;
   getSyncSnapshot(): SyncState;
   fetchState(signal?: AbortSignal): Promise<StatePayload>;
+  fetchMovies(refresh?: boolean): Promise<MoviesPayload>;
   updateSignIns(authentication: Record<string, Record<string, unknown>>): void;
   saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
     config: ConfigSnapshot,
@@ -258,6 +260,34 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     return data;
   }
 
+  let moviesAsked = 0;
+  let moviesSaved = 0;
+
+  /** Every screen that shares the movie list asks here: once a newer answer is saved, an older one gives that instead. */
+  async function fetchMovies(refresh = false): Promise<MoviesPayload> {
+    const mine = ++moviesAsked;
+    const newer = () =>
+      mine < moviesSaved ? queryClient.getQueryData<MoviesPayload>(queryKeys.movies) : undefined;
+    try {
+      const answer = await session.http.request<MoviesPayload>(
+        refresh ? '/api/movies?refresh=1' : '/api/movies',
+      );
+      const saved = newer();
+      if (saved) {
+        return saved;
+      }
+      moviesSaved = mine;
+      queryClient.setQueryData(queryKeys.movies, answer);
+      return answer;
+    } catch (error: unknown) {
+      const saved = newer();
+      if (saved) {
+        return saved;
+      }
+      throw error;
+    }
+  }
+
   function updateSignIns(authentication: Record<string, Record<string, unknown>>): void {
     signInsEpoch += 1;
     latestSignIns = authentication;
@@ -408,6 +438,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     getLiveRunsSnapshot: () => cachedLiveRuns,
     getSyncSnapshot: () => cachedSyncState,
     fetchState,
+    fetchMovies,
     updateSignIns,
     saveConfig,
     configRestored,
