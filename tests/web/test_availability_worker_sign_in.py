@@ -16,7 +16,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import sonarr
 from downstream.web.coordinator import JobCoordinator
-from tests.web.test_availability import _probe_call_count, _reload_web, _seed_fbi_fake_engine
+from tests.web.test_availability import _calls_for_service, _probe_call_count, _reload_web, _seed_fbi_fake_engine
 
 BUILT_IN = ""
 FBI = 349422
@@ -110,11 +110,11 @@ class World:
     def later(self, **delta) -> None:
         self.now += timedelta(**delta)
 
-    async def check(self) -> tuple[str | None, dict[str, int]]:
+    async def check(self, query: str = "") -> tuple[str | None, dict[str, int]]:
         """One look at the series: STAN's row, and what each engine was asked for."""
         for engine in self.engines.values():
             engine.calls.clear()
-        response = await self.client.get(f"/api/series/{FBI}/availability")
+        response = await self.client.get(f"/api/series/{FBI}/availability{query}")
         assert response.status == 200, await response.text()
         rows = (await response.json())["services"]
         status = next((row["status"] for row in rows if row["service"] == "STAN"), None)
@@ -280,6 +280,102 @@ async def test_the_built_in_engines_own_record_still_decides_without_a_worker(wo
 
 
 # ---- Which engine, and how often ----
+
+
+@pytest.mark.parametrize("backend", [BUILT_IN, "Box"])
+@pytest.mark.parametrize(
+    ("code", "message", "expected", "calls"),
+    [
+        (APIErrorCode.AUTH_FAILED, "Sign in again", "needs_auth", 1),
+        (APIErrorCode.NETWORK_ERROR, "No route to host", "error", 97),
+    ],
+)
+async def test_48_hours_after_a_linked_service_refuses_a_check(world, backend, code, message, expected, calls):
+    world.configure("Box", route=backend, show={"service": "STAN", "title": STAN_PAGE})
+    engine = world.engines[backend]
+
+    def refuse(*args, **kwargs):
+        raise EngineError(code, message)
+
+    engine.on_call("catalogue.list_titles", refuse)
+    engine.on_call("catalogue.search", refuse)
+    assert await world.check() == (expected, {backend: 1})
+    for _ in range(48):
+        world.later(hours=1)
+        await world.web._refresh_managed(world.coord)
+    # A retry asks for the linked page and searches for other listings.
+    assert _probe_call_count(engine) == calls
+
+
+@pytest.mark.parametrize("backend", [BUILT_IN, "Box"])
+@pytest.mark.parametrize("action", ["sign in", "clear", "refresh", "refresh service"])
+async def test_a_refused_check_can_be_retried_immediately(today, backend, action):
+    today.configure("Box", route=backend, show={"service": "STAN", "title": STAN_PAGE})
+    today.refuse_once(backend, "catalogue.list_titles")
+    assert await today.check() == ("needs_auth", {backend: 1})
+    await today.web._refresh_managed(today.coord)
+    assert _probe_call_count(today.engines[backend]) == 1
+
+    query = ""
+    if action == "sign in":
+        today.later(seconds=1)
+        today.signed_in(backend)
+    elif action == "clear":
+        await today.clear(ONE)
+    else:
+        query = "?refresh=1" if action == "refresh" else "?service=STAN"
+    status, asked = await today.check(query)
+    assert status == "found" and set(asked) == {backend}
+    assert await today.check() == ("found", {})
+    today.later(days=1)
+    await today.web._refresh_managed(today.coord)
+    assert _probe_call_count(today.engines[backend]) > 0
+
+
+async def test_a_scheduled_refusal_stops_only_that_service_on_that_worker(world):
+    world.configure("Box", "Attic", route="box", show={"service": "STAN", "title": STAN_PAGE})
+    world.signed_in("Attic")
+    local = world.engines[BUILT_IN]
+    local.catalogue.services.append({"tag": "BINGE", "has_search": True, "auth_methods": ["cookies"]})
+    world.refuse_once("Box", "catalogue.list_titles")
+    await world.web._refresh_managed(world.coord)
+    assert _probe_call_count(world.engines["Box"]) == 1
+    assert _calls_for_service(local, "BINGE")
+
+    local.calls.clear()
+    world.later(days=1)
+    await world.web._refresh_managed(world.coord)
+    assert _probe_call_count(world.engines["Box"]) == 1
+    assert _calls_for_service(local, "BINGE")
+    world.route("STAN", "Attic")
+    assert (await world.check())[0] == "found"
+    assert _calls_for_service(world.engines["Attic"], "STAN")
+
+
+async def test_a_refusal_also_holds_off_other_series_in_the_same_scan(world):
+    world.configure(show={"service": "STAN", "title": STAN_PAGE})
+    world.coord.sonarr.add_series({"id": 2, "tvdbId": 202, "title": "Other Show", "monitored": True})
+    config = world.web.read_config(world.coord)
+    config["series"][202] = {"service": "STAN", "title": "https://www.stan.com.au/watch/other"}
+    world.web.write_config(config, world.coord)
+    world.refuse_once(BUILT_IN, "catalogue.list_titles")
+    await world.web._refresh_managed(world.coord)
+    assert _probe_call_count(world.engines[BUILT_IN]) == 1
+
+
+@pytest.mark.parametrize("request_name", ["catalogue.list_titles", "catalogue.list_tracks"])
+async def test_a_refusal_keeps_known_episodes_and_qualities_without_picking_a_winner(world, request_name):
+    world.configure(show={"service": "STAN", "title": STAN_PAGE})
+    assert (await world.check())[0] == "found"
+    url = f"/api/series/{FBI}/availability"
+    before = (await (await world.client.get(url)).json())["services"][0]["seasons"]
+    assert before["1"]["episodes"] == 22 and before["1"]["quality"]["video"]
+    world.refuse_once(BUILT_IN, request_name)
+    for query in ("?refresh=1", "?cached=1"):
+        view = await (await world.client.get(url + query)).json()
+        row = view["services"][0]
+        assert row["status"] == "needs_auth" and not view["winners"]
+        assert row["seasons"] == before
 
 
 async def test_a_linked_service_whose_worker_needs_sign_in_is_never_asked_over_and_over(world):
