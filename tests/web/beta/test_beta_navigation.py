@@ -284,6 +284,41 @@ def test_the_navigation_counts_what_waits_on_you(downstream, tmp_path, screen):
     expect(place(screen, "Settings").locator(".dot")).to_have_count(0)
 
 
+def test_an_inbox_failure_keeps_questions_and_unread_notices_until_recovery(downstream, tmp_path, screen):
+    server = downstream(configured(tmp_path))
+    server.log_in(screen)
+    error = "DownStream couldn’t read the inbox. Refresh the page to try again."
+    base = {"running": 0, "queued": 0, "approvals": []}
+    counts = {**base, "inbox_error": error}
+    screen.route(re.compile(r"/api/counts$"), lambda route: route.fulfill(json=counts))
+    screen.goto(f"{server.url}/#/settings")
+    languages = screen.get_by_role("main").get_by_role("link", name=re.compile("^Languages"))
+    expect(screen.get_by_text(error)).to_be_visible()
+    expect(languages).to_be_visible()
+    expect(languages).not_to_contain_text("All resolved")
+
+    counts = {**base, "audio_questions": 2, "unread": 7}
+    place(screen, "Library").click()
+    bell = screen.locator("[data-bell-trigger]")
+    expect(bell).to_have_accessible_name("Notifications, 7 unread")
+    expect(screen.get_by_text(error)).to_have_count(0)
+    counts = {**base, "running": 1, "queued": 2, "inbox_error": error}
+    place(screen, "Settings").click()
+    expect(screen.get_by_text(error)).to_be_visible()
+    expect(screen.locator("[data-floating-progress]")).to_contain_text("3 active")
+    expect(languages).to_contain_text("2 waiting for choice")
+    expect(place(screen, "Settings")).to_have_accessible_name("Settings, 2 need you")
+    expect(bell).to_have_accessible_name("Notifications, 7 unread")
+
+    counts = {**base, "audio_questions": 0, "unread": 0}
+    place(screen, "Library").click()
+    expect(bell).to_have_accessible_name("Notifications")
+    expect(place(screen, "Settings")).to_have_accessible_name("Settings")
+    expect(screen.get_by_text(error)).to_have_count(0)
+    place(screen, "Settings").click()
+    expect(languages).to_contain_text("All resolved")
+
+
 def test_the_downloads_waiting_on_a_question_or_an_approval_count(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     server.log_in(screen)

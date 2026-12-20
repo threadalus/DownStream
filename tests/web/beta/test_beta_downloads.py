@@ -150,6 +150,31 @@ def test_a_screen_that_cant_load_says_why(downstream, tmp_path, screen):
     assert_accessible(screen)
 
 
+def test_downloads_keeps_the_last_question_count_until_the_inbox_answers(downstream, tmp_path, page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    quiet(page)
+    error = "DownStream couldn’t read the inbox. Refresh the page to try again."
+    base = {"running": 0, "queued": 0, "approvals": []}
+    busy = {**base, "inbox_error": error}
+    page.route(re.compile(r"/api/busy$"), lambda route: route.fulfill(json=busy))
+    downloads(downstream, tmp_path, page)
+    languages = page.get_by_role("main").get_by_role("link", name=re.compile("^Languages"))
+    expect(page.get_by_text(error)).to_be_visible()
+
+    busy = {**base, "audio_questions": 2}
+    page.evaluate("dispatchEvent(new Event('online'))")
+    expect(languages).to_have_accessible_name("Languages, 2 need you")
+    expect(page.get_by_text(error)).to_have_count(0)
+    busy = {**base, "inbox_error": error}
+    page.evaluate("dispatchEvent(new Event('online'))")
+    expect(page.get_by_text(error)).to_be_visible()
+    expect(languages).to_have_accessible_name("Languages, 2 need you")
+    busy = {**base, "audio_questions": 0}
+    page.evaluate("dispatchEvent(new Event('online'))")
+    expect(languages).to_have_accessible_name("Languages")
+    expect(page.get_by_text(error)).to_have_count(0)
+
+
 @pytest.mark.parametrize("message", [APPROVAL, IN_WORDS], ids=["link-and-code", "in-words"])
 def test_downloads_show_their_progress_an_approval_and_why_a_job_paused(downstream, tmp_path, screen, message):
     screen.route(
@@ -160,7 +185,7 @@ def test_downloads_show_their_progress_an_approval_and_why_a_job_paused(downstre
         screen,
         "busy",
         {
-            "running": True,
+            "running": len(LIVE),
             "queued": 0,
             "approvals": [{"run": LIVE[2]["id"], "service": "ATVP", "message": message}],
             "authentication": [],
@@ -285,7 +310,7 @@ def test_an_approval_with_a_code_and_no_link_shows_the_code(downstream, tmp_path
         wide,
         "busy",
         {
-            "running": True,
+            "running": 1,
             "queued": 0,
             "approvals": [
                 {
@@ -911,7 +936,7 @@ def test_a_phone_puts_what_needs_the_user_and_its_tools_above_history(downstream
     }
     history = [{**FAILED, "id": f"{FAILED_RUN}-{n}", "episodeId": 3000 + n} for n in range(25)]
     streams(page, [ASKING, LIVE[1]])
-    answer(page, "busy", {"running": True, "queued": 1, "approvals": [], "audio_questions": 2})
+    answer(page, "busy", {"running": 2, "queued": 1, "approvals": [], "audio_questions": 2})
     answer(page, "runs", [ASKING, LIVE[1], queued, *history])
     downloads(downstream, tmp_path, page, seed=True)
     main = page.get_by_role("main")

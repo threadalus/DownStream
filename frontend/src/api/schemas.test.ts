@@ -82,6 +82,14 @@ describe('API boundary schemas', () => {
   });
 
   describe('parseCountsPayload', () => {
+    it('requires the question count unless DownStream reports an inbox failure', () => {
+      const counts = { running: 2, queued: 3, approvals: [] };
+      const partial = { ...counts, inbox_error: 'Inbox unavailable' };
+      expect(parseCountsPayload(partial)).toEqual(partial);
+      expect(() => parseCountsPayload(counts)).toThrow(PayloadValidationError);
+      expect(() => parseCountsPayload({ ...counts, inbox_error: true })).toThrow(PayloadValidationError);
+    });
+
     it('accepts valid counts with or without unread', () => {
       expect(
         parseCountsPayload({
@@ -169,6 +177,15 @@ describe('API boundary schemas', () => {
   });
 
   describe('parseBusyPayload', () => {
+    it('accepts independent inbox and remote failures only as messages', () => {
+      const busy = { running: 2, queued: 3, approvals: [] };
+      const partial = { ...busy, inbox_error: 'Inbox unavailable', remote_sign_in_error: 'Server unavailable' };
+      expect(parseBusyPayload(partial)).toEqual(partial);
+      for (const key of ['inbox_error', 'remote_sign_in_error']) {
+        expect(() => parseBusyPayload({ ...busy, [key]: [] })).toThrow(PayloadValidationError);
+      }
+    });
+
     it('accepts valid busy payloads and rejects invalid ones', () => {
       const parsed = parseBusyPayload({
         running: 1,

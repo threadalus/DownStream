@@ -88,6 +88,41 @@ describe('session-scoped live SSE and counts controller', () => {
     vi.useRealTimers();
   });
 
+  it('keeps only unavailable activity in the current session and clears it on recovery', async () => {
+    const remote = { service: 'STAN', message: 'Approve on TV' };
+    const progress = { service: 'HMAX', observation: { state: 'renewing' } };
+    const fresh = { service: 'NF', run: 'r2', message: 'New approval' };
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [], audio_questions: 0 };
+    const partial = {
+      running: 1, queued: 2, approvals: [fresh], authentication: [],
+      inbox_error: 'Inbox unavailable', remote_sign_in_error: 'Server unavailable',
+    };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({
+        ...idle,
+        audio_questions: 3,
+        approvals: [remote, { ...fresh, run: 'r1' }, { service: 'ATVP', message: 'Local', setup: true }],
+        authentication: [progress, { ...progress, run: 'r1' }],
+      }))
+      .mockResolvedValueOnce(jsonResponse(partial))
+      .mockResolvedValueOnce(jsonResponse(partial))
+      .mockResolvedValueOnce(jsonResponse(idle))
+      .mockResolvedValueOnce(jsonResponse(partial));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    await live.askBusy();
+    expect(await live.askBusy()).toEqual({
+      ...partial, approvals: [fresh, remote], authentication: [progress], audio_questions: 3,
+    });
+    session.enterSignIn();
+    session.enterApp();
+    expect(await live.askBusy()).toEqual(partial);
+    expect(await live.askBusy()).toEqual(idle);
+    expect(await live.askBusy()).toEqual({ ...partial, audio_questions: 0 });
+    live.dispose();
+  });
+
   it('maintains one active stream per visible authenticated tab and feeds all subscribers', async () => {
     const streams: FakeEventSource[] = [];
     const doc = new FakeVisibilityDocument();
