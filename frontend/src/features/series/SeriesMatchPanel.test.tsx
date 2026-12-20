@@ -15,6 +15,8 @@ import {
   createAppRuntime,
   useNavigation,
   type AppRuntime,
+  type GlobalSearchReturnState,
+  type NavigationContextValue,
 } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import {
@@ -546,9 +548,10 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     ).toBe(true);
   });
 
-  it('keeps the episode in view after the series is hidden and shown again', async () => {
+  async function returnToSeries(fromGlobalSearch?: GlobalSearchReturnState) {
     const state = makeState();
     const runtime = makeRuntime(state);
+    const episodes = vi.fn(() => Promise.resolve([{ id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot' }]));
     const resizes = new Set<() => void>();
     vi.stubGlobal('ResizeObserver', class {
       constructor(private readonly resize: () => void) {}
@@ -556,9 +559,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       disconnect() { resizes.delete(this.resize); }
     });
     vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
-      if (url.includes('/episodes')) {
-        return Promise.resolve([{ id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot' }]);
-      }
+      if (url.includes('/episodes')) return episodes();
       if (url.includes('/availability')) return Promise.resolve({ services: [] });
       if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
       if (url.includes('/runs')) return Promise.resolve([]);
@@ -566,14 +567,17 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     });
 
     type Mode = 'hidden' | 'visible';
+    const key = '/series/900001';
     let show: (mode: Mode) => void;
+    let anchors: Pick<NavigationContextValue, 'saveReturnAnchor' | 'peekReturnAnchor'> | undefined;
     function SeriesReturn() {
-      const { saveReturnAnchor } = useNavigation();
+      const { saveReturnAnchor, peekReturnAnchor } = useNavigation();
       const [mode, setMode] = useState<Mode | null>(null);
       useEffect(() => {
-        saveReturnAnchor('/series/900001', { scrollTop: 240, focusSelector: '[data-ep-link="101"]', season: 1 });
+        saveReturnAnchor(key, { scrollTop: 240, focusSelector: '[data-ep-link="101"]', season: 1, fromGlobalSearch });
         show = setMode;
-      }, [saveReturnAnchor]);
+        anchors = { saveReturnAnchor, peekReturnAnchor };
+      }, [saveReturnAnchor, peekReturnAnchor]);
       return mode && (
         <Activity mode={mode}>
           <div className="scroll">
@@ -591,28 +595,65 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       );
     }
 
-    await mountInRouter(runtime, '/series/900001', () => <SeriesReturn />);
-    await act(async () => {
+    await mountInRouter(runtime, key, () => <SeriesReturn />);
+    if (!anchors) throw new Error('Missing series navigation');
+    const hide = () => { act(() => { show('hidden'); }); };
+    const reveal = () => act(async () => {
       show('visible');
       await Promise.resolve();
     });
+    await reveal();
     const scroll = appEl.querySelector<HTMLElement>('.scroll');
     if (!scroll) throw new Error('Missing series scroll container');
     const episode = appEl.querySelector('[data-ep-link="101"]');
     for (const resize of resizes) resize();
     expect(document.activeElement).toBe(episode);
-    act(() => { show('hidden'); });
+    return { ...anchors, key, hide, reveal, scroll, episode, resizes, episodes };
+  }
+
+  it('keeps the episode in view after the series is hidden and shown again', async () => {
+    const { hide, reveal, scroll, episode, resizes } = await returnToSeries();
+    hide();
     expect(resizes.size).toBe(0);
-    await act(async () => {
-      show('visible');
-      await Promise.resolve();
-    });
+    await reveal();
     scroll.scrollTop = 0;
     for (const resize of resizes) resize();
     expect(scroll.scrollTop).toBe(240);
     expect(document.activeElement).toBe(episode);
-    act(() => { show('hidden'); });
+    hide();
     expect(resizes.size).toBe(0);
+  });
+
+  it('keeps a newer search when the series reappears and reloads episodes', async () => {
+    const initial = { query: 'Severance', scrollTop: 60 };
+    const { key, hide, reveal, peekReturnAnchor, saveReturnAnchor } = await returnToSeries(initial);
+    expect(peekReturnAnchor(key)?.fromGlobalSearch).toEqual(initial);
+    hide();
+    const newer = { scrollTop: 0, fromGlobalSearch: { query: 'Pilot', scrollTop: 95 } };
+    saveReturnAnchor(key, newer);
+    await reveal();
+    expect(peekReturnAnchor(key)).toEqual(newer);
+  });
+
+  it('leaves focus and scroll alone when retrying a refresh after a completed return', async () => {
+    const { hide, reveal, scroll, episodes, resizes } = await returnToSeries({ query: 'Severance', scrollTop: 60 });
+    hide();
+    episodes.mockRejectedValueOnce(new Error('offline'));
+    await reveal();
+    const retry = appEl.querySelector<HTMLButtonElement>('#episodes button');
+    const chosen = appEl.querySelector<HTMLButtonElement>('[data-ser-settings]');
+    if (!retry || !chosen) throw new Error('Missing retry or settings button');
+    expect(retry.textContent).toBe('Try Again');
+    scroll.scrollTop = 15;
+    await act(async () => {
+      retry.click();
+      chosen.focus();
+      await Promise.resolve();
+    });
+    expect(appEl.querySelector('[data-ep-link="101"]')).not.toBeNull();
+    for (const resize of resizes) resize();
+    expect(document.activeElement).toBe(chosen);
+    expect(scroll.scrollTop).toBe(15);
   });
 
   it('renders SeriesOverviewView hold banner, season tabs, sticky batch toolbar, and quick picker', async () => {

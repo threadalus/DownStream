@@ -450,15 +450,30 @@ export function SeriesOverviewView({
     const restore = () => {
       container.scrollTop = returnAnchor.scrollTop;
       const view = container.getBoundingClientRect();
-      const inView = (link: HTMLElement) => {
+      const distanceToView = (link: HTMLElement) => {
         const box = link.getBoundingClientRect();
-        return box.top >= view.top && box.bottom <= view.bottom;
+        return Math.max(0, view.top - box.top, box.bottom - view.bottom);
       };
-      const target =
-        root.querySelector<HTMLElement>(selector) ??
-        [...root.querySelectorAll<HTMLElement>('[data-ep-link]')].find(inView);
-      if (target && !inView(target)) {
+      const saved = root.querySelector<HTMLElement>(selector);
+      const links = saved ? [saved] : [...root.querySelectorAll<HTMLElement>('[data-ep-link]')];
+      let target: HTMLElement | undefined;
+      let shortest = Infinity;
+      for (const link of links) {
+        const distance = distanceToView(link);
+        if (distance < shortest) {
+          target = link;
+          shortest = distance;
+        }
+        if (distance === 0) {
+          break;
+        }
+      }
+      if (target && shortest > 0) {
         target.scrollIntoView({ block: 'nearest' });
+        // Scroll padding can bring more than one episode into view.
+        if (!saved) {
+          target = links.find((link) => distanceToView(link) === 0) ?? target;
+        }
       }
       target?.focus({ preventScroll: true });
     };
