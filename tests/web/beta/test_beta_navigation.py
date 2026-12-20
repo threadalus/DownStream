@@ -897,15 +897,7 @@ def test_back_from_an_episode_returns_to_it_on_the_series_page(downstream, tmp_p
     expect(screen.get_by_role("dialog")).to_have_count(0)
 
 
-def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream, tmp_path, screen, monkeypatch):
-    held = harbor(downstream, tmp_path, screen, monkeypatch)
-    open_harbor_lights(screen, held)
-    offset = open_episode(screen, held)
-    back_to_harbor_lights(screen, held)
-    route = held.pop()
-    answer = route.fetch()
-    route.fulfill(response=answer, json=[episode for episode in answer.json() if episode["id"] != 1015])
-    expect(screen.locator('[data-ep-link="1014"]')).to_be_visible()
+def expect_first_episode_in_view(screen: Page, offset: int) -> None:
     expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
     focused = screen.locator("[data-ep-link]:focus")
     expect(focused).to_have_count(1)
@@ -917,7 +909,147 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
     }""")  # the first one in view
 
 
-def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, tmp_path, screen, monkeypatch):
+def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream, tmp_path, screen, monkeypatch):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    check = screen.get_by_role("button", name="Check for Upgrades")
+    expect(check).to_be_visible()
+    # A click during the transition can scroll episode 15 to the bottom, leaving even episode 1 fully visible.
+    screen.wait_for_function(SETTLED)
+    offset = open_episode(screen, held)
+    upgrades = hold(screen, r"/api/upgrades\?tvdb=900001")
+    services = hold(screen, "/api/series/900001/availability")
+    back_to_harbor_lights(screen, held)
+    route = held.pop()
+    answer = route.fetch()
+    route.fulfill(response=answer, json=[episode for episode in answer.json() if episode["id"] != 1015])
+    expect(screen.locator('[data-ep-link="1014"]')).to_be_visible()
+    expect_first_episode_in_view(screen, offset)
+
+    until(screen, lambda: upgrades and services)
+    upgrades.pop().continue_()
+    expect(check).to_be_visible()
+    redrawn(screen)
+    expect_first_episode_in_view(screen, offset)
+
+    services.pop().fulfill(json={"services": [{"service": "STAN", "status": "found"}]})
+    expect(screen.get_by_role("button", name="Refresh Stan")).to_be_enabled()
+    redrawn(screen)
+    expect_first_episode_in_view(screen, offset)
+
+
+@pytest.mark.parametrize("both_visits", [False, True], ids=["new-services", "same-services"])
+def test_back_to_a_deleted_early_episode_keeps_the_first_link_in_view(
+    downstream, tmp_path, screen, monkeypatch, both_visits
+):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    listings = [
+        {
+            "service": tag,
+            "status": "found",
+            "url": f"https://example.invalid/{tag}/harbor-lights",
+            "eligibility": "needs_confirmation",
+            "seasons": {
+                "1": {"quality": {"video": "1080p"}, "verified": {"S01E01": "1080p"}},
+                "2": {"quality": {"video": "2160p"}, "verified": {"S02E01": "2160p"}},
+            },
+        }
+        for tag in ("STAN", "DSNP", "BINGE", "HAYU", "SBS")
+    ]
+    services = hold(screen, "/api/series/900001/availability")
+    refresh = screen.get_by_role("button", name="Refresh Stan")
+    open_harbor_lights(screen, held)
+    until(screen, lambda: services)
+    services.pop().fulfill(json={"services": listings if both_visits else []})
+    if both_visits:
+        expect(refresh).to_be_enabled()
+    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible()
+    screen.wait_for_function(SETTLED)
+    offset = open_episode(screen, held, 2)
+    back_to_harbor_lights(screen, held)
+    route = held.pop()
+    answer = route.fetch()
+    route.fulfill(response=answer, json=[ep for ep in answer.json() if ep["id"] != 1002])
+    first = screen.locator('[data-ep-link="1001"]')
+    expect(first).to_be_visible()
+    redrawn(screen)
+    until(screen, lambda: services)
+    services.pop().fulfill(json={"services": listings})
+    expect(refresh).to_be_enabled()
+    redrawn(screen)
+    expect(first).to_be_focused()
+    expect(first).to_be_in_viewport(ratio=1)
+    if both_visits:
+        expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+    else:
+        # Reveal just enough to clear the space reserved for the bottom bar, allowing for pixel rounding.
+        assert first.evaluate("""el => {
+            const scroll = el.closest(".scroll");
+            const edge = scroll.getBoundingClientRect().bottom - parseFloat(getComputedStyle(scroll).scrollPaddingBottom);
+            return Math.abs(el.getBoundingClientRect().bottom - edge) <= 1;
+        }""")
+
+
+@pytest.mark.parametrize(
+    "arrival, moved_on",
+    [("held", False), ("held", True), ("cached", False), ("refetched", False)],
+    ids=["at-episode", "tabbed-away", "cached", "refetched"],
+)
+def test_late_services_keep_the_returned_episode_in_view_until_you_move_on(
+    downstream, tmp_path, screen, monkeypatch, arrival, moved_on
+):
+    if arrival == "refetched":
+        screen.add_init_script(WIRE)
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible()
+    screen.wait_for_function(SETTLED)
+    open_episode(screen, held)
+    services = hold(screen, "/api/series/900001/availability")
+    if arrival == "cached":
+        episodes = screen.request.get(f"{screen.url.split('#')[0]}api/series/1/episodes").json()
+        screen.route(EPISODES, lambda route: route.fulfill(json=episodes))
+        back(screen, "Back to Harbor Lights")
+    else:
+        back_to_harbor_lights(screen, held)
+        episodes_arrive(screen, held)
+    episode = screen.locator('[data-ep-link="1015"]')
+    expect(episode).to_be_focused()
+    expect(episode).to_be_in_viewport(ratio=1)
+    if arrival == "refetched":
+        screen.evaluate(SAY, [RUNNING])
+        expect(screen.locator("[data-floating-progress]")).to_be_visible()
+        screen.evaluate(SAY, [])
+        until(screen, lambda: held)
+        route = held.pop()
+        answer = route.fetch()
+        refreshed = [dict(ep, title="Revised") if ep["id"] == 1015 else ep for ep in answer.json()]
+        route.fulfill(response=answer, json=refreshed)
+        expect(episode).to_contain_text("Revised")
+    if moved_on:
+        screen.keyboard.press(tab_key(screen))
+        expect(episode).not_to_be_focused()
+        before = screen.evaluate_handle("document.activeElement")
+        offset = screen.locator(".scroll").evaluate("el => el.scrollTop")
+    until(screen, lambda: services)
+    tags = ["STAN", "DSNP", "BINGE", "HAYU", "SBS"]
+    services.pop().fulfill(json={"services": [{"service": tag, "status": "found"} for tag in tags]})
+    expect(screen.get_by_role("button", name="Refresh Stan")).to_be_enabled()
+    redrawn(screen)
+    if moved_on:
+        assert before.evaluate("el => el === document.activeElement")
+        expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+    else:
+        expect(episode).to_be_focused()
+        expect(episode).to_be_in_viewport(ratio=1)
+
+
+@pytest.mark.parametrize("observer", [True, False], ids=["resize-observer", "no-resize-observer"])
+def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(
+    downstream, tmp_path, screen, monkeypatch, observer
+):
+    if not observer:
+        screen.add_init_script("delete window.ResizeObserver")
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
     offset = open_episode(screen, held)
