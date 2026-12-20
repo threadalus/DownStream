@@ -334,13 +334,21 @@ def _clone_state(dest: Path, spec: str) -> Literal["missing", "empty", "unborn",
     with unnamed_folder(spec):
         if not stat.S_ISDIR(found.st_mode):
             return "present"
-        with os.scandir(dest) as entries:
-            entry = next(entries, None)
-            if entry is None:
-                return "empty"
-            if entry.name != ".git" or not entry.is_dir(follow_symlinks=False) or next(entries, None):
-                return "present"
-        return "unborn" if _unborn(Path(entry.path)) else "present"
+        try:
+            with os.scandir(dest) as entries:
+                entry = next(entries, None)
+                if entry is None:
+                    return "empty"
+                if entry.name != ".git" or not entry.is_dir(follow_symlinks=False) or next(entries, None):
+                    return "present"
+            return "unborn" if _unborn(Path(entry.path)) else "present"
+        except FileNotFoundError:
+            # Another publisher can remove the empty destination or move it aside between stat and scan.
+            # Publication rechecks under the lock. A failure inside the same directory is still an error.
+            current = clone_stat(dest, spec, follow_symlinks=False)
+            if current is not None and os.path.samestat(found, current):
+                raise
+            return "missing"
 
 
 def repos_base(service_entries: Any = None, *, data_dir: Path | None = None) -> Path:

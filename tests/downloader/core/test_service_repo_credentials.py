@@ -128,6 +128,12 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
     return tmp_path / "services_repos"
 
 
+@pytest.mark.parametrize("spec", ["https://@", "git@"])
+def test_address_without_a_folder_never_starts_git(spec, base, monkeypatch, caplog):
+    assert not service_repo.parse_spec(spec)[2]
+    drive(spec, FakeGit(monkeypatch), base, caplog)
+
+
 def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     """Take ``spec`` through every message a service repo has, and return all the text a person could read."""
     caplog.clear()

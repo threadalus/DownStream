@@ -104,8 +104,18 @@ def test_local_folder_cannot_refresh_the_checkout_around_it(checkout, route):
 def test_inherited_git_paths_cannot_redirect_a_refresh(checkout, monkeypatch, route):
     up = checkout
     service_repo.shallow_clone(up.spec, None, up.dest)
-    for key, path in (("DIR", ".git"), ("WORK_TREE", "."), ("INDEX_FILE", ".git/index")):
-        monkeypatch.setenv(f"GIT_{key}", str(up.outer / path))
+    redirects = {
+        "GIT_DIR": ".git",
+        "GIT_WORK_TREE": ".",
+        "GIT_INDEX_FILE": ".git/index",
+        "GIT_COMMON_DIR": ".git",
+        "GIT_OBJECT_DIRECTORY": ".git/objects",
+        "GIT_SHALLOW_FILE": ".git/shallow",
+        "GIT_NAMESPACE": "probe",
+    }
+    for key, path in redirects.items():
+        monkeypatch.setenv(key, str(up.outer / path))
+    assert redirects.keys().isdisjoint(service_repo._git_env())
     run_route(up, route)
     assert up.edit.read_text() == "# unsaved\n"
     assert not (up.outer / ".git" / "FETCH_HEAD").exists()
@@ -412,3 +422,21 @@ def test_colon_in_parent_still_isolates_git(checkout):
     assert service_repo.head(dest) is None
     service_repo.shallow_clone(up.spec, None, dest)
     assert service_repo.head(dest) == git("-C", up.repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_first_download_loses_empty_folder_between_stat_and_scan(checkout, monkeypatch, route):
+    up = checkout
+    up.dest.mkdir(parents=True)
+    original = service_repo.clone_stat
+
+    def raced(dest, spec, **kwargs):
+        found = original(dest, spec, **kwargs)
+        if dest == up.dest and found is not None:
+            monkeypatch.setattr(service_repo, "clone_stat", original)
+            dest.rmdir()  # a second publisher is about to rename its clone here
+        return found
+
+    monkeypatch.setattr(service_repo, "clone_stat", raced)
+    run_route(up, route)
+    assert_complete(up)
