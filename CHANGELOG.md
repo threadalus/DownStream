@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.18] - 2026-12-20
+
+### Fixed
+
+- Choose Tracks now started with the tracks that a one-click download would get. It followed your video codec, range, audio codec and channel priority lists, including those set for one series or only in the downloader's config. It also kept commentary and HYBRID choices the same as a download. (#725)
+
 ## [2.0.17] - 2026-12-20
 
 ### Fixed
