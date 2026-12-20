@@ -10835,6 +10835,81 @@ def test_an_episode_brings_its_runtime_and_still(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    ("show", "number", "expected"),
+    [
+        ({"release_time": "21:00", "release_gap": 45}, 2, "2026-07-13T21:45:00+10:00"),
+        ({"release_day": -1}, 2, "2026-07-12T00:00:00+10:00"),
+        (
+            {"release_day": 1, "broadcast": {"from": "S01E02", "start": "2026-07-20", "time": "21:00", "gap": 45}},
+            1,
+            "2026-07-14T21:00:00+10:00",
+        ),
+        (
+            {"broadcast": {"start": "2026-10-03", "time": "23:30", "per_evening": 2, "gap": 240}},
+            2,
+            "2026-10-04T04:30:00+11:00",
+        ),
+        (
+            {"release_day": 1, "broadcast": {"start": "2026-10-02", "time": "23:30", "per_evening": 2, "gap": 240}},
+            2,
+            "2026-10-04T04:30:00+11:00",
+        ),
+        (
+            {
+                "release_time": "20:00",
+                "broadcast": {"start": "2026-07-13", "time": "19:30", "per_evening": 2, "gap": 45},
+            },
+            2,
+            "2026-07-13T20:45:00+10:00",
+        ),
+        (
+            {"release_gap": 60, "broadcast": {"start": "2026-07-13", "time": "19:30", "per_evening": 2, "gap": 45}},
+            2,
+            "2026-07-13T20:30:00+10:00",
+        ),
+        (
+            {
+                "release_time": "01:30",
+                "release_gap": 120,
+                "broadcast": {"start": "2026-04-05", "time": "19:30", "per_evening": 2},
+            },
+            2,
+            "2026-04-05T02:30:00+10:00",
+        ),
+        ({}, 2, None),
+    ],
+)
+def test_episode_releases_use_the_one_series_response(tmp_path, monkeypatch, show, number, expected):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, **show}}
+    web.write_config(config)
+    requests = []
+    rows = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    rows.append({"id": 3, "seriesId": 3, "seasonNumber": 0, "episodeNumber": 1})
+
+    def sonarr_get(path, **params):
+        requests.append(path)
+        return rows
+
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", sonarr_get)
+
+    async def go():
+        async with TestClient(TestServer(web.app), cookies={web.SESSION_COOKIE: cookie}) as client:
+            return await (await client.get("/api/series/3/episodes?tvdb=2")).json()
+
+    episodes = asyncio.run(go())
+    assert requests == ["episode"]
+    assert {e["id"]: e.get("release") for e in episodes if e["id"] in (number, 3)} == {number: expected, 3: None}
+
+
 def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, monkeypatch):
     """#250: a series with its own schedule is dated by it on its tile (nextAiring) and its page (airDateUtc), as the
     sync releases it, not by Sonarr's dates; a series without one keeps Sonarr's."""
