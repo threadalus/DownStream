@@ -897,15 +897,7 @@ def test_back_from_an_episode_returns_to_it_on_the_series_page(downstream, tmp_p
     expect(screen.get_by_role("dialog")).to_have_count(0)
 
 
-def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream, tmp_path, screen, monkeypatch):
-    held = harbor(downstream, tmp_path, screen, monkeypatch)
-    open_harbor_lights(screen, held)
-    offset = open_episode(screen, held)
-    back_to_harbor_lights(screen, held)
-    route = held.pop()
-    answer = route.fetch()
-    route.fulfill(response=answer, json=[episode for episode in answer.json() if episode["id"] != 1015])
-    expect(screen.locator('[data-ep-link="1014"]')).to_be_visible()
+def expect_first_episode_in_view(screen: Page, offset: int) -> None:
     expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
     focused = screen.locator("[data-ep-link]:focus")
     expect(focused).to_have_count(1)
@@ -915,6 +907,67 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
         const above = links[links.indexOf(el) - 1].getBoundingClientRect();
         return above.top < el.closest(".scroll").getBoundingClientRect().top;
     }""")  # the first one in view
+
+
+def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream, tmp_path, screen, monkeypatch):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    check = screen.get_by_role("button", name="Check for Upgrades")
+    expect(check).to_be_visible()
+    # A click during the transition can scroll episode 15 to the bottom, leaving even episode 1 fully visible.
+    screen.wait_for_function(SETTLED)
+    offset = open_episode(screen, held)
+    upgrades = hold(screen, r"/api/upgrades\?tvdb=900001")
+    services = hold(screen, "/api/series/900001/availability")
+    back_to_harbor_lights(screen, held)
+    route = held.pop()
+    answer = route.fetch()
+    route.fulfill(response=answer, json=[episode for episode in answer.json() if episode["id"] != 1015])
+    expect(screen.locator('[data-ep-link="1014"]')).to_be_visible()
+    expect_first_episode_in_view(screen, offset)
+
+    until(screen, lambda: upgrades and services)
+    upgrades.pop().continue_()
+    expect(check).to_be_visible()
+    redrawn(screen)
+    expect_first_episode_in_view(screen, offset)
+
+    services.pop().fulfill(json={"services": [{"service": "STAN", "status": "found"}]})
+    expect(screen.get_by_role("button", name="Refresh Stan")).to_be_enabled()
+    redrawn(screen)
+    expect_first_episode_in_view(screen, offset)
+
+
+@pytest.mark.parametrize("moved_on", [False, True], ids=["at-episode", "tabbed-away"])
+def test_late_services_keep_the_returned_episode_in_view_until_you_move_on(
+    downstream, tmp_path, screen, monkeypatch, moved_on
+):
+    held = harbor(downstream, tmp_path, screen, monkeypatch)
+    open_harbor_lights(screen, held)
+    screen.wait_for_function(SETTLED)
+    open_episode(screen, held)
+    services = hold(screen, "/api/series/900001/availability")
+    back_to_harbor_lights(screen, held)
+    episodes_arrive(screen, held)
+    episode = screen.locator('[data-ep-link="1015"]')
+    expect(episode).to_be_focused()
+    expect(episode).to_be_in_viewport(ratio=1)
+    if moved_on:
+        screen.keyboard.press(tab_key(screen))
+        expect(episode).not_to_be_focused()
+        before = screen.evaluate_handle("document.activeElement")
+        offset = screen.locator(".scroll").evaluate("el => el.scrollTop")
+    until(screen, lambda: services)
+    tags = ["STAN", "DSNP", "BINGE", "HAYU", "SBS"]
+    services.pop().fulfill(json={"services": [{"service": tag, "status": "found"} for tag in tags]})
+    expect(screen.get_by_role("button", name="Refresh Stan")).to_be_enabled()
+    redrawn(screen)
+    if moved_on:
+        assert before.evaluate("el => el === document.activeElement")
+        expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+    else:
+        expect(episode).to_be_focused()
+        expect(episode).to_be_in_viewport(ratio=1)
 
 
 def test_episodes_that_fail_to_load_keep_the_place_for_the_next_try(downstream, tmp_path, screen, monkeypatch):
