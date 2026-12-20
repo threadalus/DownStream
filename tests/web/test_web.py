@@ -5868,6 +5868,73 @@ def test_logout_without_a_valid_session_answers_200_and_changes_nothing(tmp_path
     assert web.LOGGED_OUT_FILE.read_text() == revoked_list
 
 
+def damage_config(file, how):
+    if how in ("missing", "a folder in its place"):  # a folder: a real read error, also for root
+        file.unlink()
+        return file.mkdir() if how != "missing" else None
+    if how == "cut off before the secret":
+        how = file.read_text().partition("  secret:")[0]
+        assert "password:" in how
+    elif how == "a secret that isn't text":
+        how = re.sub(r"(?m)^  secret:.*$", "  secret: 5", file.read_text())
+        assert "secret: 5" in how
+    file.write_bytes(how if isinstance(how, bytes) else how.encode())
+
+
+READABLE_WITHOUT_SECRET = [
+    "auth: broken\n",
+    "auth:\n",
+    "",
+    "missing",
+    "cut off before the secret",
+    "a secret that isn't text",
+]
+UNREADABLE = ["auth: [broken", b"\xff\xfe", "- a list\n", "a folder in its place"]
+
+
+@pytest.mark.parametrize(
+    "how, at_startup",
+    [(how, False) for how in READABLE_WITHOUT_SECRET] + [(how, True) for how in READABLE_WITHOUT_SECRET + UNREADABLE],
+)
+def test_logout_is_not_a_success_while_the_session_cannot_be_checked(tmp_path, monkeypatch, how, at_startup):
+    # #617: without the signing secret no session is valid, which logout took for "already signed out"
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    web.sonarr_sync.PUSH.add({"endpoint": "https://push.example/owner", "keys": {"p256dh": "k", "auth": "a"}})
+    file = tmp_path / "config.yaml"
+    good = file.read_bytes()
+    damage_config(file, how)
+    if at_startup:
+        web = reloaded_web(tmp_path, monkeypatch)
+
+    assert logout_with(web, cookie, endpoint="https://push.example/owner") == (503, web.LOGOUT_NOT_SAVED, "0")
+    for harmless in (None, "5.nonce.signature", "9999999999.nonce.", "unreadable"):  # none, expired, not a session
+        assert logout_with(web, harmless) == (200, '{"logged_in": false}', "0")
+    assert not web.LOGGED_OUT_FILE.exists()
+    assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # no stranger turns the owner's notifications off
+
+    if file.is_dir():
+        file.rmdir()
+    file.write_bytes(good)
+    assert not refused_everywhere(web, cookie)  # the copy works again, as the answer said
+    assert logout_with(web, cookie)[0] == 200
+    assert refused_everywhere(web, cookie)
+
+
+@pytest.mark.parametrize("how", UNREADABLE)
+def test_logout_is_kept_while_the_server_still_has_the_settings_it_read_before(tmp_path, monkeypatch, how):
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    file = tmp_path / "config.yaml"
+    good = file.read_bytes()
+    damage_config(file, how)
+
+    assert logout_with(web, cookie)[0] == 200
+    if file.is_dir():
+        file.rmdir()
+    file.write_bytes(good)
+    web = reloaded_web(tmp_path, monkeypatch)  # a restart
+    assert refused_everywhere(web, cookie)
+
+
 def test_logout_of_a_session_already_signed_out_answers_200(tmp_path, monkeypatch):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
     logout_with(web, cookie)
@@ -5906,6 +5973,68 @@ def test_a_session_cookie_with_a_non_ascii_digit_is_refused_not_a_500(tmp_path, 
 
     status, session = asyncio.run(go())
     assert status == 200 and session["logged_in"] is False  # refused, not a 500, and not let in
+
+
+async def raw_answer(server, method, path, cookie, body=b""):
+    """(status, head, body) with the session cookie sent as raw bytes: aiohttp's client can't send bytes that aren't text."""
+    reader, writer = await asyncio.open_connection(server.host, server.port)
+    head = f"{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-DownStream: 1\r\nContent-Length: {len(body)}"
+    writer.write(head.encode() + b"\r\nCookie: downloader_session=" + cookie + b"\r\n\r\n" + body)
+    answer_head, _, answer = (await reader.read()).partition(b"\r\n\r\n")
+    writer.close()
+    return int(answer_head.split()[1]), answer_head.decode(), answer
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(b"9" * 5000 + b".NONCE.SIGNATURE", id="expiry too long"),
+        pytest.param(b"9" * 5000 + b".SIGNATURE", id="expiry too long, old format"),
+        pytest.param(b"0" * 5000 + b"EXPIRES.NONCE.SIGNATURE", id="expiry padded with zeros"),
+        pytest.param(b"EXPIRES.NONCE.\xff\xfe", id="signature not text"),
+        pytest.param(b"EXPIRES.\xff.SIGNATURE", id="nonce not text"),
+        pytest.param(b"\xff.NONCE.SIGNATURE", id="expiry not text"),
+        pytest.param(b"EXPIRES.NONCE.SIGNATURE; downloader_session=EXPIRES.NONCE.\xff", id="a valid one before it"),
+        pytest.param(b'"EXPIRES.\\000.SIGNATURE"', id="quoted NUL"),
+        pytest.param("\u0663\u0663.NONCE.SIGNATURE".encode(), id="Arabic digits"),
+        pytest.param(b"-EXPIRES.NONCE.SIGNATURE", id="negative expiry"),
+        pytest.param(b"9" * 4000 + b".NONCE.SIGNATURE", id="huge expiry"),
+        pytest.param(b"EXPIRES.NONCE." + b"a" * 7000, id="long signature"),
+        pytest.param(b"EXPIRES.NONCE.", id="no signature"),
+        pytest.param(b".NONCE.SIGNATURE", id="no expiry"),
+        pytest.param(b"EXPIRES..SIGNATURE", id="empty nonce"),
+        pytest.param(b"EXPIRES.NONCE.SIGNATURE.SIGNATURE", id="four parts"),
+        pytest.param(b"SIGNATURE", id="one part"),
+        pytest.param(b"", id="empty"),
+    ],
+)
+def test_a_session_cookie_that_cannot_be_read_counts_as_signed_out(tmp_path, monkeypatch, bad):
+    # #630: an expiry int() refuses, or bytes that aren't text, made every route answer 500
+    from aiohttp.test_utils import TestServer
+
+    web, valid = signed_in_web(tmp_path, monkeypatch)
+    for name, part in zip((b"EXPIRES", b"NONCE", b"SIGNATURE"), valid.encode().split(b"."), strict=True):
+        bad = bad.replace(name, part)
+
+    async def go():
+        async with TestServer(web.build_app(register_loops=False)) as server:
+            status, _, page = await raw_answer(server, "GET", "/api/session", bad)
+            assert status == 200 and json.loads(page)["logged_in"] is False
+            assert page == (await raw_answer(server, "GET", "/api/session", b""))[2]  # as without a cookie
+            for path in ("/api/status", "/api/inbox"):
+                status, _, text = await raw_answer(server, "GET", path, bad)
+                assert (status, text) == (401, b"Sign in first")
+
+            status, head, text = await raw_answer(server, "POST", "/api/logout", bad)
+            assert (status, json.loads(text)) == (200, {"logged_in": False})
+            assert "downloader_session=" in head and "Max-Age=0" in head
+            assert not web.LOGGED_OUT_FILE.exists()
+
+            status, head, _ = await raw_answer(server, "POST", "/api/login", bad, b'{"password": "made-up-password"}')
+            replaced = re.search(r"downloader_session=([^;]+)", head).group(1).encode()
+            assert status == 200 and (await raw_answer(server, "GET", "/api/inbox", replaced))[0] == 200
+
+    asyncio.run(go())
 
 
 def test_two_sessions_made_in_the_same_second_log_out_separately(tmp_path, monkeypatch):
