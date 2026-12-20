@@ -62,7 +62,7 @@ def test_clone_invokes_git(monkeypatch, tmp_path):
 
     def fake_run(args, **kw):
         calls.append(args)
-        (tmp_path / "github.com__owner__repo").mkdir(parents=True, exist_ok=True)  # simulate clone output
+        (Path(args[-1]) / "service.py").touch()
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
     monkeypatch.setattr(service_repo.subprocess, "run", fake_run)
@@ -83,12 +83,21 @@ def test_clone_missing_git_returns_none(monkeypatch, tmp_path):
 def test_fresh_clone_skips_pull(monkeypatch, tmp_path):
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
+    (dest / "service.py").touch()
     service_repo.stamp_for(dest).write_text(str(time.time()))
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(
         service_repo.subprocess, "run", lambda *a, **k: pytest.fail("git should not run for a fresh clone")
     )
     assert service_repo.resolve_service_repo("a/b") == dest
+
+
+@pytest.fixture
+def stub_clone(tmp_path):
+    dest = tmp_path / "github.com__a__b"
+    (dest / ".git").mkdir(parents=True)
+    (dest / "service.py").touch()
+    return dest
 
 
 def git_stub(porcelain=b"", ahead=b"0"):
@@ -105,28 +114,27 @@ def git_stub(porcelain=b"", ahead=b"0"):
     return run
 
 
-def test_is_dirty_uncommitted(monkeypatch):
+def test_is_dirty_uncommitted(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b" M EXAMPLE/__init__.py\n"))
-    assert service_repo.is_dirty(Path("/x")) is True
+    assert service_repo.is_dirty(stub_clone) is True
 
 
-def test_is_dirty_commits_ahead(monkeypatch):
+def test_is_dirty_commits_ahead(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"2"))
-    assert service_repo.is_dirty(Path("/x")) is True
+    assert service_repo.is_dirty(stub_clone) is True
 
 
-def test_is_dirty_clean(monkeypatch):
+def test_is_dirty_clean(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"0"))
-    assert service_repo.is_dirty(Path("/x")) is False
+    assert service_repo.is_dirty(stub_clone) is False
 
 
-def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path):
+def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path, stub_clone):
     """Auto path (force=False): a stale clone with local edits raises instead of clobbering."""
-    dest = tmp_path / "github.com__a__b"
-    dest.mkdir(parents=True)
+    dest = stub_clone
     service_repo.stamp_for(dest).write_text("0")  # stale → refresh due
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
@@ -136,10 +144,9 @@ def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path):
     assert ei.value.path == dest
 
 
-def test_manual_refresh_force_overwrites(monkeypatch, tmp_path):
+def test_manual_refresh_force_overwrites(monkeypatch, tmp_path, stub_clone):
     """Force path (services_repo_force): hard-resets a stale clone, never raises; leaves a fresh clone alone."""
-    dest = tmp_path / "github.com__a__b"
-    dest.mkdir(parents=True)
+    dest = stub_clone
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     calls = []
@@ -157,7 +164,7 @@ def test_manual_refresh_force_overwrites(monkeypatch, tmp_path):
     assert calls == []  # no network before the TTL expires
 
 
-def test_changed_services_groups_by_top_dir(monkeypatch):
+def test_changed_services_groups_by_top_dir(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
     def run(args, **kw):
@@ -168,11 +175,11 @@ def test_changed_services_groups_by_top_dir(monkeypatch):
         return subprocess.CompletedProcess(args, 0, out, b"")
 
     monkeypatch.setattr(service_repo.subprocess, "run", run)
-    lines = service_repo.changed_services(Path("/x"), "aaa", "bbb")
+    lines = service_repo.changed_services(stub_clone, "aaa", "bbb")
     assert lines == ["-GONE", "+NEW", "~OLD"]
 
 
-def test_local_dirty_services_lists_edited_dirs(monkeypatch):
+def test_local_dirty_services_lists_edited_dirs(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(
         service_repo.subprocess,
@@ -181,13 +188,11 @@ def test_local_dirty_services_lists_edited_dirs(monkeypatch):
             a, 0, b"EXAMPLE/__init__.py\nEXAMPLE/config.yaml\nDEMO/__init__.py\n", b""
         ),
     )
-    assert service_repo.local_dirty_services(Path("/x")) == ["DEMO", "EXAMPLE"]
+    assert service_repo.local_dirty_services(stub_clone) == ["DEMO", "EXAMPLE"]
 
 
-def test_refresh_reports_discarded_local_edits(monkeypatch, tmp_path):
+def test_refresh_reports_discarded_local_edits(monkeypatch, tmp_path, stub_clone):
     """Force refresh with no upstream advance still reports the local edits it wiped."""
-    dest = tmp_path / "github.com__a__b"
-    dest.mkdir(parents=True)
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
@@ -1035,9 +1040,10 @@ def warnings_in(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "services" and r.levelname == "WARNING"]
 
 
-def set_git_config(monkeypatch, key: str, value: str) -> None:
-    for name, text in (("COUNT", "1"), ("KEY_0", key), ("VALUE_0", value)):
-        monkeypatch.setenv(f"GIT_CONFIG_{name}", text)
+def set_git_config(monkeypatch, folder: Path, key: str, value: str) -> None:
+    cfg = folder / "gitconfig"
+    subprocess.run([service_repo.binaries.Git, "config", "--file", cfg, key, value], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
 
 
 def finish_reload(staging) -> None:
@@ -1197,7 +1203,7 @@ def test_upstream_ahead_of_the_live_commit_is_adopted(upstream, caplog, monkeypa
 
     With protocol 0 a server refuses to send a commit asked for by its hash, unless a branch is at it.
     """
-    set_git_config(monkeypatch, "protocol.version", protocol)
+    set_git_config(monkeypatch, upstream.repo.parent, "protocol.version", protocol)
     upstream.commit("X = 'live'\n")
     dest = live_clone(upstream)
     advance(upstream)
@@ -1225,7 +1231,7 @@ def test_upstream_ahead_of_the_live_commit_is_adopted(upstream, caplog, monkeypa
 @pytest.mark.parametrize("annotate", [[], ["-a", "-m", "v1"]], ids=["lightweight", "annotated"])
 def test_a_spec_pinned_to_a_tag_follows_the_tag_forward_only(upstream, caplog, monkeypatch, annotate):
     url = "https://git.invalid/o/svc.git"
-    set_git_config(monkeypatch, f"url.{upstream.spec}.insteadOf", url)
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     dest = upstream.base / service_repo.parse_spec(f"{url}@v1")[2]
 
     def move_tag(text: str, *checkout: str) -> str:
@@ -1374,7 +1380,7 @@ def test_a_check_with_no_room_for_the_history_keeps_the_live_copy(upstream, capl
 )
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_new_warnings_hide_the_credentials_of_the_url(upstream, caplog, monkeypatch, url, fails):
-    set_git_config(monkeypatch, f"url.{upstream.spec}.insteadOf", url)
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     spec = f"{url}@main" if url.startswith("https://") else url  # the other two can't name a branch
     dest = upstream.base / service_repo.parse_spec(spec)[2]
     service_repo.shallow_clone(url, "main", dest)

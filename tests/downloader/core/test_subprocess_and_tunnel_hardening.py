@@ -174,6 +174,7 @@ def test_service_repo_git_calls_pass_timeout_no_prompt_and_double_dash(
     assert kw.get("env", {}).get("GIT_TERMINAL_PROMPT") == "0"
 
     captured.clear()
+    (dest / ".git").mkdir()
     service_repo.head_of(dest, "HEAD")
     _, local_kw = captured[0]
     assert local_kw.get("timeout") is not None and local_kw["timeout"] > 0
@@ -185,14 +186,14 @@ def test_service_repo_shallow_clone_cleans_dest_on_timeout(monkeypatch: pytest.M
     dest = tmp_path / "half-cloned"
 
     def timeout_run(args: list[str], **kw: Any) -> subprocess.CompletedProcess[bytes]:
-        dest.mkdir(parents=True, exist_ok=True)
-        (dest / "partial").write_text("x")
+        (Path(args[-1]) / "partial").write_text("x")
         raise subprocess.TimeoutExpired(args, kw.get("timeout", 1))
 
     monkeypatch.setattr(service_repo.subprocess, "run", timeout_run)
     result = service_repo.clone("https://github.com/owner/repo", None, dest, tmp_path / "stamp")
     assert result is None
     assert not dest.exists()
+    assert not list(tmp_path.rglob("partial"))
 
 
 def test_service_repo_is_dirty_fails_closed_on_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -202,6 +203,7 @@ def test_service_repo_is_dirty_fails_closed_on_timeout(monkeypatch: pytest.Monke
         raise subprocess.TimeoutExpired(args, kw.get("timeout", 1))
 
     monkeypatch.setattr(service_repo.subprocess, "run", timeout_run)
+    (tmp_path / ".git").mkdir()
     assert service_repo.is_dirty(tmp_path) is True
 
 
