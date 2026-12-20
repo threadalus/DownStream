@@ -104,7 +104,8 @@ class FakeGit:
             raise subprocess.CalledProcessError(128, args, stderr=error.encode())
         out = b""
         if command == "clone":
-            Path(folder).mkdir(parents=True, exist_ok=True)
+            (Path(folder) / ".git").mkdir()
+            (Path(folder) / "service.py").touch()
         elif command == "remote":
             out = f"origin\t{url} (fetch)\norigin\t{url} (push)\n".encode()
         elif command == "status" and self.dirty:
@@ -128,6 +129,12 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
     return tmp_path / "services_repos"
 
 
+@pytest.mark.parametrize("spec", ["https://@", "git@"])
+def test_address_without_a_folder_never_starts_git(spec, base, monkeypatch, caplog):
+    assert not service_repo.parse_spec(spec)[2]
+    drive(spec, FakeGit(monkeypatch), base, caplog)
+
+
 def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     """Take ``spec`` through every message a service repo has, and return all the text a person could read."""
     caplog.clear()
@@ -136,6 +143,14 @@ def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     config.directories.services = [spec]
     url, branch, folder = service_repo.parse_spec(spec)
     git.remote, git.fails, git.dirty = url, set(), False
+    if not folder:  # an address ending in @ can name the whole repos directory
+        git.calls.clear()
+        assert service_repo.resolve_service_repo(spec) is None
+        assert service_repo.refresh_repo(spec) == (None, [])
+        assert service_repo.stage_service_repo(spec, base, base / ".staging-x") is None
+        assert not git.calls and not base.exists()
+        assert "Invalid service repo (address hidden)" in caplog.text
+        return caplog.text
     dest, stamp = base / folder, service_repo.stamp_for(base / folder)
 
     service_repo.binaries.Git = None
@@ -301,6 +316,7 @@ def history_warnings(spec: str, git: FakeGit, base: Path, caplog, folders: Itera
     caplog.clear()
     shutil.rmtree(base, ignore_errors=True)
     dest = base / service_repo.parse_spec(spec)[2]
+    (dest / ".git").mkdir(parents=True)
     for folder in folders:
         (dest / folder).mkdir(parents=True)
         (dest / folder / "__init__.py").touch()
@@ -422,7 +438,10 @@ def test_git_text_is_hidden_when_another_remote_or_the_folder_is_unusual(base, m
     """The clone's config decides: a changed address leaves the old folder name, and a pull can use another remote."""
     git = FakeGit(monkeypatch, "https://example.com/x/repo.git")
     git.fails = {"pull"}
-    service_repo.pull(base / "example.com__x__repo.git?token=madeup", base / "stamp")
+    unusual = base / "example.com__x__repo.git?token=madeup"
+    (unusual / ".git").mkdir(parents=True)
+    (base / FOLDER / ".git").mkdir(parents=True)
+    service_repo.pull(unusual, base / "stamp")
     assert "service repo example.com/x/repo, using existing copy: Git's message is hidden" in caplog.text
 
     git.remote = "https://example.com/x/repo.git (fetch)\nother\thttps://example.com/x/repo.git?token=madeup"
@@ -452,7 +471,7 @@ def test_a_failed_move_does_not_name_the_folder(base, monkeypatch):
     staging = service_repo.StagedServiceRepos()
     staging.stage(["https://example.com/x/repo.git?token=madeup@main"], data_dir=base.parent)
     [staged] = staging.repos
-    staged.path.rmdir()
+    shutil.rmtree(staged.path)
     with pytest.raises(service_repo.PromotionError) as refused:
         staging.promote()
     assert str(refused.value) == "could not update service repo (address hidden): No such file or directory"
@@ -479,6 +498,7 @@ def test_commands_print_the_name_only(spec, name, base, monkeypatch, caplog):
         git.fails = fails
         assert CliRunner().invoke(util.refresh_services).exit_code == 0
         assert line in caplog.messages
+        assert str(base) not in caplog.text
     printed: list[str] = []
     monkeypatch.setattr(env, "print_wide", lambda table: printed.extend(c for col in table.columns for c in col.cells))
     assert CliRunner().invoke(env.info).exit_code == 0
@@ -525,6 +545,7 @@ def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
     monkeypatch.setattr(service_repo.subprocess, "run", slow)
     url = "https://example.com/x/repo.git?token=madeup"
     service_repo.clone(url, None, base / "x", base / "stamp")
+    (base / service_repo.parse_spec(url)[2] / ".git").mkdir(parents=True)
     service_repo.force_sync(base / service_repo.parse_spec(url)[2], base / "stamp")
     service_repo.local_dirty_services(base / service_repo.parse_spec(url)[2])
     with pytest.raises(service_repo.DirtyServiceRepo):
@@ -596,38 +617,52 @@ def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):
     assert path.is_dir() and edited_clone.edit.exists()
 
 
+def test_disk_error_publishing_a_clone_hides_the_whole_address(base, monkeypatch, caplog):
+    FakeGit(monkeypatch)
+    spec = "https://madeup/o/svc@git.invalid/o/svc.git"
+    url, branch, folder = service_repo.parse_spec(spec)
+    dest = base / folder
+    original = os.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == dest:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unreadable)
+    assert service_repo.clone(url, branch, dest, base / "stamp") is None
+    assert "could not read service repo (address hidden)" in caplog.text
+    assert os.strerror(errno.EIO) in caplog.text
+    assert "madeup" not in caplog.text
+
+
 @pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("git", 120.0), KeyboardInterrupt(), OSError("no git")])
 def test_a_failed_clone_deletes_the_folder_it_made(failure, base, monkeypatch):
     FakeGit(monkeypatch)
     dest = base / "new"
 
     def half_clone(args, **kwargs):
-        (dest / ".git").mkdir(parents=True)
+        (Path(args[-1]) / ".git").mkdir()
         raise failure
 
     monkeypatch.setattr(service_repo.subprocess, "run", half_clone)
     with pytest.raises(type(failure)):
         service_repo.shallow_clone("https://example.com/x/repo.git", None, dest)
     assert not dest.exists()
+    assert not list(base.rglob(".git"))
 
 
 def test_a_failed_clone_leaves_a_folder_it_did_not_make(base, monkeypatch, caplog):
-    """Two refreshes can both find a repo missing. The second must not touch the folder the first one made, not even
-    while it is still empty, because Git clones into an empty folder and clears it when that fails."""
-    git = FakeGit(monkeypatch)
+    """Another refresh published its copy before this one finished. Keep it and hide its name."""
+    FakeGit(monkeypatch)
     url, _, folder = service_repo.parse_spec(HIDDEN_SPEC)
     dest = base / folder
-
-    def second_refresh(args, **kwargs):
-        monkeypatch.setattr(service_repo.subprocess, "run", git.run)
-        assert service_repo.clone(url, "main", dest, base / "stamp") is None
-        assert service_repo.stage_service_repo(HIDDEN_SPEC, base / "other", base) is None
-        assert dest.is_dir() and not git.calls
-        return git.run(args, **kwargs)
-
-    monkeypatch.setattr(service_repo.subprocess, "run", second_refresh)
-    service_repo.shallow_clone(url, "main", dest)
-    assert dest.is_dir()
+    dest.mkdir(parents=True)
+    winner = dest / "winner"
+    winner.write_text("keep")
+    assert service_repo.clone(url, "main", dest, base / "stamp") is None
+    assert service_repo.stage_service_repo(HIDDEN_SPEC, base / "other", base) is None
+    assert winner.read_text() == "keep"
     exists = os.strerror(errno.EEXIST)
     assert caplog.messages == [
         f"failed to clone service repo (address hidden): {exists}",
@@ -775,7 +810,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
     """Both last resorts: a promotion that can't put HEAD back, and a reload that can't undo a finished one."""
     git = FakeGit(monkeypatch, service_repo.parse_spec(spec)[0])
     dest = base / service_repo.parse_spec(spec)[2]
-    dest.mkdir(parents=True)
+    (dest / ".git").mkdir(parents=True)
     staged = service_repo.StagedServiceRepo(
         spec=spec, dest=dest, path=base / ".staging-x" / dest.name, sha="1", live_head="0123abc"
     )
