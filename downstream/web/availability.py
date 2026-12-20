@@ -323,6 +323,7 @@ def merge_availability_cache_entry(
     legacy_probe_signature: str | None = None,
     observed_membership: tuple[int, Sequence[str]] | None = None,
     now_ns: int | None = None,
+    listing_signatures: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Merge probed and kept service rows against existing cache without clobbering newer probes."""
     incoming_tags = sorted({str(tag).strip() for tag in current_tags if isinstance(tag, str) and tag.strip()})
@@ -424,6 +425,10 @@ def merge_availability_cache_entry(
         ]
     )
 
+    old_listings = existing.get("listing_signatures") if isinstance(existing, Mapping) else None
+    if not isinstance(old_listings, Mapping):
+        old_listings = {}
+    merged_listings = {tag: old_listings[tag] for tag in expected_tags if tag in old_listings}
     merged_rows: RowsByAdapter = {}
     merged_sigs: dict[str, str] = {}
     merged_started: dict[str, int] = {}
@@ -440,8 +445,13 @@ def merge_availability_cache_entry(
                 previous is not None and probe_started > 0 and probe_started < prev_started <= effective_now_ns
             )
             kept_previous = False
-            if previous and prev_sig is not None and prev_sig == service_signatures.get(tag):
+            same_probe = prev_sig is not None and prev_sig == service_signatures.get(tag)
+            same_listing = (
+                listing_signatures and tag in listing_signatures and listing_signatures[tag] == old_listings.get(tag)
+            )
+            if previous and (same_probe or same_listing):
                 incoming = _keep_refused_listings(incoming, previous)
+            if previous and same_probe:
                 found = {offer_key(row): row for row in previous if row.get("status") == "found"}
                 kept_previous = all(row.get("status") == "error" and offer_key(row) in found for row in incoming)
                 incoming = [
@@ -459,6 +469,10 @@ def merge_availability_cache_entry(
                     merged_started[tag] = prev_started
             else:
                 merged_rows[tag] = incoming
+                if listing_signatures and tag in listing_signatures:
+                    merged_listings[tag] = listing_signatures[tag]
+                else:
+                    merged_listings.pop(tag, None)
                 if tag in service_signatures:
                     merged_sigs[tag] = str(service_signatures[tag])
                 if probe_started > 0:
@@ -521,6 +535,7 @@ def merge_availability_cache_entry(
         "probe_signature": merged_probe_signature,
         "configured_services": expected_tags,
         "service_signatures": merged_sigs,
+        **({"listing_signatures": merged_listings} if merged_listings else {}),
         "service_probe_started": merged_started,
         "services": [row for tag in present_tags for row in merged_rows[tag]],
     }

@@ -414,18 +414,27 @@ async def test_a_refusal_keeps_known_episodes_and_qualities_without_picking_a_wi
         assert {row["url"]: row["seasons"] for row in view["services"] if row["status"] == "needs_auth"} == before
 
 
-async def test_a_late_refusal_cannot_block_a_newer_successful_refresh(world):
+@pytest.mark.parametrize("newer", [FBI, 202], ids=["same-series", "another-series"])
+async def test_a_late_refusal_cannot_block_a_newer_successful_refresh(world, newer):
     world.configure("Box", route="Box", show={"service": "STAN", "title": STAN_PAGE})
+    if newer != FBI:
+        world.coord.sonarr.add_series({"id": 2, "tvdbId": newer, "title": "Other Show", "monitored": True})
+        config = world.web.read_config(world.coord)
+        config["series"][newer] = {"service": "STAN", "title": STAN_PAGE}
+        world.web.write_config(config, world.coord)
     working = world.engine()
     answer, checking = await world.hold_refusal("Box")
     world.replace("Box", working)
     try:
-        assert (await world.check("?refresh=1"))[0] == "found"
+        response = await world.client.get(f"/api/series/{newer}/availability?refresh=1")
+        assert response.status == 200, await response.text()
+        assert any(row["status"] == "found" and row["service"] == "STAN" for row in (await response.json())["services"])
     finally:
         answer.set()
         await checking
     world.later(days=1)
-    assert (await world.check())[1] == {"Box": 1}
+    # A different series has no cached listing for FBI, so it also needs search and tracks.
+    assert await world.check() == ("found", {"Box": 1 if newer == FBI else 3})
 
 
 async def test_a_linked_service_whose_worker_needs_sign_in_is_never_asked_over_and_over(world):
@@ -695,3 +704,81 @@ async def test_a_clear_works_with_damaged_or_missing_records(today, button, dama
     assert state() == "needs_user_action"  # the download's own record still says so
     await today.clear(button)
     assert state() == "unknown"
+
+
+async def test_late_success_cannot_clear_a_newer_refusal_on_another_series(world):
+    world.configure("Box", route="Box", show={"service": "STAN", "title": STAN_PAGE})
+    world.coord.sonarr.add_series({"id": 2, "tvdbId": 202, "title": "Other Show", "monitored": True})
+    config = world.web.read_config(world.coord)
+    config["series"][202] = {"service": "STAN", "title": STAN_PAGE}
+    world.web.write_config(config, world.coord)
+    working = world.engine()
+    asked, answer = threading.Event(), threading.Event()
+
+    async def held(*args, **kwargs):
+        asked.set()
+        assert await asyncio.to_thread(answer.wait, 10)
+        return await working.catalogue.list_titles(*args, **kwargs)
+
+    world.engines["Box"].on_call("catalogue.list_titles", held)
+    checking = asyncio.create_task(world.check())
+    try:
+        assert await asyncio.to_thread(asked.wait, 10)
+        world.replace("Box", working)
+        world.refuse_once("Box", "catalogue.list_titles")
+        response = await world.client.get("/api/series/202/availability?refresh=1")
+        assert (await response.json())["services"][0]["status"] == "needs_auth"
+    finally:
+        answer.set()
+        assert (await checking)[0] == "found"
+    world.later(days=1)
+    assert await world.check() == ("needs_auth", {})
+
+
+async def test_due_discovery_respects_a_saved_refusal(world):
+    world.refuse_once(BUILT_IN)
+    assert await world.check() == ("needs_auth", {BUILT_IN: 1})
+    await world.web._discover_due(world.coord, {"tvdbId": FBI, "title": "FBI"}, {})
+    assert _probe_call_count(world.engines[BUILT_IN]) == 1
+
+
+async def test_unreadable_refusal_cache_still_allows_checks(world, monkeypatch):
+    db = world.coord.state_db()
+    read = db.get_cache_entries
+
+    def failing(store, *args, **kwargs):
+        if store == world.web.AVAILABILITY_REFUSALS:
+            raise OSError("unavailable")
+        return read(store, *args, **kwargs)
+
+    monkeypatch.setattr(db, "get_cache_entries", failing)
+    assert (await world.check())[0] == "found"
+
+
+async def test_auth_change_then_refusal_preserves_known_listing(world):
+    assert (await world.check())[0] == "found"
+    before = world.web._read_availability_entry(world.coord, str(FBI))
+    world.signed_in(BUILT_IN)
+    world.refuse_once(BUILT_IN)
+    assert (await world.check("?refresh=1"))[0] == "needs_auth"
+    assert before["service_signatures"]["STAN"] != world.signature()
+    after = world.web._read_availability_entry(world.coord, str(FBI))
+    assert after["services"][0]["seasons"] == before["services"][0]["seasons"]
+
+
+async def test_switching_worker_then_refusal_does_not_reuse_another_workers_listing(world):
+    world.configure("Box")
+    assert (await world.check())[0] == "found"
+    world.route("STAN", "Box")
+    world.refuse_once("Box")
+    assert (await world.check("?refresh=1"))[0] == "needs_auth"
+    after = world.web._read_availability_entry(world.coord, str(FBI))
+    assert not after["services"][0]["seasons"]
+
+
+async def test_network_error_during_manual_retry_does_not_clear_a_refusal(world):
+    world.refuse_once(BUILT_IN)
+    assert (await world.check())[0] == "needs_auth"
+    world.engines[BUILT_IN].fail_next("catalogue.search", EngineError(APIErrorCode.NETWORK_ERROR, "Offline"))
+    assert (await world.check("?refresh=1"))[0] == "error"
+    assert await world.check() == ("needs_auth", {})

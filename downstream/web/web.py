@@ -3557,6 +3557,7 @@ def _availability_service_signatures(
     auth_status: Mapping[str, Mapping[str, object]],
     *,
     coordinator: JobCoordinator | None = None,
+    listing_signatures: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str], str]:
     """Deterministic SHA-256 signatures for the full probe, each service, and pre-#283 legacy caches."""
     attached_by_tag = availability.attached_source_by_service(sources.series_sources(show))
@@ -3624,6 +3625,11 @@ def _availability_service_signatures(
         if sources.display_services_for_adapter(tag):
             svc_payload["catalog_split"] = 1
         per_service.append(svc_payload)
+        if listing_signatures is not None:
+            listing = {k: v for k, v in svc_payload.items() if k not in ("cookies", "auth_state", "auth_needs_action")}
+            listing_signatures[tag] = hashlib.sha256(
+                json.dumps([serie_title, serie_year, listing], sort_keys=True, default=str).encode()
+            ).hexdigest()
         per_service_sigs[tag] = hashlib.sha256(
             json.dumps(
                 {"series_title": serie_title, "series_year": serie_year, **svc_payload},
@@ -3702,6 +3708,8 @@ def _merge_availability_batch(
     with db.write(on_commit=_record_committed_membership) as conn:
         existing_map = db.get_cache_entries_in(conn, store, list(updates))
         to_upsert: dict[str, dict[str, object]] = {}
+        identities = [identity for update in updates.values() for identity, _ in update.get("refusals", {}).values()]
+        saved = db.get_cache_entries_in(conn, AVAILABILITY_REFUSALS, identities)
         refusals = {}
         for key, update in updates.items():
             observed = db.get_availability_membership_locked(store, key)
@@ -3715,8 +3723,15 @@ def _merge_availability_batch(
             )
             # A late answer rejected by the series cache cannot put the service on hold either.
             for tag, (identity, evidence) in changes.items():
-                if merged["service_probe_started"].get(tag) == update["probe_started"]:
-                    refusals[identity] = evidence
+                started = update["probe_started"]
+                if merged["service_probe_started"].get(tag) != started:
+                    continue
+                # Different series can share a sign-in. Order their answers in this transaction too.
+                prior = refusals.get(identity, saved.get(identity))
+                latest = prior.get("probe_started") if isinstance(prior, Mapping) else None
+                if isinstance(latest, int) and started < latest <= time.time_ns():
+                    continue
+                refusals[identity] = {"probe_started": started, "evidence": evidence}
             merged_entries[key] = merged
             if merged != existing:
                 to_upsert[key] = merged
@@ -3871,7 +3886,11 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
 
 def _probe_services(coord: JobCoordinator, context: dict) -> list[dict]:
     """Scope catalogue refusals to the sign-in that was tried, separately from download evidence."""
-    saved = coord.state_db().get_cache_entries(AVAILABILITY_REFUSALS)
+    try:
+        saved = coord.state_db().get_cache_entries(AVAILABILITY_REFUSALS)
+    except OSError as error:
+        print(f"Could not read {AVAILABILITY_REFUSALS}: {type(error).__name__}", flush=True)
+        saved = {}
     with sonarr_sync.on_coordinator(coord):
         clears = sonarr_sync.read_authentication_clears()
     config = context["config"]
@@ -3891,7 +3910,9 @@ def _probe_services(coord: JobCoordinator, context: dict) -> list[dict]:
                 if isinstance(c, Mapping)
             },
         }
-        sign_in = availability.ProbeSignIn(key, evidence, saved.get(key) == evidence)
+        prior = saved.get(key)
+        held = isinstance(prior, Mapping) and prior.get("evidence", prior) == evidence
+        sign_in = availability.ProbeSignIn(key, evidence, held)
         services.append({**service, "_probe_sign_in": sign_in})
     return services
 
@@ -3981,6 +4002,7 @@ async def _refresh_series(
                 resolved_services.append(matched_tag)
         only_services = resolved_services
 
+    listing_signatures = {}
     full_probe_signature, service_signatures, legacy_probe_signature = _availability_service_signatures(
         target_services,
         serie,
@@ -3989,6 +4011,7 @@ async def _refresh_series(
         cookie_files,
         auth_status,
         coordinator=coord,
+        listing_signatures=listing_signatures,
     )
 
     if cache is None:
@@ -4087,17 +4110,20 @@ async def _refresh_series(
             now=plan_now,
         )
         refused = {row["service"] for row in probed["services"] if row["status"] == "needs_auth"}
+        answered = {row["service"] for row in probed["services"] if not availability.probe_failed(row)}
         changes = {}
         for service in plan.to_probe:
             if service.get("_needs_auth"):
                 continue
             sign_in = service["_probe_sign_in"]
             tag = service["tag"]
-            if sign_in.refused != (tag in refused):
-                sign_in.refused = tag in refused
-                changes[tag] = (sign_in.key, sign_in.evidence if sign_in.refused else None)
+            if tag not in refused and tag not in answered:
+                continue
+            sign_in.refused = tag in refused
+            changes[tag] = (sign_in.key, sign_in.evidence if sign_in.refused else None)
         update = dict(
             refusals=changes,
+            listing_signatures=listing_signatures,
             probed_rows=probed["services"],
             kept_rows=plan.kept_rows,
             current_tags=current_tags,
