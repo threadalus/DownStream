@@ -228,10 +228,13 @@ def downloads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Downl
     for worker in made.processes:
         if worker.returncode is not None:
             continue
-        with suppress(ProcessLookupError):
-            os.killpg(worker.process.pid, signal.SIGKILL)
+        # The child watcher can have reaped the process without the stopped loop ever seeing its exit.
+        pid = worker.process.pid
         with suppress(ChildProcessError):
-            os.waitpid(worker.process.pid, 0)
+            if not os.waitpid(pid, os.WNOHANG)[0]:
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
     made.owner.finish()
 
 
