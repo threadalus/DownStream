@@ -137,6 +137,28 @@ def test_refresh_finds_a_recovered_folder_without_git_changes(folders, fail_acce
     assert any(line.startswith("HELD:") for line in services.SHADOWED)
 
 
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+def test_refresh_discovers_local_services_without_any_repos(folders, monkeypatch):
+    monkeypatch.setattr(config.directories, "services", [folders.broken])
+    assert services.refresh_and_reload() == []
+    assert services.Services.get_path("HELD") == folders.edit.parent
+
+
+@pytest.mark.parametrize("folders", ["repo"], indirect=True)
+def test_failed_listing_of_a_new_clone_does_not_stop_the_next_repo(folders, fail_access, monkeypatch):
+    def refresh(spec):
+        if spec == BROKEN:
+            fail_access()
+            return folders.broken, ["cloned (new)"]
+        return folders.working, ["~WORKING"]
+
+    monkeypatch.setattr(services, "refresh_repo", refresh)
+    failed, healthy = services.refresh_and_reload()
+    assert not failed["updated"] and folders.name in str(failed["load_errors"])
+    assert healthy["updated"] and services.MODULES["WORKING"].ALIASES == ("old",)
+    assert "local-edit" in folders.edit.read_text()
+
+
 @pytest.fixture
 def working_repo(folders):
     if not service_repo.binaries.Git:
@@ -255,6 +277,23 @@ def test_pending_update_waits_until_the_folder_can_be_checked(folders, fail_acce
     fail_access(False)
     assert services.apply_pending() == ["HELD"]
     assert services.Services.get_tag("replacement") == "HELD"
+
+
+def test_pending_update_reports_an_unrelated_unreadable_folder_once(folders, fail_access, caplog):
+    assert services.reload_services(["HELD", "WORKING"]) == []
+    running = services.MODULES["HELD"]
+    services.PENDING.add("WORKING")
+    write_service(folders.working, "WORKING", "replacement")
+    reason = fail_access()
+    assert services.apply_pending() == ["WORKING"]
+    assert services.MODULES["WORKING"].ALIASES == ("replacement",)
+    assert services.ensure_loaded("HELD") is running
+    [error] = [r.message for r in caplog.records if r.levelno >= logging.ERROR]
+    assert folders.name in error and reason in error and "madeup" not in error
+    caplog.clear()
+    failures = {}
+    assert services.reload_services(["WORKING"], unreadable=failures) == []
+    assert failures == {folders.broken: error} and not caplog.records
 
 
 @pytest.mark.parametrize("light", [False, True], ids=["full", "config-only"])

@@ -135,6 +135,15 @@ def test_address_without_a_folder_never_starts_git(spec, base, monkeypatch, capl
     drive(spec, FakeGit(monkeypatch), base, caplog)
 
 
+def test_refresh_does_not_retry_a_failed_clone_during_discovery(base, monkeypatch):
+    git = FakeGit(monkeypatch)
+    git.fails = {"clone"}
+    config.directories.services = ["owner/repo"]
+    [failed] = services.refresh_and_reload()
+    assert not failed["updated"]
+    assert len([call for call in git.calls if call[1] == "clone"]) == 1
+
+
 def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     """Take ``spec`` through every message a service repo has, and return all the text a person could read."""
     caplog.clear()
@@ -389,7 +398,7 @@ def test_the_history_warnings_come_out_when_the_disk_cannot_list_the_services(ba
     def fail(self, *args, **kwargs):
         raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
 
-    monkeypatch.setattr(Path, "glob", fail)
+    monkeypatch.setattr(service_repo, "service_tags", fail)
     said = history_warnings(HIDDEN_SPEC, FakeGit(monkeypatch), base, caplog, ("EXAMPLE",))
     assert said == [line % "the service repo at 0123abc" for line in HISTORY_WARNINGS]
 
@@ -713,14 +722,17 @@ def test_a_missing_version_is_named(spec, base, monkeypatch, caplog):
     assert caplog.messages == [f"failed to clone service repo github.com/owner/repo: {reason}"]
 
 
-@pytest.mark.parametrize("unreadable", ["stat", "glob", "is_file"])
+@pytest.mark.parametrize("unreadable", ["stat", "scandir", "init"])
 def test_a_service_folder_the_disk_stops_reading_is_not_named(unreadable, base, edited_clone, monkeypatch):
     def fail(self, *args, **kwargs):
         raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
 
-    if unreadable != "stat":
+    if unreadable == "scandir":
         edited_clone.broken.clear()
-        monkeypatch.setattr(Path, unreadable, fail)
+        monkeypatch.setattr(os, "scandir", fail)
+    elif unreadable == "init":
+        edited_clone.broken.clear()
+        edited_clone.broken.add(edited_clone.edit)
     with pytest.raises(OSError, match=r"could not read service repo \(address hidden\): ") as error:
         services._scan_service_dirs([edited_clone.dest])
     assert "madeup" not in str(error.value)
@@ -738,10 +750,14 @@ def test_a_disk_error_on_a_plain_service_folder_keeps_its_path(tmp_path, monkeyp
     init.touch()
     raised = OSError(errno.EIO, os.strerror(errno.EIO), str(init))
 
-    def fail(self):
-        raise raised
+    original = os.stat
 
-    monkeypatch.setattr(Path, "is_file", fail)
+    def fail(path, *args, **kwargs):
+        if path == init:
+            raise raised
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", fail)
     with pytest.raises(OSError) as error:
         services._scan_service_dirs([tmp_path / "my-services"])
     assert error.value is raised
