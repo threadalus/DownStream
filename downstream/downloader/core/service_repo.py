@@ -42,7 +42,17 @@ PUBLISH_LOCK = ".service-clones.lock"
 
 def _git_env() -> dict[str, str]:
     env = dict(os.environ)
-    for key in ("DIR", "WORK_TREE", "COMMON_DIR", "INDEX_FILE", "OBJECT_DIRECTORY", "SHALLOW_FILE", "NAMESPACE"):
+    for key in (
+        "DIR",
+        "WORK_TREE",
+        "COMMON_DIR",
+        "INDEX_FILE",
+        "OBJECT_DIRECTORY",
+        "SHALLOW_FILE",
+        "NAMESPACE",
+        "QUARANTINE_PATH",
+        "ALTERNATE_OBJECT_DIRECTORIES",
+    ):
         env.pop(f"GIT_{key}", None)
     # A parent Git command exports its -c settings to subprocesses, including core.worktree.
     for key in tuple(env):
@@ -52,6 +62,24 @@ def _git_env() -> dict[str, str]:
             del env[key]
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
+
+
+def _git_ceiling(dest: Path) -> str | None:
+    """Only allow a local .git directory. An explicit GIT_DIR would bypass Git's ownership check."""
+    metadata = dest / ".git"
+    if dest.is_symlink() or metadata.is_symlink() or not metadata.is_dir() or (metadata / "commondir").exists():
+        return None
+    if sys.platform != "darwin":
+        return str(dest.resolve().parent)
+    # Git compares the ceiling byte for byte with getcwd(). APFS preserves the caller's spelling in resolve().
+    import fcntl
+
+    fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        path = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return os.path.dirname(os.fsdecode(path.partition(b"\0")[0]))
+    finally:
+        os.close(fd)
 
 
 def _run_git(
@@ -65,15 +93,18 @@ def _run_git(
     env = _git_env()
     if "-C" in args[1:3]:
         dest = Path(args[args.index("-C", 1) + 1])
-        parent = str(dest.resolve().parent)
-        metadata = dest / ".git"
-        # Keep Git's normal ownership check. An explicit GIT_DIR would bypass it.
-        if dest.is_symlink() or metadata.is_symlink() or metadata.is_file() or (metadata / "commondir").exists():
+        try:
+            ceiling = _git_ceiling(dest)
+        except OSError:
+            ceiling = None
+        if not ceiling:
             refused = subprocess.CompletedProcess(args, 128, b"", b"Git cannot isolate this service repo")
             if check:
                 refused.check_returncode()
             return refused
-        env["GIT_CEILING_DIRECTORIES"] = parent
+        # If .git is incomplete, Git can otherwise use a bare repo at dest with its own commondir.
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.bareRepository", GIT_CONFIG_VALUE_0="explicit")
+        env["GIT_CEILING_DIRECTORIES"] = ceiling
         env["GIT_WORK_TREE"] = "."
     kwargs: dict[str, Any] = {
         "capture_output": True,
@@ -306,21 +337,20 @@ def _unborn(metadata: Path) -> bool:
     """An interrupted git init or clone. Keep detached HEADs, loose and packed refs and even unreachable commits."""
     with os.scandir(metadata) as files:
         for file in files:
-            if file.name in ("reftable", "commondir", "worktrees") or file.name.endswith("_HEAD"):
+            name = file.name.casefold()
+            if name in ("reftable", "commondir", "worktrees") or name.endswith("_head"):
                 return False
-            if file.name in ("HEAD", "packed-refs"):
+            if name in ("head", "packed-refs"):
                 if not file.is_file(follow_symlinks=False):
                     return False
                 contents = Path(file.path).read_bytes()
-                if file.name == "HEAD" and contents and not contents.startswith(b"ref: refs/"):
+                if name == "head" and contents and not contents.startswith(b"ref: refs/"):
                     return False
-                if file.name == "packed-refs" and any(
-                    line and not line.startswith(b"#") for line in contents.splitlines()
-                ):
+                if name == "packed-refs" and any(line and not line.startswith(b"#") for line in contents.splitlines()):
                     return False
-            if file.name in ("refs", "logs", "objects"):
+            if name in ("refs", "logs", "objects"):
                 if not file.is_dir(follow_symlinks=False) or not _only_empty_dirs(
-                    Path(file.path), objects=file.name == "objects"
+                    Path(file.path), objects=name == "objects"
                 ):
                     return False
     return True
@@ -396,8 +426,13 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
     return dest
 
 
+def _clone_address(url: str, branch: str | None) -> str:
+    # Only the full address can tell shown_address whether a slash was part of a password.
+    return f"{url}@{branch}" if branch is not None else url
+
+
 def clone(url: str, branch: str | None, dest: Path, stamp: Path) -> Path | None:
-    address = f"{url}@{branch}" if branch else url
+    address = _clone_address(url, branch)
     name = shown_address(address)
     if not binaries.Git:
         log.error("git not found on PATH; cannot fetch service repo %s", name)
@@ -423,11 +458,36 @@ def _sweep_workspaces(base: Path) -> None:
                 if not lock_fd(lock.fileno(), blocking=False, posix_backend="flock"):
                     continue
                 # The name alone cannot identify a directory someone replaced after a crash.
-                if lock.read(128) != str(root.stat().st_ino).encode():
+                identity = lock.read(128)
+                if not identity.isdigit():
                     continue
+                try:
+                    found = root.lstat()
+                except FileNotFoundError:
+                    found = None
+                if found is not None and identity != str(found.st_ino).encode():
+                    continue
+            if found is None:
+                marker.unlink()
+                continue
             if sys.platform == "win32":
                 marker.unlink()  # fails while a surviving Git process holds the handle
-            shutil.rmtree(root)
+            try:
+                shutil.rmtree(root)
+            except OSError:
+                if sys.platform == "win32":
+                    with marker.open("xb") as retry:
+                        retry.write(identity)
+                continue
+            marker.unlink(missing_ok=True)
+
+
+def _forget_workspace(root: Path, marker: Path) -> None:
+    """Keep the marker after a partial cleanup so the next download can try again."""
+    with suppress(OSError):
+        try:
+            root.lstat()
+        except FileNotFoundError:
             marker.unlink(missing_ok=True)
 
 
@@ -445,7 +505,7 @@ def _workspace(base: Path) -> Iterator[tuple[Path, int]]:
             except OSError:
                 root.rmdir()
                 raise
-            cleanup.callback(marker.unlink, missing_ok=True)
+            cleanup.callback(_forget_workspace, root, marker)
             cleanup.enter_context(lock)
             cleanup.callback(shutil.rmtree, root, ignore_errors=True)
             lock_fd(lock.fileno(), posix_backend="flock")
@@ -515,7 +575,7 @@ def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | 
         args += ["--", url, str(target)]
         _run_git(args, check=True, timeout=GIT_NETWORK_TIMEOUT, workspace_fd=workspace_fd)
         if target != dest:
-            _publish(target, dest, url)
+            _publish(target, dest, _clone_address(url, branch))
 
 
 def pull(dest: Path, stamp: Path) -> None:
@@ -633,13 +693,20 @@ def stage_service_repo(
     if not sha:
         shutil.rmtree(staged, ignore_errors=True)
         return None
-    if live_head and not force and sha != live_head and not _fast_forwards(url, branch, staged, sha, dest, live_head):
+    if (
+        live_head
+        and not force
+        and sha != live_head
+        and not _fast_forwards(url, branch, staged, sha, dest, live_head, workspace_fd)
+    ):
         shutil.rmtree(staged, ignore_errors=True)
         return StagedServiceRepo(spec=spec, dest=dest, path=dest, sha=live_head, live_head=live_head)
     return StagedServiceRepo(spec=spec, dest=dest, path=staged, sha=sha, force=force, live_head=live_head)
 
 
-def _fast_forwards(url: str, branch: str | None, staged: Path, sha: str, dest: Path, live_head: str) -> bool:
+def _fast_forwards(
+    url: str, branch: str | None, staged: Path, sha: str, dest: Path, live_head: str, workspace_fd: int | None
+) -> bool:
     """Whether ``sha`` descends from ``live_head``. Logs why not, without Git's own text: it can hold the URL's secrets."""
     # named by the live copy's services, as any part of the URL, or of the folder named after it, can be a secret
     try:
@@ -652,7 +719,7 @@ def _fast_forwards(url: str, branch: str | None, staged: Path, sha: str, dest: P
     commit = live_head[:12]
     name = f"the service repo with {listed}{more} (at {commit})" if tags else f"the service repo at {commit}"
     try:
-        if _descends(url, branch, staged, sha, dest, live_head):
+        if _descends(url, branch, staged, sha, dest, live_head, workspace_fd):
             return True
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.warning(
@@ -670,7 +737,9 @@ def _fast_forwards(url: str, branch: str | None, staged: Path, sha: str, dest: P
     return False
 
 
-def _descends(url: str, branch: str | None, staged: Path, sha: str, dest: Path, live_head: str) -> bool:
+def _descends(
+    url: str, branch: str | None, staged: Path, sha: str, dest: Path, live_head: str, workspace_fd: int | None
+) -> bool:
     """Look for ``live_head`` in the history of ``sha``, and raise when that history can't be read to its end.
 
     Both clones hold one commit, so a throwaway copy of the live one fetches the history. The server sends it only
@@ -679,20 +748,27 @@ def _descends(url: str, branch: str | None, staged: Path, sha: str, dest: Path, 
     starts a nested fetch, without end.
     """
     git = str(binaries.Git)
-    named = _run_git([git, "-C", str(staged), "rev-parse", "--symbolic-full-name", "HEAD"], check=True)
+    named = _run_git(
+        [git, "-C", str(staged), "rev-parse", "--symbolic-full-name", "HEAD"], check=True, workspace_fd=workspace_fd
+    )
     ref = os.fsdecode(named.stdout).strip()  # by name: a server can refuse to send a commit by its hash
     if ref == "HEAD" and branch:  # detached, so ``branch`` is a tag
         ref = f"refs/tags/{branch}"
     with tempfile.TemporaryDirectory(prefix=".history-", dir=staged.parent, ignore_cleanup_errors=True) as tmp:
-        _run_git([git, "clone", "-q", "--bare", "--no-local", "--depth", "1", "--", str(dest), tmp], check=True)
+        _run_git(
+            [git, "clone", "-q", "--bare", "--no-local", "--depth", "1", "--", str(dest), tmp],
+            check=True,
+            workspace_fd=workspace_fd,
+        )
         history = [git, "--git-dir", tmp]
         _run_git(
             [*history, "fetch", "-q", "--no-tags", f"--negotiation-tip={live_head}", "--", url, ref],
             check=True,
             timeout=GIT_NETWORK_TIMEOUT,
+            workspace_fd=workspace_fd,
         )
         # rev-list fails on a missing commit, so a history cut short never passes for a rewritten one
-        commits = _run_git([*history, "rev-list", sha], check=True).stdout.decode().split()
+        commits = _run_git([*history, "rev-list", sha], check=True, workspace_fd=workspace_fd).stdout.decode().split()
     return live_head in commits
 
 

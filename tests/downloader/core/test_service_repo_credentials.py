@@ -104,6 +104,7 @@ class FakeGit:
             raise subprocess.CalledProcessError(128, args, stderr=error.encode())
         out = b""
         if command == "clone":
+            (Path(folder) / ".git").mkdir()
             (Path(folder) / "service.py").touch()
         elif command == "remote":
             out = f"origin\t{url} (fetch)\norigin\t{url} (push)\n".encode()
@@ -315,6 +316,7 @@ def history_warnings(spec: str, git: FakeGit, base: Path, caplog, folders: Itera
     caplog.clear()
     shutil.rmtree(base, ignore_errors=True)
     dest = base / service_repo.parse_spec(spec)[2]
+    (dest / ".git").mkdir(parents=True)
     for folder in folders:
         (dest / folder).mkdir(parents=True)
         (dest / folder / "__init__.py").touch()
@@ -436,7 +438,10 @@ def test_git_text_is_hidden_when_another_remote_or_the_folder_is_unusual(base, m
     """The clone's config decides: a changed address leaves the old folder name, and a pull can use another remote."""
     git = FakeGit(monkeypatch, "https://example.com/x/repo.git")
     git.fails = {"pull"}
-    service_repo.pull(base / "example.com__x__repo.git?token=madeup", base / "stamp")
+    unusual = base / "example.com__x__repo.git?token=madeup"
+    (unusual / ".git").mkdir(parents=True)
+    (base / FOLDER / ".git").mkdir(parents=True)
+    service_repo.pull(unusual, base / "stamp")
     assert "service repo example.com/x/repo, using existing copy: Git's message is hidden" in caplog.text
 
     git.remote = "https://example.com/x/repo.git (fetch)\nother\thttps://example.com/x/repo.git?token=madeup"
@@ -540,6 +545,7 @@ def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
     monkeypatch.setattr(service_repo.subprocess, "run", slow)
     url = "https://example.com/x/repo.git?token=madeup"
     service_repo.clone(url, None, base / "x", base / "stamp")
+    (base / service_repo.parse_spec(url)[2] / ".git").mkdir(parents=True)
     service_repo.force_sync(base / service_repo.parse_spec(url)[2], base / "stamp")
     service_repo.local_dirty_services(base / service_repo.parse_spec(url)[2])
     with pytest.raises(service_repo.DirtyServiceRepo):
@@ -804,7 +810,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
     """Both last resorts: a promotion that can't put HEAD back, and a reload that can't undo a finished one."""
     git = FakeGit(monkeypatch, service_repo.parse_spec(spec)[0])
     dest = base / service_repo.parse_spec(spec)[2]
-    dest.mkdir(parents=True)
+    (dest / ".git").mkdir(parents=True)
     staged = service_repo.StagedServiceRepo(
         spec=spec, dest=dest, path=base / ".staging-x" / dest.name, sha="1", live_head="0123abc"
     )

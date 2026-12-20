@@ -92,6 +92,14 @@ def test_fresh_clone_skips_pull(monkeypatch, tmp_path):
     assert service_repo.resolve_service_repo("a/b") == dest
 
 
+@pytest.fixture
+def stub_clone(tmp_path):
+    dest = tmp_path / "github.com__a__b"
+    (dest / ".git").mkdir(parents=True)
+    (dest / "service.py").touch()
+    return dest
+
+
 def git_stub(porcelain=b"", ahead=b"0"):
     """Fake subprocess.run for git: dirty checks return given output, pull succeeds."""
 
@@ -106,29 +114,27 @@ def git_stub(porcelain=b"", ahead=b"0"):
     return run
 
 
-def test_is_dirty_uncommitted(monkeypatch):
+def test_is_dirty_uncommitted(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b" M EXAMPLE/__init__.py\n"))
-    assert service_repo.is_dirty(Path("/x")) is True
+    assert service_repo.is_dirty(stub_clone) is True
 
 
-def test_is_dirty_commits_ahead(monkeypatch):
+def test_is_dirty_commits_ahead(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"2"))
-    assert service_repo.is_dirty(Path("/x")) is True
+    assert service_repo.is_dirty(stub_clone) is True
 
 
-def test_is_dirty_clean(monkeypatch):
+def test_is_dirty_clean(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"0"))
-    assert service_repo.is_dirty(Path("/x")) is False
+    assert service_repo.is_dirty(stub_clone) is False
 
 
-def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path):
+def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path, stub_clone):
     """Auto path (force=False): a stale clone with local edits raises instead of clobbering."""
-    dest = tmp_path / "github.com__a__b"
-    dest.mkdir(parents=True)
-    (dest / "service.py").touch()
+    dest = stub_clone
     service_repo.stamp_for(dest).write_text("0")  # stale → refresh due
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
@@ -138,11 +144,9 @@ def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path):
     assert ei.value.path == dest
 
 
-def test_manual_refresh_force_overwrites(monkeypatch, tmp_path):
+def test_manual_refresh_force_overwrites(monkeypatch, tmp_path, stub_clone):
     """Force path (services_repo_force): hard-resets a stale clone, never raises; leaves a fresh clone alone."""
-    dest = tmp_path / "github.com__a__b"
-    dest.mkdir(parents=True)
-    (dest / "service.py").touch()
+    dest = stub_clone
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     calls = []
@@ -160,7 +164,7 @@ def test_manual_refresh_force_overwrites(monkeypatch, tmp_path):
     assert calls == []  # no network before the TTL expires
 
 
-def test_changed_services_groups_by_top_dir(monkeypatch):
+def test_changed_services_groups_by_top_dir(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
     def run(args, **kw):
@@ -171,11 +175,11 @@ def test_changed_services_groups_by_top_dir(monkeypatch):
         return subprocess.CompletedProcess(args, 0, out, b"")
 
     monkeypatch.setattr(service_repo.subprocess, "run", run)
-    lines = service_repo.changed_services(Path("/x"), "aaa", "bbb")
+    lines = service_repo.changed_services(stub_clone, "aaa", "bbb")
     assert lines == ["-GONE", "+NEW", "~OLD"]
 
 
-def test_local_dirty_services_lists_edited_dirs(monkeypatch):
+def test_local_dirty_services_lists_edited_dirs(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     monkeypatch.setattr(
         service_repo.subprocess,
@@ -184,14 +188,11 @@ def test_local_dirty_services_lists_edited_dirs(monkeypatch):
             a, 0, b"EXAMPLE/__init__.py\nEXAMPLE/config.yaml\nDEMO/__init__.py\n", b""
         ),
     )
-    assert service_repo.local_dirty_services(Path("/x")) == ["DEMO", "EXAMPLE"]
+    assert service_repo.local_dirty_services(stub_clone) == ["DEMO", "EXAMPLE"]
 
 
-def test_refresh_reports_discarded_local_edits(monkeypatch, tmp_path):
+def test_refresh_reports_discarded_local_edits(monkeypatch, tmp_path, stub_clone):
     """Force refresh with no upstream advance still reports the local edits it wiped."""
-    dest = tmp_path / "github.com__a__b"
-    dest.mkdir(parents=True)
-    (dest / "service.py").touch()
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
