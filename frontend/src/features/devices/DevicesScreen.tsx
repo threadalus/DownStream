@@ -958,7 +958,7 @@ export function DevicesScreen() {
         </div>
       </fieldset>
 
-      <div className="devcols">
+      <div className="devcols" data-show={tab}>
         <div className="dv-list">
           <div className="dv-find">
             <input

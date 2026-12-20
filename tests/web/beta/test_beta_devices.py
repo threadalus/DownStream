@@ -4,6 +4,7 @@ sees it. A refusal shows in the server's own words, so each test asks the server
 import base64
 import re
 
+import pytest
 import yaml
 
 from playwright.sync_api import Page, expect
@@ -126,6 +127,57 @@ def test_core_path_devices(downstream, tmp_path, screen: Page):
     expect(card(page, "labs")).to_contain_text("Secret Saved")
     assert "remote-secret-0001" not in page.content()
     assert_accessible(page)
+
+
+def side(page: Page, which: str):
+    return page.get_by_role("radio", name=re.compile(rf"^{which}"))
+
+
+def shows(page: Page, *, switch: bool, devices: bool, in_use: bool) -> None:
+    expect(page.get_by_role("group", name="Show")).to_be_visible(visible=switch)
+    expect(card(page, WIDEVINE)).to_be_visible(visible=devices)
+    expect(page.get_by_role("region", name="In Use", exact=True)).to_be_visible(visible=in_use)
+
+
+@pytest.mark.browser_context_args(has_touch=True, viewport={"width": 390, "height": 844})
+def test_a_narrow_screen_switches_between_the_devices_and_what_uses_them(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page)
+    devices, in_use = side(page, "Devices"), side(page, "In Use")
+    shows(page, switch=True, devices=True, in_use=False)
+    expect(devices).to_be_checked()
+
+    for press in ("tap", "click"):
+        getattr(in_use, press)()
+        shows(page, switch=True, devices=False, in_use=True)
+        expect(in_use).to_be_checked()
+        getattr(devices, press)()
+        shows(page, switch=True, devices=True, in_use=False)
+        expect(devices).to_be_checked()
+
+    devices.focus()
+    page.keyboard.press("ArrowRight")
+    shows(page, switch=True, devices=False, in_use=True)
+    expect(in_use).to_be_focused()
+    page.keyboard.press("ArrowLeft")
+    shows(page, switch=True, devices=True, in_use=False)
+    expect(devices).to_be_focused()
+
+
+def test_both_columns_show_from_680_px_and_resizing_keeps_the_choice(downstream, tmp_path, page: Page):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    visit(downstream, tmp_path, page)
+    expect(card(page, WIDEVINE)).to_be_visible()  # drawn, not still loading
+    shows(page, switch=False, devices=True, in_use=True)
+
+    page.set_viewport_size({"width": 390, "height": 800})
+    shows(page, switch=True, devices=True, in_use=False)
+    for which in ("In Use", "Devices"):
+        side(page, which).check()
+        page.set_viewport_size({"width": 830, "height": 800})  # 680 px, beside the sidebar and padding
+        shows(page, switch=False, devices=True, in_use=True)
+        page.set_viewport_size({"width": 829, "height": 800})
+        shows(page, switch=True, devices=which == "Devices", in_use=which == "In Use")
+        expect(side(page, which)).to_be_checked()
 
 
 def test_a_remote_device_is_edited_without_its_secret(downstream, tmp_path, screen: Page):
