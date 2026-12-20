@@ -264,15 +264,21 @@ export function AvailableServices({
             </div>
             {rows
               .filter((r) => r.service === tag)
-              .map((row) => {
+              .map((row, rowIndex, serviceRows) => {
                 const item = saved.find((s) => sameListing(s, row));
                 const label = listingLabel(row);
                 const summary = item && numbering(item, svc);
+                const rowKey = listingRowKey(
+                  row,
+                  serviceRows
+                    .slice(0, rowIndex)
+                    .filter((candidate) => listingRowKey(candidate) === listingRowKey(row)).length,
+                );
                 const statesSeen = new Set(
                   Object.values(row.seasons ?? {}).flatMap((s) => Object.values(s?.access ?? {})),
                 );
                 return (
-                  <div className="series-listing" key={listingRowKey(row)}>
+                  <div className="series-listing" key={rowKey}>
                     {label && <strong>{label}</strong>}
                     {row.url &&
                       (row.status === 'saved' ||

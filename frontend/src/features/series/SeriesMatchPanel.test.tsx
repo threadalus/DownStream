@@ -212,10 +212,9 @@ describe('ServiceOfferList and formatDiskPills', () => {
 describe('Listing corrections', () => {
   it('keeps distinct listing ids distinct while preserving the iTunes display fallback', () => {
     const base = { service: 'ATVP', url: 'Severance', status: 'found' } as const;
-    expect(listingRowKey({ ...base, listing_id: 'subscription' })).not.toBe(
-      listingRowKey({ ...base, listing_id: 'itunes', display_service: 'ITUNES' }),
-    );
-    expect(listingRowKey({ ...base, listing_id: 'itunes', display_service: 'ITUNES' })).toBe(
+    expect(listingRowKey(base)).toBe(listingRowKey({ ...base, listing_id: 'subscription' }));
+    expect(listingRowKey(base, 1)).not.toBe(listingRowKey(base));
+    expect(listingRowKey({ ...base, display_service: 'ITUNES' })).toBe(
       listingRowKey({ ...base, catalog: 'itunes', listing_id: 'itunes' }),
     );
     expect(
