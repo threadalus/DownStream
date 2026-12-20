@@ -747,6 +747,23 @@ def test_rollback_leaves_a_symlink_to_the_published_checkout_in_place(checkout, 
     assert not list(up.base.glob(".recovered-*"))
 
 
+def test_single_promotion_undo_leaves_a_recreated_directory(checkout):
+    up = checkout
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage(up.entries)
+        [staged] = staging.repos
+        undo = service_repo.promote_staged_repo(staged)
+        shutil.rmtree(up.dest)
+        up.dest.mkdir()
+        (up.dest / "mine").write_text("keep")
+        undo()
+    finally:
+        staging.cleanup()
+    assert (up.dest / "mine").read_text() == "keep"
+    assert not list(up.base.glob(".recovered-*"))
+
+
 @pytest.mark.parametrize("winner", [False, True])
 def test_replacement_arrives_during_withdrawal(checkout, tmp_path, monkeypatch, caplog, winner):
     up = checkout
