@@ -3,7 +3,7 @@ import { useAppRuntime, useAppState } from '../../app/index';
 import { ServiceLogo, buildSignInHref, qualityName } from '../../ui/AvailabilityParts';
 import { ConfirmDialog, say } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
-import { listingLabel, savedListings, sameListing } from './listingEdits';
+import { listingLabel, listingRowKey, savedListings, sameListing } from './listingEdits';
 import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelpers';
 import type { AppStateData, AvailabilityServiceRow, SeriesConfigEntry, SeriesItem } from './types';
 import type { QualityTrackerHandle } from './useQualityTracker';
@@ -272,10 +272,7 @@ export function AvailableServices({
                   Object.values(row.seasons ?? {}).flatMap((s) => Object.values(s?.access ?? {})),
                 );
                 return (
-                  <div
-                    className="series-listing"
-                    key={row.listing_id ?? JSON.stringify([tag, row.catalog, row.url])}
-                  >
+                  <div className="series-listing" key={listingRowKey(row)}>
                     {label && <strong>{label}</strong>}
                     {row.url &&
                       (row.status === 'saved' ||

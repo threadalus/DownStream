@@ -19,13 +19,22 @@ export function savedListings(config: SeriesConfigEntry | undefined): SeriesSour
   return entries;
 }
 
+function listingCatalog(row: AvailabilityServiceRow) {
+  return (
+    row.catalog ||
+    (row.display_service === 'ITUNES' ? 'itunes' : row.service === 'ATVP' ? 'subscription' : '')
+  );
+}
+
 export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow) {
   const catalog =
     item.service_options?.['--catalog'] || (item.service === 'ATVP' ? 'subscription' : '');
-  const rowCatalog =
-    row.catalog ||
-    (row.display_service === 'ITUNES' ? 'itunes' : row.service === 'ATVP' ? 'subscription' : '');
-  return item.service === row.service && item.title === row.url && catalog === rowCatalog;
+  return item.service === row.service && item.title === row.url && catalog === listingCatalog(row);
+}
+
+export function listingRowKey(row: AvailabilityServiceRow) {
+  // Saved rows need the same identity before the availability response supplies listing_id.
+  return JSON.stringify([row.service, listingCatalog(row), row.url]);
 }
 
 export function listingLabel(row: AvailabilityServiceRow) {
