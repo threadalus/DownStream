@@ -146,6 +146,8 @@ export interface EpisodeOffer {
 
 export interface EpisodeAvailability {
   services: EpisodeOffer[];
+  /** What keeps it from being offered by a service that lists it. */
+  blocked?: string | undefined;
   upgrade: UpgradeCandidate | null;
 }
 
@@ -652,6 +654,7 @@ export function seriesAvailability(
       addOffer(tag);
     }
 
+    const access = new Set<string | undefined>();
     const target = upgradeOffer(upgrade, found, pageTag(u, n));
     // New listings identify exact episode numbers. A season sample or title match
     // cannot supply an episode that was never listed, including on a sibling catalog.
@@ -665,6 +668,7 @@ export function seriesAvailability(
         const season = Number(source?.season_map?.[n] ?? (n + (n >= (source?.season_offset_from ?? 1) ? source?.season_offset ?? 0 : 0)));
         const code = mapped ?? ('S' + pad(season) + 'E' + pad(e.episodeNumber + (source?.episode_offset ?? 0)));
         const info = row.seasons?.[Number(code.slice(1, code.indexOf('E')))];
+        access.add(info?.access?.[code]);
         if (info?.access?.[code] !== 'eligible') continue;
         const service = offerDisplayService(row);
         const video = info.verified?.[code];
@@ -679,7 +683,8 @@ export function seriesAvailability(
       if (tag) addOffer(tag, { video: upgrade.better ?? null }, !upgrade.running && upgradeChange(upgrade));
     }
 
-    episodes.set(e.id, { services: [...offers.values()], upgrade });
+    const blocked = ['needs_confirmation', 'payment_required', 'denied'].find((state) => access.has(state));
+    episodes.set(e.id, { services: [...offers.values()], upgrade, blocked });
   }
 
   for (const [n, entry] of seasons) {

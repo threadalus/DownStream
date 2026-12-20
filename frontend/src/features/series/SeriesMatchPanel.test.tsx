@@ -718,6 +718,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     ));
 
     expect(request).toHaveBeenCalledWith('/api/series/12/episodes');
+    expect(request).not.toHaveBeenCalledWith('/api/series/900001/availability?episode=201');
+    await act(async () => {
+      appEl.querySelector<HTMLButtonElement>('[data-check]')?.click();
+      await Promise.resolve();
+    });
     expect(request).toHaveBeenCalledWith('/api/series/900001/availability?episode=201');
     expect(appEl.querySelector('h1')?.textContent).toBe('Hello, Ms. Cobel');
     expect(appEl.textContent).toContain('Severance · S02E01');
@@ -761,6 +766,11 @@ describe('Available Services', () => {
             refresh: vi.fn(),
             error: '',
             checking: new Set(),
+            ready: true,
+            unchecked: new Set(),
+            incomplete: false,
+            checked: false,
+            check: vi.fn(),
             readListing: vi.fn(),
             setUpgrades: vi.fn(),
             onProbeLoaded: vi.fn(),
