@@ -868,7 +868,9 @@ def _drop_bytecode(init: Path) -> None:
                 compiled.unlink()
 
 
-def reload_services(tags: Iterable[str], *, unreadable: dict[Path, str] | None = None) -> list[str]:
+def reload_services(
+    tags: Iterable[str], *, unreadable: dict[Path, str] | None = None, busy: set[str] | None = None
+) -> list[str]:
     """Re-import the given service tags after a repo refresh; returns load errors.
 
     Mutates every module global in place so importers that bound ``SERVICES``,
@@ -879,9 +881,17 @@ def reload_services(tags: Iterable[str], *, unreadable: dict[Path, str] | None =
     with RELOAD_LOCK:
         failures = {} if unreadable is None else unreadable
         paths, shadowed = discover_services(unreadable=failures, update_repos=False)
+        found = {path.parent.stem: path for path in paths}
+        moved = {
+            path.parent.stem for path in SERVICES if path.parent.stem in MODULES and found.get(path.parent.stem) != path
+        }
+        if busy is None:
+            _stage_updates(moved - wanted)
+        else:
+            _stage_updates(moved & busy)
+            wanted.update(moved - busy)
         SERVICES[:] = paths
         SHADOWED[:] = shadowed
-        found = {path.parent.stem: path for path in paths}
         held = {tag for tag in wanted if tag in found and found[tag].parent.parent in failures}
         _stage_updates(held)
         errors = [f"{tag}: {failures[found[tag].parent.parent]}" for tag in sorted(held)]
@@ -979,7 +989,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         tags.update(line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_"))
         deferred = sorted(tags & busy)
         _stage_updates(deferred)
-        errors = reload_services(tags - busy, unreadable=unreadable)
+        errors = reload_services(tags - busy, unreadable=unreadable, busy=busy)
         if folder in unreadable and not errors:
             errors.append(unreadable[folder])
         repos.append(
@@ -992,7 +1002,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
             }
         )
     if not repos:
-        reload_services([], unreadable=unreadable)
+        reload_services([], unreadable=unreadable, busy=busy)
     for message in unreadable.values():
         log.error("%s", message)
     return repos

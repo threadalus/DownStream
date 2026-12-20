@@ -496,3 +496,66 @@ def test_refresh_denied_symlink_target(folders, monkeypatch, tmp_path):
     [repo] = services.refresh_and_reload()
     assert not repo["updated"] and repo["load_errors"]
     assert "madeup" not in str(repo)
+
+
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+@pytest.mark.parametrize("operation", ["rev-parse", "--name-status"])
+def test_git_failure_after_reset_keeps_the_original_revision(folders, working_repo, operation, monkeypatch):
+    git = working_repo
+    git("checkout", "-qb", "next")
+    source = write_service(folders.working, "WORKING", "new-revision")
+    git("commit", "-qam", "update")
+    git("checkout", "-q", "main")
+    git("fetch", "origin")
+    git("branch", "--set-upstream-to=origin/next")
+    assert services.reload_services(["WORKING"]) == []
+    original = service_repo._run_git
+
+    def inaccessible(args, **kwargs):
+        if operation in args and "new-revision" in source.read_text():
+            return subprocess.CompletedProcess(args, 128, b"", b"unreadable")
+        return original(args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service_repo, "_run_git", inaccessible)
+        [repo] = services.refresh_and_reload()
+    assert not repo["updated"] and repo["load_errors"] and repo["changes"] == []
+    assert services.MODULES["WORKING"].ALIASES == ("upstream",)
+    assert services.refresh_and_reload()[0]["changes"] == ["~WORKING"]
+    assert services.MODULES["WORKING"].ALIASES == ("new-revision",)
+    assert services.refresh_and_reload()[0]["changes"] == []
+
+
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+@pytest.mark.parametrize("busy", [False, True])
+def test_recovered_folder_replaces_a_loaded_fallback(folders, busy, monkeypatch):
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    write_service(folders.working, "HELD", "fallback")
+    with monkeypatch.context() as patch:
+        patch.setattr(config.directories, "services", [folders.working])
+        assert services.reload_services(["HELD"]) == []
+    assert services.MODULES["HELD"].ALIASES == ("fallback",)
+    services.refresh_and_reload({"HELD"} if busy else set())
+    if busy:
+        assert services.MODULES["HELD"].ALIASES == ("fallback",)
+        assert services.apply_pending() == ["HELD"]
+    assert services.Services.get_path("HELD") == folders.edit.parent
+    assert services.MODULES["HELD"].ALIASES == ("local-edit",)
+    assert services.Services.get_tag("local-edit") == "HELD"
+
+
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+def test_cli_reports_an_unsearchable_clone(folders, working_repo, caplog, monkeypatch):
+    original = os.stat
+
+    def denied(path, *args, **kwargs):
+        if path == folders.working / ".git":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denied)
+    caplog.set_level(logging.INFO)
+    result = CliRunner().invoke(util.refresh_services)
+    assert result.exit_code == 0
+    assert "Up to date" not in caplog.text
+    assert os.strerror(errno.EACCES) in caplog.text

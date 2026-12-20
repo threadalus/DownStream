@@ -686,6 +686,7 @@ def _refresh_clone(spec: str, url: str, branch: str | None, dest: Path) -> tuple
         return clone(url, branch, dest, stamp), ["cloned (new)"]
     if not binaries.Git:
         return dest, []
+    clone_stat(dest / ".git", spec)
     pending = _unreported_resets.get(dest)
     old = pending[0] if pending else head(dest)
     discarded = local_dirty_services(dest)
@@ -1087,20 +1088,23 @@ def local_dirty_services(dest: Path) -> list[str]:
 
 def changed_services(dest: Path, old: str | None, new: str | None) -> list[str]:
     """Summarise a HEAD old->new diff as one ``+TAG``/``~TAG``/``-TAG`` token per top-level service directory."""
-    if not old or not new or old == new:
+    if old and not new:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    if not old or old == new:
         return []
     git = str(binaries.Git)
     try:
         name_status = _run_git([git, "-C", str(dest), "diff", "--name-status", f"{old}..{new}"])
     except subprocess.TimeoutExpired:
-        return []
+        raise OSError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT)) from None
+    if name_status.returncode:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
     by_dir: dict[str, set[str]] = {}
-    if name_status.returncode == 0:
-        for raw in name_status.stdout.decode(errors="ignore").splitlines():
-            parts = raw.split("\t")
-            if len(parts) < 2:
-                continue
-            by_dir.setdefault(parts[-1].split("/")[0], set()).add(parts[0][0])  # parts[-1]=new path (handles renames)
+    for raw in name_status.stdout.decode(errors="ignore").splitlines():
+        parts = raw.split("\t")
+        if len(parts) < 2:
+            continue
+        by_dir.setdefault(parts[-1].split("/")[0], set()).add(parts[0][0])  # parts[-1]=new path (handles renames)
     sym = {"added": "+", "modified": "~", "removed": "-"}
     lines = []
     for top in sorted(by_dir):
