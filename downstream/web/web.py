@@ -3900,10 +3900,11 @@ def _probe_services(coord: JobCoordinator, context: dict) -> list[dict]:
         backend = sonarr_sync.probe_backend(tag, config)
         key = f"{tag}@{backend}" if backend else tag
         clear = clears.get(backend, {})
+        clear_tags = {tag.casefold(), sonarr_sync.ALL_SERVICES}
         auth = sonarr_sync.probe_authentication(tag, context["auth_status"], config)
         evidence = {
             "validated_at": auth.get("validated_at"),
-            "cleared_at": max(clear.get(tag, ""), clear.get(sonarr_sync.ALL_SERVICES, "")),
+            "cleared_at": max((at for name, at in clear.items() if name.casefold() in clear_tags), default=""),
             "cookies": {
                 str(c.get("profile") or ""): c.get("updated")
                 for c in context["cookie_files"].get(tag, ())
@@ -4029,6 +4030,7 @@ async def _refresh_series(
         config=config,
         force_refresh=force_refresh,
         manual=manual,
+        cached_listing_signatures=listing_signatures if cached_only else None,
         only_services=only_services,
         now=plan_now,
         partial=bool(policy and policy.mode == "partial"),
@@ -4120,6 +4122,7 @@ async def _refresh_series(
             if tag not in refused and tag not in answered:
                 continue
             sign_in.refused = tag in refused
+            sign_in.refused_this_scan = sign_in.refused
             changes[tag] = (sign_in.key, sign_in.evidence if sign_in.refused else None)
         update = dict(
             refusals=changes,

@@ -809,3 +809,45 @@ def test_refusal_keeps_a_separate_title_only_error_without_duplicating_the_refus
     assert len(rows) == 2
     assert rows[0]["status"] == "needs_auth" and rows[0]["seasons"] == known["seasons"]
     assert rows[1] == error
+
+
+async def test_clear_all_retries_a_worker_routed_in_lowercase_without_download_history(today):
+    today.configure("Box", show={"service": "STAN", "title": STAN_PAGE})
+    today.route("stan", "box")
+    today.refuse_once("Box", "catalogue.list_titles")
+    assert await today.check() == ("needs_auth", {"Box": 1})
+    await today.clear(ALL)
+    assert (await today.check())[0] == "found"
+
+
+async def test_cached_view_keeps_quality_when_another_series_is_refused(world):
+    world.configure(show={"service": "STAN", "title": STAN_PAGE})
+    world.coord.sonarr.add_series({"id": 2, "tvdbId": 202, "title": "Other Show", "monitored": True})
+    config = world.web.read_config(world.coord)
+    config["series"][202] = {"service": "STAN", "title": STAN_PAGE}
+    world.web.write_config(config, world.coord)
+    url = "/api/series/202/availability"
+    before = (await (await world.client.get(url)).json())["services"][0]
+    assert before["seasons"]["1"]["quality"]["video"]
+    world.refuse_once(BUILT_IN, "catalogue.list_titles")
+    assert await world.check("?refresh=1") == ("needs_auth", {BUILT_IN: 1})
+    cached = await (await world.client.get(url + "?cached=1")).json()
+    assert _probe_call_count(world.engines[BUILT_IN]) == 1
+    assert not cached["winners"] and not cached["configured_winners"]
+    [row] = cached["services"]
+    assert row["status"] == "needs_auth" and row["seasons"] == before["seasons"]
+
+
+@pytest.mark.parametrize("mode", ["partial", "full"])
+async def test_manual_library_retry_stops_after_the_first_fresh_refusal(world, mode):
+    world.configure(show={"service": "STAN", "title": STAN_PAGE})
+    world.coord.sonarr.add_series({"id": 2, "tvdbId": 202, "title": "Other Show", "monitored": True})
+    config = world.web.read_config(world.coord)
+    config["series"][202] = {"service": "STAN", "title": STAN_PAGE}
+    world.web.write_config(config, world.coord)
+    world.refuse_once(BUILT_IN, "catalogue.list_titles")
+    assert await world.check() == ("needs_auth", {BUILT_IN: 1})
+    world.refuse_once(BUILT_IN, "catalogue.list_titles")
+    assert await world.web._start_recheck(world.coord, "tv", world.coord.settings(), mode)
+    await world.coord.rechecks["tv"].task
+    assert _probe_call_count(world.engines[BUILT_IN]) == 2

@@ -94,6 +94,7 @@ class ProbeSignIn:
     key: str
     evidence: dict[str, Any]
     refused: bool
+    refused_this_scan: bool = False
 
 
 def _rows(value: CachedRows | None) -> list[Mapping[str, Any]]:
@@ -160,6 +161,7 @@ def plan_availability_refresh(
     config: Mapping[str, Any] | None = None,
     force_refresh: bool = False,
     manual: bool = False,
+    cached_listing_signatures: Mapping[str, str] | None = None,
     only_services: Sequence[str] | None = None,
     partial: bool = False,
     now: datetime | None = None,
@@ -232,7 +234,21 @@ def plan_availability_refresh(
         changed = _sig_changed(tag)
         force = force_refresh or not rows or changed
         sign_in = svc.get("_probe_sign_in")
-        if sign_in and sign_in.refused and not manual and not svc.get("_needs_auth"):
+        if sign_in and sign_in.refused and (not manual or sign_in.refused_this_scan) and not svc.get("_needs_auth"):
+            if cached_listing_signatures is not None:
+                # A different series may have discovered the refusal. Keep this one's known
+                # episodes visible without selecting them or writing a synthetic probe.
+                prior = cached_entry.get("listing_signatures") if isinstance(cached_entry, Mapping) else None
+                if not changed or (
+                    isinstance(prior, Mapping) and tag in prior and prior[tag] == cached_listing_signatures.get(tag)
+                ):
+                    kept_rows[tag] = [
+                        {**row, "status": "needs_auth", "error": "Sign in required"}
+                        if row.get("status") == "found"
+                        else row
+                        for row in rows
+                    ]
+                continue
             if not changed and any(row.get("status") == "needs_auth" for row in rows):
                 kept_rows[tag] = rows
                 continue
