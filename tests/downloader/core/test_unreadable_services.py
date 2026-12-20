@@ -187,7 +187,7 @@ def edited_repo(folders, working_repo):
 
 
 @pytest.mark.parametrize("folders", ["local"], indirect=True)
-@pytest.mark.parametrize("fault", ["stamp", "rev-parse", "diff"])
+@pytest.mark.parametrize("fault", ["stamp", "rev-parse", "diff", "offline"])
 def test_refresh_reloads_a_completed_reset_after_a_disk_error(folders, working_repo, fault, monkeypatch):
     git = working_repo
     git("checkout", "-qb", "next")
@@ -204,19 +204,26 @@ def test_refresh_reloads_a_completed_reset_after_a_disk_error(folders, working_r
     original = getattr(service_repo, operation)
     failed = False
 
-    def fail_once(*args, **kwargs):
+    def fail_after_reset(*args, **kwargs):
         nonlocal failed
-        if not failed and (fault == "stamp" or fault in args[0]) and "new-revision" in source.read_text():
+        affected = fault == "offline" or (not failed and (fault == "stamp" or fault in args[0]))
+        if affected and "new-revision" in source.read_text():
             failed = True
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(service_repo, operation, fail_once)
-    [repo] = services.refresh_and_reload()
+    with monkeypatch.context() as patch:
+        patch.setattr(service_repo, operation, fail_after_reset)
+        [repo] = services.refresh_and_reload()
     assert failed and service_repo.head(folders.working) == new_head
+    if fault == "offline":
+        assert not repo["updated"] and repo["load_errors"]
+        assert services.MODULES["WORKING"].ALIASES == ("upstream",)
+        [repo] = services.refresh_and_reload()
     assert repo["changes"] == ["~WORKING"]
     assert services.MODULES["WORKING"].ALIASES == ("new-revision",)
     assert services.LOADED_COMMITS["WORKING"] == new_head
+    assert services.refresh_and_reload()[0]["changes"] == []
 
 
 @pytest.mark.parametrize("folders", ["repo"], indirect=True)
