@@ -185,14 +185,14 @@ def test_service_repo_shallow_clone_cleans_dest_on_timeout(monkeypatch: pytest.M
     dest = tmp_path / "half-cloned"
 
     def timeout_run(args: list[str], **kw: Any) -> subprocess.CompletedProcess[bytes]:
-        dest.mkdir(parents=True, exist_ok=True)
-        (dest / "partial").write_text("x")
+        (Path(args[-1]) / "partial").write_text("x")
         raise subprocess.TimeoutExpired(args, kw.get("timeout", 1))
 
     monkeypatch.setattr(service_repo.subprocess, "run", timeout_run)
     result = service_repo.clone("https://github.com/owner/repo", None, dest, tmp_path / "stamp")
     assert result is None
     assert not dest.exists()
+    assert not list(tmp_path.rglob("partial"))
 
 
 def test_service_repo_is_dirty_fails_closed_on_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

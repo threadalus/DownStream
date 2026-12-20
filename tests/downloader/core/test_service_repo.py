@@ -62,7 +62,7 @@ def test_clone_invokes_git(monkeypatch, tmp_path):
 
     def fake_run(args, **kw):
         calls.append(args)
-        (tmp_path / "github.com__owner__repo").mkdir(parents=True, exist_ok=True)  # simulate clone output
+        (Path(args[-1]) / "service.py").touch()
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
     monkeypatch.setattr(service_repo.subprocess, "run", fake_run)
@@ -83,6 +83,7 @@ def test_clone_missing_git_returns_none(monkeypatch, tmp_path):
 def test_fresh_clone_skips_pull(monkeypatch, tmp_path):
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
+    (dest / "service.py").touch()
     service_repo.stamp_for(dest).write_text(str(time.time()))
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(
@@ -127,6 +128,7 @@ def test_auto_refresh_refuses_dirty_clone(monkeypatch, tmp_path):
     """Auto path (force=False): a stale clone with local edits raises instead of clobbering."""
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
+    (dest / "service.py").touch()
     service_repo.stamp_for(dest).write_text("0")  # stale → refresh due
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
@@ -140,6 +142,7 @@ def test_manual_refresh_force_overwrites(monkeypatch, tmp_path):
     """Force path (services_repo_force): hard-resets a stale clone, never raises; leaves a fresh clone alone."""
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
+    (dest / "service.py").touch()
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
     calls = []
@@ -188,6 +191,7 @@ def test_refresh_reports_discarded_local_edits(monkeypatch, tmp_path):
     """Force refresh with no upstream advance still reports the local edits it wiped."""
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
+    (dest / "service.py").touch()
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
