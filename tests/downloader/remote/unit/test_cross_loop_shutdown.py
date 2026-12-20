@@ -18,6 +18,7 @@ import weakref
 from asyncio import unix_events
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -267,27 +268,91 @@ def test_a_job_on_a_stranded_loop_is_recorded_once(downloads: Downloads, how: st
     downloads.assert_recorded_once(job)
 
 
-@LEAVES
-def test_a_download_that_ended_as_its_loop_stopped_is_recorded_once(downloads: Downloads, how: str) -> None:
+@pytest.mark.parametrize("how", ["stopped", "closed", "restarted"])
+@pytest.mark.parametrize("outcome", [JobStatus.COMPLETED, JobStatus.FAILED])
+def test_a_download_that_ended_as_its_loop_stopped_is_recorded_once(
+    downloads: Downloads, how: str, outcome: JobStatus
+) -> None:
     """The download has ended, but its worker never ran again to record it and set its finalizer event."""
     owner = downloads.owner
+    notified: list[str] = []
+    downloads.monkeypatch.setattr(
+        download_manager, "notify_outcome", lambda service, *a, **kw: notified.append(service)
+    )
 
     async def complete_and_stop(job: DownloadJob) -> None:
-        job.status = JobStatus.COMPLETED
+        job.status = outcome
         owner.loop.stop()
+        if outcome is JobStatus.FAILED:
+            job.error_message = "download failed"
+            raise RuntimeError(job.error_message)
 
     downloads.monkeypatch.setattr(downloads.manager, "execute_download", complete_and_stop)
     job = downloads.manager.create_job("EXAMPLE", "title")
     owner.loop.call_soon_threadsafe(lambda: owner.loop.create_task(downloads.manager.start_workers()))
     owner.left(how)
     assert downloads.manager._active_downloads[job.job_id].done()
+    [worker] = downloads.manager._worker_tasks
 
     shut_down(downloads.manager)
-    downloads.assert_recorded_once(job, JobStatus.COMPLETED)
+    downloads.assert_recorded_once(job, outcome)
+
+    if how == "restarted":
+
+        async def wait_for_worker() -> None:
+            await asyncio.gather(worker, return_exceptions=True)
+
+        owner.run()
+        owner.call(wait_for_worker())
+        downloads.assert_recorded_once(job, outcome)
 
     owner.finish()
-    assert len(downloads.records(job)) == 1
-    assert downloads.ends(job) == ["completed"]
+    downloads.assert_recorded_once(job, outcome)
+    assert notified == [job.service]
+
+
+@pytest.mark.parametrize("pause", ["clock", "publish"])
+def test_shutdown_finishes_a_job_while_its_owner_is_finishing_it(downloads: Downloads, pause: str) -> None:
+    manager, owner = downloads.manager, downloads.owner
+    [job] = downloads.start()
+    stream = manager.subscribe(job.job_id)
+    paused, release = threading.Event(), threading.Event()
+    publish = manager.publish
+
+    def pause_owner() -> None:
+        if threading.current_thread() is owner.thread:
+            paused.set()
+            release.wait(LIMIT)
+
+    class Clock:
+        @staticmethod
+        def now() -> datetime:
+            pause_owner()
+            return datetime(2026, 12, 19, 12, 0, int(threading.current_thread() is owner.thread))
+
+    def slow_publish(job: DownloadJob, event: str) -> Any:
+        pause_owner()
+        return publish(job, event)
+
+    downloads.monkeypatch.setattr(download_manager, "OTHER_LOOP_LIMIT", 0.1)
+    if pause == "clock":
+        downloads.monkeypatch.setattr(download_manager, "datetime", Clock)
+    else:
+        downloads.monkeypatch.setattr(manager, "publish", slow_publish)
+    try:
+        assert manager.cancel_job(job.job_id)
+        assert paused.wait(LIMIT)
+        shut_down(manager)
+        downloads.assert_recorded_once(job)
+        terminal = stream.get_nowait()
+        assert terminal["event"] == "cancelled"
+        assert terminal["data"]["completed_time"] == downloads.records(job)[0]["completed_time"]
+        assert stream.get_nowait() is None
+    finally:
+        release.set()
+        owner.finish()
+    downloads.assert_recorded_once(job)
+    assert stream.empty()
 
 
 @LEAVES
@@ -529,10 +594,35 @@ def test_a_second_shutdown_records_and_signals_nothing_more(downloads: Downloads
     with downloads.monkeypatch.context() as patched:
         # the system can have given the pid to another program by now
         patched.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+        within(lambda: asyncio.run(worker.stop()))
         shut_down(downloads.manager)
         downloads.owner.finish()  # the job's own cleanup runs too, when its loop runs again
     assert signals == []
     downloads.assert_recorded_once(job)
+
+
+def test_concurrent_reapers_kill_the_group_only_once(downloads: Downloads) -> None:
+    downloads.start_processes(kind="stubborn")
+    [worker] = downloads.processes
+    downloads.owner.leave("stopped")
+    signals: list[int] = []
+    killpg = os.killpg
+
+    def send(pid: int, sig: int) -> None:
+        signals.append(sig)
+        if len(signals) == 1:
+            killpg(pid, sig)
+
+    async def reap_twice() -> None:
+        await asyncio.gather(worker.reap(grace=0.1), worker.reap(grace=0.1))
+
+    assert worker.terminate()
+    with downloads.monkeypatch.context() as patched:
+        patched.setattr(os, "killpg", send)
+        within(lambda: asyncio.run(reap_twice()))
+        assert_gone(worker.process.pid)
+        shut_down(downloads.manager)  # the manager still holds the reaped worker
+    assert signals == [signal.SIGKILL]
 
 
 @pytest.mark.parametrize("start", ["start", "start_processes"])
