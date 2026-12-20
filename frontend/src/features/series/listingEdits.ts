@@ -19,13 +19,33 @@ export function savedListings(config: SeriesConfigEntry | undefined): SeriesSour
   return entries;
 }
 
+function listingCatalog(row: AvailabilityServiceRow) {
+  return (
+    row.catalog ||
+    (row.display_service === 'ITUNES' ? 'itunes' : row.service === 'ATVP' ? 'subscription' : '')
+  );
+}
+
 export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow) {
   const catalog =
     item.service_options?.['--catalog'] || (item.service === 'ATVP' ? 'subscription' : '');
-  const rowCatalog =
-    row.catalog ||
-    (row.display_service === 'ITUNES' ? 'itunes' : row.service === 'ATVP' ? 'subscription' : '');
-  return item.service === row.service && item.title === row.url && catalog === rowCatalog;
+  return item.service === row.service && item.title === row.url && catalog === listingCatalog(row);
+}
+
+export function listingRowKey(row: AvailabilityServiceRow, identity?: string) {
+  const base = [row.service, listingCatalog(row), row.url];
+  return JSON.stringify(identity === undefined ? base : [...base, identity]);
+}
+
+export function listingIdentity(
+  row: AvailabilityServiceRow,
+  saved: SeriesSourceEntry[],
+  occurrence: number,
+) {
+  const savedIndex = saved.findIndex((item) => sameListing(item, row));
+  if (savedIndex >= 0 && occurrence === 0) return 'saved:' + String(savedIndex);
+  if (row.listing_id) return 'listing:' + row.listing_id + ':occurrence:' + String(occurrence);
+  return 'occurrence:' + String(occurrence);
 }
 
 export function listingLabel(row: AvailabilityServiceRow) {

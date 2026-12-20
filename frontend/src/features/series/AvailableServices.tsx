@@ -3,7 +3,7 @@ import { useAppRuntime, useAppState } from '../../app/index';
 import { ServiceLogo, buildSignInHref, qualityName } from '../../ui/AvailabilityParts';
 import { ConfirmDialog, say } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
-import { listingLabel, savedListings, sameListing } from './listingEdits';
+import { listingIdentity, listingLabel, listingRowKey, savedListings, sameListing } from './listingEdits';
 import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelpers';
 import type { AppStateData, AvailabilityServiceRow, SeriesConfigEntry, SeriesItem } from './types';
 import type { QualityTrackerHandle } from './useQualityTracker';
@@ -264,18 +264,20 @@ export function AvailableServices({
             </div>
             {rows
               .filter((r) => r.service === tag)
-              .map((row) => {
+              .map((row, rowIndex, serviceRows) => {
                 const item = saved.find((s) => sameListing(s, row));
                 const label = listingLabel(row);
                 const summary = item && numbering(item, svc);
+                const occurrence = serviceRows
+                  .slice(0, rowIndex)
+                  .filter((candidate) => listingRowKey(candidate) === listingRowKey(row)).length;
+                const identity = listingIdentity(row, saved, occurrence);
+                const rowKey = listingRowKey(row, identity);
                 const statesSeen = new Set(
                   Object.values(row.seasons ?? {}).flatMap((s) => Object.values(s?.access ?? {})),
                 );
                 return (
-                  <div
-                    className="series-listing"
-                    key={row.listing_id ?? JSON.stringify([tag, row.catalog, row.url])}
-                  >
+                  <div className="series-listing" key={rowKey}>
                     {label && <strong>{label}</strong>}
                     {row.url &&
                       (row.status === 'saved' ||

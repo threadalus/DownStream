@@ -2331,6 +2331,49 @@ def test_listing_editor_reveals_invalid_episode_mapping(downstream, tmp_path, sc
     assert server.config()["series"][900001]["sources"][0]["episode_map"] == {"S01E01": "S01E02"}
 
 
+def test_availability_arriving_during_a_click_opens_the_updated_listing(downstream, tmp_path, screen):
+    availability = held(screen, "series/900001/availability")
+    opened(downstream, tmp_path, screen, "/900001/setup")
+    apple = screen.get_by_role("region", name="Apple TV+", exact=True)
+    until(screen, lambda: availability)
+    response = availability[0].fetch()
+    assert response.json()["services"][0]["listing_id"]
+
+    apple.get_by_role("button", name="Edit match and numbering").hover()
+    screen.mouse.down()
+    availability[0].fulfill(response=response)
+    expect(apple.get_by_text("Subscription", exact=True)).to_be_visible()
+    screen.mouse.up()
+
+    panel = screen.locator("dialog.match-panel[open]")
+    expect(panel).to_be_visible()
+    expect(panel).to_have_accessible_name("Apple TV+ · Subscription")
+    expect(panel.get_by_label("Listing URL or ID")).to_have_value(SERIES[0][3])
+
+
+def test_reordered_listings_keep_focus_on_the_saved_catalog(downstream, tmp_path, page):
+    config = configured(tmp_path)
+    apple = {"service": "ATVP", "title": SERIES[0][3]}
+    config["series"][900001]["sources"] = [
+        {**apple, "episode_map": {"S01E01": "S01E02"}},
+        {**apple, "service_options": {"--catalog": "itunes"}, "episode_map": {"S01E01": "S01E03"}},
+    ]
+    availability = held(page, "series/900001/availability")
+    opened(downstream, tmp_path, page, "/900001", config)
+    until(page, lambda: availability)
+    answer = availability[0].fetch().json()
+    edits = page.get_by_role("button", name="Edit match and numbering")
+    expect(edits).to_have_count(2)
+    edits.first.focus()
+    answer["services"].reverse()
+    availability[0].fulfill(json=answer)
+    expect(edits.last).to_have_accessible_description(f"Apple TV+ · Subscription · {SERIES[0][3]}")
+    expect(edits.last).to_be_focused()
+    page.keyboard.press("Enter")
+    editor = page.get_by_role("dialog", name="Apple TV+ · Subscription")
+    expect(editor.get_by_label("Episode map")).to_have_value("S01E01: S01E02")
+
+
 def test_unmanaged_episode_points_to_available_services(downstream, tmp_path, page):
     opened(downstream, tmp_path, page, "/900002/episodes/2003")
     page.get_by_role("link", name="Available Services").click()
