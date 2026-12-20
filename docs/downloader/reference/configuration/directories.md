@@ -55,8 +55,9 @@ directories:
     downstream's use of git is **read-only on the remote**: it only ever does a shallow
     `clone`, `fetch`, `pull`, and a local `reset`. **downstream never pushes anything**. Your
     existing git credential helper authenticates private repos, and downstream stores no
-    tokens of its own. Clones live under `<first-local-services-dir>/_repos/<host>__<owner>__<repo>/`
-    (or the bundled `downstream/services`), and **downstream writes nothing to the cache directory**. After
+    tokens of its own. Clones live in `<first-local-services-dir>/_repos/` or, without a local
+    override, in `<data>/services_repos/`. Each clone has its own `<host>__<owner>__<repo>/`
+    folder. **downstream writes nothing to the cache directory**. After
     the first clone downstream re-pulls **at most once every 24 h**, so it does not touch the
     network on every run.
 
@@ -84,11 +85,12 @@ directories:
     rewritten. `refresh-services` can't move a clone of a tag, so delete its folder in `_repos/`:
     the next reload or command clones it again.
 
-    If a reload makes a new clone available and then fails, DownStream moves that clone
-    to `_repos/.recovered-*/checkout`. The warning names the recovery folder. A program
-    may still be writing to a file it opened before the reload failed. Once those writes
-    finish, copy out any edits you need before removing the recovery folder. DownStream
-    keeps the folder even if the clone looks unchanged.
+    If a reload fails after a new clone goes live, DownStream moves that clone to
+    `.recovered-*/checkout` and logs the recovery folder name. Look for it under
+    `<first-local-services-dir>/_repos/` or, without a local override, under
+    `<data>/services_repos/`. DownStream keeps even an unchanged clone because a program
+    may still have a file open for writing. Wait for those writes to finish, then copy
+    out any edits you need before removing the recovery folder.
 
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,

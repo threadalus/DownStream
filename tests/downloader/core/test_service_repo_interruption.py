@@ -737,11 +737,18 @@ def test_rollback_leaves_a_replacement_checkout_at_its_live_path(checkout, tmp_p
     assert not list(up.base.glob(".recovered-*"))
 
 
-def test_rollback_leaves_a_symlink_to_the_published_checkout_in_place(checkout, tmp_path):
+def test_rollback_leaves_a_symlink_to_the_published_checkout_in_place(checkout, tmp_path, monkeypatch):
     up = checkout
+    rename = service_repo.Path.rename
+
+    def protect_link(path, target):
+        assert path != up.dest, "even briefly moving the link takes the replacement offline"
+        return rename(path, target)
+
     with rejected_reload(up.entries):
         moved = up.dest.rename(tmp_path / "moved")
         up.dest.symlink_to(moved, target_is_directory=True)
+        monkeypatch.setattr(service_repo.Path, "rename", protect_link)
     assert up.dest.is_symlink()
     assert up.dest.samefile(moved)
     assert not list(up.base.glob(".recovered-*"))

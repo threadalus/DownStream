@@ -10,6 +10,7 @@ import subprocess  # nosec B404 - git is resolved via binaries.find, args are co
 import sys
 import tempfile
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
@@ -772,11 +773,79 @@ def _descends(
     return live_head in commits
 
 
-def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
-    """Make the staged commit live at ``staged.dest`` and return a callable that puts the live clone back.
+def _restore_replacement(saved: Path, dest: Path) -> None:
+    """Restore a displaced entry only if nobody else has claimed its name, even with an empty directory."""
+    if sys.platform == "win32":
+        saved.rename(dest)  # Windows rename already refuses an existing destination.
+        return
 
-    A missing live clone takes the staged clone by rename. An existing clone fetches the exact staged
-    commit from the staged clone (no network), resets onto it, and moves its upstream ref there.
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(saved), os.fsencode(dest)
+    if sys.platform == "linux" and hasattr(libc, "renameat2"):
+        at_fdcwd, rename_noreplace = -100, 1
+        result = libc.renameat2(at_fdcwd, source, at_fdcwd, target, rename_noreplace)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rename_excl = 4
+        result = libc.renamex_np(source, target, rename_excl)
+    else:
+        raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _withdraw_checkout(dest: Path, published: os.stat_result, name: str) -> None:
+    """Keep even a clean checkout outside staging. An open writer can still change it after rollback."""
+    with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
+        try:
+            live = dest.lstat()
+        except FileNotFoundError:
+            return
+        if not os.path.samestat(published, live):
+            log.warning("Service repo %s was replaced during reload. Left the replacement in place.", name)
+            return
+        recovery = Path(tempfile.mkdtemp(prefix=".recovered-", dir=dest.parent))
+        saved = recovery / "checkout"
+        relative = Path(recovery.name) / saved.name
+        try:
+            try:
+                dest.rename(saved)
+            except FileNotFoundError:
+                if os.path.lexists(dest):
+                    raise
+                return
+            # Editors and other publishers need not honour our lock. Check what actually moved.
+            try:
+                moved = saved.lstat()
+            except OSError:
+                log.error("DownStream could not verify the folder moved from %s. Check %s for edits.", name, relative)
+                return
+            if os.path.samestat(published, moved):
+                log.warning(
+                    "Reload failed. Check %s in the service repositories folder for edits to %s.", relative, name
+                )
+                return
+            try:
+                _restore_replacement(saved, dest)
+            except OSError:
+                log.error(
+                    "DownStream could not put the replacement for %s back. Check %s in the service repositories folder.",
+                    name,
+                    relative,
+                )
+        finally:
+            with suppress(OSError):
+                recovery.rmdir()  # only when the move failed or the replacement went back
+
+
+def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
+    """Make the staged commit live at ``staged.dest`` and return a callable that undoes the promotion.
+
+    A missing live clone takes the staged clone by rename. Rollback moves that clone to recovery,
+    outside disposable staging. An existing clone fetches the exact staged commit locally, resets
+    onto it and moves its upstream ref there. Rollback restores its previous revision and ref.
     Without ``services_repo_force`` the reset is ``--keep``: like ``pull --ff-only`` it refuses to
     overwrite a local edit or an untracked file that the staged commit tracks. A clone that turned
     dirty since staging raises ``DirtyServiceRepo`` unless the reload runs with ``services_repo_force``,
@@ -787,31 +856,23 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     if staged.path == dest:  # pinned: validation read the live clone as it is
         return lambda: None
     if staged.live_head is None:
-        published = staged.path.lstat()
-        if not _publish(staged.path, dest, staged.spec):
-            return lambda: None
+        with ExitStack() as cleanup:
+            if os.name == "posix":
+                # Pin the inode before publication. Linux can reuse it immediately after deletion.
+                fd = os.open(staged.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                cleanup.callback(os.close, fd)
+                published = os.fstat(fd)
+            else:
+                published = staged.path.lstat()
+            if not _publish(staged.path, dest, staged.spec):
+                return lambda: None
+            pin = cleanup.pop_all()
 
         def withdraw() -> None:
-            # Even a clean checkout can have open writers. Never put a once-live
-            # folder back under staging, where cleanup would unlink their files.
-            with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
-                if not os.path.samestat(published, dest.lstat()):
-                    log.warning("Service repo %s was replaced during reload. Left the replacement in place.", name)
-                    return
-                recovery = Path(tempfile.mkdtemp(prefix=".recovered-", dir=dest.parent))
-                saved = recovery / "checkout"
-                try:
-                    dest.rename(saved)
-                except OSError:
-                    with suppress(OSError):
-                        recovery.rmdir()
-                    raise
-                log.warning(
-                    "Reload failed. Check %s in the service repositories folder for edits to %s.",
-                    saved.relative_to(dest.parent),
-                    name,
-                )
+            with pin:
+                _withdraw_checkout(dest, published, name)
 
+        weakref.finalize(withdraw, pin.close)  # commit discards the undo without calling it
         return withdraw
     git = str(binaries.Git)
     discard_junk_workdir(dest)
@@ -940,7 +1001,7 @@ class StagedServiceRepos:
         return {staged.dest.name: staged.path for staged in self.repos if staged.sha != staged.live_head}
 
     def promote(self) -> None:
-        """Make every staged revision live, or none: on a failure, put back those before it and raise ``PromotionError``."""
+        """Make every staged revision live. On failure, undo prior promotions and raise ``PromotionError``."""
         for staged in self.repos:
             try:
                 self._undo.append((staged, promote_staged_repo(staged)))
@@ -967,7 +1028,7 @@ class StagedServiceRepos:
         self._undo = []
 
     def rollback(self) -> None:
-        """Put back every live clone that was promoted but not committed, newest first."""
+        """Restore existing revisions and move newly published clones to recovery, newest first."""
         while self._undo:
             staged, undo = self._undo.pop()
             try:
@@ -980,7 +1041,7 @@ class StagedServiceRepos:
                 )
 
     def cleanup(self) -> None:
-        """Put back uncommitted promotions, then delete the staging dir and whatever was not promoted out of it."""
+        """Undo uncommitted promotions, then remove the staging directory and its unpublished clones."""
         self.rollback()
         self._workspace.close()
         self.root = None
