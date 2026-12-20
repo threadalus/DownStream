@@ -491,6 +491,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
           id="main"
           data-session-gen={runtime.session.getGeneration()}
         >
+          {counts?.inbox_error ? <p role="status" className="fnote bad">{counts.inbox_error}</p> : null}
           <Outlet />
         </main>
       </div>

@@ -73,6 +73,7 @@ interface ServicesSnapshot {
   busy: {
     authentication_setups: AuthSetupItem[];
     approvals: ApprovalItem[];
+    authentication: NonNullable<BusyPayload['authentication']>;
   };
 }
 
@@ -104,6 +105,12 @@ const STAGES: Record<string, string> = {
 };
 
 const ENDED = new Set(['authenticated', 'timed_out', 'cancelled', 'error']);
+
+function signingInRemotely(activity: Pick<BusyPayload, 'authentication'>, tag: string) {
+  return activity.authentication?.some(
+    (item) => !item.run && item.service === tag && !ENDED.has(item.observation.state),
+  );
+}
 
 const waitMs = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
@@ -198,10 +205,12 @@ function CookiesSheetContent({
 
 function SignInSheetContent({
   modal,
+  remoteError,
   onSendResponse,
   onCancel,
 }: {
   modal: SignInModalState;
+  remoteError: string;
   onSendResponse: (response: string) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -231,6 +240,7 @@ function SignInSheetContent({
         return false;
       }}
     >
+      {remoteError ? <p className="fnote bad" role="status">{remoteError}</p> : null}
       {modal.prompt ? (
         <>
           <div className="group signin">
@@ -316,6 +326,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
   const [snapshot, setSnapshot] = useState<ServicesSnapshot | null>(null);
   const [loadError, setLoadError] = useState<{ title: string; message: string } | null>(null);
   const [errText, setErrText] = useState('');
+  const [remoteError, setRemoteError] = useState('');
   const [signingKey, setSigningKey] = useState('');
   const [busyBtn, setBusyBtn] = useState<string | null>(null);
   const [toldModal, setToldModal] = useState<ToldModalState | null>(null);
@@ -441,7 +452,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
           runtime.http.request<ServiceStatusPayload>('/api/status?auth=1'),
           runtime.http.request<ServiceCookiesPayload>('/api/cookies'),
           runtime.http.request<ServiceChecksPayload>('/api/service-checks'),
-          runtime.http.request<BusyPayload>('/api/busy'),
+          runtime.live.askBusy(),
           namesPromiseRef.current,
         ]);
       } catch (caught: unknown) {
@@ -489,7 +500,8 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         },
         busy: {
           authentication_setups: parseAuthSetups(busyNow.authentication_setups),
-          approvals: Array.isArray(busyNow.approvals) ? busyNow.approvals : [],
+          approvals: busyNow.approvals,
+          authentication: busyNow.authentication ?? [],
         },
       };
 
@@ -501,6 +513,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
 
       snapshotRef.current = nextSnap;
       setSnapshot(nextSnap);
+      setRemoteError(busyNow.remote_sign_in_error ?? '');
       setLoadError(null);
       updateSignIns(status.authentication ?? {});
 
@@ -536,7 +549,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         }
       }
     },
-    [appState, focusSelector, getName, isMounted, openCookiesSheet, runtime.http, updateSignIns],
+    [appState, focusSelector, getName, isMounted, openCookiesSheet, runtime.http, runtime.live, updateSignIns],
   );
 
   useEffect(() => {
@@ -650,18 +663,20 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       try {
         while (!end && isMounted() && !isQuit()) {
           const n = sent;
-          const now = await runtime.http.request<BusyPayload>('/api/busy').catch(() => null);
+          const now = await runtime.live.askBusy().catch(() => null);
           if (!isMounted() || isQuit()) {
             break;
           }
-          if (now) {
-            const setups = parseAuthSetups(now.authentication_setups);
-            const setup = setups.find(
-              (s) => s.service === tag && (s.backend || '') === backend,
-            );
+          if (now) setRemoteError(now.remote_sign_in_error ?? '');
+          const setup = parseAuthSetups(now?.authentication_setups).find(
+            (s) => s.service === tag && (s.backend || '') === backend,
+          );
+          // A local terminal result is given only once, even when the remote lookup failed.
+          if (now && (setup || !now.remote_sign_in_error)) {
             const approval = now.approvals.find((a) => a.service === tag && !a.run);
             const asked = setup?.prompt || approval?.message || '';
-            if (!setup || ENDED.has(setup.state)) {
+            const finished = setup ? ENDED.has(setup.state) : !approval && !signingInRemotely(now, tag);
+            if (finished) {
               end = setup ?? {};
             } else if (n === sent && asked !== shown && (asked || sheetShown)) {
               shown = asked;
@@ -671,7 +686,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
                 serviceKey: t,
                 tag,
                 title,
-                prompt: setup.prompt ?? '',
+                prompt: setup?.prompt ?? '',
                 message: approval?.message ?? '',
                 promptVersion,
               });
@@ -741,7 +756,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       }
       await loadRef.current(focusTarget);
     },
-    [focusSelector, getName, getReturnHash, isMounted, runtime.http, signInLock],
+    [focusSelector, getName, getReturnHash, isMounted, runtime.http, runtime.live, signInLock],
   );
 
   useEffect(() => {
@@ -1065,11 +1080,11 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
           );
         })}
 
-        {waits ? (
+        {waits || signingInRemotely(snapshot.busy, tag) ? (
           <div className="ck">
             <div className="status warn">
               <Glyph tone="warn" icon="clock" />
-              Sign-in waiting for you
+              {waits ? 'Sign-in waiting for you' : 'Signing in'}
             </div>
           </div>
         ) : null}
@@ -1112,6 +1127,9 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     );
   };
 
+  const remoteWarning = remoteError && !signInModal
+    ? <p className="fnote bad" role="status">{remoteError}</p>
+    : null;
   if (allServices.length === 0) {
     return (
       <>
@@ -1120,7 +1138,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
             Services
           </h1>
         </div>
-        <EmptyState icon="key" title="No Services" />
+        {remoteWarning ?? <EmptyState icon="key" title="No Services" />}
         {moreNav}
       </>
     );
@@ -1167,6 +1185,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         ) : null}
       </p>
 
+      {remoteWarning}
       {refused ? (
         <div className="group proxies">
           <div className="banner">
@@ -1234,6 +1253,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         <SignInSheetContent
           key={signInModal.promptVersion}
           modal={signInModal}
+          remoteError={remoteError}
           onSendResponse={async (response) => {
             await activeSignInControlRef.current?.submitInput(response);
           }}

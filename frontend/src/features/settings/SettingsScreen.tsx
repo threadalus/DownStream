@@ -1918,7 +1918,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         summary:
           languagesPending > 0
             ? `${String(languagesPending)} waiting for choice`
-            : 'All resolved',
+            : counts?.inbox_error ? 'Couldn’t check' : 'All resolved',
         badgeCount: languagesPending,
       },
       {

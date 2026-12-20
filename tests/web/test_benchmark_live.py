@@ -163,6 +163,20 @@ def test_counts_reports_an_unreadable_inbox_and_keeps_the_queue_and_run_approval
     assert server.counts() == {"running": 1, "queued": 2, "approvals": [approval], "inbox_error": INBOX_ERROR}
 
 
+def test_both_lookups_can_fail_without_hiding_a_local_sign_in(server):
+    unreadable_inbox(server)
+    server.fail_lookup()
+    server.sign_ins({"RTLP": SESSION}, {})
+    server.engine.auth.prompts["session-one"] = PromptState(
+        status=AuthStatus.AUTHENTICATING, approval={"message": "Approve on TV"}
+    )
+    reply = server.activity()
+    assert reply["inbox_error"] == INBOX_ERROR
+    assert reply["remote_sign_in_error"] == REMOTE_ERROR
+    assert reply["approvals"] == [{"service": "RTLP", "message": "Approve on TV", "setup": True}]
+    assert reply["authentication_setups"][0]["state"] == "authenticating"
+
+
 @pytest.mark.parametrize("fail", [unreadable_inbox, failed_lookup])
 def test_an_unavailable_lookup_cannot_pass_for_idle(server, fail):
     fail(server)

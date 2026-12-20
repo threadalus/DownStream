@@ -2,6 +2,7 @@ import {
   parseBusyPayload,
   parseCountsPayload,
   parseLiveRunsFrame,
+  type BusyPayload,
   type CountsPayload,
   type LiveRunCard,
 } from './schemas';
@@ -58,6 +59,7 @@ export interface LiveController {
   subscribeCounts(listener: CountsListener): () => void;
   subscribeConnection(listener: ConnectionListener): () => void;
   askCounts(): Promise<CountsPayload | null>;
+  askBusy(): Promise<BusyPayload>;
   reconnectNow(): void;
   getRuns(): LiveRunCard[] | null;
   getQueueMarker(): string;
@@ -106,6 +108,9 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   let runs: LiveRunCard[] | null = null;
   let queue = '';
   let counts: CountsPayload | null = null;
+  let remoteApprovals: BusyPayload['approvals'] = [];
+  let remoteAuthentication: NonNullable<BusyPayload['authentication']> = [];
+  let audioQuestions: number | undefined;
   let asking: Promise<CountsPayload | null> | null = null;
   let askAgain = false;
   let askedAt = 0;
@@ -160,6 +165,9 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     runs = null;
     queue = '';
     counts = null;
+    remoteApprovals = [];
+    remoteAuthentication = [];
+    audioQuestions = undefined;
     asking = null;
     askAgain = false;
     askedAt = 0;
@@ -193,9 +201,9 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       .then(
         (answer) => {
           if (asking === requestPromise && session.isCurrent(gen) && isAuthenticated()) {
-            counts = answer;
-            notifyCounts(answer);
-            return answer;
+            counts = answer.inbox_error ? { ...counts, ...answer } : answer;
+            notifyCounts(counts);
+            return counts;
           }
           return null;
         },
@@ -215,6 +223,28 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       });
     asking = requestPromise;
     return requestPromise;
+  }
+
+  async function askBusy(): Promise<BusyPayload> {
+    const gen = session.getGeneration();
+    const answer = await session.http.request('/api/busy', { validate: parseBusyPayload });
+    if (!session.isCurrent(gen) || !isAuthenticated()) {
+      return answer;
+    }
+    if (answer.inbox_error) {
+      if (audioQuestions !== undefined) answer.audio_questions = audioQuestions;
+    } else {
+      audioQuestions = answer.audio_questions;
+    }
+    // The same arrays carry run and setup results. Only remote sign-ins need the last successful lookup.
+    if (answer.remote_sign_in_error) {
+      answer.approvals = [...answer.approvals, ...remoteApprovals];
+      answer.authentication = [...(answer.authentication ?? []), ...remoteAuthentication];
+    } else {
+      remoteApprovals = answer.approvals.filter((item) => !item.run && !item.setup);
+      remoteAuthentication = (answer.authentication ?? []).filter((item) => !item.run);
+    }
+    return answer;
   }
 
   function probeAndReconnect(gen: number, expectedStream: EventSourceLike | null): void {
@@ -407,6 +437,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       };
     },
     askCounts,
+    askBusy,
     reconnectNow,
     getRuns(): LiveRunCard[] | null {
       return runs;

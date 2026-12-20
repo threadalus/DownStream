@@ -160,6 +160,7 @@ def test_downloads_keeps_the_last_question_count_until_the_inbox_answers(downstr
     downloads(downstream, tmp_path, page)
     languages = page.get_by_role("main").get_by_role("link", name=re.compile("^Languages"))
     expect(page.get_by_text(error)).to_be_visible()
+    expect(page.get_by_role("heading", name="No Downloads")).to_have_count(0)
 
     busy = {**base, "audio_questions": 2}
     page.evaluate("dispatchEvent(new Event('online'))")
@@ -172,6 +173,7 @@ def test_downloads_keeps_the_last_question_count_until_the_inbox_answers(downstr
     busy = {**base, "audio_questions": 0}
     page.evaluate("dispatchEvent(new Event('online'))")
     expect(languages).to_have_accessible_name("Languages")
+    expect(page.get_by_role("heading", name="No Downloads")).to_be_visible()
     expect(page.get_by_text(error)).to_have_count(0)
 
 
