@@ -26,6 +26,7 @@ from downstream.downloader.core.service import Service
 from downstream.downloader.core.service_repo import (
     STAGING_PREFIX,
     DirtyServiceRepo,
+    RepoReadError,
     clone_stat,
     configured_address,
     folder_read_error,
@@ -71,12 +72,13 @@ def _scan_service_dirs(
     *,
     unreadable: dict[Path, str] | None = None,
     previous: Iterable[Path] = (),
+    local: set[Path] | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Pick one path for each tag. Candidate scans raise, live scans keep unreadable sources in priority order."""
 
     def paths_in(folder: Path) -> list[Path]:
         if unreadable is None or folder not in unreadable:
-            spec = _clone_spec(folder)
+            spec = None if local and folder in local else _clone_spec(folder)
             try:
                 return [*service_files(folder, spec), *(extra or {}).get(folder, ())]
             except OSError as exc:
@@ -608,7 +610,10 @@ class CandidateServiceMetadata:
         if service_entries is None:
             return cls(())
         data_dir = getattr(directories, "data", None)
-        paths = discover_candidate_service_paths(service_entries, data_dir=data_dir, staged=staged)
+        try:
+            paths = discover_candidate_service_paths(service_entries, data_dir=data_dir, staged=staged)
+        except RepoReadError as exc:
+            raise ValueError(exc.message) from None
         if not staged:
             return cls(paths)
         base = repos_base(service_entries, data_dir=data_dir)
@@ -680,6 +685,7 @@ def discover_services(
         raw = [raw]
     failures = {} if unreadable is None else unreadable
     service_dirs: list[Path] = []
+    local: set[Path] = set()
     for entry in raw:
         if isinstance(entry, str) and is_repo_spec(entry):
             dest = repos_base() / parse_spec(entry)[2]
@@ -699,9 +705,12 @@ def discover_services(
             if resolved:
                 service_dirs.append(resolved)
         else:
+            local.add(Path(entry))
             service_dirs.append(Path(entry))
 
-    result = _scan_service_dirs(service_dirs, unreadable=failures, previous=SERVICES if unreadable is not None else ())
+    result = _scan_service_dirs(
+        service_dirs, unreadable=failures, previous=SERVICES if unreadable is not None else (), local=local
+    )
     if unreadable is None:
         for message in failures.values():
             log.error("%s", message)

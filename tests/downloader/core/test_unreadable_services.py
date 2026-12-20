@@ -27,6 +27,7 @@ from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.api.session_store import get_session_store
 from downstream.downloader.core.config import config
 from downstream.downloader.core.engine import EmbeddedEngine, EngineError
+from downstream.downloader.core.remote_protocol import APIErrorCode
 
 pytestmark = pytest.mark.unit
 BROKEN = "https://reader:madeup@example.com/team/broken.git"
@@ -440,3 +441,58 @@ def test_service_stays_loaded_if_access_fails_after_config_commit(folders, fail_
     assert result.applied and "HELD" not in result.changed_services
     assert services.ensure_loaded("HELD") is running
     assert services.Services.get_path("HELD") == folders.edit.parent
+
+
+@pytest.mark.parametrize("folders", ["repo"], indirect=True)
+def test_moved_root_refuses_an_unreadable_fallback(folders, fail_access, monkeypatch, tmp_path):
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    original = config.directories
+    candidate = {
+        "directories": {"services": [str(tmp_path / "new"), BROKEN]},
+        "serve": {"server_accounts": {"HELD": True}},
+    }
+    config_module.get_config_path().write_text(yaml.safe_dump(candidate))
+    reason = fail_access()
+    with pytest.raises(EngineError) as refused:
+        asyncio.run(EmbeddedEngine().system.reload())
+    assert refused.value.code == APIErrorCode.INVALID_INPUT
+    assert folders.name in str(refused.value) and reason in str(refused.value) and "try again" in str(refused.value)
+    assert "madeup" not in str(refused.value) and config.directories is original
+
+
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+def test_local_folder_under_my_repos_keeps_its_name(folders, monkeypatch, tmp_path, caplog):
+    local = tmp_path / "my_repos" / "custom-services"
+    local.parent.mkdir()
+    folders.broken.rename(local)
+    monkeypatch.setattr(config.directories, "services", [local])
+    scan = os.scandir
+
+    def denied(path):
+        if path == local:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    services.discover_services()
+    assert "services folder" in caplog.text and "custom-services" in caplog.text
+
+
+@pytest.mark.parametrize("folders", ["repo"], indirect=True)
+def test_refresh_denied_symlink_target(folders, monkeypatch, tmp_path):
+    target = tmp_path / "target"
+    folders.broken.rename(target)
+    folders.broken.symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(config.directories, "services", [folders.broken.parent.parent, BROKEN])
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    original = os.stat
+
+    def denied(path, *args, **kwargs):
+        if path == folders.broken and kwargs.get("follow_symlinks", True):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denied)
+    [repo] = services.refresh_and_reload()
+    assert not repo["updated"] and repo["load_errors"]
+    assert "madeup" not in str(repo)

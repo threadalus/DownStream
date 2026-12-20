@@ -355,15 +355,17 @@ class EmbeddedSystem:
 
                             try:
                                 await _finish_off_loop(_stage)
+                                candidate_services = await asyncio.to_thread(
+                                    services_module.CandidateServiceMetadata.for_server_accounts,
+                                    reloaded.directories,
+                                    reloaded.serve,
+                                    explicit_serve,
+                                    staged=staging.overrides,
+                                )
+                            except service_repo.RepoReadError as exc:
+                                raise EngineError(APIErrorCode.INVALID_INPUT, exc.message) from None
                             except ValueError as exc:
                                 raise EngineError(APIErrorCode.INVALID_INPUT, str(exc)) from None
-                            candidate_services = await asyncio.to_thread(
-                                services_module.CandidateServiceMetadata.for_server_accounts,
-                                reloaded.directories,
-                                reloaded.serve,
-                                explicit_serve,
-                                staged=staging.overrides,
-                            )
 
                         # promote only once the config is accepted (a forced reset must not discard local
                         # edits for a rejected reload) and before it applies, so a failed promotion keeps

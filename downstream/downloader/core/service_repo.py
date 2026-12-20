@@ -301,6 +301,12 @@ def may_name_folder(text: str, dest: Path, address: str) -> bool:
     return bool(likely) and any(len(word) > 3 and word in said for word in words)
 
 
+class RepoReadError(OSError):
+    def __init__(self, spec: str, exc: OSError) -> None:
+        super().__init__(exc.errno, f"could not read service repo {shown_address(spec)}: {exc.strerror}")
+        self.message = folder_read_error(spec, exc)
+
+
 @contextmanager
 def unnamed_folder(spec: str | None) -> Iterator[None]:
     """Keep the path out of a disk error on the clone of ``spec``, or leave the error alone for None, a plain folder."""
@@ -309,7 +315,7 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
     except OSError as e:
         if spec is None or e.filename is None:
             raise
-        raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
+        raise RepoReadError(spec, e) from None
 
 
 def folder_read_error(entry: str | Path, exc: OSError) -> str:
