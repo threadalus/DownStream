@@ -32,7 +32,7 @@ import { AvailableServices, seasonLines } from './AvailableServices';
 import { EpisodeDetailView } from './EpisodeDetailView';
 import { EpisodeOffers, type EpisodeChoice } from './EpisodeOffers';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
-import { listingEdits, savedListings } from './listingEdits';
+import { listingEdits, listingRowKey, sameListing, savedListings } from './listingEdits';
 import { orderName } from './seriesHelpers';
 import { SeriesOverviewView } from './SeriesOverviewView';
 import type { AppStateData, SeriesConfigEntry, SeriesEpisode, SeriesItem } from './types';
@@ -210,6 +210,22 @@ describe('ServiceOfferList and formatDiskPills', () => {
 });
 
 describe('Listing corrections', () => {
+  it('keeps distinct listing ids distinct while preserving the iTunes display fallback', () => {
+    const base = { service: 'ATVP', url: 'Severance', status: 'found' } as const;
+    expect(listingRowKey({ ...base, listing_id: 'subscription' })).not.toBe(
+      listingRowKey({ ...base, listing_id: 'itunes', display_service: 'ITUNES' }),
+    );
+    expect(listingRowKey({ ...base, listing_id: 'itunes', display_service: 'ITUNES' })).toBe(
+      listingRowKey({ ...base, catalog: 'itunes', listing_id: 'itunes' }),
+    );
+    expect(
+      sameListing(
+        { service: 'ATVP', title: 'Severance', service_options: { '--catalog': 'itunes' } },
+        { ...base, display_service: 'ITUNES' },
+      ),
+    ).toBe(true);
+  });
+
   it('keeps legacy numbering and sibling corrections separate, including same-URL catalogs', () => {
     const config = {
       ...SAMPLE_CONFIG,

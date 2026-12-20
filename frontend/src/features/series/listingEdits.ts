@@ -34,7 +34,7 @@ export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow
 
 export function listingRowKey(row: AvailabilityServiceRow) {
   // Saved rows need the same identity before the availability response supplies listing_id.
-  return JSON.stringify([row.service, listingCatalog(row), row.url]);
+  return JSON.stringify([row.service, listingCatalog(row), row.url, row.listing_id ?? null]);
 }
 
 export function listingLabel(row: AvailabilityServiceRow) {
