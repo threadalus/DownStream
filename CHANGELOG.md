@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.16] - 2026-12-20
+
+### Fixed
+
+- Fixed interrupted first downloads of service repos and prevented refreshes from resetting the surrounding Git checkout. If an older version left a partial clone with a commit, back up any local edits and delete that clone by hand so DownStream can download it again. (#745)
+
 ## [2.0.15] - 2026-12-20
 
 ### Fixed
