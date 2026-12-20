@@ -3436,6 +3436,7 @@ def _write_tmdb_networks(
 
 AVAILABILITY_CACHE = sonarr_sync.DATA / "availability_cache.json"
 AVAILABILITY_STORE = state_db.AVAILABILITY_STORE
+AVAILABILITY_REFUSALS = "availability_refusals"
 AVAILABILITY_CACHE_HOURS = 24
 AVAILABILITY_QUALITY_TTL_DAYS = 7
 MAX_SQLITE_INT = (1 << 63) - 1
@@ -3678,6 +3679,7 @@ def _merge_availability_cache(
     except OSError as error:
         label = target.name if isinstance(target, Path) else AVAILABILITY_STORE
         print(f"Could not update {label}: {type(error).__name__}", flush=True)
+        update.pop("refusals", None)
         return availability.merge_availability_cache_entry(None, **update)
 
 
@@ -3700,17 +3702,26 @@ def _merge_availability_batch(
     with db.write(on_commit=_record_committed_membership) as conn:
         existing_map = db.get_cache_entries_in(conn, store, list(updates))
         to_upsert: dict[str, dict[str, object]] = {}
+        refusals = {}
         for key, update in updates.items():
             observed = db.get_availability_membership_locked(store, key)
             existing = existing_map.get(key)
+            update = dict(update)
+            changes = update.pop("refusals", {})
             merged = availability.merge_availability_cache_entry(
                 existing if isinstance(existing, Mapping) else None,
                 **update,
                 observed_membership=observed,
             )
+            # A late answer rejected by the series cache cannot put the service on hold either.
+            for tag, (identity, evidence) in changes.items():
+                if merged["service_probe_started"].get(tag) == update["probe_started"]:
+                    refusals[identity] = evidence
             merged_entries[key] = merged
             if merged != existing:
                 to_upsert[key] = merged
+        if refusals:
+            db.upsert_cache_entries_in(conn, AVAILABILITY_REFUSALS, refusals)
         if to_upsert:
             db.upsert_cache_entries_in(
                 conn,
@@ -3799,6 +3810,7 @@ async def series_availability(request):
         snapshot_started,
         requested_services=requested_services,
         force_refresh=force_refresh,
+        manual=force_refresh or requested_services is not None,
         cached_only=cached_only,
         cache=cache,
         preview_priority=preview_priority,
@@ -3857,8 +3869,37 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
         return {"state": state, "offers": offers, "failures": failures}
 
 
+def _probe_services(coord: JobCoordinator, context: dict) -> list[dict]:
+    """Scope catalogue refusals to the sign-in that was tried, separately from download evidence."""
+    saved = coord.state_db().get_cache_entries(AVAILABILITY_REFUSALS)
+    with sonarr_sync.on_coordinator(coord):
+        clears = sonarr_sync.read_authentication_clears()
+    config = context["config"]
+    services = []
+    for service in context["all_services"]:
+        tag = service["tag"]
+        backend = sonarr_sync.probe_backend(tag, config)
+        key = f"{tag}@{backend}" if backend else tag
+        clear = clears.get(backend, {})
+        auth = sonarr_sync.probe_authentication(tag, context["auth_status"], config)
+        evidence = {
+            "validated_at": auth.get("validated_at"),
+            "cleared_at": max(clear.get(tag, ""), clear.get(sonarr_sync.ALL_SERVICES, "")),
+            "cookies": {
+                str(c.get("profile") or ""): c.get("updated")
+                for c in context["cookie_files"].get(tag, ())
+                if isinstance(c, Mapping)
+            },
+        }
+        sign_in = availability.ProbeSignIn(key, evidence, saved.get(key) == evidence)
+        services.append({**service, "_probe_sign_in": sign_in})
+    return services
+
+
 async def _tv_services(coord: JobCoordinator, config: Mapping, request=None) -> dict:
-    return (await _service_context(coord, config, request)).tv
+    context = (await _service_context(coord, config, request)).tv
+    context["all_services"] = await asyncio.to_thread(_probe_services, coord, context)
+    return context
 
 
 async def _service_context(coord: JobCoordinator, config: Mapping, request=None) -> movies.ServiceInputs:
@@ -3906,6 +3947,7 @@ async def _refresh_series(
     *,
     requested_services=None,
     force_refresh=False,
+    manual=False,
     cached_only=False,
     cache=None,
     preview_priority=None,
@@ -3963,6 +4005,7 @@ async def _refresh_series(
         auth_status=auth_status,
         config=config,
         force_refresh=force_refresh,
+        manual=manual,
         only_services=only_services,
         now=plan_now,
         partial=bool(policy and policy.mode == "partial"),
@@ -4043,7 +4086,18 @@ async def _refresh_series(
             quality_ttl=policy.ttl if policy else timedelta(days=AVAILABILITY_QUALITY_TTL_DAYS),
             now=plan_now,
         )
+        refused = {row["service"] for row in probed["services"] if row["status"] == "needs_auth"}
+        changes = {}
+        for service in plan.to_probe:
+            if service.get("_needs_auth"):
+                continue
+            sign_in = service["_probe_sign_in"]
+            tag = service["tag"]
+            if sign_in.refused != (tag in refused):
+                sign_in.refused = tag in refused
+                changes[tag] = (sign_in.key, sign_in.evidence if sign_in.refused else None)
         update = dict(
+            refusals=changes,
             probed_rows=probed["services"],
             kept_rows=plan.kept_rows,
             current_tags=current_tags,
@@ -4164,7 +4218,7 @@ async def _library_services(
 _LIBRARY_SERVICES_IMPL = _library_services
 
 
-async def _run_recheck(coord: JobCoordinator, library: str, policy: recheck.Policy, run: recheck.Run):
+async def _run_recheck(coord: JobCoordinator, library: str, policy: recheck.Policy, run: recheck.Run, *, manual=False):
     with sonarr_sync.on_coordinator(coord):
         snapshot_started = time.time_ns()
         config = series_by_id(await asyncio.to_thread(read_config))
@@ -4209,7 +4263,9 @@ async def _run_recheck(coord: JobCoordinator, library: str, policy: recheck.Poli
 
             async def series_probe(serie):
                 show = config["series"].get(serie["tvdbId"]) or {}
-                return await _refresh_series(coord, serie, show, context, snapshot_started, cache=cache, policy=policy)
+                return await _refresh_series(
+                    coord, serie, show, context, snapshot_started, cache=cache, policy=policy, manual=manual
+                )
 
             save = functools.partial(_merge_availability_batch, coord)
             await run.check(targets, "tvdbId", series_probe, save)
@@ -4217,7 +4273,10 @@ async def _run_recheck(coord: JobCoordinator, library: str, policy: recheck.Poli
 
 async def _start_recheck(coord, library, settings, mode=None):
     policy = recheck.Policy.read(library, settings)
-    return await coord.rechecks[library].start(policy, functools.partial(_run_recheck, coord, library), mode=mode)
+    work = functools.partial(_run_recheck, coord, library)
+    if mode is not None:
+        work = functools.partial(work, manual=True)
+    return await coord.rechecks[library].start(policy, work, mode=mode)
 
 
 async def _discover_due(coord: JobCoordinator, serie: dict, show: dict):

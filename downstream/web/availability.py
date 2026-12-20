@@ -87,6 +87,15 @@ CachedRows = Mapping[str, Any] | Sequence[Mapping[str, Any]]
 RowsByAdapter = dict[str, list[dict[str, Any]]]
 
 
+@dataclass
+class ProbeSignIn:
+    """One service on one engine, shared by every series in a scan."""
+
+    key: str
+    evidence: dict[str, Any]
+    refused: bool
+
+
 def _rows(value: CachedRows | None) -> list[Mapping[str, Any]]:
     if isinstance(value, Mapping):
         return [value]
@@ -150,6 +159,7 @@ def plan_availability_refresh(
     auth_status: Mapping[str, Mapping[str, Any]] | None = None,
     config: Mapping[str, Any] | None = None,
     force_refresh: bool = False,
+    manual: bool = False,
     only_services: Sequence[str] | None = None,
     partial: bool = False,
     now: datetime | None = None,
@@ -219,7 +229,17 @@ def plan_availability_refresh(
                 kept_rows[tag] = rows
             continue
 
-        force = force_refresh or not rows or _sig_changed(tag)
+        changed = _sig_changed(tag)
+        force = force_refresh or not rows or changed
+        sign_in = svc.get("_probe_sign_in")
+        if sign_in and sign_in.refused and not manual and not svc.get("_needs_auth"):
+            if not changed and any(row.get("status") == "needs_auth" for row in rows):
+                kept_rows[tag] = rows
+                continue
+            # A new series or a different worker's cached result needs a sign-in row of its own.
+            svc["_needs_auth"] = True
+            force = True
+
         expired = False
         failed = False
         for row in rows:
@@ -227,7 +247,9 @@ def plan_availability_refresh(
             if row.get("status") == "needs_auth":
                 info = sync.probe_authentication(tag, auth_map, config)
                 validated = _parse_utc_timestamp(info.get("validated_at"))
-                if validated is not None and (row_ts is None or validated > row_ts):
+                if (sign_in and not svc.get("_needs_auth")) or (
+                    validated is not None and (row_ts is None or validated > row_ts)
+                ):
                     force = True
             if row_ts is None or now_utc - row_ts >= service_ttl:
                 expired = True
@@ -270,6 +292,21 @@ def _keep_episode_quality(row: dict, previous: Mapping | None) -> dict:
         if checked:
             seasons[key] = {**season, "verified": checked}
     return {**row, "seasons": seasons}
+
+
+def _keep_refused_listings(incoming: list[dict], previous: list[dict]) -> list[dict]:
+    """A refusal can stop discovery before it returns even a URL. Keep known listings out of the winners."""
+    refusal = next((row for row in incoming if row.get("status") == "needs_auth"), None)
+    if not refusal:
+        return incoming
+    checked = {offer_key(row) for row in incoming if row.get("status") != "needs_auth"}
+    known = [row for row in previous if row.get("seasons") and offer_key(row) not in checked]
+    if not known:
+        return incoming
+    problem = {key: refusal.get(key) for key in ("status", "error", "probed_at")}
+    retained = [{**row, **problem} for row in known]
+    keys = {offer_key(row) for row in retained}
+    return retained + [row for row in incoming if row.get("url") and offer_key(row) not in keys]
 
 
 def merge_availability_cache_entry(
@@ -404,6 +441,7 @@ def merge_availability_cache_entry(
             )
             kept_previous = False
             if previous and prev_sig is not None and prev_sig == service_signatures.get(tag):
+                incoming = _keep_refused_listings(incoming, previous)
                 found = {offer_key(row): row for row in previous if row.get("status") == "found"}
                 kept_previous = all(row.get("status") == "error" and offer_key(row) in found for row in incoming)
                 incoming = [
@@ -1493,7 +1531,12 @@ def probe_series_availability(
                     known_listings=known,
                 )
 
-            rows = [row for attached in matches or [None] for row in probe(attached)]
+            rows = []
+            for attached in matches or [None]:
+                results = probe(attached)
+                rows.extend(results)
+                if not svc.get("_needs_auth") and any(row["status"] == "needs_auth" for row in results):
+                    return rows
             if matches and discover and not svc.get("_needs_auth"):
                 known = frozenset(offer_key(r) for r in rows)
                 for row in probe({}, known):
