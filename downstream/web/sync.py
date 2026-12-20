@@ -10171,9 +10171,9 @@ def _other_publishes(run: EpisodeRun, staging: Path, wanted: Sequence[Path], *, 
             # When nothing says whose it is, it may belong to any other attempt still live.
             unknown = owner is None and any(live != item for live in coord.live_attempts())
             if settle and not unknown:
-                # This item downloads again: with no history of that attempt, nothing says it did not fail.
-                publisher = _publish_card(journal, entries, coord)
-                undo = (same_item and publisher is None) or _publish_failed(publisher, owner, coord)
+                # This item downloads again, and retried, it no longer says whether that attempt failed or was killed:
+                # its set goes either way, so the originals it set aside come back.
+                undo = same_item or _publish_failed(_publish_card(journal, entries, coord), owner, coord)
                 _discard_staging(other, coord, undo=undo, forget=True)
             elif not settle:
                 if left := _left_behind(entries):

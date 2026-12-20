@@ -471,12 +471,11 @@ def test_a_resumed_runs_complete_publish_that_failed_is_undone(make, monkeypatch
     world.assert_nothing_left()
 
 
-@pytest.mark.parametrize(
-    ("history", "then"), [("cleared", "restart"), ("cleared", "retry"), ("not saved", "restart")]
-)  # not saved, then retried at once, looks like a kill: see test_a_stopped_items_finished_publish_stays_when_...
+@pytest.mark.parametrize("then", ["restart", "retry"])
+@pytest.mark.parametrize("history", ["cleared", "not saved"])
 @pytest.mark.parametrize("policy", ["replace", "refuse", "keep_both"])
 def test_a_complete_publish_that_failed_is_undone_without_its_history_entry(make, monkeypatch, policy, history, then):
-    """The item's state still says it failed: the history can be cleared, or not saved on the same full disk."""
+    """The history can be cleared, or not saved on the same full disk. Until a retry, the item says it failed."""
     world = make()
     put(world.out, PLANS[policy][0])
     world.admit(policy)
@@ -1413,19 +1412,22 @@ def test_the_startup_sweep_never_undoes_a_finished_publish_whose_job_is_gone(mak
 
 
 @pytest.mark.parametrize("point", ["move-3", "cleaned"])  # a kill just before its record was marked, and after
-def test_a_stopped_items_finished_publish_stays_when_it_is_downloaded_again(make, point):
+def test_a_stopped_items_finished_publish_stays_when_it_is_downloaded_again_once_marked_done(make, point):
+    """Not marked done, it may be a publish whose run failed and could not save its history: retried, the item no
+    longer says. Its own retry then undoes it, and puts its new download in its place."""
     world = make()
     kill_at(world, "keep_both", point)
     world.boot()
     world.batches = [job.id for job in world.sync.job_store().load()]
     world.sync.job_store().stop_child(world.batches[0], world.child().id)
+    kept = {**downloaded(1), **downloaded(2, numbered=" (1)")} if point == "cleaned" else downloaded(2)
 
     assert world.retry() == "completed"
 
-    assert world.contents() == {**downloaded(1), **downloaded(2, numbered=" (1)")}
+    assert world.contents() == kept
     world.sweep()
     world.assert_nothing_left()
-    assert world.contents() == {**downloaded(1), **downloaded(2, numbered=" (1)")}
+    assert world.contents() == kept
 
 
 def test_the_last_copy_of_an_original_is_kept_when_the_file_that_replaced_it_is_gone(make):
