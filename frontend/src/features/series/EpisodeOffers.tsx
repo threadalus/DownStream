@@ -1,6 +1,5 @@
-import { Button } from '../../ui/journeys/Board';
 import type { TrackChoices } from '../../ui/journeys/TrackReview';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   ServiceOfferList,
@@ -23,6 +22,10 @@ export interface EpisodeChoice extends TrackChoices {
 }
 
 interface Props {
+  /** The heading, with the check's button in it. Without one, the button comes last. */
+  heading?: (check: ReactNode) => ReactNode;
+  /** What is shown until a check is asked for. Without it, one starts at once. */
+  saved?: ReactNode;
   refreshOnMount?: boolean;
   tvdb: number;
   episode: SeriesEpisode;
@@ -34,6 +37,8 @@ interface Props {
 }
 
 export function EpisodeOffers({
+  heading,
+  saved,
   refreshOnMount = false,
   tvdb,
   episode,
@@ -46,11 +51,13 @@ export function EpisodeOffers({
   const runtime = useAppRuntime();
   const { svc } = useAppState();
   const [report, setReport] = useState<EpisodeCheck | null>(null);
-  const [retry, setRetry] = useState(refreshOnMount ? 1 : 0);
+  // None until asked. The first may use each service's last answer, later ones ask again.
+  const [checks, setChecks] = useState(refreshOnMount ? 2 : saved ? 0 : 1);
   useEffect(() => {
+    if (!checks) return;
     let active = true;
     const query = new URLSearchParams({ episode: String(episode.id) });
-    if (retry) query.set('refresh', '1');
+    if (checks > 1) query.set('refresh', '1');
     void runtime.http
       .request<AvailabilityResponse>(
         '/api/series/' + String(tvdb) + '/availability?' + query.toString(),
@@ -67,12 +74,38 @@ export function EpisodeOffers({
     return () => {
       active = false;
     };
-  }, [runtime, episode.id, tvdb, retry]);
+  }, [runtime, episode.id, tvdb, checks]);
 
-  if (!report) return <p role="status">Checking episode access and quality</p>;
-  const winner = report.offers[0];
-  const target = episode.hasFile && upgradeOffer(upgrade, report.offers);
-  const items = report.offers.map((offer) => {
+  const busy = checks > 0 && !report;
+  // One button, kept mounted in one place: a check takes the focus off nothing.
+  const check = (
+    <button
+      className="btn sm"
+      type="button"
+      data-check=""
+      aria-busy={busy ? 'true' : undefined}
+      aria-label={busy ? 'Checking' : undefined}
+      onClick={() => {
+        if (busy) return;
+        setReport(null);
+        setChecks((n) => n + 1);
+      }}
+    >
+      {busy ? (
+        <span className="spin" />
+      ) : !report ? (
+        'Check Episode'
+      ) : report.failures.length || report.state === 'Check incomplete' ? (
+        'Retry'
+      ) : (
+        'Check again'
+      )}
+    </button>
+  );
+  const offers = report?.offers ?? [];
+  const winner = offers[0];
+  const target = episode.hasFile && upgradeOffer(upgrade, offers);
+  const items = offers.map((offer) => {
     const tag = offer.service;
     const displayTag = offerDisplayService(offer);
     const listingId = offer.listing_id;
@@ -110,32 +143,28 @@ export function EpisodeOffers({
   });
   return (
     <>
-      <p role="status">
-        {winner
-          ? 'Available · ' +
-            (items[0]?.serviceName ?? winner.service) +
-            ' · ' +
-            qualityName(winner.video)
-          : report.state}
-      </p>
+      {heading?.(check)}
+      {checks ? (
+        <p role="status">
+          {winner
+            ? 'Available · ' +
+              (items[0]?.serviceName ?? winner.service) +
+              ' · ' +
+              qualityName(winner.video)
+            : (report?.state ?? 'Checking episode access and quality')}
+        </p>
+      ) : (
+        saved
+      )}
       {items.length > 0 && (
         <ServiceOfferList items={items} variant={variant} resolveServiceName={svc} />
       )}
-      {report.failures.map(({ service, reason }, i) => (
+      {report?.failures.map(({ service, reason }, i) => (
         <p key={service + String(i)}>
           {svc(service)} · {reason}
         </p>
       ))}
-      <Button
-        variant="secondary"
-        type="button"
-        onClick={() => {
-          setReport(null);
-          setRetry((n) => n + 1);
-        }}
-      >
-        {report.failures.length || report.state === 'Check incomplete' ? 'Retry' : 'Check again'}
-      </Button>
+      {!heading && check}
     </>
   );
 }

@@ -76,6 +76,14 @@ directories:
     `downstream util refresh-services` command instead **hard-resets** the clone to upstream,
     discarding any local edits.
 
+    A configuration reload also refreshes a clone that is due, and only moves it **forward**. If
+    upstream rewrote its history, so that its newest commit does not descend from the one in the
+    clone, downstream keeps the clone as it is and logs a warning, which names the clone by its
+    services and commit. To move a clone that follows a branch, run
+    `refresh-services`. The same happens if you change a spec to an older tag, or if a tag was
+    rewritten. `refresh-services` can't move a clone of a tag, so delete its folder in `_repos/`:
+    the next reload or command clones it again.
+
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,
     and discards any local edits in `_repos/`. Runs between refreshes do not touch the

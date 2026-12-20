@@ -6,6 +6,48 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.17] - 2026-12-20
+
+### Fixed
+
+- Kept the selected episode in view when going back to a series. If the episode was gone, focus moved to the first fully visible episode. (#762)
+
+## [2.0.16] - 2026-12-20
+
+### Fixed
+
+- Fixed interrupted first downloads of service repos and prevented refreshes from resetting the surrounding Git checkout. If an older version left a partial clone with a commit, back up any local edits and delete that clone by hand so DownStream can download it again. (#745)
+
+## [2.0.15] - 2026-12-20
+
+### Fixed
+
+- Reloading the downloader's configuration no longer moved a Git service repository to rewritten upstream history unless `services_repo_force` was on: the copy in use was kept and a warning was logged. (#658)
+- Fixed streaming profiles downloading a different audio track, such as a dub, from the one they chose when several audio languages were selected. (#676)
+- Stopped asking your streaming services for qualities when you opened a series' episode list or an episode page. Seasons and episodes without a saved check were marked **Not Checked Yet**, or **Check incomplete** when the last check failed, and **Check Episodes** or **Check Episode** checked them. (#721)
+- Downloads that failed on a remote server showed only the title. They now show the real reason, such as a refused sign-in, a region block or a lost connection, and Activity offers the same next step as for a local download. (#701)
+- Fixed the broadcast schedule showing the previous Sonarr's episodes for up to five minutes after you changed the Sonarr address or API key. (#678)
+
+## [2.0.14] - 2026-12-20
+
+### Fixed
+
+- Fixed a service on a worker staying out of availability checks after you had signed in again on that worker. Clear its cache in Settings › Downloader, and the next check asks the worker. (#707)
+- Fixed the Movies tab and the Library link so that they matched the restored settings after a backup was restored, without a page reload. (#711)
+- Going back from an episode returned to the same place on the series page, with that episode and its season selected. (#710)
+- Going back to Search everything kept the selected result in view while more results loaded, and worked after visiting Available Services or double-clicking the back link. (#710)
+- A search you had finished with no longer reopened after you opened another title. (#710)
+
+## [2.0.13] - 2026-12-20
+
+### Security
+
+- Error messages and logs hid the signature of a signed streaming link, also when the link was percent-encoded. The rest of the link stayed readable. (#702)
+
+### Fixed
+
+- Stopped asking the server twice for the menu's counts and the download queue when you moved between screens. (#723)
+
 ## [2.0.12] - 2026-12-20
 
 ### Security

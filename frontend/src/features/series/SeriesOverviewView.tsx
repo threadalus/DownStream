@@ -10,7 +10,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
+import { useAppRuntime, useAppState, useMovedOn, useNavigation } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import {
   formatDiskPills,
@@ -147,7 +147,9 @@ export function SeriesOverviewView({
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
+  const routeKey = `/series/${String(series.tvdbId)}`;
+  const [returnAnchor] = useState(() => peekReturnAnchor(routeKey));
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(returnAnchor?.season ?? null);
   const [healthOverride, setHealthOverride] = useState<{
     set: boolean;
     value: SeriesHealthEntry | undefined;
@@ -172,7 +174,7 @@ export function SeriesOverviewView({
   const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
   const pickerTriggerRef = useRef<HTMLElement | null>(null);
   const didAutoCheckRef = useRef<number | null>(null);
-  const didRestoreAnchorRef = useRef(false);
+  const movedOnRef = useMovedOn();
   const episodesSeqRef = useRef(0);
   const probeSeqRef = useRef(0);
   const upgradesSeqRef = useRef(0);
@@ -427,35 +429,69 @@ export function SeriesOverviewView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [series.tvdbId, managed]);
 
-  // Restore scroll and episode focus when returning from Episode Detail.
-  useEffect(() => {
-    if (!episodes || didRestoreAnchorRef.current) {
+  // Claim the return before AppShell's next frame can focus a freshly drawn episode.
+  useLayoutEffect(() => {
+    const selector = returnAnchor?.focusSelector;
+    if (!episodes || focusServices || !selector) {
       return;
     }
-    didRestoreAnchorRef.current = true;
-    const routeKey = `/series/${String(series.tvdbId)}`;
-    const anchor = peekReturnAnchor(routeKey);
-    // Without an episode, it is a saved search, which goBackTo needs.
-    if (!anchor?.focusSelector) {
+    // A refetch or effect replay still needs the original position, but must leave newer returns alone.
+    if (peekReturnAnchor(routeKey) === returnAnchor) {
+      consumeReturnAnchor(routeKey);
+      if (returnAnchor.fromGlobalSearch) {
+        saveReturnAnchor(routeKey, { scrollTop: 0, fromGlobalSearch: returnAnchor.fromGlobalSearch });
+      }
+    }
+    const root = rootRef.current;
+    const container = root?.closest<HTMLElement>('.scroll');
+    if (!root || !container || movedOnRef.current) {
       return;
     }
-    consumeReturnAnchor(routeKey);
-    if (anchor.fromGlobalSearch) {
-      saveReturnAnchor(routeKey, { scrollTop: 0, fromGlobalSearch: anchor.fromGlobalSearch });
-    }
-    const container = document.querySelector<HTMLElement>('.scroll');
-    if (container) {
-      container.scrollTop = anchor.scrollTop;
-    }
-    const target = rootRef.current?.querySelector<HTMLElement>(anchor.focusSelector);
-    if (target) {
-      queueMicrotask(() => {
-        if (target.isConnected) {
-          target.focus({ preventScroll: true });
+    const restore = () => {
+      container.scrollTop = returnAnchor.scrollTop;
+      const view = container.getBoundingClientRect();
+      const distanceToView = (link: HTMLElement) => {
+        const box = link.getBoundingClientRect();
+        return Math.max(0, view.top - box.top, box.bottom - view.bottom);
+      };
+      const saved = root.querySelector<HTMLElement>(selector);
+      const links = saved ? [saved] : [...root.querySelectorAll<HTMLElement>('[data-ep-link]')];
+      let target: HTMLElement | undefined;
+      let shortest = Infinity;
+      for (const link of links) {
+        const distance = distanceToView(link);
+        if (distance < shortest) {
+          target = link;
+          shortest = distance;
         }
-      });
+        if (distance === 0) {
+          break;
+        }
+      }
+      if (target && shortest > 0) {
+        target.scrollIntoView({ block: 'nearest' });
+        // Scroll padding can bring more than one episode into view.
+        if (!saved) {
+          target = links.find((link) => distanceToView(link) === 0) ?? target;
+        }
+      }
+      target?.focus({ preventScroll: true });
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      restore();
+      return;
     }
-  }, [episodes, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
+    // The upgrade button and service listings can move the episodes after their first layout.
+    const observer = new ResizeObserver(() => {
+      if (movedOnRef.current) {
+        observer.disconnect();
+        return;
+      }
+      restore();
+    });
+    observer.observe(root);
+    return () => { observer.disconnect(); };
+  }, [episodes, focusServices, movedOnRef, returnAnchor, routeKey, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor]);
 
   const bySeason = useMemo(() => {
     const map = new Map<number, SeriesEpisode[]>();
@@ -886,11 +922,11 @@ export function SeriesOverviewView({
   ) => {
     event.preventDefault();
     const scrollTop = document.querySelector<HTMLElement>('.scroll')?.scrollTop ?? 0;
-    const routeKey = `/series/${String(series.tvdbId)}`;
     const fromGlobalSearch = peekReturnAnchor(routeKey)?.fromGlobalSearch;
     saveReturnAnchor(routeKey, {
       scrollTop,
       focusSelector: `[data-ep-link="${String(ep.id)}"]`,
+      season: ep.seasonNumber,
       ...(fromGlobalSearch ? { fromGlobalSearch } : {}),
     });
     void navigate({
@@ -1145,6 +1181,9 @@ export function SeriesOverviewView({
               className="cell go"
               type="button"
               onClick={() => {
+                if (returnAnchor && peekReturnAnchor(routeKey) === returnAnchor) {
+                  movedOnRef.current = false;
+                }
                 setEpisodesError('');
                 fetchEpisodes();
               }}

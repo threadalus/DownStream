@@ -11,9 +11,11 @@ import json
 import logging
 import os
 import random
+import re
 import shutil
+import string
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, unquote
@@ -27,6 +29,7 @@ from downstream.downloader.core.config import config
 
 HOST = "example.com/x/repo"
 FOLDER = "example.com__x__repo"
+LOOPBACK_PORT_9 = re.compile(r"127\.0\.0\.1(?::| port )9\b")
 
 
 @pytest.mark.parametrize(
@@ -74,11 +77,15 @@ def test_parse_spec_never_reads_credentials_as_a_branch(spec, url, branch, folde
 
 
 class FakeGit:
-    """Stands in for Git. A command in ``fails`` exits 128 and repeats the address, whole, decoded and in pieces."""
+    """Stands in for Git. A command in ``fails`` exits 128 and repeats the address, whole, decoded and in pieces.
+
+    One in ``slow`` times out. The clone a reload stages is at another commit than the live one.
+    """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, remote: str = "") -> None:
         self.remote = remote
         self.fails: set[str] = set()
+        self.slow: set[str] = set()
         self.dirty = False
         self.calls: list[list[str]] = []
         monkeypatch.setattr(service_repo.binaries, "Git", "git")
@@ -88,6 +95,8 @@ class FakeGit:
         self.calls.append(args)
         command = args[1] if args[1] == "clone" else args[3]
         url, folder = (args[-2], args[-1]) if command == "clone" else (self.remote, args[2])
+        if command in self.slow:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
         if command in self.fails:
             encoded = quote(unquote(url), safe="").lower()
             error = "\n".join(
@@ -97,13 +106,14 @@ class FakeGit:
             raise subprocess.CalledProcessError(128, args, stderr=error.encode())
         out = b""
         if command == "clone":
-            Path(folder).mkdir(parents=True, exist_ok=True)
+            (Path(folder) / ".git").mkdir()
+            (Path(folder) / "service.py").touch()
         elif command == "remote":
             out = f"origin\t{url} (fetch)\norigin\t{url} (push)\n".encode()
         elif command == "status" and self.dirty:
             out = b" M EXAMPLE/__init__.py\n"
         elif command == "rev-parse":
-            out = b"0123abc\n"
+            out = b"4567def\n" if Path(folder).parent.name.startswith(service_repo.STAGING_PREFIX) else b"0123abc\n"
         return subprocess.CompletedProcess(args, 0, out, b"")
 
 
@@ -121,6 +131,12 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
     return tmp_path / "services_repos"
 
 
+@pytest.mark.parametrize("spec", ["https://@", "git@"])
+def test_address_without_a_folder_never_starts_git(spec, base, monkeypatch, caplog):
+    assert not service_repo.parse_spec(spec)[2]
+    drive(spec, FakeGit(monkeypatch), base, caplog)
+
+
 def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     """Take ``spec`` through every message a service repo has, and return all the text a person could read."""
     caplog.clear()
@@ -129,6 +145,14 @@ def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
     config.directories.services = [spec]
     url, branch, folder = service_repo.parse_spec(spec)
     git.remote, git.fails, git.dirty = url, set(), False
+    if not folder:  # an address ending in @ can name the whole repos directory
+        git.calls.clear()
+        assert service_repo.resolve_service_repo(spec) is None
+        assert service_repo.refresh_repo(spec) == (None, [])
+        assert service_repo.stage_service_repo(spec, base, base / ".staging-x") is None
+        assert not git.calls and not base.exists()
+        assert "Invalid service repo (address hidden)" in caplog.text
+        return caplog.text
     dest, stamp = base / folder, service_repo.stamp_for(base / folder)
 
     service_repo.binaries.Git = None
@@ -280,6 +304,98 @@ def test_no_message_repeats_a_secret_from_generated_addresses(base, monkeypatch,
     assert 15 < named < 285  # both kinds were tried
 
 
+KEPT = "using existing copy"
+HISTORY_WARNINGS = [
+    f"did not update %s, {KEPT}: upstream commit 4567def does not descend from the one in use"
+    " (set services_repo_force to move to it and discard local changes)",
+    f"could not check the history of %s, {KEPT} until the next refresh: git could not read it",
+    f"could not check the history of %s, {KEPT} until the next refresh: timed out after 120.0s",
+]
+
+
+def history_warnings(spec: str, git: FakeGit, base: Path, caplog, folders: Iterable[str]) -> list[str]:
+    """What a reload logs when it keeps the live clone of ``spec``: upstream was rewritten, then Git fails, then hangs."""
+    caplog.clear()
+    shutil.rmtree(base, ignore_errors=True)
+    dest = base / service_repo.parse_spec(spec)[2]
+    (dest / ".git").mkdir(parents=True)
+    for folder in folders:
+        (dest / folder).mkdir(parents=True)
+        (dest / folder / "__init__.py").touch()
+    for fails, slow in ((set(), set()), ({"fetch"}, set()), (set(), {"fetch"})):
+        git.fails, git.slow = fails, slow
+        staged = service_repo.stage_service_repo(spec, base, base / ".staging-x")
+        assert staged and staged.path == dest
+    return list(caplog.messages)
+
+
+def test_the_history_warnings_hold_no_part_of_the_address(base, monkeypatch, caplog):
+    """#244: they are the same for every address, so no way to split or clean one can show a secret."""
+    rng = random.Random(244)
+    git = FakeGit(monkeypatch)
+    own_folder = Path(service_repo.__file__).parents[3]
+
+    def secret() -> str:
+        text = "madeup" + rng.choice(string.punctuation + " \t\né") + rng.choice(("madeup", "x", "0"))
+        return quote(text, safe="") if rng.random() < 0.3 else text
+
+    shapes: list[Callable[[], str]] = [
+        lambda: f"https://{secret()}@git.invalid/o/svc.git",
+        lambda: f"https://{secret()}:{secret()}@git.invalid/o/svc.git",
+        lambda: f"ssh://{secret()}@git.invalid/o/svc.git",
+        lambda: f"git@git.invalid:{secret()}/svc.git",
+        lambda: f"https://git.invalid/{secret()}/svc.git",
+        lambda: f"https://git.invalid/o/svc.git{rng.choice('?#;')}{rng.choice(('k=', ''))}{secret()}",
+        lambda: f"https://git.invalid/o/svc.git?mail=u@{secret()}&k={secret()}",
+        lambda: "https://git.invalid/o/svc.git?k=" + rng.choice("\"'<") + secret(),
+        lambda: f"o/svc@{secret()}",
+        lambda: f"file:///srv/my {secret()}/my svc.git",
+        lambda: f"{rng.choice((own_folder, '/srv'))}/my {secret()}/svc.git",
+    ]
+    parked = [
+        'https://git.invalid/o/svc.git?k=a"b@madeup@main',
+        "https://git.invalid/o/svc.git;jsessionid=madeup@main",
+        "ssh://madeup?tail@git.invalid/o/svc.git",
+        f"{own_folder}/svc.git",
+        "file:///srv/my repos/my svc.git",
+    ]
+    generated = [rng.choice(shapes)() + rng.choice(("", "@main", "@feature/one")) for _ in range(400)]
+    specs = [spec for spec in (*parked, *generated) if service_repo.is_repo_spec(spec)]
+    assert len(specs) > 350
+    said = [line for spec in specs for line in history_warnings(spec, git, base, caplog, ("EXAMPLE", "NF"))]
+    leaked = [line for line in said if "madeup" in line]
+    assert not leaked, f"{len(leaked)} of {len(said)} warnings hold the secret"
+    assert said == [line % "the service repo with EXAMPLE, NF (at 0123abc)" for line in HISTORY_WARNINGS] * len(specs)
+
+
+@pytest.mark.parametrize(
+    "folders, name",
+    [
+        (("shared/lib", "_internal"), "the service repo at 0123abc"),
+        (("NF", "_internal", "EXAMPLE"), "the service repo with EXAMPLE, NF (at 0123abc)"),
+        ([f"S{n}" for n in range(7)], "the service repo with S0, S1, S2, S3, S4 and 2 more (at 0123abc)"),
+        (
+            ("A\nB\r\x1b[31m\x9b\u202e", "Z" * 200),
+            rf"the service repo with A\nB\r\x1b[31m\x9b\u202e, {'Z' * 40} (at 0123abc)",
+        ),
+    ],
+    ids=["none", "some", "many", "unprintable"],
+)
+def test_the_history_warnings_name_the_services_of_the_kept_copy(folders, name, base, monkeypatch, caplog):
+    """The folder names come from the repo, so they are capped and can't write control characters to the log."""
+    said = history_warnings("owner/repo", FakeGit(monkeypatch), base, caplog, folders)
+    assert said == [line % name for line in HISTORY_WARNINGS]
+
+
+def test_the_history_warnings_come_out_when_the_disk_cannot_list_the_services(base, monkeypatch, caplog):
+    def fail(self, *args, **kwargs):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
+
+    monkeypatch.setattr(Path, "glob", fail)
+    said = history_warnings(HIDDEN_SPEC, FakeGit(monkeypatch), base, caplog, ("EXAMPLE",))
+    assert said == [line % "the service repo at 0123abc" for line in HISTORY_WARNINGS]
+
+
 def real_clone(base: Path, tmp_path: Path, url: str) -> Path:
     """A clone made by the real Git whose own config then names ``url``, which no setting or argument does."""
     git = str(service_repo.binaries.Git)
@@ -315,16 +431,33 @@ def test_real_git_failures(url, name, base, tmp_path, caplog):
     assert len(lines) == 4
     for line in lines:
         assert f"service repo {name}" in line
-        assert ("127.0.0.1 port 9" in line) == (name != "(address hidden)")
+        assert bool(LOOPBACK_PORT_9.search(line)) == (name != "(address hidden)")
     for secret in ("someuser", "madeup", "madetoken"):
         assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "line, found",
+    [
+        ("Failed to connect to 127.0.0.1 port 9: Connection refused", True),
+        ("Failed to connect to 127.0.0.1:9 after 0 ms: Could not connect to server", True),
+        ("Failed to connect to 127.0.0.1:90 after 0 ms: Could not connect to server", False),
+        ("failed to clone service repo (address hidden)", False),
+    ],
+)
+def test_loopback_port_matches_old_and_new_curl(line, found):
+    """Older curl says "127.0.0.1 port 9" and newer curl "127.0.0.1:9"; both name the address."""
+    assert bool(LOOPBACK_PORT_9.search(line)) == found
 
 
 def test_git_text_is_hidden_when_another_remote_or_the_folder_is_unusual(base, monkeypatch, caplog):
     """The clone's config decides: a changed address leaves the old folder name, and a pull can use another remote."""
     git = FakeGit(monkeypatch, "https://example.com/x/repo.git")
     git.fails = {"pull"}
-    service_repo.pull(base / "example.com__x__repo.git?token=madeup", base / "stamp")
+    unusual = base / "example.com__x__repo.git?token=madeup"
+    (unusual / ".git").mkdir(parents=True)
+    (base / FOLDER / ".git").mkdir(parents=True)
+    service_repo.pull(unusual, base / "stamp")
     assert "service repo example.com/x/repo, using existing copy: Git's message is hidden" in caplog.text
 
     git.remote = "https://example.com/x/repo.git (fetch)\nother\thttps://example.com/x/repo.git?token=madeup"
@@ -354,7 +487,7 @@ def test_a_failed_move_does_not_name_the_folder(base, monkeypatch):
     staging = service_repo.StagedServiceRepos()
     staging.stage(["https://example.com/x/repo.git?token=madeup@main"], data_dir=base.parent)
     [staged] = staging.repos
-    staged.path.rmdir()
+    shutil.rmtree(staged.path)
     with pytest.raises(service_repo.PromotionError) as refused:
         staging.promote()
     assert str(refused.value) == "could not update service repo (address hidden): No such file or directory"
@@ -381,6 +514,7 @@ def test_commands_print_the_name_only(spec, name, base, monkeypatch, caplog):
         git.fails = fails
         assert CliRunner().invoke(util.refresh_services).exit_code == 0
         assert line in caplog.messages
+        assert str(base) not in caplog.text
     printed: list[str] = []
     monkeypatch.setattr(env, "print_wide", lambda table: printed.extend(c for col in table.columns for c in col.cells))
     assert CliRunner().invoke(env.info).exit_code == 0
@@ -427,6 +561,7 @@ def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
     monkeypatch.setattr(service_repo.subprocess, "run", slow)
     url = "https://example.com/x/repo.git?token=madeup"
     service_repo.clone(url, None, base / "x", base / "stamp")
+    (base / service_repo.parse_spec(url)[2] / ".git").mkdir(parents=True)
     service_repo.force_sync(base / service_repo.parse_spec(url)[2], base / "stamp")
     service_repo.local_dirty_services(base / service_repo.parse_spec(url)[2])
     with pytest.raises(service_repo.DirtyServiceRepo):
@@ -498,38 +633,52 @@ def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):
     assert path.is_dir() and edited_clone.edit.exists()
 
 
+def test_disk_error_publishing_a_clone_hides_the_whole_address(base, monkeypatch, caplog):
+    FakeGit(monkeypatch)
+    spec = "https://madeup/o/svc@git.invalid/o/svc.git"
+    url, branch, folder = service_repo.parse_spec(spec)
+    dest = base / folder
+    original = os.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == dest:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unreadable)
+    assert service_repo.clone(url, branch, dest, base / "stamp") is None
+    assert "could not read service repo (address hidden)" in caplog.text
+    assert os.strerror(errno.EIO) in caplog.text
+    assert "madeup" not in caplog.text
+
+
 @pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("git", 120.0), KeyboardInterrupt(), OSError("no git")])
 def test_a_failed_clone_deletes_the_folder_it_made(failure, base, monkeypatch):
     FakeGit(monkeypatch)
     dest = base / "new"
 
     def half_clone(args, **kwargs):
-        (dest / ".git").mkdir(parents=True)
+        (Path(args[-1]) / ".git").mkdir()
         raise failure
 
     monkeypatch.setattr(service_repo.subprocess, "run", half_clone)
     with pytest.raises(type(failure)):
         service_repo.shallow_clone("https://example.com/x/repo.git", None, dest)
     assert not dest.exists()
+    assert not list(base.rglob(".git"))
 
 
 def test_a_failed_clone_leaves_a_folder_it_did_not_make(base, monkeypatch, caplog):
-    """Two refreshes can both find a repo missing. The second must not touch the folder the first one made, not even
-    while it is still empty, because Git clones into an empty folder and clears it when that fails."""
-    git = FakeGit(monkeypatch)
+    """Another refresh published its copy before this one finished. Keep it and hide its name."""
+    FakeGit(monkeypatch)
     url, _, folder = service_repo.parse_spec(HIDDEN_SPEC)
     dest = base / folder
-
-    def second_refresh(args, **kwargs):
-        monkeypatch.setattr(service_repo.subprocess, "run", git.run)
-        assert service_repo.clone(url, "main", dest, base / "stamp") is None
-        assert service_repo.stage_service_repo(HIDDEN_SPEC, base / "other", base) is None
-        assert dest.is_dir() and not git.calls
-        return git.run(args, **kwargs)
-
-    monkeypatch.setattr(service_repo.subprocess, "run", second_refresh)
-    service_repo.shallow_clone(url, "main", dest)
-    assert dest.is_dir()
+    dest.mkdir(parents=True)
+    winner = dest / "winner"
+    winner.write_text("keep")
+    assert service_repo.clone(url, "main", dest, base / "stamp") is None
+    assert service_repo.stage_service_repo(HIDDEN_SPEC, base / "other", base) is None
+    assert winner.read_text() == "keep"
     exists = os.strerror(errno.EEXIST)
     assert caplog.messages == [
         f"failed to clone service repo (address hidden): {exists}",
@@ -677,7 +826,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
     """Both last resorts: a promotion that can't put HEAD back, and a reload that can't undo a finished one."""
     git = FakeGit(monkeypatch, service_repo.parse_spec(spec)[0])
     dest = base / service_repo.parse_spec(spec)[2]
-    dest.mkdir(parents=True)
+    (dest / ".git").mkdir(parents=True)
     staged = service_repo.StagedServiceRepo(
         spec=spec, dest=dest, path=base / ".staging-x" / dest.name, sha="1", live_head="0123abc"
     )

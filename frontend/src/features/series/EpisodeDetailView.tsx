@@ -12,11 +12,13 @@ import {
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import {
+  AvailabilityLine,
   formatDiskPills,
   offerActionLabel,
 } from '../../ui/AvailabilityParts';
 import {
   DetailPoster,
+  EmptyState,
   FailedScreen,
   Icon,
   Skeleton,
@@ -25,6 +27,7 @@ import {
   seat,
   unseatFrom,
 } from '../../ui/index';
+import { states } from './AvailableServices';
 import { EpisodeOffers, type EpisodeChoice } from './EpisodeOffers';
 import { getEpisodeTrailNode } from './SeriesHero';
 import {
@@ -93,6 +96,7 @@ function EpisodeDetailLoaded({
 }: EpisodeDetailLoadedProps) {
   const runtime = useAppRuntime();
   const { setActiveTitleLabel, goBackTo } = useNavigation();
+  const { svc } = useAppState();
   const { ask, reviewSheet } = useDownloadAsk();
   const allLiveCards = useLiveMergedRuns();
 
@@ -102,6 +106,7 @@ function EpisodeDetailLoaded({
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [busyTag, setBusyTag] = useState<string | null>(null);
+  const [upgradesRead, setUpgradesRead] = useState(!managed);
   const [offerRevision, setOfferRevision] = useState(0);
   const [downloadError, setDownloadError] = useState('');
   const [pendingOffer, setPendingOffer] = useState<EpisodeChoice | null>(null);
@@ -121,7 +126,6 @@ function EpisodeDetailLoaded({
     series,
     config: config ?? EMPTY_CONFIG,
     episodes,
-    probeIfMissing: managed,
   });
   const qtRef = useRef(qt);
   useEffect(() => {
@@ -154,16 +158,6 @@ function EpisodeDetailLoaded({
   useEffect(() => {
     fetchEpisodes();
     if (managed) {
-      void qtRef.current
-        .readListing()
-        .then(
-          (probe) => {
-            if (mountedRef.current) {
-              qtRef.current.onProbeLoaded(probe);
-            }
-          },
-          () => {},
-        );
       void runtime.http
         .request<UpgradesSeriesResponse>(`/api/upgrades?tvdb=${String(series.tvdbId)}`)
         .then(
@@ -173,7 +167,12 @@ function EpisodeDetailLoaded({
             }
           },
           () => {},
-        );
+        )
+        .finally(() => {
+          if (mountedRef.current) {
+            setUpgradesRead(true);
+          }
+        });
     }
   }, [fetchEpisodes, managed, runtime, series.tvdbId]);
 
@@ -283,6 +282,10 @@ function EpisodeDetailLoaded({
 
   const diskPills = formatDiskPills(episode.file);
   const epAvail = qt.listing.episodes.get(episode.id);
+  const savedOffers = epAvail?.services ?? [];
+  const searched = (qt.availability?.services ?? []).filter((row) => !row.excluded);
+  const blocked = searched.some((row) => row.status === 'ambiguous') ? 'needs_confirmation' : epAvail?.blocked;
+  const outcome = qt.incomplete ? 'Check incomplete' : blocked ? states[blocked] : undefined;
   const epTrail = getEpisodeTrailNode(episode, cardMap, sentIds);
   const isBusy = Boolean(epTrail) || Boolean(epAvail?.upgrade?.running);
   const isAired = aired(episode);
@@ -373,16 +376,37 @@ function EpisodeDetailLoaded({
       </section>
 
       <section data-found="" aria-labelledby="ep-found">
-        <div className="sec">
-          <h2 id="ep-found">Available On</h2>
-          {!managed ? (
-            <a className="btn sm primary" href={`#/series/${encodeURIComponent(tvdb)}/setup`}>
-              Available Services
-            </a>
-          ) : null}
-        </div>
-
         <EpisodeOffers key={String(episode.id) + '-' + String(episode.episodeFileId) + '-' + String(offerRevision)}
+          heading={(check) => (
+            <div className="sec">
+              <h2 id="ep-found">Available On</h2>
+              <span className="sec-acts">
+                {!managed ? (
+                  <a className="btn sm primary" href={`#/series/${encodeURIComponent(tvdb)}/setup`}>
+                    Available Services
+                  </a>
+                ) : null}
+                {check}
+              </span>
+            </div>
+          )}
+          saved={<>
+            {!(qt.ready && upgradesRead) && !qt.error ? (
+              <Skeleton rows={1} />
+            ) : savedOffers.length ? (
+              <AvailabilityLine list={savedOffers} disk={episode.file?.height ?? null} busy={isBusy} resolveServiceName={svc} />
+            ) : qt.ready ? (
+              outcome || !searched.length
+                ? <EmptyState icon="clock" title={outcome ?? 'Not Checked Yet'} />
+                : <EmptyState icon="tray" title="Not Found on Configured Services" />
+            ) : null}
+            {qt.error ? (
+              <p className="fnote bad" role="alert">
+                <Icon name="alert" />
+                {qt.error}
+              </p>
+            ) : null}
+          </>}
           refreshOnMount={offerRevision > 0} tvdb={series.tvdbId}
           episode={episode} upgrade={epAvail?.upgrade ?? null} onSelect={setPendingOffer}
           variant="cards" disabled={isBusy || !managed || !isAired} busyTag={busyTag} />
