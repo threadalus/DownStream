@@ -1240,6 +1240,58 @@ def test_http_context_does_not_turn_a_server_permission_failure_into_a_login_fai
     assert login_failure("HAYU through Downloader: HTTP 401: Authentication failed: Invalid token")
 
 
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "Request to remote server timed out after 120s: /api/session/create",
+        "The remote server's answer to /api/session/0b1c/titles was cut off",
+        "Could not open the session channel to https://tv.example: no answer",
+        "Server error [SESSION_NOT_FOUND]: Session not found or expired: 0b1c (ref 1a2b3c)",
+        "Server error [SESSION_NOT_FOUND]: The server is shutting down (ref 1a2b3c)",
+        "The remote session has ended",
+        "The remote session is still starting. Try again shortly. (ref 1a2b3c)",
+        "The session channel closed before the remote server was ready",
+        "The remote server at https://tv.example:8786 refused the session channel: HTTP 403",
+        "The remote server sent malformed session: another session_id",
+        "Server error [FORBIDDEN]: Server account access is required (ref 1a2b3c)",
+        "Server error [FORBIDDEN]: Session access denied (ref 1a2b3c)",
+        "Server error [FORBIDDEN]: Server licensing is not enabled for this session on this service (ref 1a2b3c)",
+        "Server error [TRACK_NOT_FOUND]: Track not found in session: v1 (ref 1a2b3c)",
+        "Server error [INVALID_INPUT]: Session authentication not complete (status: authenticating) (ref 1a2b3c)",
+        "Server error [INVALID_INPUT]: This session was not served that KID:KEY pair (ref 1a2b3c)",
+        "Server error [INVALID_INPUT]: Title not found in session: 123 (ref 1a2b3c)",
+        "Server error [INVALID_INPUT]: Auth-only sessions do not support title discovery (ref 1a2b3c)",
+        "The new remote session licenses differently from the lost one",
+    ],
+)
+def test_a_lost_session_with_a_remote_server_is_not_a_login_failure(cause):
+    from downstream.web.sync import login_failure
+
+    assert not login_failure(cause)
+    assert login_failure(f"{cause}. Please log in again")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "[INVALID_INPUT]: Invalid input: Stan request was denied (HTTP 401)",
+        "[INVALID_INPUT]: Invalid input: SBS session refresh failed with HTTP 403",
+        "[FORBIDDEN]: Service cookies expired",
+    ],
+)
+def test_a_remote_service_login_failure_survives_the_server_error_code(reason):
+    from downstream.web.sync import login_failure
+
+    assert login_failure(f"Server error {reason} (ref 1a2b3c)")
+
+
+def test_the_session_of_a_service_is_still_a_login_failure():
+    from downstream.web.sync import login_failure
+
+    assert login_failure("Server error [AUTH_FAILED]: Authentication failed: Session expired (ref 1a2b3c)")
+    assert login_failure("Server error [SERVICE_ERROR]: Your session is no longer valid")
+
+
 def test_a_run_keeps_every_track_it_saw_and_its_parts(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     ep, show = episode(111, 2, 5), {"service": "RTLP"}

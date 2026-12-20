@@ -16,10 +16,9 @@ function mergeCards(
   ];
 }
 
-export function useLiveMergedRuns(): MergedRunCard[] {
+/** Calls onCards with the downloads going on and waiting, each time either changes. */
+export function useLiveRunCards(onCards: (cards: MergedRunCard[]) => void): void {
   const runtime = useAppRuntime();
-  const { runs } = useLiveRuns();
-  const [merged, setMerged] = useState<MergedRunCard[]>(() => runs ?? []);
 
   useEffect(() => {
     let alive = true;
@@ -31,7 +30,7 @@ export function useLiveMergedRuns(): MergedRunCard[] {
 
     const emit = () => {
       if (alive) {
-        setMerged(mergeCards(streamed, waiting, left));
+        onCards(mergeCards(streamed, waiting, left));
       }
     };
 
@@ -44,11 +43,12 @@ export function useLiveMergedRuns(): MergedRunCard[] {
         }
       };
 
-      void runtime.http.request<MergedRunCard[]>('/api/runs?live=1').then(
-        (cards) => {
+      void runtime.http.request('/api/runs?live=1').then(
+        (raw) => {
           if (!alive || mine !== polls) {
             return;
           }
+          const cards = Array.isArray(raw) ? (raw as MergedRunCard[]) : [];
           const now = cards.filter((c) => Boolean(c.waiting));
           const nowIds = new Set(now.map((c) => c.id));
           left = waiting.filter((w) => !nowIds.has(w.id));
@@ -73,7 +73,10 @@ export function useLiveMergedRuns(): MergedRunCard[] {
       emit();
     });
 
-    poll();
+    // subscribe calls back at once when the stream has already spoken, and that read is enough.
+    if (polls === 0) {
+      poll();
+    }
 
     return () => {
       alive = false;
@@ -81,7 +84,12 @@ export function useLiveMergedRuns(): MergedRunCard[] {
       window.clearTimeout(timer);
       stop();
     };
-  }, [runtime]);
+  }, [runtime, onCards]);
+}
 
+export function useLiveMergedRuns(): MergedRunCard[] {
+  const { runs } = useLiveRuns();
+  const [merged, setMerged] = useState<MergedRunCard[]>(() => runs ?? []);
+  useLiveRunCards(setMerged);
   return merged;
 }

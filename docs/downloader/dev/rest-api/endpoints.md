@@ -330,6 +330,10 @@ Show the video, audio, and subtitle tracks for a title. For series, you can scop
 | `part` | int/string | no | Part index of a split episode (combined with `season` and `episode`). |
 | `profile`, `proxy`, `no_proxy`, `cdm_type`, `language`, `country` | - | no | As on `list-titles`. |
 | `credentials`, `cookies`, `cache` | - | no | As on `list-titles`. |
+| `service_params` | object | no | The service's own CLI options, as on [`POST /api/download`](#post-apidownload). It can be `{}`. |
+| `vcodec` | string / string[] | no | Video codec(s) to ask the service for, with the spellings that [`POST /api/download`](#post-apidownload) takes. Without it, the service chooses. A service that refuses the codec fails with `FILTERS_REJECTED`. Read only when the body has `service_params`. |
+| `range_` | string / string[] | no | Dynamic range(s) to ask the service for, with the spellings that `POST /api/download` takes in `range`. The default is `SDR`. Here the name ends in an underscore, and `range` is ignored. A service that refuses the range fails with `FILTERS_REJECTED`. Read only when the body has `service_params`. |
+| `range_fallback` | bool | no | With `true`, a listed range that the service can't give for the title is skipped, except `HYBRID`. SDR is added when the listed ranges give no video track, or none in a language or resolution the request asks for. The default is `false`: the first listed range that the service fails on fails the title. Only the JSON value `true` turns it on. |
 | `dl_params` | object | no | The `dl` track selection that the service reads from `ctx.parent.params`: `lang`, `v_lang`, `a_lang`, `s_lang`, `acodec`, `forced_subs` and `exact_lang`, as on [`POST /api/session/create`](remote-sessions.md#post-apisessioncreate). Some services select the manifests they fetch from these values. |
 
 When you give both `season` and `episode`, the server combines them into a `"{season}x{episode}"` selector. `part` narrows that to `"{season}x{episode}.{part}"`, one part of a [split episode](../creating-a-service.md#split-episodes). Without `part` you get every part of the episode. The server reads `part` only when you give both `season` and `episode`, and `wanted` takes precedence over all three. To scope a part by range, put it in `wanted` instead (`"S01E01.2"`).
@@ -959,7 +963,7 @@ The `409` guard is about active file I/O, not an arbitrary lock. An in-flight jo
 
 ### `POST /api/maintenance/refresh-services`
 
-git-pull every service repository configured under `directories.services` and re-import the services that changed, without a restart. `refreshed` becomes `true` when all repos updated successfully, or when you configure no repository. `deferred` lists the services that have a running or queued job: they keep their current code until that job finishes, then swap. `load_errors` lists the services whose new code failed to import; the server drops them until the next successful refresh.
+git-pull every service repository configured under `directories.services` and re-import the services that changed, without a restart. `refreshed` becomes `true` when all repos updated successfully, or when you configure no repository. `deferred` lists the services that have a running or queued job: they keep their current code until that job finishes, then swap. `load_errors` lists the services whose new code failed to import; the server drops them until the next successful refresh. `spec` is the repository's `host/owner/repo`, or `(address hidden)` when its address has a form that could hold a password elsewhere.
 
 === "Response `200`"
 
@@ -1014,6 +1018,8 @@ an alias, and your allowlist applies to it. A `--remote-only` server does not re
 - An unknown name is `400 INVALID_PARAMETERS`, a server that does not answer is
   `SERVICE_UNAVAILABLE`, a server that rejects the API key of this server is `AUTH_FAILED` (424),
   and a tag that it does not offer is `INVALID_SERVICE`.
+- A download job that fails on the remote server ends with the `error_code` and the message of that
+  server. A lost connection to it is `NETWORK_ERROR`.
 - List calls from the same API key for the same title, profile, proxy, client region and service
   options share one remote session, which closes after 120 seconds unused.
 - When the server stops, a list call that waits on the login of a new remote session, or starts one,
