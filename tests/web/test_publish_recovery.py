@@ -496,6 +496,37 @@ def test_a_resumed_runs_failed_publish_is_undone_when_its_item_was_stopped_meanw
     world.assert_nothing_left(undelivered=1)
 
 
+@pytest.mark.parametrize("worker", ["remote"], indirect=True)
+def test_another_publish_keeps_the_originals_when_the_resumed_runs_history_is_unreadable(make, monkeypatch):
+    """A resumed publish's outcome belongs to a different run from the staging folder."""
+    world = make()
+    put(world.out, OLD)
+    kill_at(world, "replace", "move-1")
+    world.boot()
+    world.batches = [job.id for job in world.sync.job_store().load()]
+    with monkeypatch.context() as patch:
+        fill_the_disk_at_the_mark(world, patch)
+        assert world.run() == "failed"
+    journal = world.journals[0]
+    before, contents = journal.read_bytes(), world.contents()
+    publisher = json.loads(before)[0]["run"]
+    assert publisher != journal.stem
+    read = world.sync.read_run_card
+
+    def unavailable(run_id, **kwargs):
+        if run_id == publisher and kwargs.get("strict"):
+            raise OSError(errno.EIO, "Cannot read publishing history")
+        return read(run_id, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.sync, "read_run_card", unavailable)
+        assert world.run(world.admit("replace", title="another")) == "failed"
+    assert "Cannot read publishing history" in world.last_cause()
+    assert journal.read_bytes() == before and world.contents() == contents
+    world.sweep()
+    assert world.contents() == OLD
+
+
 @pytest.mark.parametrize("then", ["restart", "retry"])
 @pytest.mark.parametrize("history", ["cleared", "not saved"])
 @pytest.mark.parametrize("policy", ["replace", "refuse", "keep_both"])
@@ -710,7 +741,15 @@ def test_a_retry_fails_by_name_while_the_leftover_still_cannot_be_cleared(make, 
     assert [p.read_bytes() for p in world.journals] == [journal]
 
 
-@pytest.mark.parametrize("damage", [lambda text: text[: len(text) // 2], lambda _: "", lambda _: '[{"src": "x"}]'])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: text[: len(text) // 2],
+        lambda _: "",
+        lambda _: '[{"src": "x"}]',
+        pytest.param(lambda text: json.dumps([dict(entry, run=42) for entry in json.loads(text)]), id="non-string-run"),
+    ],
+)
 def test_an_unreadable_journal_fails_the_retry_and_touches_nothing(make, monkeypatch, damage):
     world = make()
     batch = fail_rollback(world, monkeypatch, "keep_both")
