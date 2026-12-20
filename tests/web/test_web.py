@@ -11028,6 +11028,7 @@ def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path,
 
     web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "datetime", BeforeBroadcast)
+    monkeypatch.setattr(web.COORDINATOR, "now", lambda: BeforeBroadcast.now(timezone.utc))
     healthy = {"start": "2026-12-20", "time": "20:30", "every": "daily"}
     config = {
         "settings": {**web.read_config()["settings"], "timezone": "Australia/Melbourne"},
