@@ -1,4 +1,4 @@
-"""A folder that fails stat is neither a missing clone nor a removed service."""
+"""An unreadable folder is neither a missing clone nor a removed service."""
 
 from __future__ import annotations
 
@@ -91,24 +91,28 @@ def folders(request, tmp_path, monkeypatch):
                 delattr(services_pkg, tag)
 
 
-@pytest.fixture(params=[errno.EACCES, errno.EIO], ids=["denied", "io"])
-def fail_stat(request, folders, monkeypatch):
-    real_stat = os.stat
+@pytest.fixture(
+    params=[("stat", errno.EACCES), ("stat", errno.EIO), ("scandir", errno.EACCES)],
+    ids=["denied", "io", "unlistable"],
+)
+def fail_access(request, folders, monkeypatch):
+    operation, error = request.param
+    original = getattr(os, operation)
 
-    def stat(path, *args, **kwargs):
-        if path == folders.broken:
-            raise OSError(request.param, os.strerror(request.param), str(path))
-        return real_stat(path, *args, **kwargs)
+    def denied(path, *args, **kwargs):
+        if path == folders.broken or path == str(folders.broken):
+            raise OSError(error, os.strerror(error), str(path))
+        return original(path, *args, **kwargs)
 
     def fail(enabled=True):
-        monkeypatch.setattr(os, "stat", stat if enabled else real_stat)
-        return os.strerror(request.param)
+        monkeypatch.setattr(os, operation, denied if enabled else original)
+        return os.strerror(error)
 
     return fail
 
 
-def test_start_loads_the_other_sources(folders, fail_stat, caplog):
-    reason = fail_stat()
+def test_start_loads_the_other_sources(folders, fail_access, caplog):
+    reason = fail_access()
     paths, _ = services.discover_services()
     assert folders.edit not in paths
     assert folders.working / "WORKING" / "__init__.py" in paths
@@ -119,28 +123,83 @@ def test_start_loads_the_other_sources(folders, fail_stat, caplog):
     assert "local-edit" in folders.edit.read_text()
 
 
+def test_refresh_finds_a_recovered_folder_without_git_changes(folders, fail_access, monkeypatch):
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    fail_access()
+    services.SERVICES[:], services.SHADOWED[:] = services.discover_services()
+    assert "HELD" not in services.Services.get_tags()
+    fail_access(False)
+    write_service(folders.working, "HELD", "fallback")
+    repos = services.refresh_and_reload()
+    assert repos and all(repo["updated"] and not repo["changes"] for repo in repos)
+    assert services.Services.get_path("HELD") == folders.edit.parent
+    assert services.Services.get_tag("local-edit") == "HELD"
+    assert any(line.startswith("HELD:") for line in services.SHADOWED)
+
+
 @pytest.fixture
-def edited_repo(folders):
+def working_repo(folders):
     if not service_repo.binaries.Git:
         pytest.skip("git not found")
 
-    # The working repo has a tracked edit. Refresh must reset it even when the previous repo failed.
+    identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+
     def git(*args):
-        subprocess.run([service_repo.binaries.Git, "-C", folders.working, *args], check=True, capture_output=True)
+        command = [service_repo.binaries.Git, "-C", folders.working, *identity, *args]
+        subprocess.run(command, check=True, capture_output=True)
 
     git("init", "-q", "-b", "main")
     write_service(folders.working, "WORKING", "upstream")
     git("add", "WORKING/__init__.py")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+    git("commit", "-qm", "test")
     git("remote", "add", "origin", folders.working.as_uri())
     git("fetch", "origin")
     git("branch", "--set-upstream-to=origin/main")
+    return git
+
+
+@pytest.fixture
+def edited_repo(folders, working_repo):
+    # The working repo has a tracked edit. Refresh must reset it even when the previous repo failed.
     return write_service(folders.working, "WORKING", "edited")
 
 
+@pytest.mark.parametrize("folders", ["local"], indirect=True)
+@pytest.mark.parametrize("fault", ["stamp", "rev-parse", "diff"])
+def test_refresh_reloads_a_completed_reset_after_a_disk_error(folders, working_repo, fault, monkeypatch):
+    git = working_repo
+    git("checkout", "-qb", "next")
+    source = write_service(folders.working, "WORKING", "new-revision")
+    git("commit", "-qam", "update")
+    new_head = service_repo.head(folders.working)
+    git("checkout", "-q", "main")
+    git("fetch", "origin")
+    git("branch", "--set-upstream-to=origin/next")
+    assert services.reload_services(["WORKING"]) == []
+    assert services.MODULES["WORKING"].ALIASES == ("upstream",)
+
+    operation = "write_stamp" if fault == "stamp" else "_run_git"
+    original = getattr(service_repo, operation)
+    failed = False
+
+    def fail_once(*args, **kwargs):
+        nonlocal failed
+        if not failed and (fault == "stamp" or fault in args[0]) and "new-revision" in source.read_text():
+            failed = True
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service_repo, operation, fail_once)
+    [repo] = services.refresh_and_reload()
+    assert failed and service_repo.head(folders.working) == new_head
+    assert repo["changes"] == ["~WORKING"]
+    assert services.MODULES["WORKING"].ALIASES == ("new-revision",)
+    assert services.LOADED_COMMITS["WORKING"] == new_head
+
+
 @pytest.mark.parametrize("folders", ["repo"], indirect=True)
-def test_cli_refresh_continues(folders, fail_stat, caplog, edited_repo):
-    reason = fail_stat()
+def test_cli_refresh_continues(folders, fail_access, caplog, edited_repo):
+    reason = fail_access()
     caplog.set_level(logging.INFO)
     result = CliRunner().invoke(util.refresh_services)
     assert result.exit_code == 0
@@ -152,11 +211,11 @@ def test_cli_refresh_continues(folders, fail_stat, caplog, edited_repo):
 
 
 async def test_refresh_updates_the_other_repo_and_keeps_the_running_service(
-    folders, fail_stat, caplog, edited_repo, monkeypatch, aiohttp_client
+    folders, fail_access, caplog, edited_repo, monkeypatch, aiohttp_client
 ):
     assert services.reload_services(["HELD", "WORKING"]) == []
     held = services.MODULES["HELD"]
-    reason = fail_stat()
+    reason = fail_access()
 
     monkeypatch.setattr(config, "serve", {"api_secret": "admin"})
     app = web.Application()
@@ -181,30 +240,30 @@ async def test_refresh_updates_the_other_repo_and_keeps_the_running_service(
     assert "local-edit" in folders.edit.read_text()
 
 
-def test_pending_update_waits_until_the_folder_can_be_checked(folders, fail_stat):
+def test_pending_update_waits_until_the_folder_can_be_checked(folders, fail_access):
     assert services.reload_services(["HELD"]) == []
     running = services.MODULES["HELD"]
     write_service(folders.working, "HELD", "fallback")
     services.PENDING.add("HELD")
     write_service(folders.broken, "HELD", "replacement")
-    fail_stat()
+    fail_access()
     assert services.apply_pending() == []
     assert services.ensure_loaded("HELD") is running
     assert services_pkg.HELD.HELD is running
     assert services.Services.get_path("HELD") == folders.edit.parent
     assert services.PENDING == {"HELD"}
-    fail_stat(False)
+    fail_access(False)
     assert services.apply_pending() == ["HELD"]
     assert services.Services.get_tag("replacement") == "HELD"
 
 
 @pytest.mark.parametrize("light", [False, True], ids=["full", "config-only"])
-def test_reload_refuses_the_config_before_applying_it_then_recovers(folders, fail_stat, light):
+def test_reload_refuses_the_config_before_applying_it_then_recovers(folders, fail_access, light):
     assert services.reload_services(["HELD"]) == []
     running = services.MODULES["HELD"]
     directories = config.directories
     engine = EmbeddedEngine()
-    reason = fail_stat()
+    reason = fail_access()
 
     def reload():
         return asyncio.run(engine.system.reload(drain=not light, reload_services=not light))
@@ -222,7 +281,7 @@ def test_reload_refuses_the_config_before_applying_it_then_recovers(folders, fai
     assert "DownStream" in message and "try again" in message
     assert services.ensure_loaded("HELD") is running
     assert services.Services.get_path("HELD") == folders.edit.parent
-    fail_stat(False)
+    fail_access(False)
     assert reload().applied and config.services_repo_force
     assert "local-edit" in folders.edit.read_text()
 
@@ -244,31 +303,31 @@ def test_unreadable_relative_folder_is_not_mistaken_for_github_shorthand(tmp_pat
     assert candidate.directories.services == [folder, config.directories.builtin_services]
 
 
-def test_reload_without_a_config_file_keeps_the_running_service(folders, fail_stat, monkeypatch):
+def test_reload_without_a_config_file_keeps_the_running_service(folders, fail_access, monkeypatch):
     monkeypatch.setattr(config_module, "get_config_path", lambda: None)
     assert services.reload_services(["HELD"]) == []
     running = services.MODULES["HELD"]
     engine = EmbeddedEngine()
     monkeypatch.setattr(config_module, "config_load_error", "previous error")
-    reason = fail_stat()
+    reason = fail_access()
     with pytest.raises(EngineError) as refused:
         asyncio.run(engine.system.reload())
     assert config_module.config_load_error == "previous error"
     assert folders.name in str(refused.value) and reason in str(refused.value)
     assert services.ensure_loaded("HELD") is running
-    fail_stat(False)
+    fail_access(False)
     assert asyncio.run(engine.system.reload()).applied
     assert config_module.config_load_error is None
 
 
-def test_service_stays_loaded_if_access_fails_after_config_commit(folders, fail_stat, monkeypatch):
+def test_service_stays_loaded_if_access_fails_after_config_commit(folders, fail_access, monkeypatch):
     assert services.reload_services(["HELD"]) == []
     running = services.MODULES["HELD"]
     commit = service_repo.StagedServiceRepos.commit
 
     def commit_then_lose_access(staging):
         commit(staging)
-        fail_stat()
+        fail_access()
 
     monkeypatch.setattr(service_repo.StagedServiceRepos, "commit", commit_then_lose_access)
     result = asyncio.run(EmbeddedEngine().system.reload())
