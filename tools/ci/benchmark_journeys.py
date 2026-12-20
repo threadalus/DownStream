@@ -161,7 +161,7 @@ def journey_table(run_id, profile_index=1, *, scale=1):
     add("tv", "/series", "main .lib-open", "TV Shows")
     add("series", "/series/$tvdb", ".series-head .detail-meta", "Harbor Lights", 100)
     add("episodes", "/series/$tvdb/episodes", ".ep-list .ep-main", "Episode 3", 100)
-    add("episode", "/series/$tvdb/episodes/$episodeId", "[data-found] .opt24", "S01E03", 100)
+    add("episode", "/series/$tvdb/episodes/$episodeId", "[data-found] [data-check]", "S01E03", 100)
     add("series-setup", "/series/$tvdb/setup", "[data-listing]", "Harbor Lights")
     add("movies", "/movies", "main .lib-open", "Movies")
     add("movie", "/movies/$tmdb", ".detail-page [data-search]", "The Long Harbor", 100)

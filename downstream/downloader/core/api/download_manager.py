@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import threading
 import uuid
 from collections import deque
@@ -28,7 +29,14 @@ from downstream.downloader.core.authentication import AuthenticationObservation,
 from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.notifications import notify_outcome
 from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, write_atomic
-from downstream.downloader.core.utils.redact import REDACTED, URL_USERINFO_RE, redact_all, redact_path, redact_text
+from downstream.downloader.core.utils.redact import (
+    REDACTED,
+    URL_USERINFO_RE,
+    no_credentials,
+    redact_all,
+    redact_path,
+    redact_text,
+)
 
 if TYPE_CHECKING:
     from downstream.downloader.core.title_source import TitleSource
@@ -486,6 +494,9 @@ def client_sent_keys(params: dict[str, Any]) -> set[str] | None:
     return keys
 
 
+ENCODED_SECRET = re.compile(r"%(?:25)*(?:3A|3D|40)", re.IGNORECASE)  # ":", "=" or "@", encoded once or more
+
+
 def perform_download(
     job_id: str,
     service: str,
@@ -510,9 +521,10 @@ def perform_download(
     import click
 
     from downstream.downloader.commands.dl import dl
-    from downstream.downloader.core.api.errors import APIError
+    from downstream.downloader.core.api.errors import RETRYABLE, APIError, categorized, keyword_code
     from downstream.downloader.core.config import config
-    from downstream.downloader.core.remote_protocol import APIErrorCode
+    from downstream.downloader.core.remote_protocol import APIErrorCode, ClientErrorKind
+    from downstream.downloader.core.remote_service import RemoteError
     from downstream.downloader.core.services import Services
 
     log.info(f"Starting sync download for job {job_id}")
@@ -583,9 +595,29 @@ def perform_download(
         log.debug("Stdout: %s", stdout_capture.getvalue())
         raise APIError(APIErrorCode.DOWNLOAD_ERROR, f"Download failed: {exc.reason}") from exc
 
+    except RemoteError as exc:
+        # masked again once control characters, which can split a name from its secret, are gone
+        reason = no_credentials(sanitize_log(no_credentials(exc.message)))
+        # the masking can't read a percent-encoded address, header or parameter, so the whole word goes
+        reason = re.sub(r'[^\s"<>]+', lambda word: REDACTED if ENCODED_SECRET.search(word[0]) else word[0], reason)
+        if exc.kind == ClientErrorKind.AUTH:
+            # a failed login comes without a code, so its words tell another fault from a refused sign-in
+            reason = reason.removeprefix("Remote auth failed: ")
+            guess = keyword_code(reason.lower(), Exception(reason))
+            if guess not in {APIErrorCode.GEOFENCE, APIErrorCode.INVALID_PROXY, APIErrorCode.DRM_ERROR, *RETRYABLE}:
+                guess = APIErrorCode.AUTH_FAILED
+            raise categorized(guess, reason, {}) from None
+        code = APIErrorCode.DOWNLOAD_ERROR
+        if exc.kind in (ClientErrorKind.CONNECT, ClientErrorKind.TIMEOUT, ClientErrorKind.TUNNEL_CLOSED):
+            code = APIErrorCode.NETWORK_ERROR
+        with suppress(ValueError):  # not an API code
+            code = APIErrorCode(exc.kind)
+        pending = "Server error [INVALID_INPUT]: Session authentication not complete (status: authenticating)"
+        if code == APIErrorCode.INVALID_INPUT and reason.startswith(pending):
+            reason = "The remote session is still starting. Try again shortly." + reason.removeprefix(pending)
+        raise APIError(code, reason) from None  # the traceback would show the unmasked message
+
     except SystemExit as exc:
-        if getattr(exc, "kind", None) == APIErrorCode.FILTERS_REJECTED:  # the RemoteError of a relayed job
-            raise APIError(APIErrorCode.FILTERS_REJECTED, str(exc)) from exc
         if exc.code != 0:
             log.error(f"Download exited with code {exc.code}")
             log.debug("Stdout: %s", stdout_capture.getvalue())
