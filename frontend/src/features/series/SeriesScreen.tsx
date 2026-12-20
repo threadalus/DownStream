@@ -34,7 +34,7 @@ import {
   type SeriesStatusFilter,
 } from '../library/index';
 import {
-  aired,
+  due,
   asAppState,
   episodesPath,
   held,
@@ -44,9 +44,9 @@ import {
   queued,
   release,
   running,
+  seriesReleaseMs,
   soon,
   unmonitored,
-  upcoming,
   uses,
 } from './seriesHelpers';
 import type {
@@ -95,8 +95,8 @@ function seriesStatusSummary(
 ): SeriesStatusBadge {
   const managed = isManaged(config);
   const run = mine.find(running);
-  const rel = release(state, s.tvdbId, s.nextAiring);
-  const nextLabel = rel && upcoming(rel) ? soon(rel) : '';
+  const rel = release(seriesReleaseMs(s));
+  const nextLabel = rel && rel.at > new Date() ? soon(rel) : '';
   const missingCount = managed && !unmonitored(s) ? (s.missing ?? 0) : 0;
 
   if (mine.some((c) => Boolean(c.prompt))) {
@@ -384,7 +384,7 @@ export function SeriesScreen() {
               x.seasonNumber > 0 &&
               x.monitored &&
               !x.hasFile &&
-              aired(x) &&
+              due(x) &&
               !active.has(x.id),
           )
           .map((x) => x.id);
@@ -449,7 +449,7 @@ export function SeriesScreen() {
               x.seasonNumber > 0 &&
               x.monitored &&
               !x.hasFile &&
-              aired(x) &&
+              due(x) &&
               !active.has(x.id),
           )
           .map((x) => x.id);

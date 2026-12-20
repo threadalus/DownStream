@@ -256,7 +256,6 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
     return (
       <SeriesEpisodesView
         key={`episodes-${tvdb}`}
-        state={state}
         series={series}
         config={seriesConfig}
       />

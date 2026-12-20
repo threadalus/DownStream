@@ -1,10 +1,10 @@
 import type { ServiceNameResolver } from '../../ui/index';
+import { epAtMs, type CalendarEpisode } from '../schedule/scheduleHelpers';
 import {
   held,
   isManaged,
-  release,
   running,
-  upcoming,
+  seriesReleaseMs,
   uses,
 } from '../series/seriesHelpers';
 import type { AppStateData, MergedRunCard, SeriesItem } from '../series/types';
@@ -19,7 +19,14 @@ export interface HomeServiceBadge {
 export type HomeFeaturePick =
   | { readonly kind: 'ask' | 'run'; readonly series: SeriesItem; readonly card: MergedRunCard }
   | {
-      readonly kind: 'sign' | 'fail' | 'held' | 'next' | 'fallback';
+      readonly kind: 'next';
+      readonly series: SeriesItem;
+      readonly at: number;
+      readonly episode?: CalendarEpisode;
+      readonly card?: undefined;
+    }
+  | {
+      readonly kind: 'sign' | 'fail' | 'held' | 'fallback';
       readonly series: SeriesItem;
       readonly card?: undefined;
     };
@@ -122,6 +129,9 @@ export function pickHomeFeature(
   state: AppStateData | undefined,
   cards: readonly MergedRunCard[],
   byTvdb: ReadonlyMap<number, SeriesItem>,
+  calendar: readonly CalendarEpisode[] = [],
+  now = Date.now(),
+  end = Infinity,
 ): HomeFeaturePick | null {
   if (!state) {
     return null;
@@ -164,16 +174,28 @@ export function pickHomeFeature(
     }
   }
 
-  const nextSeries = state.series
-    .filter(
-      (s) =>
-        isManaged(state.config.series?.[String(s.tvdbId)]) &&
-        upcoming(release(state, s.tvdbId, s.nextAiring)),
-    )
-    .sort((a, b) => (a.nextAiring ?? '').localeCompare(b.nextAiring ?? ''))[0];
-  if (nextSeries) {
-    return { kind: 'next', series: nextSeries };
+  let next: Extract<HomeFeaturePick, { kind: 'next' }> | undefined;
+  // A cold library only knows the airing. Prefer the calendar's exact episode slots for that airing,
+  // even when the featured series is beyond the three-day preview.
+  const dated = new Set<number>();
+  for (const episode of calendar) {
+    const series = byTvdb.get(episode.tvdbId);
+    if (!series || !isManaged(state.config.series?.[String(episode.tvdbId)])) continue;
+    if (episode.monitored === false || episode.sxxeyy.startsWith('S00')) continue;
+    const at = epAtMs(episode);
+    if (episode.release && Date.parse(episode.airDateUtc ?? '') === Date.parse(series.nextAiring ?? '')) {
+      dated.add(series.tvdbId);
+    } else if (at >= end) continue;
+    if (at > now && (!next || at < next.at)) {
+      next = { kind: 'next', series, at, episode };
+    }
   }
+  for (const series of state.series) {
+    if (dated.has(series.tvdbId) || !isManaged(state.config.series?.[String(series.tvdbId)])) continue;
+    const at = seriesReleaseMs(series);
+    if (at > now && (!next || at < next.at)) next = { kind: 'next', series, at };
+  }
+  if (next) return next;
 
   const firstManaged = state.series.find((s) => isManaged(state.config.series?.[String(s.tvdbId)]));
   if (firstManaged) {

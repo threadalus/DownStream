@@ -408,14 +408,7 @@ def test_zoneless_release_time_matches_between_series_and_schedule_outside_serve
     air_iso = "2026-04-04T13:30:00Z"
     rel_iso = "2026-04-05T09:30:00Z"
 
-    def patch_state(route: Route):
-        body = route.fetch().json()
-        for s in body["series"]:
-            if s["tvdbId"] == 900001:
-                s["nextAiring"] = air_iso
-        route.fulfill(json=body)
-
-    page.route(re.compile(r"/api/state$"), patch_state)
+    server.sonarr.changed[1] = {"nextAiring": air_iso}
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Sun 05:30")
 

@@ -16,7 +16,7 @@ import {
 import { OnDiskMeta, getEpisodeTrailNode } from './SeriesHero';
 import { TrackPickerSheet } from './TrackPickerSheet';
 import {
-  aired,
+  due,
   code,
   episodesPath,
   formatEpisodeSpans,
@@ -29,7 +29,6 @@ import {
   upgradeLabel,
 } from './seriesHelpers';
 import type {
-  AppStateData,
   MergedRunCard,
   SeriesConfigEntry,
   SeriesEpisode,
@@ -39,6 +38,7 @@ import type {
   UpgradesSeriesResponse,
 } from './types';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
+import { useReleaseClock } from './useReleaseClock';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useQualityTracker } from './useQualityTracker';
 
@@ -70,12 +70,11 @@ interface EpisodeRowInfo {
 }
 
 export interface SeriesEpisodesViewProps {
-  state: AppStateData;
   series: SeriesItem;
   config: SeriesConfigEntry;
 }
 
-export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesViewProps) {
+export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProps) {
   const runtime = useAppRuntime();
   const { svc } = useAppState();
   const confirm = useConfirm();
@@ -83,6 +82,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
   const allLiveCards = useLiveMergedRuns();
 
   const [episodes, setEpisodes] = useState<SeriesEpisode[] | null>(null);
+  const now = useReleaseClock(episodes);
   const [loadError, setLoadError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
@@ -262,7 +262,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
           ? 'up'
           : e.hasFile
             ? 'disk'
-            : !aired(e)
+            : !due(e, now)
               ? 'unaired'
               : 'miss';
       const selectable = kind === 'miss' || kind === 'disk' || kind === 'up';
@@ -276,7 +276,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
       });
     }
     return map;
-  }, [episodes, qt.listing, cardMap, sentIds]);
+  }, [episodes, qt.listing, cardMap, sentIds, now]);
 
   const infosRef = useRef(infos);
   const epMapRef = useRef(epMap);
@@ -1117,9 +1117,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                       const isBusy = Boolean(info?.trail);
                       const isChecked = activeSelected.has(ep.id);
                       const dateStr = ep.airDateUtc ? day(ep.airDateUtc) : '';
-                      const epRel = ep.airDateUtc
-                        ? release(state, series.tvdbId, ep.airDateUtc)
-                        : null;
+                      const epRel = release(ep);
                       const epCodeEl = (
                         <span className="ep-code num">{ep.combined || code(ep)}</span>
                       );

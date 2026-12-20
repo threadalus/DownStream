@@ -13,6 +13,8 @@ import {
   posterHue,
   time,
 } from '../../ui/index';
+import { calendarPath, epAtMs, type CalendarEpisode } from '../schedule/scheduleHelpers';
+import { useReleaseClock } from '../series/useReleaseClock';
 import { asMoviesPayload, type MovieItem } from '../movies/movieHelpers';
 import {
   asAppState,
@@ -52,17 +54,6 @@ interface CdmPayload {
   readonly devices?: readonly CdmDeviceLike[];
 }
 
-interface CalendarItem {
-  readonly tvdbId: number;
-  readonly series: string;
-  readonly sxxeyy: string;
-  readonly title?: string;
-  readonly release?: string;
-  readonly airDateUtc?: string;
-  readonly hasFile?: boolean;
-  readonly managed?: boolean;
-}
-
 interface UpcomingPreviewItem {
   readonly key: string;
   readonly sortMs: number;
@@ -96,13 +87,12 @@ export function HomeScreen() {
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     return {
-      nowMs: now.getTime(),
       todayKey: localTodayIso(now),
       todayStartMs: todayStart.getTime(),
       endDateMs: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3).getTime(),
     };
   });
-  const { nowMs, todayKey, todayStartMs, endDateMs } = clock;
+  const { todayKey, todayStartMs, endDateMs } = clock;
 
   useEffect(() => {
     if (!peekReturnAnchor('/')) {
@@ -158,12 +148,9 @@ export function HomeScreen() {
     retry: false,
   });
 
-  const calendarQuery = useQuery<CalendarItem[]>({
+  const calendarQuery = useQuery<CalendarEpisode[]>({
     queryKey: ['home', 'calendar', todayKey],
-    queryFn: () =>
-      runtime.http.request<CalendarItem[]>(
-        `/api/calendar?start=${encodeURIComponent(todayKey)}&days=3`,
-      ),
+    queryFn: () => runtime.http.request<CalendarEpisode[]>(calendarPath(todayKey, 3)),
     staleTime: 30_000,
     retry: false,
   });
@@ -183,27 +170,25 @@ export function HomeScreen() {
 
   const serviceBadges = useMemo(() => collectHomeServices(state, svc), [state, svc]);
 
-  const feature = useMemo(() => pickHomeFeature(state, cards, byTvdb), [state, cards, byTvdb]);
-
-  const nextFeatureTvdb = feature?.kind === 'next' ? feature.series.tvdbId : null;
-  const nextFeatureSeries = feature?.kind === 'next' ? feature.series : null;
-
-  const nextEpisodeQuery = useQuery<SeriesEpisode | null>({
-    queryKey: ['home', 'next-ep', nextFeatureTvdb, nextFeatureSeries?.nextAiring ?? ''],
+  const nowMs = useReleaseClock(calendarQuery.data, state?.series);
+  const feature = pickHomeFeature(state, cards, byTvdb, calendarQuery.data, nowMs, endDateMs);
+  const next = feature?.kind === 'next' ? feature : null;
+  const nextEpisodeQuery = useQuery({
+    queryKey: ['home', 'next-ep', next?.series.tvdbId, next?.at],
     queryFn: async () => {
-      if (!state || !nextFeatureSeries || nextFeatureTvdb === null) {
-        return null;
-      }
+      if (!next) return null;
       const eps = await runtime.http.request<SeriesEpisode[]>(
-        episodesPath(nextFeatureSeries, state.config.series?.[String(nextFeatureTvdb)]),
+        episodesPath(next.series, state?.config.series?.[String(next.series.tvdbId)]),
       );
-      return nextEp(state, eps, nextFeatureTvdb) ?? null;
+      const ep = nextEp(eps);
+      return ep ? { ...ep, episodeId: ep.id, sxxeyy: code(ep) } : null;
     },
-    enabled: Boolean(state && nextFeatureSeries && nextFeatureTvdb !== null),
+    enabled: Boolean(next && !next.episode && !calendarQuery.isPending),
     staleTime: 60_000,
     refetchOnMount: false,
     retry: false,
   });
+  const nextEpData = next?.episode ?? nextEpisodeQuery.data;
 
   const fallbackMissingSum = useMemo(() => {
     if (!state) {
@@ -225,22 +210,10 @@ export function HomeScreen() {
 
   const upcomingItems = useMemo<UpcomingPreviewItem[]>(() => {
     const out: UpcomingPreviewItem[] = [];
-    const heroNextTvdb = feature?.kind === 'next' ? feature.series.tvdbId : null;
-    const heroNextCode = nextEpisodeQuery.data ? code(nextEpisodeQuery.data) : null;
-    let skippedHeroSeries = false;
-
     for (const ep of calendarQuery.data ?? []) {
-      const rawAt = ep.release || ep.airDateUtc || '';
-      const atMs = Date.parse(rawAt);
-      if (!Number.isFinite(atMs) || atMs < nowMs - 60_000 || atMs >= endDateMs) {
-        continue;
-      }
-      if (heroNextTvdb !== null && ep.tvdbId === heroNextTvdb) {
-        if (heroNextCode ? ep.sxxeyy === heroNextCode : !skippedHeroSeries) {
-          skippedHeroSeries = true;
-          continue;
-        }
-      }
+      const atMs = epAtMs(ep);
+      if (!(atMs > nowMs && atMs < endDateMs)) continue;
+      if (ep.tvdbId === next?.series.tvdbId && ep.sxxeyy === nextEpData?.sxxeyy) continue;
       const itemDay = localDayKeyFromMs(atMs);
       const isToday = itemDay === todayKey;
       const timeText = time(atMs);
@@ -305,8 +278,8 @@ export function HomeScreen() {
     calendarQuery.data,
     moviesQuery.data,
     byTvdb,
-    feature,
-    nextEpisodeQuery.data,
+    next?.series.tvdbId,
+    nextEpData?.sxxeyy,
     nowMs,
     todayKey,
     todayStartMs,
@@ -351,8 +324,7 @@ export function HomeScreen() {
     const cfg = state.config.series?.[String(series.tvdbId)];
     const backdrop = series.fanart || series.poster;
     const signKey = kind === 'sign' ? signInKeyForSeries(state, series) : '';
-    const rel = kind === 'next' ? release(state, series.tvdbId, series.nextAiring) : null;
-    const nextEpData = nextEpisodeQuery.data;
+    const rel = kind === 'next' ? release(nextEpData ?? feature.at) : null;
 
     let kicker: string;
     let subline: string;
@@ -393,14 +365,14 @@ export function HomeScreen() {
     } else if (kind === 'next') {
       kicker = rel ? `Upcoming · ${soon(rel)}` : 'Upcoming episode';
       subline = nextEpData
-        ? [epLine(code(nextEpData), nextEpData.title), cfg?.service ? svc(cfg.service) : '']
+        ? [epLine(nextEpData.sxxeyy, nextEpData.title), cfg?.service ? svc(cfg.service) : '']
             .filter(Boolean)
             .join(' · ')
         : cfg?.service
           ? svc(cfg.service)
           : series.network || '';
-      if (nextEpData) {
-        targetPath = `/series/${String(series.tvdbId)}/episodes/${String(nextEpData.id)}`;
+      if (nextEpData?.episodeId != null) {
+        targetPath = `/series/${String(series.tvdbId)}/episodes/${String(nextEpData.episodeId)}`;
         targetHash = `#${targetPath}`;
         ctaLabel = 'View episode';
       } else {

@@ -1,71 +1,47 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-// The server's release_slot is checked against the same cases, in tests/web/test_melbourne_dst.py.
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import cases from '../../../../tests/web/fixtures/release_moments.json';
-import { release } from './seriesHelpers';
-import type { AppStateData, SeriesConfigEntry } from './types';
-
-const TVDB = 900001;
-
-function moment(show: SeriesConfigEntry, airs: string, timezone?: string) {
-  const state: AppStateData = {
-    config: {
-      versions: {},
-      settings: timezone ? { timezone } : {},
-      series: { [String(TVDB)]: show },
-    },
-    series: [],
-    services: [],
-    service_names: {},
-    authentication: {},
-    health: {},
-    network_services: {},
-  };
-  return release(state, TVDB, new Date(airs).toISOString());
-}
-
-// `shown` is on the browser's clock
-function expectMoment(rel: ReturnType<typeof moment>, shown: string) {
-  expect(rel?.at.toISOString()).toBe(new Date(shown).toISOString());
-  expect(rel?.date).toEqual(new Date(`${shown.slice(0, 10)}T00:00`));
-  expect(rel?.time).toBe(shown.slice(11, 16));
-}
+import { due, nextEp, release } from './seriesHelpers';
 
 describe('release', () => {
-  beforeEach(() => {
-    vi.stubEnv('TZ', 'Australia/Melbourne');
-  });
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  // out: null is the server's "no release slot", so the page shows the airing itself
-  it.each(cases)('shows the server moment: $name', ({ show, airs, out }) => {
-    expectMoment(moment(show, airs, 'Australia/Melbourne'), out ?? airs);
+  // The same cases check the server's release_slot in tests/web/test_melbourne_dst.py.
+  it.each(cases)('shows the server moment: $name', ({ airs, out }) => {
+    vi.stubEnv('TZ', 'Australia/Melbourne');
+    const shown = out ?? airs;
+    const rel = release({ airDateUtc: airs, release: out });
+    expect(rel?.at.toISOString()).toBe(new Date(shown).toISOString());
+    expect(rel?.date).toEqual(new Date(`${shown.slice(0, 10)}T00:00`));
+    expect(rel?.time).toBe(shown.slice(11, 16));
   });
 
-  // browserClock: an episode the schedule doesn't date, off the broadcast's time; without the server's zone, only its day moves
-  it.each(cases)('shows the moment on the browser clock alone: $name', ({ show, airs, out, browserClock }) => {
-    expectMoment(moment(show, airs), browserClock ?? out ?? airs);
+  it('shows the second occurrence of a repeated hour on the browser clock', () => {
+    vi.stubEnv('TZ', 'America/New_York');
+    const rel = release({ release: '2026-11-01T17:30+11:00' });
+    expect(rel?.time).toBe('01:30');
+    expect(rel?.at.getTimezoneOffset()).toBe(300);
   });
 
-  const broadcast = { start: '2026-07-13', time: '21:00' }; // in Melbourne, as the server has it
-  const airs = '2026-07-13T21:00+10:00';
-  it.each([
-    { name: 'no offset', tz: 'UTC', show: { broadcast }, airs, shown: '2026-07-13T11:00+00:00' },
-    { name: 'offset 1', tz: 'UTC', show: { release_day: 1, broadcast }, airs, shown: '2026-07-14T11:00+00:00' },
-    { name: 'offset -1', tz: 'UTC', show: { release_day: -1, broadcast }, airs, shown: '2026-07-12T11:00+00:00' },
-    { name: 'no offset', tz: 'America/New_York', show: { broadcast }, airs, shown: '2026-07-13T07:00-04:00' },
-    { name: 'offset 1', tz: 'America/New_York', show: { release_day: 1, broadcast }, airs, shown: '2026-07-14T07:00-04:00' },
-    {
-      name: 'no offset, the second time its clocks show 01:30',
-      tz: 'America/New_York',
-      show: { broadcast: { start: '2026-11-01', time: '17:30' } },
-      airs: '2026-11-01T17:30+11:00',
-      shown: '2026-11-01T01:30-05:00',
-    },
-  ])('moves only the day of a broadcast without a usable saved zone, browser on $tz: $name', (c) => {
-    vi.stubEnv('TZ', c.tz);
-    expectMoment(moment(c.show, c.airs), c.shown);
-    expectMoment(moment(c.show, c.airs, 'Nowhere/Town'), c.shown);
+  it('uses the release boundary in either direction and keeps undated episodes out of Missing', () => {
+    const now = Date.parse('2026-07-14T11:00:00Z');
+    for (const airDateUtc of ['2026-07-13T11:00:00Z', '2026-07-15T11:00:00Z']) {
+      const episode = { airDateUtc, release: '2026-07-14T21:00:00+10:00' };
+      expect(due(episode, now - 1)).toBe(false);
+      expect(due(episode, now)).toBe(true);
+    }
+    expect(due({ airDateUtc: null }, now)).toBe(false);
+    expect(due({ airDateUtc: '2026-07-14T11:00:00Z' }, now)).toBe(true);
+  });
+
+  it('picks the next episode by instant even across a clock change', () => {
+    const ep = { title: '', seasonNumber: 1, monitored: true, hasFile: false };
+    const eps = [
+      { ...ep, id: 1, episodeNumber: 1, airDateUtc: '2026-04-04T10:00Z', release: '2026-04-05T02:15+10:00' },
+      { ...ep, id: 2, episodeNumber: 2, airDateUtc: '2026-04-04T11:00Z', release: '2026-04-05T02:30+11:00' },
+    ];
+    expect(nextEp(eps, Date.parse('2026-04-04T15:00Z'))?.id).toBe(2);
+    expect(nextEp(eps, Date.parse('2026-04-04T15:30Z'))?.id).toBe(1);
   });
 });

@@ -18,6 +18,7 @@ import { useDownloadAsk } from '../series/useDownloadAsk';
 import {
   buildIssueSummary,
   buildWeekBuckets,
+  calendarPath,
   dayHeading,
   epAtMs,
   firstNonEmptyDayIndex,
@@ -39,7 +40,6 @@ import {
   type ScheduleViewMode,
 } from './scheduleHelpers';
 
-const EARLY = 14;
 const FINALE: Record<string, string> = {
   season: 'Season finale',
   series: 'Series finale',
@@ -180,9 +180,7 @@ export function ScheduleScreen() {
       setError('');
 
       void Promise.all([
-        runtime.http.request<CalendarEpisode[]>(
-          `/api/calendar?start=${shiftLocalDayKey(targetStart, -2)}&days=${String(10 + EARLY)}`,
-        ),
+        runtime.http.request<CalendarEpisode[]>(calendarPath(targetStart, 7)),
         runtime.http.request<SchedulePayload>('/api/schedule'),
       ]).then(
         ([cal, sch]) => {
