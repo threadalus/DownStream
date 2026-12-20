@@ -43,7 +43,7 @@ export function listingIdentity(
   occurrence: number,
 ) {
   const savedIndex = saved.findIndex((item) => sameListing(item, row));
-  if (savedIndex >= 0) return 'saved:' + String(savedIndex);
+  if (savedIndex >= 0 && occurrence === 0) return 'saved:' + String(savedIndex);
   if (row.listing_id) return 'listing:' + row.listing_id + ':occurrence:' + String(occurrence);
   return 'occurrence:' + String(occurrence);
 }

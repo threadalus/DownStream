@@ -223,7 +223,20 @@ describe('Listing corrections', () => {
     ).not.toBe(
       listingRowKey({ ...base, listing_id: 'same' }, listingIdentity({ ...base, listing_id: 'same' }, [], 1)),
     );
-    expect(listingIdentity(base, [{ service: 'ATVP', title: 'Severance' }], 3)).toBe('saved:0');
+    const saved = [{ service: 'ATVP', title: 'Severance' }];
+    const refreshed = { ...base, listing_id: 'subscription' };
+    const beforeRefresh = listingIdentity(base, saved, 0);
+    const afterRefresh = listingIdentity(refreshed, saved, 0);
+    expect(afterRefresh).toBe('saved:0');
+    expect(listingRowKey(base, beforeRefresh)).toBe(
+      listingRowKey(refreshed, afterRefresh),
+    );
+    expect(
+      listingRowKey(
+        refreshed,
+        listingIdentity(refreshed, saved, 1),
+      ),
+    ).not.toBe(listingRowKey(base, beforeRefresh));
     expect(listingRowKey({ ...base, display_service: 'ITUNES' })).toBe(
       listingRowKey({ ...base, catalog: 'itunes', listing_id: 'itunes' }),
     );
