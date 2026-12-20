@@ -1,4 +1,5 @@
 """A batch whose episodes need several settings groups runs them one after another, and keeps its slot throughout (#251).
+Once its last worker has ended, it holds no slot and no place in a line (#655).
 
 Every test steps the real launchers, ``run_sync`` and ``main`` through the handoff with events: a group that has
 ``arrived`` joined the one before it and has not registered yet, which is when the batch used to lose its slot.
@@ -526,3 +527,233 @@ def test_a_chain_keeps_the_retry_priority_and_shows_the_group_that_runs(groups):
         groups.finish[i].set()
     groups.join()
     groups.assert_over()
+
+
+# ---- A batch with no workers left (#655) ----
+
+
+class Download:
+    """Another batch's download in ``server``'s line: ``waiting`` (if it has to) -> ``got_it`` -> ``leave``."""
+
+    def __init__(self, groups, name, *, server="", kind="manual"):
+        self.waiting, self.got_it, self.leave = (threading.Event() for _ in range(3))
+        coord = groups.coord
+
+        def run():
+            with coord.download_slot(
+                server,
+                job=name,
+                batch=name,
+                kind=kind,
+                limit_provider=lambda: 1,
+                on_wait=lambda _limit: self.waiting.set(),
+            ):
+                self.got_it.set()
+                self.leave.wait(WAIT)
+            coord.release_slot(name)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def in_line(self):
+        assert self.waiting.wait(WAIT)
+        assert not self.got_it.is_set()
+        return self
+
+    def gets_in(self):
+        assert self.got_it.wait(WAIT)
+        return self
+
+
+def lend_at_the_end(groups, audio):
+    """Run an audio batch that lends its slot to a retry as its last download ends. Returns the retry, downloading."""
+    groups.audio = audio
+    last = max(audio)
+    for i in audio:
+        if i != last:
+            groups.finish[i].set()
+    groups.resume_audio(dict.fromkeys(audio, "fr"))
+    assert groups.running[last].wait(WAIT)
+    retry = groups.lent_to = Download(groups, "retry", kind="retry").in_line()
+    groups.finish[last].set()
+    retry.gets_in()
+    groups.join()
+    return retry
+
+
+@pytest.mark.parametrize("ends, state", [("asked", "waiting"), ("added", "completed")])
+def test_an_ended_batch_holds_nobody_up_once_it_lent_its_slot(groups, ends, state):
+    retry = lend_at_the_end(groups, {1: "added", 2: ends})
+    assert groups.coord.job_store().get_job(BATCH).state == state  # waiting: its question is still open
+    later = Download(groups, "later").in_line()  # the retry still downloads
+    retry.leave.set()
+    later.gets_in().leave.set()
+
+
+@pytest.mark.parametrize("choice", ["add", "whole"])
+def test_answering_the_question_queues_the_batch_again_before_later_ones(groups, choice):
+    retry = lend_at_the_end(groups, {1: "added", 2: "asked"})
+    holder = Download(groups, "holder").in_line()
+    retry.leave.set()
+    holder.gets_in()
+    later = Download(groups, "later").in_line()
+
+    groups.audio[2] = "added"
+    groups.running[2].clear()
+    groups.finish[2].clear()
+    groups.enter[2].set()
+    in_line, waiting_for_slot = threading.Event(), groups.coord.waiting_for_slot
+
+    def watched(job, *args, **kwargs):
+        wait = waiting_for_slot(job, *args, **kwargs)
+        if job == BATCH and wait[0]:
+            in_line.set()
+        return wait
+
+    groups.monkeypatch.setattr(groups.coord, "waiting_for_slot", watched)
+
+    async def body():
+        return {"choice": choice}
+
+    app = {"_coordinator": groups.coord}
+    request = SimpleNamespace(app=app, match_info={"episode_id": "2"}, json=body)
+    assert asyncio.run(groups.web.confirm_audio(request)).status == 200
+    assert in_line.wait(WAIT)
+    holder.leave.set()
+    assert groups.running[2].wait(WAIT)
+    assert not later.got_it.is_set()
+    groups.finish[2].set()
+    later.gets_in().leave.set()
+    groups.join()
+    assert groups.coord.job_store().get_job(BATCH).state == "completed"
+
+
+@pytest.mark.parametrize("scope", ["queue", "batch"])
+def test_a_batch_that_ended_paused_holds_nobody_up_once_resumed(groups, scope):
+    def paused_as_it_ends(*args):
+        outcome = groups.try_add_audio(*args)
+        if outcome == "asked":
+            groups.lent_to.gets_in()  # a paused queue would hold it too
+            pause(groups, scope, True)
+        return outcome
+
+    groups.monkeypatch.setattr(groups.web, "try_add_audio", paused_as_it_ends)
+    retry = lend_at_the_end(groups, {1: "added", 2: "asked"})
+    assert groups.coord.is_paused(BATCH)
+    pause(groups, scope, False)
+    assert BATCH in groups.coord.job_order  # its turn, for when the question is answered
+    retry.leave.set()
+    Download(groups, "later").gets_in().leave.set()
+
+
+def test_a_fallback_that_never_registers_holds_nobody_up(groups):
+    groups.fails_before[1] = RuntimeError("Sonarr is down")
+    groups.enter[1].set()
+    lend_at_the_end(groups, {1: "fallback", 2: "asked"}).leave.set()
+    Download(groups, "later").gets_in().leave.set()
+
+
+def unreadable_once_it_ends(groups, unregister, *, recovers):
+    """Make the job store fail as ``unregister`` starts, for one read or for good."""
+    store = groups.coord.job_store()
+    get_job, real = store.get_job, getattr(groups.coord, unregister)
+    reads = []
+
+    def refuse(job_id):
+        reads.append(job_id)
+        if recovers and len(reads) > 1:
+            return get_job(job_id)
+        raise jobs.JobStoreError("Cannot load job store")
+
+    def ends(*args, **kwargs):
+        groups.monkeypatch.setattr(store, "get_job", refuse)
+        return real(*args, **kwargs)
+
+    groups.monkeypatch.setattr(groups.coord, unregister, ends)
+    return reads
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@both_chains
+@pytest.mark.parametrize("recovers", [True, False])
+@pytest.mark.parametrize("raises", [True, False])
+def test_the_slot_comes_back_when_the_job_store_cannot_be_read(groups, launch, recovers, raises):
+    if raises:
+        groups.crashes[1] = RuntimeError("boom")
+    reads = unreadable_once_it_ends(groups, "unregister_batch_worker", recovers=recovers)
+    getattr(groups, launch)([1])
+    groups.let(1)
+    groups.join()
+    assert reads
+    groups.assert_over()
+    Download(groups, "later").gets_in().leave.set()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_direct_download_gives_its_slot_back_when_the_job_store_cannot_be_read(groups, tmp_path):
+    direct = jobs.DirectDownloadRequest("RTLP", "film", (jobs.DirectItemRequest("a", None, "A"),))
+    groups.coord.job_store().admit(direct.to_normalized_request(tmp_path), job_id=BATCH)
+
+    def run_direct_child(job, child):
+        groups.download(groups.coord, BATCH, 1)
+        groups.coord.job_store().complete_child(job.id, child.id)
+
+    groups.finish[1].set()
+    groups.monkeypatch.setattr(groups.web.sonarr_sync, "run_direct_child", run_direct_child)
+    reads = unreadable_once_it_ends(groups, "unregister_direct_worker", recovers=False)
+    groups.web.sonarr_sync.start_direct_worker(BATCH, coordinator=groups.coord).join(WAIT)
+    assert reads
+    groups.assert_over()
+
+
+def test_a_batch_whose_state_cannot_be_read_keeps_its_turn(groups):
+    worker = {"episodes": [], "stubs": {}, "closed": True}
+    groups.coord.register_batch_worker(BATCH, worker)
+    number = groups.coord.job_order[BATCH]
+    unreadable_once_it_ends(groups, "unregister_batch_worker", recovers=False)
+    with pytest.raises(jobs.JobStoreError):
+        groups.coord.unregister_batch_worker(BATCH, worker)
+    assert groups.coord.job_order[BATCH] == number
+
+
+def test_a_batch_that_lent_slots_on_two_servers_leaves_both_lines(groups):
+    """Two workers of one batch, such as a retry beside its batch, each lend the slot of another server."""
+    coord = groups.coord
+    coord.job_store().admit(groups.request([[1]])[1], job_id=BATCH)  # work left: the batch keeps its number
+    workers = [{"episodes": [], "stubs": {}, "closed": True} for _ in range(2)]
+    for worker in workers:
+        coord.register_batch_worker(BATCH, worker)
+    steps = {name: threading.Event() for name in ("on a", "leave a", "in b's line", "on b", "leave b")}
+
+    def download(server):
+        with coord.download_slot(
+            server,
+            job=BATCH,
+            batch=BATCH,
+            limit_provider=lambda: 1,
+            on_wait=lambda _limit: steps["in b's line"].set(),
+        ):
+            steps[f"on {server}"].set()
+            assert steps[f"leave {server}"].wait(WAIT)
+
+    threads = {server: threading.Thread(target=download, args=(server,), daemon=True) for server in "ab"}
+    holder = Download(groups, "holder", server="b").gets_in()
+    threads["b"].start()
+    assert steps["in b's line"].wait(WAIT)
+    threads["a"].start()
+    assert steps["on a"].wait(WAIT)
+    retry_a = Download(groups, "retry a", server="a", kind="retry").in_line()
+    steps["leave a"].set()
+    retry_a.gets_in()
+    holder.leave.set()
+    assert steps["on b"].wait(WAIT)
+    retry_b = Download(groups, "retry b", server="b", kind="retry").in_line()
+    steps["leave b"].set()
+    retry_b.gets_in().leave.set()
+    threads["a"].join(WAIT)
+    threads["b"].join(WAIT)
+    download("b")  # the next episode takes the place kept on b, and the one on a is left
+    for worker in workers:
+        coord.unregister_batch_worker(BATCH, worker)
+    retry_a.leave.set()
+    for server in "ab":
+        Download(groups, f"later {server}", server=server).gets_in().leave.set()
