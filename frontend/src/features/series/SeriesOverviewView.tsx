@@ -439,7 +439,8 @@ export function SeriesOverviewView({
     const routeKey = `/series/${String(series.tvdbId)}`;
     const anchor = peekReturnAnchor(routeKey);
     // Without an episode, it is a saved search, which goBackTo needs.
-    if (!anchor?.focusSelector) {
+    const selector = anchor?.focusSelector;
+    if (!selector) {
       return;
     }
     consumeReturnAnchor(routeKey);
@@ -451,26 +452,28 @@ export function SeriesOverviewView({
     if (!root || !container || movedOnRef.current) {
       return;
     }
-    container.scrollTop = anchor.scrollTop;
-    const view = container.getBoundingClientRect();
-    const inView = (link: HTMLElement) => {
-      const box = link.getBoundingClientRect();
-      return box.top >= view.top && box.bottom <= view.bottom;
-    };
-    const target =
-      root.querySelector<HTMLElement>(anchor.focusSelector) ??
-      [...root.querySelectorAll<HTMLElement>('[data-ep-link]')].find(inView);
-    if (!target) {
-      return;
-    }
-    if (!inView(target)) {
-      target.scrollIntoView({ block: 'nearest' });
-    }
-    queueMicrotask(() => {
-      if (target.isConnected) {
-        target.focus({ preventScroll: true });
+    // The upgrade button and service listings can move the episodes after their first layout.
+    const observer = new ResizeObserver(() => {
+      if (movedOnRef.current) {
+        observer.disconnect();
+        return;
       }
+      container.scrollTop = anchor.scrollTop;
+      const view = container.getBoundingClientRect();
+      const inView = (link: HTMLElement) => {
+        const box = link.getBoundingClientRect();
+        return box.top >= view.top && box.bottom <= view.bottom;
+      };
+      const target =
+        root.querySelector<HTMLElement>(selector) ??
+        [...root.querySelectorAll<HTMLElement>('[data-ep-link]')].find(inView);
+      if (target && !inView(target)) {
+        target.scrollIntoView({ block: 'nearest' });
+      }
+      target?.focus({ preventScroll: true });
     });
+    observer.observe(root);
+    return () => { observer.disconnect(); };
   }, [episodes, focusServices, movedOnRef, saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor, series.tvdbId]);
 
   const bySeason = useMemo(() => {
