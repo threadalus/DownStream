@@ -597,6 +597,33 @@ async def test_movie_request_rejects_connection_changed_before_shelf_read(db, tm
         await server.movie_list(request)
 
 
+def test_cached_releases_advance_the_series_tile_and_missing_count(db, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from downstream.web import episode_cache
+    from downstream.web import web as server
+
+    coord = server._coordinator()
+    monkeypatch.setattr(coord, "local_timezone", lambda: ZoneInfo("Australia/Melbourne"))
+    config = {"series": {2: {"managed": True, "release_time": "21:00", "release_day": 1, "release_gap": 45}}}
+    series = [{"tvdbId": 2, "id": 3, "nextAiring": None, "missing": 2}]
+    cache = episode_cache.Episodes(db, None)
+    key = cache.key(coord.sonarr_target(), 3)
+    air = "2026-07-13T09:30:00Z"
+    rows = [{"id": n, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": air, "monitored": True} for n in (1, 2)]
+    db.set_cache_entry(episode_cache.ROWS, key, rows)
+    for now, missing, upcoming in [
+        ("2026-07-14T10:59:59Z", 0, "2026-07-14T11:00:00Z"),
+        ("2026-07-14T11:00:00Z", 1, "2026-07-14T11:45:00Z"),
+        ("2026-07-14T11:45:00Z", 2, None),
+    ]:
+        monkeypatch.setattr(coord, "now", lambda now=now: datetime.fromisoformat(now))
+        row = server.series_releases(series, config, cache)[0]
+        assert (row["missing"], row["nextRelease"], row["nextAiring"]) == (missing, upcoming, air if upcoming else None)
+    assert db.get_cache_entry(episode_cache.ROWS, key) == rows
+
+
 async def test_failed_schedule_keeps_custom_airing_but_refreshes_titles(db, tmp_path, monkeypatch):
     import requests
 
@@ -605,7 +632,7 @@ async def test_failed_schedule_keeps_custom_airing_but_refreshes_titles(db, tmp_
     coord = server._coordinator()
     monkeypatch.setattr(server, "sonarr_series", lambda: [{"tvdbId": 1, "nextAiring": "default"}])
     monkeypatch.setattr(server, "_read_config_readonly", lambda coord: {})
-    monkeypatch.setattr(server, "broadcast_next", lambda *args: {1: "custom"})
+    monkeypatch.setattr(server, "broadcast_next", lambda *args: {1: {"nextAiring": "custom", "nextRelease": "later"}})
     shelf = catalogue.Shelf(db, "tv", lambda: "one", lambda: server._tv_catalogue(coord), artwork.Artwork(tmp_path))
     assert (await shelf.read())["series"][0]["nextAiring"] == "custom"
 
@@ -615,11 +642,11 @@ async def test_failed_schedule_keeps_custom_airing_but_refreshes_titles(db, tmp_
     monkeypatch.setattr(server, "broadcast_next", offline)
     monkeypatch.setattr(server, "sonarr_series", lambda: [{"tvdbId": 1, "title": "new", "nextAiring": "default"}])
     row = (await shelf.read(refresh=True))["series"][0]
-    assert (row["title"], row["nextAiring"]) == ("new", "custom")
+    assert (row["title"], row["nextAiring"], row["nextRelease"]) == ("new", "custom", "later")
     db.close()
     restored = catalogue.Shelf(db, "tv", lambda: "one", lambda: server._tv_catalogue(coord), artwork.Artwork(tmp_path))
     row = (await restored.read(refresh=True))["series"][0]
-    assert (row["title"], row["nextAiring"]) == ("new", "custom")
+    assert (row["title"], row["nextAiring"], row["nextRelease"]) == ("new", "custom", "later")
 
 
 @pytest.mark.parametrize("restore", [False, True])

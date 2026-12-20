@@ -126,7 +126,8 @@ class Shelf:
                 data["schedule"] = overrides
                 for row in data["series"]:
                     if str(row["tvdbId"]) in overrides:
-                        row["nextAiring"] = overrides[str(row["tvdbId"])]
+                        summary = overrides[str(row["tvdbId"])]
+                        row.update(summary if isinstance(summary, dict) else {"nextAiring": summary})
             record = {"source": source, "data": data}
             if record != self.current or self._pending_save:
                 await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)

@@ -10956,27 +10956,26 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
 
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", sonarr_get)
 
+    def next_airings(config, now):
+        return {tvdb: row["nextAiring"] for tvdb, row in web.broadcast_next(config, now).items()}
+
     # the tile: the special keeps Sonarr's date, the schedule's evenings the rest; once that passed, the next evening
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {
-        2: "2026-12-16T09:00:00Z"
-    }
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 17, tzinfo=timezone.utc)) == {
+    assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {2: "2026-12-16T09:00:00Z"}
+    assert next_airings(web.read_config(), datetime(2026, 12, 17, tzinfo=timezone.utc)) == {
         2: "2026-12-20T09:30:00Z"
     }  # Sonarr's nextAiring would say Friday 18th
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 28, tzinfo=timezone.utc)) == {2: None}
+    assert next_airings(web.read_config(), datetime(2026, 12, 28, tzinfo=timezone.utc)) == {2: None}
     # aired 20:30 on the 20th but out at 22:00 (11:00Z): still next until it is out, then the next evening
     out_later = {**config, "series": {**config["series"], 2: {**config["series"][2], "release_time": "22:00"}}}
-    assert web.broadcast_next(config, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
-    assert web.broadcast_next(out_later, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-20T09:30:00Z"}
-    assert web.broadcast_next(out_later, datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)) == {
-        2: "2026-12-27T09:30:00Z"
-    }
+    assert next_airings(config, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
+    assert next_airings(out_later, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-20T09:30:00Z"}
+    assert next_airings(out_later, datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
 
     # out at 09:00 but airing at 20:00 daily: at noon on the 20th, S01E01 (airs 09:00Z) is out, so S01E02 is next
     daily = {"start": "2026-12-20", "time": "20:00", "every": "daily"}
     out_first = {**config, "series": {2: {"service": "NINE", "broadcast": daily, "release_time": "09:00"}}}
-    assert web.broadcast_next(out_first, datetime(2026, 12, 20, 1, tzinfo=timezone.utc)) == {2: "2026-12-21T09:00:00Z"}
-    assert web.broadcast_next(out_first, datetime(2026, 12, 19, 21, tzinfo=timezone.utc)) == {2: "2026-12-20T09:00:00Z"}
+    assert next_airings(out_first, datetime(2026, 12, 20, 1, tzinfo=timezone.utc)) == {2: "2026-12-21T09:00:00Z"}
+    assert next_airings(out_first, datetime(2026, 12, 19, 21, tzinfo=timezone.utc)) == {2: "2026-12-20T09:00:00Z"}
 
     def unreadable():  # a plan typed into config.yaml by hand that nobody can read, beside one that reads
         web.write_config(
@@ -11012,9 +11011,7 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
     # the unreadable plan: Sonarr's dates for its series, no 500; the other's schedule still dates it
     assert [e["airDateUtc"] for e in unread] == [e["airDateUtc"] for e in episodes["3"]]
     assert [e["airDateUtc"] for e in read] == ["2026-12-20T09:30:00Z"]
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {
-        4: "2026-12-20T09:30:00Z"
-    }
+    assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {4: "2026-12-20T09:30:00Z"}
 
 
 def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path, monkeypatch):

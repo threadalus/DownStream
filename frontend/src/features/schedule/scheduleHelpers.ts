@@ -2,6 +2,8 @@ export type ScheduleViewMode = 'day' | 'week';
 export type ReleaseFilter = 'all' | 'tv' | 'movies' | 'changes';
 
 export interface CalendarEpisode {
+  episodeId?: number;
+  monitored?: boolean;
   tvdbId: number;
   series: string;
   sxxeyy: string;
@@ -83,7 +85,12 @@ export function dayDiff(dayKey: string, todayKey: string): number {
   return Math.round((a - b) / 86_400_000);
 }
 
-export function epAtMs(ep: { release?: string; airDateUtc?: string }): number {
+export function calendarPath(firstDay: string, days: number): string {
+  // Sonarr selects by air date. Allow two days for late releases, fourteen for early ones and a day for time zones.
+  return `/api/calendar?start=${shiftLocalDayKey(firstDay, -2)}&days=${String(days + 2 + 14 + 1)}`;
+}
+
+export function epAtMs(ep: { release?: string | null; airDateUtc?: string | null }): number {
   return Date.parse(ep.release || ep.airDateUtc || '');
 }
 

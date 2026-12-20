@@ -5069,11 +5069,40 @@ def release_zone(show: dict) -> ZoneInfo:
     return ZoneInfo(name) if name in release_zones() else current_coordinator().local_timezone()
 
 
+class ReleaseSchedule:
+    """One series' broadcast slots and episode order, reusable when a page already has the episodes."""
+
+    def __init__(self, show: dict, episodes: list[dict]):
+        self.episodes = episodes
+        self.planned = broadcast_slots(show, episodes)
+        self.by_evening: dict[date, list[tuple[int, int]]] | None = None
+
+    def rank(self, ep: dict, zone: ZoneInfo, local_tz: ZoneInfo) -> int:
+        if zone is local_tz and ep.get("id") in self.planned:
+            return self.planned[ep["id"]][1]
+
+        def evening(e):
+            if slot := self.planned.get(e.get("id")):
+                return slot[0] if zone is local_tz else slot[2].astimezone(zone).date()
+            return e.get("airDateUtc") and parse_time(e["airDateUtc"]).astimezone(zone).date()
+
+        if self.by_evening is None:
+            self.by_evening = {}
+            for e in self.episodes:
+                if e.get("seasonNumber", 0) > 0 and (day := evening(e)):
+                    self.by_evening.setdefault(day, []).append((e["seasonNumber"], e["episodeNumber"]))
+            for numbers in self.by_evening.values():
+                numbers.sort()
+        number = (ep.get("seasonNumber", 0), ep.get("episodeNumber", 0))
+        return bisect.bisect_left(self.by_evening.get(evening(ep), []), number)
+
+
 def release_slot(
     show: dict,
     ep: dict,
     *,
     coordinator: JobCoordinator | None = None,
+    schedule: ReleaseSchedule | None = None,
 ) -> datetime | None:
     """When the service publishes this episode: the series' release time on the day it airs, in
     local time (a 00:01 release of a Monday 21:00 episode is Monday 00:01), the day after with
@@ -5083,12 +5112,11 @@ def release_slot(
     if not ep.get("airDateUtc") or not (release_time(show) or day < 0):
         return None
     hour, minute = map(int, (release_time(show) or "00:00").split(":"))
-    target_kw = {"coordinator": coordinator} if coordinator is not None else {}
-    scheduled = (
-        broadcast_slots(show, series_episodes(ep["seriesId"], **target_kw)).get(ep.get("id"))
-        if show.get("broadcast") and ep.get("seriesId")
-        else None
-    )
+    gap = int(show.get("release_gap") or (show.get("broadcast") or {}).get("gap") or 0)
+    if schedule is None and ep.get("seriesId") and (show.get("broadcast") or gap):
+        target_kw = {"coordinator": coordinator} if coordinator is not None else {}
+        schedule = ReleaseSchedule(show, series_episodes(ep["seriesId"], **target_kw))
+    scheduled = schedule.planned.get(ep.get("id")) if schedule else None
     local_tz = current_coordinator(coordinator).local_timezone()
     # its own time on its zone's clock, the day it (by its broadcast, if it has one) airs there; without its own time,
     # a broadcast's time and midnight stay local
@@ -5099,44 +5127,10 @@ def release_slot(
         else (scheduled[2] if scheduled else parse_time(ep["airDateUtc"])).astimezone(zone).date()
     ) + timedelta(days=day)
     slot = datetime.combine(aired, datetime.min.time(), zone).replace(hour=hour, minute=minute)
-    gap = int(show.get("release_gap") or (show.get("broadcast") or {}).get("gap") or 0)  # its own, else its broadcast's
     if gap:  # minutes that pass, also across a clock change: counted in UTC
-        rank = evening_rank(show, ep, zone, **target_kw)
+        rank = schedule.rank(ep, zone, local_tz) if schedule else 0
         slot = slot.astimezone(timezone.utc) + timedelta(minutes=gap * rank)
     return slot.astimezone(local_tz)
-
-
-def evening_rank(
-    show: dict,
-    ep: dict,
-    zone: ZoneInfo | None = None,
-    *,
-    coordinator: JobCoordinator | None = None,
-) -> int:
-    """How many episodes of its series air the same evening before it (by the series' own schedule, else Sonarr's
-    dates, on `zone`'s calendar, else the local one): with `release_gap`, a service that puts each one out after its
-    airing gets them that far apart. A schedule's evening is local: abroad, its episodes are dated on that calendar too."""
-    if not ep.get("seriesId"):
-        return 0
-    se_kw = {"coordinator": coordinator} if coordinator is not None else {}
-    episodes = series_episodes(ep["seriesId"], **se_kw)
-    planned = broadcast_slots(show, episodes)
-    local_tz = current_coordinator(coordinator).local_timezone()
-    abroad = zone is not None and zone is not local_tz
-    if ep.get("id") in planned and not abroad:
-        return planned[ep["id"]][1]
-    on = zone or local_tz
-    evening = lambda e: (
-        (planned[e["id"]][2].astimezone(on).date() if abroad else planned[e["id"]][0])
-        if e["id"] in planned
-        else (e.get("airDateUtc") and parse_time(e["airDateUtc"]).astimezone(on).date())
-    )
-    mine, number = evening(ep), (ep.get("seasonNumber", 0), ep.get("episodeNumber", 0))
-    return sum(
-        1
-        for e in episodes
-        if e.get("seasonNumber", 0) > 0 and (e["seasonNumber"], e["episodeNumber"]) < number and evening(e) == mine
-    )
 
 
 def early_episodes(

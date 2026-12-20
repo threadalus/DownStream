@@ -1277,6 +1277,64 @@ def test_a_series_says_when_sonarr_lists_no_episodes_or_none_has_aired(downstrea
     expect(page.locator('[data-episode-row="5101"]')).not_to_contain_text("Missing")
 
 
+@MELBOURNE
+def test_home_features_the_actual_release_beyond_the_three_day_list(downstream, tmp_path, page, monkeypatch):
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(release_time="23:30", release_gap=240)
+    # The release watch can read the evening as soon as the server starts.
+    air = "2026-10-03T09:30:00Z"
+    rows = [ep(1, n, air, seriesId=1, monitored=n == 2) for n in (1, 2)]
+    monkeypatch.setattr("beta_harness.episodes", lambda sid: rows if sid == 1 else [])
+    server = signed_in(downstream, tmp_path, page, config)
+    now = datetime(2026, 9, 30, 10, tzinfo=MEL)
+    monkeypatch.setattr(server.web.COORDINATOR, "now", lambda: now.astimezone(timezone.utc))
+    page.clock.set_fixed_time(now)
+    server.sonarr.changed[1] = {"nextAiring": air}
+    with page.expect_response(re.compile(r"/api/calendar\?")) as result:
+        page.goto(f"{server.url}/#/")
+    assert [(e["episodeId"], e["release"]) for e in result.value.json()] == [
+        (5101, "2026-10-03T23:30:00+10:00"),
+        (5102, "2026-10-04T04:30:00+11:00"),
+    ]
+    hero = page.locator("[data-home-hero]")
+    expect(hero).to_contain_text("S01E02 · Episode 2")
+    expect(hero).to_contain_text("Upcoming · Sun 04:30")
+    expect(page.locator(".home-upcoming-time")).to_have_count(0)
+
+
+@MELBOURNE
+def test_second_release_after_the_clock_change_agrees_on_every_screen(downstream, tmp_path, page, monkeypatch):
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001]["broadcast"] = {
+        "from": "S01E04",
+        "start": "2026-10-03",
+        "time": "23:30",
+        "per_evening": 2,
+        "gap": 240,
+    }
+    server = signed_in(downstream, tmp_path, page, config)
+    now = datetime(2026, 10, 4, 4, 0, tzinfo=MEL)
+    monkeypatch.setattr(server.web.COORDINATOR, "now", lambda: now.astimezone(timezone.utc))
+    page.clock.install(time=now)
+    page.goto(f"{server.url}/#/schedule")
+    expect(page.locator(".sched-item", has_text="S01E05").locator("time")).to_have_text("4:30 am")
+    page.goto(f"{server.url}/#/")
+    expect(page.locator("[data-home-hero]")).to_contain_text("Upcoming · Today 04:30")
+    expect(page.locator("[data-home-hero]")).to_contain_text("S01E05")
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator('.lib-tile[data-item-key="900001"]')).to_contain_text("Today 04:30")
+    page.goto(f"{server.url}/#/series/900001")
+    expect(page.locator('[data-episode-row="1005"]')).to_contain_text("Sun 4 Oct · 04:30")
+    page.goto(f"{server.url}/#/series/900001/episodes")
+    expect(page.locator('[data-ep="1005"] .ep-pill')).to_have_text("Sun 4 Oct · 04:30")
+    page.goto(f"{server.url}/#/series/900001/episodes/1005")
+    expect(page.locator(".detail-pill")).to_have_text("Sun 4 Oct · 04:30")
+    page.clock.fast_forward("30:00")
+    expect(page.locator(".detail-pill")).to_have_text("Missing")
+
+
 @pytest.mark.browser_context_args(timezone_id="UTC")
 @pytest.mark.parametrize("days", [1, -1])
 def test_missing_follows_release_across_series_pages(downstream, tmp_path, page, monkeypatch, days):
@@ -1285,6 +1343,7 @@ def test_missing_follows_release_across_series_pages(downstream, tmp_path, page,
     server = signed_in(downstream, tmp_path, page, config)
     release = NOW.replace(hour=12, minute=0, second=0) + timedelta(days=2)
     server.sonarr.added.append(ep(1, 6, iso(release - timedelta(days=days)), seriesId=1, id=1006))
+    replace(page, "ui/download", 429, "Test queue is full")
     for now, missing in [(release - timedelta(seconds=1), False), (release, True)]:
         page.clock.set_fixed_time(now)
         monkeypatch.setattr(server.web.COORDINATOR, "now", lambda: now)
@@ -1303,7 +1362,6 @@ def test_missing_follows_release_across_series_pages(downstream, tmp_path, page,
 
         page.goto(f"{server.url}/#/series")
         page.get_by_role("button", name="Choose download options for Harbor Lights").click()
-        replace(page, "ui/download", 429, "Test queue is full")
         with page.expect_request(re.compile(r"/api/ui/download$")) as asked:
             page.get_by_role("button", name=f"Download {count} missing episodes").click()
         assert asked.value.post_data_json["episodeIds"] == ([1003, 1004, 1006] if missing else [1003, 1004])
@@ -1316,7 +1374,7 @@ def test_home_orders_yesterdays_airings_by_release(downstream, tmp_path, page, m
     config["series"][900002] = {"service": "ATVP", "title": SERIES[1][3]}
     server = signed_in(downstream, tmp_path, page, config)
     today = NOW.replace(hour=10, minute=0, second=0) + timedelta(days=2)
-    page.clock.set_fixed_time(today + timedelta(seconds=10))
+    page.clock.install(time=today + timedelta(seconds=10))
     monkeypatch.setattr(server.web.COORDINATOR, "now", lambda: today + timedelta(seconds=10))
     for sid, number, when in [
         (1, 6, today - timedelta(days=1)),
@@ -1328,6 +1386,8 @@ def test_home_orders_yesterdays_airings_by_release(downstream, tmp_path, page, m
         server.sonarr.added.append(ep(1, number, iso(when), seriesId=sid, id=sid * 1000 + number))
     server.sonarr.changed[1] = {"nextAiring": iso(today + timedelta(days=5))}
     server.sonarr.changed[2] = {"nextAiring": iso(today + timedelta(minutes=30))}
+    requests = []
+    page.on("request", lambda req: requests.append(req.url))
     page.goto(f"{server.url}/#/")
     hero = page.locator("[data-home-hero]")
     expect(hero).to_contain_text("The Long Field")
@@ -1338,12 +1398,13 @@ def test_home_orders_yesterdays_airings_by_release(downstream, tmp_path, page, m
     expect(page.locator(".home-upcoming-sub")).to_have_text(
         ["S01E07 · Episode 7", "S01E07 · Episode 7", "S01E08 · Episode 8"]
     )
-    page.clock.set_fixed_time(today + timedelta(minutes=30))
-    page.reload()
+    page.clock.fast_forward("29:50")
     expect(hero).to_contain_text("Harbor Lights")
     expect(hero).to_contain_text("Upcoming · Today 11:00")
     expect(hero).to_contain_text("S01E07")
     expect(page.locator(".home-upcoming-time")).to_have_text(["11:30", "12:00"])
+    assert sum("/api/calendar?" in url for url in requests) == 1
+    assert not any(re.search(r"/api/series/\d+/episodes", url) for url in requests)
 
 
 @MELBOURNE
@@ -1352,7 +1413,7 @@ def test_a_release_time_already_gone_is_not_coming_up(downstream, tmp_path, page
     config["series"][900001].update(release_day=-2, release_time="21:00")  # out two days before it airs
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(NOW)
-    changed(page, "state", airing(iso(NOW + timedelta(days=1))))  # it airs tomorrow: out yesterday
+    server.sonarr.changed[1] = {"nextAiring": iso(NOW + timedelta(days=1))}  # it airs tomorrow: out yesterday
     page.goto(f"{server.url}/#/series")
     tile = page.locator('.lib-tile[data-item-key="900001"]')
     expect(tile).to_contain_text("Apple TV+")
@@ -1367,7 +1428,7 @@ def test_a_release_time_abroad_is_shown_on_this_browser_clock(downstream, tmp_pa
     config["series"][900001].update(release_time="06:00", release_zone="Europe/Paris")
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(datetime(2026, 1, 13, 10, tzinfo=MEL))
-    changed(page, "state", airing("2026-01-13T20:00:00Z"))  # 21:00 in Paris on the 13th, 07:00 the 14th here
+    server.sonarr.changed[1] = {"nextAiring": "2026-01-13T20:00:00Z"}  # 21:00 in Paris, 07:00 the 14th here
     page.goto(f"{server.url}/#/series")
     # 06:00 in Paris on the 13th is 16:00 here that day, not 06:00 on the 14th
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Today 16:00")
@@ -1380,7 +1441,7 @@ def test_a_release_zone_this_browser_cannot_read_is_shown_on_local_time(downstre
     config["series"][900001].update(release_time="06:00", release_zone="Factory")  # typed into config.yaml by hand
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(datetime(NOW.year, 12, 31, 10, tzinfo=MEL))
-    changed(page, "state", airing(f"{NOW.year + 1}-01-01T09:00:00Z"))
+    server.sonarr.changed[1] = {"nextAiring": f"{NOW.year + 1}-01-01T09:00:00Z"}
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Tomorrow 06:00")
 
@@ -2217,7 +2278,7 @@ def test_a_learned_release_time_answered_after_its_zone_changed_is_not_applied(d
 def test_tomorrow_is_tomorrow_across_the_new_year(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     page.clock.set_fixed_time(datetime(NOW.year, 12, 31, 10, tzinfo=MEL))
-    changed(page, "state", airing(f"{NOW.year + 1}-01-01T09:00:00Z"))
+    server.sonarr.changed[1] = {"nextAiring": f"{NOW.year + 1}-01-01T09:00:00Z"}
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Tomorrow 20:00")
 

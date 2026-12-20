@@ -63,6 +63,25 @@ describe('homeHelpers', () => {
     expect(pickHomeFeature(state, [], new Map([[2, series]]))).toBeNull();
   });
 
+  it('features the first release even if it airs last', () => {
+    const later = makeSeries(1, 'Later', {
+      nextAiring: '2026-07-13T10:00Z',
+      nextRelease: '2026-07-14T11:00Z',
+    });
+    const first = makeSeries(2, 'First', {
+      nextAiring: '2026-07-15T10:00Z',
+      nextRelease: '2026-07-14T10:00Z',
+    });
+    const state = makeState({
+      series: [later, first],
+      config: { versions: {}, series: { '1': { managed: true }, '2': { managed: true } } },
+    });
+    const byTvdb = new Map(state.series.map((series) => [series.tvdbId, series]));
+    const now = Date.parse('2026-07-14T10:00Z');
+    expect(pickHomeFeature(state, [], byTvdb, [], now - 1)?.series).toBe(first);
+    expect(pickHomeFeature(state, [], byTvdb, [], now)?.series).toBe(later);
+  });
+
   it('prioritizes hero feature in order: prompt -> sign-in -> failing -> active -> next -> fallback', () => {
     const futureIso = new Date(Date.now() + 86_400_000).toISOString();
     const s1 = makeSeries(1, 'Severance', { nextAiring: futureIso });

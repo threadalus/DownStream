@@ -468,7 +468,14 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
                 if get(path) != (data / path.lstrip("/")).read_bytes():
                     raise ValueError("Wrong artwork response")
         for sid in (1, 2, len(shows)):
-            if get(f"/api/series/{sid}/episodes") != by_series[sid]:
+            expected = by_series[sid]
+            if sid == 1:  # Harbor Lights releases two days before airing at 21:00 Melbourne time.
+                expected = []
+                for row in by_series[sid]:
+                    day = datetime.fromisoformat(row["airDateUtc"]).astimezone(ZONE) - timedelta(days=2)
+                    release = day.replace(hour=21, minute=0, second=0, microsecond=0)
+                    expected.append({**row, "release": release.isoformat()})
+            if get(f"/api/series/{sid}/episodes") != expected:
                 raise ValueError("Wrong episode response")
 
     # Preserve ages and spacing while excluding the wall-clock origin and temporary paths.
