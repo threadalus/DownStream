@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import socket
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,10 +23,12 @@ from langcodes import Language
 
 from tests.downloader.remote.sessions import stub_service_build
 from tests.downloader.remote.unit.test_tunnel import private_ca, wait_until
+from downstream.downloader.commands import dl as dl_module
 from downstream.downloader.core import console as console_module
 from downstream.downloader.core import remote_channel, remote_service
-from downstream.downloader.core.api import auth_policy, http, session_store
+from downstream.downloader.core.api import auth_policy, download_manager, http, session_store
 from downstream.downloader.core.api.auth_policy import api_key_authentication
+from downstream.downloader.core.api.errors import APIError, categorize_exception
 from downstream.downloader.core.api.input_bridge import InputBridge
 from downstream.downloader.core.api.routes import cors_middleware, no_5xx_middleware, setup_routes
 from downstream.downloader.core.services import Services
@@ -40,9 +43,10 @@ from downstream.downloader.core.remote_protocol import (
     SESSION_ROUTE,
     APIErrorCode,
     ClientErrorKind,
+    coded,
 )
 from downstream.downloader.core.remote_service import RemoteError, RemoteService, start_tunnel
-from downstream.downloader.core.service import Service
+from downstream.downloader.core.service import FiltersRejected, Service
 from downstream.downloader.core.session import RnetSession, record_requests
 from downstream.downloader.core.title_source import TitleSource
 from downstream.downloader.core.titles.movie import Movie, Movies
@@ -343,6 +347,83 @@ def test_a_qr_code_to_approve_reaches_the_client_with_its_approval(
     assert payload not in caplog.text
     assert [p.plain for p in printed if hasattr(p, "plain")] == [qr_text(payload).plain]
     assert shown == [ApprovalNotice("Scan the EXAMPLE code", qr=payload), None]
+
+
+def relayed_job(url: str, monkeypatch: pytest.MonkeyPatch) -> APIError:
+    """The error of a download job that a serve relays to the remote server at *url*."""
+
+    class FakeDl:
+        cli = dl_module.dl.cli
+
+        def __init__(self, ctx: click.Context, **_: Any) -> None:
+            pass
+
+        def result(self, service: RemoteService, **_: Any) -> None:
+            print("──── Example 1 ────")
+            try:
+                service.authenticate()
+                service.get_titles()
+            finally:
+                service.close()
+
+    monkeypatch.setattr(dl_module, "dl", FakeDl)
+    monkeypatch.setattr(config, "remote_services", {"stand-in": {"url": url, "api_key": KEY}})
+    monkeypatch.setattr(remote_service, "remote_service_list", lambda name: [])
+    with pytest.raises(APIError) as raised:
+        download_manager.perform_download("job", "EXAMPLE", "example-1", {"remote": "stand-in", "no_proxy": True})
+    return raised.value
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        coded(ValueError("Sign in to EXAMPLE again"), APIErrorCode.AUTH_FAILED),
+        coded(ValueError("Only viewers in OTHER can watch"), APIErrorCode.GEOFENCE),
+        ConnectionError("Connection reset by peer"),
+        coded(ValueError("The device is revoked"), APIErrorCode.DRM_ERROR),
+        FiltersRejected("SDR only"),
+    ],
+    ids=["sign-in", "region", "network", "drm", "filters"],
+)
+def test_a_relayed_job_ends_with_the_code_and_message_of_the_same_local_failure(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(stub: StubService) -> None:
+        raise error
+
+    StubService.hooks["titles"] = fail
+    monkeypatch.setattr(StubService, "authenticate", lambda self, cookies, credential: None)
+    relayed, local = relayed_job(server.url, monkeypatch), categorize_exception(error)
+    assert relayed.error_code is local.error_code
+    assert local.message in relayed.message
+
+
+@pytest.mark.parametrize(
+    ("reason", "code", "message"),
+    [
+        ("wrong code", APIErrorCode.AUTH_FAILED, "Authentication failed: wrong code"),
+        ("Not in your region", APIErrorCode.GEOFENCE, "Content not available in your region: Not in your region"),
+        ("Connection reset", APIErrorCode.NETWORK_ERROR, "Network error occurred: Connection reset"),
+    ],
+)
+def test_a_relayed_job_names_why_the_remote_login_failed(
+    server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, reason: str, code: APIErrorCode, message: str
+) -> None:
+    def authenticate(self: StubService, cookies: Any, credential: Any) -> None:
+        raise ValueError(reason)
+
+    monkeypatch.setattr(StubService, "authenticate", authenticate)
+    relayed = relayed_job(server.url, monkeypatch)
+    assert (relayed.error_code, relayed.message) == (code, message)
+
+
+def test_a_relayed_job_whose_remote_server_is_down_ends_as_a_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    with socket.socket() as closed:  # bound and never listening, so the port refuses
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}"
+        relayed = relayed_job(url, monkeypatch)
+    assert relayed.error_code is APIErrorCode.NETWORK_ERROR
+    assert relayed.message == f"Could not connect to remote server at {url}"
 
 
 class Origin(BaseHTTPRequestHandler):

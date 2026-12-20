@@ -1018,6 +1018,8 @@ an alias, and your allowlist applies to it. A `--remote-only` server does not re
 - An unknown name is `400 INVALID_PARAMETERS`, a server that does not answer is
   `SERVICE_UNAVAILABLE`, a server that rejects the API key of this server is `AUTH_FAILED` (424),
   and a tag that it does not offer is `INVALID_SERVICE`.
+- A download job that fails on the remote server ends with the `error_code` and the message of that
+  server. A lost connection to it is `NETWORK_ERROR`.
 - List calls from the same API key for the same title, profile, proxy, client region and service
   options share one remote session, which closes after 120 seconds unused.
 - When the server stops, a list call that waits on the login of a new remote session, or starts one,

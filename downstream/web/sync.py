@@ -4465,10 +4465,23 @@ LOGIN = re.compile(
 FILES_REFUSED = re.compile(r"download worker failed.*\b40[13]\b", re.IGNORECASE | re.DOTALL)
 
 
+# DownStream's own session with a remote server and what that server lets it do: neither is the login to the service
+REMOTE_SESSION = re.compile(
+    r"/api/session\S*|remote session|session channel(?:: HTTP 40[13])?|malformed session: another session_id|"
+    r"Server error \[FORBIDDEN\](?:: (?:Session access denied|Server licensing is not enabled for this session on this service))?|"
+    r"Server error \[TRACK_NOT_FOUND\]: Track not found in session|"
+    r"Server error \[INVALID_INPUT\]: (?:Session authentication not complete \(status: authenticating\)|"
+    r"This session was not served|"
+    r"Title not found in session|Auth-only sessions do not support title discovery)|"
+    r"\[SESSION_NOT_FOUND\](?:: Session not found or expired)?",
+    re.IGNORECASE,
+)
+
+
 def login_failure(cause: str) -> bool:
-    """A service-login failure, ignoring HTTP context added to an otherwise specific server reason."""
+    """A service-login failure, ignoring the HTTP context and the remote session that a server reason names."""
     reason = re.sub(r"^[^:\n]+: HTTP 40[13]:\s*", "", cause, flags=re.IGNORECASE)
-    return bool(LOGIN.search(reason))
+    return bool(LOGIN.search(REMOTE_SESSION.sub("", reason)))
 
 
 # Subtitles asked for (--s-lang) that the episode lacks: Downloader stops ("fr not found in tracks", "… in subtitle
