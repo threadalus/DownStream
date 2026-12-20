@@ -140,6 +140,7 @@ class JobStatus(Enum):
 OWNER_ONLY_FIELDS = frozenset({"approval", "authentication"})
 # Statuses a job can never leave; such jobs are safe to remove or retry.
 TERMINAL_STATUSES = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
+TERMINAL_EVENTS = frozenset(status.value for status in TERMINAL_STATUSES)
 
 
 OTHER_LOOP_LIMIT = 30.0
@@ -236,7 +237,8 @@ class DownloadJob(JobProgress):
 
     # Guards against writing the same job to the persistent history file twice.
     history_recorded: bool = False
-    # Guards against a second terminal event, when a shutdown and the job's own worker both end it.
+    # Shutdown and the job's own worker can finish it on different threads.
+    _terminal_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     terminal_published: bool = False
 
     redacted: tuple[tuple, dict[str, str | None]] | None = field(default=None, repr=False, compare=False)
@@ -924,37 +926,42 @@ class DownloadQueueManager:
         if not queues:
             del self._subscribers[job_id]
 
-    def publish(self, job: DownloadJob, event: str) -> None:
-        """Fan an event carrying the job's full detail dict out to every listener; the dashboard gets no approval."""
+    def publish(self, job: DownloadJob, event: str) -> bool:
+        """Send an event to the dashboard and job listeners, unless the stream has already ended."""
         data = job.to_dict(include_full_details=True)
-        bus.publish("job", {"event": event, **dashboard_job_view(data)})
-        queues = self._subscribers.get(job.job_id)
-        if not queues:
-            return
         payload = {"event": event, "data": data}
-        for queue in queues:
-            put_latest(queue, payload)
+        # Prepare the event before taking the lock. Only the in-memory delivery and stream close must be indivisible.
+        with job._terminal_lock:
+            if job.terminal_published:
+                return False
+            bus.publish("job", {"event": event, **dashboard_job_view(data)})
+            for queue in self._subscribers.get(job.job_id, []):
+                put_latest(queue, payload)
+            if event in TERMINAL_EVENTS:
+                for queue in self._subscribers.pop(job.job_id, []):
+                    put_latest(queue, None)
+                job.terminal_published = True
+        return True
 
     def publish_terminal(self, job: DownloadJob) -> bool:
         """Publish a job's final state, close every listener's event stream, then apply staged service reloads.
 
         False, and nothing more, when the job's final state is already out.
         """
-        with self._history_lock:
-            if job.terminal_published:
-                return False
-            job.terminal_published = True
-        self.publish(job, job.status.value)
-        for queue in self._subscribers.pop(job.job_id, []):
-            put_latest(queue, None)
+        if not self.publish(job, job.status.value):
+            return False
         self._prune_retained_jobs(exclude_job_id=job.job_id)
         self.schedule_pending_reload()
         return True
 
     async def _finalize_job(self, job: DownloadJob) -> None:
         """Record an ended job and publish its terminal event; a second call for the same job adds neither."""
-        job.completed_time = job.completed_time or datetime.now()
-        finalize_job_authentication(job)
+        completed_time = datetime.now()
+        with job._terminal_lock:
+            if job.terminal_published:
+                return
+            job.completed_time = job.completed_time or completed_time
+            finalize_job_authentication(job)
         await asyncio.to_thread(self._write_history, _HistoryWrite(job))
         if not self.publish_terminal(job):
             return
@@ -1193,8 +1200,10 @@ class DownloadQueueManager:
                 try:
                     await download_task
                 except asyncio.CancelledError:
-                    job.status = JobStatus.CANCELLED
-                    log.info(f"Job {job.job_id} was cancelled")
+                    # A stopped loop can resume with a cancelled worker after its download already ended.
+                    if job.status not in TERMINAL_STATUSES:
+                        job.status = JobStatus.CANCELLED
+                        log.info(f"Job {job.job_id} was cancelled")
                     if (worker := asyncio.current_task()) is not None and worker.cancelling():
                         raise
                 except Exception as e:

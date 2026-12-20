@@ -226,6 +226,8 @@ def downloads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Downl
     made = Downloads(monkeypatch, tmp_path / "api_history.jsonl")
     yield made
     for worker in made.processes:
+        if worker.returncode is not None:
+            continue
         with suppress(ProcessLookupError):
             os.killpg(worker.process.pid, signal.SIGKILL)
         with suppress(ChildProcessError):
@@ -342,7 +344,7 @@ def test_shutdown_finishes_a_job_while_its_owner_is_finishing_it(downloads: Down
     try:
         assert manager.cancel_job(job.job_id)
         assert paused.wait(LIMIT)
-        shut_down(manager)
+        within(lambda: asyncio.run(manager.shutdown()), limit=2)  # before the paused owner can release itself
         downloads.assert_recorded_once(job)
         terminal = stream.get_nowait()
         assert terminal["event"] == "cancelled"

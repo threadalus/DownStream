@@ -310,6 +310,8 @@ class WorkerProcess:
         self.lock_fd = lock_fd
         self._output: asyncio.Task[tuple[bytes, bytes]] | None = None
         self._progress_stat: FileStamp | None = None
+        self._exit_lock = threading.Lock()
+        self._group_killed = False
         self._returncode: int | None = None  # the code of an exit that _collect_exit took from the worker's loop
 
     @classmethod
@@ -399,12 +401,19 @@ class WorkerProcess:
         return True
 
     def terminate(self) -> bool:
-        """Ask the worker and the tools it runs to stop; False when none of them is left."""
-        return self._signal(signal.SIGTERM)
+        """Ask a live worker and its tools to stop."""
+        with self._exit_lock:
+            if self._group_killed or self.returncode is not None:
+                return False
+            return self._signal(signal.SIGTERM)
 
     def kill(self) -> None:
-        """Kill the worker and the tools it runs, a tool that ignored SIGTERM too."""
-        self._signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+        """Kill the group once, even if only a tool that ignored SIGTERM is left."""
+        with self._exit_lock:
+            if self._group_killed:
+                return
+            self._signal(getattr(signal, "SIGKILL", signal.SIGTERM))
+            self._group_killed = True  # the group id can now belong to another program
 
     def _signal(self, sig: int) -> bool:
         """Send ``sig`` to the worker and the native tools it runs, such as mp4decrypt and mkvmerge.
@@ -430,8 +439,6 @@ class WorkerProcess:
     async def reap(self, grace: float = 5) -> None:
         """Wait up to ``grace`` seconds for a signalled worker to finish its cleanup, then kill what is left of its
         group."""
-        if self._returncode is not None:
-            return  # a shutdown on another loop has ended this worker, so its pid can belong to another program
         current = asyncio.get_running_loop()
         owner = self._output.get_loop() if self._output is not None else current
         # not process.wait(): before Python 3.14 a wait begun before the exit also waits for the worker's pipes,
@@ -440,10 +447,14 @@ class WorkerProcess:
         while self.returncode is None and time.monotonic() < deadline:
             if not owner.is_running():
                 self._collect_exit()
+                if self.returncode is not None:
+                    break
             await asyncio.sleep(EXIT_POLL)
         if self.returncode is None:
             log.warning(f"Worker process for job {self.job_id} did not exit, killing")
         self.kill()
+        if self._returncode is not None:
+            return  # another loop collected the exit, so the owner's wait may never finish
         if owner is current:
             await self.process.wait()
             return
@@ -457,14 +468,17 @@ class WorkerProcess:
 
     def _collect_exit(self) -> None:
         """Take the worker's exit from the system when its own loop does not, or it stays a zombie."""
-        try:
-            pid, status = os.waitpid(self.process.pid, os.WNOHANG)
-        except ChildProcessError:
-            # asyncio took the exit, but its loop never ran to pass the code on: 255 is its own code for that
-            self._returncode = 255
-        else:
-            if pid:
-                self._returncode = os.waitstatus_to_exitcode(status)
+        with self._exit_lock:
+            if self.returncode is not None:
+                return
+            try:
+                pid, status = os.waitpid(self.process.pid, os.WNOHANG)
+            except ChildProcessError:
+                # asyncio took the exit, but its loop never ran to pass the code on: 255 is its own code for that
+                self._returncode = 255
+            else:
+                if pid:
+                    self._returncode = os.waitstatus_to_exitcode(status)
 
     async def result(self) -> WorkerResult | None:
         """The result the worker wrote; None when the file is missing, empty or not a result."""
