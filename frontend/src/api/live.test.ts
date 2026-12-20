@@ -123,6 +123,30 @@ describe('session-scoped live SSE and counts controller', () => {
     live.dispose();
   });
 
+  it('ignores a busy reply from the previous session after signing in again', async () => {
+    const unavailable = {
+      running: 0, queued: 0, approvals: [], authentication: [],
+      remote_sign_in_error: 'Offline', inbox_error: 'Unavailable',
+    };
+    const session = createSessionController({ fetchImpl: () => Promise.resolve(jsonResponse(unavailable)) });
+    // Simulate a reply already past the HTTP abort check when the session changes.
+    let finish!: (response: unknown) => void;
+    const delayed = new Promise((resolve) => { finish = resolve; });
+    vi.spyOn(session.http, 'request').mockReturnValueOnce(delayed);
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    const old = live.askBusy();
+    session.enterSignIn();
+    session.enterApp();
+    finish({
+      running: 0, queued: 0, audio_questions: 2, approvals: [{ service: 'STAN', message: 'Old' }],
+      authentication: [{ service: 'STAN', observation: { state: 'renewing' } }],
+    });
+    await old;
+    expect(await live.askBusy()).toEqual(unavailable);
+    live.dispose();
+  });
+
   it('keeps the newest remote activity when an older busy request finishes last', async () => {
     let finish!: (response: Response) => void;
     const delayed = new Promise<Response>((resolve) => { finish = resolve; });

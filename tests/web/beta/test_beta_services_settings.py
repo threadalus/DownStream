@@ -210,7 +210,10 @@ def test_services_keeps_remote_approvals_and_progress_across_failed_reads(downst
     expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
     expect(apple.get_by_text("Sign-in waiting for you")).to_be_visible()
     expect(disney.get_by_text("Signing in")).to_be_visible()
-    busy = NO_SIGN_INS
+    busy = {
+        **NO_SIGN_INS,
+        "authentication": [{"service": "DSNP", "observation": {"state": "authenticated"}}],
+    }
     revisit()
     expect(page.get_by_text(REMOTE_ERROR)).to_have_count(0)
     expect(apple.get_by_text("Sign-in waiting for you")).to_have_count(0)
