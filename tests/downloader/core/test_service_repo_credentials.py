@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import random
+import re
 import shutil
 import string
 import subprocess
@@ -28,6 +29,7 @@ from downstream.downloader.core.config import config
 
 HOST = "example.com/x/repo"
 FOLDER = "example.com__x__repo"
+LOOPBACK_PORT_9 = re.compile(r"127\.0\.0\.1(?::| port )9\b")
 
 
 @pytest.mark.parametrize(
@@ -429,9 +431,23 @@ def test_real_git_failures(url, name, base, tmp_path, caplog):
     assert len(lines) == 4
     for line in lines:
         assert f"service repo {name}" in line
-        assert ("127.0.0.1 port 9" in line) == (name != "(address hidden)")
+        assert bool(LOOPBACK_PORT_9.search(line)) == (name != "(address hidden)")
     for secret in ("someuser", "madeup", "madetoken"):
         assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "line, found",
+    [
+        ("Failed to connect to 127.0.0.1 port 9: Connection refused", True),
+        ("Failed to connect to 127.0.0.1:9 after 0 ms: Could not connect to server", True),
+        ("Failed to connect to 127.0.0.1:90 after 0 ms: Could not connect to server", False),
+        ("failed to clone service repo (address hidden)", False),
+    ],
+)
+def test_loopback_port_matches_old_and_new_curl(line, found):
+    """Older curl says "127.0.0.1 port 9" and newer curl "127.0.0.1:9"; both name the address."""
+    assert bool(LOOPBACK_PORT_9.search(line)) == found
 
 
 def test_git_text_is_hidden_when_another_remote_or_the_folder_is_unusual(base, monkeypatch, caplog):
