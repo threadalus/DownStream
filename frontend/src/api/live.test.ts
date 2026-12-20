@@ -123,6 +123,48 @@ describe('session-scoped live SSE and counts controller', () => {
     live.dispose();
   });
 
+  it('keeps the newest remote activity when an older busy request finishes last', async () => {
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [], audio_questions: 0 };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(idle))
+      .mockResolvedValueOnce(jsonResponse({
+        running: 1, queued: 0, approvals: [], remote_sign_in_error: 'Offline', inbox_error: 'Unavailable',
+      }));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    const first = live.askBusy();
+    await live.askBusy();
+    finish(jsonResponse({
+      ...idle, audio_questions: 4, approvals: [{ service: 'STAN', message: 'Old' }],
+      authentication: [{ service: 'STAN', observation: { state: 'renewing' } }],
+    }));
+    expect(await first).toMatchObject(idle);
+    expect(await live.askBusy()).toMatchObject({ ...idle, running: 1 });
+    live.dispose();
+  });
+
+  it('shares the last successful question count across counts and busy, including zero', async () => {
+    const base = { running: 1, queued: 0, approvals: [] };
+    const unavailable = { ...base, inbox_error: 'Unavailable' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 3, unread: 4 }))
+      .mockResolvedValueOnce(jsonResponse(unavailable))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0 }))
+      .mockResolvedValueOnce(jsonResponse(unavailable));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    await live.askCounts();
+    expect(await live.askBusy()).toEqual({ ...unavailable, audio_questions: 3 });
+    await live.askBusy();
+    expect(await live.askCounts()).toEqual({ ...unavailable, audio_questions: 0, unread: 4 });
+    live.dispose();
+  });
+
   it('maintains one active stream per visible authenticated tab and feeds all subscribers', async () => {
     const streams: FakeEventSource[] = [];
     const doc = new FakeVisibilityDocument();

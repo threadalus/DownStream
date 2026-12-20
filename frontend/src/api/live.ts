@@ -110,6 +110,9 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   let counts: CountsPayload | null = null;
   let remoteApprovals: BusyPayload['approvals'] = [];
   let remoteAuthentication: NonNullable<BusyPayload['authentication']> = [];
+  let activityRequest = 0;
+  let remoteRequest = 0;
+  let questionsRequest = 0;
   let audioQuestions: number | undefined;
   let asking: Promise<CountsPayload | null> | null = null;
   let askAgain = false;
@@ -168,6 +171,8 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     remoteApprovals = [];
     remoteAuthentication = [];
     audioQuestions = undefined;
+    remoteRequest = 0;
+    questionsRequest = 0;
     asking = null;
     askAgain = false;
     askedAt = 0;
@@ -183,6 +188,15 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     }
   }
 
+  // Both endpoints read the same inbox. A slow response must not undo a newer successful read.
+  function withQuestions<T extends CountsPayload | BusyPayload>(answer: T, request: number): T {
+    if (!answer.inbox_error && answer.audio_questions !== undefined && request > questionsRequest) {
+      questionsRequest = request;
+      audioQuestions = answer.audio_questions;
+    }
+    return audioQuestions === undefined ? answer : { ...answer, audio_questions: audioQuestions };
+  }
+
   function askCounts(): Promise<CountsPayload | null> {
     if (!isAuthenticated()) {
       return Promise.resolve(null);
@@ -193,6 +207,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       return asking;
     }
     const gen = session.getGeneration();
+    const request = ++activityRequest;
     const requestPromise = (
       options.fetchCounts
         ? options.fetchCounts()
@@ -201,7 +216,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       .then(
         (answer) => {
           if (asking === requestPromise && session.isCurrent(gen) && isAuthenticated()) {
-            counts = answer.inbox_error ? { ...counts, ...answer } : answer;
+            counts = withQuestions(answer.inbox_error ? { ...counts, ...answer } : answer, request);
             notifyCounts(counts);
             return counts;
           }
@@ -227,24 +242,21 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
 
   async function askBusy(): Promise<BusyPayload> {
     const gen = session.getGeneration();
+    const request = ++activityRequest;
     const answer = await session.http.request('/api/busy', { validate: parseBusyPayload });
     if (!session.isCurrent(gen) || !isAuthenticated()) {
       return answer;
     }
-    if (answer.inbox_error) {
-      if (audioQuestions !== undefined) answer.audio_questions = audioQuestions;
+    // Keep run and setup events from this response, including one-shot local results.
+    if (answer.remote_sign_in_error || request < remoteRequest) {
+      answer.approvals = [...answer.approvals.filter((item) => item.run || item.setup), ...remoteApprovals];
+      answer.authentication = [...(answer.authentication ?? []).filter((item) => item.run), ...remoteAuthentication];
     } else {
-      audioQuestions = answer.audio_questions;
-    }
-    // The same arrays carry run and setup results. Only remote sign-ins need the last successful lookup.
-    if (answer.remote_sign_in_error) {
-      answer.approvals = [...answer.approvals, ...remoteApprovals];
-      answer.authentication = [...(answer.authentication ?? []), ...remoteAuthentication];
-    } else {
+      remoteRequest = request;
       remoteApprovals = answer.approvals.filter((item) => !item.run && !item.setup);
       remoteAuthentication = (answer.authentication ?? []).filter((item) => !item.run);
     }
-    return answer;
+    return withQuestions(answer, request);
   }
 
   function probeAndReconnect(gen: number, expectedStream: EventSourceLike | null): void {

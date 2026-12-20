@@ -156,7 +156,8 @@ def test_downloads_keeps_the_last_question_count_until_the_inbox_answers(downstr
     error = "DownStream couldn’t read the inbox. Refresh the page to try again."
     base = {"running": 0, "queued": 0, "approvals": []}
     busy = {**base, "inbox_error": error}
-    page.route(re.compile(r"/api/busy$"), lambda route: route.fulfill(json=busy))
+    # Both endpoints read the same inbox, including during an outage.
+    page.route(re.compile(r"/api/(busy|counts)$"), lambda route: route.fulfill(json=busy))
     downloads(downstream, tmp_path, page)
     languages = page.get_by_role("main").get_by_role("link", name=re.compile("^Languages"))
     expect(page.get_by_text(error)).to_be_visible()
