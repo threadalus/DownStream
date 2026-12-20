@@ -143,7 +143,9 @@ export function LanguagesScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pollError, setPollError] = useState('');
   const [checkError, setCheckError] = useState('');
-  const [goError, setGoError] = useState<{ title: string; text: string } | null>(null);
+  const [goError, setGoError] = useState<{ title: string; text: string; nth: number } | null>(
+    null,
+  );
   const [busyBtn, setBusyBtn] = useState<string | null>(null);
   const [reviewPending, setReviewPending] = useState<ProfileReviewPending | null>(null);
   const [pendingFocus, setPendingFocus] = useState<{ sel: string; seq: number } | null>(null);
@@ -157,7 +159,6 @@ export function LanguagesScreen() {
   const dataRef = useRef<LanguagesPayload | null>(null);
   const takenRef = useRef(taken);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const calloutRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     dataRef.current = data;
@@ -359,6 +360,13 @@ export function LanguagesScreen() {
     [data, taken],
   );
 
+  // What a button counts and sends: the ticked episodes of its kind, but none already being watched.
+  const pickedOf = useCallback(
+    (kind: LanguageItem['lacks']) =>
+      offered.filter((i) => i.lacks === kind && !i.waiting && selected.has(i.episodeId)),
+    [offered, selected],
+  );
+
   const seriesList = useMemo(() => asSeriesArt(appState?.series), [appState?.series]);
 
   const hasProfileLadder = useMemo(() => {
@@ -440,7 +448,7 @@ export function LanguagesScreen() {
 
   const handleGo = useCallback(
     async (kind: 'accepted' | 'preferred') => {
-      const picked = offered.filter((i) => i.lacks === kind && selected.has(i.episodeId));
+      const picked = pickedOf(kind);
       if (picked.length === 0 || !begin(`go:${kind}`)) {
         return;
       }
@@ -483,11 +491,25 @@ export function LanguagesScreen() {
             if (!mountedRef.current) {
               return;
             }
+            // One can become watched while the person is asked. The server refuses a download that still
+            // has its reviewed tracks, so they are left out too.
+            const watched = new Set<unknown>(
+              dataRef.current?.items.filter((i) => i.waiting).map((i) => i.episodeId),
+            );
+            const ids = group.episodeIds.filter((id) => !watched.has(id));
+            if (ids.length === 0) {
+              continue;
+            }
+            const stamps = group.profile_stamps;
             await runtime.http.request('/api/ui/download', {
               method: 'POST',
-              body: group,
+              body: {
+                ...group,
+                episodeIds: ids,
+                profile_stamps: stamps && Object.fromEntries(ids.map((id) => [id, stamps[id]])),
+              },
             });
-            for (const id of group.episodeIds) {
+            for (const id of ids) {
               queued.add(Number(id));
             }
           }
@@ -516,26 +538,32 @@ export function LanguagesScreen() {
             dataRef.current = updated;
             return updated;
           });
+          // A refresh already on its way was sent before this, so a new one takes its place.
+          if (dataRef.current?.scan.running) {
+            void load();
+          }
         }
         focusSelector('h1');
         say(
           kind === 'preferred'
             ? `Watching ${plural(picked.length, 'episode')} for ${formatWants(picked)}`
-            : `${plural(picked.length, 'episode')} queued`,
+            : `${plural(queued.size, 'episode')} queued`,
         );
       } catch (caught: unknown) {
         if (!mountedRef.current) {
           return;
         }
         const message = caught instanceof Error ? caught.message : String(caught);
-        setGoError({
+        setGoError((prev) => ({
           title: kind === 'preferred' ? 'Not Watched' : 'Not Queued',
           text: message,
-        });
-        queueMicrotask(() => {
-          calloutRef.current?.focus();
-        });
-        say(queued.size > 0 ? `${plural(queued.size, 'episode')} queued. ${message}` : message);
+          nth: (prev?.nth ?? 0) + 1,
+        }));
+        focusSelector('.callout');
+        // The message is an alert: only what it leaves out is said here.
+        if (queued.size > 0) {
+          say(`${plural(queued.size, 'episode')} queued`);
+        }
       } finally {
         if (mountedRef.current) {
           if (queued.size > 0) {
@@ -545,14 +573,15 @@ export function LanguagesScreen() {
         }
       }
     },
-    [begin, confirm, end, focusSelector, hasProfileLadder, offered, reviewDownload, runtime.http, selected, take],
+    [begin, confirm, end, focusSelector, hasProfileLadder, load, pickedOf, reviewDownload, runtime.http, take],
   );
 
   const handleAnswer = useCallback(
     async (item: AudioQuestionItem, choice: 'add' | 'whole') => {
       const episode = item.action.episode;
       const key = `aq:${String(episode)}:${choice}`;
-      if (!begin(key)) {
+      // An answered question still shows its buttons while it fades out.
+      if (askedMap[episode]?.leaving || !begin(key)) {
         return;
       }
       let caughtErr: unknown = null;
@@ -616,7 +645,7 @@ export function LanguagesScreen() {
         );
       }
     },
-    [askCounts, begin, end, focusSelector, isMounted, runtime.http],
+    [askCounts, askedMap, begin, end, focusSelector, isMounted, runtime.http],
   );
 
   const backNav = (
@@ -814,7 +843,7 @@ export function LanguagesScreen() {
     if (items.length === 0) {
       return null;
     }
-    const chosen = items.filter((i) => selected.has(i.episodeId));
+    const chosen = pickedOf(kind);
     const pickedCount = chosen.length;
     const title =
       kind === 'preferred'
@@ -1068,7 +1097,8 @@ export function LanguagesScreen() {
         </>
       )}
       {goError ? (
-        <div ref={calloutRef} className="group callout" role="alert" tabIndex={-1}>
+        // Drawn anew for each failure: an alert that doesn't change isn't announced again.
+        <div key={goError.nth} className="group callout" role="alert" tabIndex={-1}>
           <div className="banner">
             <Glyph tone="bad" large icon="x" />
             <div>
