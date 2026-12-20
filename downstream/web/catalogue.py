@@ -37,9 +37,9 @@ class Shelf:
         self.artwork = artwork
         self.marker = marker
         self.observed = marker() if marker else 0
-        # One behind until this process has read the library: the saved one may miss an import that ended as the last
-        # process stopped, and a page that was answered from it must be told of the first read (#268).
-        self.published = self.observed - 1 if marker else 0
+        # Only a saved library can miss an import that finished as the last process stopped (#268).
+        saved = db.get_cache_entry("catalogue.v1", name) if marker else None
+        self.published = self.observed - 1 if saved and saved["source"] == source() else self.observed
         self.loop = asyncio.get_running_loop()
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
