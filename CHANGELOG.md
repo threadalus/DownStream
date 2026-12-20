@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.19] - 2026-12-20
+
+### Fixed
+
+- Fixed Movies loading twice when you opened the library or a movie without a saved catalogue. (#776)
+
 ## [2.0.18] - 2026-12-20
 
 ### Fixed
