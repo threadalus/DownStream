@@ -23,6 +23,11 @@ def git(*args):
     return subprocess.check_output([service_repo.binaries.Git, *args], text=True).strip()
 
 
+def commit(repo):
+    identity = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false")
+    git("-C", repo, *identity, "commit", "--allow-empty", "-qm", "test")
+
+
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     if not service_repo.binaries.Git:
@@ -34,7 +39,7 @@ def checkout(tmp_path, monkeypatch):
         (repo / tag / "__init__.py").write_text(f"# {tag}\n")
     (repo / ".gitattributes").write_text("TWO/* filter=pause\n")
     git("-C", repo, "add", ".")
-    git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init")
+    commit(repo)
     git("clone", "-q", repo, outer)
     edit = outer / "ONE" / "__init__.py"
     edit.write_text("# unsaved\n")
@@ -47,10 +52,10 @@ def checkout(tmp_path, monkeypatch):
 
 
 def run_route(up, route):
-    if route == "reload":
+    if route in ("reload", "forced-reload"):
         staging = service_repo.StagedServiceRepos()
         try:
-            staging.stage(up.entries)
+            staging.stage(up.entries, force=route == "forced-reload")
             staging.promote()
             staging.commit()
         finally:
@@ -98,6 +103,80 @@ def test_local_folder_cannot_refresh_the_checkout_around_it(checkout, route):
     assert not (up.outer / ".git" / "FETCH_HEAD").exists()
     assert local.read_text() == "keep"
     assert service_repo.head(up.dest) is None
+
+
+@pytest.mark.parametrize("actual, configured", [("OuterRepo", "outerrepo"), ("Café", "Cafe\u0301")])
+@pytest.mark.parametrize("route", ["refresh-services", "forced-reload"])
+@pytest.mark.parametrize("partial_git", [False, True])
+def test_another_spelling_of_the_parent_cannot_redirect_git(checkout, actual, configured, route, partial_git):
+    up = checkout
+    outer = up.outer.rename(up.outer.with_name(actual))
+    up.entries[0] = outer.with_name(configured)
+    if not up.entries[0].exists() or not up.entries[0].samefile(outer):
+        pytest.skip("the filesystem distinguishes the two spellings")
+    commit(outer)
+    before = git("-C", outer, "rev-parse", "HEAD")
+    dest = outer / "_repos" / up.dest.name
+    dest.mkdir(parents=True)
+    (dest / "mine").write_text("keep")
+    if partial_git:
+        (dest / ".git").mkdir()
+    run_route(up, route)
+    assert git("-C", outer, "rev-parse", "HEAD") == before
+    assert (outer / "ONE" / "__init__.py").read_text() == "# unsaved\n"
+    assert not (outer / ".git" / "FETCH_HEAD").exists()
+    assert service_repo.head(up.entries[0] / "_repos" / dest.name) is None
+
+
+@pytest.mark.parametrize("partial_git", [False, True])
+def test_a_bare_destination_cannot_redirect_refs_to_the_parent(checkout, partial_git):
+    up = checkout
+    commit(up.outer)
+    before = git("-C", up.outer, "rev-parse", "HEAD")
+    up.dest.mkdir(parents=True)
+    (up.dest / "HEAD").write_text("ref: refs/heads/main\n")
+    (up.dest / "commondir").write_text(f"{up.outer / '.git'}\n")
+    if partial_git:
+        (up.dest / ".git").mkdir()
+    run_route(up, "refresh-services")
+    assert git("-C", up.outer, "rev-parse", "HEAD") == before
+    assert not (up.dest / "FETCH_HEAD").exists()
+
+
+def test_git_still_checks_ownership_of_the_local_clone(checkout, monkeypatch):
+    up = checkout
+    service_repo.shallow_clone(up.spec, None, up.dest)
+    assert service_repo.head(up.dest)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    assert service_repo.head(up.dest) is None
+
+
+@pytest.mark.parametrize("key", ["GIT_QUARANTINE_PATH", "GIT_ALTERNATE_OBJECT_DIRECTORIES"])
+def test_first_clone_owns_its_objects_even_inside_a_git_hook(checkout, monkeypatch, key):
+    up = checkout
+    with monkeypatch.context() as hook:
+        hook.setenv(key, str(up.outer / ".git" / "objects"))
+        assert service_repo.resolve_service_repo(up.spec) == up.dest
+    assert git("-C", up.dest, "cat-file", "-t", "HEAD") == "commit"
+    assert_complete(up)
+
+
+@pytest.mark.parametrize("relative", ["Head", "Refs/heads/main", "Objects/01/abc", "Logs/HEAD", "Packed-Refs"])
+def test_git_metadata_on_a_case_insensitive_disk_is_preserved(checkout, relative):
+    up = checkout
+    metadata = up.dest / ".git"
+    keep = metadata / relative
+    keep.parent.mkdir(parents=True)
+    sha = git("-C", up.repo, "rev-parse", "HEAD")
+    keep.write_text(f"{sha} refs/heads/main\n" if relative == "Packed-Refs" else f"{sha}\n")
+    if not (metadata / relative.swapcase()).exists():
+        pytest.skip("the filesystem distinguishes case")
+    original = keep.stat()
+    service_repo.write_stamp(service_repo.stamp_for(up.dest))
+    assert service_repo.resolve_service_repo(up.spec) == up.dest
+    assert os.path.samestat(keep.stat(), original)
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -174,6 +253,8 @@ def paused_clone(up, stage, *, reload=False):
     cfg = up.repo.parent / "gitconfig"
     if stage == "transfer":
         cfg.write_text(f'[includeIf "gitdir:{up.repo}/.git"]\n    path = "{pipe}"\n')
+    elif stage == "history":
+        cfg.write_text(f'[includeIf "gitdir:**/.history-*"]\n    path = "{pipe}"\n')
     elif stage == "checkout":
         cfg.write_text('[filter "pause"]\n    smudge = cat < "$PAUSE"\n')
     else:
@@ -291,6 +372,52 @@ def test_git_still_owns_the_download_if_only_downstream_dies(checkout):
         finally:
             os.killpg(worker.pid, signal.SIGKILL)
     assert_complete(up)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires FIFOs and SIGKILL")
+def test_history_check_keeps_its_workspace_if_downstream_dies(checkout):
+    up = checkout
+    service_repo.shallow_clone(up.spec, None, up.dest)
+    commit(up.repo)
+    with paused_clone(up, "history", reload=True) as worker:
+        [active] = up.base.rglob(".history-*")
+        worker.kill()
+        worker.wait(timeout=5)
+        try:
+            with service_repo._workspace(up.base):
+                assert active.is_dir()
+        finally:
+            os.killpg(worker.pid, signal.SIGKILL)
+
+
+def test_failed_cleanup_is_retried_by_the_next_download(checkout, monkeypatch):
+    up = checkout
+    original = os.rmdir
+
+    def fail_once(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError(errno.EACCES, "busy")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as busy:
+        with service_repo._workspace(up.base) as (root, _):
+            busy.setattr(os, "rmdir", fail_once)
+    assert root.is_dir()
+    run_route(up, "start")
+    assert not root.exists()
+    assert not list(up.base.glob(".lock.staging-*"))
+
+
+def test_a_sweep_removes_an_orphaned_marker_but_keeps_unrelated_files(checkout):
+    up = checkout
+    up.base.mkdir()
+    orphan = up.base / ".lock.staging-deadbeef"
+    orphan.write_bytes(b"123456")
+    mine = up.base / ".lock.staging-personal"
+    mine.write_text("keep")
+    run_route(up, "start")
+    assert not orphan.exists()
+    assert mine.read_text() == "keep"
 
 
 def test_existing_service_repo_with_only_git_objects_is_preserved(checkout):

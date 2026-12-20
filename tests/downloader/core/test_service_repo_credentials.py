@@ -611,6 +611,25 @@ def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):
     assert path.is_dir() and edited_clone.edit.exists()
 
 
+def test_disk_error_publishing_a_clone_hides_the_whole_address(base, monkeypatch, caplog):
+    FakeGit(monkeypatch)
+    spec = "https://madeup/o/svc@git.invalid/o/svc.git"
+    url, branch, folder = service_repo.parse_spec(spec)
+    dest = base / folder
+    original = os.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == dest:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unreadable)
+    assert service_repo.clone(url, branch, dest, base / "stamp") is None
+    assert "could not read service repo (address hidden)" in caplog.text
+    assert os.strerror(errno.EIO) in caplog.text
+    assert "madeup" not in caplog.text
+
+
 @pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("git", 120.0), KeyboardInterrupt(), OSError("no git")])
 def test_a_failed_clone_deletes_the_folder_it_made(failure, base, monkeypatch):
     FakeGit(monkeypatch)
