@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.17] - 2026-12-20
+
+### Fixed
+
+- Kept the selected episode in view when going back to a series. If the episode was gone, focus moved to the first fully visible episode. (#762)
+
 ## [2.0.16] - 2026-12-20
 
 ### Fixed
