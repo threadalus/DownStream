@@ -64,6 +64,8 @@ afterEach(() => {
   }
   resetAnnouncer();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('format helpers', () => {
@@ -103,6 +105,63 @@ describe('format helpers', () => {
     expect(safeExternalUrl('https://sonarr.local/series/test')).toBe('https://sonarr.local/series/test');
     expect(safeExternalUrl(jsUri)).toBeNull();
     expect(safeExternalUrl('//evil.com/path')).toBeNull();
+  });
+
+  it('reads dates and times in the local zone, with the year only when it is another one', () => {
+    vi.stubEnv('TZ', 'Australia/Melbourne');
+    vi.useFakeTimers({ now: new Date('2026-05-01T02:00:00Z') });
+
+    expect(day('2026-12-31T12:59:00Z')).toBe('31 Dec');
+    expect(day('2026-12-31T13:00:00Z')).toBe('1 Jan 2027');
+    expect(day('2026-01-05T12:00:00Z', { weekday: 'short' })).toBe('Mon');
+    expect(day('2026-05-05T20:00:00Z', { timeZone: 'UTC', day: 'numeric', month: 'short' })).toBe('5 May');
+    expect(time('2026-04-30T14:05:00Z')).toBe('00:05');
+    expect(when('2026-04-30T14:05:00Z')).toBe('00:05');
+    expect(when('2026-04-30T13:59:00Z')).toBe('30 Apr');
+    for (const unreadable of ['soon', NaN, new Date(NaN)]) {
+      expect(day(unreadable)).toBe('Invalid Date');
+      expect(day(unreadable, { weekday: 'short' })).toBe('Invalid Date');
+      expect(time(unreadable)).toBe('Invalid Date');
+      expect(when(unreadable)).toBe('Invalid Date');
+    }
+  });
+
+  it('reuses its date formatters on every row of every redraw', async () => {
+    const redraw = () => {
+      for (let row = 0; row < 1200; row += 1) {
+        const at = Date.now() - row * 864e5;
+        day(at);
+        day(at, { weekday: 'short' });
+        time(at);
+        when(at);
+      }
+    };
+    redraw();
+    await Promise.resolve();
+
+    // The last three build a formatter inside the engine, on every call.
+    const builders = [
+      vi.spyOn(Intl, 'DateTimeFormat'),
+      vi.spyOn(Date.prototype, 'toLocaleDateString'),
+      vi.spyOn(Date.prototype, 'toLocaleTimeString'),
+      vi.spyOn(Date.prototype, 'toLocaleString'),
+    ];
+    redraw();
+    // One, to ask which time zone is current.
+    expect(builders.reduce((sum, builder) => sum + builder.mock.calls.length, 0)).toBeLessThanOrEqual(1);
+  });
+
+  it('follows a change of time zone on the next redraw', async () => {
+    vi.useFakeTimers({ now: new Date('2026-07-01T02:00:00Z') });
+    vi.stubEnv('TZ', 'Australia/Melbourne');
+    expect(time('2026-01-05T13:30:00Z')).toBe('00:30');
+    expect(day('2026-01-05T13:30:00Z')).toBe('6 Jan');
+    await Promise.resolve();
+
+    // Brisbane's clocks agree with Melbourne's in July, but not in January.
+    vi.stubEnv('TZ', 'Australia/Brisbane');
+    expect(time('2026-01-05T13:30:00Z')).toBe('23:30');
+    expect(day('2026-01-05T13:30:00Z')).toBe('5 Jan');
   });
 });
 

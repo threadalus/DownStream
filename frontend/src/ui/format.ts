@@ -4,8 +4,33 @@ const SAFE_IMAGE_URL_RE = /^(?:https?:\/\/|\/(?![/\\]))/i;
 const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
 const LANGUAGES = new Intl.DisplayNames(['en'], { type: 'language' });
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+let zone = '';
+
+// The same text as toLocaleDateString and toLocaleTimeString, which build a formatter on every call.
+function format(at: string | number | Date, options: Intl.DateTimeFormatOptions): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) {
+    return 'Invalid Date';
+  }
+  if (!zone) {
+    // A formatter keeps the time zone it was made in, so every redraw asks for the current one.
+    zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    queueMicrotask(() => {
+      zone = '';
+    });
+  }
+  const key = zone + JSON.stringify(options);
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-AU', options);
+    formatters.set(key, formatter);
+  }
+  return formatter.format(date);
+}
+
 function yearOf(at: string | number | Date): string {
-  return new Date(at).toLocaleDateString('en-AU', { year: 'numeric' });
+  return format(at, { year: 'numeric' });
 }
 
 export function day(
@@ -17,11 +42,11 @@ export function day(
     month: 'short',
     ...(yearOf(at) === yearOf(Date.now()) ? {} : { year: 'numeric' }),
   };
-  return new Date(at).toLocaleDateString('en-AU', resolvedOptions);
+  return format(at, resolvedOptions);
 }
 
 export function time(at: string | number | Date): string {
-  return new Date(at).toLocaleTimeString('en-AU', {
+  return format(at, {
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
