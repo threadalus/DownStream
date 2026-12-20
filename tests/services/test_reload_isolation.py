@@ -3,6 +3,7 @@
 import sys
 from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -55,11 +56,12 @@ def loader_state():
     assert "helper764.child" not in sys.modules
 
 
-@pytest.mark.parametrize("operation", ["failed", "add_remove", "direct"])
+@pytest.mark.parametrize("operation", ["failed", "add_remove", "direct", "namespace"])
 def test_override_helpers_do_not_outlive_the_loader(loader_state, tmp_path, monkeypatch, operation):
     helper = tmp_path / "helper764"
     helper.mkdir()
-    (helper / "__init__.py").touch()
+    if operation != "namespace":
+        (helper / "__init__.py").touch()
     (helper / "child.py").write_text("VALUE = 764")
     init = tmp_path / "TEMP764" / "__init__.py"
     init.parent.mkdir()
@@ -113,3 +115,79 @@ def unloaded_provider():
 
 def test_normal_lazy_import_survives_teardown(unloaded_provider):
     unloaded_provider.append(import_module("downstream.services.TEN"))
+
+
+@pytest.fixture(scope="module")
+def lazy_bootstrap():
+    package = import_module("downstream.services.DSNP")
+    hmax = import_module("downstream.services.HMAX")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delitem(sys.modules, "downstream.services.DSNP.bootstrap", raising=False)
+        patch.delattr(package, "bootstrap", raising=False)
+        imported = []
+        yield imported
+        assert providers.HMAX is hmax
+        assert import_module("downstream.services.HMAX") is hmax
+        assert providers.DSNP is package
+        assert package.bootstrap is imported[0]
+        assert sys.modules["downstream.services.DSNP.bootstrap"] is imported[0]
+        assert import_module("downstream.services.DSNP.bootstrap") is imported[0]
+
+
+class TestNestedReloads:
+    @pytest.fixture(scope="class")
+    @classmethod
+    def class_provider(cls, lazy_bootstrap):
+        assert services.reload_services({"HMAX"}) == []
+        package = providers.HMAX
+        yield package
+        assert providers.HMAX is package
+        assert services.MODULES["HMAX"] is package.HMAX
+        lazy_bootstrap.append(import_module("downstream.services.DSNP.bootstrap"))
+
+    def test_function_reload_leaves_the_class_fixture_in_place(self, class_provider):
+        assert services.reload_services({"HMAX", "DSNP"}) == []
+        assert providers.HMAX is not class_provider
+
+
+@pytest.fixture(scope="class")
+def later_provider():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delitem(sys.modules, "downstream.services.HMAX", raising=False)
+        patch.delattr(providers, "HMAX", raising=False)
+        imported = []
+        yield imported
+        assert providers.HMAX is imported[0]
+        assert sys.modules["downstream.services.HMAX"] is imported[0]
+        assert import_module("downstream.services.HMAX") is imported[0]
+
+
+def test_each_tag_restores_its_own_first_import(later_provider):
+    assert services.reload_services({"SBS"}) == []
+    later_provider.append(import_module("downstream.services.HMAX"))
+    assert services.reload_services({"HMAX"}) == []
+    assert providers.HMAX is not later_provider[0]
+
+
+@pytest.fixture(scope="class")
+def existing_helper(tmp_path_factory):
+    root = tmp_path_factory.mktemp("services")
+    package = ModuleType("shared764")
+    package.__path__ = [str(root / "shared764")]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, "shared764", package)
+        yield root
+        assert sys.modules["shared764"] is package
+        assert "shared764.child" not in sys.modules
+        assert not hasattr(package, "child")
+
+
+def test_override_removes_only_the_new_child_of_an_existing_package(existing_helper):
+    helper = existing_helper / "shared764"
+    helper.mkdir()
+    (helper / "child.py").write_text("VALUE = 764")
+    init = existing_helper / "TEMP764" / "__init__.py"
+    init.parent.mkdir()
+    init.write_text("import shared764.child\nclass TEMP764: pass\n")
+    services.load_service(init)
+    assert sys.modules["shared764"].child.VALUE == 764

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from unittest.mock import Mock
 
@@ -265,3 +266,83 @@ async def test_local_native_redirect_and_proxy_reach_the_fixture(aiohttp_server)
     response = await rnet.Client(proxies=[proxy]).get("http://127.0.0.1:1/proxied")
     assert await response.text() == "local"
     assert seen == ["/start", "/end", "http://127.0.0.1:1/proxied"]
+
+
+def test_native_rejects_backslash(monkeypatch):
+    transport = Mock()
+    monkeypatch.setattr(rnet.BlockingClient, "get", transport)
+    with pytest.raises(pytest.fail.Exception, match="get"):
+        with offline_provider(), pytest.raises(AssertionError):
+            rnet.BlockingClient().get(r"https://localhost\@127.0.0.1/")
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["send", "sendall", "write"])
+def test_tls_writes_check_peer(monkeypatch, name):
+    import ssl
+
+    transport = Mock()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    with context.wrap_socket(socket.socket(), server_hostname="localhost", do_handshake_on_connect=False) as sock:
+        monkeypatch.setattr(ssl.SSLSocket, "getpeername", lambda self: ("192.0.2.1", 443))
+        monkeypatch.setattr(ssl.SSLSocket, name, transport)
+        with pytest.raises(pytest.fail.Exception, match=name):
+            with offline_provider(), pytest.raises(AssertionError):
+                getattr(sock, name)(b"x")
+        transport.assert_not_called()
+
+
+@pytest.fixture
+async def redirect_server(aiohttp_server):
+    from aiohttp import web
+
+    seen = []
+
+    async def handler(request):
+        seen.append((request.method, request.path_qs, await request.read(), request.headers.get("Content-Type")))
+        if request.path == "/end":
+            return web.Response(text="local")
+        return web.Response(status=int(request.path[1:]), headers={"Location": "/end"})
+
+    app = web.Application()
+    app.router.add_route("*", "/{path}", handler)
+    server = await aiohttp_server(app)
+    return server, seen
+
+
+@pytest.mark.parametrize("target", ["blocking", "async", "module", "session"])
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+async def test_native_local_redirect_method_and_body(redirect_server, target, code):
+    from downstream.downloader.core.session import RnetSession
+
+    server, seen = redirect_server
+    url = str(server.make_url(f"/{code}"))
+    options = {"body": b"abc", "headers": {"Content-Type": "text/plain"}, "query": [("q", "7")]}
+    if target == "blocking":
+        client = rnet.BlockingClient(allow_redirects=True)
+        response = await asyncio.to_thread(client.post, url, allow_redirects=None, **options)
+    elif target == "async":
+        response = await rnet.Client().request(method=rnet.Method.POST, url=url, allow_redirects=True, **options)
+    elif target == "module":
+        response = await rnet.post(url, allow_redirects=True, max_redirects=None, **options)
+    else:
+        response = await asyncio.to_thread(
+            RnetSession().post, url, data=b"abc", params={"q": "7"}, headers=options["headers"]
+        )
+    assert (response.status_code if target == "session" else response.status) == 200
+    assert seen == [
+        ("POST", f"/{code}?q=7", b"abc", "text/plain"),
+        ("GET", "/end", b"", None) if code in (301, 302, 303) else ("POST", "/end", b"abc", "text/plain"),
+    ]
+
+
+async def test_redirect_options_override_client_defaults(redirect_server):
+    server, seen = redirect_server
+    url = str(server.make_url("/303"))
+    client = rnet.Client(allow_redirects=True, max_redirects=1)
+    assert (await client.get(url, allow_redirects=False, max_redirects=None)).status == 303
+    assert (await client.get(url, allow_redirects=None, max_redirects=1)).status == 200
+    assert (await rnet.Client(allow_redirects=False).get(url, allow_redirects=True)).status == 200
+    with pytest.raises(rnet.exceptions.RedirectError):
+        await client.get(url, allow_redirects=True, max_redirects=1)
+    assert [path for _, path, _, _ in seen] == ["/303", "/303", "/end", "/303", "/end", "/303"]

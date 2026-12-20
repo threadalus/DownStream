@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from ipaddress import ip_address
 from urllib.parse import urljoin, urlsplit
 from weakref import WeakKeyDictionary
@@ -172,11 +173,22 @@ def _guard_native(patch: pytest.MonkeyPatch, reject: Callable[[str], None]) -> N
                 return send(client, url, **kwargs)
 
             method = args[:1] if name == "request" else ()
-            follow = kwargs.get("allow_redirects", clients[client])
+            allow = kwargs.get("allow_redirects")
+            follow = clients[client] if allow is None else allow
             kwargs["allow_redirects"] = False
+            if not follow:
+                return send(client, *method, url=url, **kwargs)
+
+            # rnet 2.4 uses the request's limit only with an explicit opt-in.
+            # Its default policy counts the first request among the ten hops.
+            limit = kwargs.get("max_redirects") if allow else None
+            remaining = 10 if limit is None else limit
+            send_hop = partial(send, client, *method)
+            is_head = name == "head" or (method[0] if method else kwargs.get("method")) == rnet.Method.HEAD
 
             def redirect(response, current):
-                if not follow or response.status not in (301, 302, 303, 307, 308):
+                nonlocal remaining, send_hop
+                if response.status not in (301, 302, 303, 307, 308):
                     return None
                 location = response.headers.get("location")
                 if not location:
@@ -184,27 +196,40 @@ def _guard_native(patch: pytest.MonkeyPatch, reject: Callable[[str], None]) -> N
                 destination = urljoin(current, location.decode("latin1"))
                 if not _local_url(destination):
                     reject("redirect")
+                remaining -= 1
+                if remaining <= 0:
+                    raise rnet.exceptions.RedirectError("Too many loopback redirects")
+
+                kwargs.pop("query", None)
+                if response.status in (301, 302, 303):
+                    if not is_head:
+                        send_hop = client.get
+                        kwargs.pop("method", None)
+                    for key in ("body", "form", "json", "multipart"):
+                        kwargs.pop(key, None)
+                    if headers := kwargs.get("headers"):
+                        kwargs["headers"] = {
+                            key: value
+                            for key, value in headers.items()
+                            if key.lower()
+                            not in ("content-type", "content-length", "content-encoding", "transfer-encoding")
+                        }
                 return destination
 
-            # rnet normally follows these internally. Inspect each location first.
-            limit = kwargs.get("max_redirects", 10)
-
             async def async_send(current):
-                for _ in range(limit + 1):
-                    response = await send(client, *method, url=current, **kwargs)
+                while True:
+                    response = await send_hop(url=current, **kwargs)
                     current = redirect(response, current)
                     if not current:
                         return response
-                raise AssertionError("Too many loopback redirects")
 
             if asynchronous:
                 return async_send(url)
-            for _ in range(limit + 1):
-                response = send(client, *method, url=url, **kwargs)
+            while True:
+                response = send_hop(url=url, **kwargs)
                 url = redirect(response, url)
                 if not url:
                     return response
-            raise AssertionError("Too many loopback redirects")
 
         return guarded
 
