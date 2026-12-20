@@ -21,7 +21,7 @@ import pytest
 from downstream.services._common import session_files
 from downstream.services._common.provider_http import ProviderTransportError, ProviderUnavailableError
 from downstream.services._common.retry_log_filter import FILTER_NAME
-from downstream.services._common.session_files import SessionStore, UnsafeSessionFileError
+from downstream.services._common.session_files import SessionFileBusyError, SessionStore, UnsafeSessionFileError
 from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserBridge
 from downstream.downloader.core.authentication import (
     AuthenticationFailure,
@@ -7404,6 +7404,387 @@ def test_auth_only_sign_in_aborts_adoption_when_a_transition_lands_during_the_re
 
     assert instance._auth.snapshot.session_value != paired
     assert json.loads(session_file.read_text(encoding="utf-8")).get("rejected") is not True
+
+
+SIGN_IN_CHECK_URL = "https://api.stan.com.au/concurrency/v1/streams"
+
+
+def probe_healthy() -> StubResponse:
+    return StubResponse({"errors": [{"code": "Streamco.Concurrency.VideoNotFound"}]}, status_code=404)
+
+
+def during_the_check(instance: STAN, act: Callable[[], object]) -> None:
+    """Run ``act`` while Stan is answering the Sign In check."""
+    request = instance.session.request
+
+    def answer(method: str, url: str, **kwargs: Any) -> StubResponse:
+        if url == SIGN_IN_CHECK_URL:
+            act()
+        return request(method, url, **kwargs)
+
+    instance.session.request = answer
+
+
+def another_run_can_lock(session_file: Path) -> bool:
+    """Try the session-file lock from another thread, because one thread can take it twice."""
+    results: list[bool] = []
+
+    def take() -> None:
+        try:
+            with SessionStore.for_path(session_file, provider="TEST").lock(timeout=0):
+                results.append(True)
+        except SessionFileBusyError:
+            results.append(False)
+
+    thread = threading.Thread(target=take)
+    thread.start()
+    thread.join()
+    return results[0]
+
+
+def checks_sent(instance: STAN) -> list[str]:
+    return [kwargs["data"]["jwToken"] for _, url, kwargs in instance.session.calls if url == SIGN_IN_CHECK_URL]
+
+
+def test_sign_in_checks_the_stored_session_with_the_session_lock_released(tmp_path: Path, monkeypatch: Any) -> None:
+    # #683: the check can wait ten seconds for Stan, and renewals and heartbeats in other processes need the lock.
+    paired = encoded_session(int(time.time()) + 86400)
+    write_paired_state(tmp_path / "stan-session.json", paired)
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), probe_healthy()])
+    events: list[str] = []
+    monkeypatch.setattr(session_files, "_exclusive_session_lock", recording_session_lock(events))
+    request = instance.session.request
+    instance.session.request = lambda method, url, **kwargs: (
+        events.append(f"request {url}"),
+        request(method, url, **kwargs),
+    )[1]
+
+    instance.authenticate(None, None)
+
+    assert events == [
+        "lock acquired",
+        "lock released",
+        "request https://api.stan.com.au/config/web/app.json",
+        "lock acquired",
+        "lock released",
+        f"request {SIGN_IN_CHECK_URL}",
+        "lock acquired",
+        "lock released",
+    ]
+    assert instance._auth.snapshot.session_value == paired
+
+
+@pytest.mark.parametrize("denied", [False, True], ids=["healthy", "refused"])
+def test_another_run_can_take_the_session_lock_during_the_sign_in_check(
+    tmp_path: Path, monkeypatch: Any, denied: bool
+) -> None:
+    paired = encoded_session(int(time.time()) + 86400)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path, [StubResponse(login_endpoints()), probe_denied() if denied else probe_healthy()]
+    )
+    locked: list[bool] = []
+    during_the_check(instance, lambda: locked.append(another_run_can_lock(session_file)))
+    pairings: list[bool] = []
+    # A refused session is marked, and its pairing starts, without letting go of the lock in between.
+    monkeypatch.setattr(
+        instance._auth, "pair_interactively", lambda: pairings.append(another_run_can_lock(session_file))
+    )
+
+    instance.authenticate(None, None)
+
+    assert locked == [True]
+    assert pairings == ([False] if denied else [])
+    assert (instance._auth.snapshot.session_value == paired) is not denied
+    assert json.loads(session_file.read_text(encoding="utf-8")).get("rejected", False) is denied
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (StubResponse({}, status_code=503), ProviderUnavailableError),
+        (requests.ReadTimeout("timed out"), ProviderUnavailableError),
+        (StubResponse({"errors": [{"code": "Streamco.Internal.WidgetError"}]}, status_code=400), ValueError),
+    ],
+    ids=["outage", "timeout", "unknown-refusal"],
+)
+def test_a_sign_in_check_without_an_answer_fails_and_leaves_the_stored_session(
+    tmp_path: Path, monkeypatch: Any, answer: StubResponse | Exception, error: type[Exception]
+) -> None:
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, encoded_session(int(time.time()) + 86400))
+    before = session_file.read_bytes()
+    responses = [StubResponse(login_endpoints())]
+    if isinstance(answer, StubResponse):
+        responses.append(answer)
+    instance = _make_auth_only_service(tmp_path, responses)
+    locked: list[bool] = []
+
+    def wait_for_stan() -> None:
+        locked.append(another_run_can_lock(session_file))
+        if isinstance(answer, Exception):
+            raise answer
+
+    during_the_check(instance, wait_for_stan)
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pytest.fail("no answer must not re-pair"))
+
+    with pytest.raises(error, match="Stan paired check"):
+        instance.authenticate(cookie_jar(encoded_session(int(time.time()) + 3600)), None)
+
+    # The failed sign-in is reported against the method of the last observation.
+    last = instance._input_bridge.get_authentication_observation()
+    assert (last.state.value, last.method) == ("session_present", "pairing")
+    assert locked == [True]
+    assert session_file.read_bytes() == before
+    assert instance._auth.snapshot.paired is False
+    assert another_run_can_lock(session_file)
+
+
+@pytest.mark.parametrize("denied", [False, True], ids=["healthy", "refused"])
+def test_a_token_replaced_during_the_sign_in_check_is_adopted_and_not_judged_by_it(
+    tmp_path: Path, monkeypatch: Any, denied: bool
+) -> None:
+    now = int(time.time())
+    checked = encoded_session(now + 86400)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, checked)
+    answer = probe_denied if denied else probe_healthy
+    # Spare answers, so a check that repeats fails the count below instead of exhausting the stub.
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), answer(), answer(), answer()])
+    stored: list[str] = []
+
+    def another_run_replaces_the_token() -> None:
+        stored.append(encoded_session(now + 90000 + len(stored)))
+        write_paired_state(session_file, stored[-1])
+
+    during_the_check(instance, another_run_replaces_the_token)
+    monkeypatch.setattr(
+        instance._auth, "pair_interactively", lambda: pytest.fail("a replaced token must not be paired over")
+    )
+
+    instance.authenticate(None, None)
+
+    # The token changes on every check, and one check is the limit.
+    assert checks_sent(instance) == [checked]
+    assert instance._auth.snapshot.paired is True
+    assert instance._auth.snapshot.session_value == stored[0]
+    state = json.loads(session_file.read_text(encoding="utf-8"))
+    assert state["jwToken"] == stored[0]
+    assert "rejected" not in state
+
+
+def remove_session_file(session_file: Path) -> None:
+    session_file.unlink()
+
+
+def mark_session_file_rejected(session_file: Path) -> None:
+    state = json.loads(session_file.read_text(encoding="utf-8"))
+    session_file.write_text(json.dumps({**state, "rejected": True}), encoding="utf-8")
+
+
+def corrupt_session_file(session_file: Path) -> None:
+    session_file.write_text("{", encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [remove_session_file, mark_session_file_rejected, corrupt_session_file])
+def test_a_session_lost_during_the_sign_in_check_is_not_adopted(
+    tmp_path: Path, monkeypatch: Any, change: Callable[[Path], None]
+) -> None:
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, encoded_session(int(time.time()) + 86400))
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), probe_healthy()])
+    during_the_check(instance, lambda: change(session_file))
+    pairings: list[bool] = []
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pairings.append(True))
+
+    instance.authenticate(None, None)
+
+    assert pairings == [True]
+    assert instance._auth.snapshot.paired is False
+
+
+@pytest.mark.parametrize("denied", [False, True], ids=["healthy", "refused"])
+def test_a_token_that_becomes_due_during_the_sign_in_check_is_renewed_under_the_lock_unless_refused(
+    tmp_path: Path, monkeypatch: Any, denied: bool
+) -> None:
+    clock = [float(int(time.time()))]
+    # One second past the 60-second refresh margin when the check starts.
+    paired = encoded_session(int(clock[0]) + 61)
+    renewed = encoded_session(int(clock[0]) + 3600)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            probe_denied() if denied else probe_healthy(),
+            StubResponse({"jwToken": renewed}),
+        ],
+    )
+    monkeypatch.setattr(auth_module.time, "time", lambda: clock[0])
+    during_the_check(instance, lambda: clock.__setitem__(0, clock[0] + 10))
+    renew = auth_module.renew_paired_token
+    renewals: list[bool] = []
+
+    def renew_and_try_the_lock(*args: Any) -> str:
+        renewals.append(another_run_can_lock(session_file))
+        return renew(*args)
+
+    monkeypatch.setattr(auth_module, "renew_paired_token", renew_and_try_the_lock)
+    pairings: list[bool] = []
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pairings.append(True))
+
+    instance.authenticate(None, None)
+
+    state = json.loads(session_file.read_text(encoding="utf-8"))
+    assert renewals == ([] if denied else [False])
+    assert pairings == ([True] if denied else [])
+    assert state["jwToken"] == (paired if denied else renewed)
+    assert state.get("rejected", False) is denied
+    assert (instance._auth.snapshot.session_value == renewed) is not denied
+
+
+def test_a_cookie_fallback_that_finishes_during_the_sign_in_check_keeps_its_session(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    expiry = int(time.time()) + 3600
+    paired = encoded_session(expiry + 86400)
+    cookie_value = encoded_session(expiry)
+    exchanged = encoded_session(expiry + 7200)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse(login_endpoints()),
+            StubResponse(profiles_response()),
+            StubResponse({"jwToken": exchanged}),
+            probe_healthy(),
+        ],
+    )
+    instance._auth.replace_snapshot(paired=True, session_value=paired, device_id="paired-client")
+    instance._auth.replace_snapshot(paired_profile_id="paired-profile", paired_device_id="paired-device")
+    during_the_check(instance, lambda: instance._auth.fallback_to_cookies(paired))
+    monkeypatch.setattr(
+        instance._auth, "pair_interactively", lambda: pytest.fail("the cookie session must not be paired over")
+    )
+
+    instance.authenticate(cookie_jar(cookie_value), None)
+
+    # The fallback marked the stored session rejected, and the cookie session stays in use.
+    assert json.loads(session_file.read_text(encoding="utf-8"))["rejected"] is True
+    assert instance._auth.snapshot.paired is False
+    assert instance._auth.snapshot.session_value == exchanged
+
+
+@pytest.mark.parametrize("denied", [False, True], ids=["healthy", "refused"])
+def test_a_second_sign_in_that_adopts_the_session_during_the_check_is_paired_over_only_when_refused(
+    tmp_path: Path, monkeypatch: Any, denied: bool
+) -> None:
+    paired = encoded_session(int(time.time()) + 86400)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(
+        tmp_path,
+        [
+            StubResponse(login_endpoints()),
+            StubResponse(login_endpoints()),
+            probe_denied() if denied else probe_healthy(),
+        ],
+    )
+
+    def second_sign_in() -> None:
+        thread = threading.Thread(target=instance._auth.authenticate)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive(), "the second Sign In waits for the session-file lock"
+        assert instance._auth.snapshot.session_value == paired
+
+    during_the_check(instance, second_sign_in)
+    pairings: list[bool] = []
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pairings.append(True))
+
+    instance.authenticate(None, None)
+
+    assert pairings == ([True] if denied else [])
+    assert json.loads(session_file.read_text(encoding="utf-8")).get("rejected", False) is denied
+    assert instance._auth.snapshot.session_value == paired
+
+
+def test_sign_in_renews_a_due_session_without_checking_it(tmp_path: Path) -> None:
+    renewed = encoded_session(int(time.time()) + 3600)
+    write_paired_state(tmp_path / "stan-session.json", encoded_session(int(time.time()) + 30))
+    renewal = StubResponse({"jwToken": renewed})
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), renewal, probe_healthy()])
+
+    instance.authenticate(None, None)
+
+    assert checks_sent(instance) == []
+    assert instance._auth.snapshot.session_value == renewed
+
+
+def test_sign_in_pairs_over_a_rejected_session_without_checking_it(tmp_path: Path, monkeypatch: Any) -> None:
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, encoded_session(int(time.time()) + 86400))
+    state = json.loads(session_file.read_text(encoding="utf-8"))
+    session_file.write_text(json.dumps({**state, "rejected": True}), encoding="utf-8")
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), probe_healthy()])
+    pairings: list[bool] = []
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pairings.append(True))
+
+    instance.authenticate(None, None)
+
+    assert checks_sent(instance) == []
+    assert pairings == [True]
+
+
+@pytest.mark.parametrize("released", [True, False], ids=["released", "kept"])
+def test_sign_in_waits_for_a_run_that_locked_the_session_during_the_check(
+    tmp_path: Path, monkeypatch: Any, released: bool
+) -> None:
+    now = int(time.time())
+    paired = encoded_session(now + 86400)
+    renewed = encoded_session(now + 90000)
+    session_file = tmp_path / "stan-session.json"
+    write_paired_state(session_file, paired)
+    instance = _make_auth_only_service(tmp_path, [StubResponse(login_endpoints()), probe_denied()])
+    held = threading.Event()
+    let_go = threading.Event()
+
+    def renew_in_another_run() -> None:
+        with SessionStore.for_path(session_file, provider="TEST").lock(timeout=0):
+            held.set()
+            let_go.wait(5)
+            write_paired_state(session_file, renewed)
+
+    holder = threading.Thread(target=renew_in_another_run)
+
+    def lock_during_the_check() -> None:
+        holder.start()
+        assert held.wait(5), "the check holds the session-file lock"
+        if released:
+            # Waiting for the lock polls the bridge, so the other run finishes once Sign In waits.
+            monkeypatch.setattr(instance._input_bridge, "ensure_active", let_go.set)
+        else:
+            monkeypatch.setattr(session_files, "SESSION_LOCK_TIMEOUT_SECONDS", 0)
+
+    during_the_check(instance, lock_during_the_check)
+    monkeypatch.setattr(instance._auth, "pair_interactively", lambda: pytest.fail("the other run owns the session"))
+
+    try:
+        if released:
+            instance.authenticate(None, None)
+            assert instance._auth.snapshot.session_value == renewed
+        else:
+            with pytest.raises(SessionFileBusyError):
+                instance.authenticate(None, None)
+            assert instance._auth.snapshot.paired is False
+    finally:
+        let_go.set()
+        holder.join()
+    assert json.loads(session_file.read_text(encoding="utf-8"))["jwToken"] == renewed
 
 
 def test_auth_only_sign_in_starts_pairing_when_only_cookies_exist_and_session_file_configured(
