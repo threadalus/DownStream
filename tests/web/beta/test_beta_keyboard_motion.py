@@ -1,9 +1,11 @@
 """Keyboard actions are immediate, even when alternating with mouse and touch in one session."""
 
+import re
+
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import configured, is_webkit
+from beta_harness import FILM, configured, is_webkit, with_radarr
 
 
 def open_screen(downstream, tmp_path, page: Page, preference="no-preference", path="series/900001") -> None:
@@ -156,6 +158,94 @@ def test_screen_changes_crossfade_only_for_pointer_navigation(
     expect(page).to_have_title("Series – DownStream")
     page.wait_for_function("() => !document.documentElement.matches(':active-view-transition')")
     assert ("::view-transition-new(root)" in motion(page)) == (preference == "no-preference")
+
+
+FADING = """() => document.getAnimations().some(a =>
+    a.playState === 'paused' && a.effect.pseudoElement?.startsWith('::view-transition'))"""
+
+
+def open_library(downstream, tmp_path, page: Page) -> None:
+    """TV Shows, with every later fade held at its start: the page can't outrun the next click."""
+    server = downstream(with_radarr(tmp_path))
+    server.sonarr.radarr = [FILM]
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series")
+    expect(page.get_by_role("link", name=re.compile("^The Long Field"))).to_be_visible()
+    page.evaluate("""() => document.addEventListener('animationstart', e => {
+        if (!e.pseudoElement.startsWith('::view-transition')) return;
+        for (const a of document.getAnimations()) {
+            if (a.effect.pseudoElement?.startsWith('::view-transition') || a.effect.target.id === 'main') a.pause();
+        }
+    })""")
+
+
+def test_a_click_reaches_the_new_screen_and_never_the_old_one_during_the_fade(downstream, tmp_path, screen):
+    page = screen
+    open_library(downstream, tmp_path, page)
+    old = page.get_by_role("link", name=re.compile("^The Long Field")).bounding_box()  # nothing takes its place
+    page.get_by_role("button", name="Movies", exact=True).click()
+    page.wait_for_function(FADING)
+    page.mouse.click(old["x"] + old["width"] / 2, old["y"] + old["height"] / 2)
+    assert page.url.endswith("/#/movies")
+    # Harbor Lights was here a moment ago.
+    page.get_by_role("link", name=re.compile("^The Long Harbor")).click(timeout=2_000)
+    expect(page).to_have_url(re.compile("#/movies/700001$"))
+
+
+def test_quick_moves_each_land_during_the_fade_before(downstream, tmp_path, screen):
+    page = screen
+    open_library(downstream, tmp_path, page)
+    nav = page.get_by_role("navigation", name="DownStream")
+    for name in ("Schedule", "Downloads", "Settings", "Home", "Library"):
+        link = nav.get_by_role("link", name=re.compile(f"^{name}"))
+        link.click(timeout=2_000)
+        expect(link).to_have_attribute("aria-current", "page")
+        page.wait_for_function(FADING)
+    page.go_back()
+    expect(page.get_by_role("heading", name="Home", exact=True)).to_be_focused()
+    nav.get_by_role("link", name="Schedule").click(timeout=2_000)
+    page.wait_for_function(FADING)
+    page.evaluate("() => document.getAnimations().forEach(a => { if (a.playState === 'paused') a.finish(); })")
+    page.wait_for_function("() => !document.documentElement.matches(':active-view-transition, [data-fading]')")
+    nav.get_by_role("link", name="Home").click(timeout=2_000)
+    expect(page.get_by_role("heading", name="Home", exact=True)).to_be_focused()
+
+
+def test_the_new_screen_scrolls_and_opens_a_sheet_during_the_fade(downstream, tmp_path, screen):
+    page = screen
+    page.set_viewport_size({**page.viewport_size, "height": 400})
+    open_library(downstream, tmp_path, page)
+    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
+    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_focused()
+    page.wait_for_function(FADING)
+    page.get_by_role("main").hover(timeout=2_000)
+    page.mouse.wheel(0, 120)
+    page.wait_for_function("() => document.querySelector('.scroll').scrollTop > 0")
+    page.get_by_role("button", name="Search everything").click(timeout=2_000)
+    expect(page.get_by_role("dialog").get_by_role("searchbox")).to_be_focused()
+
+
+def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tmp_path, screen):
+    page = screen
+    open_library(downstream, tmp_path, page)
+    page.get_by_role("button", name="Movies", exact=True).click()
+    page.wait_for_function(FADING)
+    frames = page.evaluate("""() => [0, 30, 60, 90, 125].map(at => {
+        for (const a of document.getAnimations()) if (a.playState === 'paused') a.currentTime = at;
+        const root = document.documentElement;
+        const opacity = part => Number(getComputedStyle(root, `::view-transition-${part}(root)`).opacity);
+        return [opacity('group') + opacity('new'), opacity('new'), opacity('old')];
+    })""")
+    assert [round(total, 3) for total, _, _ in frames] == [1] * 5
+    assert frames[0][1:] == [0.45, 1] and frames[-1][1:] == [1, 0.45]
+    # The navigation changes at once, so the old picture stops where the navigation starts.
+    covered, free = page.evaluate("""() => {
+        const clip = getComputedStyle(document.documentElement, '::view-transition-group(root)').clipPath;
+        const [top, right = top, bottom = top, left = right] = clip.match(/[\\d.]+/g).map(Number);
+        const nav = [...document.querySelectorAll('nav')].find(n => n.checkVisibility()).getBoundingClientRect();
+        return [[left, innerHeight - bottom], nav.width < innerWidth ? [nav.right, innerHeight] : [0, nav.top]];
+    }""")
+    assert covered == free
 
 
 def test_clicking_discard_keeps_the_keyboard_destination_immediate(downstream, tmp_path, page):
