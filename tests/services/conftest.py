@@ -34,9 +34,23 @@ __all__ = [
 ]
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _module_offline(request: pytest.FixtureRequest):
+    # Cover shared fixture setup and finalizers. A mixed live/offline module needs
+    # the narrower per-test guard so live tests retain their real transports.
+    if any(item.get_closest_marker("live") for item in request.session.items if item.path == request.node.path):
+        yield None
+    else:
+        with offline_provider() as check:
+            yield check
+
+
 @pytest.fixture(autouse=True)
-def _offline(request: pytest.FixtureRequest) -> Iterator[None]:
-    if request.node.get_closest_marker("live"):
+def _offline(request: pytest.FixtureRequest, _module_offline) -> Iterator[None]:
+    if _module_offline:
+        yield
+        _module_offline()
+    elif request.node.get_closest_marker("live"):
         yield
     else:
         with offline_provider():

@@ -117,3 +117,151 @@ def test_make_response_encodes_json_payload_with_declared_charset() -> None:
 
     assert response.encoding == "utf-16"
     assert response.json() == {"ok": True, "label": "café"}
+
+
+@pytest.mark.parametrize("target", [rnet.BlockingClient, rnet.Client, rnet], ids=["blocking", "async", "module"])
+@pytest.mark.parametrize(
+    "verb", ["request", "get", "post", "put", "delete", "patch", "head", "options", "trace", "websocket"]
+)
+async def test_native_entry_points_fail_even_if_caught(monkeypatch, target, verb):
+    transport = Mock(side_effect=OSError("unexpected transport"))
+    monkeypatch.setattr(target, verb, transport)
+    url = "wss://provider.invalid/" if verb == "websocket" else "https://provider.invalid/"
+    args = (rnet.Method.GET,) if verb == "request" else ()
+    with pytest.raises(pytest.fail.Exception, match=verb):
+        with offline_provider(), pytest.raises(AssertionError):
+            client = target if target is rnet else target()
+            response = getattr(client, verb)(*args, url=url)
+            if target is not rnet.BlockingClient:
+                await response
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["gethostbyaddr", "getnameinfo", "getaddrinfo"])
+def test_unexpected_lookups_stop_before_the_resolver(monkeypatch, name):
+    resolver = Mock()
+    monkeypatch.setattr(socket, name, resolver)
+    args = {
+        "gethostbyaddr": ("192.0.2.1",),
+        "getnameinfo": (("192.0.2.1", 443), 0),
+        "getaddrinfo": (b"caf\xc3\xa9.invalid", 443),
+    }
+    with pytest.raises(pytest.fail.Exception, match=name):
+        with offline_provider(), pytest.raises(AssertionError):
+            getattr(socket, name)(*args[name])
+    resolver.assert_not_called()
+
+
+def test_numeric_conversions_and_localhost_need_no_external_dns():
+    assert socket.getnameinfo(("192.0.2.1", 443), socket.NI_NUMERICHOST | socket.NI_NUMERICSERV) == ("192.0.2.1", "443")
+    assert socket.getaddrinfo("192.0.2.1", 443, flags=socket.AI_NUMERICHOST)[0][4][0] == "192.0.2.1"
+    for host in ("LOCALHOST", "localhost.", b"LOCALHOST."):
+        assert socket.gethostbyname(host) == "127.0.0.1"
+
+
+@pytest.mark.parametrize("name", ["send", "sendall", "sendmsg", "sendto", "connect_ex"])
+def test_socket_writes_check_the_peer_or_explicit_destination(monkeypatch, name):
+    if not hasattr(socket.socket, name):
+        pytest.skip("socket operation unavailable")
+    peer = ("192.0.2.1", 443)
+    transport = Mock()
+    monkeypatch.setattr(socket.socket, "getpeername", lambda self: peer)
+    monkeypatch.setattr(socket.socket, name, transport)
+    calls = {
+        "send": [(b"x",)],
+        "sendall": [(b"x",)],
+        "sendmsg": [([b"x"],), ([b"x"], [], 0, peer)],
+        "sendto": [(b"x", peer)],
+        "connect_ex": [(peer,)],
+    }
+    with socket.socket() as sock:
+        for args in calls[name]:
+            with pytest.raises(pytest.fail.Exception, match=name):
+                with offline_provider(), pytest.raises(AssertionError):
+                    getattr(sock, name)(*args)
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["constructor", "update", "request", "session", "websocket"])
+def test_proxy_cannot_route_loopback_to_external_host(monkeypatch, mode):
+    from downstream.downloader.core.session import RnetSession
+
+    transport = Mock()
+    monkeypatch.setattr(rnet.BlockingClient, "request", transport)
+    monkeypatch.setattr(rnet.BlockingClient, "websocket", transport)
+    proxy = "http://proxy.invalid:8000"
+    url = "http://127.0.0.1:8080/"
+    with pytest.raises(pytest.fail.Exception, match="proxy"):
+        with offline_provider(), pytest.raises(AssertionError):
+            if mode == "session":
+                RnetSession(proxy=proxy).get(url)
+            elif mode == "websocket":
+                rnet.BlockingClient().websocket("ws://localhost/", proxy=proxy)
+            else:
+                proxies = [rnet.Proxy.all(proxy)]
+                client = rnet.BlockingClient(proxies=proxies if mode == "constructor" else None)
+                if mode == "update":
+                    client.update(proxies=proxies)
+                client.request(rnet.Method.GET, url, **({"proxy": proxy} if mode == "request" else {}))
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("target", ["session", "client", "module"])
+async def test_native_redirect_is_inspected_before_a_second_request(monkeypatch, target):
+    from unittest.mock import AsyncMock
+
+    from downstream.downloader.core.session import RnetSession
+
+    response = Mock(status=302, headers={"location": b"https://provider.invalid/path"})
+    send = (Mock if target == "session" else AsyncMock)(return_value=response)
+    if target == "session":
+        monkeypatch.setattr(rnet.BlockingClient, "request", send)
+    else:
+        monkeypatch.setattr(rnet.Client, "get", send)
+        monkeypatch.setattr(rnet, "get", send)
+    url = "http://127.0.0.1:8080/"
+    with pytest.raises(pytest.fail.Exception, match="redirect"):
+        with offline_provider(), pytest.raises(AssertionError):
+            if target == "session":
+                RnetSession().get(url)
+            elif target == "client":
+                await rnet.Client(allow_redirects=True).get(url)
+            else:
+                await rnet.get(url, allow_redirects=True)
+    send.assert_called_once()
+    assert send.call_args.kwargs["allow_redirects"] is False
+
+
+def test_requests_cannot_ask_a_loopback_proxy_for_an_external_url(monkeypatch):
+    manager = Mock(side_effect=OSError("unexpected proxy connection"))
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "proxy_manager_for", manager)
+    with requests.Session() as session:
+        session.trust_env = False
+        session.proxies["http"] = "http://127.0.0.1:8080"
+        with pytest.raises(pytest.fail.Exception, match="proxy"):
+            with offline_provider(), pytest.raises(AssertionError):
+                session.get("http://provider.invalid/")
+    manager.assert_not_called()
+
+
+async def test_local_native_redirect_and_proxy_reach_the_fixture(aiohttp_server):
+    from aiohttp import web
+
+    seen = []
+
+    async def handler(request):
+        seen.append(request.raw_path)
+        if request.path == "/start":
+            raise web.HTTPFound("/end")
+        return web.Response(text="local")
+
+    app = web.Application()
+    app.router.add_get("/{path}", handler)
+    server = await aiohttp_server(app)
+    url = str(server.make_url("/start"))
+    response = await rnet.get(url, allow_redirects=True)
+    assert await response.text() == "local"
+    proxy = rnet.Proxy.all(str(server.make_url("/")))
+    response = await rnet.Client(proxies=[proxy]).get("http://127.0.0.1:1/proxied")
+    assert await response.text() == "local"
+    assert seen == ["/start", "/end", "http://127.0.0.1:1/proxied"]
