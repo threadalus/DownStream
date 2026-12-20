@@ -419,6 +419,23 @@ def repos_base(service_entries: Any = None, *, data_dir: Path | None = None) -> 
     return resolved_data / "services_repos"
 
 
+def service_files(folder: Path, spec: str | None = None) -> list[Path]:
+    """List service entry points without hiding read errors as glob and is_file can."""
+    found = clone_stat(folder, spec)
+    if not found or not stat.S_ISDIR(found.st_mode):
+        return []
+    files = []
+    with unnamed_folder(spec), os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.name.startswith("_"):
+                continue
+            init = folder / entry.name / "__init__.py"
+            metadata = clone_stat(init, None)
+            if metadata and stat.S_ISREG(metadata.st_mode):
+                files.append(init)
+    return files
+
+
 def check_service_folders(directories: Any) -> None:
     """Reject unreadable folders before a reload. Missing folders can still be created or cloned."""
     service_entries = getattr(directories, "services", None)
@@ -435,24 +452,26 @@ def check_service_folders(directories: Any) -> None:
         else:
             folder = Path(entry).expanduser()
         try:
-            clone_stat(folder, spec)
+            service_files(folder, spec)
         except OSError as exc:
             raise ValueError(folder_read_error(spec or folder, exc)) from None
 
 
-def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = False) -> Path | None:
+def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = False, update: bool = True) -> Path | None:
     """Find the local clone dir of a repo spec.
 
     First use clones it. Only a TTL-stale clone touches the network. With ``force=True``
     (``services_repo_force``) the refresh hard-resets the clone to upstream and discards local
     changes. Without it the refresh fast-forwards, and a dirty clone raises ``DirtyServiceRepo``
     so the automated dl/search path can warn and exit instead of clobbering in-progress edits.
-    Manual ``refresh-services`` uses ``refresh_repo`` and ignores the TTL.
+    After a manual refresh, ``update=False`` lets discovery scan the result without running Git again.
     """
     url, branch, dest_name = parse_spec(spec)
     if not _valid_clone_name(dest_name, spec):
         return None
     dest = repos_base() / dest_name
+    if not update:
+        return dest
     stamp = stamp_for(dest)
 
     if _clone_state(dest, spec) != "present":
@@ -633,6 +652,10 @@ def pull(dest: Path, stamp: Path) -> None:
     write_stamp(stamp)  # stamp regardless so a flaky remote can't trigger a fetch every run (force overrides)
 
 
+# Keep the pre-reset revision until this process can report what changed to the running services.
+_unreported_resets: dict[Path, tuple[str | None, list[str]]] = {}
+
+
 def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     """Force-sync a repo to upstream and return (clone dir, git-style per-service change lines).
 
@@ -646,15 +669,28 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
     if _clone_state(dest, spec) != "present":
+        _unreported_resets.pop(dest, None)
         return clone(url, branch, dest, stamp), ["cloned (new)"]
     if not binaries.Git:
         return dest, []
-    old = head(dest)
+    pending = _unreported_resets.get(dest)
+    old = pending[0] if pending else head(dest)
     discarded = local_dirty_services(dest)
-    force_sync(dest, stamp)
+    if pending:
+        discarded = sorted(set(pending[1]) | set(discarded))
+    try:
+        force_sync(dest, stamp)
+        changes = changed_services(dest, old, head(dest))
+    except OSError:
+        # The reset may already have finished. Reconcile from the original HEAD without resetting twice.
+        _unreported_resets[dest] = old, discarded
+        current = head(dest)
+        if not current or (current == old and (not discarded or local_dirty_services(dest))):
+            raise
+        changes = changed_services(dest, old, current)
+    _unreported_resets.pop(dest, None)
     lines = [f"!{tag}" for tag in discarded]  # ! = local changes discarded
-    lines += changed_services(dest, old, head(dest))
-    return dest, lines
+    return dest, lines + changes
 
 
 def upstream_ref(dest: Path) -> str | None:
@@ -883,9 +919,9 @@ def surviving_untracked_services(dest: Path, staged: Path) -> list[Path]:
     in its place. Links are skipped, because what they point at can be outside the clone or removed by promotion.
     """
     inits = []
-    for init in dest.glob("*/__init__.py"):
+    for init in service_files(dest):
         service, replacement = init.parent, staged / init.parent.name
-        if service.name.startswith(".") or service.is_symlink() or init.is_symlink() or not init.is_file():
+        if service.name.startswith(".") or service.is_symlink() or init.is_symlink():
             continue
         if replacement.is_symlink() or replacement.is_file() or os.path.lexists(replacement / init.name):
             continue
@@ -1021,7 +1057,7 @@ def head_of(dest: Path, ref: str) -> str | None:
 
 def service_tags(dest: Path) -> list[str]:
     """The tag of every service in the clone at ``dest``."""
-    return sorted({p.parent.stem for p in dest.glob("*/__init__.py") if not p.parent.stem.startswith("_")})
+    return sorted({p.parent.stem for p in service_files(dest)})
 
 
 def local_dirty_services(dest: Path) -> list[str]:

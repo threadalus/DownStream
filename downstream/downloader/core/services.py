@@ -36,6 +36,7 @@ from downstream.downloader.core.service_repo import (
     refresh_repo,
     repos_base,
     resolve_service_repo,
+    service_files,
     service_tags,
     shown_address,
     surviving_untracked_services,
@@ -77,12 +78,7 @@ def _scan_service_dirs(
         if unreadable is None or folder not in unreadable:
             spec = _clone_spec(folder)
             try:
-                found = clone_stat(folder, spec)
-                if not found or not stat.S_ISDIR(found.st_mode):
-                    return []
-                with unnamed_folder(spec):
-                    files = [*folder.glob("*/__init__.py"), *(extra or {}).get(folder, ())]
-                    return [path for path in files if path.is_file()]
+                return [*service_files(folder, spec), *(extra or {}).get(folder, ())]
             except OSError as exc:
                 if unreadable is None:
                     raise
@@ -667,8 +663,10 @@ class CandidateServiceMetadata:
         return value
 
 
-def discover_services(*, unreadable: dict[Path, str] | None = None) -> tuple[list[Path], list[str]]:
-    """Resolve the configured service dirs and glob every ``TAG/__init__.py``.
+def discover_services(
+    *, unreadable: dict[Path, str] | None = None, update_repos: bool = True
+) -> tuple[list[Path], list[str]]:
+    """Resolve the configured service dirs and find every ``TAG/__init__.py``.
 
     Priority IS list order: the first source to define a tag is the source, and discovery
     shadows a later source (local or repo) with the same tag. List local last to make it a
@@ -689,7 +687,7 @@ def discover_services(*, unreadable: dict[Path, str] | None = None) -> tuple[lis
                 service_dirs.append(dest)
                 continue
             try:
-                resolved = resolve_service_repo(entry, force=config.services_repo_force)
+                resolved = resolve_service_repo(entry, force=config.services_repo_force, update=update_repos)
             except OSError as exc:
                 failures[dest] = folder_read_error(entry, exc)
                 resolved = dest
@@ -869,16 +867,19 @@ def reload_services(tags: Iterable[str], *, unreadable: dict[Path, str] | None =
     longer finds instead of reloading it.
     """
     wanted = {tag for tag in tags if tag and not tag.startswith("_")}
-    if not wanted:
-        return []
     with RELOAD_LOCK:
         failures = {} if unreadable is None else unreadable
-        paths, shadowed = discover_services(unreadable=failures)
+        paths, shadowed = discover_services(unreadable=failures, update_repos=False)
         SERVICES[:] = paths
         SHADOWED[:] = shadowed
         found = {path.parent.stem: path for path in paths}
         held = {tag for tag in wanted if tag in found and found[tag].parent.parent in failures}
         errors = [f"{tag}: {failures[found[tag].parent.parent]}" for tag in sorted(held)]
+        if unreadable is None:
+            reported = {found[tag].parent.parent for tag in held}
+            for folder, message in failures.items():
+                if folder not in reported:
+                    log.error("%s", message)
         return errors + reimport_services(wanted - held, found)
 
 
@@ -949,29 +950,34 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         folder = repos_base() / parse_spec(spec)[2]
         dest = None
         changes: list[str] = []
+        tags: set[str] = set()
         if folder not in unreadable:
             try:
                 dest, changes = refresh_repo(spec)
+                if dest and "cloned (new)" in changes:
+                    tags.update(service_tags(dest))
             except OSError as exc:
                 unreadable[folder] = folder_read_error(spec, exc)
-        tags = {line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_")}
-        if dest and "cloned (new)" in changes:
-            tags.update(service_tags(dest))
+        tags.update(line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_"))
         deferred = sorted(tags & busy)
         PENDING.update(deferred)
         now = time.time()
         for tag in deferred:
             PENDING_SINCE.setdefault(tag, now)
-        errors = [unreadable[folder]] if folder in unreadable else reload_services(tags - busy, unreadable=unreadable)
+        errors = reload_services(tags - busy, unreadable=unreadable)
+        if folder in unreadable and not errors:
+            errors.append(unreadable[folder])
         repos.append(
             {
                 "spec": shown_address(spec),
-                "updated": dest is not None,
+                "updated": dest is not None and folder not in unreadable,
                 "changes": list(changes),
                 "deferred": deferred,
                 "load_errors": errors,
             }
         )
+    if not repos:
+        reload_services([], unreadable=unreadable)
     for message in unreadable.values():
         log.error("%s", message)
     return repos
