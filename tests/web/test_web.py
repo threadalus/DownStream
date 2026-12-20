@@ -10945,9 +10945,17 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
 def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path, monkeypatch):
     """#250: a plan typed into config.yaml with the wrong types (`broadcast: daily`, `evenings: [1]`) leaves its series
     on Sonarr's dates; /api/state and the episode page still answer, and a healthy schedule still dates its series."""
+    from datetime import datetime, timezone
+
     from aiohttp.test_utils import TestClient, TestServer
 
+    class BeforeBroadcast(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 20, 9, tzinfo=timezone.utc).astimezone(tz)
+
     web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "datetime", BeforeBroadcast)
     healthy = {"start": "2026-12-20", "time": "20:30", "every": "daily"}
     config = {
         "settings": {**web.read_config()["settings"], "timezone": "Australia/Melbourne"},
