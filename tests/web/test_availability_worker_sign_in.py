@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import sonarr
+from downstream.web import availability, sonarr
 from downstream.web.coordinator import JobCoordinator
 from tests.web.test_availability import _calls_for_service, _probe_call_count, _reload_web, _seed_fbi_fake_engine
 
@@ -322,7 +322,7 @@ async def test_48_hours_after_a_linked_service_refuses_a_check(world, backend, c
 
 
 @pytest.mark.parametrize("backend", [BUILT_IN, "Box"])
-@pytest.mark.parametrize("action", ["sign in", "clear", "refresh", "refresh service"])
+@pytest.mark.parametrize("action", ["sign in", "clear", "clear all", "refresh", "refresh service"])
 async def test_a_refused_check_can_be_retried_immediately(today, backend, action):
     today.configure("Box", route=backend, show={"service": "STAN", "title": STAN_PAGE})
     today.refuse_once(backend, "catalogue.list_titles")
@@ -334,8 +334,8 @@ async def test_a_refused_check_can_be_retried_immediately(today, backend, action
     if action == "sign in":
         today.later(seconds=1)
         today.signed_in(backend)
-    elif action == "clear":
-        await today.clear(ONE)
+    elif action in ("clear", "clear all"):
+        await today.clear(ONE if action == "clear" else ALL)
     else:
         query = "?refresh=1" if action == "refresh" else "?service=STAN"
     status, asked = await today.check(query)
@@ -432,6 +432,8 @@ async def test_a_late_refusal_cannot_block_a_newer_successful_refresh(world, new
     finally:
         answer.set()
         await checking
+    saved = world.coord.state_db().get_cache_entries(world.web.AVAILABILITY_REFUSALS)
+    assert saved["STAN@Box"]["evidence"] is None
     world.later(days=1)
     # A different series has no cached listing for FBI, so it also needs search and tracks.
     assert await world.check() == ("found", {"Box": 1 if newer == FBI else 3})
@@ -782,3 +784,28 @@ async def test_network_error_during_manual_retry_does_not_clear_a_refusal(world)
     world.engines[BUILT_IN].fail_next("catalogue.search", EngineError(APIErrorCode.NETWORK_ERROR, "Offline"))
     assert (await world.check("?refresh=1"))[0] == "error"
     assert await world.check() == ("needs_auth", {})
+
+
+async def test_rerouting_records_the_new_workers_first_refusal_only_once(world):
+    world.configure("Box", "Attic", route="Box", show={"service": "STAN", "title": STAN_PAGE})
+    world.refuse_once("Box", "catalogue.list_titles")
+    assert await world.check() == ("needs_auth", {"Box": 1})
+    world.route("STAN", "Attic")
+    world.refuse_once("Attic", "catalogue.list_titles")
+    assert await world.check() == ("needs_auth", {"Attic": 1})
+    saved = world.coord.state_db().get_cache_entries(world.web.AVAILABILITY_REFUSALS)
+    assert saved["STAN@Attic"]["evidence"] and saved["STAN@Box"]["evidence"]
+    for _ in range(48):
+        world.later(hours=1)
+        await world.web._refresh_managed(world.coord)
+    assert _probe_call_count(world.engines["Attic"]) == 1
+
+
+def test_refusal_keeps_a_separate_title_only_error_without_duplicating_the_refusal():
+    known = {"service": "STAN", "url": STAN_PAGE, "status": "found", "seasons": {"1": {"episodes": 22}}}
+    error = {"service": "STAN", "title": "Another listing", "status": "error", "error": "Offline"}
+    refusal = {"service": "STAN", "status": "needs_auth", "error": "Sign in required"}
+    rows = availability._keep_refused_listings([refusal, error], [known])
+    assert len(rows) == 2
+    assert rows[0]["status"] == "needs_auth" and rows[0]["seasons"] == known["seasons"]
+    assert rows[1] == error

@@ -306,7 +306,12 @@ def _keep_refused_listings(incoming: list[dict], previous: list[dict]) -> list[d
     problem = {key: refusal.get(key) for key in ("status", "error", "probed_at")}
     retained = [{**row, **problem} for row in known]
     keys = {offer_key(row) for row in retained}
-    return retained + [row for row in incoming if row.get("url") and offer_key(row) not in keys]
+    # Only the service-wide refusal has been folded into the known listings.
+    for row in incoming:
+        key = offer_key(row)
+        if key not in keys and (row.get("status") != "needs_auth" or key[2]):
+            retained.append(row)
+    return retained
 
 
 def merge_availability_cache_entry(
