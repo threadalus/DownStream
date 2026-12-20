@@ -175,15 +175,15 @@ async def test_failed_import_refresh_can_be_signalled_again(db, tmp_path):
     shelf = catalogue.Shelf(db, "movies", lambda: "one", fetch, artwork.Artwork(tmp_path), lambda: marker)
     await shelf.read()
     marker = 1
-    assert shelf.import_marker() == 0
+    assert await shelf.import_marker() == 0
     task = asyncio.create_task(shelf.sync())
     try:
         await asyncio.wait_for(failed.wait(), 2)
         async with shelf.lock:
-            assert shelf.import_marker() == 0
+            assert await shelf.import_marker() == 0
         await asyncio.wait_for(recovered.wait(), 2)
         async with shelf.lock:
-            assert shelf.import_marker() == 1
+            assert await shelf.import_marker() == 1
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -225,9 +225,89 @@ async def test_first_movie_read_without_a_matching_snapshot_keeps_the_live_marke
     library = {"art": {}, "movies": ["New"]}
     shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: library, artwork.Artwork(tmp_path), lambda: 9)
 
-    before = shelf.import_marker()
+    before = await shelf.import_marker()
     assert await shelf.read() == library
-    assert before == shelf.published == shelf.import_marker() == 9
+    assert before == shelf.published == await shelf.import_marker() == 9
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        ["invalid"],
+        {"data": {"art": {}, "movies": []}},
+        {"source": "one", "data": {}},
+        {"source": "one", "data": {"art": {}}},
+    ],
+)
+async def test_malformed_movie_snapshot_is_a_cache_miss(db, tmp_path, saved):
+    db.set_cache_entry("catalogue.v1", "movies", saved)
+    library = {"art": {}, "movies": ["Fresh"]}
+    shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: library, artwork.Artwork(tmp_path), lambda: 9)
+
+    assert await shelf.import_marker() == 9
+    assert await shelf.read(cached_only=True) is None
+    assert await shelf.read() == library
+    assert await shelf.import_marker() == 9
+
+
+async def test_unreadable_movie_cache_does_not_block_startup_or_browsing(db, tmp_path, monkeypatch):
+    readers = []
+
+    def unreadable(store, name):
+        readers.append(threading.current_thread())
+        raise OSError("cache unavailable")
+
+    monkeypatch.setattr(db, "get_cache_entry", unreadable)
+    library = {"art": {}, "movies": ["Fresh"]}
+    shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: library, artwork.Artwork(tmp_path), lambda: 9)
+    assert not readers
+    assert await asyncio.gather(shelf.import_marker(), shelf.read()) == [9, library]
+    assert await shelf.import_marker() == 9
+    assert len(readers) == 1 and readers[0] is not threading.current_thread()
+
+
+async def test_cache_only_miss_does_not_hide_a_later_saved_library(db, tmp_path):
+    shelf = catalogue.Shelf(
+        db, "movies", lambda: "one", lambda: pytest.fail("live read"), artwork.Artwork(tmp_path), lambda: 9
+    )
+    assert await shelf.read(cached_only=True) is None
+
+    saved = {"art": {}, "movies": ["Saved"]}
+    db.set_cache_entry("catalogue.v1", "movies", {"source": "one", "data": saved})
+    assert await shelf.read() == saved
+    assert await shelf.import_marker() == 8
+
+
+@pytest.mark.parametrize("initial, active", [("one", "two"), ("two", "one"), ("", "one")])
+async def test_first_movie_marker_follows_the_connection_that_is_read(db, tmp_path, initial, active):
+    saved = {"art": {}, "movies": ["Saved"]}
+    db.set_cache_entry("catalogue.v1", "movies", {"source": "one", "data": saved})
+    fresh = {"art": {}, "movies": ["Fresh"]}
+    source = initial
+    shelf = catalogue.Shelf(db, "movies", lambda: source, lambda: fresh, artwork.Artwork(tmp_path), lambda: 9)
+    assert await shelf.import_marker() == (8 if initial == "one" else 9)
+    source = active
+    before = await shelf.import_marker()
+    assert await shelf.read() == (saved if active == "one" else fresh)
+    assert before == shelf.published == await shelf.import_marker() == (8 if active == "one" else 9)
+    assert await shelf.read(refresh=True) == fresh
+    assert await shelf.import_marker() == 9
+
+
+async def test_connection_changes_while_the_stream_checks_the_movie_cache(db, tmp_path, monkeypatch):
+    source = "one"
+
+    def read_cache(store, name):
+        nonlocal source
+        source = "two"
+        return {"source": "one", "data": {"art": {}, "movies": ["Old"]}}
+
+    monkeypatch.setattr(db, "get_cache_entry", read_cache)
+    fresh = {"art": {}, "movies": ["Fresh"]}
+    shelf = catalogue.Shelf(db, "movies", lambda: source, lambda: fresh, artwork.Artwork(tmp_path), lambda: 9)
+    assert await shelf.import_marker() == 9
+    assert await shelf.read() == fresh
+    assert await shelf.import_marker() == 9
 
 
 @pytest.mark.parametrize("live_stream", [False, True])
@@ -246,13 +326,38 @@ async def test_import_during_cold_read_wakes_sync(db, tmp_path, live_stream):
         assert await asyncio.to_thread(started.wait, 2)
         marker = 1
         if live_stream:
-            assert shelf.import_marker() == 0  # the in-flight read predates this import
+            assert await shelf.import_marker() == 0  # the in-flight read predates this import
         assert shelf.wake.is_set() == live_stream
     finally:
         release.set()
         await reading
     assert shelf.wake.is_set()
     assert shelf.published == 0
+
+
+async def test_initial_sync_only_announces_an_import_once_the_movie_list_is_ready(db, tmp_path):
+    marker = 0
+    started, release = threading.Event(), threading.Event()
+
+    def fetch():
+        started.set()
+        assert release.wait(5)
+        return {"art": {}, "movies": ["Imported"]}
+
+    shelf = catalogue.Shelf(db, "movies", lambda: "one", fetch, artwork.Artwork(tmp_path), lambda: marker)
+    marker = 1
+    assert await shelf.import_marker() == 0
+    task = asyncio.create_task(shelf.sync())
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        assert await shelf.import_marker() == 0
+        release.set()
+        assert (await shelf.read())["movies"] == ["Imported"]
+        assert await shelf.import_marker() == 1
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_the_first_read_after_a_restart_is_told_though_no_import_ended_since(db, tmp_path):
@@ -262,13 +367,13 @@ async def test_the_first_read_after_a_restart_is_told_though_no_import_ended_sin
     library = {"art": {}, "movies": ["on disk"]}  # its import ended as that process stopped
 
     shelf = catalogue.Shelf(db, "movies", lambda: "one", lambda: library, art, lambda: 9)
-    saved = shelf.import_marker()
+    saved = await shelf.import_marker()
     assert (await shelf.read())["movies"] == ["downloading"]  # saved: what a page that reconnects now is answered
-    assert saved == shelf.import_marker() == shelf.published == 8
+    assert saved == await shelf.import_marker() == shelf.published == 8
     assert (await shelf.read(refresh=True))["movies"] == ["on disk"]
-    assert shelf.import_marker() == shelf.published == 9 != saved
+    assert await shelf.import_marker() == shelf.published == 9 != saved
     await shelf.read(refresh=True)
-    assert shelf.import_marker() == 9  # told once
+    assert await shelf.import_marker() == 9  # told once
 
 
 async def test_radarr_down_at_startup_is_not_asked_again_by_every_live_reader(db, tmp_path, monkeypatch):
@@ -288,7 +393,7 @@ async def test_radarr_down_at_startup_is_not_asked_again_by_every_live_reader(db
         async with shelf.lock:
             pass  # that read is over
         await asyncio.sleep(0)
-        shelf.import_marker()
+        await shelf.import_marker()
         assert not shelf.wake.is_set() and len(asked) == 1
     finally:
         task.cancel()

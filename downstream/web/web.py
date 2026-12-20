@@ -2886,9 +2886,9 @@ async def hide_series(request):
         return web.json_response(await asyncio.to_thread(_apply_hide))
 
 
-def _movie_import_marker(request) -> int:
+async def _movie_import_marker(request) -> int:
     shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
-    return shelves["movies"].import_marker() if shelves else movies.imports_ended
+    return await shelves["movies"].import_marker() if shelves else movies.imports_ended
 
 
 async def movie_list(request):
@@ -2897,7 +2897,7 @@ async def movie_list(request):
     url, key = movies.radarr_setup(coord)
     if not url:
         # the live stream's own count: an open Movies screen would ask again on every frame without it (#268)
-        return web.json_response({"radarr": False, "movies": [], "ended": _movie_import_marker(request)})
+        return web.json_response({"radarr": False, "movies": [], "ended": await _movie_import_marker(request)})
     # ended: read before Radarr is asked, so an import that ends while it answers still differs from the stream (#257)
     ended = movies.imports_ended
     try:
@@ -16381,7 +16381,7 @@ async def runs_live(request):
                 running = bool(coord.active_runs)
                 live = await asyncio.to_thread(live_cards) if running else []
                 waiting_ids = frozenset(coord.waiting)
-                ended = _movie_import_marker(request)
+                ended = await _movie_import_marker(request)
                 if not running and idle_key == (waiting_ids, ended):
                     data, mark = last, queue
                 else:

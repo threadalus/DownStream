@@ -37,21 +37,42 @@ class Shelf:
         self.artwork = artwork
         self.marker = marker
         self.observed = marker() if marker else 0
-        # Only a saved library can miss an import that finished as the last process stopped (#268).
-        saved = db.get_cache_entry("catalogue.v1", name) if marker else None
-        self.published = self.observed - 1 if saved and saved["source"] == source() else self.observed
+        self.published = self.observed
         self.loop = asyncio.get_running_loop()
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
+        self._cache_lock = asyncio.Lock()
+        self._saved: dict | None = None
         self._pending_save = False
         self.current = None
         self.on_refresh: Callable[[dict], None] | None = None
+
+    def _read_saved(self) -> dict:
+        try:
+            saved = self.db.get_cache_entry("catalogue.v1", self.name)
+        except OSError as exc:
+            LOG.warning("Could not read %s catalogue (%s)", self.name, type(exc).__name__)
+            return {}
+        match saved:
+            case {"source": str(), "data": {"art": dict()} as data}:
+                if self.name != "movies" or isinstance(data.get("movies"), list):
+                    return saved
+        return {}
+
+    async def _saved_snapshot(self) -> dict:
+        # The live stream and the first page share the cache lookup, never the wait for Radarr.
+        async with self._cache_lock:
+            if self._saved is None:
+                self._saved = await asyncio.to_thread(self._read_saved)
+            return self._saved
 
     async def _publish(self, snapshot):
         async with self.artwork.publication_lock:
             if snapshot and snapshot["source"] != self.source():
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             self.current = snapshot
+            if snapshot is None and self.marker:
+                self.published = self.marker()
             self.artwork.publish(self.name, snapshot["data"]["art"] if snapshot else {})
 
     def _notify_refresh(self, data):
@@ -77,13 +98,16 @@ class Shelf:
             if self.source() != source:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             if not self.current:
-                saved = await asyncio.to_thread(self.db.get_cache_entry, "catalogue.v1", self.name)
-                if saved and saved["source"] == source and self.source() == source:
+                saved = await self._saved_snapshot()
+                if saved.get("source") == source and self.source() == source:
                     await self._publish(saved)
+                    if self.marker:
+                        self.published -= 1
                     self._notify_refresh(saved["data"])
             if self.current and not refresh:
                 return self.current["data"]
             if cached_only:
+                self._saved = None
                 return None
             marker = self.marker() if self.marker else 0
             data = await asyncio.to_thread(self.fetch)
@@ -103,6 +127,7 @@ class Shelf:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             initial = self.current is None
             await self._publish(record)
+            self._saved = None
             self.published = marker
             self._notify_refresh(data)
             if initial and self.marker and self.marker() != marker:
@@ -128,16 +153,21 @@ class Shelf:
                 self._pending_save = True
                 self.wake.set()
             await self._publish(record)
+            self._saved = None
 
-    def import_marker(self):
+    async def import_marker(self):
         if not self.marker:
             return 0
-        latest = self.marker()
-        if not self.current and not self.lock.locked() and not self.source():
-            return latest
-        if latest != self.observed:
+        saved = await self._saved_snapshot() if not self.current else {}
+        source = await asyncio.to_thread(self.source)
+        if not source:
+            return self.marker()
+        if self.marker() != self.observed:
             self.wake.set()
-        return self.published
+        if self.current:
+            return self.published if self.current["source"] == source else self.marker()
+        # Only a saved library can miss an import that finished as the last process stopped (#268).
+        return self.published - 1 if saved.get("source") == source else self.published
 
     async def sync(self):
         delay = STARTUP_DELAY
