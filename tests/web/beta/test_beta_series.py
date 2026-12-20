@@ -2660,6 +2660,7 @@ def test_a_broadcast_schedule_dates_the_tile_and_the_series_page(downstream, tmp
         "every": "daily",
         "from": "S01E05",
     }
+    page.clock.set_fixed_time(NOW)
     server = opened(downstream, tmp_path, page, config=config)
     tile = page.locator('.lib-tile[data-item-key="900001"]')
     expect(tile).to_contain_text(f"{evening:%a} 20:30")
