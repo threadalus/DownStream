@@ -73,6 +73,7 @@ from downstream.downloader.core.cdm.choice import quality_key
 from downstream.downloader.core.downloaders import parse_speed_limit
 from downstream.downloader.core.proxies.proxy import CATALOGUES
 from downstream.downloader.core.remote_protocol import HEALTH_ROUTE
+from downstream.downloader.core.service_repo import check_service_folders
 from downstream.downloader.core.tunnel import close_tunnels, keep_tunnels_readable
 
 if TYPE_CHECKING:
@@ -872,8 +873,9 @@ async def _service_refresh_loop(interval: int, active_log: logging.Logger) -> No
                         "Services staged until their jobs and sessions finish: %s",
                         ", ".join(repo["deferred"]),
                     )
-                for err in repo["load_errors"]:
-                    active_log.error("Service reload failed: %s", err)
+                if repo["updated"]:
+                    for err in repo["load_errors"]:
+                        active_log.error("Service reload failed: %s", err)
             publish_refresh_events(repos)
             # Busy set was read before the pull; re-check so tags idle after pull still apply.
             schedule_pending_reload()
@@ -1378,6 +1380,7 @@ class ServerRuntime:
                 copy.deepcopy(self._explicit_serve_source) if self._explicit_serve_source is not None else disk_serve
             )
             try:
+                check_service_folders(candidate_config.directories)
                 if self._explicit_serve:
                     # Validate candidate disk serve too so malformed YAML is still rejected.
                     prepare_serve_config(
@@ -1542,6 +1545,7 @@ class ServerRuntime:
         """Re-sync runtime auth/CDM dicts from the current in-memory ``config.serve`` and evict revoked keys."""
         active_log = logger or self._logger
         with _CONFIG_RELOAD_LOCK:
+            check_service_folders(core_config_module.config.directories)
             fresh_raw = (
                 copy.deepcopy(self._explicit_serve_source)
                 if self._explicit_serve_source is not None

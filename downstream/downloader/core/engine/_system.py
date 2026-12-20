@@ -312,7 +312,10 @@ class EmbeddedSystem:
                             old_paths = {p.parent.stem: p for p in services_module.SERVICES}
                             old_tags = set(old_paths) | set(services_module.MODULES)
                             old_commits = dict(services_module.LOADED_COMMITS)
-                            new_paths_list, new_shadowed = services_module.discover_services()
+                            unreadable: dict[Path, str] = {}
+                            new_paths_list, new_shadowed = services_module.discover_services(unreadable=unreadable)
+                            for message in unreadable.values():
+                                log.error("%s", message)
                             new_paths = {p.parent.stem: p for p in new_paths_list}
                             changed_tags = (
                                 (old_tags ^ set(new_paths))
@@ -322,6 +325,9 @@ class EmbeddedSystem:
                             repo_heads: dict[Path, str | None] = {}
                             for tag, path in new_paths.items():
                                 source = path.parent.parent
+                                if source in unreadable:
+                                    changed_tags.discard(tag)
+                                    continue
                                 if (source / ".git").exists():
                                     if source not in repo_heads:
                                         repo_heads[source] = service_repo.head(source)
@@ -330,8 +336,7 @@ class EmbeddedSystem:
                                         changed_tags.add(tag)
                             services_module.SERVICES[:] = new_paths_list
                             services_module.SHADOWED[:] = new_shadowed
-                            if changed_tags:
-                                services_module.reload_services(changed_tags)
+                            services_module.reimport_services(changed_tags, new_paths)
                             return tuple(sorted(changed_tags))
 
                     outcome: ConfigReloadOutcome
@@ -339,13 +344,19 @@ class EmbeddedSystem:
                         explicit_serve = server_runtime.options.explicit_serve_cfg
                         candidate_services: services_module.CandidateServiceMetadata | None = None
                         if reload_services:
-                            await _finish_off_loop(
-                                lambda: staging.stage(
+
+                            def _stage() -> None:
+                                service_repo.check_service_folders(reloaded.directories)
+                                staging.stage(
                                     reloaded.directories.services,
                                     data_dir=reloaded.directories.data,
                                     force=bool(reloaded.services_repo_force),
                                 )
-                            )
+
+                            try:
+                                await _finish_off_loop(_stage)
+                            except ValueError as exc:
+                                raise EngineError(APIErrorCode.INVALID_INPUT, str(exc)) from None
                             candidate_services = await asyncio.to_thread(
                                 services_module.CandidateServiceMetadata.for_server_accounts,
                                 reloaded.directories,
@@ -395,11 +406,14 @@ class EmbeddedSystem:
                                 f"Could not reload downstream.yaml: {redact_secrets(outcome.error or 'Invalid serve configuration')}",
                             )
                     else:
-                        if resolved_path is None:
-                            core_config_module.config_load_error = None
 
                         def _sync_live_and_reload() -> tuple[ConfigReloadOutcome, tuple[str, ...]]:
-                            synced = server_runtime.sync_live_serve_config(clear_caches=True)
+                            try:
+                                synced = server_runtime.sync_live_serve_config(clear_caches=True)
+                            except ValueError as exc:
+                                raise EngineError(APIErrorCode.INVALID_INPUT, str(exc)) from None
+                            if resolved_path is None:
+                                core_config_module.config_load_error = None
                             self._runtime.invalidate_relay_cache()
                             self._runtime.proxy_refused = ""
                             changed_tags = _reload_services_off_loop() if reload_services else ()

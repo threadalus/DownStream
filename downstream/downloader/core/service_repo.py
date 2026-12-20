@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 from downstream.downloader.core import binaries
 from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, lock_fd
-from downstream.downloader.core.utils.redact import redact_text
+from downstream.downloader.core.utils.redact import no_credentials, redact_text
 
 log = logging.getLogger("services")
 
@@ -203,7 +203,13 @@ def is_repo_spec(value: object) -> bool:
         return True
     # owner/repo shorthand, but only if there's no local dir by that name (paths win)
     base = value.split("@", 1)[0]
-    return bool(SHORTHAND_RE.match(base)) and not Path(value).expanduser().exists()
+    if not SHORTHAND_RE.match(base):
+        return False
+    try:
+        return clone_stat(Path(value).expanduser(), None) is None
+    except OSError:
+        # Leave inaccessible paths to discovery. Only a missing path can mean GitHub shorthand.
+        return False
 
 
 def parse_spec(spec: str) -> tuple[str, str | None, str]:
@@ -305,8 +311,17 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
         raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
 
 
-def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:
-    """The clone folder at ``dest``, or None when there is none.
+def folder_read_error(entry: str | Path, exc: OSError) -> str:
+    """Name a repo by its configured address, never by its clone path or the OS exception text."""
+    source = (
+        f"service repo {shown_address(entry)}" if isinstance(entry, str) else f"services folder {no_credentials(entry)}"
+    )
+    reason = os.strerror(exc.errno) if exc.errno else "Disk error"
+    return f"DownStream could not read {source} ({reason}). Check the drive and folder permissions, then try again."
+
+
+def clone_stat(dest: Path, spec: str | None, *, follow_symlinks: bool = True) -> os.stat_result | None:
+    """The service folder at ``dest``, or None when there is none.
 
     A folder that can't be checked raises. Taken as missing, it would be cloned over, or its services would vanish.
     """
@@ -402,6 +417,27 @@ def repos_base(service_entries: Any = None, *, data_dir: Path | None = None) -> 
             return candidate / "_repos"
     resolved_data = Path(config.directories.data if data_dir is None else data_dir).expanduser()
     return resolved_data / "services_repos"
+
+
+def check_service_folders(directories: Any) -> None:
+    """Reject unreadable folders before a reload. Missing folders can still be created or cloned."""
+    service_entries = getattr(directories, "services", None)
+    entries = service_entries if isinstance(service_entries, (list, tuple)) else [service_entries]
+    base = None
+    for entry in entries:
+        if not entry:
+            continue
+        spec = entry if isinstance(entry, str) and is_repo_spec(entry) else None
+        if spec is not None:
+            if base is None:
+                base = repos_base(entries, data_dir=getattr(directories, "data", None))
+            folder = base / parse_spec(spec)[2]
+        else:
+            folder = Path(entry).expanduser()
+        try:
+            clone_stat(folder, spec)
+        except OSError as exc:
+            raise ValueError(folder_read_error(spec or folder, exc)) from None
 
 
 def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = False) -> Path | None:

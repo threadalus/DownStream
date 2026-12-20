@@ -93,6 +93,11 @@ directories:
     services_repo_force: true
     ```
 
+If DownStream cannot check a services folder, it skips that folder at startup and
+refreshes the other repos. It leaves the unreadable folder and its local edits alone.
+A running server keeps the services it already loaded from that folder and refuses
+configuration changes until it can check the folder again.
+
 !!! info "Refresh inside `serve`"
     A running server does not restart to pick up a refresh. Both the periodic refresh
     (`serve.services_refresh_interval`, see [serve](services.md#serve)) and the manual
