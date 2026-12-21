@@ -10232,7 +10232,7 @@ def _publish_staged_direct_outputs(
                 raise JobFailed(f"Destination path is a directory: {dst.name}")
             # Under keep_both a video and its companions are numbered together when any of their names is taken.
             group = [dst, *(dst.with_name(dst.stem + t) for t in tails)] if effective_policy == "keep_both" else [dst]
-            if dst in reserved and effective_policy != "keep_both":
+            if dst in reserved and effective_policy != "keep_both" and not (effective_policy == "skip" and dst.is_file()):
                 raise JobFailed(
                     f"DownStream is still publishing {no_credentials(dst.name)}. "
                     "Wait for the other download to finish, then try again."
