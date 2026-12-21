@@ -14,6 +14,7 @@ import pytest
 from click.core import ParameterSource
 
 from downstream.downloader.commands.dl import apply_priority_lists
+from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.config import config as worker_config
 from downstream.downloader.core.run_plan import cast_plan
 from downstream.downloader.core.titles import Episode
@@ -193,6 +194,62 @@ def test_the_workers_channel_priority_does_not_replace_the_choice(
     listed = part(*(audio("en", 768, channels="5.1.4"), audio("en", 640), audio("fr", 640, channels="5.1.4")))
     request = queued([listed], {"a_lang": ["en", "fr"]})
     assert download(request, listed) == [listed["audio"][0], listed["audio"][2]]
+
+
+@pytest.mark.parametrize("source", ["serve", "service"])
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("audio_description", True),
+        ("audio_description_only", True),
+        ("no_atmos", True),
+        ("channels", 2.0),
+        ("abitrate_range", "128-384"),
+        ("no_audio", True),
+        ("video_only", True),
+        ("subs_only", True),
+        ("chapters_only", True),
+    ],
+)
+def test_only_a_profile_overrides_worker_audio_defaults(
+    monkeypatch: pytest.MonkeyPatch, download: Download, source: str, name: str, value: object
+) -> None:
+    defaults = {name: value}
+    monkeypatch.setattr(worker_config, "serve", defaults if source == "serve" else {})
+    monkeypatch.setattr(worker_config, "services", {"NF": {"dl": defaults}} if source == "service" else {})
+    track = audio("en", 768, atmos=True, channels="5.1.4")
+    listed = part(track, {**track, "descriptive": True})
+    request = {"service": "NF", "title_id": "show", "a_lang": ["en"]}
+
+    plain = queued([listed], request, {"name": "HD", "steps": [{"min": 1080}]})
+    assert job_spec(plain, None, None).params[name] == value
+
+    job = job_spec(queued([listed], request), None, None)
+    assert download(job.params, listed) == [listed["audio"][0]]
+
+
+def test_a_profile_bitrate_range_overrides_the_workers_single_bitrate(
+    monkeypatch: pytest.MonkeyPatch, download: Download
+) -> None:
+    monkeypatch.setattr(worker_config, "serve", {"abitrate": 384})
+    listed = part(ENGLISH, FRENCH)
+    request = queued([listed], {"service": "NF", "title_id": "show", "a_lang": ["en", "fr"]})
+    job = job_spec(request, None, None)
+    assert download(job.params, listed) == listed["audio"]
+
+
+def test_worker_audio_only_does_not_block_a_profile_with_forced_subtitles(
+    monkeypatch: pytest.MonkeyPatch, download: Download
+) -> None:
+    monkeypatch.setattr(worker_config, "serve", {"audio_only": True, "require_audio": ["en"]})
+    listed = part(ENGLISH, {**ENGLISH, "descriptive": True})
+    listed["subtitles"][0]["forced"] = True
+    request = queued(
+        [listed], {"service": "NF", "title_id": "show", "forced_subs_only": True, "audio_description_only": True}
+    )
+    job = job_spec(request, None, None)
+    assert job.params["require_audio"] == ["en"]
+    assert download(job.params, listed) == [listed["audio"][1]]
 
 
 def test_an_alternate_mix_kept_beside_the_choice_replaces_nothing(download: Download) -> None:
