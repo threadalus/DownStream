@@ -226,13 +226,13 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   const missingQuery = useQuery({
     queryKey: ['search', 'missing'],
     queryFn: () => runtime.http.request<{ items: unknown[]; incomplete?: boolean }>('/api/missing'),
-    gcTime: 0,
   });
+  const missingData = missingQuery.isFetchedAfterMount ? missingQuery.data : undefined;
   const problems = [
     moviesQuery.error?.message,
     calendarQuery.error?.message,
     missingQuery.error?.message,
-    missingQuery.data?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.',
+    missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.',
   ].filter(Boolean);
 
   useLayoutEffect(() => {
@@ -369,10 +369,16 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     }
 
     const epMap = new Map<string, SearchResultItem>();
-    for (const raw of [...asUnknownArray(missingQuery.data?.items), ...asUnknownArray(calendarQuery.data)]) {
+    for (const raw of [...asUnknownArray(missingData?.items), ...asUnknownArray(calendarQuery.data)]) {
       const item = extractEpisodeItem(raw);
-      if (item && !epMap.has(item.episodeKey)) {
+      if (!item) {
+        continue;
+      }
+      const existing = epMap.get(item.episodeKey);
+      if (!existing) {
         epMap.set(item.episodeKey, item);
+      } else if (item.services.length > 0) {
+        epMap.set(item.episodeKey, { ...existing, services: item.services });
       }
     }
 
@@ -389,7 +395,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       episodeItems: [...epMap.values()],
       suggestions: chips,
     };
-  }, [state, moviesQuery.data, calendarQuery.data, missingQuery.data]);
+  }, [state, moviesQuery.data, calendarQuery.data, missingData]);
 
   const trimmed = query.trim().toLowerCase();
   const tokens = useMemo(() => trimmed.split(/\s+/).filter(Boolean), [trimmed]);
