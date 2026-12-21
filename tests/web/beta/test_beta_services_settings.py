@@ -2227,6 +2227,69 @@ def test_a_restore_answered_after_going_back_leaves_no_draft(downstream, tmp_pat
     expect(page.get_by_role("button", name="Save")).to_be_disabled()
 
 
+@pytest.mark.parametrize("failed", [False, True], ids=["reload", "failed-reload"])
+def test_a_restore_reload_does_not_capture_the_old_form_while_it_is_pending(downstream, tmp_path, page: Page, failed):
+    server = visit(downstream, tmp_path, page, "settings/maintenance")
+    backup = tmp_path / "plain.yaml"
+    restored = configured(tmp_path)
+    restored["settings"]["history_days"] = 30
+    backup.write_text(server.web.backup_text(restored))
+    page.get_by_label("History Days").fill("45")
+
+    page.evaluate(
+        """failed => {
+            const original = window.fetch;
+            window.__settingsReloadRequested = false;
+            window.__settingsReloadFailed = failed;
+            window.__settingsReload = new Promise((resolve, reject) => {
+                window.__releaseSettingsReload = () => {
+                    window.fetch = original;
+                    if (window.__settingsReloadFailed) {
+                        reject(new TypeError('reload failed'));
+                    } else {
+                        resolve(original('/api/ui/config'));
+                    }
+                };
+            });
+            window.fetch = (input, init) => {
+                const url = typeof input === 'string' ? input : input.url;
+                const method = init?.method ?? (typeof input === 'string' ? 'GET' : input.method);
+                if (url.endsWith('/api/ui/config') && method === 'GET') {
+                    window.__settingsReloadRequested = true;
+                    return window.__settingsReload;
+                }
+                return original(input, init);
+            };
+        }""",
+        failed,
+    )
+    page.get_by_role("button", name="Restore From Backup").click()
+    sheet = page.locator("dialog.sheet[open]")
+    with page.expect_file_chooser() as chooser:
+        sheet.get_by_role("button", name="Choose File").click()
+    chooser.value.set_files(backup)
+    sheet.get_by_label("Password").fill(PASSWORD)
+    with page.expect_response("**/api/restore") as restored_response:
+        sheet.get_by_role("button", name="Restore").click()
+    assert restored_response.value.ok
+    page.wait_for_function("() => window.__settingsReloadRequested")
+
+    page.evaluate("location.hash = '#/settings/display'")
+    expect(page).to_have_url(re.compile(r"#/settings/display$"))
+    page.evaluate("() => window.__releaseSettingsReload()")
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
+    maintenance = settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b"))
+    expect(maintenance).not_to_contain_text("Unsaved")
+    page.get_by_role("button", name="Close settings").click()
+    expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
+
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
+    expect(page.get_by_label("History Days")).to_have_value("30")
+    expect(page.get_by_role("button", name="Save")).to_be_disabled()
+
+
 def test_a_kept_draft_says_what_was_changed_elsewhere_before_it_is_saved(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/automation")
     main = page.get_by_role("main")
@@ -2242,6 +2305,26 @@ def test_a_kept_draft_says_what_was_changed_elsewhere_before_it_is_saved(downstr
     assert server.config()["settings"]["late_warning_hours"] == 50
     page.get_by_role("button", name="Save").click()  # seen: Save puts it in place
     wait_until(lambda: server.config()["settings"]["late_warning_hours"] == 37)
+
+
+def test_a_revisited_draft_refuses_a_conflict_from_the_leave_prompt(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    main = page.get_by_role("main")
+    main.get_by_label("Late Warning (hours)").fill("37")
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
+    assert save_config(page, server.url, {"settings": {**settings, "late_warning_hours": 50}}).ok
+
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    expect(main.get_by_label("Late Warning (hours)")).to_have_value("37")
+    settings_rail(page).get_by_role("link", name="Maintenance", exact=True).click()
+    page.evaluate("location.hash = '#/series'")
+    dialog = page.locator("dialog.sheet[open]")
+    with page.expect_response(lambda r: r.url.endswith("/api/ui/config") and r.request.method == "PUT") as answer:
+        dialog.get_by_role("button", name="Save Changes").click()
+    assert answer.value.status == 409
+    assert server.config()["settings"]["late_warning_hours"] == 50
+    expect(dialog).to_contain_text("These settings were changed elsewhere")
 
 
 def test_a_kept_draft_keeps_what_it_was_typed_over_through_another_place(downstream, tmp_path, page: Page):
