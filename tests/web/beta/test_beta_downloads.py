@@ -190,9 +190,7 @@ def test_downloads_show_their_progress_an_approval_and_why_a_job_paused(downstre
         assert progress_box and stop_box
         assert progress_box["width"] > 280
         assert 0 <= stop_box["x"] - (progress_box["x"] + progress_box["width"]) <= 20
-        assert abs(
-            (stop_box["y"] + stop_box["height"] / 2) - (progress_box["y"] + progress_box["height"] / 2)
-        ) <= 2
+        assert abs((stop_box["y"] + stop_box["height"] / 2) - (progress_box["y"] + progress_box["height"] / 2)) <= 2
     expect(on_screen(screen, "42% · 3 of 5 tracks")).to_be_visible()
     expect(on_screen(screen, "12.4 MB/s")).to_be_visible()
     expect(on_screen(screen, "S01E04 · Low Tide")).to_be_visible()  # the episode's title (sync.py run card)
