@@ -130,7 +130,6 @@ describe('session-scoped live SSE and counts controller', () => {
       remote_sign_in_error: 'Offline', inbox_error: 'Unavailable',
     };
     const session = createSessionController({ fetchImpl: () => Promise.resolve(jsonResponse(unavailable)) });
-    // Simulate a reply already past the HTTP abort check when the session changes.
     let finish!: (response: unknown) => void;
     const delayed = new Promise((resolve) => { finish = resolve; });
     vi.spyOn(session.http, 'request').mockReturnValueOnce(delayed);
@@ -209,9 +208,85 @@ describe('session-scoped live SSE and counts controller', () => {
     expect(live.getCounts()).toEqual({ ...base, audio_questions: 2 });
     const old = live.askBusy();
     await live.askCounts();
-    finish(jsonResponse(failure));
-    await old;
+    finish(jsonResponse({ ...failure, running: 9, queued: 5 }));
+    expect(await old).toEqual({ ...base, audio_questions: 0 });
     expect(live.getCounts()).toEqual({ ...base, audio_questions: 0, unread: 3 });
+    live.dispose();
+  });
+
+  it('ignores a late inbox success after a newer failure', async () => {
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+    const base = { running: 0, queued: 0, approvals: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, inbox_error: 'Unavailable' }));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    const old = live.askCounts();
+    await live.askBusy();
+    finish(jsonResponse({ ...base, audio_questions: 3, unread: 4 }));
+    await old;
+    expect(live.getCounts()).toEqual({ ...base, inbox_error: 'Unavailable' });
+    live.dispose();
+  });
+
+  it.each([{}, { audio_questions: 1 }])('updates unread independently of a newer busy reply %o', async (inbox) => {
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+    const base = { running: 1, queued: 0, approvals: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, ...inbox }));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    const old = live.askCounts();
+    await live.askBusy();
+    const snapshot = live.getCounts();
+    finish(jsonResponse({ ...base, running: 0, audio_questions: 2, unread: 4 }));
+    await old;
+    expect(snapshot).toEqual({ ...base, ...inbox });
+    expect(live.getCounts()).toEqual({ ...base, audio_questions: 2, unread: 4, ...inbox });
+    live.dispose();
+  });
+
+  it('does not show a late sign-in failure after a newer successful read', async () => {
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(idle));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    const old = live.askBusy();
+    await live.askBusy();
+    finish(jsonResponse({ ...idle, remote_sign_in_error: 'Offline' }));
+    expect(await old).toEqual(idle);
+    live.dispose();
+  });
+
+  it('does not let a late empty reply clear a sign-in during a newer failure', async () => {
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [] };
+    const waiting = { ...idle, approvals: [{ service: 'STAN', message: 'Approve' }] };
+    const failure = { ...idle, remote_sign_in_error: 'Offline' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(waiting))
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(failure));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    await live.askBusy();
+    const old = live.askBusy();
+    await live.askBusy();
+    finish(jsonResponse(idle));
+    expect(await old).toEqual({ ...waiting, remote_sign_in_error: 'Offline' });
     live.dispose();
   });
 
