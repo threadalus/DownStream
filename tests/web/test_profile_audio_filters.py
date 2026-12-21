@@ -50,6 +50,7 @@ def part(*tracks: dict) -> dict:
 
 
 ENGLISH, DUB, FRENCH = audio("en", 384), audio("en", 768, original=False), audio("fr", 768)
+COMMENTARY = audio("en", 768, name="Commentary", data={"audio_variant": True})
 
 
 def config_for() -> dict:
@@ -333,8 +334,37 @@ def test_worker_audio_only_does_not_block_a_profile_with_forced_subtitles(
     assert download(job.params, listed) == [listed["audio"][1]]
 
 
-def test_an_alternate_mix_kept_beside_the_choice_replaces_nothing(download: Download) -> None:
-    mix = audio("en", 768, original=False, name="Commentary", data={"audio_variant": True})
+def test_a_higher_bitrate_commentary_cannot_replace_main_audio(download: Download) -> None:
+    listed = part(ENGLISH, COMMENTARY)
+    request = {"service": "ATVP", "title_id": "show", "a_lang": ["en"]}
+    sync.apply_ladder_tracks({"service": "ATVP"}, request, ladder_for(), [listed])
+    job = job_spec(request, None, None)
+    assert download(job.params, listed) == [listed["audio"][0]]
+    assert job.params["abitrate"] == 384
+
+
+@pytest.mark.parametrize(("params", "show"), [({"require_audio": ["fr"]}, {}), ({}, {"audio_accept": ["fr"]})])
+def test_commentary_alone_cannot_satisfy_a_language(params: dict, show: dict) -> None:
+    listed = part(ENGLISH, {**COMMENTARY, "language": "fr"})
+    decision = profiles.select(ladder_for(), "ATVP", [listed], params, show)
+    assert decision.reasons == ["Required audio unavailable or unknown"]
+
+
+def test_a_season_estimate_chooses_main_audio_over_commentary() -> None:
+    parts = [part(ENGLISH, COMMENTARY)]
+    quality = {"sample_parts": profiles.sample_parts(parts)}
+    row = {"service": "ATVP", "status": "found", "seasons": {"1": {"quality": quality}}}
+    winners = availability.compute_season_winners([row], ladder=ladder_for(), show={}, config=config_for())
+    estimate = winners["1"]["estimate"]
+    assert estimate["options"]["abitrate"] == 384
+    assert estimate == profiles.select(ladder_for(), "ATVP", parts).public()
+
+
+@pytest.mark.parametrize(("bitrate", "original"), [(768, False), (768, True), (384, False)])
+def test_an_alternate_mix_kept_beside_the_choice_replaces_nothing(
+    download: Download, bitrate: int, original: bool
+) -> None:
+    mix = {**COMMENTARY, "bitrate": bitrate, "is_original": original}
     listed = part(ENGLISH, mix, FRENCH)
     request = {"a_lang": ["en", "fr"]}
     assert download(queued([listed], request), listed) == listed["audio"]
