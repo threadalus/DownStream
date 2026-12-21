@@ -968,6 +968,47 @@ describe('Available Services', () => {
     expect(appEl.textContent).not.toContain(episode);
   });
 
+  it('keeps a Hayu alias check intact unless the primary has its own check for that episode', () => {
+    const primary = {
+      service: 'HAYU', status: 'found', listing_id: 'show',
+      seasons: { 1: { verified: { S01E01: '1080p', S01E03: '1080p' }, verified_audio: { S01E03: 'AAC 2.0' } } },
+    };
+    const alias = {
+      service: 'HAYU', status: 'found', listing_id: 'episode', alias_of: 'show',
+      seasons: {
+        1: {
+          verified: { S01E01: '720p', S01E02: '1080p' },
+          verified_audio: { S01E01: 'EC3 5.1 Atmos', S01E02: 'EC3 5.1' },
+          verified_tracks: {
+            S01E01: { audio_formats: [{ language: 'fr', format: 'EC3 5.1 Atmos' }] },
+            S01E02: { audio_formats: [{ language: 'fr', format: 'EC3 5.1' }, { language: 'en', format: 'AAC 2.0' }] },
+          },
+        },
+      },
+    };
+    expect(seasonLines(primary, [alias, primary])).toEqual([{
+      seasons: [1], label: 'Mixed Quality',
+      verified: {
+        S01E01: '1080p',
+        S01E02: '1080p · Dolby Digital+ 5.1: French · AAC 2.0: English',
+        S01E03: '1080p · AAC 2.0',
+      },
+    }]);
+    const access = { S01E01: 'eligible', S01E02: 'eligible' };
+    for (const pair of [[primary, alias], [alias, primary]]) {
+      const services = pair.map((item) => ({
+        ...item, seasons: { 1: { ...item.seasons[1], access } },
+      }));
+      const { episodes } = seriesAvailability(
+        {}, [1, 2].map(id => ({ id, seasonNumber: 1, episodeNumber: id })), null, { services },
+      );
+      expect(episodes.get(1)?.services).toMatchObject([{ resolution: '1080p', verifiedAudio: '', tracks: undefined }]);
+      expect(episodes.get(2)?.services).toMatchObject([{
+        resolution: '1080p', tracks: alias.seasons[1].verified_tracks.S01E02,
+      }]);
+    }
+  });
+
   it('keeps confirmation on unresolved listings without flagging eligible services for unchecked episodes', async () => {
     const { render } = servicesView({}, {
       services: [
@@ -1162,9 +1203,10 @@ describe('Available Services', () => {
       {}, [{ id: 1, seasonNumber: 1, episodeNumber: 1 }], null, { services: rows },
     );
     expect(result.episodes.get(1)?.services).toHaveLength(2);
-    expect(seasonLines(rows[0]!)[0]?.verified).toEqual({
-      S01E01: '1080p · AAC 2.0: English · Dolby Digital+ 5.1 Atmos: French',
-    });
+    expect(rows.map(row => seasonLines(row)[0]?.verified)).toEqual([
+      { S01E01: '1080p · AAC 2.0: English · Dolby Digital+ 5.1 Atmos: French' },
+      { S01E01: '1080p · AAC 2.0' },
+    ]);
   });
 
   it('keeps legacy episode matches for included services when another is excluded', () => {

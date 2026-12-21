@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { ServiceLogo, buildSignInHref, qualityName } from '../../ui/AvailabilityParts';
+import { ServiceLogo, buildSignInHref, formatOfferTracks, qualityName } from '../../ui/AvailabilityParts';
 import { Button, Card } from '../../ui/journeys/Board';
 import { ConfirmDialog, Icon, say } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
@@ -16,19 +16,21 @@ export function seasonLines(row: AvailabilityServiceRow, listings: AvailabilityS
     const n = Number(key);
     if (!season || !Number.isInteger(n) || n < 1) continue;
     const verified: Record<string, string> = {};
-    const videos: Record<string, string> = {};
+    const videos = new Set<string>();
     const audioFormats = new Set<string>();
-    for (const source of [...aliases, row]) {
+    for (const source of [row, ...aliases.toReversed()]) {
       const info = source.seasons?.[key];
       for (const [code, video] of Object.entries(info?.verified ?? {})) {
-        if (source !== row && season.verified?.[code] !== undefined) continue;
-        const audio = qualityName(info?.verified_audio?.[code]);
-        if (audio) audioFormats.add(audio);
-        videos[code] = video;
+        if (code in verified) continue;
+        const tracks = info?.verified_tracks?.[code];
+        const saved = tracks && formatOfferTracks(tracks);
+        const audio = saved?.qualified ?? qualityName(info?.verified_audio?.[code]);
+        if (audio) audioFormats.add(saved ? saved.formats.toSorted().join(' · ') : audio);
+        videos.add(video);
         verified[code] = [qualityName(video), audio].filter(Boolean).join(' · ');
       }
     }
-    const mixed = new Set(Object.values(videos)).size > 1 || audioFormats.size > 1;
+    const mixed = videos.size > 1 || audioFormats.size > 1;
     const sample = qualityName([season.quality?.video, season.quality?.audio].filter(Boolean).join(' · '));
     const label = mixed
       ? 'Mixed Quality'

@@ -114,6 +114,16 @@ def test_hayu_show_and_episode_links_offer_one_replacement(tmp_path, monkeypatch
     report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
     assert [o["listing_id"] for o in report["offers"]] == [sources.listing_id(link), sources.listing_id(series)]
 
+    def different_mixes(page, *args, **kwargs):
+        return [_track_part(season=1, number=1, atmos=page["title"] == link["title"])]
+
+    monkeypatch.setattr(sync, "list_tracks", different_mixes)
+    report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
+    assert {o["listing_id"]: o["audio_formats"] for o in report["offers"]} == {
+        sources.listing_id(series): ({"language": "en", "format": "DD+ 5.1"},),
+        sources.listing_id(link): ({"language": "en", "format": "DD+ 5.1 Atmos"},),
+    }
+
     for kind in ("audio", "subtitles"):
         extra = _track_part(season=1, number=1)
         extra[kind].append({**extra[kind][0], "language": "fr"})

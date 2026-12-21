@@ -666,6 +666,10 @@ def audio_label(track: Mapping[str, Any] | None) -> str:
     return " ".join(part for part in (codec, channels, atmos) if part)
 
 
+def is_commentary(track: Mapping[str, Any]) -> bool:
+    return track.get("commentary") is True or "commentary" in str(track.get("name") or "").casefold()
+
+
 def listed_audio_label(track: Mapping[str, Any] | None) -> str:
     """Identify secondary mixes without publishing track names or provider data."""
     label = audio_label(track)
@@ -673,7 +677,7 @@ def listed_audio_label(track: Mapping[str, Any] | None) -> str:
         return label
     if track.get("descriptive"):
         return f"{label} (audio description)"
-    if "commentary" in str(track.get("name") or "").casefold():
+    if is_commentary(track):
         return f"{label} (commentary)"
     data = track.get("data")
     if isinstance(data, Mapping) and data.get("audio_variant"):
@@ -690,6 +694,22 @@ def audio_formats(parts: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], .
         if not track.get("forced") and (label := listed_audio_label(track))
     )
     return tuple({"language": language, "format": label} for language, label in pairs)
+
+
+def episode_tracks(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The same public track facts for a live episode offer and its saved listing."""
+    languages = {
+        kind: sorted(
+            {
+                track["language"]
+                for part in parts
+                for track in part.get(kind) or ()
+                if track.get("language") and not track.get("forced")
+            }
+        )
+        for kind in ("audio", "subtitles")
+    }
+    return {**languages, "audio_formats": audio_formats(parts)}
 
 
 def summarize_tracks(parts: Sequence[Mapping[str, Any]]) -> dict[str, str] | None:

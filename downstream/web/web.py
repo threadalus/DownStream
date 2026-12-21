@@ -3918,18 +3918,7 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
                 "catalog": sources.listing_key(c["show"])[1],
                 "video": quality.track_label(c["track"]),
                 "code": c["service_sxxeyy"],
-                "audio_formats": quality.audio_formats(c.get("cached_parts") or []),
-                **{
-                    kind: sorted(
-                        {
-                            t["language"]
-                            for part in c.get("cached_parts") or []
-                            for t in part.get(kind) or []
-                            if t.get("language") and not t.get("forced")
-                        }
-                    )
-                    for kind in ("audio", "subtitles")
-                },
+                **quality.episode_tracks(c.get("cached_parts") or []),
             }
             for c in ranked
         ]
@@ -3939,7 +3928,8 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
             distinct = {}
             for offer in offers:
                 listing = aliases.get(offer["listing_id"], offer["listing_id"])
-                key = (listing, offer["code"], offer["video"], tuple(offer["audio"]), tuple(offer["subtitles"]))
+                mixes = frozenset((item["language"], item["format"]) for item in offer["audio_formats"])
+                key = (listing, offer["code"], offer["video"], tuple(offer["audio"]), tuple(offer["subtitles"]), mixes)
                 distinct.setdefault(key, offer)
             offers = list(distinct.values())
         failures = [{"service": p["service"], "reason": no_credentials(err)} for p, _, err in errors]
@@ -11749,7 +11739,6 @@ def _season_qualities_multi(
             finally:
                 if gap:
                     time.sleep(gap)
-            best_audio = quality.best_audio_track(parts)
             estimate = None
             active = series_ladder or sonarr_sync.ladder_of(page, config)
             if active and "profile" in active:
@@ -11757,8 +11746,10 @@ def _season_qualities_multi(
                 choice = stream_profiles.select(active, tag, parts, request, sonarr_sync.profile_source(page, config))
                 if choice.reasons:
                     continue
-                best_audio = choice.parts[0]["audio"]
+                audio_str = stream_profiles.estimate_audio_label(choice, parts)
                 estimate = choice.public()
+            else:
+                audio_str = quality.listed_audio_label(quality.best_audio_track(parts))
             climbed = (
                 (choice.tier, choice.parts[0]["video"])
                 if estimate
@@ -11770,7 +11761,6 @@ def _season_qualities_multi(
             )
             available_video = quality.best_video_track(parts)
             step_num, selected_video = climbed if climbed is not None else (None, available_video)
-            audio_str = quality.listed_audio_label(best_audio)
             season_candidates.append(
                 {
                     "service": tag,
@@ -11925,7 +11915,7 @@ def season_qualities(
             part = choice.parts[0] if not choice.reasons else {}
             summary = {
                 "video": quality.track_label(part.get("video")),
-                "audio": quality.listed_audio_label(part.get("audio")),
+                "audio": stream_profiles.estimate_audio_label(choice, parts),
                 "estimate": choice.public(),
             }
         if outcomes is not None:

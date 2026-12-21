@@ -358,13 +358,16 @@ def test_commentary_labels_do_not_change_profile_identity_or_download(first: boo
     sample = profiles.sample_parts([listed])
     assert sample[0]["audio"][int(not first)] == {**profiles.compact(ENGLISH), "commentary": True}
     for evidence in ([listed], sample):
-        assert profiles.select(ladder_for(), "ATVP", evidence).public() == original
+        decision = profiles.select(ladder_for(), "ATVP", evidence)
+        assert decision.public() == original
+        assert profiles.estimate_audio_label(decision, evidence) == ("EC3 5.1 (commentary)" if first else "EC3 5.1")
     assert download(queued([listed], {"a_lang": ["en"]}), listed) == listed["audio"][:1]
 
 
 def test_a_season_estimate_chooses_main_audio_over_commentary() -> None:
     parts = [part(ENGLISH, COMMENTARY)]
     quality = {"sample_parts": profiles.sample_parts(parts)}
+    assert "Commentary" not in str(quality)
     row = {"service": "ATVP", "status": "found", "seasons": {"1": {"quality": quality}}}
     winners = availability.compute_season_winners([row], ladder=ladder_for(), show={}, config=config_for())
     estimate = winners["1"]["estimate"]

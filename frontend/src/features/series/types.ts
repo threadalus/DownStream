@@ -235,6 +235,7 @@ export interface AvailabilityServiceRow {
       episode_titles?: string[] | null;
       verified?: Record<string, string>;
       verified_audio?: Record<string, string>;
+      verified_tracks?: Record<string, OfferTracks>;
       access?: Record<string, string>;
       quality_stale?: boolean;
       quality?: {
