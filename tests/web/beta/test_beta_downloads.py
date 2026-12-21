@@ -187,9 +187,11 @@ def test_downloads_show_their_progress_an_approval_and_why_a_job_paused(downstre
     if screen.viewport_size["width"] >= 701:
         progress_box = progress.bounding_box()
         stop_box = screen.get_by_role("button", name="Stop Harbor Lights S01E04").bounding_box()
-        assert progress_box and stop_box
+        row_box = progress.locator("..").bounding_box()
+        assert progress_box and stop_box and row_box
         assert progress_box["width"] > 280
         assert 0 <= stop_box["x"] - (progress_box["x"] + progress_box["width"]) <= 20
+        assert abs((stop_box["x"] + stop_box["width"]) - (row_box["x"] + row_box["width"])) <= 2
         assert abs((stop_box["y"] + stop_box["height"] / 2) - (progress_box["y"] + progress_box["height"] / 2)) <= 2
     expect(on_screen(screen, "42% · 3 of 5 tracks")).to_be_visible()
     expect(on_screen(screen, "12.4 MB/s")).to_be_visible()
