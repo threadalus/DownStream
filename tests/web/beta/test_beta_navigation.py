@@ -1144,10 +1144,13 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
             episode = dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')
             expect(episode).to_have_count(1)
             expect(episode).to_contain_text(f"Harbor Lights · S01E0{number}")
+        overlap = dialog.locator('a[href="#/series/900001/episodes/1007"]')
+        expect(overlap.get_by_role("img", name="Apple TV+")).to_be_visible()
         for number in (3, 6):
             for term in (f"S01E0{number}", f"Episode {number}"):
                 search.fill(term)
                 expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
+                expect(overlap).to_have_count(0)
         expect(dialog.get_by_role("status")).to_have_count(0)
         dialog.get_by_role("button", name="Close").click()
     assert calendar == [200]
@@ -1180,8 +1183,31 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
     warning = dialog.get_by_role("status")
     expect(warning).to_contain_text("Results are incomplete")
     expect(warning).to_contain_text("Sonarr" if source == "incomplete" else "DownStream could not load the list.")
-    search.fill("Episode 3" if source == "calendar" else "Episode 6")
-    expect(dialog.locator('a[href^="#/series/900001/episodes/"]')).to_be_visible()
+    number = 3 if source == "calendar" else 6
+    search.fill(f"Episode {number}")
+    expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
+    expect(dialog.locator('a[href="#/series/900001"]')).to_have_count(0)
+
+
+def test_reopening_search_keeps_missing_episodes_if_the_refresh_fails(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series")
+    opener = page.get_by_role("button", name="Search everything")
+    dialog = page.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    episode = dialog.locator('a[href="#/series/900001/episodes/1003"]')
+    opener.click()
+    expect(search).to_be_focused()
+    search.fill("S01E03")
+    expect(episode).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    page.route("**/api/missing", lambda route: route.fulfill(status=502))
+    opener.click()
+    expect(search).to_be_focused()
+    search.fill("S01E03")
+    expect(dialog.get_by_role("status")).to_contain_text("Results are incomplete")
+    expect(episode).to_be_visible()
 
 
 def found_episodes(*numbers: int) -> dict:
