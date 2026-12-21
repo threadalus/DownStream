@@ -1134,6 +1134,7 @@ def test_daily_refresh_and_reload_keep_a_rewritten_repo(upstream, handmade, monk
         assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
         [warning] = warnings_in(caplog)
         assert "using existing copy" in warning
+        assert REFUSED in warning and "services_repo_force" in warning and "discard local changes" in warning
         assert all(text not in warning for text in (upstream.spec, dest.name, "fatal:"))
         assert service_repo.head(dest) == old
         assert service_repo.is_dirty(dest) is False
@@ -1147,6 +1148,24 @@ def test_daily_refresh_and_reload_keep_a_rewritten_repo(upstream, handmade, monk
     [warning] = warnings_in(caplog)
     assert REFUSED in warning
     assert service_repo.head(dest) == old
+
+
+def test_daily_refresh_reports_an_offline_repo_after_a_rewrite_was_fetched(upstream, caplog):
+    dest = live_clone(upstream)
+    live = service_repo.head(dest)
+    rewrite_last_commit(upstream)
+    git_out(dest, "fetch", "origin")
+    fetched = service_repo.head(upstream.repo)
+    assert service_repo.head_of(dest, "@{u}") == fetched != live
+    upstream.repo.rename(upstream.repo.with_name("offline.git"))
+
+    service_repo.pull(dest, service_repo.stamp_for(dest))
+
+    [warning] = warnings_in(caplog)
+    assert "could not update service repo" in warning and REFUSED not in warning
+    assert service_repo.head_of(dest, "@{u}") == fetched
+    assert service_repo.head(dest) == live
+    assert service_repo.is_dirty(dest) is False
 
 
 @pytest.mark.parametrize("commit", [False, True], ids=["edit", "commit"])
@@ -1194,15 +1213,17 @@ def test_daily_refresh_follows_the_configured_branch(upstream):
     assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == expected
 
 
-def test_daily_refresh_and_force_refresh_take_turns_on_the_same_clone(upstream, monkeypatch):
+@pytest.mark.parametrize("pause_before", ["update-ref", "reset"])
+def test_daily_refresh_and_force_refresh_take_turns_on_the_same_clone(upstream, monkeypatch, pause_before):
     monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
     dest = live_clone(upstream)
-    git_out(dest, "config", "core.logAllRefUpdates", "false")
+    if pause_before == "update-ref":
+        git_out(dest, "config", "core.logAllRefUpdates", "false")
     rewrite_last_commit(upstream)
     newer = service_repo.head(upstream.repo)
     run = service_repo._run_git
-    repair = Barrier(2, timeout=10)
-    forced = Event()
+    paused = Barrier(2, timeout=10)
+    finished = Event()
     counter = Lock()
     active = peak = 0
 
@@ -1214,25 +1235,32 @@ def test_daily_refresh_and_force_refresh_take_turns_on_the_same_clone(upstream, 
             active += 1
             peak = max(peak, active)
         try:
-            if args[3] == "update-ref":
-                repair.wait()
-                forced.wait(timeout=1)
+            if args[3] == pause_before:
+                paused.wait()
+                finished.wait(timeout=1)
             return run(args, **kwargs)
         finally:
             with counter:
                 active -= 1
 
+    def daily():
+        assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+
+    def forced():
+        service_repo.refresh_repo(upstream.spec)
+
+    first, second = (daily, forced) if pause_before == "update-ref" else (forced, daily)
     monkeypatch.setattr(service_repo, "_run_git", overlap)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        daily = pool.submit(service_repo.resolve_service_repo, upstream.spec, ttl=0)
-        repair.wait()
-        service_repo.refresh_repo(upstream.spec)
-        forced.set()
-        assert daily.result() == dest
+        pending = pool.submit(first)
+        paused.wait()
+        second()
+        finished.set()
+        pending.result()
 
-    assert peak == 1
     assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == newer
-    assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+    assert peak == 1
+    daily()
 
 
 @pytest.mark.parametrize("rewrite", REWRITES)
