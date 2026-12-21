@@ -796,7 +796,8 @@ def test_missing_of_managed_skips_complete_timed_series_even_with_a_cold_cache(t
     assert counts == {"cold": (0, 0), "warm": (0, 0), "cleared": (0, 0), "expired": (0, 0)}
 
 
-def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp_path, monkeypatch):
+@pytest.mark.parametrize("catch_up_first", [False, True])
+def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp_path, monkeypatch, catch_up_first):
     from downstream.web.sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
@@ -827,6 +828,8 @@ def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp
     stats["episodeFileCount"] += 1
     episodes[2]["hasFile"] = True
     fake.invalidate_series_cache()
+    if catch_up_first:
+        assert [e["episodeId"] for e in web.missing_of_managed(None)] == [1004]
     assert missing() == (1, [1004])
     assert sum(op == "episodes" for op, *_ in fake.calls) == 2
 

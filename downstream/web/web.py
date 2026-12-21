@@ -9465,6 +9465,29 @@ def _episode_rows(client, target, series_id):
     ]
 
 
+async def _episode_tvdb(shelf, cache, client, target, series_id, timed):
+    def mapped(rows):
+        return next((s.get("tvdbId") for s in rows if str(s.get("id")) == series_id), None)
+
+    if not shelf or not shelf.source():
+        try:
+            return mapped((await asyncio.to_thread(client.series_by_tvdb, target, set(timed))).values())
+        except sonarr.SONARR_ERRORS:
+            return None
+
+    snapshot = await shelf.read(cached_only=True)
+    library = (snapshot or {}).get("series", [])
+    if tvdb := mapped(library):
+        return tvdb
+    cached = client.cached_series(target)
+    tvdb = mapped(cached)
+    if tvdb is None and cache:
+        tvdb = await cache.tvdb_id(target, series_id)
+    if any(s.get("tvdbId") == tvdb and str(s.get("id")) != series_id for rows in (library, cached) for s in rows):
+        return None
+    return tvdb
+
+
 async def episodes(request):
     series_id = request.match_info["series_id"]
     coord = _coordinator(request)
@@ -9486,17 +9509,7 @@ async def episodes(request):
     timed = {t: s for t, s in (config.get("series") or {}).items() if _has_release(s)}
     if timed:
         shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
-        if shelves and shelves["tv"].source():
-            snapshot = await shelves["tv"].read(cached_only=True)
-            library = (snapshot or {}).get("series", [])
-        else:
-            try:
-                library = (await asyncio.to_thread(client.series_by_tvdb, target, set(timed))).values()
-            except sonarr.SONARR_ERRORS:
-                library = []
-        tvdb_id = next((s.get("tvdbId") for s in library if str(s.get("id")) == series_id), None)
-        if tvdb_id is None and tvdb:
-            tvdb_id = int(tvdb)
+        tvdb_id = await _episode_tvdb(shelves["tv"] if shelves else None, cache, client, target, series_id, timed)
         if tvdb_id in timed:
             eps = await asyncio.to_thread(on_coordinator, coord, _episode_releases, timed[tvdb_id], eps) or eps
     if tvdb:

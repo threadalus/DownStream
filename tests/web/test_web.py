@@ -11095,7 +11095,8 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
     assert fake.calls == []
 
 
-def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch):
+@pytest.mark.parametrize("episode_only", [True, False])
+def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
     from downstream.web.sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
@@ -11107,6 +11108,7 @@ def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_pat
         "id": 3,
         "tvdbId": 2,
         "title": "Early",
+        "monitored": True,
         "nextAiring": "2026-07-14T09:30:00Z",
         "statistics": {"episodeCount": 0, "episodeFileCount": 0, "totalEpisodeCount": 1},
     }
@@ -11123,7 +11125,7 @@ def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_pat
     now = web.sonarr_sync.parse_time("2026-07-13T10:00:00Z")
     assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [42]
     request = SimpleNamespace(
-        match_info={"tvdb": "2", "episode_id": "42"},
+        match_info={"tvdb": "2", "episode_id": "42"} if episode_only else {"tvdb": "2"},
         json=AsyncMock(return_value={"id": 3, "expected": True, "monitored": False}),
         app={},
     )

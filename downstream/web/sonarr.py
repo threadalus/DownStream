@@ -345,6 +345,11 @@ class SonarrSeriesCache:
                     )
             return dict(by_tvdb)
 
+    def cached_series(self, target: SonarrTarget) -> list[dict[str, Any]]:
+        with self._lock:
+            entry = self._entry
+            return list(entry.raw) if entry is not None and entry.connection == target.connection_key else []
+
     def known_order(self, tvdb_id: int, target: SonarrTarget) -> str:
         """Return the cached episode order only for the current connection."""
         with self._lock:
@@ -532,6 +537,8 @@ class SonarrClient(Protocol):
         timeout: float = READ_TIMEOUT,
         **params: Any,
     ) -> Any: ...
+
+    def cached_series(self, target: SonarrTarget) -> list[dict[str, Any]]: ...
 
     def known_order(self, tvdb_id: int, target: SonarrTarget) -> str: ...
 
@@ -833,6 +840,9 @@ class HttpSonarrClient:
         **params: Any,
     ) -> Any:
         return _call("GET", target, path, params=params or None, timeout=timeout, on_response=self._on_response)
+
+    def cached_series(self, target: SonarrTarget) -> list[dict[str, Any]]:
+        return self._cache.cached_series(target)
 
     def known_order(self, tvdb_id: int, target: SonarrTarget) -> str:
         return self._cache.known_order(tvdb_id, target)
@@ -1356,6 +1366,9 @@ class FakeSonarr:
         if path == "connection/schema":
             return self.connection_schema(target)
         raise SonarrProtocolError(f"FakeSonarr does not handle GET {path}")
+
+    def cached_series(self, target: SonarrTarget) -> list[dict[str, Any]]:
+        return self._cache.cached_series(target)
 
     def known_order(self, tvdb_id: int, target: SonarrTarget) -> str:
         return self._cache.known_order(tvdb_id, target)
