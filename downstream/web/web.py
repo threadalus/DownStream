@@ -14128,11 +14128,13 @@ def missing_of_managed(
             continue
         show = managed[tvdb]
         timed = _has_release(show)
-        if not timed and _has_no_missing_episodes(series):
-            continue
-        eps = client.episodes(target, series_id=series["id"])
         if timed:
+            eps = sonarr_sync.series_episodes(series["id"], target=target, coordinator=coord)
             eps = on_coordinator(coord, _episode_releases, show, eps) or eps
+        elif _has_no_missing_episodes(series):
+            continue
+        else:
+            eps = client.episodes(target, series_id=series["id"])
         for ep in eps:
             aired = ep.get("airDateUtc") and sonarr_sync.parse_time(ep["airDateUtc"])
             released = sonarr_sync.parse_time(ep["release"]) if ep.get("release") else aired

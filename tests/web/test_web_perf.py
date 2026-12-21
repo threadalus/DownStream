@@ -739,8 +739,7 @@ def test_missing_of_managed_reuses_the_catalogue_episodes_for_timed_series(tmp_p
     config = {**web.read_config(), "series": shows}
     web.write_config(config)
     library = [
-        {"id": i, "tvdbId": i, "title": str(i), "statistics": {"episodeCount": 1, "episodeFileCount": 1}}
-        for i in shows
+        {"id": i, "tvdbId": i, "title": str(i), "statistics": {"episodeCount": 1, "episodeFileCount": 1}} for i in shows
     ]
     episodes = [
         {
