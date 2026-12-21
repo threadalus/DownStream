@@ -1090,6 +1090,25 @@ def test_refresh_rechecks_a_startup_folder_error_before_skipping(base, edited_cl
     assert result[0]["updated"] is True
 
 
+@pytest.mark.parametrize("clone_succeeds", [False, True])
+def test_refresh_retries_a_clone_deleted_after_a_startup_error(edited_clone, monkeypatch, clone_succeeds):
+    with monkeypatch.context() as patch:
+        patch.setattr(services, "_STARTUP_DISCOVERY", True)
+        services.discover_services()
+    assert service_repo.pending_folder_error(HIDDEN_SPEC)
+    edited_clone.broken.clear()
+    shutil.rmtree(edited_clone.dest)
+    if clone_succeeds:
+        edited_clone.git.fails.clear()
+
+    [result] = services.refresh_and_reload()
+
+    assert any("clone" in call for call in edited_clone.git.calls)
+    assert result["updated"] is clone_succeeds
+    assert result["folder_errors"] == []
+    assert service_repo.pending_folder_error(HIDDEN_SPEC) is None
+
+
 def test_fresh_cli_does_not_refresh_a_repo_rejected_during_startup(tmp_path):
     root = tmp_path / "cli"
     dest = root / "data" / "services_repos" / "github.com__owner__alpha"
