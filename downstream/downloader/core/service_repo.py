@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -647,6 +648,24 @@ def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | 
             _publish(target, dest, _clone_address(url, branch))
 
 
+def _serialize_refresh(refresh: Callable[[Path, Path], None]) -> Callable[[Path, Path], None]:
+    @wraps(refresh)
+    def locked(dest: Path, stamp: Path) -> None:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(exclusive_file_lock(dest.with_name(f".lock-{dest.name}")))
+            except OSError:
+                log.warning(
+                    "DownStream could not lock a service repo for refresh. Check access to the services folder. "
+                    "DownStream will use the existing copy until the next refresh."
+                )
+                return
+            refresh(dest, stamp)
+
+    return locked
+
+
+@_serialize_refresh
 def pull(dest: Path, stamp: Path) -> None:
     if not binaries.Git:
         write_stamp(stamp)
@@ -1116,6 +1135,7 @@ def changed_services(dest: Path, old: str | None, new: str | None) -> list[str]:
     return lines
 
 
+@_serialize_refresh
 def force_sync(dest: Path, stamp: Path) -> None:
     """Hard-reset the clone to its upstream, discarding local changes."""
     if not binaries.Git:
