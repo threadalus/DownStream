@@ -8,11 +8,13 @@ import importlib
 import json
 import os
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import responses
@@ -1211,6 +1213,73 @@ def test_removed_worker_inflight_stop_and_post_restart_failure(tmp_path, monkeyp
     finally:
         sync.COORDINATOR.close_workers()
         worker.close()
+
+
+def test_stop_restarted_paused_movie_stops_waiting_worker_when_remote_is_unreachable(tmp_path, monkeypatch):
+    sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
+    worker = MockWorkerHTTP(downloads)
+    _configure_worker(sync, worker, service="RTLP")
+    batch = None
+    worker_thread = None
+    try:
+        attempt_id = "99999999-9999-4999-8999-999999999991"
+        worker.jobs_data[attempt_id] = {
+            "job_id": attempt_id,
+            "service": "RTLP",
+            "title_id": "movie",
+            "created_time": datetime.now(timezone.utc).isoformat(),
+            "status": "downloading",
+            "parameters": {"output_dir": "/worker-dl/out"},
+        }
+        request = jobs.DirectDownloadRequest(
+            "RTLP", "movie", (jobs.DirectItemRequest("film", None, "Film"),), output_dir=str(downloads / "out")
+        ).to_normalized_request(downloads)
+        store = sync.job_store()
+        batch = store.admit(request, paused=True).job_id
+        child_id = request.items[0].id
+        store.start_child_attempt(batch, child_id, attempt_id, backend="eu-worker")
+
+        sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        old_run = "20261222-000000-000001-direct"
+        (sync.RUNS_DIR / f"{old_run}.json").write_text(
+            json.dumps(
+                {
+                    "id": old_run,
+                    "batch": batch,
+                    "childId": child_id,
+                    "job_id": attempt_id,
+                    "backend": "eu-worker",
+                    "outcome": "running",
+                    "step": "queued",
+                    "live": {},
+                }
+            )
+        )
+
+        # A restart restores the durable job and starts a worker that waits for the old attempt to answer.
+        worker.close()
+        assert web.resume_queue() == 1
+        for _ in range(100):
+            if sync.EpisodeRun.active:
+                break
+            time.sleep(0.01)
+        assert sync.EpisodeRun.active
+        worker_thread = web.sync_threads[-1]
+
+        with pytest.raises(web.web.HTTPBadGateway):
+            asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+
+        assert not worker_thread.is_alive()
+        assert worker.start_count() == 0
+    finally:
+        if batch:
+            sync.COORDINATOR.stop_waiting_runs(list(sync.EpisodeRun.active))
+            sync.COORDINATOR.pause_job(batch, False)
+        if worker_thread is not None:
+            worker_thread.join(2)
+        sync.COORDINATOR.close_workers()
+        if not worker._closed:
+            worker.close()
 
 
 def test_restart_recovery_remote_worker_archive_skip_finishes_kept(tmp_path, monkeypatch):
