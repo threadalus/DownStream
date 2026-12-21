@@ -292,6 +292,17 @@ def test_a_job_that_takes_its_language_from_metadata_gives_no_choice(choice: Cho
     assert "selected" not in choice.parts(**request, enrich=True)[0]
 
 
+@pytest.mark.usefixtures("choice")
+@pytest.mark.parametrize("flag", ["real_video_bitrate", "real_audio_bitrate"])
+def test_a_job_that_probes_bitrates_has_no_preview(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
+    plan = job_preview.api_plan({})
+    monkeypatch.setattr(job_preview, "api_plan", lambda *args: plan)
+    assert job_preview.job_preview({}, "AMZN", "show", None) is not None
+
+    plan.params[flag] = True
+    assert job_preview.job_preview({}, "AMZN", "show", None) is None
+
+
 @pytest.mark.parametrize("request_", [{}, {"quality": [1080]}, {"range": ["HDR10"]}, {"a_lang": ["fr"]}])
 def test_without_a_list_the_default_stays_as_before(choice: Choice, request_: dict[str, Any]) -> None:
     [part] = choice.parts(**request_)

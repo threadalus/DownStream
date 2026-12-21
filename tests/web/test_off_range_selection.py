@@ -291,6 +291,15 @@ def test_off_review_rejects_a_manifest_the_default_download_cannot_select(
     )
 
 
+def test_off_review_with_no_video_accepts_a_part_with_only_audio(monkeypatch, tmp_path):
+    ranked, errors = off_review(monkeypatch, tmp_path, manifest(), no_video=True)
+
+    assert not errors
+    (candidate,) = ranked
+    assert candidate["review"]["service"] == "NF"
+    assert candidate["review"]["video"] is None
+
+
 def test_off_review_stamp_changes_when_the_effective_range_priority_changes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
