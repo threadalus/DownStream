@@ -488,8 +488,9 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
 
     First use clones it. Only a TTL-stale clone touches the network. With ``force=True``
     (``services_repo_force``) the refresh hard-resets the clone to upstream and discards local
-    changes. Without it the refresh fast-forwards, and a dirty clone raises ``DirtyServiceRepo``
-    so the automated dl/search path can warn and exit instead of clobbering in-progress edits.
+    changes. A failed forced refresh returns None. Without force the refresh fast-forwards,
+    and a dirty clone raises ``DirtyServiceRepo`` so the automated dl/search path can warn
+    and exit instead of clobbering in-progress edits.
     Manual ``refresh-services`` uses ``refresh_repo`` and ignores the TTL.
     """
     url, branch, dest_name = parse_spec(spec)
@@ -501,7 +502,9 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
     if _clone_state(dest, spec) != "present":
         return clone(url, branch, dest, stamp)
     if is_stale(stamp, ttl):
-        force_sync(dest, stamp, branch) if force else pull(dest, stamp)
+        if force:
+            return dest if force_sync(dest, stamp, branch) else None
+        pull(dest, stamp)
     return dest
 
 
@@ -1156,7 +1159,6 @@ def force_sync(dest: Path, stamp: Path, ref: str | None = None) -> bool:
     """Reset to the tracked branch or the configured tag and report whether the reset succeeded."""
     if not binaries.Git:
         log.error("DownStream could not refresh the service repo. Install Git and try again.")
-        write_stamp(stamp)
         return False
     git = [str(binaries.Git), "-C", str(dest)]
     with _refresh_lock(dest):
@@ -1181,11 +1183,9 @@ def force_sync(dest: Path, stamp: Path, ref: str | None = None) -> bool:
                     clone_name(dest),
                     stderr_text(e, dest, *clone_addresses(dest)),
                 )
-            updated = False
-        else:
-            updated = True
+            return False
         write_stamp(stamp)
-        return updated
+        return True
 
 
 def is_dirty(dest: Path) -> bool:
