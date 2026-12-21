@@ -42,7 +42,7 @@ import {
   WorkerSheet,
   type ChangelogData,
 } from './SettingsDialogs';
-import { advanceDraft, combineDrafts, sameVersion } from './saveBase';
+import { advanceDraft, combineDrafts, onlyOurChanges, sameVersion } from './saveBase';
 import {
   getSettingsStore,
   isDraftHeld,
@@ -263,12 +263,13 @@ function computeMovedErrors(
     return [];
   }
   const errors: Array<readonly [string, string]> = [];
+  const ownSettings = completed && onlyOurChanges(completed, 'settings');
   for (const [name, typed] of Object.entries(draft.fields)) {
     if (KEY_FIELDS.has(name)) {
       continue;
     }
     const nowVal = normField(name, current.settings[name]);
-    const seen = completed && name in completed.sent.fields
+    const seen = ownSettings && name in completed.sent.fields
       ? completed.saved
       : draft.observed?.[name] ?? draft.baseConfig;
     const baseVal = normField(name, seen.settings[name]);
@@ -278,9 +279,10 @@ function computeMovedErrors(
       errors.push([name, 'Changed elsewhere since you typed this. Save puts yours in its place.']);
     }
   }
+  const ownRoutes = completed && onlyOurChanges(completed, 'service_defaults');
   for (const [tag, typed] of Object.entries(draft.routes)) {
     const key = `worker:${tag}`;
-    const seen = completed && tag in completed.sent.routes
+    const seen = ownRoutes && tag in completed.sent.routes
       ? completed.saved
       : draft.observed?.[key] ?? draft.baseConfig;
     const now = current.service_defaults?.[tag]?.worker ?? '';
