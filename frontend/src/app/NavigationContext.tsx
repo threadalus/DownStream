@@ -564,7 +564,21 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
   }, [openBell]);
 
   const saveReturnAnchor = useCallback((routeKey: string, anchor: ReturnAnchor) => {
-    anchorsRef.current.set(routeKey, anchor);
+    const anchors = anchorsRef.current;
+    const title = titlePath(routeKey);
+    const previousKey = title && savedSearchKey(anchors, title);
+    if (previousKey && previousKey !== routeKey) {
+      const previous = anchors.get(previousKey);
+      if (previous?.focusSelector) {
+        anchors.set(previousKey, { ...previous, fromGlobalSearch: undefined });
+      } else {
+        anchors.delete(previousKey);
+      }
+      if (!anchor.fromGlobalSearch) {
+        anchor = { ...anchor, fromGlobalSearch: previous?.fromGlobalSearch };
+      }
+    }
+    anchors.set(routeKey, anchor);
   }, []);
 
   const peekReturnAnchor = useCallback((routeKey: string): ReturnAnchor | undefined => {
