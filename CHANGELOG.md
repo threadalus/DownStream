@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.23] - 2026-12-21
+
+### Fixed
+
+- Fixed hand-picked Netflix downloads failing with “Needs Confirmation · Episode access unknown” when the episode was chosen manually. (#795)
+- Fixed HBO Max downloads that failed when DownStream requested English subtitles. (#801)
+
 ## [2.0.22] - 2026-12-21
 
 ### Fixed

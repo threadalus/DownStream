@@ -23,9 +23,11 @@ from downstream.services._common.provider_http import (
     ProviderUnavailableError,
 )
 from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
+from downstream.downloader.core.manifests import DASH, snapshot
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.services import load_service
 from downstream.downloader.core.tracks import Chapters, Tracks, Video
+from downstream.downloader.core.wire import apply_tracks_reply, serialize_tracks
 
 
 CONFIG = {
@@ -893,6 +895,66 @@ def test_get_tracks_uses_main_playback_and_keeps_license_with_track(edits, expec
     assert request_body["capabilities"]["contentProtection"] == {
         "contentDecryptionModules": [{"drmKeySystem": "widevine"}]
     }
+
+
+@pytest.mark.parametrize("source", ["local", "remote", "import"])
+@pytest.mark.parametrize(
+    ("mime_type", "codec", "media", "expected"),
+    [
+        ("text/vtt", "vtt", "subs/$Number$.vtt", "subs/7.vtt"),
+        ("text/vtt", "vtt", "subs/$Number$.vtt?lang=en&amp;cc=1", "subs/7.vtt?lang=en&cc=1"),
+        ("application/mp4", "wvtt", "boxed/$Number$.m4s", "boxed/7.m4s?manifest=1"),
+        ("audio/mp4", "mp4a.40.2", "audio/$Number$.m4s", "audio/7.m4s?manifest=1"),
+        ("video/mp4", "avc1.640028", "video/$Number$.m4s", "video/7.m4s?manifest=1"),
+    ],
+)
+def test_get_tracks_dash_segment_queries(source: str, mime_type: str, codec: str, media: str, expected: str) -> None:
+    base = "https://cdn.example.test/title/"
+    playback = {
+        "videos": [{"type": "main", "defaultAudioSelection": {"language": "en"}}],
+        "drm": {"schemes": {"widevine": {"licenseUrl": "https://default.any-apac.prd.api.discomax.com/widevine"}}},
+        "manifest": {"url": f"{base}primary.mpd?manifest=1"},
+    }
+    session = FakeSession(
+        {
+            ("POST", CONFIG["endpoints"]["playback"]): FakeResponse(payload=playback),
+            ("GET", f"{base}init?manifest=1"): FakeResponse(content=b"init"),
+        }
+    )
+    service = service_with("show/show-id", session)
+    mpd = f"""
+        <MPD><Period duration="PT2S">
+          <AdaptationSet mimeType="{mime_type}" lang="en">
+            <SegmentTemplate duration="2" startNumber="7" initialization="init" media="{media}"/>
+            <Representation id="1" codecs="{codec}" bandwidth="1000"/>
+          </AdaptationSet>
+        </Period></MPD>
+    """
+    with patch.object(DASH, "from_url", side_effect=lambda url, **_: DASH.from_text(mpd, url)):
+        title = SimpleNamespace(data={"edit_id": "edit-1"})
+        tracks = service.get_tracks(title)
+
+    if source == "remote":
+        reply = {**serialize_tracks(tracks, title, include_url=True), **snapshot.capture(tracks)}
+        tracks = apply_tracks_reply(json.loads(json.dumps(reply)), title, requests.Session())
+    elif source == "import":
+        tracks = snapshot.parse(snapshot.capture(tracks), playback["manifest"]["url"])
+        assert tracks is not None
+    (track,) = tracks
+    dash = track.data["dash"]
+    init, segments, *_ = DASH.get_period_segments(
+        dash["period"],
+        dash["adaptation_set"],
+        dash["representation"],
+        dash["manifest"],
+        track,
+        track.url,
+        session,
+        probe_kid=False,
+        probe_init=True,
+    )
+    assert init == b"init"
+    assert segments == [(f"{base}{expected}", None)]
 
 
 def test_get_tracks_rejects_non_https_provider_urls() -> None:

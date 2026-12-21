@@ -87,6 +87,29 @@ def load(tmp_path, monkeypatch, *, verified=()):
     return module
 
 
+def nested_pytest(test, env):
+    """Run one test in a pytest of its own, which must not write to the outer run's --basetemp or --junitxml (#802)."""
+    env = {name: value for name, value in env.items() if name != "PYTEST_ADDOPTS"}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_a_nested_pytest_leaves_the_outer_run_alone(tmp_path):
+    basetemp, junit = tmp_path / "outer-basetemp", tmp_path / "outer.xml"
+    (basetemp / "outer-test").mkdir(parents=True)
+    junit.write_text("outer report")
+    shell = {**os.environ, "PYTEST_ADDOPTS": f"--basetemp={basetemp} --junitxml={junit}"}
+    out = nested_pytest(f"{__file__}::test_the_app_reads_no_setting_from_the_shell", shell)
+    assert out.returncode == 0, out.stdout[-2000:]
+    assert (basetemp / "outer-test").is_dir()
+    assert junit.read_text() == "outer report"
+
+
 def test_the_app_reads_no_setting_from_the_shell(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -108,14 +131,7 @@ def test_a_sonarr_set_in_the_shell_stays_out_of_the_tests(tmp_path, monkeypatch)
         **os.environ,
         **{name: "http://127.0.0.1:9" for name in names if name != "TZ"},
     }
-    test = f"{__file__}::test_the_app_reads_no_setting_from_the_shell"
-    out = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
-        env=shell,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    out = nested_pytest(f"{__file__}::test_the_app_reads_no_setting_from_the_shell", shell)
     assert out.returncode == 0, out.stdout[-2000:]
 
 
@@ -140,14 +156,7 @@ def test_an_install_on_this_machine_stays_out_of_the_tests(tmp_path, monkeypatch
     (install / "config.yaml").write_text(f"settings: {{sonarr_url: '{INSTALL_SONARR}'}}\n")
     monkeypatch.delenv("DOWNSTREAM_DATA", raising=False)
     monkeypatch.delenv("DOWNSTREAM_DATA", raising=False)
-    test = f"{__file__}::test_importing_the_app_loads_no_install_of_this_machine"
-    out = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
-        env=dict(os.environ),
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    out = nested_pytest(f"{__file__}::test_importing_the_app_loads_no_install_of_this_machine", os.environ)
     assert out.returncode == 0, out.stdout[-2000:]
 
 

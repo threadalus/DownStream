@@ -632,7 +632,7 @@ export function SeriesScreen() {
                         </span>
                       )}
                     </span>
-                    <b className="lib-tile-title">{rec.title}</b>
+                    <b className="lib-tile-title" title={rec.title}>{rec.title}</b>
                     {subLine ? <small className="lib-tile-sub">{subLine}</small> : null}
                     {rec.series.firstAired && rec.badge.sub && rec.badge.sub !== rec.badge.label ? (
                       <small className="lib-tile-sub">{rec.badge.sub}</small>
