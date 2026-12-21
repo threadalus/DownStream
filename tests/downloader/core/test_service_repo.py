@@ -1146,6 +1146,10 @@ def test_failed_tag_refresh_keeps_the_copy_and_reports_failure(upstream, tagged_
     assert CliRunner().invoke(util, ["refresh-services"]).exit_code == 0
     assert "Up to date" not in caplog.text
     assert "DownStream could not refresh" in caplog.text and "try again" in caplog.text
+    assert (
+        "DownStream could not update git.invalid/o/svc. Check your connection and the repository address, "
+        "branch or tag in directories.services, then try again."
+    ) in caplog.messages
     [result] = services.refresh_and_reload()
     assert result["updated"] is False and result["changes"] == []
     assert service_repo.resolve_service_repo(f"{url}@v2", force=True, ttl=0) is None

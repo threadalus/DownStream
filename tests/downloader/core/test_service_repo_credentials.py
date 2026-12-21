@@ -510,7 +510,11 @@ def test_commands_print_the_name_only(spec, name, base, monkeypatch, caplog):
     git = FakeGit(monkeypatch)
     config.directories.services = [spec]
     for fails, line in (
-        ({"clone"}, f"Failed to update {name} (see log)."),
+        (
+            {"clone"},
+            f"DownStream could not update {name}. Check your connection and the repository address, "
+            "branch or tag in directories.services, then try again.",
+        ),
         (set(), f"Updated {name} cloned (new)"),
         (set(), f"Up to date: {name}"),
     ):
