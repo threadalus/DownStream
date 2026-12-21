@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib.util
 import os
 import py_compile
@@ -58,6 +59,52 @@ def test_reload_picks_up_new_code_and_removal(service_dir: Path):
     assert services.reload_services(["FOO"]) == []
     assert "FOO" not in services.MODULES
     assert "FOO" not in services.Services.get_tags()
+
+
+def deny_stat(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        if path == folder:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def test_discovery_skips_an_unreadable_local_folder(service_dir, monkeypatch, caplog):
+    builtin = config.directories.builtin_services
+    config.directories.services = [service_dir, builtin]
+    with monkeypatch.context() as patch:
+        deny_stat(patch, service_dir)
+        paths, _ = services.discover_services()
+
+    assert paths and all(path.parent.parent == builtin for path in paths)
+    [error] = caplog.messages
+    assert service_dir.name in error and os.strerror(errno.EACCES) in error
+
+
+def test_reload_keeps_an_unreadable_service_ahead_of_its_fallback(service_dir, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    write_service(other, 2)
+    (other / "BAR").mkdir()
+    (other / "BAR" / "__init__.py").write_text("class BAR: pass\n")
+    config.directories.services = [service_dir, other]
+    running = services.Services.load("FOO")
+    with monkeypatch.context() as patch:
+        deny_stat(patch, service_dir)
+        services.reload_services(["FOO", "BAR"])
+        assert services.Services.get_path("FOO") == service_dir / "FOO"
+        assert services.Services.load("FOO") is running
+        assert services.Services.get_tag("foo1") == "FOO"
+        assert services.Services.load("BAR").__name__ == "BAR"
+        shutil.rmtree(other / "BAR")
+        assert services.reload_services(["BAR"]) == []
+
+    shutil.rmtree(service_dir / "FOO")
+    assert services.reload_services(["FOO"]) == []
+    assert services.Services.load("FOO").VERSION == 2
 
 
 def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
@@ -290,8 +337,8 @@ def reload_with_accounts(service_dir: Path, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(config.directories, "services", [str(service_dir), config.directories.builtin_services])
     assert services.reload_services(["FOO"]) == []
 
-    def reload(accounts: dict) -> tuple[str, ...]:
-        directories = {"services": [str(service_dir)], **folders}
+    def reload(accounts: dict, *repos: str) -> tuple[str, ...]:
+        directories = {"services": [str(service_dir), *repos], **folders}
         cfg_file.write_text(yaml.safe_dump({"directories": directories, "serve": {"server_accounts": accounts}}))
         return asyncio.run(EmbeddedEngine().system.reload()).changed_services
 
@@ -299,6 +346,36 @@ def reload_with_accounts(service_dir: Path, tmp_path: Path, monkeypatch: pytest.
     yield reload
     vars(config).clear()
     vars(config).update(live_config)
+
+
+@pytest.mark.parametrize("repo", [False, True], ids=["local", "repo"])
+@pytest.mark.parametrize("accounts", [{}, {"foo1": True}], ids=["no_accounts", "accounts"])
+def test_unreadable_folder_rejects_config_before_apply(service_dir, reload_with_accounts, monkeypatch, repo, accounts):
+    from downstream.downloader.core import service_repo
+    from downstream.downloader.core.engine import EngineError
+
+    spec = "https://user:madeup@example.com/x/repo.git"
+    folder = service_dir / "_repos" / "example.com__x__repo" if repo else service_dir
+    if repo:
+        folder.mkdir(parents=True)
+        (folder / "local-edit").write_text("keep")
+        service_repo.write_stamp(service_repo.stamp_for(folder))
+    repos = [spec] if repo else []
+    running, directories = services.Services.load("FOO"), config.directories
+    with monkeypatch.context() as patch:
+        deny_stat(patch, folder)
+        with pytest.raises(EngineError) as refused:
+            reload_with_accounts(accounts, *repos)
+        name = "example.com/x/repo" if repo else service_dir.name
+        assert name in refused.value.message and os.strerror(errno.EACCES) in refused.value.message
+        assert "try again" in refused.value.message and "madeup" not in refused.value.message
+        assert config.directories is directories
+        assert services.Services.load("FOO") is running
+
+    assert reload_with_accounts(accounts, *repos) == ("FOO",)
+    assert config.directories is not directories
+    if repo:
+        assert (folder / "local-edit").read_text() == "keep"
 
 
 @pytest.mark.parametrize(
