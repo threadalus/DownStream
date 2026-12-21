@@ -1520,7 +1520,7 @@ class ServerRuntime:
             try:
                 if not path:
                     raise ValueError("no config file found")
-                fresh = core_config_module.Config.from_yaml(path)
+                fresh = core_config_module.read_reload_config(path)
             except (Exception, SystemExit) as exc:
                 err = str(exc).removeprefix("ERROR: ")
                 active_log.error("Config reload rejected, keeping the running config: %s", err)

@@ -24,7 +24,7 @@ def util() -> None:
 def refresh_services() -> None:
     """Force a refresh (git pull) of all service repos configured in directories.services."""
     from downstream.downloader.core.config import config
-    from downstream.downloader.core.service_repo import is_repo_spec, refresh_repo, shown_address
+    from downstream.downloader.core.service_repo import folder_error, is_repo_spec, refresh_repo, shown_address
 
     log = logging.getLogger("util")
 
@@ -37,7 +37,11 @@ def refresh_services() -> None:
         return
     # manual refresh force-overwrites local changes (hard reset to upstream), then reports the diff
     for spec in specs:
-        dest, changes = refresh_repo(spec)
+        try:
+            dest, changes = refresh_repo(spec)
+        except OSError as exc:
+            log.error("%s", folder_error(spec, exc))
+            continue
         name = shown_address(spec)
         if not dest:
             log.error(f"Failed to update {name} (see log).")

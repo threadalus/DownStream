@@ -84,6 +84,15 @@ def test_discovery_skips_an_unreadable_local_folder(service_dir, monkeypatch, ca
     assert service_dir.name in error and os.strerror(errno.EACCES) in error
 
 
+def test_unreadable_relative_folder_is_not_treated_as_a_repo(monkeypatch):
+    from downstream.downloader.core.config import Config
+
+    folder = Path("local/services")
+    deny_stat(monkeypatch, folder)
+    candidate = Config(directories={"services": [str(folder)]})
+    assert folder in candidate.directories.services
+
+
 def test_reload_keeps_an_unreadable_service_ahead_of_its_fallback(service_dir, tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()
@@ -92,9 +101,12 @@ def test_reload_keeps_an_unreadable_service_ahead_of_its_fallback(service_dir, t
     (other / "BAR" / "__init__.py").write_text("class BAR: pass\n")
     config.directories.services = [service_dir, other]
     running = services.Services.load("FOO")
+    monkeypatch.setattr(services, "SUMMARY_LOGGED", False)
     with monkeypatch.context() as patch:
         deny_stat(patch, service_dir)
-        services.reload_services(["FOO", "BAR"])
+        [failure] = services.reload_services(["FOO", "BAR"])
+        assert failure.startswith("FOO: ") and os.strerror(errno.EACCES) in failure
+        services.check_load_errors("FOO")
         assert services.Services.get_path("FOO") == service_dir / "FOO"
         assert services.Services.load("FOO") is running
         assert services.Services.get_tag("foo1") == "FOO"
@@ -352,7 +364,7 @@ def reload_with_accounts(service_dir: Path, tmp_path: Path, monkeypatch: pytest.
 @pytest.mark.parametrize("accounts", [{}, {"foo1": True}], ids=["no_accounts", "accounts"])
 def test_unreadable_folder_rejects_config_before_apply(service_dir, reload_with_accounts, monkeypatch, repo, accounts):
     from downstream.downloader.core import service_repo
-    from downstream.downloader.core.engine import EngineError
+    from downstream.downloader.core.engine import EmbeddedEngine, EngineError
 
     spec = "https://user:madeup@example.com/x/repo.git"
     folder = service_dir / "_repos" / "example.com__x__repo" if repo else service_dir
@@ -369,6 +381,9 @@ def test_unreadable_folder_rejects_config_before_apply(service_dir, reload_with_
         name = "example.com/x/repo" if repo else service_dir.name
         assert name in refused.value.message and os.strerror(errno.EACCES) in refused.value.message
         assert "try again" in refused.value.message and "madeup" not in refused.value.message
+        assert config.directories is directories
+        light = asyncio.run(EmbeddedEngine().system.reload(reload_services=False, drain=False))
+        assert not light.applied and name in light.error and os.strerror(errno.EACCES) in light.error
         assert config.directories is directories
         assert services.Services.load("FOO") is running
 

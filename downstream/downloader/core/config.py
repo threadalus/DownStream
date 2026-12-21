@@ -12,7 +12,7 @@ import pycountry
 import yaml
 from langcodes import standardize_tag, tag_is_valid
 
-from downstream.downloader.core.service_repo import is_repo_spec
+from downstream.downloader.core.service_repo import clone_stat, folder_error, is_repo_spec, parse_spec, repos_base
 from downstream.downloader.core.utils.collections import ci_get
 from downstream.downloader.core.utils.user_paths import (
     USER_CONFIG_DIR,
@@ -585,6 +585,27 @@ class Config:
         loaded = cls(**restore_bool_languages(load_yaml(path, text) or {}))
         loaded.yaml_text = text
         return loaded
+
+
+def read_reload_config(path: Path | None) -> Config:
+    """Check every configured service folder before staging repos or changing the running config."""
+    candidate = Config.from_yaml(path) if path is not None else config
+    entries = candidate.directories.services
+    base = None
+    for entry in entries:
+        try:
+            if isinstance(entry, str) and is_repo_spec(entry):
+                if base is None:
+                    base = repos_base(entries, data_dir=candidate.directories.data)
+                clone_stat(base / parse_spec(entry)[2], entry)
+            else:
+                entry = Path(entry)
+                entry.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise ValueError(folder_error(entry, exc)) from None
+    return candidate
 
 
 def duplicate_key_lines(root: Any) -> list[tuple[int, int]]:

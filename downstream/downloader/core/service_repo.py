@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 from downstream.downloader.core import binaries
 from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, lock_fd
-from downstream.downloader.core.utils.redact import redact_text
+from downstream.downloader.core.utils.redact import no_credentials, redact_text
 
 log = logging.getLogger("services")
 
@@ -203,7 +203,15 @@ def is_repo_spec(value: object) -> bool:
         return True
     # owner/repo shorthand, but only if there's no local dir by that name (paths win)
     base = value.split("@", 1)[0]
-    return bool(SHORTHAND_RE.match(base)) and not Path(value).expanduser().exists()
+    if not SHORTHAND_RE.match(base):
+        return False
+    try:
+        Path(value).expanduser().stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def parse_spec(spec: str) -> tuple[str, str | None, str]:
@@ -303,6 +311,13 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
         if spec is None or e.filename is None:
             raise
         raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
+
+
+def folder_error(entry: str | Path, error: OSError) -> str:
+    """Only the configured repo address can identify a clone safely. Its folder can contain a password."""
+    source = f"service repo {shown_address(entry)}" if isinstance(entry, str) else f"services folder {entry}"
+    reason = os.strerror(error.errno) if error.errno else "Disk error"
+    return no_credentials(f"DownStream could not read {source}: {reason}. Check access to the folder and try again.")
 
 
 def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:

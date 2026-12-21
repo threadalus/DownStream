@@ -297,30 +297,33 @@ class EmbeddedSystem:
                                 "Downloader is still downloading: restart it once it is done",
                             )
 
-                    reloaded = None
-                    if resolved_path and resolved_path.is_file():
-                        try:
-                            reloaded = await asyncio.to_thread(core_config_module.Config.from_yaml, resolved_path)
-                        except (Exception, SystemExit) as exc:
-                            raise EngineError(
-                                APIErrorCode.INVALID_INPUT,
-                                f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
-                            ) from None
+                    config_file = resolved_path if resolved_path and resolved_path.is_file() else None
+                    try:
+                        reloaded = await asyncio.to_thread(core_config_module.read_reload_config, config_file)
+                    except (Exception, SystemExit) as exc:
+                        raise EngineError(
+                            APIErrorCode.INVALID_INPUT,
+                            f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
+                        ) from None
 
                     def _reload_services_off_loop() -> tuple[str, ...]:
                         with services_module.RELOAD_LOCK:
                             old_paths = {p.parent.stem: p for p in services_module.SERVICES}
                             old_tags = set(old_paths) | set(services_module.MODULES)
                             old_commits = dict(services_module.LOADED_COMMITS)
-                            new_paths_list, new_shadowed = services_module.discover_services()
+                            unavailable: dict[str, str] = {}
+                            new_paths_list, new_shadowed = services_module.discover_services(unavailable=unavailable)
                             new_paths = {p.parent.stem: p for p in new_paths_list}
                             changed_tags = (
                                 (old_tags ^ set(new_paths))
                                 | {t for t in (set(old_paths) & set(new_paths)) if old_paths[t] != new_paths[t]}
                                 | services_module.restart_reimports(new_paths)
                             )
+                            changed_tags.difference_update(unavailable)
                             repo_heads: dict[Path, str | None] = {}
                             for tag, path in new_paths.items():
+                                if tag in unavailable:
+                                    continue
                                 source = path.parent.parent
                                 if (source / ".git").exists():
                                     if source not in repo_heads:
@@ -335,7 +338,7 @@ class EmbeddedSystem:
                             return tuple(sorted(changed_tags))
 
                     outcome: ConfigReloadOutcome
-                    if reloaded is not None:
+                    if config_file is not None:
                         explicit_serve = server_runtime.options.explicit_serve_cfg
                         candidate_services: services_module.CandidateServiceMetadata | None = None
                         if reload_services:
@@ -440,7 +443,7 @@ class EmbeddedSystem:
 
         if resolved_path and resolved_path.is_file():
             try:
-                reloaded = await asyncio.to_thread(core_config_module.Config.from_yaml, resolved_path)
+                reloaded = await asyncio.to_thread(core_config_module.read_reload_config, resolved_path)
                 return await _finish_off_loop(
                     lambda: _finish_outcome(server_runtime.apply_config_reload(reloaded, config_path=resolved_path))
                 )

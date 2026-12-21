@@ -10,7 +10,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
@@ -28,6 +28,7 @@ from downstream.downloader.core.service_repo import (
     DirtyServiceRepo,
     clone_stat,
     configured_address,
+    folder_error,
     head,
     is_repo_spec,
     may_name_folder,
@@ -63,18 +64,47 @@ def shown_path(path: Path) -> str:
     return redact_path(str(path)) if spec is None else f"{shown_address(spec)}/{service.name}/{path.name}"
 
 
+def _service_files(entry: Path | str, extra: Mapping[Path, list[Path]] | None) -> list[Path]:
+    if isinstance(entry, str):
+        try:
+            resolved = resolve_service_repo(entry, force=config.services_repo_force)
+        except DirtyServiceRepo:
+            if (dirty := shown_address(entry)) not in DIRTY_REPOS:
+                DIRTY_REPOS.append(dirty)
+            return []
+        if resolved is None:
+            return []
+        service_dir = resolved
+        spec: str | None = entry
+    else:
+        service_dir = entry
+        spec = _clone_spec(entry)
+    with unnamed_folder(spec):
+        try:
+            if not stat.S_ISDIR(service_dir.stat().st_mode):
+                return []
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        found = [*service_dir.glob("*/__init__.py"), *(extra or {}).get(service_dir, ())]
+        return [path for path in found if path.is_file()]
+
+
 def _scan_service_dirs(
-    service_dirs: Iterable[Path], extra: Mapping[Path, list[Path]] | None = None
+    service_dirs: Iterable[Path | str],
+    extra: Mapping[Path, list[Path]] | None = None,
+    *,
+    on_error: Callable[[Path | str, OSError], list[Path]] | None = None,
 ) -> tuple[list[Path], list[str]]:
-    """Pick one path for each tag. ``extra`` maps a service dir to paths that rank just after its own."""
+    """Pick the first path for each tag. Only live discovery passes repo specs and tolerates failed reads."""
     seen: dict[str, Path] = {}
     shadowed: list[str] = []
-    for service_dir in service_dirs:
-        with unnamed_folder(_clone_spec(service_dir)):
-            if not service_dir.is_dir():
-                continue
-            found = [*service_dir.glob("*/__init__.py"), *(extra or {}).get(service_dir, ())]
-            paths = [path for path in found if path.is_file()]
+    for entry in service_dirs:
+        try:
+            paths = _service_files(entry, extra)
+        except OSError as exc:
+            if on_error is None:
+                raise
+            paths = on_error(entry, exc)
         for path in paths:
             tag = path.parent.stem
             if tag.startswith("_"):
@@ -650,33 +680,23 @@ class CandidateServiceMetadata:
         return value
 
 
-def discover_services() -> tuple[list[Path], list[str]]:
-    """Resolve the configured service dirs and glob every ``TAG/__init__.py``.
+def discover_services(*, unavailable: dict[str, str] | None = None) -> tuple[list[Path], list[str]]:
+    """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
 
-    Priority IS list order: the first source to define a tag is the source, and discovery
-    shadows a later source (local or repo) with the same tag. List local last to make it a
-    fallback.
-    Returns the sorted service paths and the human-readable shadow lines.
-    """
+    def on_error(entry: Path | str, exc: OSError) -> list[Path]:
+        message = folder_error(entry, exc)
+        if unavailable is None:
+            log.error("%s", message)
+            return []
+        folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else entry
+        previous = [path for path in SERVICES if path.parent.parent == folder]
+        for path in previous:
+            unavailable[path.parent.stem] = message
+        return previous
+
     raw = config.directories.services
-    if not isinstance(raw, list):
-        raw = [raw]
-    service_dirs: list[Path] = []
-    for entry in raw:
-        if isinstance(entry, str) and is_repo_spec(entry):
-            try:
-                resolved = resolve_service_repo(entry, force=config.services_repo_force)
-            except DirtyServiceRepo:
-                # local edits in the clone - record it and let check_load_errors() exit cleanly
-                if (dirty := shown_address(entry)) not in DIRTY_REPOS:
-                    DIRTY_REPOS.append(dirty)
-                resolved = None
-            if resolved:
-                service_dirs.append(resolved)
-        else:
-            service_dirs.append(Path(entry))
-
-    return _scan_service_dirs(service_dirs)
+    entries = raw if isinstance(raw, list) else [raw]
+    return _scan_service_dirs((e if is_repo_spec(e) else Path(e) for e in entries), on_error=on_error)
 
 
 SERVICES, SHADOWED = discover_services()
@@ -843,6 +863,10 @@ def reload_services(tags: Iterable[str]) -> list[str]:
     with RELOAD_LOCK:
         import downstream.services as services_pkg
 
+        unavailable: dict[str, str] = {}
+        paths, shadowed = discover_services(unavailable=unavailable)
+        skipped = [f"{tag}: {unavailable[tag]}" for tag in sorted(wanted & unavailable.keys())]
+        wanted.difference_update(unavailable)
         for tag in wanted:
             prefixes = (tag, f"downstream.services.{tag}")
             for name in [
@@ -854,7 +878,6 @@ def reload_services(tags: Iterable[str]) -> list[str]:
             LOAD_ERRORS[:] = [err for err in LOAD_ERRORS if not err.startswith(f"{tag}: ")]
         importlib.invalidate_caches()
 
-        paths, shadowed = discover_services()
         SERVICES[:] = paths
         SHADOWED[:] = shadowed
 
@@ -884,7 +907,7 @@ def reload_services(tags: Iterable[str]) -> list[str]:
         # Only the tags that imported: a failed re-import keeps the old module running, so
         # stamping it with the new HEAD would name code that is not running.
         record_loaded_commits(imported)
-        return errors
+        return skipped + errors
 
 
 def repo_specs() -> list[str]:
@@ -904,7 +927,11 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
     busy = busy or set()
     repos: list[dict[str, Any]] = []
     for spec in repo_specs():
-        dest, changes = refresh_repo(spec)
+        try:
+            dest, changes = refresh_repo(spec)
+        except OSError as exc:
+            log.error("%s", folder_error(spec, exc))
+            dest, changes = None, []
         tags = {line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_")}
         if dest and "cloned (new)" in changes:
             tags.update(service_tags(dest))
