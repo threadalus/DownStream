@@ -35,7 +35,7 @@ import { SeriesMatchPanel } from './SeriesMatchPanel';
 import { listingEdits, listingIdentity, listingRowKey, sameListing, savedListings } from './listingEdits';
 import { orderName } from './seriesHelpers';
 import { SeriesOverviewView } from './SeriesOverviewView';
-import type { AppStateData, SeriesConfigEntry, SeriesEpisode, SeriesItem } from './types';
+import type { AppStateData, AvailabilityResponse, SeriesConfigEntry, SeriesEpisode, SeriesItem } from './types';
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
@@ -900,7 +900,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
 });
 
 describe('Available Services', () => {
-  it('restores a sign-in draft once when setup opens on the mounted overview', async () => {
+  function servicesView(config: SeriesConfigEntry, availability: AvailabilityResponse | null) {
     const state = makeState();
     const runtime = makeRuntime(state);
     const render = (focusServices: boolean) => (
@@ -908,10 +908,10 @@ describe('Available Services', () => {
         <AvailableServices
           state={state}
           series={SAMPLE_SERIES}
-          config={SAMPLE_CONFIG}
+          config={config}
           tracker={{
-            listing: seriesAvailability(SAMPLE_CONFIG, [], null, null),
-            availability: null,
+            listing: seriesAvailability(config, [], null, availability),
+            availability,
             refreshing: false,
             refresh: vi.fn(),
             availabilityError: null,
@@ -933,6 +933,83 @@ describe('Available Services', () => {
         />
       </AppRuntimeProvider>
     );
+    return { render, runtime };
+  }
+
+  it('shows one editable Hayu listing for saved aliases and keeps missing saved listings', async () => {
+    const show = 'https://www.hayu.com/show/100';
+    const episode = 'https://www.hayu.com/show/episode/200';
+    const missing = 'https://www.hayu.com/show/300';
+    const config = { sources: [episode, show, missing].map((title) => ({ service: 'HAYU', title })) };
+    const { render } = servicesView(config, {
+      services: [
+        {
+          service: 'HAYU', status: 'found', url: episode, listing_id: 'episode', alias_of: 'show',
+          seasons: { 1: { verified: { S01E02: '720p' } } },
+        },
+        {
+          service: 'HAYU', status: 'found', url: show, listing_id: 'show',
+          seasons: { 1: { verified: { S01E01: '1080p' } } },
+        },
+      ],
+    });
+    await act(async () => {
+      mount(render(false));
+      await Promise.resolve();
+    });
+    const listings = appEl.querySelectorAll('.series-listing');
+    expect(listings).toHaveLength(2);
+    expect(listings[0]?.textContent).toContain(show);
+    expect(listings[0]?.textContent).toContain('Edit match');
+    expect(listings[0]?.textContent).toContain('Mixed Quality');
+    expect(listings[0]?.textContent).toContain('S01E01 · 1080p');
+    expect(listings[0]?.textContent).toContain('S01E02 · 720p');
+    expect(listings[1]?.textContent).toContain(missing);
+    expect(appEl.textContent).not.toContain(episode);
+  });
+
+  it('keeps confirmation on unresolved listings without flagging eligible services for unchecked episodes', async () => {
+    const { render } = servicesView({}, {
+      services: [
+        {
+          service: 'ATVP',
+          status: 'found',
+          eligibility: 'eligible',
+          seasons: {
+            1: {
+              access: {
+                S01E01: 'eligible',
+                S01E02: 'needs_confirmation',
+                S01E03: 'denied',
+                S01E04: 'payment_required',
+              },
+            },
+          },
+        },
+        { service: 'NF', status: 'found', eligibility: 'needs_confirmation' },
+        {
+          service: 'TV',
+          status: 'found',
+          eligibility: 'denied',
+          seasons: { 1: { access: { S01E01: 'needs_confirmation', S01E02: 'denied' } } },
+        },
+      ],
+    });
+    await act(async () => {
+      mount(render(false));
+      await Promise.resolve();
+    });
+    const listings = appEl.querySelectorAll('.series-listing');
+    expect(listings[0]?.textContent).not.toContain('Needs Confirmation');
+    expect(listings[0]?.textContent).toContain('Access denied');
+    expect(listings[0]?.textContent).toContain('Payment required');
+    expect(listings[1]?.textContent).toContain('Needs Confirmation');
+    expect(listings[2]?.textContent).toContain('Access denied');
+    expect(listings[2]?.textContent).toContain('Needs Confirmation');
+  });
+
+  it('restores a sign-in draft once when setup opens on the mounted overview', async () => {
+    const { render, runtime } = servicesView(SAMPLE_CONFIG, null);
     const navigate = async (focus: boolean) => {
       act(() => root?.render(render(focus)));
       await act(async () => {

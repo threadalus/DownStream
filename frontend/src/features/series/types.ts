@@ -217,6 +217,7 @@ export interface EpisodeCheck {
 
 export interface AvailabilityServiceRow {
   listing_id?: string;
+  alias_of?: string;
   catalog?: string;
   eligibility?: string;
   excluded?: boolean;

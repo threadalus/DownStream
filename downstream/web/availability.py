@@ -1327,7 +1327,7 @@ def sort_service_results(
     return rows
 
 
-def _episode_signature(row: Mapping[str, Any]) -> tuple | None:
+def _episode_signature(row: Mapping[str, Any], *, ignore_grants: bool = False) -> tuple | None:
     """The episodes a found row lists, or None when it lists none it can be identified by."""
     if row.get("status") != "found" or not isinstance(row.get("seasons"), Mapping):
         return None
@@ -1346,6 +1346,9 @@ def _episode_signature(row: Mapping[str, Any]) -> tuple | None:
             return None
         quality = season.get("quality")
         access = season.get("access")
+        if ignore_grants and isinstance(access, Mapping):
+            # An exact check can resolve one URL before its twin. Keep denials and paid offers distinct.
+            access = {code: "needs_confirmation" if state == "eligible" else state for code, state in access.items()}
         signature.append(
             (
                 str(key),
@@ -1366,7 +1369,44 @@ def _row_key(row: Mapping[str, Any]) -> tuple[str, str, str]:
         return (str(row.get("service") or ""), "", str(row.get("url") or ""))
 
 
-def _drop_duplicate_listings(rows: list[dict], show: Mapping[str, Any] | None) -> list[dict]:
+def _mark_hayu_aliases(rows: list[dict], saved: dict[tuple[str, str, str], dict]) -> None:
+    """Hayu episode links open the parent show. Keep both cache records for independent access checks."""
+    groups: dict[tuple, list[tuple[dict, bool]]] = {}
+    for row in rows:
+        row.pop("alias_of", None)
+        if row.get("service") != "HAYU" or row.get("match") != "confident" or row.get("error"):
+            continue
+        key = _row_key(row)
+        link = re.fullmatch(r"https://(?:www\.)?hayu\.com/show/(episode/)?\d+/?(?:[?#].*)?", key[2])
+        if not link or key not in saved or not row.get("listing_id"):
+            continue
+        signature = _episode_signature(row, ignore_grants=True)
+        if signature and not probe_failed(row):
+            edition = tuple(str(row.get(field) or "") for field in ("title", "label", "channel", "entitlement"))
+            groups.setdefault((key[1], edition, signature), []).append((row, bool(link[1])))
+
+    def eligible_episodes(row: dict) -> int:
+        return sum(
+            state == "eligible" for season in row["seasons"].values() for state in season.get("access", {}).values()
+        )
+
+    for group in groups.values():
+        shows = [row for row, episode in group if not episode]
+        if len(shows) != 1:
+            continue
+        series = shows[0]
+        source = saved[_row_key(series)]
+        matches = [series]
+        for row, episode in group:
+            if episode and {**saved[_row_key(row)], "title": source["title"]} == source:
+                matches.append(row)
+        primary = max(matches, key=eligible_episodes)
+        for row in matches:
+            if row is not primary:
+                row["alias_of"] = primary["listing_id"]
+
+
+def _drop_duplicate_listings(rows: list[dict], saved: dict[tuple[str, str, str], dict]) -> list[dict]:
     """Collapse rows that list the same episodes on one service under different URLs.
 
     A saved link and today's search result often spell the same listing differently
@@ -1374,7 +1414,6 @@ def _drop_duplicate_listings(rows: list[dict], show: Mapping[str, Any] | None) -
     saved spelling so the user's match and numbering stay attached. Two saved
     listings are the user's own choice, so they never collapse into each other.
     """
-    saved = {sources.listing_key(src) for src in sources.series_sources(show)}
     kept: list[dict] = []
     by_signature: dict[tuple, int] = {}
     for row in rows:
@@ -1406,9 +1445,11 @@ def recompute_availability_view(
     generate_dv_fn: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """Recompute sorted service rows, active ladder steps, winners, and configured winners without probing."""
-    attached_tags = {str(src["service"]) for src in sources.series_sources(show) if src.get("service")}
-    rows = _drop_duplicate_listings(sort_service_results(service_results, show=show, config=config), show)
+    saved = {sources.listing_key(src): src for src in sources.series_sources(show)}
+    attached_tags = {key[0] for key in saved}
+    rows = _drop_duplicate_listings(sort_service_results(service_results, show=show, config=config), saved)
     sorted_rows, winners, configured_winners = _evaluate_rows(rows, ladder, show, config, generate_dv_fn, attached_tags)
+    _mark_hayu_aliases(sorted_rows, saved)
     return {
         "services": sorted_rows,
         "winners": winners,
