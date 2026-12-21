@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
+    series_action,
     _until_route,
     edit_listing,
     searchable_services,
@@ -59,9 +60,9 @@ def test_a_sheet_takes_focus_holds_the_page_and_gives_it_back(downstream, tmp_pa
     server = downstream(configured(tmp_path))
     server.log_in(screen)
     screen.goto(f"{server.url}/#/series/900001")
-    edit = screen.get_by_role("button", name="Series Settings")
+    edit = screen.get_by_role("button", name="Series actions")
     expect(edit).to_be_visible()
-    activate(edit)
+    activate(series_action(screen, "Series Settings"))
     dialog = screen.get_by_role("dialog")
     expect(dialog).to_be_visible()
     settled(dialog)
@@ -71,13 +72,13 @@ def test_a_sheet_takes_focus_holds_the_page_and_gives_it_back(downstream, tmp_pa
     screen.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(edit).to_be_focused()
-    activate(edit)
+    activate(series_action(screen, "Series Settings"))
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_be_hidden()
     expect(edit).to_be_focused()
     # Route change closes an open sheet cleanly.
-    edit.click()
+    series_action(screen, "Series Settings").click()
     expect(dialog).to_be_visible()
     screen.evaluate("location.hash = '#/downloads'")
     expect(dialog).to_have_count(0)

@@ -1,3 +1,5 @@
+import { Button, Card } from '../../ui/journeys/Board';
+import '../../styles/title-details.css';
 import { MonitorButton } from '../../ui/journeys/MonitorButton';
 import { TrackReview, type Tracks } from '../../ui/journeys/TrackReview';
 import {
@@ -528,9 +530,16 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       tag: h.service,
       displayTag: tag,
       facts: qualityFact ? [qualityFact] : [],
-      secondaryLine: secondaryLine || null,
       errorText: h.track_error ?? null,
-      extraContent,
+      extraContent: secondaryLine && !needsSignIn ? (
+        <>
+          <details className="movie-tracks">
+            <summary>Audio &amp; subtitles <Icon name="chev" /></summary>
+            <p>{secondaryLine}</p>
+          </details>
+          {extraContent}
+        </>
+      ) : extraContent,
       needsSignIn,
       signInHref: buildSignInHref(h.service, returnHash),
       actionKind: kind,
@@ -569,7 +578,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
 
   const bestDate = preferredReleaseDate(movie);
   const subtitle = bestDate
-    ? `Release Date · ${formatCalendarDate(bestDate)}`
+    ? formatCalendarDate(bestDate)
     : movie.year
       ? String(movie.year)
       : '';
@@ -588,23 +597,28 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     : '';
 
   return (
-    <div className="detail-page">
+    <div className="board-screen title-detail">
       <div className="detail-nav">
         <a className="back" href="#/movies" onClick={handleBackClick}>
           <Icon name="back" />
-          Back to Movies
+          <span><span className="sr">Back to </span>Movies</span>
         </a>
         <MonitorButton key={movie.tmdbId} url={`/api/movies/${String(movie.tmdbId)}/monitored`} id={movie.id}
           monitored={movie.monitored} refresh={() => { loadMovie(true); }} />
       </div>
 
+      <DetailPoster src={movie.poster} title={movie.title} titleId={movie.tmdbId} />
       <section className="detail-head" aria-labelledby="view-h">
-        <DetailPoster src={movie.poster} title={movie.title} titleId={movie.tmdbId} />
         <div className="detail-head-body">
           <h1 id="view-h" tabIndex={-1}>
             {movie.title}
           </h1>
-          {subtitle ? <p className="detail-meta">{subtitle}</p> : null}
+          {subtitle && (
+            <p className="detail-meta">
+              {bestDate && <span className="sr">Release Date · </span>}
+              {subtitle}
+            </p>
+          )}
           <div className="detail-pills">
             {imported ? (
               <>
@@ -655,145 +669,145 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
         </div>
       </section>
 
-      {errorSlot?.where === 'hero' ? (
-        <p className="fnote bad" data-err="" role="alert">
-          <Icon name="alert" />
-          {errorSlot.message}
-        </p>
-      ) : null}
-
-      {movie.why ? (
-        <Banner
-          tone="bad"
-          icon="bang"
-          title={movie.waiting ? 'Last Import Failed' : 'Last Download Failed'}
-          text={movie.why}
-        />
-      ) : null}
-
-      <section data-found="" aria-labelledby="mv-found">
-        <div className="sec">
-          <h2 id="mv-found">Available On</h2>
-          <button
-            className="icon-btn"
-            type="button"
-            data-search=""
-            aria-busy={busyAction === 'search' ? 'true' : undefined}
-            aria-label={busyAction === 'search' ? 'Checking' : search ? 'Check Again' : 'Search Services'}
-            onClick={handleSearch}
-          >
-            {busyAction === 'search' ? <span className="spin" /> : <Icon name="search" />}
-          </button>
-        </div>
-
-        {search ? (
-          offerItems.length > 0 ? (
-            <ServiceOfferList items={offerItems} variant="cards" resolveServiceName={svc} onRetry={handleSearch} />
-          ) : search.searched.length > 0 ? (
-            <EmptyState icon="tray" title="Not Found on Configured Services" />
-          ) : (
-            <EmptyState
-              icon="key"
-              title="No Services to Search"
-              action={
-                <a className="btn primary" href="#/services">
-                  Connect a Service
-                </a>
-              }
-            />
-          )
-        ) : (
-          <EmptyState
-            icon="clock"
-            title="Not Checked Yet"
-            text="Check your connected services to see available versions."
-          />
-        )}
-
-        {errorSlot?.where === 'found' ? (
-          <div className="fnote bad" data-err="">
-            <Icon name="alert" />
-            <span role="alert">{errorSlot.message}</span>
-            <button type="button" className="btn sm" onClick={handleSearch} disabled={busyAction !== null}>Review again</button>
-          </div>
-        ) : covered ? null : (
-          <p className="fnote">{UNSEARCHED_FILE}</p>
-        )}
-
-        {search && search.searched.length > 0 ? (
-          <p className="fnote">
-            {`Searched ${String(search.searched.length)} service${
-              search.searched.length === 1 ? '' : 's'
-            } · ${when(search.searched_at * 1000)}`}
-          </p>
-        ) : null}
-
-      </section>
-
-      <section aria-labelledby="mv-dates">
-        <div className="sec">
-          <h2 id="mv-dates">Release Dates</h2>
-        </div>
-        <div className="group">
-          {(
-            [
-              ['Digital', movie.digitalRelease],
-              ['Physical', movie.physicalRelease],
-              ['Theatrical', movie.inCinemas],
-            ] as const
-          ).map(([label, dateStr]) => (
-            <div className="cell" key={label}>
-              <span>{label}</span>{' '}
-              <span className="trail num">
-                {dateStr ? formatCalendarDate(dateStr) : 'Unknown'}
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <form ref={formRef} data-setup="" noValidate onSubmit={handleSavePrefs}>
-        <div className="sec">
-          <h2 id="mv-setup">Preferences</h2>
-        </div>
-        <div className="group" role="group" aria-labelledby="mv-setup">
-          <div className="fcell">
-            <label htmlFor="mv-ladder">Quality</label>
-            <select
-              className="field"
-              id="mv-ladder"
-              name="ladder"
-              value={ladderValue}
-              onChange={(event) => {
-                setLadderValue(event.target.value);
-                setFormDirty(true);
-              }}
-            >
-              {ladders.map(([v, l]) => (
-                <option key={v} value={v}>
-                  {l}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        <div className="stack">
-          <button
-            className="btn primary block lg"
-            type="submit"
-            aria-busy={busyAction === 'save' ? 'true' : undefined}
-            aria-label={busyAction === 'save' ? 'Saving' : undefined}
-          >
-            {busyAction === 'save' ? <span className="spin" /> : 'Save'}
-          </button>
-        </div>
-        {errorSlot?.where === 'setup' ? (
+      <div className="detail-content">
+        {errorSlot?.where === 'hero' ? (
           <p className="fnote bad" data-err="" role="alert">
             <Icon name="alert" />
             {errorSlot.message}
           </p>
         ) : null}
-      </form>
+
+        {movie.why ? (
+          <Banner
+            tone="bad"
+            icon="bang"
+            title={movie.waiting ? 'Last Import Failed' : 'Last Download Failed'}
+            text={movie.why}
+          />
+        ) : null}
+
+        <section data-found="" aria-labelledby="mv-found">
+          <div className="sec">
+            <h2 id="mv-found">Available On</h2>
+            <Button
+              variant="ghost"
+              data-search=""
+              aria-busy={busyAction === 'search' ? 'true' : undefined}
+              aria-label={busyAction === 'search' ? 'Checking' : search ? 'Check Again' : 'Search Services'}
+              onClick={handleSearch}
+            >
+              {busyAction === 'search' ? <span className="spin" /> : search ? (
+                <><Icon name="retry" /> Check Again</>
+              ) : <Icon name="search" />}
+            </Button>
+          </div>
+
+          {search ? (
+            offerItems.length > 0 ? (
+              <ServiceOfferList items={offerItems} variant="cards" resolveServiceName={svc} onRetry={handleSearch} />
+            ) : search.searched.length > 0 ? (
+              <EmptyState icon="tray" title="Not Found on Configured Services" />
+            ) : (
+              <EmptyState
+                icon="key"
+                title="No Services to Search"
+                action={
+                  <a className="btn primary" href="#/services">
+                    Connect a Service
+                  </a>
+                }
+              />
+            )
+          ) : (
+            <EmptyState
+              icon="clock"
+              title="Not Checked Yet"
+              text="Check your connected services to see available versions."
+            />
+          )}
+
+          {errorSlot?.where === 'found' ? (
+            <div className="fnote bad" data-err="">
+              <Icon name="alert" />
+              <span role="alert">{errorSlot.message}</span>
+              <button type="button" className="btn sm" onClick={handleSearch} disabled={busyAction !== null}>Review again</button>
+            </div>
+          ) : covered ? null : (
+            <p className="fnote">{UNSEARCHED_FILE}</p>
+          )}
+
+          {search && search.searched.length > 0 ? (
+            <p className="fnote">
+              {`Searched ${String(search.searched.length)} service${
+                search.searched.length === 1 ? '' : 's'
+              } · ${when(search.searched_at * 1000)}`}
+            </p>
+          ) : null}
+        </section>
+
+        <section aria-labelledby="mv-dates">
+          <div className="sec">
+            <h2 id="mv-dates">Release Dates</h2>
+          </div>
+          <Card className="movie-dates">
+            {(
+              [
+                ['Digital', movie.digitalRelease],
+                ['Physical', movie.physicalRelease],
+                ['Theatrical', movie.inCinemas],
+              ] as const
+            ).map(([label, dateStr]) => (
+              <div className="cell" key={label}>
+                <span>{label}</span>{' '}
+                <span className="trail num">
+                  {dateStr ? formatCalendarDate(dateStr) : 'Unknown'}
+                </span>
+              </div>
+            ))}
+          </Card>
+        </section>
+
+        <form ref={formRef} data-setup="" noValidate onSubmit={handleSavePrefs}>
+          <div className="sec">
+            <h2 id="mv-setup">Preferences</h2>
+          </div>
+          <Card>
+            <div className="movie-prefs" role="group" aria-labelledby="mv-setup">
+              <label htmlFor="mv-ladder">Quality</label>
+              <select
+                className="board-select"
+                id="mv-ladder"
+                name="ladder"
+                value={ladderValue}
+                onChange={(event) => {
+                  setLadderValue(event.target.value);
+                  setFormDirty(true);
+                }}
+              >
+                {ladders.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+              <Button
+                variant="secondary"
+                type="submit"
+                aria-busy={busyAction === 'save' || undefined}
+                aria-label={busyAction === 'save' ? 'Saving' : undefined}
+              >
+                {busyAction === 'save' ? <span className="spin" /> : 'Save'}
+              </Button>
+            </div>
+          </Card>
+          {errorSlot?.where === 'setup' ? (
+            <p className="fnote bad" data-err="" role="alert">
+              <Icon name="alert" />
+              {errorSlot.message}
+            </p>
+          ) : null}
+        </form>
+      </div>
 
       <dialog
         ref={previewDialogRef}

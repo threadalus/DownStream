@@ -42,11 +42,6 @@
   box-shadow: inset 0 0 0 1px var(--image-edge);
 }
 
-.series-head .detail-poster {
-  width: 82px;
-  border-radius: 12px;
-}
-
 .detail-poster img,
 .m31-poster img {
   aspect-ratio: auto 2 / 3;
@@ -63,10 +58,6 @@
   background: oklch(0.32 0.06 var(--hue, 220));
   font: 700 28px/1 var(--font);
   letter-spacing: -0.03em;
-}
-
-.series-head .detail-poster-faux {
-  font-size: 20px;
 }
 
 .detail-poster-faux[data-hue="0"] { --hue: 0; }
@@ -331,50 +322,7 @@
   z-index: 2;
 }
 
-.batch-btn {
-  min-height: 38px;
-  padding: 8px 14px;
-  border-radius: 24px;
-  background: var(--control-2);
-  color: var(--label);
-  font: 600 0.875rem/1 var(--font);
-  white-space: nowrap;
-}
-
-.batch-btn[aria-pressed="true"] {
-  background: var(--control);
-  color: var(--on-control);
-}
-
-.batch-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.batch-review {
-  margin-left: auto;
-  min-height: 38px;
-  padding: 8px 16px;
-  border-radius: 24px;
-  background: var(--control);
-  color: var(--on-control);
-  font: 600 0.875rem/1 var(--font);
-  white-space: nowrap;
-}
-
-.batch-review:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
 /* Episode List */
-.ep-card {
-  background: var(--surface);
-  border: 1px solid var(--sep);
-  border-radius: 18px;
-  overflow: hidden;
-}
-
 .ep-row {
   display: flex;
   align-items: center;
@@ -811,10 +759,6 @@ dialog.match-panel::backdrop {
     border-radius: 12px;
   }
 
-  .series-head .detail-poster {
-    width: 66px;
-  }
-
   .detail-head h1 {
     font-size: 1.5rem;
   }
@@ -862,12 +806,6 @@ dialog.match-panel::backdrop {
 
   .batch-bar {
     gap: 6px;
-  }
-
-  .batch-btn,
-  .batch-review {
-    font-size: 0.75rem;
-    padding: 8px 10px;
   }
 
   dialog.detail-dialog {

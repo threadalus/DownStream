@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
+    series_action,
     API_KEY,
     HEADERS,
     PASSWORD,
@@ -660,7 +661,7 @@ def test_series_settings_saved_draws_the_series_again_once_settings_was_visited(
     server = visit(downstream, tmp_path, page, "settings/connections")
     expect(page.get_by_role("region", name="Downloader").get_by_label("Cache Folder")).to_be_visible()
     page.evaluate("location.hash = '#/series/900001'")
-    page.get_by_role("button", name="Series Settings").click()
+    series_action(page, "Series Settings").click()
     sheet = page.get_by_role("dialog")
     sheet.get_by_text("Release Schedule", exact=True).click()
     sheet.get_by_label("Release Time", exact=True).fill("23:30")
@@ -668,7 +669,7 @@ def test_series_settings_saved_draws_the_series_again_once_settings_was_visited(
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).to_have_count(0)
     expect(page.locator("main[data-before]")).to_have_count(0)
-    expect(page.get_by_role("button", name="Series Settings")).to_be_visible()
+    expect(series_action(page, "Series Settings")).to_be_visible()
     assert server.config()["series"][900001]["release_time"] == "23:30"
 
 

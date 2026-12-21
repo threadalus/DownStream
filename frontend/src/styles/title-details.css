@@ -1,0 +1,331 @@
+/* Keep the app's scroll container and reserve the right edge for search and notifications. */
+.main:has(> .title-detail) {
+  padding: 0 0 0 var(--side, 0px);
+  background: light-dark(#fff, #121212);
+}
+
+.title-detail.board-screen {
+  --edge: 12px;
+  --bar: 64px;
+  --pad-row: 12px;
+  --gap: 8px;
+  --section: 18px;
+  --small: .75rem;
+  --action: .8125rem;
+  --brand: 28px;
+  --button: 40px;
+  --card-radius: 14px;
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  align-items: center;
+  column-gap: 13px;
+  width: min(100%, 1680px);
+  padding: 0 var(--edge);
+  border-radius: 0;
+  letter-spacing: -.015em;
+  overflow-wrap: anywhere;
+}
+
+.title-detail {
+  & > .detail-nav {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    grid-column: 1 / -1;
+    gap: var(--gap);
+    min-height: var(--bar);
+    padding: 0 max(0px, 114px - var(--edge) - max(0px, (100cqw - 1680px) / 2)) 0 0;
+    background: var(--board-full);
+  }
+  & .detail-nav .back {
+    margin-left: -5px;
+    padding-right: 0;
+    margin-right: auto;
+    font: 550 var(--action)/1.2 BoardInter, sans-serif;
+  }
+  & .detail-nav .back .ic { width: 18px; stroke-width: 1.8; }
+  & .detail-nav .board-eye button, & .detail-nav .series-actions-trigger {
+    width: var(--button);
+    height: var(--button);
+    color: var(--board-ink);
+    background: var(--board-card);
+    padding: 0;
+  }
+  & .board-eye [role=alert] { max-width: 48vw; }
+  & > .detail-poster { width: 100%; border-radius: 11px; }
+  & > .detail-head { margin: 0; min-width: 0; }
+  & .detail-head h1 { font: 660 1.4375rem/1.1 BoardInter, sans-serif; letter-spacing: -.042em; }
+  & .detail-meta, & .detail-overview {
+    color: var(--board-secondary);
+    font-size: .8125rem;
+    margin-top: 6px;
+    line-height: 1.5;
+  }
+  & .detail-overview { margin-top: 9px; font-size: var(--small); max-width: 65ch; }
+  & .detail-pills { margin-top: 9px; gap: 6px; }
+  & .detail-pill {
+    padding: 2px 5px;
+    font: 550 .6875rem/1.125rem BoardInter, sans-serif;
+    white-space: normal;
+    border-radius: 6px;
+  }
+  & .detail-pill .ic { width: 13px; height: 13px; }
+  & .detail-pill.good { background: light-dark(#e1f5ec, #16372c); color: light-dark(#12633f, #8fe4b5); }
+  & .detail-pill.warn { background: light-dark(#fff0da, #432d17); color: light-dark(#914408, #ffbf81); }
+  & .detail-content {
+    grid-column: 1 / -1;
+    min-width: 0;
+    align-self: start;
+    padding: 14px 0 calc(72px + var(--floating-clearance));
+  }
+  & .detail-content > :is(section, form) + :is(section, form), & #episodes {
+    margin-top: var(--section);
+  }
+  & .detail-content > :is(section, form) > .sec { margin: 0 0 8px; gap: 6px; align-items: center; }
+  & .sec h2, & .season-tabs .season-tab:only-of-type {
+    font: 620 1rem/1.3 BoardInter, sans-serif;
+    letter-spacing: -.035em;
+  }
+  & :is(.detail-content, .detail-nav) button.board-button {
+    min-height: var(--button);
+    font-size: var(--action);
+    line-height: 1.4;
+  }
+  & .sec button[data-variant=ghost], & .series-listing > button.board-button { padding-inline: 0; }
+  & .sec button[data-variant=ghost] > span, & .series-listing > button > span { padding: 0; }
+  & .sec .ic { width: 18px; }
+  & :is(.service-list, .episode-list, .movie-dates, [data-found] > .panel24, [data-setup] > .board-card) {
+    border-radius: var(--card-radius);
+    padding-left: var(--pad-row);
+  }
+  & .series-service, & [data-found] .opt24 {
+    align-items: center;
+    padding: var(--pad-row) var(--pad-row) var(--pad-row) 0;
+    gap: var(--gap);
+    flex-wrap: nowrap;
+  }
+  & .series-service {
+    display: grid;
+    grid-template-columns: var(--brand) minmax(0, 1fr);
+    row-gap: 0;
+  }
+  & .series-service + .series-service { border-top: 1px solid var(--sep); }
+  & .series-service > .service-logo { grid-row: 1 / span 2; }
+  & :is(.series-service, [data-found] .opt24) .service-logo {
+    width: var(--brand);
+    height: var(--brand);
+    border-radius: 22%;
+  }
+  & .series-service-head { gap: 4px; }
+  & .series-service-head h3, & [data-found] .opt24-name {
+    font: 610 .8125rem/1.4 BoardInter, sans-serif;
+    margin: 0;
+    color: var(--board-ink);
+  }
+  & .series-service-head button.board-button {
+    min-width: 32px;
+    min-height: 32px;
+    margin-block: -4px;
+    padding: 0;
+    color: var(--board-secondary);
+  }
+  & .series-service-head .ic { width: 15px; height: 15px; }
+  & .series-listing, & [data-found] .opt24-body, & [data-found] .opt24-body small {
+    min-width: 0;
+    font-size: var(--small);
+  }
+  & .series-listing, & .movie-tracks, & [data-found] .opt24-facts, & [data-found] > .fnote:not(.bad) {
+    color: var(--board-secondary);
+  }
+  & .series-listing {
+    grid-column: 2;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px var(--gap);
+    margin: 0;
+  }
+  & .series-listing > :not(button) { grid-column: 1; }
+  & .series-listing > button.board-button {
+    grid-area: 1 / 2 / span 2;
+    align-self: center;
+    max-width: 8em;
+    text-align: right;
+  }
+  & .series-listing + .series-listing { border-top: 1px solid var(--sep); padding-top: 8px; margin-top: 8px; }
+  & .series-actions {
+    width: min(380px, 90vw);
+    padding: 20px;
+    border-radius: 18px;
+    background: var(--board-full);
+  }
+  & .series-actions:not([open]), & .series-actions:not([open])::backdrop { transition: none; }
+  & .series-actions h2 { margin-bottom: 12px; font-size: 1.125rem; }
+  & .series-actions .board-card button.board-button { justify-content: start; min-height: 44px; border-radius: 0; }
+  & .series-actions .board-button + .board-button { border-top: 1px solid var(--sep); }
+  & .series-actions .board-card button:last-child { color: var(--bad); }
+  & .series-actions > button { margin: 14px 0 0 auto; display: flex; }
+  & [data-found] .opt24-extra { margin-top: 3px; }
+  & .movie-tracks summary { display: flex; align-items: center; cursor: pointer; min-height: 22px; }
+  & .movie-tracks summary::-webkit-details-marker { display: none; }
+  & .movie-tracks .ic { width: 14px; rotate: 90deg; }
+  & .movie-tracks[open] .ic { rotate: -90deg; }
+  & [data-found] > .fnote { margin: 8px 0 0; font-size: var(--small); }
+  & .movie-dates.board-card {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: var(--pad-row) 0;
+  }
+  & .movie-dates .cell {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    padding: 0 9px;
+    gap: 4px;
+    min-height: 0;
+    font-size: var(--small);
+    color: var(--board-secondary);
+  }
+  & .movie-dates .cell + .cell { border-left: 1px solid var(--sep); }
+  & .movie-dates .trail { font-size: inherit; color: var(--board-ink); font-weight: 550; }
+  & .movie-prefs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px var(--pad-row) 12px 0;
+    font-size: var(--action);
+  }
+  & .movie-prefs .board-select {
+    margin-left: auto;
+    min-width: min(46%, 128px);
+    max-width: 46%;
+    font-size: var(--action);
+  }
+}
+
+.title-detail #episodes {
+  & .season-tabs { margin: 0; }
+  & .season-count { margin-left: auto; font-size: var(--small); color: var(--board-secondary); }
+  & .season-tab:only-of-type {
+    color: var(--board-ink);
+    min-height: 0;
+    padding: 0;
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+  & .season-tab:only-of-type span { padding: 0; }
+  & :is(.season-tab:not(:only-of-type), .batch-bar button)[aria-pressed=true] {
+    color: white;
+    background: #1555da;
+  }
+  & .batch-bar {
+    top: var(--bar);
+    background: var(--board-full);
+    margin: 0;
+    gap: 6px;
+  }
+  & .batch-bar button:last-child { margin-left: auto; }
+  & .episode-list { margin-top: 9px; }
+  & .batch-bar + .episode-list { margin-top: 0; }
+  & .ep-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 55px;
+    padding: 6px 10px 6px 0;
+    font-size: .75rem;
+  }
+  & .ep-mark { width: 16px; }
+  & .ep-mark input { width: 16px; height: 16px; accent-color: #155dfc; }
+  & .ep-name { display: flex; gap: inherit; font-size: inherit; min-height: 40px; }
+  & .ep-num, & .ep-state, & .ep-state small {
+    font-size: var(--small);
+    color: var(--board-secondary);
+  }
+  & .ep-state { max-width: 34%; }
+  & .ep-pick.board-button { width: 32px; height: var(--button); padding: 0; }
+  & .ep-row :is(input, a, button) { scroll-margin-top: 60px; }
+}
+
+@media (max-width: 649px) {
+  .title-detail {
+    & #episodes .batch-bar button, & [data-found] .opt24 button.board-button {
+      padding: 5px;
+      font-size: .75rem;
+    }
+    & #episodes .batch-bar button span, & [data-found] .opt24 button > span { padding: 0; }
+  }
+}
+
+@media (min-width: 650px) {
+  .title-detail.board-screen {
+    --edge: clamp(22px, 3.25vw, 60px);
+    --bar: 78px;
+    --section: 26px;
+    --small: clamp(.875rem, 1.04vw, 1.0625rem);
+    --action: clamp(.875rem, 1vw, 1.0625rem);
+    --brand: clamp(42px, 3vw, 52px);
+    --button: 44px;
+    --pad-row: 18px;
+    --gap: 16px;
+    --card-radius: 18px;
+    grid-template-columns: clamp(120px, 18vw, 170px) minmax(0, 1fr);
+    column-gap: 24px;
+    & .detail-nav { gap: 10px; }
+    & .detail-head h1 { font-size: clamp(2rem, 3.1vw, 3.125rem); }
+    & .detail-meta { margin-top: 9px; font-size: var(--small); }
+    & .detail-overview { margin-top: 14px; line-height: 1.55; }
+    & .detail-pills { gap: 9px; margin-top: 11px; }
+    & .detail-pill {
+      font-size: clamp(.8125rem, .95vw, 1rem);
+      line-height: 1.35;
+      border-radius: 8px;
+      padding: 4px 9px;
+    }
+    & .detail-pill .ic { width: 16px; height: 16px; }
+    & .detail-content > :is(section, form) > .sec { margin-bottom: 12px; }
+    & .sec h2, & #episodes .season-tab:only-of-type { font-size: clamp(1.25rem, 1.5vw, 1.5625rem); }
+    & .series-service-head h3, & [data-found] .opt24-name { font-size: clamp(1.0625rem, 1.22vw, 1.3125rem); }
+    & .movie-dates .cell { padding-inline: var(--pad-row); }
+    & .movie-dates .trail { font-size: clamp(1rem, 1.16vw, 1.1875rem); }
+    & .movie-prefs { gap: 14px; padding-block: 16px; }
+    & .movie-prefs .board-select { min-width: 180px; min-height: var(--button); }
+    & #episodes .batch-bar { padding-block: 14px; gap: 8px; }
+    & #episodes .ep-row {
+      min-height: clamp(57px, 4.2vw, 70px);
+      gap: 14px;
+      padding: 8px var(--pad-row) 8px 0;
+      font-size: clamp(.9375rem, 1.13vw, 1.1875rem);
+    }
+    & #episodes .ep-mark, & #episodes .ep-mark input { width: 18px; height: 18px; }
+    & #episodes .ep-pick { width: var(--button); }
+  }
+}
+
+@media (min-width: 960px) {
+  .title-detail.board-screen {
+    --bar: clamp(78px, 5vw, 94px);
+    --pad-row: clamp(18px, 1.35vw, 24px);
+    --brand: clamp(46px, 3.25vw, 56px);
+    --section: clamp(26px, 1.7vw, 32px);
+    --card-radius: clamp(18px, 1.2vw, 22px);
+    --poster-height: max(0px, 100dvh - var(--bar) - var(--floating-clearance));
+    grid-template-columns: minmax(0, 29fr) minmax(0, 71fr);
+    align-items: start;
+    column-gap: clamp(32px, 3vw, 52px);
+    & > .detail-poster {
+      grid-area: 2 / 1 / 4;
+      position: sticky;
+      top: var(--bar);
+      max-width: calc(var(--poster-height) * 2 / 3);
+      border-radius: clamp(16px, 1.4vw, 24px);
+    }
+    & .detail-poster img { max-height: var(--poster-height); object-fit: contain; }
+    & .detail-poster-faux { font-size: clamp(2rem, 4vw, 4rem); }
+    & .detail-head { padding-top: 3px; }
+    & .detail-meta { font-size: clamp(1rem, 1.16vw, 1.25rem); }
+    & .detail-overview { font-size: clamp(1rem, 1.12vw, 1.1875rem); }
+    & .detail-content > [data-found] + section { margin-top: clamp(32px, 4.2vw, 80px); }
+    & .detail-content { grid-column: 2; padding-block: var(--section) calc(24px + var(--floating-clearance)); }
+  }
+}

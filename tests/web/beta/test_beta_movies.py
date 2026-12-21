@@ -306,6 +306,10 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
     for i, (tag, name) in enumerate((("ATVP", "Apple TV+"), ("DSNP", "Disney+"))):
         expect(rows.nth(i).get_by_role("img", name=name)).to_be_visible()
         expect(rows.nth(i).locator(f'img[alt="{name}"]')).to_have_attribute("src", f"/services/{tag}.png")
+    tracks = rows.nth(0).get_by_text("Audio & subtitles")
+    expect(rows.nth(0).get_by_text("Audio: English", exact=False)).to_be_hidden()
+    tracks.click()
+    expect(rows.nth(0).get_by_text("Audio: English", exact=False)).to_be_visible()
     expect(rows.nth(0)).to_contain_text(
         re.compile(r"Apple TV\+.*2160p H\.265 Dolby Vision · 15\.2 Mbps.*Audio: English, French")
     )
@@ -315,8 +319,8 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
     expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
     again = found.get_by_role("button", name="Check Again")
     expect(again).to_be_enabled()
-    expect(again).to_have_text("")
-    expect(again.locator('use[href="#i-search"]')).to_be_visible()
+    expect(again).to_have_text("Check Again")
+    expect(again.locator('use[href="#i-retry"]')).to_be_visible()
 
     held = []
     screen.route(f"**/movies/{FILM['tmdbId']}/search", lambda route: held.append(route), times=1)
@@ -341,11 +345,11 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
         found.locator(".fnote").first.bounding_box()["y"]
         > found.locator(".panel24").bounding_box()["y"] + found.locator(".panel24").bounding_box()["height"]
     )
-    assert (
-        screen.locator("[data-setup] .stack").bounding_box()["y"]
-        > screen.locator("[data-setup] .group").bounding_box()["y"]
-        + screen.locator("[data-setup] .group").bounding_box()["height"]
-    )
+    prefs = screen.get_by_role("group", name="Preferences")
+    quality = prefs.get_by_role("combobox", name="Quality").bounding_box()
+    save = prefs.get_by_role("button", name="Save").bounding_box()
+    assert save["x"] > quality["x"] + quality["width"]
+    assert save["y"] + save["height"] / 2 == pytest.approx(quality["y"] + quality["height"] / 2, abs=1)
 
     screen.goto(f"{server.url}/#/movies")
     tile = screen.get_by_role("main").locator('.lib-tile[data-item-key="700001"]')

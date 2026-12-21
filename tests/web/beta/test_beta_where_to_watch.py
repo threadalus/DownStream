@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from beta_harness import NOW, assert_accessible, configured, on_screen, wait_until
+from beta_harness import series_action, NOW, assert_accessible, configured, on_screen, wait_until
 
 MULTI_SERVICES = [
     {
@@ -220,7 +220,7 @@ def test_start_without_service_exclude_and_prioritize(downstream, tmp_path, scre
     wait_until(lambda: server.config()["series"].get(900002, {}).get("managed"))
     assert not server.config()["series"][900002].get("service")
     expect(avail.get_by_role("button", name="Refresh Stan")).to_be_visible()
-    screen.get_by_role("button", name="Series Settings", exact=True).click()
+    series_action(screen, "Series Settings").click()
     settings = screen.get_by_role("dialog", name="The Long Field Settings")
     settings.get_by_role("checkbox", name="Include Stan").uncheck()
     settings.get_by_role("button", name="Move Paramount+ up").click()
@@ -284,7 +284,8 @@ def test_episode_winner_and_one_off_do_not_invent_season_coverage(downstream, tm
     server.log_in(screen)
     screen.goto(f"{server.url}/#/series/900002")
     avail_region(screen).get_by_role("button", name="Start Managing").click()
-    expect(screen.get_by_role("button", name="Series Settings")).to_be_visible()
+    expect(series_action(screen, "Series Settings")).to_be_visible()
+    screen.keyboard.press("Escape")
     screen.locator('[data-season-tab="9"]').click()
     screen.locator('[data-ep-pick="2091"]').click()
     dialog = screen.get_by_role("dialog")
@@ -460,7 +461,7 @@ def test_apple_catalogs_have_separate_numbering_on_one_service(downstream, tmp_p
         wait_until(lambda: len(server.config()["series"][900002]["sources"]) == 2)
         assert server.config()["series"][900002]["sources"][0] == source
         sibling = server.config()["series"][900002]["sources"][1]
-        page.get_by_role("button", name="Series Settings").click()
+        series_action(page, "Series Settings").click()
         sheet = page.get_by_role("dialog", name="The Long Field Settings")
         section = sheet.locator("details").filter(has_text="iTunes Overrides")
         section.locator("summary").click()
@@ -557,7 +558,8 @@ def test_ambiguous_match_and_unverified_episodes_are_not_offered(downstream, tmp
     expect(avail.get_by_role("region", name="Paramount+")).to_contain_text("Needs Confirmation")
     expect(avail.get_by_role("region", name="Binge")).to_contain_text("Payment required")
     # saving redraws the page, which would undo the season picked below
-    expect(avail.get_by_role("button", name="Stop Managing")).to_be_visible()
+    expect(series_action(screen, "Stop Managing")).to_be_visible()
+    screen.keyboard.press("Escape")
     screen.locator('[data-season-tab="8"]').click()
     screen.locator('[data-ep-pick="2081"]').click()
     dialog = screen.locator("dialog.detail-dialog[open]")

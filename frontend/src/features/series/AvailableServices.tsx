@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { ServiceLogo, buildSignInHref, qualityName } from '../../ui/AvailabilityParts';
-import { ConfirmDialog, say } from '../../ui/index';
+import { Button, Card } from '../../ui/journeys/Board';
+import { ConfirmDialog, Icon, say } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
 import { listingIdentity, listingLabel, listingRowKey, savedListings, sameListing } from './listingEdits';
 import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelpers';
@@ -48,6 +49,8 @@ interface Props {
   config: SeriesConfigEntry | undefined;
   series: SeriesItem;
   tracker: QualityTrackerHandle;
+  actionsRef?: Ref<HTMLDialogElement>;
+  actions?: ReactNode;
   focusServices: boolean;
   onSaved: () => void;
   onSavedForRecheck: (tvdbId: number) => void;
@@ -58,6 +61,8 @@ export function AvailableServices({
   series,
   config,
   tracker,
+  actionsRef,
+  actions,
   focusServices,
   onSaved,
   onSavedForRecheck,
@@ -142,28 +147,41 @@ export function AvailableServices({
         <h2 id="available-services" tabIndex={-1} ref={heading}>
           Available Services
         </h2>
-        <button
-          className="btn sm"
-          type="button"
+        <Button
+          variant="ghost"
           disabled={tracker.refreshing}
-          onClick={() => {
-            tracker.refresh('?refresh=1');
-          }}
+          onClick={() => { tracker.refresh('?refresh=1'); }}
         >
-          Refresh
-        </button>
-        <button
-          className={managed ? 'btn sm' : 'btn sm primary'}
-          type="button"
-          disabled={saving}
-          onClick={() => {
-            if (managed) setConfirm('stop');
-            else void save({ managed: true }, `Managing ${series.title}`);
-          }}
-        >
-          {managed ? 'Stop Managing' : 'Start Managing'}
-        </button>
+          <Icon name="retry" /> Refresh
+        </Button>
+        {!managed && (
+          <Button disabled={saving} onClick={() => { void save({ managed: true }, `Managing ${series.title}`); }}>
+            Start Managing
+          </Button>
+        )}
       </div>
+      {managed && (
+        <dialog
+          ref={actionsRef}
+          className="series-actions"
+          aria-label="Series actions"
+          onClick={(event) => {
+            const target = event.target;
+            if (target === event.currentTarget || (target instanceof Element && target.closest('button'))) {
+              event.currentTarget.close();
+            }
+          }}
+        >
+          <h2>{series.title}</h2>
+          <Card>
+            {actions}
+            <Button variant="ghost" disabled={saving} onClick={() => { setConfirm('stop'); }}>
+              Stop Managing
+            </Button>
+          </Card>
+          <Button variant="secondary">Done</Button>
+        </dialog>
+      )}
       {isHeld && (
         <div className="match-banner warn" data-match-banner="">
           <div className="match-banner-copy">
@@ -224,7 +242,6 @@ export function AvailableServices({
           {state.downloader_error}
         </p>
       )}
-      {tracker.refreshing && <p role="status">Checking configured services</p>}
       {(error || tracker.error) && (
         <p className="fnote bad" role="alert">
           {error || tracker.error}
@@ -244,23 +261,23 @@ export function AvailableServices({
       {!tracker.refreshing && !tracker.error && !services.length && (
         <p>No matching services found</p>
       )}
-      <div className="group">
+      <Card className="service-list">
         {services.map((tag) => (
           <section key={tag} className="series-service" aria-label={svc(tag)}>
+            <ServiceLogo tag={tag} resolveServiceName={svc} decorative />
             <div className="series-service-head">
-              <ServiceLogo tag={tag} resolveServiceName={svc} decorative />
               <h3>{svc(tag)}</h3>
-              <button
-                className="btn sm"
-                type="button"
+              <Button
+                variant="ghost"
+                title={'Refresh ' + svc(tag)}
                 disabled={tracker.refreshing}
                 aria-label={'Refresh ' + svc(tag)}
                 onClick={() => {
                   tracker.refresh('?refresh=1&service=' + encodeURIComponent(tag));
                 }}
               >
-                Refresh
-              </button>
+                <Icon name="retry" />
+              </Button>
             </div>
             {rows
               .filter((r) => r.service === tag)
@@ -318,24 +335,24 @@ export function AvailableServices({
                       ))}
                     {summary && !isHeld && <small>Saved numbering · {summary}</small>}
                     {managed && (
-                      <button
-                        type="button"
-                        className="btn sm"
+                      <Button
+                        variant="ghost"
                         disabled={saving}
                         aria-description={[svc(tag), label, row.url].filter(Boolean).join(' · ')}
                         onClick={() => {
                           setEditing(row);
                         }}
                       >
-                        {item ? 'Edit match and numbering' : 'Confirm or correct match'}
-                      </button>
+                        {item ? <>Edit match<span className="sr"> and numbering</span></> : 'Confirm or correct match'}
+                      </Button>
                     )}
                   </div>
                 );
               })}
           </section>
         ))}
-      </div>
+      </Card>
+      {tracker.refreshing && <p role="status">Checking configured services</p>}
     </section>
   );
 }
