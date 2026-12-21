@@ -7018,6 +7018,7 @@ def list_tracks(
     keep = {*TRACK_OPTIONS, "service_params"}
     base = {k: v for k, v in request.items() if k in keep}
     if for_choice:
+        ladder = ladder or quality.EVERY_TRACK
         left_out = keep | {"service", "title_id", "wanted", "output_dir"}  # named beside it, or not about tracks
         base["download_params"] = {k: v for k, v in request.items() if k not in left_out}
     asked = dict(base)
