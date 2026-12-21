@@ -448,7 +448,7 @@ def command_line(request: dict) -> str:
     dl_names = {name for name, *_ in DL_OPTIONS}
 
     def args(name: str, value) -> list[str]:
-        if name in API_ONLY:  # serve takes it, `downloader dl` has no such flag: left out of the line
+        if value is None or name in API_ONLY:
             return []
         if isinstance(value, bool):
             return [flag_of(name)] if value else []
