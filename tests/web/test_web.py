@@ -10966,6 +10966,54 @@ def test_an_episode_brings_its_runtime_and_still(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    ("settings", "number", "expected"),
+    [
+        (
+            {"release_day": 1, "broadcast": {"from": "S01E02", "start": "2026-07-20", "time": "21:00", "gap": 45}},
+            1,
+            "2026-07-14T21:00:00+10:00",
+        ),
+        (
+            {"broadcast": {"start": "2026-10-03", "time": "23:30", "per_evening": 2, "gap": 240}},
+            2,
+            "2026-10-04T04:30:00+11:00",
+        ),
+        (
+            {"release_day": 1, "broadcast": {"start": "2026-10-02", "time": "23:30", "per_evening": 2, "gap": 240}},
+            2,
+            "2026-10-04T04:30:00+11:00",
+        ),
+        ({"release_time": "20:00", "release_gap": 35}, 2, "2026-07-13T20:35:00+10:00"),
+        (
+            {"release_time": "20:00", "broadcast": {"start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45}},
+            2,
+            "2026-07-13T20:45:00+10:00",
+        ),
+        (
+            {"release_gap": 35, "broadcast": {"start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45}},
+            2,
+            "2026-07-13T21:35:00+10:00",
+        ),
+    ],
+)
+def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, settings, number, expected):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, **settings}}
+    web.write_config(config)
+    episodes = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    library = [{"id": 3, "tvdbId": 2, "title": "Scheduled"}]
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **kw: library if path == "series" else episodes)
+    request = SimpleNamespace(match_info={"series_id": "3"}, query={})
+    rows = json.loads(asyncio.run(web.episodes(request)).text)
+    assert rows[number - 1].get("release") == expected
+
+
 def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, monkeypatch):
     """#250: a series with its own schedule is dated by it on its tile (nextAiring) and its page (airDateUtc), as the
     sync releases it, not by Sonarr's dates; a series without one keeps Sonarr's."""

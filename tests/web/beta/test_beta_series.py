@@ -1350,6 +1350,58 @@ def test_a_broadcast_out_on_another_day_shows_one_moment_on_every_screen(downstr
     expect(page.locator(".detail-pill")).to_have_text(dated)
 
 
+@MELBOURNE
+@pytest.mark.parametrize("days", [1, -1])
+def test_missing_and_download_selection_follow_release_on_each_series_page(downstream, tmp_path, page, days):
+    out = NOW.astimezone(MEL).date() + timedelta(days=2)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(
+        release_day=days,
+        broadcast={"from": "S01E05", "start": (out - timedelta(days=days)).isoformat(), "time": "21:00"},
+    )
+    server = signed_in(downstream, tmp_path, page, config)
+    for hour, missing in [(20, False), (21, True)]:
+        page.clock.set_fixed_time(datetime(out.year, out.month, out.day, hour, tzinfo=MEL))
+        page.goto(f"{server.url}/#/series/900001")
+        label = "Missing" if missing else "21:00"
+        expect(page.locator('[data-episode-row="1005"]')).to_contain_text(label)
+        expect(page.locator("[data-batch-missing]")).to_have_text("Missing (3)" if missing else "Missing (2)")
+        page.goto(f"{server.url}/#/series/900001/episodes")
+        expect(page.locator('[data-ep="1005"] .ep-pill')).to_contain_text(label)
+        page.get_by_role("button", name="Select Missing, Season 1").click()
+        expect(page.get_by_role("checkbox", checked=True)).to_have_count(3 if missing else 2)
+        page.goto(f"{server.url}/#/series/900001/episodes/1005")
+        expect(page.locator(".detail-pill")).to_have_text(re.compile(label))
+
+
+@MELBOURNE
+def test_home_features_the_first_release_and_keeps_yesterdays_later_one(downstream, tmp_path, page):
+    today = NOW.astimezone(MEL).date() + timedelta(days=2)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(
+        release_day=1,
+        broadcast={"from": "S01E05", "start": (today - timedelta(days=1)).isoformat(), "time": "21:00"},
+    )
+    config["series"][900002] = {
+        "service": "ATVP",
+        "title": SERIES[1][3],
+        "broadcast": {"from": "S01E05", "start": today.isoformat(), "time": "19:00"},
+    }
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.set_fixed_time(datetime(today.year, today.month, today.day, 18, tzinfo=MEL))
+    page.goto(server.url)
+    expect(page.locator("[data-home-hero]")).to_contain_text("The Long Field")
+    expect(page.locator("[data-home-hero]")).to_contain_text("Today 19:00")
+    upcoming = page.locator(".home-upcoming-card").filter(has_text="Harbor Lights")
+    expect(upcoming).to_contain_text("21:00")
+    page.clock.set_fixed_time(datetime(today.year, today.month, today.day, 21, tzinfo=MEL))
+    page.reload()
+    expect(page.locator("[data-home-hero]")).not_to_contain_text("Upcoming")
+    expect(upcoming).to_have_count(0)
+
+
 def test_series_settings_actions_stay_in_reach_through_the_last_override(downstream, tmp_path, screen):
     title = "HarborLights" * 6
     changed(screen, "state", airing(None, title=title))
