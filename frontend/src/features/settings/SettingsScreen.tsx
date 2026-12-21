@@ -65,6 +65,7 @@ import {
   prioOf,
   toStr,
   type LibrarySpec,
+  type PendingSettingsSave,
   type RecheckLibraryState,
   type RechecksMap,
   type SettingsConfig,
@@ -210,10 +211,10 @@ function splitDraftForPart(
     return belongsHere === at;
   });
   return {
+    ...draft,
     fields,
     routes,
     fieldErrors,
-    baseConfig: draft.baseConfig,
   };
 }
 
@@ -423,10 +424,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const servicesRef = useRef(services);
   const partRef = useRef(part);
 
-  const inFlightSaveRef = useRef<{
-    changes: Record<string, unknown>;
-    result: Promise<SettingsConfig>;
-  } | null>(null);
+  const inFlightSaveRef = useRef<PendingSettingsSave | null>(null);
   const loadSeqRef = useRef(0);
   const recheckRevRef = useRef(0);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -725,20 +723,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         } catch (caught: unknown) {
           const err = caught instanceof Error ? caught : new Error(String(caught));
           const status = caught instanceof HttpError ? caught.status : 0;
-          const settingsPatch =
-            typeof changes['settings'] === 'object' && changes['settings'] !== null
-              ? (changes['settings'] as Record<string, unknown>)
-              : {};
-          const sdPatch =
-            typeof changes['service_defaults'] === 'object' && changes['service_defaults'] !== null
-              ? (changes['service_defaults'] as Record<string, { worker?: string }>)
-              : {};
-          const names = Object.keys(settingsPatch);
+          const names = Object.keys(mergedFields);
           const sentRoutes = Object.fromEntries(
-            Object.entries(sdPatch).map(([tag, val]) => [tag, val.worker ?? '']),
+            Object.entries(routed).map(([tag, val]) => [tag, val.worker ?? '']),
           );
           const failedDraft: SettingsDraft = {
-            fields: { ...settingsPatch },
+            fields: mergedFields,
             routes: sentRoutes,
             baseConfig: beforeConfig,
             fieldErrors: [[status === 400 && names.length === 1 ? (names[0] ?? '') : '', err.message]],
@@ -748,12 +738,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           }
           throw err;
         } finally {
-          if (inFlightSaveRef.current?.changes === changes) {
+          if (inFlightSaveRef.current?.result === result) {
             inFlightSaveRef.current = null;
           }
         }
 
-        if (!mountedRef.current) {
+        if (!mountedRef.current || mineEra !== store.getEra()) {
           return;
         }
         setConfig(saved);
@@ -799,7 +789,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         say('Saved');
       })();
 
-      inFlightSaveRef.current = { changes, result };
+      inFlightSaveRef.current = { fields: mergedFields, routes: routed, result };
       return promise;
     },
     [store],
@@ -813,20 +803,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       return hubDraftRef.current;
     }
 
-    const sent = inFlightSaveRef.current?.changes ?? {};
-    const sentSettings =
-      typeof sent['settings'] === 'object' && sent['settings'] !== null
-        ? (sent['settings'] as Record<string, unknown>)
-        : {};
-    const sentSd =
-      typeof sent['service_defaults'] === 'object' && sent['service_defaults'] !== null
-        ? (sent['service_defaults'] as Record<string, { worker?: string }>)
-        : {};
-
+    const sent = inFlightSaveRef.current;
     const afterConfig: SettingsConfig = {
       ...currentConfig,
-      settings: { ...currentConfig.settings, ...sentSettings },
-      service_defaults: { ...(currentConfig.service_defaults ?? {}), ...sentSd },
+      settings: { ...currentConfig.settings, ...sent?.fields },
+      service_defaults: { ...currentConfig.service_defaults, ...sent?.routes },
     };
 
     const fields = computePartEdits(activePart, formFieldsRef.current, afterConfig.settings);
@@ -848,14 +829,20 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
 
     const rest = restDraftRef.current;
-    return {
+    const draft: SettingsDraft = {
       fields: { ...(rest?.fields ?? {}), ...fields },
       routes: { ...(rest?.routes ?? {}), ...routes },
       fieldErrors: [...(rest?.fieldErrors ?? []), ...errs],
       baseConfig: rest && isDraftHeld(rest) ? rest.baseConfig : afterConfig,
-      pendingSave: inFlightSaveRef.current?.result,
+      pendingSave: sent ?? rest?.pendingSave,
+    };
+    if (!sent && rest?.pendingSave) {
+      return draft;
+    }
+    return {
+      ...draft,
       save: async (extra?: Record<string, unknown>) => {
-        await inFlightSaveRef.current?.result;
+        await inFlightSaveRef.current?.result.catch(() => undefined);
         await commitSave(extra, restDraftRef.current);
       },
     };
@@ -945,6 +932,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
       },
       drop: async () => {
+        inFlightSaveRef.current = null;
+        setSavingBtn(false);
         setHubDraft(null);
         hubDraftRef.current = null;
         setRestDraft(null);

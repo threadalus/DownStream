@@ -3,6 +3,7 @@ import { queryKeys, type StatePayload } from '../../query/index';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
+  normField,
   toStr,
   type SettingsConfig,
   type SettingsDraft,
@@ -39,6 +40,33 @@ export function mergeDraftOver(
     routes: { ...base.routes, ...incoming.routes },
     fieldErrors: incoming.fieldErrors.length > 0 ? incoming.fieldErrors : base.fieldErrors,
   };
+}
+
+async function draftBase(draft: SettingsDraft): Promise<SettingsConfig> {
+  const { baseConfig, pendingSave } = draft;
+  if (!pendingSave) {
+    return baseConfig;
+  }
+  const saved = await pendingSave.result;
+  for (const [name, value] of Object.entries(draft.fields)) {
+    if (name in pendingSave.fields) {
+      continue;
+    }
+    const now = normField(name, saved.settings[name]);
+    if (now !== normField(name, baseConfig.settings[name]) && now !== normField(name, value)) {
+      return baseConfig;
+    }
+  }
+  for (const [tag, worker] of Object.entries(draft.routes)) {
+    if (tag in pendingSave.routes) {
+      continue;
+    }
+    const now = saved.service_defaults?.[tag]?.worker ?? '';
+    if (now !== (baseConfig.service_defaults?.[tag]?.worker ?? '') && now !== worker) {
+      return baseConfig;
+    }
+  }
+  return saved;
 }
 
 export class SettingsStore {
@@ -216,6 +244,7 @@ export class SettingsStore {
 
   /** Once a backup is restored: forgets the saved Radarr address and any save still on its way. */
   settingsRestored(): void {
+    this.era += 1;
     this.lastRadarrSave = ++this.saveOrder;
     this.latestRadarrUrl = undefined;
     this.runtime.configRestored();
@@ -273,7 +302,7 @@ export class SettingsStore {
     extra: Record<string, unknown> = {},
   ): Promise<void> {
     const mineEra = this.era;
-    const base = draft.pendingSave ? await draft.pendingSave : draft.baseConfig;
+    const base = await draftBase(draft);
     if (mineEra !== this.era) {
       return;
     }
