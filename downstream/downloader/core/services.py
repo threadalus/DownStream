@@ -781,7 +781,8 @@ def _import_filenames(error: BaseException, source: Path, spec: str | None) -> s
                 name = PureWindowsPath(path).name
                 if name != ".." and re.fullmatch(r"[\w. -]+", name):
                     names.append(name)
-            return ", ".join(names)
+            if names:
+                return ", ".join(names)
         cause = cause.__cause__
     return ""
 
