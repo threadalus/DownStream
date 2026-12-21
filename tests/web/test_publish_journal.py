@@ -314,6 +314,94 @@ def adopted(env, monkeypatch):
     return sync, job, stage, out, marker
 
 
+@pytest.mark.parametrize("fault", ["read_journal", "stat_destination", "unreadable_journal"])
+def test_startup_probe_error_preserves_a_forgotten_attempt(adopted, monkeypatch, fault):
+    import downstream.web.web as web
+
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    before = journal.read_bytes()
+    read, stat = sync.read_json, Path.stat
+    failed = False
+
+    def storage_error(path, *args, **kwargs):
+        nonlocal failed
+        if path == target and (not failed or fault == "unreadable_journal"):
+            failed = True
+            raise OSError(errno.EIO, "Input/output error")
+        return original(path, *args, **kwargs)
+
+    web = importlib.reload(web)
+    monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    monkeypatch.setattr(sync, "_submit_direct", lambda *a, **kw: pytest.fail("downloaded twice"))
+    monkeypatch.setattr(sync, "resume_durable_attempt", lambda *a: pytest.fail("asked the missing worker again"))
+    with monkeypatch.context() as patch:
+        if fault == "stat_destination":
+            target, original = out / FILES[0], stat
+            patch.setattr(Path, "stat", storage_error)
+        else:
+            target, original = journal, read
+            patch.setattr(sync, "read_json", storage_error)
+        web.resume_queue()
+        assert failed
+        resumed = store.get_job(job.id)
+        assert resumed.children[0].attempt_job_id == "worker-job"
+        assert journal.read_bytes() == before and marker.exists()
+        if fault == "unreadable_journal":
+            sync.run_direct_child(resumed, resumed.children[0])
+            assert store.get_job(job.id).state == "failed"
+            assert sync.list_run_cards()[0]["cause"] == (
+                "DownStream could not read the saved download. Check the runs folder and try again."
+            )
+            assert journal.read_bytes() == before and marker.exists()
+            resumed = store.retry_item(job.id, job.children[0].id)
+
+    sync.run_direct_child(resumed, resumed.children[0])
+    assert store.get_job(job.id).state == "completed"
+    assert sum(card["outcome"] == "downloaded" for card in sync.list_run_cards()) == 1
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not journal.exists() and not marker.exists() and not stage.exists()
+
+
+@pytest.mark.parametrize("outcome", ["interrupted", "failed"])
+def test_publish_recovery_reuses_only_an_unfinished_card(adopted, monkeypatch, outcome):
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    owner = json.loads(journal.read_text())[0]["owner"]
+    card = sync.read_run_card(owner["id"])
+    card.update(outcome=outcome, ended=coord.now().isoformat())
+    sync.write_run_card(card["id"], card)
+
+    if outcome == "interrupted":
+        store.complete_child(job.id, job.children[0].id)
+        sync.settle_publish_journals(store.load(), coord)
+    else:
+        sync.run_direct_child(job, job.children[0])
+
+    (download,) = [c for c in sync.list_run_cards() if c["outcome"] == "downloaded"]
+    if outcome == "interrupted":
+        assert download["id"] == card["id"]
+    else:
+        assert sync.read_run_card(card["id"]) == card
+        assert download["id"] != card["id"]
+    assert set(download["output_files"]) == {str(out / name) for name in FILES}
+    assert store.get_job(job.id).state == "completed"
+    assert not journal.exists() and not marker.exists() and not stage.exists()
+
+
 def test_completed_publish_rejects_an_invalid_owner(adopted, monkeypatch):
     sync, job, stage, _, _ = adopted
     coord, child = sync.COORDINATOR, job.children[0]
