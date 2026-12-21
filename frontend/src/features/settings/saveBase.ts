@@ -1,7 +1,6 @@
 import { replaceEqualDeep } from '@tanstack/react-query';
 import {
   computeWorkerRoutes,
-  KEY_FIELDS,
   type SettingsConfig,
   type SettingsDraft,
   type SettingsSaveResult,
@@ -39,17 +38,13 @@ function sameValue(a: unknown, b: unknown): boolean {
 function onlyOurChanges({ sent, saved }: SettingsSaveResult, unit: Unit): boolean {
   const base = sent.baseConfig;
   if (unit === 'settings') {
-    const expected = { ...base.settings };
+    const expected = { ...base.settings, ...sent.fields };
     if (expected.workers) {
       expected.workers = expected.workers.map((worker) => ({
         downloads: '', enabled: true, max_concurrent: 0, ...worker,
       }));
     }
-    const written = new Set(Object.keys(sent.fields).map((name) =>
-      KEY_FIELDS.has(name) ? `${name}_set` : name,
-    ));
-    const names = new Set([...Object.keys(expected), ...Object.keys(saved.settings)]);
-    return [...names].every((name) => written.has(name) || sameValue(expected[name], saved.settings[name]));
+    return sameValue(expected, saved.settings);
   }
   const routes = computeWorkerRoutes(sent.routes, base);
   const expected = new Map(Object.entries(base.service_defaults ?? {}));
