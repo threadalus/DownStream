@@ -339,6 +339,43 @@ def test_a_series_whose_episodes_fail_to_load_tries_again(downstream, tmp_path, 
     expect(screen.locator("[data-batch-missing]")).to_have_text("Missing (2)")
 
 
+@pytest.mark.browser_context_args(has_touch=True)
+@pytest.mark.parametrize("dismiss", ["Done", "backdrop"])
+def test_dismissing_series_actions_returns_focus_to_the_trigger(downstream, tmp_path, screen, dismiss):
+    opened(downstream, tmp_path, screen, "/900001")
+    trigger = screen.get_by_role("button", name="Series actions")
+    trigger.tap()
+    dialog = screen.get_by_role("dialog", name="Series actions")
+    expect(dialog).to_be_visible()
+    if dismiss == "Done":
+        dialog.get_by_role("button", name="Done").tap()
+    else:
+        box = dialog.bounding_box()
+        screen.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] / 2)
+    expect(dialog).to_be_hidden()
+    expect(trigger).to_be_focused()
+
+
+@pytest.mark.parametrize("dismiss", ["Escape", "navigate"])
+def test_announcements_survive_leaving_series_actions(downstream, tmp_path, page, dismiss):
+    server = opened(downstream, tmp_path, page, "/900001")
+    checks = held(page, "probe")
+    series_action(page, "Check Episodes").click()
+    until(page, lambda: checks)
+    page.get_by_role("button", name="Series actions").click()
+    dialog = page.get_by_role("dialog", name="Series actions")
+    expect(dialog).to_be_visible()
+    checks[0].continue_()
+    expect(dialog.get_by_role("status")).to_have_text("Season 1 · 4 episodes")
+    if dismiss == "Escape":
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(page.get_by_role("status")).to_have_text("Season 1 · 4 episodes")
+    page.goto(f"{server.url}/#/series")
+    page.get_by_role("searchbox", name="Filter TV Shows").fill("nothing like it")
+    expect(page.get_by_role("status")).to_have_text("No Results for “nothing like it”")
+
+
 def test_stop_managing_asks_first(downstream, tmp_path, screen):
     server = opened(downstream, tmp_path, screen, "/900001")
     series_action(screen, "Stop Managing").click()
