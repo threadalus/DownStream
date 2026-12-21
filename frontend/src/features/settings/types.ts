@@ -160,6 +160,7 @@ export interface SettingsDraft {
   routes: Record<string, string>;
   fieldErrors: Array<readonly [string, string]>;
   baseConfig: SettingsConfig;
+  pendingSave?: Promise<SettingsConfig> | undefined;
 }
 
 export interface SettingsWarmCache {

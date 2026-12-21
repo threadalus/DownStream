@@ -102,9 +102,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
     setSaving(true);
     setError(null);
 
-    const work = current.save
-      ? current.save(extra)
-      : store.saveDraftDirect(current, extra).then(() => undefined);
+    const work = current.save ? current.save(extra) : store.saveDraftDirect(current, extra);
 
     const tracked = work.catch(() => undefined);
     store.setLeavingPromise(tracked);
@@ -166,7 +164,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       title="Save Changes to Settings?"
       cancel=""
       busy={saving}
-      error={error}
+      error={error ?? pendingDraft.fieldErrors[0]?.[1] ?? null}
       onClose={handleContinueEditing}
       onSubmit={handleSave}
     >

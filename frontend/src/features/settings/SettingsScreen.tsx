@@ -425,7 +425,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   const inFlightSaveRef = useRef<{
     changes: Record<string, unknown>;
-    done: Promise<void>;
+    result: Promise<SettingsConfig>;
   } | null>(null);
   const loadSeqRef = useRef(0);
   const recheckRevRef = useRef(0);
@@ -673,7 +673,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             !hasPending &&
             JSON.stringify(warm) !== JSON.stringify(fresh))
         ) {
-          present(fresh, keptToUse);
+          present(fresh, part ? keptToUse : hubDraftRef.current);
         }
         if (part === 'availability' && fresh.runs) {
           scheduleRecheckPoll(fresh.runs);
@@ -716,11 +716,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const routed = computeWorkerRoutes(mergedRoutesInput, currentConfig);
       const changes = buildSettingsUnits(mergedFields, routed);
       const mineEra = store.getEra();
+      const result = store.saveSettings(beforeConfig, changes, extra);
 
       const promise = (async () => {
         let saved: SettingsConfig;
         try {
-          saved = await store.saveSettings(beforeConfig, changes, extra);
+          saved = await result;
         } catch (caught: unknown) {
           const err = caught instanceof Error ? caught : new Error(String(caught));
           const status = caught instanceof HttpError ? caught.status : 0;
@@ -798,7 +799,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         say('Saved');
       })();
 
-      inFlightSaveRef.current = { changes, done: promise.catch(() => undefined) };
+      inFlightSaveRef.current = { changes, result };
       return promise;
     },
     [store],
@@ -852,8 +853,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       routes: { ...(rest?.routes ?? {}), ...routes },
       fieldErrors: [...(rest?.fieldErrors ?? []), ...errs],
       baseConfig: rest && isDraftHeld(rest) ? rest.baseConfig : afterConfig,
+      pendingSave: inFlightSaveRef.current?.result,
       save: async (extra?: Record<string, unknown>) => {
-        await inFlightSaveRef.current?.done;
+        await inFlightSaveRef.current?.result;
         await commitSave(extra, restDraftRef.current);
       },
     };
@@ -969,19 +971,10 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         const leavingToSettings =
           typeof location !== 'undefined' && /^#\/settings(\/|$)/.test(location.hash);
         if (!discardedRef.current && leavingToSettings) {
-          const snapshot = readCurrentDraft();
-          if (snapshot && (isDraftHeld(snapshot) || snapshot.fieldErrors.length > 0)) {
-            store.setDraft({
-              fields: snapshot.fields,
-              routes: snapshot.routes,
-              fieldErrors: snapshot.fieldErrors,
-              baseConfig: snapshot.baseConfig,
-            });
-          } else {
-            store.setDraft(null);
-          }
+          store.flushReader();
+        } else {
+          store.setReader(null);
         }
-        store.setReader(null);
       }
       mountedRef.current = false;
       if (pollTimerRef.current !== null) {

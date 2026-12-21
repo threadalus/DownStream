@@ -157,6 +157,7 @@ export class SettingsStore {
         routes: snapshot.routes,
         fieldErrors: snapshot.fieldErrors,
         baseConfig: snapshot.baseConfig,
+        pendingSave: snapshot.pendingSave,
       };
     } else {
       this.draft = null;
@@ -270,17 +271,18 @@ export class SettingsStore {
   async saveDraftDirect(
     draft: SettingsDraft,
     extra: Record<string, unknown> = {},
-  ): Promise<SettingsConfig> {
-    const units = buildSettingsUnits(
-      draft.fields,
-      computeWorkerRoutes(draft.routes, draft.baseConfig),
-    );
-    const saved = await this.saveSettings(draft.baseConfig, units, extra);
+  ): Promise<void> {
+    const mineEra = this.era;
+    const base = draft.pendingSave ? await draft.pendingSave : draft.baseConfig;
+    if (mineEra !== this.era) {
+      return;
+    }
+    const units = buildSettingsUnits(draft.fields, computeWorkerRoutes(draft.routes, base));
+    await this.saveSettings(base, units, extra);
     if (this.draft === draft) {
       this.draft = null;
       this.notify();
     }
-    return saved;
   }
 
   reset(): void {
