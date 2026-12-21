@@ -531,7 +531,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       displayTag: tag,
       facts: qualityFact ? [qualityFact] : [],
       errorText: h.track_error ?? null,
-      extraContent: secondaryLine && !needsSignIn ? (
+      extraContent: secondaryLine ? (
         <>
           <details className="movie-tracks">
             <summary>Audio &amp; subtitles <Icon name="chev" /></summary>
