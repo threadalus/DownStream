@@ -38,7 +38,13 @@ const concurrent = { sent, saved: snapshot(37, 9) };
 const seen = snapshot(50);
 const returned = snapshot(24);
 const maintenance = edit(original, { ...typed, ...history });
-const snapshotWithHistory = snapshot(37, 4, 40);
+const newer = snapshot(24, 4, 41);
+const reread = snapshot(24, 4, 30, 'eu');
+reread.service_defaults = { ATVP: { worker: 'eu' }, DSNP: { worker: 'uk' } };
+reread.versions['service_defaults'] = 'eu-uk';
+const otherRoute = snapshot(24, 4, 30, 'us');
+const routing = { sent: edit(route, {}, { ATVP: 'us' }), saved: otherRoute };
+const retry = edit(first, { late_warning_hours: 40 });
 const later = snapshot(37, 4, 45);
 later.settings.debug = true;
 
@@ -99,9 +105,25 @@ describe('the snapshot for a Settings write', () => {
       { sent, saved: snapshot(37, 4, 55) }, null],
     ['neither snapshot matches both sections',
       { ...maintenance, observed: { history_days: changed } }, own, null],
-    ['the response agrees with the newer observed history',
+    ['other fields changed in the response unit', trial, concurrent, original],
+    ['the response alone cannot confirm a newer observed history',
       { ...maintenance, observed: { history_days: changed } },
-      { sent, saved: snapshotWithHistory }, snapshotWithHistory],
+      { sent, saved: snapshot(37, 4, 40) }, null],
+    ['late reply after reloading Automation', edit(newer, typed), own, newer],
+    ['late reply after reloading and an external 37', edit(newer, typed), own, newer],
+    ['late reply with Sync Every carried', edit(newer, { ...typed, ...sync }), own, newer],
+    ['late reply with Sync Every and an external 37', edit(newer, { ...typed, ...sync }), own, newer],
+    ['late route reply after reloading', edit(reread, {}, { ATVP: 'uk' }), routing, reread],
+    ['late route reply after another client chose us', edit(reread, {}, { ATVP: 'uk' }), routing, reread],
+    ['worker write retired the pending response', edit(newer, typed), null, newer],
+    ['worker write then another external 37', edit(newer, typed), null, newer],
+    ['Maintenance is independent of a failed save', edit(original, history), null, original],
+    ['Automation failure received during Maintenance', sent, null, original],
+    ['retry 40 after 39 failed', retry, null, first],
+    ['retry 40 after another client restored 24', retry, null, first],
+    ['retry 40 and History', edit(first, { ...retry.fields, ...history }), null, first],
+    ['retry 40 and History after an external 24', edit(first, { ...retry.fields, ...history }), null, first],
+    ['route after the moved-value warning', edit(otherRoute, {}, { ATVP: 'uk' }), null, otherRoute],
   ];
 
   it.each(cases)('%s', (_, draft, earlier, expected) => {
@@ -127,6 +149,8 @@ describe('a new edit after leaving without a draft', () => {
     ['the earlier value is still on screen', trial, sent, true],
     ['the server already shows the saved value', edit(first, typed), sent, false],
     ['a different section was opened', edit(original, history), sent, false],
+    ['Automation is based on a later read', edit(newer, typed), sent, false],
+    ['another service changed in the later read', edit(reread, {}, { ATVP: 'uk' }), routing.sent, false],
     ['the worker route is still saving', clear, routed.sent, true],
     ['the server already shows the route', edit(route, {}, clear.routes), routed.sent, false],
   ] as const)('%s', (_, draft, earlier, wait) => {
