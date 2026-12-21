@@ -1159,10 +1159,15 @@ FRONTEND = HERE.parents[1] / "frontend"
 
 
 def _frontend_build_command() -> str:
-    if (FRONTEND / "node_modules" / ".bin" / "vite").exists():
+    if not (FRONTEND / "package.json").is_file():
+        return (
+            "This copy of DownStream has no frontend source to build from. Reinstall DownStream or rebuild its image."
+        )
+    # pnpm writes .modules.yaml only once an install finishes.
+    if (FRONTEND / "node_modules" / ".modules.yaml").is_file():
         return "Run: pnpm --dir frontend build"
     return (
-        "The frontend dependencies aren't installed. "
+        "DownStream's frontend dependencies aren't installed. "
         "Run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend build"
     )
 

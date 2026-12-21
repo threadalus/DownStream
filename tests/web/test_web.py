@@ -6951,31 +6951,42 @@ def test_the_page_style_and_scripts_are_served_like_the_page(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("deps_installed", "command"),
+    ("files", "advice"),
     [
-        (True, "Run: pnpm --dir frontend build"),
-        (False, "Run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend build"),
+        (
+            ["package.json", "node_modules/.modules.yaml"],
+            "Run: pnpm --dir frontend build",
+        ),
+        (
+            ["package.json", "node_modules/.bin/vite"],
+            "DownStream's frontend dependencies aren't installed. "
+            "Run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend build",
+        ),
+        (
+            [],
+            "This copy of DownStream has no frontend source to build from. Reinstall DownStream or rebuild its image.",
+        ),
     ],
+    ids=["installed", "not-installed", "no-source"],
 )
-def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch, deps_installed, command):
+def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch, files, advice):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
     import downstream.web.sync
     import downstream.web.web
 
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
+    assert (web.FRONTEND / "package.json").is_file()
     monkeypatch.setattr(web, "HERE", tmp_path)
     monkeypatch.setattr(web, "FRONTEND", tmp_path / "frontend")
     monkeypatch.setattr(web, "page_cache", ((), {}, ""))
-    if deps_installed:
-        vite = tmp_path / "frontend" / "node_modules" / ".bin" / "vite"
-        vite.parent.mkdir(parents=True)
-        vite.touch()
+    for rel in files:
+        path = tmp_path / "frontend" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
     with pytest.raises(web.FrontendBuildMissingError) as caught:
         web.build_app()
-    assert str(caught.value).startswith("Built frontend assets are missing at downstream/web/dist.")
-    assert str(caught.value).endswith(command)
-    assert ("aren't installed" in str(caught.value)) is not deps_installed
+    assert str(caught.value) == f"Built frontend assets are missing at downstream/web/dist. {advice}"
 
 
 def test_the_service_worker_is_served_before_login(tmp_path, monkeypatch):
