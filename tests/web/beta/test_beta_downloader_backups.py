@@ -501,9 +501,10 @@ def test_folder_error_from_service_refresh_is_visible(downstream, tmp_path, page
     page.unroute(endpoint)
 
 
-def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page: Page):
+@pytest.mark.parametrize("advanced", [False, True], ids=["basic", "advanced"])
+def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page: Page, advanced):
     visit(downstream, tmp_path, page, "settings/downloader")
-    endpoint = "**/api/downloader/settings"
+    endpoint = "**/api/downloader/config-file/apply" if advanced else "**/api/downloader/settings"
     error = "DownStream could not read service repo github.com/owner/alpha: Permission denied"
 
     def refuse_save(route):
@@ -523,8 +524,15 @@ def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page:
         )
 
     page.route(endpoint, refuse_save)
-    page.get_by_label("Group Tag", exact=True).fill("NEW")
+    if advanced:
+        page.get_by_role("button", name="Advanced Settings").click()
+        password(page)
+        page.get_by_label("API Secret", exact=True).fill("y")
+    else:
+        page.get_by_label("Group Tag", exact=True).fill("NEW")
     page.get_by_role("button", name="Save Settings").click()
+    if advanced:
+        password(page, action="Save")
 
     expect(on_screen(page, error)).to_be_visible()
     expect(on_screen(page, "Saved. Restart Downloader")).to_have_count(0)

@@ -1046,6 +1046,22 @@ def test_refresh_retries_skipped_changes_after_folder_inspection_recovers(live_r
     assert services.refresh_and_reload(busy={"FOO"})[0]["deferred"] == []
 
 
+def test_refresh_reports_an_import_failure_in_a_local_fallback_under_repos(live_repo, monkeypatch):
+    fallback = live_repo.parent / "old-copy"
+    fallback.mkdir()
+    write_service(fallback, 2)
+    (fallback / "FOO" / "__init__.py").write_text("raise PermissionError(13, 'Permission denied', __file__)\n")
+    monkeypatch.setattr(config.directories, "services", ["owner/repo", fallback])
+    shutil.rmtree(live_repo / "FOO")
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (live_repo, ["-FOO"]))
+
+    [result] = services.refresh_and_reload()
+
+    assert services.failed_tags(result["load_errors"]) == {"FOO"}
+    assert "old-copy" not in result["load_errors"][0]
+    assert services.MODULES["FOO"].VERSION == 1
+
+
 @pytest.mark.parametrize("pending", [False, True])
 def test_refresh_retries_a_folder_skipped_service_without_a_git_change(live_repo, monkeypatch, pending):
     init = live_repo / "FOO" / "__init__.py"
@@ -1174,6 +1190,15 @@ def test_reload_rechecks_service_folders_after_promotion_before_apply(service_di
         reload_with_accounts({"foo1": True})
 
     assert calls == 3
+
+
+def test_check_service_folders_ignores_missing_paths_and_plain_files(tmp_path):
+    from downstream.downloader.core import config as core_config_mod
+
+    file = tmp_path / "file"
+    file.touch()
+    candidate = core_config_mod.Config(directories={"services": [str(tmp_path / "missing"), str(file)]})
+    core_config_mod.check_service_folders(candidate)
 
 
 def test_check_service_folders_rejects_a_repo_that_cannot_be_listed(tmp_path, monkeypatch):
