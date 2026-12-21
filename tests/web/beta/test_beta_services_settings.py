@@ -939,18 +939,19 @@ def test_reopened_section_can_retype_the_failed_value(downstream, tmp_path, page
     assert server.config()["settings"]["late_warning_hours"] == 37
 
 
-def test_reopened_section_warns_when_another_tab_changed_the_saved_field(downstream, tmp_path, page: Page):
+@pytest.mark.parametrize("other", [50, 24])
+def test_reopened_section_warns_when_another_tab_changed_the_saved_field(downstream, tmp_path, page: Page, other):
     server = visit(downstream, tmp_path, page, "settings/automation")
     sent = edit_late_warning_during_save(page)
     with page.expect_response(lambda r: r.request == sent.request):
         sent.continue_()
-    change_settings_elsewhere(page, server, late_warning_hours=50, sync_every_hours=9)
+    change_settings_elsewhere(page, server, late_warning_hours=other, sync_every_hours=9)
     main = page.get_by_role("main")
     main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
     expect(main.get_by_label("Late Warning (hours)")).to_have_value("38")
     expect(main.get_by_label("Sync Every (hours)")).to_have_value("9")
     expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible()
-    assert server.config()["settings"]["late_warning_hours"] == 50
+    assert server.config()["settings"]["late_warning_hours"] == other
 
 
 def edit_sync_during_save(downstream, tmp_path, page: Page):
@@ -964,15 +965,16 @@ def edit_sync_during_save(downstream, tmp_path, page: Page):
     return server, sent
 
 
+@pytest.mark.parametrize("other", [50, 24])
 @pytest.mark.parametrize("changed_again", [False, True])
-def test_reopened_section_saves_against_the_value_shown(downstream, tmp_path, page: Page, changed_again):
+def test_reopened_section_saves_against_the_value_shown(downstream, tmp_path, page: Page, changed_again, other):
     server, sent = edit_sync_during_save(downstream, tmp_path, page)
     with page.expect_response(lambda r: r.request == sent.request):
         sent.continue_()
-    change_settings_elsewhere(page, server, late_warning_hours=50)
+    change_settings_elsewhere(page, server, late_warning_hours=other)
     main = page.get_by_role("main")
     main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
-    expect(main.get_by_label("Late Warning (hours)")).to_have_value("50")
+    expect(main.get_by_label("Late Warning (hours)")).to_have_value(str(other))
     main.get_by_label("Late Warning (hours)").fill("38")
     if changed_again:
         change_settings_elsewhere(page, server, late_warning_hours=37)

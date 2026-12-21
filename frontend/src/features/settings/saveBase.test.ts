@@ -36,6 +36,7 @@ const confirmed = snapshot(37, 7);
 const restored = snapshot(24, 4, 10);
 const concurrent = { sent, saved: snapshot(37, 9) };
 const seen = snapshot(50);
+const returned = snapshot(24);
 const maintenance = edit(original, { ...typed, ...history });
 const snapshotWithHistory = snapshot(37, 4, 40);
 const later = snapshot(37, 4, 45);
@@ -80,6 +81,7 @@ describe('the snapshot for a Settings write', () => {
     ['add worker after another client saved', edit(seen, worker.fields), own, seen],
     ['retype the rejected value', sent, null, original],
     ['save after seeing the moved-value warning', edit(changed, { ...typed, ...sync }), own, changed],
+    ['a fresh load after another tab put back the original value', edit(returned, typed), null, returned],
     ['edit the value just seen', edit(seen, { ...typed, ...sync }), own, seen],
     ['another client returned to 37 after the page showed 50', edit(seen, typed), own, seen],
     ['another client briefly chose the same value', edit(original, sync), { sent, saved: confirmed }, original],
