@@ -678,7 +678,8 @@ def pull(dest: Path, stamp: Path) -> None:
         live = head(dest)
         tracked = upstream_ref(dest)
         result = _run_git([*git, "pull", "--ff-only"], timeout=GIT_NETWORK_TIMEOUT)
-        # Git updates the tracking ref even when it refuses to move HEAD.
+        # Git fetch clears FETCH_HEAD before connecting, then records the fetched tip
+        # even when pull refuses to move HEAD. An older tracking ref alone is not enough.
         if (
             live
             and tracked
@@ -686,13 +687,15 @@ def pull(dest: Path, stamp: Path) -> None:
             and (tip := head_of(dest, tracked))
             and tip != live
             and head(dest) == live
+            and head_of(dest, "FETCH_HEAD") == tip
             and _run_git([*git, "merge-base", "--is-ancestor", live, tip]).returncode == 1
         ):
             _run_git([*git, "update-ref", tracked, live, tip], check=True)
             log.warning(
                 "DownStream could not update the service repo, using existing copy. "
                 "The upstream commit does not descend from the one in use. "
-                "DownStream will retry at the next refresh."
+                "To move to it and discard local changes, use Maintenance › Service List › Refresh "
+                "or set services_repo_force to true."
             )
         else:
             result.check_returncode()
