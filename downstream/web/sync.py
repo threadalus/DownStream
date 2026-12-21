@@ -9895,8 +9895,7 @@ def _record_published(journal: Path, entries: list[dict]) -> None:
 
 def _settle_publish_journal(
     staging: Path, coord: JobCoordinator, *, action: Literal["resume", "probe", "discard"] = "resume"
-) -> list[str] | None:
-    """Return the published paths, [] for an incomplete publish, or None if recovery must wait."""
+) -> list[str]:
     staging = staging.resolve()
     journal = _publish_journal_path(staging, coord)
     raw = read_json(journal, [], strict=True, invalid_raises=True)
@@ -9920,7 +9919,7 @@ def _settle_publish_journal(
         for lock_dir in sorted({dst.parent.resolve() for _, _, dst, _ in entries}, key=str):
             stack.enter_context(_publish_lock(lock_dir))
         if read_json(journal, [], strict=True, invalid_raises=True) != raw:
-            return None  # settled or rewritten while this waited for the locks: act on nothing stale
+            raise OSError(f"Publish journal {journal.name} changed during recovery")
         done = all(item.get("done") for item in raw)
         if done or all(
             not src.exists() and _published_by_journal(item, dst, backups) for item, src, dst, backups in entries
@@ -9946,7 +9945,7 @@ def _settle_publish_journal(
             return [str(dst) for _, _, dst, _ in entries]
         if action == "probe":
             return []
-        restored = True
+        blocked = []
         for item, src, dst, backups in reversed(entries):
             try:
                 if _published_by_journal(item, dst, backups):
@@ -9958,13 +9957,13 @@ def _settle_publish_journal(
                 backup = next((p for p in backups if p.is_file() and not p.is_symlink()), None)
                 if backup is not None:
                     if dst.exists() or dst.is_symlink():
-                        restored = False  # another file holds the destination now: the backup is the only original
+                        blocked.append(dst.name)
                     else:
                         os.replace(backup, dst)
             except OSError:
-                restored = False
-        if not restored:
-            return None
+                blocked.append(dst.name)
+        if blocked:
+            raise OSError(", ".join(blocked))
         _flush_publish(_journal_paths(raw))
         journal.unlink(missing_ok=True)
         return []
@@ -9990,11 +9989,12 @@ def _taken_over(run: EpisodeRun) -> bool:
 
 def _discard_staging(staging: Path, coord: JobCoordinator) -> bool:
     """Delete a run's staging folder, first settling any interrupted publish; keep it, and say so, when that fails."""
-    with contextlib.suppress(OSError):
-        if _settle_publish_journal(staging, coord, action="discard") is not None:
-            shutil.rmtree(staging, ignore_errors=True)
-            return True
-    return False
+    try:
+        _settle_publish_journal(staging, coord, action="discard")
+    except OSError:
+        return False
+    shutil.rmtree(staging, ignore_errors=True)
+    return True
 
 
 def completed_publish_staging(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> Path | None:
@@ -10016,81 +10016,82 @@ def completed_publish_staging(batch: str, child: jobs.JobChild, coord: JobCoordi
     return None
 
 
-def settle_publish_journals(
-    records: Iterable[jobs.DownstreamJob] | None,
-    coordinator: JobCoordinator | None = None,
-    *,
-    destinations: set[Path] | None = None,
-) -> set[Path]:
-    """Settle abandoned publishes and return the names still held by live attempts."""
+def _publish_is_live(card: dict | None, children: dict[tuple[str, str], jobs.JobChild]) -> bool:
+    if not card:
+        return any(child.attempt_job_id for child in children.values())
+    child = children.get((card.get("batch"), card.get("childId")))
+    if not child or not child.attempt_job_id:
+        return False
+    if attempt := card.get("job_id"):
+        return attempt == child.attempt_job_id
+    return not card.get("outcome")
+
+
+def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: JobCoordinator | None = None) -> None:
     coord = current_coordinator(coordinator)
-    journals = sorted((coord.runs_dir() / "publish-journals").glob("*.json"))
-    reserved: set[Path] = set()
-    if not journals:
-        return reserved
     children = {
         (job.id, child.id): child
-        for job in (records if records is not None else coord.job_store().load())
+        for job in records
         for child in job.children
         if job.state in jobs.ACTIVE_JOB_STATES or child.state == "completed"
     }
-    live = {key: child.attempt_job_id for key, child in children.items() if child.attempt_job_id}
-    for journal in journals:
-        claimed: dict[Path, Path] = {}
-        if destinations is not None:
-            try:
-                entries = read_json(journal, [], strict=True, invalid_raises=True)
-                claimed = {Path(entry["dst"]): Path(entry["src"]) for entry in entries}
-            except (KeyError, TypeError, ValueError, OSError) as exc:
-                raise JobFailed(
-                    f"DownStream could not read {journal.name}. Check the runs folder and try again."
-                ) from exc
+    for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
+        staging = _staging_root(coord) / journal.stem
         try:
             card = read_run_card(journal.stem, coordinator=coord, strict=True)
-        except OSError:
-            reserved.update(claimed)
-            continue
-        owner = (card.get("batch"), card.get("childId")) if card else None
-        attempt = live.get(owner)
-        if (
-            (destinations is not None and journal.stem in coord.active_runs)
-            or (card is None and live)
-            or (
-                attempt
-                and card
-                and (card.get("job_id") == attempt or (not card.get("job_id") and not card.get("outcome")))
-            )
-        ):
-            reserved.update(claimed)
-            continue
-        staging = _staging_root(coord) / journal.stem
-        if destinations is not None:
-            for dst, src in claimed.items():
-                if dst in destinations or dst.with_name(src.name) in destinations:
-                    if not _discard_staging(staging, coord) and journal.exists():
-                        raise JobFailed(
-                            f"DownStream could not recover {no_credentials(dst.name)} from an earlier download. "
-                            "Check the download folder and free space, then try again."
-                        )
-                    break
-            continue
-        child = children.get(owner)
-        if (
-            card
-            and not card.get("outcome")
-            and child
-            and child.state == "completed"
-            and child.attempt_history
-            and child.attempt_history[-1] == card.get("job_id")
-        ):
-            try:
-                if published := _settle_publish_journal(staging, coord):
+            if _publish_is_live(card, children):
+                continue
+            if card and not card.get("outcome"):
+                child = children.get((card.get("batch"), card.get("childId")))
+                if (
+                    child
+                    and child.state == "completed"
+                    and child.attempt_history
+                    and child.attempt_history[-1] == card.get("job_id")
+                    and (published := _settle_publish_journal(staging, coord))
+                ):
                     card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
                     card.pop("staging_dir", None)
                     write_run_card(journal.stem, card, coordinator=coord)
-            except (JobFailed, OSError):
-                continue
+        except (JobFailed, OSError):
+            continue
         _discard_staging(staging, coord)
+
+
+def _reserved_publish_destinations(coord: JobCoordinator, destinations: set[Path]) -> set[Path]:
+    reserved: set[Path] = set()
+    for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
+        try:
+            entries = read_json(journal, [], strict=True, invalid_raises=True)
+            claimed = {Path(entry["dst"]): Path(entry["src"]) for entry in entries}
+            if journal.stem in coord.active_runs:
+                reserved.update(claimed)
+                continue
+            if not any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
+                continue
+            card = read_run_card(journal.stem, coordinator=coord, strict=True)
+            children = {
+                (job.id, child.id): child
+                for job in coord.job_store().load()
+                if job.state in jobs.ACTIVE_JOB_STATES
+                for child in job.children
+            }
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise JobFailed(f"DownStream could not read {journal.name}. Check the runs folder and try again.") from exc
+        if _publish_is_live(card, children):
+            reserved.update(claimed)
+            continue
+        staging = _staging_root(coord) / journal.stem
+        try:
+            _settle_publish_journal(staging, coord, action="discard")
+        except OSError as exc:
+            if journal.exists():
+                raise JobFailed(
+                    f"DownStream could not recover {no_credentials(exc)} from an earlier download. "
+                    "Check the download folder and free space, then try again."
+                ) from exc
+            continue
+        shutil.rmtree(staging, ignore_errors=True)
     return reserved
 
 
@@ -10116,8 +10117,6 @@ def _publish_staged_direct_outputs(
         kept = _settle_publish_journal(staging_resolved, coord)
     except OSError as exc:
         raise JobFailed(f"Failed to recover an interrupted publish: {no_credentials(exc)}") from exc
-    if kept is None:
-        raise JobFailed("Failed to recover an interrupted publish")
     if kept:
         return "downloaded", kept
     effective_policy = "replace" if overwrite else str(policy or "refuse").strip().lower()
@@ -10181,7 +10180,7 @@ def _publish_staged_direct_outputs(
     target_dir = jobs.direct_output_path(str(out), downloads_root)
     target_dir.mkdir(parents=True, exist_ok=True)
     target_resolved = target_dir.resolve()
-    reserved = settle_publish_journals(None, coord, destinations={target_resolved / rel for rel in seen_rel})
+    reserved = _reserved_publish_destinations(coord, {target_resolved / rel for rel in seen_rel})
 
     lock_dirs = sorted(
         {
