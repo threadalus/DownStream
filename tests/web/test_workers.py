@@ -1351,6 +1351,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         assert paused.children[0].attempt_job_id == attempt
         page = web._paginated_runs(sync.COORDINATOR, limit=10, offset=0, outcome="all", run_id=None)
         assert any(card["batch"] == batch and card["paused"] for card in page["queued"])
+        assert page["batch_progress"][batch] == {"done": 0, "total": 1}
         if action == "restart":
             restart()
         if worker:
