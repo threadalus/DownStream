@@ -568,12 +568,17 @@ def test_settings_hub_saves_the_later_edit(downstream, tmp_path, page: Page, sti
     assert server.config()["settings"]["late_warning_hours"] == 38
 
 
-def test_settings_hub_reports_the_failed_save_before_saving_the_later_edit(downstream, tmp_path, page: Page):
+@pytest.mark.parametrize("still_saving", [False, True])
+def test_settings_hub_reports_the_failed_save_before_retry(downstream, tmp_path, page: Page, still_saving):
     server = visit(downstream, tmp_path, page, "settings/automation")
     original = server.config()["settings"].get("late_warning_hours")
     sent = edit_late_warning_during_save(page)
-    save_on_leaving_settings(page)
-    sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    if still_saving:
+        save_on_leaving_settings(page)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    if not still_saving:
+        page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
     dialog = page.get_by_role("dialog")
     expect(dialog).to_contain_text("DownStream is restarting")
     assert server.config()["settings"].get("late_warning_hours") == original
