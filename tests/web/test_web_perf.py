@@ -730,6 +730,38 @@ def test_sync_sonarr_series_inflight_fetch_cannot_restore_old_library(tmp_path, 
     assert sync.sonarr_series({100})[100]["id"] == 2
 
 
+def test_missing_of_managed_reuses_the_catalogue_episodes_for_timed_series(tmp_path, monkeypatch):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = _reload_web(tmp_path, monkeypatch)
+    now = web.datetime(2026, 10, 7, tzinfo=web.timezone.utc)
+    shows = {i: {"managed": True, "release_time": "20:00"} for i in range(1, 41)}
+    config = {**web.read_config(), "series": shows}
+    web.write_config(config)
+    library = [
+        {"id": i, "tvdbId": i, "title": str(i), "statistics": {"episodeCount": 1, "episodeFileCount": 1}}
+        for i in shows
+    ]
+    episodes = [
+        {
+            "id": i,
+            "seriesId": i,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "airDateUtc": "2026-10-01T09:00:00Z",
+            "hasFile": True,
+        }
+        for i in shows
+    ]
+    fake = FakeSonarr(series=library, episodes=episodes)
+    web.sonarr_sync.set_sonarr(fake)
+    assert len(web.broadcast_next(config, library, now)) == len(shows)
+    assert sum(op == "episodes" for op, *_ in fake.calls) == len(shows)
+    fake.calls.clear()
+    assert web.missing_of_managed(None, now) == []
+    assert sum(op == "episodes" for op, *_ in fake.calls) == 0
+
+
 def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_complete(tmp_path, monkeypatch):
     from downstream.web.sonarr import FakeSonarr
 
