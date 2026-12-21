@@ -20,12 +20,15 @@ from tests.downloader.lang_selection import test_kind_only_selection as harness
 
 
 class ListedService(harness.FakeService):
-    def __init__(self, listed: dict[str, list[dict[str, Any]]]) -> None:
+    def __init__(self, listed: dict[str, list[dict[str, Any]]], number: int) -> None:
         super().__init__({1: {}})
         self.listed = listed
+        self.number = number
 
     def get_titles(self) -> Series:
-        return Series([Episode(id_="ep-1", service=type(self), title="Show", season=1, number=1, language="en")])
+        return Series(
+            [Episode(id_="ep-1", service=type(self), title="Show", season=1, number=self.number, language="en")]
+        )
 
     def get_tracks(self, title: Episode) -> Tracks:
         tracks = build_tracks(copy.deepcopy(self.listed))
@@ -43,8 +46,6 @@ def manifest(*videos: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
 HDR10 = {"id": "hdr10", "height": 1080, "width": 1920, "codec": "HEVC", "range": "HDR10", "bitrate": 8000}
 SDR = {"id": "sdr", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 5000}
-
-
 DV = {**HDR10, "id": "dv", "range": "DV"}
 
 
@@ -53,13 +54,13 @@ def downloaded_result(
     caplog: pytest.LogCaptureFixture,
     listed: dict[str, list[dict[str, Any]]],
     request: dict[str, Any],
-) -> tuple[Any, dict[str, Any]]:
+) -> dict[str, list[str]] | int:
     job = job_spec({"service": "NF", "title_id": "show", "wanted": ["S01E01"], **request}, None, None)
     plan = api_plan(job.params, plan_keys(job.params))
     ctx = plan.context(dl.cli, job.service)
     apply_run_config(ctx, job.service, logging.getLogger("download"))
-    result = harness.run(monkeypatch, caplog, {}, service=ListedService(listed), **ctx.params)
-    return result, ctx.params
+    number = int(request.get("wanted", ["S01E01"])[0].split("E")[1])
+    return harness.run(monkeypatch, caplog, {}, service=ListedService(listed, number), **ctx.params)
 
 
 def off_review(
@@ -94,7 +95,7 @@ def test_off_review_uses_the_same_video_as_the_queued_download(
     monkeypatch.setattr(worker_config, "video", video_config)
     listed = manifest(*videos)
 
-    downloaded, _ = downloaded_result(monkeypatch, caplog, listed, options)
+    downloaded = downloaded_result(monkeypatch, caplog, listed, options)
     ranked, errors = off_review(monkeypatch, tmp_path, listed, **options)
 
     assert downloaded["video"] == [expected["id"]]
@@ -111,7 +112,7 @@ def test_off_review_honours_explicit_range_over_service_and_server_defaults(monk
     monkeypatch.setattr(worker_config, "serve", {"range": ["HDR10"]})
     monkeypatch.setattr(worker_config, "services", {"NF": {"dl": {"range": ["SDR"]}}})
     listed = manifest(HDR10, SDR, DV)
-    downloaded, _ = downloaded_result(monkeypatch, caplog, listed, {"range": ["DV"]})
+    downloaded = downloaded_result(monkeypatch, caplog, listed, {"range": ["DV"]})
     ranked, errors = off_review(monkeypatch, tmp_path, listed, range=["DV"])
 
     assert downloaded["video"] == ["dv"]
@@ -125,13 +126,15 @@ def test_off_review_rejects_a_manifest_the_default_download_cannot_select(
     monkeypatch.setattr(worker_config, "video", {})
     listed = manifest(HDR10)
 
-    downloaded, _ = downloaded_result(monkeypatch, caplog, listed, {})
+    downloaded = downloaded_result(monkeypatch, caplog, listed, {})
     ranked, errors = off_review(monkeypatch, tmp_path, listed)
 
     assert downloaded == 1
     assert "There's no SDR Video Track" in caplog.text
     assert not ranked
-    assert "No acceptable video" in str(errors[0][2])
+    assert str(errors[0][2]) == (
+        "No acceptable video matched your download settings for one or more parts. Choose another source."
+    )
 
 
 def test_off_review_stamp_changes_when_the_effective_range_priority_changes(
@@ -141,6 +144,25 @@ def test_off_review_stamp_changes_when_the_effective_range_priority_changes(
     monkeypatch.setattr(worker_config, "video", {"range_priority": ["SDR", "HDR10"]})
     first, first_errors = off_review(monkeypatch, tmp_path, listed)
     monkeypatch.setattr(worker_config, "video", {"range_priority": ["HDR10", "SDR"]})
+    second, second_errors = off_review(monkeypatch, tmp_path, listed)
+
+    assert not first_errors and not second_errors
+    assert first[0]["review"]["video"]["range"] == "SDR"
+    assert second[0]["review"]["video"]["range"] == "HDR10"
+    assert first[0]["review"]["stamp"] != second[0]["review"]["stamp"]
+
+
+def test_off_review_rejects_a_changed_worker_pick_on_the_same_listing(monkeypatch, tmp_path):
+    listed = manifest(HDR10, SDR)
+    listed["video_options"] = {
+        "range": ["SDR", "HDR10"],
+        "range_priority": [],
+        "range_fallback": False,
+        "vcodec_priority": [],
+    }
+    listed["selected"] = {"video": ["sdr"]}
+    first, first_errors = off_review(monkeypatch, tmp_path, listed)
+    listed["selected"] = {"video": ["hdr10"]}
     second, second_errors = off_review(monkeypatch, tmp_path, listed)
 
     assert not first_errors and not second_errors

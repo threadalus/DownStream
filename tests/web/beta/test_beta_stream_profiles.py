@@ -481,6 +481,7 @@ def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path,
     from tests.web.test_off_range_selection import HDR10, SDR, downloaded_result, manifest
 
     server = mixed_series(downstream, tmp_path, page, "off")
+    monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
     monkeypatch.setattr(config, "video", {"range_priority": priority})
     listed = manifest(HDR10, SDR)
     server.downloader.tracks_payload_by_source["DSNP", "harbor"] = listed
@@ -499,9 +500,7 @@ def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path,
     wait_until(lambda: jobs_for(server, "S01E03"), 10)
     (job,) = jobs_for(server, "S01E03")
     options = server.downloader.job_options[job["job_id"]]
-    kept, _ = downloaded_result(
-        monkeypatch, caplog, listed, {**options, "service": job["service"], "title_id": "harbor"}
-    )
+    kept = downloaded_result(monkeypatch, caplog, listed, {**options, "service": job["service"], "title_id": "harbor"})
     assert kept["video"] == [expected["id"]]
 
 

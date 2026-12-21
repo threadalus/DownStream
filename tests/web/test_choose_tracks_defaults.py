@@ -404,6 +404,34 @@ def test_a_worker_that_does_not_send_its_choice_leaves_the_default_as_before(cho
     assert old["video"] == "hevc-dv"
 
 
+@pytest.mark.parametrize("priority", [[], ["HDR10", "SDR"]])
+def test_off_review_uses_the_listing_workers_range_settings(choice, monkeypatch, tmp_path, priority):
+    config.video["range_priority"] = priority
+    if not priority:
+        config.serve["range"] = ["HDR10"]
+    engine = SyncEngine(EmbeddedEngine())
+    wanted = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01"]}
+    expected = choice.downloader()
+    list_tracks = sync.list_tracks
+
+    def listed(*args, **kwargs):
+        parts = list_tracks(*args, **kwargs)
+        config.serve.clear()
+        config.video.clear()
+        return parts
+
+    monkeypatch.setattr(sync, "resolve_worker", lambda *a, **k: ("worker", engine))
+    monkeypatch.setattr(sync, "seen_by_worker", lambda *a: str(tmp_path))
+    monkeypatch.setattr(sync, "wrong_number", lambda *a: None)
+    monkeypatch.setattr(sync, "download_request", lambda *a: dict(wanted))
+    monkeypatch.setattr(sync, "list_tracks", listed)
+    episode = {"seasonNumber": 1, "episodeNumber": 1}
+    ranked, errors, *_ = sync._probe_and_rank_episode_sources({"sources": [SHOW]}, episode, {}, tmp_path, manual=True)
+    assert expected["video"] == ["hevc-hdr10"]
+    assert not errors
+    assert ranked[0]["review"]["video"]["range"] == "HDR10"
+
+
 def test_a_remote_worker_chooses_by_its_own_lists(
     choice: Choice,
     server: str,  # noqa: F811
