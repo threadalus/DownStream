@@ -1052,7 +1052,7 @@ export function SeriesOverviewView({
                 aria-busy={checking ? 'true' : undefined}
                 aria-label={checking ? 'Checking' : undefined}
                 onClick={() => {
-                  if (!u?.service || (qt.probe && qt.unchecked.size)) {
+                  if (!u?.service || (!qt.checked && qt.probe && qt.unchecked.size)) {
                     qt.check();
                   } else {
                     executeProbeCheck(true);
