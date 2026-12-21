@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from importlib.machinery import EXTENSION_SUFFIXES
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import click
@@ -26,7 +26,6 @@ from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import DEFAULT_SAMPLE
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.service_repo import (
-    FOLDER_PATH_RE,
     STAGING_PREFIX,
     ServiceRefreshState,
     DirtyServiceRepo,
@@ -787,11 +786,14 @@ def load_service(path: Path) -> type[Service]:
         ) from e
 
 
-def _public_load_error(tag: str, error: Exception) -> str:
-    message = str(error)
-    if FOLDER_PATH_RE.search(message):
-        cause = error.__cause__ or error
-        return f"{tag}: failed to import - {type(cause).__name__}. Check the service files and try again."
+_IMPORT_PATH = re.compile(
+    r"""(?<![\w.:/-])(?=(?:[A-Za-z]:|(?:services)?_repos)?[\\/]\S)"""
+    r"""(?:(?<=')[^'\n]+|(?<=")[^"\n]+|(?<=\()[^)\n]+|[^\s'")]+)"""
+)
+
+
+def _public_load_error(error: Exception) -> str:
+    message = _IMPORT_PATH.sub(lambda match: PureWindowsPath(match[0]).name, str(error))
     return no_credentials(message)
 
 
@@ -842,7 +844,7 @@ def ensure_loaded(tag: str) -> type[Service] | None:
         try:
             service = load_service(path)
         except Exception as e:
-            LOAD_ERRORS.append(_public_load_error(tag, e))
+            LOAD_ERRORS.append(_public_load_error(e))
             return None
         MODULES[tag] = service
         ALIASES[tag] = getattr(service, "ALIASES", ())
@@ -970,7 +972,7 @@ def reload_services(
                     operation.record_folder_error(spec, cause)
                     operation.skipped_tags.add(tag)
                     continue
-                errors.append(_public_load_error(tag, e))
+                errors.append(_public_load_error(e))
         LOAD_ERRORS.extend(errors)
         register_service_binaries(MODULES)
         completed = wanted - operation.skipped_tags if operation is not None else wanted
