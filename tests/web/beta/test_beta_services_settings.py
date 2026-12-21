@@ -1078,19 +1078,46 @@ def test_undo_after_a_followup_save(downstream, tmp_path, page: Page, where):
         assert server.config()["settings"]["sync_every_hours"] == 4
 
 
-def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/automation")
+@pytest.mark.parametrize("with_sync", [False, True])
+@pytest.mark.parametrize("other", ["none", "undo", "undo_then_update"])
+def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, page: Page, with_sync, other):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, sync_every_hours=4)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
     sent = save_late_warning(page)
-    settings_place(page, "Automation")
+    reply = sent.fetch() if other != "none" else None
+    if with_sync:
+        page.get_by_label("Sync Every (hours)").fill("7")
+    if reply:
+        assert reply.ok and server.config()["settings"]["late_warning_hours"] == 37
+        change_settings_elsewhere(page, server, late_warning_hours=24)
+    main = page.get_by_role("main")
+    main.get_by_role("link", name="Settings", exact=True).click()
+    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/api/ui/config")) as read:
+        main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    assert read.value.json()["config"]["versions"]["settings"] == sent.request.post_data_json["base"]["settings"]
     late = page.get_by_label("Late Warning (hours)")
     expect(late).to_have_value("24")
     late.fill("38")
-    with page.expect_response(lambda r: r.request == sent.request):
-        sent.continue_()
+    if other == "undo_then_update":
+        change_settings_elsewhere(page, server, late_warning_hours=37)
+    if reply:
+        answer_late(page, sent, reply)
+    else:
+        with page.expect_request_finished(lambda r: r == sent.request):
+            sent.continue_()
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         page.get_by_role("button", name="Save", exact=True).click()
-    assert answer.value.status == 200
-    assert server.config()["settings"]["late_warning_hours"] == 38
+    settings = server.config()["settings"]
+    if other == "undo":
+        assert answer.value.status == 200
+        assert settings["late_warning_hours"] == 38
+        assert settings["sync_every_hours"] == (7 if with_sync else 4)
+    else:
+        assert answer.value.status == 409
+        expect(main).to_contain_text("These settings were changed elsewhere since this page was loaded.")
+        assert settings["late_warning_hours"] == 37
+        assert settings["sync_every_hours"] == 4
 
 
 def test_settings_hub_allows_undoing_a_later_maintenance_save(downstream, tmp_path, page: Page):
