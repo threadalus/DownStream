@@ -13,7 +13,6 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
-from functools import wraps
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -31,6 +30,14 @@ class DirtyServiceRepo(Exception):
     def __init__(self, path: Path, name: str) -> None:
         self.path = path  # never print it: the folder is named after the address, which can hold a password
         super().__init__(f"service repo {name} has local changes")
+
+
+class _RefreshLockError(OSError):
+    def __str__(self) -> str:
+        return (
+            "DownStream could not lock the service repo for refresh. "
+            "Check write access to the services folder and try again."
+        )
 
 
 DEFAULT_TTL = 24 * 60 * 60  # refresh at most once a day (mirrors UpdateChecker)
@@ -318,6 +325,8 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
 
 
 def _folder_error_text(repo_or_folder: str | Path, error: OSError) -> str:
+    if isinstance(error, _RefreshLockError):
+        return str(error)
     source = (
         f"service repo {shown_address(repo_or_folder)}"
         if isinstance(repo_or_folder, str)
@@ -648,31 +657,36 @@ def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | 
             _publish(target, dest, _clone_address(url, branch))
 
 
-def _serialize_refresh(refresh: Callable[[Path, Path], None]) -> Callable[[Path, Path], None]:
-    @wraps(refresh)
-    def locked(dest: Path, stamp: Path) -> None:
-        with ExitStack() as stack:
-            try:
-                stack.enter_context(exclusive_file_lock(dest.with_name(f".lock-{dest.name}")))
-            except OSError:
-                log.warning(
-                    "DownStream could not lock a service repo for refresh. Check access to the services folder. "
-                    "DownStream will use the existing copy until the next refresh."
-                )
-                return
-            refresh(dest, stamp)
-
-    return locked
+@contextmanager
+def _refresh_lock(dest: Path) -> Iterator[None]:
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(exclusive_file_lock(dest.with_name(f".lock-{dest.name}")))
+        except OSError:
+            raise _RefreshLockError from None
+        yield
 
 
-@_serialize_refresh
+def _require_clean(dest: Path) -> None:
+    if is_dirty(dest):
+        raise DirtyServiceRepo(dest, clone_name(dest))
+
+
 def pull(dest: Path, stamp: Path) -> None:
     if not binaries.Git:
         write_stamp(stamp)
         return
-    discard_junk_workdir(dest)
-    if is_dirty(dest):
-        raise DirtyServiceRepo(dest, clone_name(dest))
+    try:
+        with _refresh_lock(dest):
+            discard_junk_workdir(dest)
+            _require_clean(dest)
+            _pull_fast_forward(dest, stamp)
+    except _RefreshLockError as error:
+        _require_clean(dest)
+        log.warning("%s DownStream will use the existing copy.", error)
+
+
+def _pull_fast_forward(dest: Path, stamp: Path) -> None:
     git = [str(binaries.Git), "-C", str(dest)]
     try:
         live = head(dest)
@@ -1138,23 +1152,23 @@ def changed_services(dest: Path, old: str | None, new: str | None) -> list[str]:
     return lines
 
 
-@_serialize_refresh
 def force_sync(dest: Path, stamp: Path) -> None:
     """Hard-reset the clone to its upstream, discarding local changes."""
     if not binaries.Git:
         write_stamp(stamp)
         return
     git = str(binaries.Git)
-    try:
-        _run_git([git, "-C", str(dest), "fetch", "--depth", "1", "origin"], check=True, timeout=GIT_NETWORK_TIMEOUT)
-        _run_git([git, "-C", str(dest), "reset", "--hard", "@{u}"], check=True)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning(
-            "could not force-refresh service repo %s, using existing copy: %s",
-            clone_name(dest),
-            stderr_text(e, dest, *clone_addresses(dest)),
-        )
-    write_stamp(stamp)
+    with _refresh_lock(dest):
+        try:
+            _run_git([git, "-C", str(dest), "fetch", "--depth", "1", "origin"], check=True, timeout=GIT_NETWORK_TIMEOUT)
+            _run_git([git, "-C", str(dest), "reset", "--hard", "@{u}"], check=True)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            log.warning(
+                "could not force-refresh service repo %s, using existing copy: %s",
+                clone_name(dest),
+                stderr_text(e, dest, *clone_addresses(dest)),
+            )
+        write_stamp(stamp)
 
 
 def is_dirty(dest: Path) -> bool:
