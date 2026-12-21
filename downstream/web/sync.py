@@ -7449,7 +7449,9 @@ def _keep_verified(coord: JobCoordinator, ep: dict, candidates: list[dict], prob
             db.upsert_cache_entries_in(conn, store, {tvdb: entry}, updated_at=entry.get("checked"))
 
 
-def _episode_rejection(page: dict, ep: dict, config: dict, code: str, listed: list, parts: list) -> str:
+def _episode_rejection(
+    page: dict, ep: dict, config: dict, code: str, listed: list, parts: list, *, confirmed: bool = False
+) -> str:
     for part in parts:
         title = part.get("title")
         if isinstance(title, Mapping) and "season" in title and "number" in title:
@@ -7462,7 +7464,9 @@ def _episode_rejection(page: dict, ep: dict, config: dict, code: str, listed: li
         isinstance(item, Mapping) and item.get("availability") for part in parts for item in (part, part.get("title"))
     ):
         access = sources.checked_episode_access(listed, parts)
-        if access != "eligible":
+        # A hand-picked download is itself the confirmation ADR 0001 asks for; a denial or a
+        # payment requirement still blocks it.
+        if access != "eligible" and not (confirmed and access == "needs_confirmation"):
             return {
                 "denied": "Access denied",
                 "payment_required": "Payment required",
@@ -7497,6 +7501,7 @@ def _probe_and_rank_episode_sources(
     saved_source_fn: Callable[[dict], dict] | None = None,
     run: EpisodeRun | None = None,
     manual: bool = False,
+    confirmed: bool = False,
     coordinator: JobCoordinator | None = None,
 ) -> tuple[list[dict], list[tuple[dict, str, Exception]], list[str], bool]:
     """Probe each attached source for ``ep``.
@@ -7679,7 +7684,7 @@ def _probe_and_rank_episode_sources(
             absent_services.append(page["service"])
             continue
 
-        if reason := _episode_rejection(page, ep, config, ep_code, listed, parts):
+        if reason := _episode_rejection(page, ep, config, ep_code, listed, parts, confirmed=confirmed):
             probe_errors.append((page, ep_code, ValueError(reason)))
             continue
         gen_dv = bool(req.get("generate_dv"))
@@ -11497,6 +11502,7 @@ def _run_episodes_in_context(
                                 saved_source_fn=_saved_source_for,
                                 run=run,
                                 manual=manual,
+                                confirmed=manual and kind not in AUTOMATIC,
                                 coordinator=coord,
                             )
                         else:

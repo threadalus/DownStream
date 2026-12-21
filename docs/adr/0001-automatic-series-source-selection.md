@@ -12,7 +12,7 @@ A saved Disney+ match for *9-1-1* still identifies the correct listing when anot
 ## Which sources can compete
 
 Accept confident matches automatically. If a match is ambiguous or episode access is uncertain, show **Needs Confirmation** on that service.
-Exclude the uncertain result from automatic downloads and continue with verified alternatives.
+Exclude the uncertain result from automatic downloads and continue with verified alternatives. A download the user picks by hand is that confirmation: it may use an uncertain source, but never one that denied access or requires payment.
 Check access for each episode. Include subscriptions, purchases the user already owns, and free episodes. Skip offers that require payment.
 
 Users can change service priority or exclude services for a series. Choosing a source for one download leaves those preferences unchanged.

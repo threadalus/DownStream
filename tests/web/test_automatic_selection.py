@@ -385,6 +385,25 @@ def test_episode_without_evidence_does_not_download_even_on_a_legacy_link(tmp_pa
     assert not ranked and "Needs Confirmation" in str(errors[0][2])
 
 
+def test_manual_download_confirms_unknown_access_but_not_a_denial(tmp_path, monkeypatch):
+    # Netflix & co. give no access evidence (ADR 0001): a hand-picked download is the confirmation.
+    from test_multi_service_sync import _episode, _reload, _stub_sync_runtime, _track_part
+
+    sync, _ = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    legacy = {"service": "NF", "title": "original", "managed": True}
+    show = sync.selection_for_series(legacy, 911, sync.current_coordinator(), automatic=False)
+    monkeypatch.setattr(sync, "_listed_episode", lambda *a: [episode(1)])
+    monkeypatch.setattr(sync, "list_tracks", lambda *a: [_track_part()])
+    ranked, errors, _, _ = sync._probe_and_rank_episode_sources(show, _episode(101, 1, 1), {}, tmp_path, confirmed=True)
+    assert not errors and [item["service"] for item in ranked] == ["NF"]
+    denied = _track_part()
+    denied["title"] = {**episode(1, access="denied")}
+    monkeypatch.setattr(sync, "list_tracks", lambda *a: [denied])
+    ranked, errors, _, _ = sync._probe_and_rank_episode_sources(show, _episode(101, 1, 1), {}, tmp_path, confirmed=True)
+    assert not ranked and str(errors[0][2]) == "Access denied"
+
+
 def test_refresh_keeps_verified_quality_only_for_still_eligible_episodes_of_that_listing():
     now = datetime.now(timezone.utc).isoformat()
     common = dict(current_tags=["TV"], service_signatures={"TV": "v1"}, full_probe_signature="v1", checked=now)
