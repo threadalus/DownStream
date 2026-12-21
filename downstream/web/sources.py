@@ -279,10 +279,16 @@ def episode_access(items: Iterable[Mapping[str, Any]]) -> Access:
     return "eligible" if granted else "needs_confirmation"
 
 
-def checked_episode_access(listed: Sequence[Mapping[str, Any]], parts: Sequence[Mapping[str, Any]]) -> Access:
-    """An exact playback grant can resolve an unknown listing, but cannot cover another part."""
+def checked_episode_access(
+    listed: Sequence[Mapping[str, Any]], parts: Sequence[Mapping[str, Any]], *, confirmed: bool = False
+) -> Access:
+    """An exact playback grant can resolve an unknown listing, but cannot cover another part.
+
+    ``confirmed`` (a hand-picked download) waives only missing access evidence: episode identity
+    and part mapping are still verified, and a denial or payment requirement still wins."""
     combined = episode_access([*listed, *parts])
-    if combined != "eligible":
+    waived = confirmed and combined == "needs_confirmation"
+    if combined != "eligible" and not waived:
         return combined
     if not parts or (listed and len(listed) != len(parts)):
         return "needs_confirmation"
@@ -302,6 +308,11 @@ def checked_episode_access(listed: Sequence[Mapping[str, Any]], parts: Sequence[
             if not item and not title.get("id") and not ("season" in title and "number" in title):
                 return "needs_confirmation"
             if item and any(title.get(key) != item.get(key) for key in ("season", "number")):
+                return "needs_confirmation"
+        elif waived:
+            if not item and not title.get("id") and not ("season" in title and "number" in title):
+                return "needs_confirmation"
+            if item and any(key in title and title.get(key) != item.get(key) for key in ("season", "number")):
                 return "needs_confirmation"
         elif not item or episode_access([item]) != "eligible" or title.get("availability") or part.get("availability"):
             return "needs_confirmation"

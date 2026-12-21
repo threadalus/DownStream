@@ -7423,7 +7423,8 @@ def _keep_verified(coord: JobCoordinator, ep: dict, candidates: list[dict], prob
     """Retain only display facts for checked episodes, never track payloads or account details."""
     tvdb = str(ep["series"]["tvdbId"])
     store = state_db.AVAILABILITY_STORE
-    by_listing = {sources.listing_key(c["show"]): c for c in candidates}
+    # A hand-confirmed candidate was never verified: it must not make the listing look eligible.
+    by_listing = {sources.listing_key(c["show"]): c for c in candidates if not c.get("access_unknown")}
     db = coord.state_db()
     with db.write() as conn:
         entry = db.get_cache_entry_in(conn, store, tvdb)
@@ -7463,10 +7464,8 @@ def _episode_rejection(
     if page.get("_selection") or any(
         isinstance(item, Mapping) and item.get("availability") for part in parts for item in (part, part.get("title"))
     ):
-        access = sources.checked_episode_access(listed, parts)
-        # A hand-picked download is itself the confirmation ADR 0001 asks for; a denial or a
-        # payment requirement still blocks it.
-        if access != "eligible" and not (confirmed and access == "needs_confirmation"):
+        access = sources.checked_episode_access(listed, parts, confirmed=confirmed)
+        if access != "eligible":
             return {
                 "denied": "Access denied",
                 "payment_required": "Payment required",
@@ -7758,6 +7757,11 @@ def _probe_and_rank_episode_sources(
                 **({"title_match": title_match} if title_match is not None else {}),
                 **({"wrong_match": wrong_match} if wrong_match is not None else {}),
                 **({"wrong_checked": True} if wrong_checked else {}),
+                **(
+                    {"access_unknown": True}
+                    if confirmed and sources.checked_episode_access(listed, parts) != "eligible"
+                    else {}
+                ),
                 "cached_parts": parts,
                 **({"decision": decision} if decision else {}),
                 "step": step,
@@ -11502,7 +11506,7 @@ def _run_episodes_in_context(
                                 saved_source_fn=_saved_source_for,
                                 run=run,
                                 manual=manual,
-                                confirmed=manual and kind not in AUTOMATIC,
+                                confirmed=manual and kind in ("manual", "retry"),
                                 coordinator=coord,
                             )
                         else:

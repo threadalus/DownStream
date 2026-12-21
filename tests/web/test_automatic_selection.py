@@ -402,6 +402,44 @@ def test_manual_download_confirms_unknown_access_but_not_a_denial(tmp_path, monk
     monkeypatch.setattr(sync, "list_tracks", lambda *a: [denied])
     ranked, errors, _, _ = sync._probe_and_rank_episode_sources(show, _episode(101, 1, 1), {}, tmp_path, confirmed=True)
     assert not ranked and str(errors[0][2]) == "Access denied"
+    # Confirmation waives missing evidence only: a different episode's tracks still block it.
+    monkeypatch.setattr(sync, "_listed_episode", lambda *a: [{**episode(1), "id": "requested"}])
+    other = _track_part()
+    other["title"] = {"season": 1, "number": 1, "id": "another-episode"}
+    monkeypatch.setattr(sync, "list_tracks", lambda *a: [other])
+    ranked, errors, _, _ = sync._probe_and_rank_episode_sources(show, _episode(101, 1, 1), {}, tmp_path, confirmed=True)
+    assert not ranked and "Needs Confirmation" in str(errors[0][2])
+
+
+def test_hand_picked_sync_downloads_unknown_access_and_does_not_cache_it_as_verified(tmp_path, monkeypatch):
+    from test_multi_service_sync import _episode, _reload, _stub_sync_runtime, _track_part
+    from types import SimpleNamespace
+    from pathlib import Path
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    show = {"service": "NF", "title": "original", "managed": True}
+    config = {"series": {911: show}, "settings": {}}
+    entry = {"services": [{"service": "NF", "url": "original", "status": "found", "seasons": {}}]}
+    web._write_availability_entry(sync.current_coordinator(), "911", entry)
+    monkeypatch.setattr(
+        sync.current_coordinator().engine.catalogue, "list_titles", lambda *a, **k: SimpleNamespace(titles=[episode(1)])
+    )
+    monkeypatch.setattr(sync, "list_tracks", lambda *a, **k: [_track_part(season=1, number=1)])
+    attempts = []
+
+    def download(req, run, backend=""):
+        attempts.append(req["service"])
+        out = Path(req["output_dir"])
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "911.S01E01.mkv").write_bytes(b"fixture")
+
+    monkeypatch.setattr(sync, "run_job_retrying", download)
+    ep = {**_episode(101, 1, 1), "series": {**SERIE, "id": 42}}
+    assert sync.sync(config, {}, [ep], manual=True, replace=True, kind="manual") == 0
+    assert attempts == ["NF"]
+    saved = web._read_availability_entry(sync.current_coordinator(), "911")["services"][0]
+    assert "eligible" not in (saved.get("seasons", {}).get("1", {}).get("access") or {}).values()
 
 
 def test_refresh_keeps_verified_quality_only_for_still_eligible_episodes_of_that_listing():
