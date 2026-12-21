@@ -35,6 +35,7 @@ NO_PROFILE = {
         "series": {"ladder": "off", "sources": [{"service": "AAAA", "title": PAGES["AAAA"]}]},
     },
 }
+DEFAULT_PROFILES = {"none": {}, "tv": {"settings": {"quality_ladder": HDR}}, "service": BELOW_THE_SERIES["services"]}
 PRIVATE = ("https:", "example", "PRIVATE")
 
 
@@ -262,9 +263,7 @@ async def test_a_series_without_a_profile_keeps_its_winners_and_schedule(tmp_pat
     assert series.asked() == ["list_titles"] * 2
 
 
-@pytest.mark.parametrize(
-    "defaults", [{}, {"settings": {"quality_ladder": HDR}}, BELOW_THE_SERIES["services"]], ids=["none", "tv", "service"]
-)
+@pytest.mark.parametrize("defaults", DEFAULT_PROFILES.values(), ids=DEFAULT_PROFILES)
 @pytest.mark.parametrize(
     "show",
     [{"ladder": "off"}, {"ladder": "off", "season_ladders": {"2": HDR}}, {"season_ladders": {"1": "off"}}],
@@ -293,26 +292,30 @@ async def test_off_season_keeps_the_same_unscored_winner(tmp_path: Path, default
     assert series.asked() == []
 
 
-async def test_an_off_series_keeps_discovered_alternatives_to_saved_sources(tmp_path: Path) -> None:
-    series = Series(tmp_path, NO_PROFILE["off under a default profile"])
-    fresh = await series.view()
-
-    assert fresh["configured_winners"]["1"]["service"] == "AAAA"
-    assert "estimate" not in fresh["configured_winners"]["1"]
-    assert fresh["winners"]["1"]["service"] == "BBBB"
-    assert "estimate" not in fresh["winners"]["1"]
-
-
-async def test_service_profile_on_an_off_series_still_scores(tmp_path: Path) -> None:
-    source = {"service": "AAAA", "title": PAGES["AAAA"], "ladder": HDR}
-    series = Series(tmp_path, {"series": {"ladder": "off", "sources": [source]}})
+@pytest.mark.parametrize("defaults", DEFAULT_PROFILES.values(), ids=DEFAULT_PROFILES)
+@pytest.mark.parametrize("profile", [None, HDR], ids=["inherit-off", "source-profile"])
+async def test_saved_source_on_an_off_series(tmp_path: Path, defaults: dict, profile: str | None) -> None:
+    source = {"service": "AAAA", "title": PAGES["AAAA"]}
+    if profile:
+        source["ladder"] = profile
+    series = Series(tmp_path, {**defaults, "series": {"ladder": "off", "sources": [source]}})
 
     fresh = await series.view()
+    assert fresh["cached"] is False
+    saved = fresh["configured_winners"]["1"]
     winner = fresh["winners"]["1"]
-    assert (winner["service"], winner["estimate"]["score"]) == ("AAAA", 850)
+    assert saved["service"] == "AAAA"
+    if profile:
+        assert saved["estimate"]["score"] == 850
+        assert (winner["service"], winner["estimate"]["score"]) == ("AAAA", 850)
+    else:
+        assert "estimate" not in saved
+        assert (winner["service"], "estimate" in winner) == ("BBBB", False)
+
     series.asked()
     cached = await series.view(cached_only=True)
     assert (cached["cached"], cached["winners"]) == (True, fresh["winners"])
+    assert cached["configured_winners"] == fresh["configured_winners"]
     assert series.asked() == []
 
 
