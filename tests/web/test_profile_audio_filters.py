@@ -6,6 +6,7 @@ Each choice goes through apply_ladder_tracks, as a queued download does, and the
 from __future__ import annotations
 
 import random
+import shlex
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
@@ -13,14 +14,14 @@ from typing import Any
 import pytest
 from click.core import ParameterSource
 
-from downstream.downloader.commands.dl import apply_priority_lists
+from downstream.downloader.commands.dl import apply_priority_lists, dl
 from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.config import config as worker_config
 from downstream.downloader.core.run_plan import cast_plan
 from downstream.downloader.core.titles import Episode
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.wire import apply_service_track_data, build_tracks
-from downstream.web import availability, movies, profiles, sync
+from downstream.web import availability, movies, options, profiles, sync
 from tests.downloader.lang_selection import test_kind_only_selection as harness
 
 Download = Callable[[dict, dict], list[dict]]
@@ -157,6 +158,19 @@ def test_one_language_keeps_its_exact_bitrate(download: Download) -> None:
     request = queued([listed], {"a_lang": ["en"]})
     assert request["abitrate"] == 384 and request["abitrate_range"] is None
     assert download(request, listed) == [listed["audio"][0]]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [part(audio("en", 768, atmos=True, channels="5.1.4")), part(ENGLISH, FRENCH)],
+    ids=["single-bitrate", "bitrate-range"],
+)
+def test_profile_command_line_preserves_the_audio_filters(listed: dict) -> None:
+    request = queued([listed], {"service": "NF", "title_id": "show", "a_lang": ["all"]})
+    command = shlex.split(options.command_line(request))
+    with dl.cli.make_context("dl", command[2:]) as ctx:
+        for name in ("channels", "abitrate", "abitrate_range", "acodec_priority", "audio_quality_priority"):
+            assert ctx.params[name] == request[name]
 
 
 @pytest.mark.parametrize("languages", BOTH)
