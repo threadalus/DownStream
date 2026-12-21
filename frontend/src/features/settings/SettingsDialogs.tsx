@@ -13,7 +13,7 @@ import {
 } from '../../ui/index';
 import {
   MASK,
-  type ServiceDefaultEntry,
+  type SettingsDraft,
   type SettingsConfig,
   type WorkerEntry,
 } from './types';
@@ -25,7 +25,7 @@ export interface WorkerSheetProps {
   index: number;
   config: SettingsConfig;
   onSaveWorkers: (
-    units: Record<string, unknown>,
+    changes: Pick<SettingsDraft, 'fields' | 'routes'>,
     announcement: string,
     wasName?: string,
     nowName?: string,
@@ -151,20 +151,16 @@ function WorkerSheetContent({
       index >= 0
         ? list.map((entry, idx) => (idx === index ? { ...entry, ...item } : entry))
         : [...list, item];
-    const units: Record<string, unknown> = { settings: { workers: next } };
-    const sd: Record<string, ServiceDefaultEntry> = {};
+    const routes: Record<string, string> = {};
     const was = index >= 0 && cur.name !== item.name ? (cur.name ?? '') : '';
     if (was) {
       for (const [tag, entry] of Object.entries(config.service_defaults ?? {})) {
         if (entry.worker === was) {
-          sd[tag] = { ...entry, worker: item.name };
+          routes[tag] = item.name;
         }
       }
     }
-    if (Object.keys(sd).length > 0) {
-      units['service_defaults'] = sd;
-    }
-    await onSaveWorkers(units, 'Worker saved', was, item.name);
+    await onSaveWorkers({ fields: { workers: next }, routes }, 'Worker saved', was, item.name);
   };
 
   const handleRemove = async () => {
@@ -186,21 +182,14 @@ function WorkerSheetContent({
     setRemoving(true);
     setRemoveError(null);
     try {
-      const sd: Record<string, ServiceDefaultEntry> = {};
-      const units: Record<string, unknown> = {
-        settings: { workers: list.filter((_, idx) => idx !== index) },
-      };
+      const routes: Record<string, string> = {};
+      const workers = list.filter((_, idx) => idx !== index);
       for (const [tag, entry] of Object.entries(config.service_defaults ?? {})) {
         if (entry.worker === cur.name) {
-          const rest: ServiceDefaultEntry = { ...entry };
-          delete rest.worker;
-          sd[tag] = { options: {}, service_options: {}, ...rest };
+          routes[tag] = '';
         }
       }
-      if (Object.keys(sd).length > 0) {
-        units['service_defaults'] = sd;
-      }
-      await onSaveWorkers(units, 'Worker removed', cur.name ?? '', '');
+      await onSaveWorkers({ fields: { workers }, routes }, 'Worker removed', cur.name ?? '', '');
       onClose();
     } catch (caught: unknown) {
       const msg = caught instanceof Error ? caught.message : String(caught);
