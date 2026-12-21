@@ -117,7 +117,7 @@ def stub_clone(tmp_path):
     return dest
 
 
-def git_stub(porcelain=b"", ahead=b"0"):
+def git_stub(porcelain=b"", ahead=b""):
     """Fake subprocess.run for git: dirty checks return given output, pull succeeds."""
 
     def run(args, **kw):
@@ -139,13 +139,13 @@ def test_is_dirty_uncommitted(monkeypatch, stub_clone):
 
 def test_is_dirty_commits_ahead(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
-    monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"2"))
+    monkeypatch.setattr(service_repo.subprocess, "run", git_stub(ahead=b"a" * 40 + b"\n"))
     assert service_repo.is_dirty(stub_clone) is True
 
 
 def test_is_dirty_clean(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
-    monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"0"))
+    monkeypatch.setattr(service_repo.subprocess, "run", git_stub())
     assert service_repo.is_dirty(stub_clone) is False
 
 
