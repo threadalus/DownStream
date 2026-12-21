@@ -3669,6 +3669,35 @@ def test_saved_episode_audio_comes_only_from_that_episodes_check(downstream, tmp
     assert service_calls(server) == before
 
 
+def test_episode_rows_show_only_the_checked_mix_for_each_offer(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    services = []
+    for tag, audio in [("ATVP", "EC3 5.1 Atmos (audio description)"), ("STAN", "AAC 2.0")]:
+        season = {
+            "access": {"S01E01": "eligible", "S01E03": "eligible"},
+            "quality": {"video": "2160p", "audio": "AC3 5.1"},
+            "verified": {"S01E03": "1080p AVC SDR"},
+            "verified_audio": {"S01E03": audio},
+        }
+        services.append({"service": tag, "status": "found", "seasons": {"1": season}})
+    replace(screen, r"series/900001/availability\?cached=1", body=json.dumps({"services": services}))
+    before = service_calls(server)
+    open_episodes(server, screen)
+    row = screen.locator('[data-ep="1003"]')
+    row.get_by_role("checkbox").check()
+    offers = row.locator(".offer")
+    expect(offers.filter(has=screen.get_by_role("img", name="Apple TV+"))).to_have_text(
+        "1080p · Dolby Digital+ 5.1 Atmos (audio description)"
+    )
+    expect(offers.filter(has=screen.get_by_role("img", name="Stan"))).to_have_text("1080p · AAC 2.0")
+    expect(screen.locator('[data-ep="1001"] .qavail')).to_have_text("")
+    assert service_calls(server) == before
+    if screen.viewport_size["width"] == 390:
+        screen.set_viewport_size({"width": 320, "height": 844})
+    assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(screen.get_by_role("button", name="Choose Tracks")).to_be_in_viewport()
+
+
 def test_an_unmanaged_series_is_not_checked_by_its_episode_page(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     sent, before = quality_checks(page), service_calls(server)

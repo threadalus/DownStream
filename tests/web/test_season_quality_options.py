@@ -189,6 +189,33 @@ def install(tmp_path, monkeypatch):
 
 WEEK = 24 * 8  # hours from now: every pass made by then is a week old
 
+
+@pytest.mark.parametrize(
+    ("show", "track", "mix"),
+    [
+        (SINGLE, {"name": "Director commentary"}, "commentary"),
+        (MULTI, {"data": {"audio_variant": True}}, "alternate mix"),
+        (SINGLE, {"descriptive": True}, "audio description"),
+    ],
+)
+def test_saved_season_estimates_identify_secondary_mixes(install, monkeypatch, show, track, mix):
+    app = install(show)
+    if track.get("descriptive"):
+        app.save(lambda config: config.update(config_for(), defaults={"--audio-description-only": True}))
+    listed = {
+        "video": [{"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000000}],
+        "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000, **track}],
+    }
+    monkeypatch.setattr(app.sync, "list_tracks", lambda *args, **kwargs: [listed])
+    app.hourly_pass()
+    summary = app.get()["qualities"]["1"]
+    assert summary["audio"] == f"EC3 5.1 ({mix})"
+    if track.get("descriptive"):
+        assert summary["estimate"]
+    if "sources" in show:
+        assert summary["by_service"]["NF"]["audio"] == summary["audio"]
+
+
 # Two sources on one service, and a source whose season 2 has a page on another service. Netflix has both seasons too.
 TWO_ON_STAN = {
     "sources": [

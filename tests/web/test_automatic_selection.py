@@ -600,3 +600,58 @@ def test_rechecking_without_audio_clears_only_that_episodes_old_mix(tmp_path, mo
     current = web._read_availability_entry(coord, "911")["services"][0]["seasons"]["1"]
     assert current["verified_audio"] == {"S01E02": "AAC 2.0"}
     assert current["verified"]["S01E01"].startswith("1080p")
+
+
+@pytest.mark.parametrize("order", [(100, 200), (200, 100)])
+@pytest.mark.parametrize("no_audio_at", [None, 100, 200])
+def test_latest_episode_check_wins_across_refreshes_per_listing_and_episode(tmp_path, monkeypatch, order, no_audio_at):
+    from test_multi_service_sync import _reload
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    coord = sync.current_coordinator()
+    common = dict(
+        current_tags=["STAN"],
+        service_signatures={"STAN": "v1"},
+        full_probe_signature="v1",
+        checked="2026-01-01T00:00:00+00:00",
+    )
+    season = {"access": {"S01E01": "eligible", "S01E02": "eligible"}}
+    rows = [{"service": "STAN", "url": url, "status": "found", "seasons": {"1": season}} for url in ("a", "b")]
+
+    def refresh(started):
+        previous = web._read_availability_entry(coord, "911")
+        merged = availability.merge_availability_cache_entry(
+            previous, probed_rows=rows, probe_started=started, **common
+        )
+        web._write_availability_entry(coord, "911", merged)
+
+    def check(started, listing="a", code="S01E01"):
+        audio = {"codec": "DD+", "channels": "5.1"} if started == 200 else {"codec": "AAC", "channels": "2.0"}
+        candidate = {
+            "show": {"service": "STAN", "title": listing},
+            "service_sxxeyy": code,
+            "track": {"height": 1080 if started == 200 else 720, "codec": "AVC", "range": "SDR"},
+            "cached_parts": [] if started == no_audio_at else [{"audio": [audio]}],
+        }
+        sync._keep_verified(coord, {"series": SERIE}, [candidate], started)
+
+    refresh(50)
+    check(order[0])
+    refresh(75)
+    check(order[1])
+    check(90, code="S01E02")
+    check(90, listing="b")
+    saved = web._read_availability_entry(coord, "911")["services"]
+    view = availability.recompute_availability_view(saved, ladder=None, show={}, config={})
+    seasons = {row["url"]: row["seasons"]["1"] for row in view["services"]}
+    assert seasons["a"]["verified"] == {"S01E01": "1080p AVC SDR", "S01E02": "720p AVC SDR"}
+    assert seasons["a"]["verified_audio"] == (
+        {"S01E02": "AAC 2.0"} if no_audio_at == 200 else {"S01E01": "DD+ 5.1", "S01E02": "AAC 2.0"}
+    )
+    assert seasons["b"]["verified_audio"] == {"S01E01": "AAC 2.0"}
+    assert set(seasons["a"]) == {"access", "verified", "verified_audio"}
+
+    monkeypatch.setattr(sync.time, "time_ns", lambda: 150)
+    check(125)
+    saved = web._read_availability_entry(coord, "911")["services"]
+    assert saved[0]["seasons"]["1"]["verified"]["S01E01"] == "720p AVC SDR"
