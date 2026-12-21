@@ -7843,8 +7843,22 @@ def apply_ladder_tracks(
             - {"no_chapters", "require_video", "require_audio", "require_subs", "audio_description_only", "sdh_mode"}
         ) | {"generate_dv", "best_available", "range_fallback", "range_priority", "acodec_priority", "vcodec_priority"}:
             request.pop(key, None)
-        # empty lists clear the worker's own audio priorities, which could rank other audio over the choice
-        request.update(choice.options, acodec_priority=[], audio_quality_priority=[])
+        request.update(
+            audio_description=False,
+            audio_description_only=bool(request.get("audio_description_only")),
+            no_atmos=False,
+            channels=None,
+            abitrate=None,
+            abitrate_range=None,
+            no_audio=False,
+            audio_only=False,
+            video_only=False,
+            subs_only=False,
+            chapters_only=False,
+            acodec_priority=[],
+            audio_quality_priority=[],
+        )
+        request.update(choice.options)
         return choice.tier
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = quality.blind_step(ladder, episodes, found)

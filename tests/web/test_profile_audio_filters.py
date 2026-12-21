@@ -135,7 +135,7 @@ def test_a_lower_bitrate_partner_keeps_the_dub_out(languages: list[str], downloa
     listed = part(ENGLISH, DUB, FRENCH, audio("fr", 384))
     request = queued([listed], {"a_lang": languages})
     assert download(request, listed) == [listed["audio"][0], listed["audio"][3]]
-    assert request["abitrate"] == 384 and "abitrate_range" not in request
+    assert request["abitrate"] == 384 and request["abitrate_range"] is None
 
 
 def test_a_choice_that_already_downloads_is_left_alone(download: Download) -> None:
@@ -155,7 +155,7 @@ def test_a_choice_that_already_downloads_is_left_alone(download: Download) -> No
 def test_one_language_keeps_its_exact_bitrate(download: Download) -> None:
     listed = part(ENGLISH, DUB, FRENCH)
     request = queued([listed], {"a_lang": ["en"]})
-    assert request["abitrate"] == 384 and "abitrate_range" not in request
+    assert request["abitrate"] == 384 and request["abitrate_range"] is None
     assert download(request, listed) == [listed["audio"][0]]
 
 
