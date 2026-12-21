@@ -19,8 +19,19 @@ function value(config: SettingsConfig, key: string): unknown {
     : config.settings[key];
 }
 
+function sameValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 function observed(draft: SettingsDraft, key: string): SettingsConfig {
   return draft.observed?.[key] ?? draft.baseConfig;
+}
+
+export function needsSaveResult(draft: SettingsDraft, sent: SettingsDraft): boolean {
+  const earlier = edits(sent);
+  return [...edits(draft).keys()].some(
+    (key) => earlier.has(key) && !sameValue(value(observed(draft, key), key), earlier.get(key)),
+  );
 }
 
 export function combineDrafts(older: SettingsDraft | null, local: SettingsDraft): SettingsDraft {
@@ -46,7 +57,7 @@ export function chooseSaveBase(
 ): SettingsConfig | null {
   const sent = previous && edits(previous.sent);
   const same = (key: string, a: SettingsConfig, b: SettingsConfig) =>
-    JSON.stringify(value(a, key)) === JSON.stringify(value(b, key));
+    sameValue(value(a, key), value(b, key));
   const expected = [...edits(draft)].map(([key, typed]) => {
     const seen = observed(draft, key);
     const advanced = previous && sent?.has(key) && same(key, seen, observed(previous.sent, key));
@@ -62,7 +73,7 @@ export function chooseSaveBase(
   }
 
   const originalWouldSkipEdit = expected.some(
-    ({ key, seen, typed }) => JSON.stringify(value(seen, key)) === JSON.stringify(typed),
+    ({ key, seen, typed }) => sameValue(value(seen, key), typed),
   );
   if (originalWouldSkipEdit) {
     return null;

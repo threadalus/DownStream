@@ -1,6 +1,6 @@
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
-import { chooseSaveBase, combineDrafts, type PreviousSave } from './saveBase';
+import { chooseSaveBase, combineDrafts, needsSaveResult, type PreviousSave } from './saveBase';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
@@ -48,7 +48,7 @@ export class SettingsStore {
   private readonly runtime: AppRuntime;
   private readonly listeners = new Set<() => void>();
   private draft: SettingsDraft | null = null;
-  private sectionSave: (PendingSettingsSave & { saved?: SettingsConfig }) | null = null;
+  private sectionSave: (PendingSettingsSave & { carried: boolean; saved?: SettingsConfig }) | null = null;
   private warmCache: SettingsWarmCache | null = null;
   private reader: ActiveDraftReader | null = null;
   private leavingPromise: Promise<void> | null = null;
@@ -185,15 +185,16 @@ export class SettingsStore {
     }
     const saving = this.reader.saving();
     if (saving) {
-      this.sectionSave = saving;
+      const pending = { ...saving, carried: isDraftHeld(this.draft) };
+      this.sectionSave = pending;
       void saving.result.then(
         (result) => {
-          if (result && this.sectionSave === saving) {
+          if (result && this.sectionSave === pending) {
             this.sectionSave.saved = result.config;
           }
         },
         () => {
-          if (this.sectionSave === saving) {
+          if (this.sectionSave === pending) {
             this.sectionSave = null;
           }
         },
@@ -317,10 +318,15 @@ export class SettingsStore {
   ): Promise<SettingsSaveResult | undefined> {
     const mineEra = this.era;
     const pending = this.sectionSave;
+    const savingWorkers = 'workers' in draft.fields;
     let previous: PreviousSave | null = null;
     if (pending?.saved) {
       previous = { sent: pending.sent, saved: pending.saved };
-    } else if (pending && !('workers' in draft.fields)) {
+    } else if (
+      pending &&
+      !savingWorkers &&
+      (pending.carried || needsSaveResult(draft, pending.sent))
+    ) {
       const result = await pending.result;
       if (!result || mineEra !== this.era) {
         return;
@@ -338,7 +344,7 @@ export class SettingsStore {
     if (mineEra !== this.era) {
       return;
     }
-    if (previous && this.sectionSave === pending) {
+    if (this.sectionSave === pending && (previous || !savingWorkers)) {
       this.sectionSave = null;
     }
     if (this.draft === draft) {

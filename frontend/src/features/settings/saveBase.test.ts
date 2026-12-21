@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
-import { chooseSaveBase } from './saveBase';
+import { chooseSaveBase, needsSaveResult } from './saveBase';
 import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
@@ -119,5 +119,17 @@ describe('the snapshot for a Settings write', () => {
     if (Object.keys(draft.routes).length) {
       expect(body.service_defaults).toEqual({ ...expected.service_defaults, ...routes });
     }
+  });
+});
+
+describe('a new edit after leaving without a draft', () => {
+  it.each([
+    ['the earlier value is still on screen', trial, sent, true],
+    ['the server already shows the saved value', edit(first, typed), sent, false],
+    ['a different section was opened', edit(original, history), sent, false],
+    ['the worker route is still saving', clear, routed.sent, true],
+    ['the server already shows the route', edit(route, {}, clear.routes), routed.sent, false],
+  ] as const)('%s', (_, draft, earlier, wait) => {
+    expect(needsSaveResult(draft, earlier)).toBe(wait);
   });
 });
