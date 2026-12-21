@@ -653,6 +653,7 @@ def test_refresh_skips_an_unreadable_repo(base, edited_clone, caplog, command):
     else:
         failed, updated = services.refresh_and_reload()
         assert failed["updated"] is False and failed["spec"] == "(address hidden)"
+        assert failed["load_errors"] and "Input/output error" in failed["load_errors"][0]
         assert updated["updated"] is True and updated["spec"] == "github.com/owner/working"
         assert "madeup" not in str(failed)
     assert os.strerror(errno.EIO) in caplog.text and "madeup" not in caplog.text
@@ -899,3 +900,16 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
         assert (line == start + service_repo.HIDDEN_ERROR) is hidden
         assert hidden or "no such host" in line
         assert "madeup" not in line and "someuser" not in line
+
+
+def test_folder_error_is_logged_once_across_discovery_and_refresh(base, edited_clone, caplog):
+    from downstream.downloader.core.service_repo import log_folder_error
+
+    error = OSError(errno.EIO, os.strerror(errno.EIO), str(edited_clone.dest))
+    log_folder_error(HIDDEN_SPEC, error)
+    log_folder_error(HIDDEN_SPEC, error)
+
+    assert [record.getMessage() for record in caplog.records].count(
+        "DownStream could not read service repo (address hidden): Input/output error. "
+        "Check access to the folder and try again."
+    ) == 1

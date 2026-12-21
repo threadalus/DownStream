@@ -457,3 +457,23 @@ def test_a_backups_folder_it_cannot_read_is_said(downstream, tmp_path, page: Pag
     page.goto(f"{server.url}/#/settings/backups")
     expect(page.get_by_role("heading", name="Can’t Load Backups")).to_be_visible()
     expect(on_screen(page, "Can’t read the backups folder /data/backups: Permission denied")).to_be_visible()
+
+
+def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
+    error = "DownStream could not read service repo github.com/owner/alpha: Input/output error"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "refreshed": False,
+                "repos": [{"spec": "github.com/owner/alpha", "updated": False, "load_errors": [error]}],
+            }
+        ),
+    )
+    page.get_by_role("button", name="Refresh Service List").click()
+
+    expect(on_screen(page, error)).to_be_visible()
+    expect(on_screen(page, "Reloaded")).to_have_count(0)
+    page.unroute(endpoint)

@@ -766,3 +766,61 @@ def test_reload_rereads_the_helpers_of_a_service_linked_to_a_folder_with_another
         assert services.reload_services(["FOO"]) == []
         assert services.MODULES["FOO"].VERSION == version
     assert "downstream.services.checkout" not in sys.modules
+
+
+def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tmp_path, monkeypatch):
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    alpha.mkdir()
+    write_service(alpha, 42)
+    (beta / "BAR").mkdir(parents=True)
+    (beta / "BAR" / "__init__.py").write_text("class BAR: pass\n")
+    config.directories.services = ["owner/alpha", "owner/beta"]
+    monkeypatch.setattr(services, "SERVICES", [alpha / "FOO" / "__init__.py"])
+    monkeypatch.setattr(services, "MODULES", {"FOO": type("FOO", (), {"VERSION": 42})})
+    monkeypatch.setattr(services, "ALIASES", {"FOO": ()})
+    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/alpha", "owner/beta"])
+    refreshed = {"owner/alpha": False}
+
+    def refresh(spec):
+        if spec == "owner/alpha":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return beta, ["~BAR"]
+
+    def resolve(spec, **kwargs):
+        if spec == "owner/alpha":
+            refreshed["owner/alpha"] = True
+            (alpha / "FOO" / "__init__.py").unlink()
+            return alpha
+        return beta
+
+    monkeypatch.setattr(services, "refresh_repo", refresh)
+    monkeypatch.setattr(services, "resolve_service_repo", resolve)
+
+    repos = services.refresh_and_reload()
+
+    assert repos[0]["updated"] is False
+    assert repos[1]["updated"] is True
+    assert not refreshed["owner/alpha"]
+    assert (alpha / "FOO" / "__init__.py").exists()
+    assert services.SERVICES[0] == alpha / "FOO" / "__init__.py"
+
+
+def test_reload_rechecks_service_folders_after_staging_before_apply(service_dir, reload_with_accounts, monkeypatch):
+    from downstream.downloader.core import config as core_config_mod
+    from downstream.downloader.core.engine import EngineError
+
+    calls = 0
+
+    def check(candidate):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise ValueError("DownStream could not read services folder: Input/output error")
+
+    monkeypatch.setattr(core_config_mod, "check_service_folders", check, raising=False)
+
+    with pytest.raises(EngineError, match="Input/output error"):
+        reload_with_accounts({"foo1": True})
+
+    assert calls == 2
