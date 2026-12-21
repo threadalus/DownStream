@@ -1439,6 +1439,40 @@ def test_back_from_the_series_reopens_the_previous_search_after_the_latest_one(
     expect_search_restored(screen, "series", first_top)
 
 
+@pytest.mark.parametrize("change", ["title", "proxy-user"])
+def test_earlier_searches_are_forgotten_when_the_title_or_user_changes(
+    downstream, tmp_path, screen, monkeypatch, change
+):
+    session = {"configured": True, "logged_in": True, "proxy_user": "alice"}
+    if change == "proxy-user":
+        screen.route("**/api/session", lambda route: route.fulfill(json=session))
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    open_from_search(screen, "series")
+    open_from_search(screen, "ep")
+
+    if change == "title":
+        go(screen, "#/movies/700001")
+        expect(screen.get_by_role("heading", name="The Long Harbor", exact=True)).to_be_visible()
+    else:
+        session["proxy_user"] = "bob"
+        screen.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        screen.wait_for_function("() => sessionStorage.getItem('ds:session:id')?.includes('bob')")
+
+    go(screen, "#/series/900001")
+    expect(screen.get_by_role("heading", name="Harbor Lights", exact=True)).to_be_visible()
+    top = open_from_search(screen, "ep")
+    back(screen, "Back to Harbor Lights")
+    expect(screen).to_have_url(re.compile(r"#/series/900001$"))
+    expect_search_restored(screen, "ep", top)
+    screen.keyboard.press("Escape")
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/series$"))
+    expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    expect(screen.get_by_role("dialog")).to_have_count(0)
+
+
 def test_back_from_an_episode_reopened_on_its_series_returns_there_before_search(
     downstream, tmp_path, screen, monkeypatch
 ):
