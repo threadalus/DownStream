@@ -9885,6 +9885,15 @@ def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
     )
 
 
+class _PublishedWithPendingCleanup(JobFailed):
+    def __init__(self, entries: list[dict], error: OSError):
+        reason = no_credentials(error.strerror or "Storage error")
+        super().__init__(
+            f"DownStream saved the files but could not update the runs folder. {reason}. Check its free space."
+        )
+        self.files = [entry["dst"] for entry in entries]
+
+
 def _record_published(journal: Path, entries: list[dict]) -> None:
     _flush_publish(_journal_paths(entries))
     try:
@@ -9894,9 +9903,7 @@ def _record_published(journal: Path, entries: list[dict]) -> None:
             if read_json(journal, [], strict=True, invalid_raises=True) != entries:
                 _write_journal(journal, entries)
         except OSError as exc:
-            raise JobFailed(
-                f"DownStream could not save the download result. Check the runs folder and try again. {no_credentials(exc)}"
-            ) from exc
+            raise _PublishedWithPendingCleanup(entries, exc) from exc
         raise
     for entry in entries:
         for backup in entry["backups"]:
@@ -10517,23 +10524,36 @@ def run_direct_child(
             {}, {"service": service}, "direct", batch=batch, direct_child=child, resume_card=card, coordinator=coord
         )
 
-        def finish(outcome: str, cause: str = "", detail: str = "", *, auth_failed: bool = False) -> None:
+        def finish(
+            outcome: str, cause: str = "", detail: str = "", *, auth_failed: bool = False, cleanup: bool = True
+        ) -> None:
             folder = staging
             if folder is None and run.card.get("staging_dir") == str(_staging_root(coord) / run.id):
                 folder = _staging_root(coord) / run.id
             if outcome in ("downloaded", "kept"):
                 _delivered(coord, child)
                 run.card.pop("staging_dir", None)
-            run.finish(outcome, cause, detail, auth_failed=auth_failed)
-            if folder is None or _has_unconfirmed_attempt(run) or _taken_over(run):
+            try:
+                run.finish(outcome, cause, detail, auth_failed=auth_failed)
+            except OSError:
+                if run.card.get("outcome") != "downloaded":
+                    raise
+                print(
+                    "DownStream could not save the download in Activity. Check the runs folder and restart.", flush=True
+                )
                 return
-            if outcome == "downloaded":
-                try:
-                    saved = run.durable_child()
-                except OSError:
+            if not cleanup or folder is None or _has_unconfirmed_attempt(run) or _taken_over(run):
+                return
+            try:
+                saved = run.durable_child()
+                if saved is None or saved.state not in jobs.TERMINAL_CHILD_STATES:
                     return
-                if saved is None or saved.state != "completed":
+                if outcome == "downloaded" and saved.state != "completed":
                     return
+                if outcome != "downloaded" and _settle_publish_journal(folder, coord, action="probe"):
+                    return
+            except OSError:
+                return
             _discard_staging(folder, coord)
 
         try:
@@ -10638,6 +10658,9 @@ def run_direct_child(
                 run, request, child, out, require_video=require_video, no_mux=no_mux
             )
             finish(outcome, cause, detail)
+        except _PublishedWithPendingCleanup as error:
+            run.card["output_files"] = error.files
+            finish("downloaded", detail=error.cause, cleanup=False)
         except jobs.AttemptConflict as error:
             run.finish("stale", no_credentials(error))
         except (JobFailed, OSError, EngineError, ValueError) as error:
