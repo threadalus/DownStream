@@ -7423,7 +7423,8 @@ def _keep_verified(coord: JobCoordinator, ep: dict, candidates: list[dict], prob
     """Retain only display facts for checked episodes, never track payloads or account details."""
     tvdb = str(ep["series"]["tvdbId"])
     store = state_db.AVAILABILITY_STORE
-    by_listing = {sources.listing_key(c["show"]): c for c in candidates}
+    # A hand-confirmed candidate was never verified: it must not make the listing look eligible.
+    by_listing = {sources.listing_key(c["show"]): c for c in candidates if not c.get("access_unknown")}
     db = coord.state_db()
     with db.write() as conn:
         entry = db.get_cache_entry_in(conn, store, tvdb)
@@ -7449,7 +7450,9 @@ def _keep_verified(coord: JobCoordinator, ep: dict, candidates: list[dict], prob
             db.upsert_cache_entries_in(conn, store, {tvdb: entry}, updated_at=entry.get("checked"))
 
 
-def _episode_rejection(page: dict, ep: dict, config: dict, code: str, listed: list, parts: list) -> str:
+def _episode_rejection(
+    page: dict, ep: dict, config: dict, code: str, listed: list, parts: list, *, confirmed: bool = False
+) -> str:
     for part in parts:
         title = part.get("title")
         if isinstance(title, Mapping) and "season" in title and "number" in title:
@@ -7461,7 +7464,7 @@ def _episode_rejection(page: dict, ep: dict, config: dict, code: str, listed: li
     if page.get("_selection") or any(
         isinstance(item, Mapping) and item.get("availability") for part in parts for item in (part, part.get("title"))
     ):
-        access = sources.checked_episode_access(listed, parts)
+        access = sources.checked_episode_access(listed, parts, confirmed=confirmed)
         if access != "eligible":
             return {
                 "denied": "Access denied",
@@ -7497,6 +7500,7 @@ def _probe_and_rank_episode_sources(
     saved_source_fn: Callable[[dict], dict] | None = None,
     run: EpisodeRun | None = None,
     manual: bool = False,
+    confirmed: bool = False,
     coordinator: JobCoordinator | None = None,
 ) -> tuple[list[dict], list[tuple[dict, str, Exception]], list[str], bool]:
     """Probe each attached source for ``ep``.
@@ -7679,7 +7683,7 @@ def _probe_and_rank_episode_sources(
             absent_services.append(page["service"])
             continue
 
-        if reason := _episode_rejection(page, ep, config, ep_code, listed, parts):
+        if reason := _episode_rejection(page, ep, config, ep_code, listed, parts, confirmed=confirmed):
             probe_errors.append((page, ep_code, ValueError(reason)))
             continue
         gen_dv = bool(req.get("generate_dv"))
@@ -7753,6 +7757,11 @@ def _probe_and_rank_episode_sources(
                 **({"title_match": title_match} if title_match is not None else {}),
                 **({"wrong_match": wrong_match} if wrong_match is not None else {}),
                 **({"wrong_checked": True} if wrong_checked else {}),
+                **(
+                    {"access_unknown": True}
+                    if confirmed and sources.checked_episode_access(listed, parts) != "eligible"
+                    else {}
+                ),
                 "cached_parts": parts,
                 **({"decision": decision} if decision else {}),
                 "step": step,
@@ -11497,6 +11506,7 @@ def _run_episodes_in_context(
                                 saved_source_fn=_saved_source_for,
                                 run=run,
                                 manual=manual,
+                                confirmed=manual and kind in ("manual", "retry"),
                                 coordinator=coord,
                             )
                         else:
