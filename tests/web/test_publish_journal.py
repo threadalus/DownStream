@@ -436,6 +436,31 @@ def test_retry_names_the_file_that_prevents_restoring_the_backup(env, monkeypatc
         retry.finish("failed")
 
 
+def test_retry_hides_the_path_to_an_unreadable_destination(env, monkeypatch):
+    sync, run, stage, out = env
+    with monkeypatch.context() as patch:
+        _kill_on_move(sync, patch, 2)
+        with pytest.raises(Killed):
+            _publish(sync, run, stage, out)
+    run.finish("failed")
+    movie = out / FILES[0]
+    stat_path = Path.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == movie:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return stat_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", unreadable)
+    with pytest.raises(sync.JobFailed) as failure:
+        sync._reserved_publish_destinations(run.coordinator, {movie})
+    assert str(failure.value) == (
+        "DownStream could not recover movie.mkv from an earlier download. "
+        "Check the download folder and free space, then try again."
+    )
+    assert sync._publish_journal_path(stage, run.coordinator).exists()
+
+
 def test_cross_device_copy_whose_source_removal_fails_is_rolled_back(env, monkeypatch):
     sync, run, stage, out = env
     real_move = sync._move_with_exdev_fallback
