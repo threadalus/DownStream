@@ -6,6 +6,7 @@ import {
 import { Link, useRouterState } from '@tanstack/react-router';
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useAppRuntime, useAppState, useCounts } from '../../app/AppRuntimeContext';
+import { isLastInputKeyboard } from '../../router/router';
 import { seat, unseatFrom } from '../../ui/announcer';
 import { SettingsLeaveSheet } from './SettingsLeaveSheet';
 import { getSettingsStore } from './settingsStore';
@@ -118,6 +119,8 @@ export function SettingsModal({ pathname, scrollRef, onClose, children }: Settin
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    // Sample once. Following .kbd would restart the entrance under the first click after typing.
+    dialog.classList.toggle('entering', !isLastInputKeyboard());
     dialog.showModal();
     seat();
     return () => {
@@ -143,6 +146,7 @@ export function SettingsModal({ pathname, scrollRef, onClose, children }: Settin
       className="settings-modal"
       aria-label="Settings"
       ref={dialogRef}
+      onKeyDownCapture={(event) => { event.currentTarget.classList.remove('entering'); }}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
