@@ -8,7 +8,9 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 
 import pytest
@@ -1192,24 +1194,45 @@ def test_daily_refresh_follows_the_configured_branch(upstream):
     assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == expected
 
 
-def test_daily_refresh_does_not_undo_a_newer_force_refresh(upstream, monkeypatch):
+def test_daily_refresh_and_force_refresh_take_turns_on_the_same_clone(upstream, monkeypatch):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
     dest = live_clone(upstream)
-    stamp = service_repo.stamp_for(dest)
-    upstream.commit("X = 2\n")
+    git_out(dest, "config", "core.logAllRefUpdates", "false")
+    rewrite_last_commit(upstream)
+    newer = service_repo.head(upstream.repo)
     run = service_repo._run_git
-    newer = None
+    repair = Barrier(2, timeout=10)
+    forced = Event()
+    counter = Lock()
+    active = peak = 0
 
     def overlap(args, **kwargs):
-        nonlocal newer
-        if "update-ref" in args or "pull" in args:
-            monkeypatch.setattr(service_repo, "_run_git", run)
-            newer = upstream.commit("X = 3\n")
-            service_repo.force_sync(dest, stamp)
-        return run(args, **kwargs)
+        nonlocal active, peak
+        if args[3] not in ("pull", "update-ref", "fetch", "reset"):
+            return run(args, **kwargs)
+        with counter:
+            active += 1
+            peak = max(peak, active)
+        try:
+            if args[3] == "update-ref":
+                repair.wait()
+                forced.wait(timeout=1)
+            return run(args, **kwargs)
+        finally:
+            with counter:
+                active -= 1
 
     monkeypatch.setattr(service_repo, "_run_git", overlap)
-    service_repo.pull(dest, stamp)
-    assert newer and service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == newer
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        daily = pool.submit(service_repo.resolve_service_repo, upstream.spec, ttl=0)
+        repair.wait()
+        service_repo.refresh_repo(upstream.spec)
+        forced.set()
+        assert daily.result() == dest
+
+    assert peak == 1
+    assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == newer
+    assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
 
 
 @pytest.mark.parametrize("rewrite", REWRITES)
