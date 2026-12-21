@@ -530,6 +530,94 @@ def test_an_edit_undone_while_saving_is_asked_about_on_leaving(downstream, tmp_p
     wait_until(lambda: not server.config()["settings"].get("cache_dir"))
 
 
+def edit_late_warning_during_save(page: Page):
+    held = hold_saves(page)
+    late = page.get_by_label("Late Warning (hours)")
+    late.fill("37")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    late.fill("38")
+    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Automation\b"))).to_contain_text("Unsaved")
+    return sent
+
+
+def save_on_leaving_settings(page: Page):
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.get_by_role("dialog").get_by_role("button", name="Save Changes").click()
+
+
+@pytest.mark.parametrize("still_saving", [False, True])
+def test_settings_hub_saves_the_later_edit(downstream, tmp_path, page: Page, still_saving):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_late_warning_during_save(page)
+    events = []
+    page.on("response", lambda r: r.request == sent.request and events.append("first answered"))
+    page.on("request", lambda r: r.method == "PUT" and events.append("second sent"))
+    if not still_saving:
+        with page.expect_response(lambda r: r.request == sent.request):
+            sent.continue_()
+        assert server.config()["settings"]["late_warning_hours"] == 37
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.request != sent.request) as answer:
+        save_on_leaving_settings(page)
+        if still_saving:
+            sent.continue_()
+    assert answer.value.status == 200
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    assert events == ["first answered", "second sent"]
+    assert server.config()["settings"]["late_warning_hours"] == 38
+
+
+def test_settings_hub_reports_the_failed_save_before_saving_the_later_edit(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    original = server.config()["settings"].get("late_warning_hours")
+    sent = edit_late_warning_during_save(page)
+    save_on_leaving_settings(page)
+    sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text("DownStream is restarting")
+    assert server.config()["settings"].get("late_warning_hours") == original
+    dialog.get_by_role("button", name="Save Changes").click()
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 38
+
+
+def test_settings_hub_refuses_a_conflict_after_its_own_save(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_late_warning_during_save(page)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
+    assert settings["late_warning_hours"] == 37
+    assert save_config(page, server.url, {"settings": {**settings, "late_warning_hours": 50}}).ok
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 409
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
+    assert server.config()["settings"]["late_warning_hours"] == 50
+
+
+def test_settings_hub_saves_the_later_worker_route(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"]["workers"] = [{"name": "eu-worker", "url": "http://eu-worker.test:8788", "enabled": True}]
+    server = visit(downstream, tmp_path, page, "settings/connections", config)
+    held = hold_saves(page)
+    route = page.get_by_role("region", name="Service Routing").get_by_label("Apple TV+")
+    route.select_option("eu-worker")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    route.select_option("")
+    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    assert server.config()["service_defaults"]["ATVP"]["worker"] == "eu-worker"
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert not server.config().get("service_defaults", {}).get("ATVP", {}).get("worker")
+
+
 def test_a_draft_typed_over_a_value_changed_elsewhere_says_so(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/connections")
     downloader = page.get_by_role("region", name="Downloader")
