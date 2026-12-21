@@ -718,6 +718,8 @@ def discover_services(
     def on_error(entry: Path | str, exc: OSError) -> list[Path]:
         if operation is not None:
             message = operation.record_folder_error(entry, exc)
+            if isinstance(entry, str):
+                FOLDER_ERROR_RETRIES.add((entry, None))
         else:
             message = log_folder_error_once(entry, exc) if _STARTUP_DISCOVERY else log_folder_error(entry, exc)
         folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else entry
@@ -1099,7 +1101,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         errors = reload_services(tags - busy - operation.skipped_tags, operation=operation)
         skipped = sorted(operation.skipped_tags)
         with RELOAD_LOCK:
-            if dest and retry_listing:
+            if dest and retry_listing and spec not in operation.folder_errors:
                 FOLDER_ERROR_RETRIES.discard((spec, None))
             FOLDER_ERROR_RETRIES.update((spec, tag) for tag in skipped)
         repos.append(
