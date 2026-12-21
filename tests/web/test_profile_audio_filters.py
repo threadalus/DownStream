@@ -6,6 +6,7 @@ Each choice goes through apply_ladder_tracks, as a queued download does, and the
 from __future__ import annotations
 
 import random
+import shlex
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
@@ -13,13 +14,14 @@ from typing import Any
 import pytest
 from click.core import ParameterSource
 
-from downstream.downloader.commands.dl import apply_priority_lists
+from downstream.downloader.commands.dl import apply_priority_lists, dl
+from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.config import config as worker_config
 from downstream.downloader.core.run_plan import cast_plan
 from downstream.downloader.core.titles import Episode
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.wire import apply_service_track_data, build_tracks
-from downstream.web import availability, movies, profiles, sync
+from downstream.web import availability, movies, options, profiles, sync
 from tests.downloader.lang_selection import test_kind_only_selection as harness
 
 Download = Callable[[dict, dict], list[dict]]
@@ -134,7 +136,7 @@ def test_a_lower_bitrate_partner_keeps_the_dub_out(languages: list[str], downloa
     listed = part(ENGLISH, DUB, FRENCH, audio("fr", 384))
     request = queued([listed], {"a_lang": languages})
     assert download(request, listed) == [listed["audio"][0], listed["audio"][3]]
-    assert request["abitrate"] == 384 and "abitrate_range" not in request
+    assert request["abitrate"] == 384 and request["abitrate_range"] is None
 
 
 def test_a_choice_that_already_downloads_is_left_alone(download: Download) -> None:
@@ -154,8 +156,21 @@ def test_a_choice_that_already_downloads_is_left_alone(download: Download) -> No
 def test_one_language_keeps_its_exact_bitrate(download: Download) -> None:
     listed = part(ENGLISH, DUB, FRENCH)
     request = queued([listed], {"a_lang": ["en"]})
-    assert request["abitrate"] == 384 and "abitrate_range" not in request
+    assert request["abitrate"] == 384 and request["abitrate_range"] is None
     assert download(request, listed) == [listed["audio"][0]]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [part(audio("en", 768, atmos=True, channels="5.1.4")), part(ENGLISH, FRENCH)],
+    ids=["single-bitrate", "bitrate-range"],
+)
+def test_profile_command_line_preserves_the_audio_filters(listed: dict) -> None:
+    request = queued([listed], {"service": "NF", "title_id": "show", "a_lang": ["all"]})
+    command = shlex.split(options.command_line(request))
+    with dl.cli.make_context("dl", command[2:]) as ctx:
+        for name in ("channels", "abitrate", "abitrate_range", "acodec_priority", "audio_quality_priority"):
+            assert ctx.params[name] == request[name]
 
 
 @pytest.mark.parametrize("languages", BOTH)
@@ -193,6 +208,62 @@ def test_the_workers_channel_priority_does_not_replace_the_choice(
     listed = part(*(audio("en", 768, channels="5.1.4"), audio("en", 640), audio("fr", 640, channels="5.1.4")))
     request = queued([listed], {"a_lang": ["en", "fr"]})
     assert download(request, listed) == [listed["audio"][0], listed["audio"][2]]
+
+
+@pytest.mark.parametrize("source", ["serve", "service"])
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("audio_description", True),
+        ("audio_description_only", True),
+        ("no_atmos", True),
+        ("channels", 2.0),
+        ("abitrate_range", "128-384"),
+        ("no_audio", True),
+        ("video_only", True),
+        ("subs_only", True),
+        ("chapters_only", True),
+    ],
+)
+def test_only_a_profile_overrides_worker_audio_defaults(
+    monkeypatch: pytest.MonkeyPatch, download: Download, source: str, name: str, value: object
+) -> None:
+    defaults = {name: value}
+    monkeypatch.setattr(worker_config, "serve", defaults if source == "serve" else {})
+    monkeypatch.setattr(worker_config, "services", {"NF": {"dl": defaults}} if source == "service" else {})
+    track = audio("en", 768, atmos=True, channels="5.1.4")
+    listed = part(track, {**track, "descriptive": True})
+    request = {"service": "NF", "title_id": "show", "a_lang": ["en"]}
+
+    plain = queued([listed], request, {"name": "HD", "steps": [{"min": 1080}]})
+    assert job_spec(plain, None, None).params[name] == value
+
+    job = job_spec(queued([listed], request), None, None)
+    assert download(job.params, listed) == [listed["audio"][0]]
+
+
+def test_a_profile_bitrate_range_overrides_the_workers_single_bitrate(
+    monkeypatch: pytest.MonkeyPatch, download: Download
+) -> None:
+    monkeypatch.setattr(worker_config, "serve", {"abitrate": 384})
+    listed = part(ENGLISH, FRENCH)
+    request = queued([listed], {"service": "NF", "title_id": "show", "a_lang": ["en", "fr"]})
+    job = job_spec(request, None, None)
+    assert download(job.params, listed) == listed["audio"]
+
+
+def test_worker_audio_only_does_not_block_a_profile_with_forced_subtitles(
+    monkeypatch: pytest.MonkeyPatch, download: Download
+) -> None:
+    monkeypatch.setattr(worker_config, "serve", {"audio_only": True, "require_audio": ["en"]})
+    listed = part(ENGLISH, {**ENGLISH, "descriptive": True})
+    listed["subtitles"][0]["forced"] = True
+    request = queued(
+        [listed], {"service": "NF", "title_id": "show", "forced_subs_only": True, "audio_description_only": True}
+    )
+    job = job_spec(request, None, None)
+    assert job.params["require_audio"] == ["en"]
+    assert download(job.params, listed) == [listed["audio"][1]]
 
 
 def test_an_alternate_mix_kept_beside_the_choice_replaces_nothing(download: Download) -> None:
