@@ -265,11 +265,15 @@ async def test_a_series_without_a_profile_keeps_its_winners_and_schedule(tmp_pat
 @pytest.mark.parametrize(
     "defaults", [{}, {"settings": {"quality_ladder": HDR}}, BELOW_THE_SERIES["services"]], ids=["none", "tv", "service"]
 )
-@pytest.mark.parametrize("season_profile", [False, True])
-async def test_off_series_keeps_the_same_unscored_winner(tmp_path: Path, defaults: dict, season_profile: bool) -> None:
-    series = Series(tmp_path, {**defaults, "series": {"ladder": "off"}})
+@pytest.mark.parametrize(
+    "show",
+    [{"ladder": "off"}, {"ladder": "off", "season_ladders": {"2": HDR}}, {"season_ladders": {"1": "off"}}],
+    ids=["series-off", "season-2-profile", "season-1-off"],
+)
+async def test_off_season_keeps_the_same_unscored_winner(tmp_path: Path, defaults: dict, show: dict) -> None:
+    series = Series(tmp_path, {**defaults, "series": show})
+    season_profile = "2" in show.get("season_ladders", {})
     if season_profile:
-        series.show["season_ladders"] = {"2": HDR}
         for titles in series.engine.catalogue.titles.values():
             titles.append({**titles[0], "season": 2})
 
