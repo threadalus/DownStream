@@ -566,12 +566,11 @@
     box-shadow: none; background-color: var(--control-2); background-position: right 17px center, right 12px center; font: 600 var(--t-foot)/1 var(--font); text-overflow: ellipsis; }
   select.field:disabled { cursor: default; color: var(--label-3); }
   @container app (width < 800px) { select.field.inline { font-size: 16px; } }  /* under 16px a phone zooms in on it */
-  /* Two columns from 680 px of main width; narrower, the switch shows the devices or what uses them, one at a time */
-  @container main (min-width: 680px) {
-    .devcols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--s8); align-items: start; }
+  @container app (min-width: 830px) {
+    .devcols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--s4); align-items: start; }
     .dv-seg { display: none; }
   }
-  @container main (width < 680px) {
+  @container app (width < 830px) {
     .dv-seg { margin-bottom: var(--s1); border: 0; padding: 0; }
     .dv-seg .seg .n { margin-left: var(--s1); color: var(--label-2); font-weight: 500; }
     .devcols[data-show="use"] .dv-list, .devcols[data-show="devices"] .dv-use { display: none; }

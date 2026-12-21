@@ -445,7 +445,7 @@ def test_a_save_ended_after_leaving_quality_reaches_the_next_screen(downstream, 
     page.get_by_role("button", name="Save").click()
     expect(page.locator("#f-quality")).to_have_js_property("inert", True)
     page.evaluate("location.hash = '#/settings'")
-    expect(page.get_by_role("heading", name="Settings", level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Display", level=1)).to_be_visible()
     with page.expect_response(lambda r: r.request.method == "PUT"):
         held[0].continue_()
     page.evaluate("location.hash = '#/downloads/upgrades'")  # reads the config the page holds

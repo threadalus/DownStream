@@ -231,7 +231,7 @@ export function StatsScreen() {
       {backNav}
       <div className="titlebar">
         <h1 className="large" id="view-h">
-          Stats
+          Statistics
         </h1>
       </div>
     </>

@@ -61,7 +61,8 @@ def mock_worker_server(*, services: list[str] | None = None):
 
 
 def closed(page: Page) -> None:
-    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     page.wait_for_function("() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)")
 
 

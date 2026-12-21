@@ -35,6 +35,7 @@ def test_sidebar_keeps_the_selected_label_and_badge_together_at_double_text(down
     assert nav.evaluate("nav => nav.scrollWidth - nav.clientWidth") == 0
 
     downloads_link = nav.get_by_role("link", name="Downloads", exact=True)
+    page.get_by_role("button", name="Close settings").click()
     downloads_link.click()
     expect(downloads_link).to_have_attribute("aria-current", "page")
     expect(nav.locator("[aria-current]")).to_have_count(1)

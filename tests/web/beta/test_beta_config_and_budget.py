@@ -63,7 +63,7 @@ def test_saving_settings_loses_no_key(downstream, tmp_path, page: Page):
     server, kept = rich_install(downstream, tmp_path, page)
     changed = ("settings", "sonarr_downloads")
     page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    page.get_by_role("navigation", name="Settings sections").get_by_role("link", name="Connections").click()
     sonarr = page.get_by_role("region", name="Sonarr")
     expect(sonarr.get_by_label("Downloads Folder")).to_have_value(kept.pop(changed))  # the new UI's Settings screen
     sonarr.get_by_label("Downloads Folder").fill(MOVED_DOWNLOADS)

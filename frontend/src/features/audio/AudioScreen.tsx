@@ -494,7 +494,7 @@ export function AudioScreen() {
       {backNav}
       <div className="titlebar">
         <h1 className="large" id="view-h" tabIndex={-1}>
-          Audio
+          Audio preferences
         </h1>
         <button
           className="btn primary"

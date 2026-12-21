@@ -9,6 +9,7 @@ import {
   type MouseEvent,
   type RefObject,
 } from 'react';
+import { SettingsModal } from '../features/settings/SettingsModal';
 import type { StatePayload } from '../query/index';
 import { Badge, ConfirmProvider, Icon, needing, type IconName } from '../ui/index';
 import {
@@ -63,6 +64,19 @@ function isSettingsPath(pathname: string): boolean {
     pathname === '/downloads/languages' ||
     pathname === '/downloads/stats'
   );
+}
+
+function historyPosition(): number | undefined {
+  const navigation = (window as { navigation?: { currentEntry?: { index: number } } }).navigation;
+  return navigation?.currentEntry?.index ?? (window.history.state as { index?: number } | null)?.index;
+}
+
+interface SettingsReturn {
+  href: string;
+  position: number | undefined;
+  scrollTop: number;
+  trigger: HTMLElement | null;
+  link: string;
 }
 
 function isHomePath(pathname: string): boolean {
@@ -158,7 +172,10 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   });
   const matches = useMatches();
   const pathname = resolvedPathname || '/';
-  const mainKey = matches[matches.length - 1]?.id ?? pathname;
+  const match = matches.at(-1);
+  const mainKey = match?.id ?? pathname;
+  const screenPath = match?.pathname ?? pathname;
+  const inSettings = isSettingsPath(screenPath);
   const routeMeta = useMemo(() => resolveRouteMeta(pathname), [pathname]);
   const [mainRev, setMainRev] = useState(0);
   const transitionSkippedRef = useRef(false);
@@ -181,6 +198,33 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   const sideRef = useRef<HTMLElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const didMountRef = useRef(false);
+
+  const settingsReturn = useRef<SettingsReturn | null>(null);
+  useLayoutEffect(() => {
+    if (inSettings) return;
+    const position = historyPosition();
+    return router.subscribe('onBeforeNavigate', ({ fromLocation, toLocation }) => {
+      if (fromLocation && isSettingsPath(toLocation.pathname)) {
+        settingsReturn.current = {
+          href: fromLocation.href,
+          position,
+          scrollTop: scrollRef.current?.scrollTop ?? 0,
+          trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+          link: '#' + toLocation.href,
+        };
+      }
+    });
+  }, [router, screenPath, inSettings, scrollRef]);
+
+  const closeSettings = () => {
+    const origin = settingsReturn.current;
+    const position = historyPosition();
+    if (origin?.position !== undefined && position !== undefined && origin.position < position) {
+      window.history.go(origin.position - position);
+    } else {
+      void router.navigate({ to: origin?.href ?? '/', replace: true, viewTransition: true });
+    }
+  };
 
   const navItems = useMemo<readonly TopNavItem[]>(
     () => [
@@ -232,6 +276,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   // Reset scroll position ONLY when no pending Back return anchor exists for this route.
   // Also run motion17 B opacity-only fade (125ms, 0.45 -> 1) and cancel overlapping animations on rapid nav.
   useLayoutEffect(() => {
+    if (inSettings) return;
     const hasAnchor = Boolean(peekReturnAnchor(pathname));
     if (!hasAnchor && scrollRef.current) {
       scrollRef.current.scrollTop = 0;
@@ -257,7 +302,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
         fill: 'none',
       },
     );
-  }, [mainKey, pathname, peekReturnAnchor, scrollRef]);
+  }, [mainKey, pathname, peekReturnAnchor, scrollRef, inSettings]);
 
   // Badge and sync refresh, once a move: mainKey changes first and the pathname after it.
   useEffect(() => {
@@ -278,6 +323,23 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     const main = mainRef.current;
     if (!main) {
       return;
+    }
+
+    if (inSettings || screenPath !== pathname) return;
+    const origin = settingsReturn.current;
+    settingsReturn.current = null;
+    if (origin && router.state.location.href === origin.href) {
+      const restore = () => {
+        const trigger = origin.trigger?.isConnected && origin.trigger !== document.body
+          ? origin.trigger
+          : Array.from(document.querySelectorAll<HTMLAnchorElement>('#app a[href]')).find(
+              (a) => a.getAttribute('href') === origin.link && a.getClientRects().length > 0,
+            );
+        if (scrollRef.current) scrollRef.current.scrollTop = origin.scrollTop;
+        trigger?.focus({ preventScroll: true });
+      };
+      const frame = requestAnimationFrame(restore);
+      return () => { cancelAnimationFrame(frame); };
     }
 
     let focusedHeading: HTMLElement | null = null;
@@ -351,6 +413,9 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   }, [
     mainKey,
     pathname,
+    inSettings,
+    screenPath,
+    router,
     peekReturnAnchor,
     consumeReturnAnchor,
     scrollRef,
@@ -437,6 +502,20 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     );
   };
 
+  const screen = (
+    <div ref={scrollRef} className="scroll">
+      <main
+        key={`${mainKey}:${String(mainRev)}`}
+        ref={mainRef}
+        className="main"
+        id="main"
+        data-session-gen={runtime.session.getGeneration()}
+      >
+        <Outlet />
+      </main>
+    </div>
+  );
+
   return (
     <ConfirmProvider routeKey={pathname}>
       <nav ref={sideRef} className="side" aria-label="DownStream">
@@ -477,17 +556,11 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
         </button>
       </div>
 
-      <div ref={scrollRef} className="scroll">
-        <main
-          key={`${mainKey}:${String(mainRev)}`}
-          ref={mainRef}
-          className="main"
-          id="main"
-          data-session-gen={runtime.session.getGeneration()}
-        >
-          <Outlet />
-        </main>
-      </div>
+      {inSettings ? (
+        <SettingsModal pathname={screenPath} scrollRef={scrollRef} onClose={closeSettings}>
+          {screen}
+        </SettingsModal>
+      ) : screen}
 
       <nav className="tabbar" aria-label="DownStream">
         {navItems.map(renderNavLink)}

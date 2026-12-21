@@ -201,6 +201,9 @@ def test_quick_moves_each_land_during_the_fade_before(downstream, tmp_path, scre
         link.click(timeout=2_000)
         expect(link).to_have_attribute("aria-current", "page")
         page.wait_for_function(FADING)
+        if name == "Settings":
+            page.keyboard.press("Escape")
+            expect(link).to_be_focused()
     page.go_back()
     expect(page.get_by_role("heading", name="Home", exact=True)).to_be_focused()
     nav.get_by_role("link", name="Schedule").click(timeout=2_000)
@@ -216,13 +219,16 @@ def test_the_new_screen_scrolls_and_opens_a_sheet_during_the_fade(downstream, tm
     page.set_viewport_size({**page.viewport_size, "height": 400})
     open_library(downstream, tmp_path, page)
     page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
-    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_focused()
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_focused()
     page.wait_for_function(FADING)
-    page.get_by_role("main").hover(timeout=2_000)
+    rail = page.get_by_role("navigation", name="Settings sections")
+    rail.hover(timeout=2_000)
     page.mouse.wheel(0, 120)
-    page.wait_for_function("() => document.querySelector('.scroll').scrollTop > 0")
-    page.get_by_role("button", name="Search everything").click(timeout=2_000)
-    expect(page.get_by_role("dialog").get_by_role("searchbox")).to_be_focused()
+    page.wait_for_function("() => document.querySelector('.settings-rail').scrollTop > 0")
+    rail.get_by_role("link", name="Account").click(timeout=2_000)
+    page.wait_for_function(FADING)
+    page.get_by_role("button", name=re.compile("^Password")).click(timeout=2_000)
+    expect(page.get_by_role("heading", name="Change Password")).to_be_focused()
 
 
 def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tmp_path, screen):
@@ -249,11 +255,15 @@ def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tm
 
 
 def test_clicking_discard_keeps_the_keyboard_destination_immediate(downstream, tmp_path, page):
-    open_screen(downstream, tmp_path, page, path="settings/connections")
+    open_screen(downstream, tmp_path, page, path="schedule")
+    opener = page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings")
+    opener.press("Enter")
+    page.get_by_role("link", name="Connections").press("Enter")
     page.get_by_role("region", name="Downloader").get_by_label("Cache Folder").fill("/srv/cache-1")
-    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Schedule").press("Enter")
+    page.keyboard.press("Escape")
     page.get_by_role("button", name="Discard Changes").click()
-    expect(page.get_by_role("heading", name="Schedule", exact=True)).to_be_focused()
+    expect(page.get_by_role("heading", name="Schedule", exact=True)).to_be_visible()
+    expect(opener).to_be_focused()
     page.wait_for_function("() => !document.documentElement.matches(':active-view-transition')")
     assert not any(event.startswith("::view-transition") for event in motion(page))
 

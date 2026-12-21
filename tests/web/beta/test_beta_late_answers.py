@@ -318,7 +318,7 @@ def test_a_late_answer_while_the_next_screen_loads_draws_nothing(downstream, tmp
     page.wait_for_function(IDLE)
     assert seen(page) == before
     module[0].continue_()
-    expect(page.get_by_role("heading", name="Stats")).to_be_visible()
+    expect(page.get_by_role("heading", name="Statistics")).to_be_visible()
 
 
 def movies_held(downstream, tmp_path, page: Page) -> tuple:
@@ -333,7 +333,7 @@ def movies_held(downstream, tmp_path, page: Page) -> tuple:
 
 def ask_from(server, page: Page, asker: str) -> None:
     """Home, or Search everything over a screen that asks for no movies."""
-    page.goto(f"{server.url}/#/" + ("" if asker == "home" else "downloads/stats"))
+    page.goto(f"{server.url}/#/" + ("" if asker == "home" else "downloads"))
     if asker == "search":
         page.get_by_role("button", name="Search everything").click()
 
@@ -405,7 +405,7 @@ def test_a_failed_refresh_on_home_keeps_the_last_good_list(downstream, tmp_path,
     until(page, lambda: len(held) == 1)
     answer_movies(server, page, held[0], "imported")
     go(page, "#/downloads/stats")
-    expect(page.get_by_role("heading", name="Stats")).to_be_visible()
+    expect(page.get_by_role("heading", name="Statistics")).to_be_visible()
     go(page, "#/")
     until(page, lambda: len(held) == 2)
     answer_movies(server, page, held[1], None)
@@ -451,7 +451,7 @@ def test_a_movie_answer_from_before_signing_out_is_dropped_after_signing_in(down
     ).click()
     page.get_by_label("Password").fill(PASSWORD)
     page.get_by_role("button", name="Sign in", exact=True).click()
-    expect(page.get_by_role("heading", name="Account & Security", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Account", level=1)).to_be_visible()
 
     held[1].fulfill(json=listed)
     go(page, "#/")

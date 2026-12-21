@@ -169,7 +169,7 @@ export function BackupsScreen() {
       return;
     }
     say(msg);
-    const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
+    const hasOpenDialog = Boolean(document.querySelector('dialog[open]:not(.settings-modal)'));
     if (hasOpenDialog) {
       pendingFocusRefusalRef.current = true;
     } else {

@@ -144,7 +144,7 @@ def test_phone_navigation_keeps_each_destination_readable(downstream, tmp_path, 
     server = downstream(with_radarr(tmp_path) if movies else configured(tmp_path))
     server.log_in(page)
     ask_audio()
-    page.goto(f"{server.url}/#/settings")
+    page.goto(f"{server.url}/#/series")
     page.evaluate("size => document.documentElement.style.fontSize = size + '%'", size)
     for width in (320, 390, 430, 800):
         page.set_viewport_size({"width": width, "height": 640})
@@ -172,17 +172,22 @@ def test_phone_navigation_keeps_each_destination_readable(downstream, tmp_path, 
             }""")
             assert lines == 1, (width, name)
         if not wide(page):
-            last = page.get_by_role("main").get_by_role("link", name=re.compile(r"^Statistics\b"))
+            last = page.get_by_role("navigation", name="Settings sections").get_by_role(
+                "link", name=re.compile(r"^Statistics\b")
+            )
             last.evaluate("el => el.scrollIntoView({block: 'end'})")
-            box = last.bounding_box()
-            assert box["y"] + box["height"] <= nav(page).bounding_box()["y"], width
+            box, panel = last.bounding_box(), page.get_by_role("dialog", name="Settings").bounding_box()
+            assert box["y"] + box["height"] <= panel["y"] + panel["height"], width
+        page.get_by_role("button", name="Close settings").tap()
+        expect(page.get_by_role("dialog", name="Settings")).to_be_hidden()
 
 
 def test_visible_sidebar_links_keep_their_position_independently_of_the_screen(downstream, tmp_path, page: Page):
     page.set_viewport_size({"width": 1280, "height": 240})
     server = downstream(with_radarr(tmp_path))
     server.log_in(page)
-    page.goto(f"{server.url}/#/settings")
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator('[data-item-key="900001"]')).to_be_visible()
     expect(place(page, "Home")).to_be_visible()
     sidebar, content = nav(page), page.locator(".scroll")
     content.evaluate("el => el.scrollTop = el.scrollHeight")
@@ -202,6 +207,8 @@ def test_visible_sidebar_links_keep_their_position_independently_of_the_screen(d
     assert sidebar.evaluate("el => el.scrollTop") == offset
     expect(settings).to_be_in_viewport(ratio=1)
 
+    page.get_by_role("button", name="Close settings").click()
+    expect(settings).to_be_focused()
     downloads = place(page, "Downloads")
     expect(downloads).to_be_in_viewport(ratio=1)
     downloads.press("Enter")
@@ -247,7 +254,7 @@ def test_sidebar_keeps_the_current_place_visible_across_resizes_and_phone_tabs(d
     settings = place(page, "Settings")
     settings.click()
     expect(settings).to_have_attribute("aria-current", "page")
-    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_visible()
     page.set_viewport_size({"width": 1280, "height": 480})
     expect(settings).to_have_attribute("aria-current", "page")
     expect(settings).to_be_in_viewport(ratio=1)
@@ -278,7 +285,9 @@ def test_the_navigation_counts_what_waits_on_you(downstream, tmp_path, screen):
     expect(place(screen, "Settings")).to_have_accessible_name("Settings, 1 needs you")
     expect(screen.get_by_role("button", name="Notifications, 1 unread")).to_be_visible()
 
-    screen.get_by_role("main").get_by_role("link", name=re.compile(r"^Services\b")).click()
+    screen.get_by_role("navigation", name="Settings sections").get_by_role(
+        "link", name=re.compile(r"^Services\b")
+    ).click()
     expect(screen.get_by_role("heading", name="Services", exact=True)).to_be_visible()
     expect(place(screen, "Settings")).to_have_accessible_name("Settings")
     expect(place(screen, "Settings").locator(".dot")).to_have_count(0)
@@ -337,7 +346,7 @@ def test_the_counts_show_on_a_screen_opened_straight(downstream, tmp_path, scree
     }
     screen.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
     screen.goto(f"{server.url}/#/settings")
-    expect(screen.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Display", exact=True)).to_be_visible()
     expect(place(screen, "Settings")).to_have_accessible_name("Settings, 1 needs you")
 
 
@@ -356,7 +365,7 @@ def test_a_count_asked_for_while_one_is_out_is_asked_again(downstream, tmp_path,
     screen.goto(f"{server.url}/#/series")
     expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     place(screen, "Settings").click()  # asks again while the first is out
-    expect(screen.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Display", exact=True)).to_be_visible()
     screen.wait_for_timeout(300)  # the run stream's first message has asked too
     seen[0].fulfill(json={**counts, "audio_questions": 1})  # as it was when first asked
     expect(place(screen, "Settings")).to_have_accessible_name("Settings, 2 need you")
@@ -520,7 +529,9 @@ def test_a_count_answered_after_signing_out_leaves_the_counts_to_the_next_sign_i
     screen.goto(f"{server.url}/#/series")
     expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     place(screen, "Settings").click()  # asks again once the first is answered
-    screen.get_by_role("main").get_by_role("link", name=re.compile(r"^Account\b")).click()
+    screen.get_by_role("navigation", name="Settings sections").get_by_role(
+        "link", name=re.compile(r"^Account\b")
+    ).click()
     screen.get_by_role("main").get_by_role("button", name="Sign Out", exact=True).click()
     screen.get_by_role("alertdialog", name="Sign out of this browser?").get_by_role(
         "button", name="Sign out", exact=True
@@ -529,7 +540,7 @@ def test_a_count_answered_after_signing_out_leaves_the_counts_to_the_next_sign_i
     held[0].fulfill(json={"running": 0, "queued": 0, "approvals": [], "audio_questions": 0})
     screen.get_by_label("Password").fill(PASSWORD)
     screen.get_by_role("button", name="Sign in", exact=True).click()
-    expect(screen.get_by_role("heading", name="Account & Security", exact=True)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Account", level=1)).to_be_visible()
     until(
         screen,
         lambda: "counts" in asked[max(i for i, name in enumerate(asked) if name == "login") :],
@@ -562,7 +573,7 @@ def test_a_screens_fresh_sign_ins_outlast_an_older_state(downstream, tmp_path, s
     expect(screen.locator('[data-item-key="900001"]')).to_be_visible()  # else its answer serves the next visit
     hold.append(True)
     place(screen, "Settings").click()
-    place(screen, "Library").click()  # its state, held
+    screen.get_by_role("button", name="Close settings").click()  # back to Library, its state held
     until(screen, lambda: held)
     go(screen, "#/services")
     expect(screen.get_by_role("heading", name="Services", exact=True)).to_be_visible()
@@ -630,10 +641,9 @@ def test_a_phone_reaches_the_places_inside_each_section(downstream, tmp_path, sc
         expect(screen.get_by_role("heading", name="Upgrades", level=1)).to_be_visible()
         expect(nav(screen).locator('[aria-current="page"]')).to_have_accessible_name("Downloads")
 
-    place(screen, "Settings").click()  # alphabetical 15-item Settings hub on phone and desktop
-    main = screen.get_by_role("main")
-    hub_links = main.locator(".settings > .group > a.cell")
-    expect(hub_links).to_have_count(15)
+    place(screen, "Settings").click()
+    main = screen.get_by_role("navigation", name="Settings sections")
+    expect(main.get_by_role("link")).to_have_count(15)
     expect(main.get_by_role("link", name=re.compile(r"^Languages\b")).get_by_text("1", exact=True)).to_be_visible()
 
     main.get_by_role("link", name=re.compile(r"^Services\b")).click()
@@ -641,23 +651,20 @@ def test_a_phone_reaches_the_places_inside_each_section(downstream, tmp_path, sc
     devices = screen.get_by_role("navigation", name="More services").get_by_role("link", name="Devices")
     expect(devices).to_be_hidden() if wide(screen) else expect(devices).to_have_attribute("href", "#/services/devices")
 
-    place(screen, "Settings").click()
     for part, name, href, shows in [
         ("Connections", "Tools and Log", "downloader", ""),
         ("Automation", "Notifications", "notifications", ""),
         ("Maintenance", "Automatic Backups", "backups", "Every 1 Day"),
     ]:
         main.get_by_role("link", name=re.compile(rf"^{part}\b")).click()
-        row = main.get_by_role("link", name=re.compile(rf"^{name}\b"))
+        row = screen.get_by_role("main").get_by_role("link", name=re.compile(rf"^{name}\b"))
         expect(row).to_have_attribute("href", f"#/settings/{href}")
         expect(row).to_have_text(re.compile(rf"^\s*{name}\s*{shows}\s*$"))
         screen.locator("main").evaluate("m => Promise.all(m.getAnimations().map(a => a.finished))")
         assert_accessible(screen)
-        main.get_by_role("link", name="Settings", exact=True).click()
     main.get_by_role("link", name=re.compile(r"^Audio preferences\b")).click()
-    expect(screen.get_by_role("heading", name="Audio", level=1)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Audio preferences", level=1)).to_be_visible()
     expect(nav(screen).locator('[aria-current="page"]')).to_have_accessible_name("Settings, 1 needs you")
-    place(screen, "Settings").click()
     main.get_by_role("link", name=re.compile(r"^Download Profiles\b")).click()
     expect(screen.get_by_role("heading", name="Download Profiles", level=1)).to_be_visible()
     expect(nav(screen).locator('[aria-current="page"]')).to_have_accessible_name("Settings, 1 needs you")

@@ -178,7 +178,7 @@ def test_screen_and_navigation_cases_have_observable_goals(manifest):
     transitions = manifest["transitions"]
     for source, target in (
         ("AppShell.tsx", "/series"),
-        ("SettingsScreen.tsx", "/settings/account"),
+        ("SettingsModal.tsx", "/settings/account"),
         ("CommandPalette.tsx", "/schedule"),
         ("HomeScreen.tsx", "/services/devices"),
     ):
