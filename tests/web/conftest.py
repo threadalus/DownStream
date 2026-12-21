@@ -15,7 +15,15 @@ DATA = tempfile.TemporaryDirectory(prefix="downstream-tests-")
 atexit.register(DATA.cleanup)  # removed when the run ends, without the ResourceWarning of an implicit cleanup
 os.environ["DOWNSTREAM_DATA"] = DATA.name
 
-from downstream.migration import DEPRECATED_ENV_VARS, LEGACY_ENV_ALIASES
+import downstream.downloader.core.config as _core_config
+from downstream.downloader.core.utils import user_paths
+from downstream.migration import DEPRECATED_ENV_VARS, LEGACY_ENV_ALIASES, resolve_env
+
+# DOWNSTREAM_CONFIG_DIR is also a setting, popped below: without it the downloader keeps the temporary config folder
+# that the repository's conftest.py imported it with, not this user's real one.
+_core_config.get_user_config_dir = lambda: (
+    user_paths.get_user_config_dir() if resolve_env("DOWNSTREAM_CONFIG_DIR") else user_paths.USER_CONFIG_DIR
+)
 
 # The settings the app reads from the environment (sync.SETTINGS_FROM_ENV, TZ aside): exported in the shell, they would
 # send the tests to a real Sonarr or downloader (#581). A test that needs one sets it itself.
@@ -34,7 +42,8 @@ for name in (
     "SONARR_API_KEY",
     "SONARR_DOWNLOADS",
 ):
-    os.environ.pop(name, None)
+    if name != "DOWNSTREAM_DATA_DIR":  # the repository's conftest.py points it at a temporary folder
+        os.environ.pop(name, None)
 
 
 @pytest.fixture(autouse=True)

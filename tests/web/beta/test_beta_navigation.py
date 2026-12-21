@@ -1133,6 +1133,125 @@ def test_back_from_an_episode_shows_it_in_a_window_of_another_size(downstream, t
     expect(screen.locator('[data-ep-link="1028"]')).to_be_in_viewport(ratio=1)
 
 
+def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream, tmp_path, screen):
+    server = downstream(with_radarr(tmp_path))
+    airing(server.sonarr, 1, 6, 1)
+    airing(server.sonarr, 1, 7, -1)
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/movies")
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    calendar = []
+    missing = []
+    screen.on("response", lambda r: calendar.append(r.status) if "/api/calendar" in r.url else None)
+    screen.on("request", lambda r: missing.append(r) if r.url.endswith("/api/missing") else None)
+
+    for _ in range(2):
+        screen.get_by_role("button", name="Search everything").click()
+        expect(search).to_be_focused()
+        search.fill("Harbor Lights")
+        for number in (3, 6, 7):
+            episode = dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')
+            expect(episode).to_have_count(1)
+            expect(episode).to_contain_text(f"Harbor Lights · S01E0{number}")
+        overlap = dialog.locator('a[href="#/series/900001/episodes/1007"]')
+        expect(overlap.get_by_role("img", name="Apple TV+")).to_be_visible()
+        for number in (3, 6):
+            for term in (f"S01E0{number}", f"Episode {number}"):
+                search.fill(term)
+                expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
+                expect(overlap).to_have_count(0)
+        expect(dialog.get_by_role("status")).to_have_count(0)
+        screen.evaluate("window.dispatchEvent(new Event('visibilitychange'))")
+        redrawn(screen)
+        dialog.get_by_role("button", name="Close").click()
+    assert calendar == [200]
+    assert len(missing) == 2
+
+
+@pytest.mark.parametrize("source", ["calendar", "missing", "movies", "incomplete"])
+def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp_path, page, source):
+    server = downstream(with_radarr(tmp_path))
+    server.sonarr.radarr = [FILM]
+    airing(server.sonarr, 1, 6, 1)
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads/stats")
+    if source == "incomplete":
+        page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}))
+    else:
+        page.route(
+            re.compile(rf"/api/{source}(\?.*)?$"),
+            lambda route: route.fulfill(
+                status=502, content_type="text/plain", body="DownStream could not load the list."
+            ),
+        )
+    page.get_by_role("button", name="Search everything").click()
+    dialog = page.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    search.fill("Harbor")
+    expect(dialog.locator('a[href="#/series/900001"]')).to_be_visible()
+    if source != "movies":
+        expect(dialog.get_by_role("link", name=re.compile("The Long Harbor"))).to_be_visible()
+    warning = dialog.get_by_role("status")
+    expect(warning).to_contain_text("Results are incomplete")
+    expect(warning).to_contain_text("Sonarr" if source == "incomplete" else "DownStream could not load the list.")
+    number = 3 if source == "calendar" else 6
+    search.fill(f"Episode {number}")
+    expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
+    expect(dialog.locator('a[href="#/series/900001"]')).to_have_count(0)
+
+
+def test_search_reports_each_failure_once(downstream, tmp_path, page):
+    server = downstream(with_radarr(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads/stats")
+    sonarr = "Sonarr did not answer. Check that it is running, then try again."
+    page.route(
+        re.compile(r"/api/(calendar|missing)(\?.*)?$"),
+        lambda route: route.fulfill(status=502, content_type="text/plain", body=sonarr),
+    )
+    movies = hold(page, "/api/movies")
+    with page.expect_response("**/api/missing"), page.expect_response("**/api/calendar?*"):
+        page.get_by_role("button", name="Search everything").click()
+    warning = page.get_by_role("dialog", name="Search everything").get_by_role("status")
+    expect(warning).to_contain_text(sonarr)
+    until(page, lambda: movies)
+    movies.pop().fulfill(status=502, content_type="text/plain", body="Radarr did not answer.")
+    expect(warning).to_contain_text("Radarr did not answer.")
+    assert warning.inner_text().count(sonarr) == 1
+
+
+def test_reopening_search_keeps_missing_episodes_if_the_refresh_fails(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series")
+    opener = page.get_by_role("button", name="Search everything")
+    dialog = page.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    episode = dialog.locator('a[href="#/series/900001/episodes/1003"]')
+    opener.click()
+    expect(search).to_be_focused()
+    search.fill("S01E03")
+    expect(episode).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    page.route("**/api/missing", lambda route: route.fulfill(status=502))
+    opener.click()
+    expect(search).to_be_focused()
+    search.fill("S01E03")
+    expect(dialog.get_by_role("status")).to_contain_text("Results are incomplete")
+    expect(episode).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    pending = hold(page, "/api/missing")
+    opener.click()
+    expect(search).to_be_focused()
+    search.fill("S01E03")
+    until(page, lambda: pending)
+    expect(dialog.get_by_role("status")).to_have_count(0)
+    pending.pop().continue_()
+    expect(episode).to_be_visible()
+
+
 def found_episodes(*numbers: int) -> dict:
     """The answer Search everything finds episodes in, for these of Harbor Lights."""
     return {"items": [{"tvdbId": 900001, "episodeId": 1000 + n, "title": f"Harbor {n}"} for n in numbers]}
@@ -1155,6 +1274,26 @@ def missing_arrive(page: Page, held: list[Route], *numbers: int) -> None:
     answer_missing(page, *numbers)
     while held:
         held.pop().fulfill(json=found_episodes(*numbers))
+
+
+def test_a_late_title_change_keeps_the_episode_result_focused(downstream, tmp_path, screen):
+    server = downstream(configured(tmp_path))
+    airing(server.sonarr, 1, 15, -1)
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/series")
+    late = hold(screen, "/api/missing")
+    screen.get_by_role("button", name="Search everything").click()
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    search.fill("Harbor")
+    episode = dialog.locator('a[href="#/series/900001/episodes/1015"]')
+    expect(episode).to_contain_text("Episode 15")
+    episode.focus()
+    expect(episode).to_be_focused()
+    missing_arrive(screen, late, 15)
+    expect(episode).to_contain_text("Harbor 15")
+    expect(episode).to_be_focused()
 
 
 @pytest.mark.parametrize("kind", ["series", "ep"])
