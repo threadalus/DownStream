@@ -544,9 +544,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const present = useCallback(
     (data: SettingsWarmCache, keptDraft: SettingsDraft | null, completed?: SettingsSaveResult | null) => {
       const cfg = data.saved.config;
-      if (part) {
-        store.sectionLoaded(part, cfg, completed);
-      }
       const names = data.saved.service_names ?? {};
       const svcs = deriveServices(data.saved, names);
 
@@ -616,6 +613,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setHubDraft(null);
       hubDraftRef.current = null;
       const here = splitDraftForPart(keptDraft, part, true);
+      store.sectionLoaded(part, cfg, here, completed);
       const rest = splitDraftForPart(keptDraft, part, false);
       const nextFields = readPartFieldsFromSettings(part, cfg.settings, here?.fields);
       const nextRoutes =

@@ -1,5 +1,11 @@
 import { replaceEqualDeep } from '@tanstack/react-query';
-import { computeWorkerRoutes, type SettingsConfig, type SettingsDraft, type SettingsSaveResult } from './types';
+import {
+  computeWorkerRoutes,
+  type SettingsConfig,
+  type SettingsDraft,
+  type SettingsSaveResult,
+  type SettingsWrite,
+} from './types';
 
 function edits(draft: SettingsDraft): Map<string, unknown> {
   const fields = new Map(Object.entries(draft.fields));
@@ -54,11 +60,18 @@ function observed(draft: SettingsDraft, key: string): SettingsConfig {
   return draft.observed?.[key] ?? draft.baseConfig;
 }
 
-export function needsSaveResult(draft: SettingsDraft, sent: SettingsDraft): boolean {
-  const earlier = edits(sent);
-  return [...edits(draft).keys()].some(
-    (key) => earlier.has(key) && sameVersion(observed(draft, key), sent.baseConfig, unitOf(key)),
-  );
+export function carriedSaveKeys(
+  draft: SettingsDraft | null,
+  { sent, carried }: SettingsWrite,
+  loaded?: SettingsConfig,
+): ReadonlySet<string> {
+  if (!draft) {
+    return new Set();
+  }
+  const earlier = carried ?? edits(sent);
+  return new Set([...edits(draft).keys()].filter((key) =>
+    earlier.has(key) && sameVersion(loaded ?? observed(draft, key), sent.baseConfig, unitOf(key)),
+  ));
 }
 
 export function combineDrafts(older: SettingsDraft | null, local: SettingsDraft): SettingsDraft {
@@ -83,6 +96,8 @@ export function chooseSaveBase(
   previous: SettingsSaveResult | null,
 ): SettingsConfig | null {
   const confirmed = new Set<Unit>();
+  const carried = previous?.carried;
+  const sent = carried && edits(previous.sent);
   if (previous && !('workers' in draft.fields)) {
     for (const unit of ['settings', 'service_defaults'] as const) {
       if (onlyOurChanges(previous, unit)) {
@@ -93,7 +108,8 @@ export function chooseSaveBase(
   const origins = [...edits(draft)].map(([key, typed]) => {
     const unit = unitOf(key);
     const seen = observed(draft, key);
-    const follows = previous && sameVersion(seen, previous.sent.baseConfig, unit);
+    const fresh = sent?.has(key) && !carried?.has(key);
+    const follows = previous && !fresh && sameVersion(seen, previous.sent.baseConfig, unit);
     const from = follows && confirmed.has(unit) ? previous.saved : seen;
     return { key, unit, typed, seen, from, follows };
   });

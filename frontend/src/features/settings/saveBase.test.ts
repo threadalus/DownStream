@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
-import { carriedSaveKeys, chooseSaveBase, needsSaveResult } from './saveBase';
+import { carriedSaveKeys, chooseSaveBase } from './saveBase';
 import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
@@ -154,7 +154,7 @@ describe('waiting for a save that the draft depends on', () => {
     ['the worker route is still saving', clear, routed.sent, true],
     ['the server already shows the route', edit(route, {}, clear.routes), routed.sent, false],
   ] as const)('%s', (_, draft, earlier, wait) => {
-    expect(needsSaveResult(draft, earlier)).toBe(wait);
+    expect(carriedSaveKeys(draft, { sent: earlier }).size > 0).toBe(wait);
   });
 });
 
@@ -167,13 +167,15 @@ describe('reopening a section while a save is pending', () => {
     ['another route', edit(original, {}, { DSNP: 'us' }), original, routed.sent, []],
     ['an undo of the same route', clear, original, routed.sent, ['worker:ATVP']],
   ] as const)('%s', (_, kept, config, earlier, keys) => {
-    expect([...carriedSaveKeys(kept, config, earlier)]).toEqual(keys);
+    expect([...carriedSaveKeys(kept, { sent: earlier }, config)]).toEqual(keys);
   });
 
   it('keeps the fresh read for a newly edited field even when another sent field has a draft', () => {
     const earlier = edit(original, { ...sent.fields, sync_every_hours: 6 });
-    const carried = carriedSaveKeys(edit(original, sync), returned, earlier);
+    const carried = carriedSaveKeys(edit(original, sync), { sent: earlier }, returned);
     const previous = { sent: earlier, saved: snapshot(37, 6), carried };
+    expect(carriedSaveKeys(edit(returned, typed), previous).size).toBe(0);
+    expect(carriedSaveKeys(edit(returned, sync), previous).size).toBe(1);
     expect(chooseSaveBase(edit(returned, sync), previous)).toBe(previous.saved);
     expect(chooseSaveBase(edit(returned, typed), previous)).toBe(returned);
     expect(chooseSaveBase(edit(returned, { ...typed, ...sync }), previous)).toBe(returned);

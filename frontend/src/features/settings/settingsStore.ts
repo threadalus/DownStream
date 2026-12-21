@@ -1,6 +1,6 @@
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
-import { chooseSaveBase, combineDrafts, needsSaveResult, sameVersion } from './saveBase';
+import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
@@ -148,19 +148,22 @@ export class SettingsStore {
   completedSave(part?: SettingsPart): SettingsSaveResult | null {
     const pending = this.sectionSave;
     return pending?.saved && (!part || pending.part === part)
-      ? { sent: pending.sent, saved: pending.saved }
+      ? { ...pending, saved: pending.saved }
       : null;
   }
 
-  sectionLoaded(part: SettingsPart, config: SettingsConfig, completed?: SettingsSaveResult | null): void {
+  sectionLoaded(
+    part: SettingsPart,
+    config: SettingsConfig,
+    kept: SettingsDraft | null,
+    completed?: SettingsSaveResult | null,
+  ): void {
     const pending = this.sectionSave;
     if (!pending || pending.part !== part) {
       return;
     }
-    const { sent } = pending;
-    const sameFields = Object.keys(sent.fields).length && sameVersion(sent.baseConfig, config, 'settings');
-    const sameRoutes = Object.keys(sent.routes).length && sameVersion(sent.baseConfig, config, 'service_defaults');
-    if (sent === completed?.sent || (!sameFields && !sameRoutes)) {
+    pending.carried = carriedSaveKeys(kept, pending, config);
+    if (pending.sent === completed?.sent || !pending.carried.size) {
       this.sectionSave = null;
     }
   }
@@ -324,12 +327,12 @@ export class SettingsStore {
     const mineEra = this.era;
     const pending = this.sectionSave;
     let previous = this.completedSave();
-    if (pending && !previous && !('workers' in draft.fields) && needsSaveResult(draft, pending.sent)) {
+    if (pending && !previous && !('workers' in draft.fields) && carriedSaveKeys(draft, pending).size) {
       const result = await pending.result;
       if (!result || mineEra !== this.era) {
         return;
       }
-      previous = { sent: pending.sent, saved: result.saved };
+      previous = { ...pending, saved: result.saved };
     }
     const base = chooseSaveBase(draft, previous);
     if (!base) {
