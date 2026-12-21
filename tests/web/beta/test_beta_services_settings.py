@@ -538,6 +538,16 @@ def save_late_warning(page: Page):
     return held_one(page, held)
 
 
+def test_leaving_the_open_section_retries_the_current_form_after_a_failure(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = save_late_warning(page)
+    page.get_by_label("Late Warning (hours)").fill("38")
+    save_on_leaving_settings(page)
+    sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 38
+
+
 def edit_late_warning_during_save(page: Page):
     sent = save_late_warning(page)
     page.get_by_label("Late Warning (hours)").fill("38")
