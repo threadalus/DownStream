@@ -1616,7 +1616,17 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize(
     "cut",
-    ["last_move", "before_outcome", "queue_error", "before_card", "after_outcome", "missing_sidecar", "forgotten"],
+    [
+        "last_move",
+        "before_outcome",
+        "queue_error",
+        "before_card",
+        "after_outcome",
+        "missing_sidecar",
+        "forgotten",
+        "resume_before_card",
+        "resume_after_card",
+    ],
 )
 def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
     class Killed(BaseException):
@@ -1686,7 +1696,7 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
             raise jobs.JobStoreError("Failed to save queue")
 
         with monkeypatch.context() as patch, pytest.raises(Killed):
-            if cut == "last_move":
+            if cut in ("last_move", "resume_before_card", "resume_after_card"):
                 patch.setattr(sync, "_flush_publish", kill)
             elif cut == "queue_error":
                 patch.setattr(jobs.JobStore, "complete_child", queue_error)
@@ -1714,7 +1724,20 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
         monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
         web.resume_queue()
         resumed = store.get_job(batch)
-        if cut not in ("before_card", "after_outcome"):
+        if cut in ("resume_before_card", "resume_after_card"):
+            with monkeypatch.context() as patch, pytest.raises(Killed):
+                if cut == "resume_before_card":
+                    patch.setattr(sync.EpisodeRun, "save", saving)
+                else:
+                    patch.setattr(sync.EpisodeRun, "finish", saved)
+                sync.run_direct_child(resumed, resumed.children[0])
+            sync.COORDINATOR.active_runs.clear()
+            sync.COORDINATOR.active_run_cards.clear()
+            web.resume_queue()
+            page = web._paginated_runs(sync.COORDINATOR, limit=10, offset=0, outcome="all", run_id=None)
+            assert page["counts"]["all"] == page["counts"]["downloaded"] == 1, page["counts"]
+            assert page["items"][0]["id"] == starts[0].name
+        elif cut not in ("before_card", "after_outcome"):
             sync.run_direct_child(resumed, resumed.children[0])
         card = sync.list_run_cards()[0]
         assert len(starts) == 1
