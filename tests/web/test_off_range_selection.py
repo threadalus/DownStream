@@ -70,7 +70,9 @@ def downloaded_result(
     return result, ctx.params
 
 
-def off_review(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]]) -> tuple[list[dict], list]:
+def off_review(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]]
+) -> tuple[list[dict], list]:
     show = {"ladder": "off", "sources": [{"service": "NF", "title": "show"}]}
     episode = {"seasonNumber": 1, "episodeNumber": 1}
     request = {"service": "NF", "title_id": "show", "wanted": ["S01E01"]}
