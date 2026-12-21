@@ -1175,7 +1175,7 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
     server.sonarr.radarr = [FILM]
     airing(server.sonarr, 1, 6, 1)
     server.log_in(page)
-    page.goto(f"{server.url}/#/downloads/stats")
+    page.goto(f"{server.url}/#/downloads")
     if source == "incomplete":
         page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}))
     else:
@@ -1205,7 +1205,7 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
 def test_search_reports_each_failure_once(downstream, tmp_path, page):
     server = downstream(with_radarr(tmp_path))
     server.log_in(page)
-    page.goto(f"{server.url}/#/downloads/stats")
+    page.goto(f"{server.url}/#/downloads")
     sonarr = "Sonarr did not answer. Check that it is running, then try again."
     page.route(
         re.compile(r"/api/(calendar|missing)(\?.*)?$"),
