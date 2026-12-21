@@ -7492,6 +7492,22 @@ def _episode_rejection(
     return ""
 
 
+def _unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[dict]) -> str:
+    filters = {k: request[k] for k in _MANUAL_TRACK_YAML_KEYS | {"generate_dv"} if k in request}
+    tracks = [
+        {
+            kind: [
+                {**profiles.compact(t), "id": t.get("id"), "name": t.get("name"), "layers": t.get("layers")}
+                for t in part.get(kind) or []
+            ]
+            for kind in ("video", "audio", "subtitles")
+        }
+        for part in parts
+    ]
+    evidence = [sources.listing_key(page), request["wanted"], ladder, filters, tracks]
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
 def _probe_and_rank_episode_sources(
     show: dict,
     ep: dict,
@@ -7572,6 +7588,7 @@ def _probe_and_rank_episode_sources(
         else:
             ep_code = service_episode(page, ep["seasonNumber"], ep["episodeNumber"])
         if not ep_code:
+            absent_services.append(page["service"])
             continue
         orig_ep_code = ep_code
         if (
@@ -7752,6 +7769,14 @@ def _probe_and_rank_episode_sources(
         if page.get("_selection") and (not track or series_ladder and not step):
             probe_errors.append((page, ep_code, ValueError("No acceptable video")))
             continue
+        review = decision
+        if manual and not decision:
+            review = {
+                "service": page["service"],
+                "scored": False,
+                "video": profiles.compact(track) if track else None,
+                "stamp": _unscored_stamp(page, req, src_ladder, parts),
+            }
         candidates.append(
             {
                 "service": page["service"],
@@ -7768,6 +7793,7 @@ def _probe_and_rank_episode_sources(
                 ),
                 "cached_parts": parts,
                 **({"decision": decision} if decision else {}),
+                **({"review": review} if manual else {}),
                 "step": step,
                 "ladder_step": step,
                 "track": track,
@@ -11590,13 +11616,6 @@ def _run_episodes_in_context(
                             request["output_dir"] = seen_by_worker(backend_name, out, coord)
                         if profile:  # a fallback profile, its login refused with the series' own
                             request["profile"] = profile
-                        if stamps := (extra or {}).get("profile_stamps"):
-                            reviewed = stamps.get(str(ep["id"]))
-                            if isinstance(reviewed, (list, tuple)):
-                                reviewed = use.get("_profile_stamp") or reviewed[0]
-                            use = {**use, "_profile_stamp": reviewed}
-                            if use["_profile_stamp"] and "profile" not in (ladder_of(use, config) or {}):
-                                raise ValueError("Profile changed. Review this download again.")
                         listing = listed_once(
                             use,
                             config,
@@ -11604,6 +11623,14 @@ def _run_episodes_in_context(
                             active_engine,
                             cached=cached_parts if not profile else None,
                         )  # one sign-in for both checks
+                        if reviewed := ((extra or {}).get("profile_stamps") or {}).get(str(ep["id"])):
+                            if isinstance(reviewed, (list, tuple)):
+                                reviewed = use.get("_profile_stamp") or reviewed[0]
+                            ladder = ladder_of(use, config)
+                            if ladder and "profile" in ladder:
+                                use = {**use, "_profile_stamp": reviewed}
+                            elif _unscored_stamp(use, request, ladder, listing()) != reviewed:
+                                raise ValueError("Selected tracks changed. Review this download again.")
                         if any(wanted_langs.values()):
                             tracks = tracks_on_service(use, config, request, active_engine, listing=listing)
                             if ladder_of(use, config) and (tracks is None or missing_language(tracks, wanted_langs)):
@@ -11868,20 +11895,20 @@ def _run_episodes_in_context(
                         if isinstance(stamp, (list, tuple)):
                             if (
                                 ranked_candidates
-                                and (ranked_candidates[0].get("decision") or {}).get("stamp") != stamp[0]
+                                and (ranked_candidates[0].get("review") or {}).get("stamp") != stamp[0]
                             ):
                                 ranked_candidates = []
                             ranked_candidates = [
-                                c for c in ranked_candidates if (c.get("decision") or {}).get("stamp") in stamp
+                                c for c in ranked_candidates if (c.get("review") or {}).get("stamp") in stamp
                             ]
                             for candidate in ranked_candidates:
                                 candidate["show"] = {
                                     **candidate["show"],
-                                    "_profile_stamp": candidate["decision"]["stamp"],
+                                    "_profile_stamp": candidate["review"]["stamp"],
                                 }
                         else:
                             ranked_candidates = [
-                                c for c in ranked_candidates if (c.get("decision") or {}).get("stamp") == stamp
+                                c for c in ranked_candidates if (c.get("review") or {}).get("stamp") == stamp
                             ]
                         if not ranked_candidates:
                             probe_errors.append(

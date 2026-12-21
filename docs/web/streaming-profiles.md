@@ -45,7 +45,9 @@ Stereo loses 200 points.
 
 Season results are estimates based on sampled tracks. Check the individual episode or movie for the actual
 selection, score breakdown, rejected services and available alternatives. An unknown score means a fact was
-missing. DownStream checks the reviewed tracks again before queuing. If the recommendation changes, review it again.
+missing. If a service uses an existing quality ladder or Off, its eligible listings appear as **Not scored**.
+You can download them, but they cannot qualify for a streaming profile upgrade.
+DownStream checks the reviewed tracks again before queuing. If the recommendation changes, review it again.
 Automatic can try other reviewed streams if a download fails. Choosing a specific listing limits the download
 to that listing. If Radarr replaces a movie after your search, search again to review the new file.
 

@@ -3146,15 +3146,18 @@ def profile_episode(
     )
     matches = []
     for candidate in ranked:
-        if decision := candidate.get("decision"):
-            if show.get("_selection"):
-                decision["listing_id"] = sources.listing_id(candidate["show"])
-            if file is not None:
-                ladder = candidate["ladder"]
-                decision["ladder"] = ladder["name"]
-                current = stream_profiles.disk(ladder, file)
-                decision["comparison"] = stream_profiles.compare(ladder, current, decision)
-            matches.append(decision)
+        choice = candidate.get("review")
+        if not choice:
+            errors.append((candidate["show"], candidate["service_sxxeyy"], ValueError("Cannot verify remote tracks")))
+            continue
+        if show.get("_selection"):
+            choice["listing_id"] = sources.listing_id(candidate["show"])
+        if file is not None and candidate.get("decision"):
+            ladder = candidate["ladder"]
+            choice["ladder"] = ladder["name"]
+            current = stream_profiles.disk(ladder, file)
+            choice["comparison"] = stream_profiles.compare(ladder, current, choice)
+        matches.append(choice)
     return {
         "id": ep["id"],
         "code": f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}",
@@ -3215,7 +3218,9 @@ def profile_episodes(
                 eligible = []
                 for choice in report["matches"]:
                     comparison = choice.get("comparison", {})
-                    if comparison.get("upgrade"):
+                    if choice.get("scored") is False:
+                        report["failures"].append({"service": choice["service"], "reason": "Not scored"})
+                    elif comparison.get("upgrade"):
                         eligible.append(choice)
                     else:
                         report["failures"].append(
@@ -14673,7 +14678,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                     show, {**e, "series": serie}, config, sonarr_sync.current_coordinator(), file=e["episodeFile"]
                 )
                 item = None
-                if decision := next((d for d in report["matches"] if d["comparison"]["upgrade"]), None):
+                if decision := next((d for d in report["matches"] if d.get("comparison", {}).get("upgrade")), None):
                     comparison = decision["comparison"]
                     item = upgrade_item(
                         serie,
