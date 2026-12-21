@@ -385,7 +385,8 @@ def test_failed_completion_sync_and_failed_pending_write_leave_the_original_safe
     assert not marker.exists() and not journal.exists()
 
 
-def test_activity_save_error_after_queue_completion_is_repaired_on_startup(adopted, monkeypatch):
+@pytest.mark.parametrize("restart", [True, False])
+def test_activity_save_error_after_queue_completion_is_repaired(adopted, monkeypatch, restart):
     sync, job, stage, out, marker = adopted
     save = sync.EpisodeRun.save
 
@@ -399,8 +400,17 @@ def test_activity_save_error_after_queue_completion_is_repaired_on_startup(adopt
     sync.run_direct_child(job, job.children[0])
     assert sync.job_store().get_job(job.id).state == "completed"
     assert sync.list_run_cards()[0]["outcome"] != "failed"
-    sync.settle_publish_journals(sync.job_store().load(), sync.COORDINATOR)
-    assert sync.list_run_cards()[0]["outcome"] == "downloaded"
+    publisher = sync.list_run_cards()[0]["id"]
+    if restart:
+        sync.settle_publish_journals(sync.job_store().load(), sync.COORDINATOR)
+    else:
+        other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=job.children[0])
+        try:
+            with sync._reserved_publish_destinations(other, out, {out / FILES[0]}):
+                assert sync.read_run_card(publisher)["outcome"] == "downloaded"
+        finally:
+            other.finish("failed")
+    assert sync.read_run_card(publisher)["outcome"] == "downloaded"
     assert not stage.exists() and not marker.exists()
 
 
