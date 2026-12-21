@@ -757,7 +757,7 @@ def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path,
     page.goto(f"{server.url}/#/")
     if incomplete:
         page.route(
-            re.compile(r"/api/(calendar|missing|movies)(?:\\?.*)?$"),
+            re.compile(r"/api/(calendar|missing|movies)(?:\?.*)?$"),
             lambda route: route.fulfill(status=502, body="Unavailable"),
         )
 
