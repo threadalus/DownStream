@@ -1730,6 +1730,9 @@ class JobCoordinator:
             waiting = [card for card in cards if card.get("unconfirmed_job")]
             if not waiting:
                 return any(card.get("batch") == batch and card.get("stop_pending") for card in self.waiting.values())
+            if not self.is_paused(batch):
+                self.job_store().set_job_paused(batch, True)
+                self.paused_jobs.add(batch)
             worker = self.running_jobs.get(batch)
             audio = self.audio_passes.get(batch)
             if worker and worker is not self._chains.get(batch) and (audio is None or audio.marker is not worker):
