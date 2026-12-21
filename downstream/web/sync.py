@@ -10041,14 +10041,13 @@ def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -
     if not child.attempt_job_id:
         return None
     for journal in (coord.runs_dir() / "publish-journals").glob("*.json"):
-        try:
+        with contextlib.suppress(OSError):
             entries = read_json(journal, [], strict=True, invalid_raises=True)
             card = _publish_card(journal, coord, entries)
-        except OSError:
-            continue
-        if not card or card.get("id") in coord.active_runs:
-            continue
-        if (card.get("batch"), card.get("childId"), card.get("job_id")) == (batch, child.id, child.attempt_job_id):
+            if not card or card.get("id") in coord.active_runs:
+                continue
+            if (card.get("batch"), card.get("childId"), card.get("job_id")) != (batch, child.id, child.attempt_job_id):
+                continue
             staging = _staging_root(coord) / journal.stem
             if _settle_publish_journal(staging, coord, action="probe"):
                 return staging, card
@@ -10182,10 +10181,12 @@ def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: 
             for inactive in pending:
                 try:
                     inactive.settle(coord, locked=folders)
-                except OSError as exc:
+                except (JobFailed, OSError) as exc:
                     if inactive.journal.exists():
                         blocked = (
-                            Path(exc.filename).name if exc.filename else ", ".join(sorted(p.name for p in destinations))
+                            Path(exc.filename).name
+                            if isinstance(exc, OSError) and exc.filename
+                            else ", ".join(sorted(p.name for p in destinations))
                         )
                         raise JobFailed(
                             f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
