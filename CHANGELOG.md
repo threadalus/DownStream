@@ -6,6 +6,36 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.20] - 2026-12-21
+
+### Security
+
+- Remote sessions stopped sending the server's sign-in data, track secrets and cache files to the client when a service borrowed the server's device after the session had started. (#671)
+
+### Fixed
+
+- Fixed Season Plan showing no winner when streaming profiles were set only on individual sources or services. (#675)
+- Fixed the sign-in page not loading in a browser that held a damaged session cookie. DownStream now treats that cookie as signed out. (#687)
+- Signing out no longer reported success when DownStream couldn't read its sign-in settings. It now says the sign-out wasn't saved. (#687)
+- List and search requests to a remote-only server now return all their updated sign-in files, and leave none behind on the server, when the cache folder is changed while they run. (#688)
+- Removing an API key now deletes its saved sign-in files from every cache folder the server can read. A folder it can't read is named in a warning in the log. (#688)
+- An API key that is added back while the server is still cleaning up after its removal now keeps the files not yet deleted. (#688)
+- Fixed episodes being marked as not on the service when the sign-in had expired, the service was blocked in your region or it was down. DownStream now reports the real reason. (#697)
+- Fixed the check for better versions losing what it had found earlier when a service couldn't be reached. It now keeps the find and checks again later. (#697)
+- Fixed a finished batch blocking a server's download queue until a restart, after the job store couldn't be read or while an audio question waited for an answer. (#698)
+- Fixed movies going back to an old status when Home or Search everything was slow to load. (#704)
+- Fixed Languages leaving keyboard focus on the button when a download or watch request first failed, and screen readers reading the message twice. (#705)
+- Fixed Languages counting and sending episodes that were already being watched. (#705)
+- Fixed Languages sending an answer about an episode's audio twice after a quick second click, and briefly showing a watched episode as not watched. (#705)
+- Stan Sign In no longer held up session renewals and heartbeats in other downloads while it checked your saved session. (#709)
+- Settings, Quality loaded the poster of every managed series as soon as it opened. Posters now load as you scroll near them. (#720)
+- A new screen took clicks, taps and scrolling as soon as it appeared. Before, it ignored them for about 300 ms after you changed screens. (#726)
+- Select All on a series with a very long episode list no longer froze Safari for several seconds. (#730)
+- Series pages no longer showed a season's old quality after its profile, proxy, CDM, remote or service options changed, or after the season left a service or moved to a remote server. (#731)
+- A season whose best service was down got its quality back within an hour of the service's return, not at the next weekly check. (#731)
+- Long episode lists responded faster when you opened them or ticked a box. (#732)
+- Preserve listing clicks and focus while availability data refreshes. (#775)
+
 ## [2.0.19] - 2026-12-20
 
 ### Fixed
