@@ -566,11 +566,41 @@ def test_an_import_error_keeps_its_text_for_an_ordinary_repo(base):
             "raise ImportError(r'cannot import helper (C:\\private\\example.py)')",
             "ImportError: cannot import helper (example.py)",
         ),
+        (
+            r"raise ImportError(r'cannot import helper (C:\private data\example.py) or (/srv/private/helper.py)')",
+            "ImportError: cannot import helper (example.py) or (helper.py)",
+        ),
         ("raise ValueError('Expected JSON / YAML configuration')", "ValueError: Expected JSON / YAML configuration"),
         ("from pathlib import MissingBetaHelper", "ImportError: cannot import name 'MissingBetaHelper' from 'pathlib'"),
         (
             """raise ValueError("cannot read '/srv/private data/example.json'")""",
             "ValueError: cannot read 'example.json'",
+        ),
+        (
+            """raise ValueError('cannot read "/srv/private data/example.json" or "/srv/private/other.json"')""",
+            'ValueError: cannot read "example.json" or "other.json"',
+        ),
+        (
+            "raise ValueError('cannot read /srv/private data/example.json now')",
+            "ValueError: cannot read example.json now",
+        ),
+        (
+            r"raise ValueError(r'C:\Users\First Last\AppData\Roaming\downstream\site.json')",
+            "ValueError: site.json",
+        ),
+        (
+            "raise ValueError('/Users/x/Library/Application Support/downstream/keys/site.json')",
+            "ValueError: site.json",
+        ),
+        (
+            """raise ValueError("cannot read '~/vault dir/keys/config.yaml'")""",
+            "ValueError: cannot read 'config.yaml'",
+        ),
+        ("""raise ValueError("expected '/'")""", "ValueError: expected '/'"),
+        ("""raise TypeError("for /: 'str' and 'int'")""", "TypeError: for /: 'str' and 'int'"),
+        (
+            "raise ValueError('cannot read /srv/private data/file.json from https://user:madeup@example.com')",
+            "ValueError: cannot read file.json from https://***@example.com",
         ),
         (
             "raise ValueError('https://user:madeup@example.com/file?token=hiddenvalue')",
