@@ -1412,6 +1412,33 @@ def test_a_new_search_keeps_the_episode_selected_on_the_series_page(downstream, 
     expect(episode).to_be_focused()
 
 
+def test_back_from_the_series_reopens_the_previous_search_after_the_latest_one(
+    downstream, tmp_path, screen, monkeypatch
+):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    first_top = open_from_search(screen, "series")
+
+    screen.get_by_role("button", name="Search everything").click()
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    search.fill("Harbor 15")
+    episode = dialog.locator('a[href="#/series/900001/episodes/1015"]')
+    episode.click()
+    expect(screen.get_by_role("heading", name="Episode 15", exact=True)).to_be_visible()
+
+    back(screen, "Back to Harbor Lights")
+    expect(screen).to_have_url(re.compile(r"#/series/900001$"))
+    expect(search).to_have_value("Harbor 15")
+    expect(episode).to_be_focused()
+    screen.keyboard.press("Escape")
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/$"))
+    expect_search_restored(screen, "series", first_top)
+
+
 def test_back_from_an_episode_reopened_on_its_series_returns_there_before_search(
     downstream, tmp_path, screen, monkeypatch
 ):
