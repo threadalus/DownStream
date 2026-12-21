@@ -383,7 +383,7 @@ def test_retry_after_failed_rollback(env, monkeypatch, policy, still_full):
         retry.finish("failed" if still_full else "downloaded")
 
 
-@pytest.mark.parametrize("policy", ["refuse", "replace"])
+@pytest.mark.parametrize("policy", ["refuse", "replace", "skip"])
 def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch, policy):
     sync, run, stage, out = env
     with monkeypatch.context() as patch:
@@ -397,8 +397,12 @@ def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch, policy):
     fresh.mkdir()
     (fresh / FILES[0]).write_text("other")
     try:
-        with pytest.raises(sync.JobFailed, match="movie[.]mkv"):
-            _publish(sync, other, fresh, out, policy)
+        if policy == "skip":
+            assert _publish(sync, other, fresh, out, policy) == ("kept", [])
+            assert other.card["skipped_files"] == [str(out / FILES[0])]
+        else:
+            with pytest.raises(sync.JobFailed, match="movie[.]mkv"):
+                _publish(sync, other, fresh, out, policy)
         assert (_contents(out), _contents(stage), journal.read_bytes()) == before
     finally:
         other.finish("failed")
