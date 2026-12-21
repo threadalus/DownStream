@@ -9,6 +9,8 @@ import json
 import os
 import shutil
 import stat
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -408,7 +410,7 @@ def test_retry_after_failed_rollback(env, monkeypatch, policy, still_full):
         retry.finish("failed" if still_full else "downloaded")
 
 
-@pytest.mark.parametrize("policy", ["refuse", "replace", "skip"])
+@pytest.mark.parametrize("policy", ["refuse", "replace", "skip", "keep_both"])
 def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch, policy):
     sync, run, stage, out = env
     with monkeypatch.context() as patch:
@@ -425,12 +427,136 @@ def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch, policy):
         if policy == "skip":
             assert _publish(sync, other, fresh, out, policy) == ("kept", [])
             assert other.card["skipped_files"] == [str(out / FILES[0])]
+        elif policy == "keep_both":
+            numbered = out / "movie (1).mkv"
+            assert _publish(sync, other, fresh, out, policy) == ("downloaded", [str(numbered)])
+            assert numbered.read_text() == "other"
+            numbered.unlink()
         else:
             with pytest.raises(sync.JobFailed, match="movie[.]mkv"):
                 _publish(sync, other, fresh, out, policy)
         assert (_contents(out), _contents(stage), journal.read_bytes()) == before
     finally:
         other.finish("failed")
+
+
+@pytest.mark.parametrize(("partial", "policy"), [(False, "replace"), (True, "replace"), (True, "keep_both")])
+def test_waiting_publisher_sees_the_journal_created_under_the_lock(env, monkeypatch, partial, policy):
+    sync, run, stage, out = env
+    if policy == "keep_both":
+        for path in out.iterdir():
+            path.unlink()
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    waiting = threading.Event()
+    owner = threading.current_thread()
+    lock, replace = sync._publish_lock, os.replace
+
+    @contextlib.contextmanager
+    def contend(folder):
+        if threading.current_thread() is not owner:
+            waiting.set()
+        with lock(folder):
+            try:
+                yield
+            finally:
+                if partial and threading.current_thread() is owner:
+                    run.coordinator.active_runs.discard(run.id)
+
+    def fail_rollback(src, dst):
+        if (
+            partial
+            and threading.current_thread() is owner
+            and (
+                src == stage / FILES[1]
+                or dst == stage / FILES[0]
+                or (dst == out / FILES[0] and Path(src).name.startswith(".downstream-backup-"))
+            )
+        ):
+            raise OSError(errno.ENOSPC, "No space left")
+        return replace(src, dst)
+
+    monkeypatch.setattr(sync, "_publish_lock", contend)
+    monkeypatch.setattr(os, "replace", fail_rollback)
+    write = sync._write_journal
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiter = None
+
+        def write_while_contended(journal, entries):
+            nonlocal waiter
+            if waiter is None:
+                waiter = pool.submit(_publish, sync, other, fresh, out, policy)
+                assert waiting.wait(5)
+            write(journal, entries)
+
+        monkeypatch.setattr(sync, "_write_journal", write_while_contended)
+        try:
+            if partial:
+                with pytest.raises(sync.JobFailed, match="Failed to publish"):
+                    _publish(sync, run, stage, out, policy)
+                assert waiter.result(timeout=5) == ("downloaded", [str(out / FILES[0])])
+                assert (out / FILES[0]).read_text() == "other"
+                assert not sync._publish_journal_path(stage, run.coordinator).exists()
+                assert not list(out.glob(".downstream-backup-*"))
+            else:
+                _publish(sync, run, stage, out)
+                with pytest.raises(sync.JobFailed, match="still publishing"):
+                    waiter.result(timeout=5)
+                assert (out / FILES[0]).read_text() == "new movie.mkv"
+        finally:
+            other.finish("failed")
+
+
+def test_restarted_live_attempt_reserves_its_absent_numbered_destination(env, monkeypatch):
+    sync, run, stage, out = env
+    numbered = "movie (1).mkv"
+    (out / numbered).write_text("original")
+    (stage / FILES[0]).rename(stage / numbered)
+    run.coordinator.job_store().start_child_attempt(run.card["batch"], run.card["childId"], "live")
+    run.card["job_id"] = "live"
+    run.save()
+    with monkeypatch.context() as patch:
+        _kill_on_move(sync, patch, 1)
+        with pytest.raises(Killed):
+            sync._publish_staged_direct_outputs(
+                run, stage, out, [numbered], str(stage), require_video=True, policy="replace"
+            )
+    run.coordinator.active_runs.discard(run.id)
+    assert not (out / numbered).exists()
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    try:
+        assert _publish(sync, other, fresh, out, "keep_both") == ("downloaded", [str(out / "movie (2).mkv")])
+        assert not (out / numbered).exists()
+        assert sync._discard_staging(stage, run.coordinator)
+        assert (out / numbered).read_text() == "original"
+    finally:
+        other.finish("failed")
+
+
+def test_recovery_checks_the_journal_again_after_waiting_for_the_lock(env, monkeypatch):
+    sync, run, stage, out = env
+    _kill_on_move(sync, monkeypatch, 2)
+    with pytest.raises(Killed):
+        _publish(sync, run, stage, out)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    before = _contents(out), _contents(stage)
+    lock = sync._publish_lock
+
+    @contextlib.contextmanager
+    def retired(folder):
+        with lock(folder):
+            journal.unlink()
+            yield
+
+    monkeypatch.setattr(sync, "_publish_lock", retired)
+    with pytest.raises(OSError, match="changed during recovery"):
+        sync._settle_publish_journal(stage, run.coordinator)
+    assert (_contents(out), _contents(stage)) == before
 
 
 def test_retry_names_the_file_that_prevents_restoring_the_backup(env, monkeypatch):
