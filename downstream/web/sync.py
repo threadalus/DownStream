@@ -10985,7 +10985,7 @@ def start_direct_worker(
     worker: dict = {"kind": "direct", "episodes": [], "stubs": {}, "closed": False}
 
     def release() -> None:
-        coord.unregister_direct_worker(batch, store=store)
+        coord.unregister_direct_worker(batch, worker=worker, store=store)
 
     def work() -> None:
         with on_coordinator(coord):

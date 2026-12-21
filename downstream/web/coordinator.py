@@ -419,7 +419,6 @@ class JobCoordinator:
         self.slot_jobs: dict[str, list[str]] = {}
         self.slot_line: dict[str, list[str]] = {}
         self.stop_waiting: set[str] = set()
-        self._awaiting_resume: set[str] = set()
         self.unconfirmed_stops: set[str] = set()
         self.slot_active: dict[str, int] = {}
         self.lent: dict[str, str] = {}
@@ -1296,11 +1295,31 @@ class JobCoordinator:
         self.track_sync_thread(thread, whole_sync=whole_sync)
         return thread
 
-    def unregister_direct_worker(self, batch: str, *, store: jobs.JobStore | None = None) -> None:
+    def unregister_direct_worker(
+        self,
+        batch: str,
+        *,
+        worker: dict[str, Any] | None = None,
+        store: jobs.JobStore | None = None,
+    ) -> None:
         """Release a direct worker's active registration and queue slot (caller holds ``jobs_lock``)."""
         with self.capacity_lock:
-            self.running_jobs.pop(batch, None)
-        self.batch_jobs.pop(batch, None)
+            current = self.running_jobs.get(batch)
+            worker = worker or current
+            workers = [item for item in self.batch_jobs.get(batch, []) if item is not worker]
+            if current is worker:
+                if workers:
+                    self.batch_jobs[batch] = workers
+                    self.running_jobs[batch] = workers[-1]
+                else:
+                    self.running_jobs.pop(batch, None)
+                    self.batch_jobs.pop(batch, None)
+            elif workers:
+                self.batch_jobs[batch] = workers
+                return
+            elif current is not None:
+                return
+            self.batch_jobs.pop(batch, None)
         keep_number = True  # when the store can't be read, there may be work left
         try:
             job = (store or self.job_store()).get_job(batch)
@@ -1334,7 +1353,7 @@ class JobCoordinator:
                 self.reserved_starts.discard(batch)
                 self.running_jobs[batch] = worker
             self.number_job(batch)
-            self.batch_jobs[batch] = [worker]
+            self.batch_jobs.setdefault(batch, []).append(worker)
             try:
                 thread = threading.Thread(target=target, daemon=True)
                 thread.start()
@@ -1704,13 +1723,16 @@ class JobCoordinator:
 
     def stop_paused_runs(self, batch: str, cards: Sequence[dict]) -> bool:
         """Stop local waiters but keep the paused job in Activity until cancellation is confirmed."""
-        with self.jobs_lock, self.slots:
-            waiting = [card for card in cards if card["id"] in self._awaiting_resume]
+        with self.jobs_lock, self.capacity_lock, self.slots:
+            waiting = [card for card in cards if card.get("unconfirmed_job")]
             if not waiting:
                 return any(card.get("batch") == batch and card.get("stop_pending") for card in self.waiting.values())
             worker = self.running_jobs.get(batch)
-            if worker and worker.get("kind") == "direct":
+            audio = self.audio_passes.get(batch)
+            if worker and worker is not self._chains.get(batch) and (audio is None or audio.marker is not worker):
                 worker["closed"] = True
+                if self.running_jobs.get(batch) is worker:
+                    self.running_jobs.pop(batch)
             for card in waiting:
                 key = f"waiting-{card['id']}"
                 self.waiting[key] = {**card, "id": key, "waiting": True, "paused": True, "stop_pending": True}
@@ -1887,14 +1909,14 @@ class JobCoordinator:
     ) -> bool:
         """Block until ``batch`` resumes or ``run_id`` is stopped; returns True if work remains active."""
         with self.slots:
-            self._awaiting_resume.add(run_id)
-            try:
-                self.slots.wait_for(
-                    lambda: run_id in self.stop_waiting or (not self.pause_all_active and batch not in self.paused_jobs)
+            self.slots.wait_for(
+                lambda: (
+                    run_id in self.stop_waiting
+                    or run_id in self.unconfirmed_stops
+                    or (not self.pause_all_active and batch not in self.paused_jobs)
                 )
-                stopped = run_id in self.stop_waiting
-            finally:
-                self._awaiting_resume.discard(run_id)
+            )
+            stopped = run_id in self.stop_waiting or run_id in self.unconfirmed_stops
         return not stopped and check_child_active()
 
     # ---- Queries & aiohttp integration ----
