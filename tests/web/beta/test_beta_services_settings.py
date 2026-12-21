@@ -757,18 +757,21 @@ def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path
     assert followup["settings"][key] == "queued-key"
 
 
-@pytest.mark.parametrize("still_saving", [False, True])
-def test_settings_dialog_reports_the_failed_save_before_retry(downstream, tmp_path, page: Page, still_saving):
+@pytest.mark.parametrize("failure", ["before_close", "during_prompt", "during_save"])
+def test_settings_dialog_reports_the_failed_save_before_retry(downstream, tmp_path, page: Page, failure):
     server = visit(downstream, tmp_path, page, "settings/automation")
     original = server.config()["settings"].get("late_warning_hours")
     sent = edit_late_warning_during_save(page)
-    if still_saving:
+    dialog = page.locator("dialog.sheet[open]")
+    if failure == "during_save":
         save_on_leaving_settings(page)
+    elif failure == "during_prompt":
+        page.get_by_role("button", name="Close settings").click()
+        expect(dialog).to_be_visible()
     with page.expect_request_finished(lambda request: request == sent.request):
         sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
-    if not still_saving:
+    if failure == "before_close":
         page.get_by_role("button", name="Close settings").click()
-    dialog = page.locator("dialog.sheet[open]")
     expect(dialog).to_contain_text("DownStream is restarting")
     assert server.config()["settings"].get("late_warning_hours") == original
     dialog.get_by_role("button", name="Save Changes").click()
@@ -1499,11 +1502,7 @@ def test_independent_maintenance_save_preserves_failed_automation(downstream, tm
     expect(main.get_by_label("Late Warning (hours)")).to_have_value("38" if edit_again else "37")
 
 
-@pytest.mark.parametrize("changed_elsewhere", [False, True])
-@pytest.mark.parametrize("queued", ["24", "39"])
-def test_reopened_section_retries_a_queued_undo_after_leaving(
-    downstream, tmp_path, page: Page, changed_elsewhere, queued
-):
+def queue_late_warning_undo(downstream, tmp_path, page: Page, queued: str):
     config = configured(tmp_path)
     config["settings"]["late_warning_hours"] = 24
     server = visit(downstream, tmp_path, page, "settings/automation", config)
@@ -1516,7 +1515,10 @@ def test_reopened_section_retries_a_queued_undo_after_leaving(
     page.get_by_role("button", name="Save", exact=True).click()
     if queued != "24":
         late.fill("24")
-    open_settings_link(page, "Display")
+    return server, first, held
+
+
+def fail_queued_save(page: Page, server, first, held, queued: str):
     assert not held
     with page.expect_request_finished(lambda r: r == first.request):
         first.continue_()
@@ -1527,6 +1529,17 @@ def test_reopened_section_retries_a_queued_undo_after_leaving(
     assert server.config()["settings"]["late_warning_hours"] == 37
     with page.expect_request_finished(lambda r: r == second.request):
         second.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    return version
+
+
+@pytest.mark.parametrize("changed_elsewhere", [False, True])
+@pytest.mark.parametrize("queued", ["24", "39"])
+def test_reopened_section_retries_a_queued_undo_after_leaving(
+    downstream, tmp_path, page: Page, changed_elsewhere, queued
+):
+    server, first, held = queue_late_warning_undo(downstream, tmp_path, page, queued)
+    open_settings_link(page, "Display")
+    version = fail_queued_save(page, server, first, held, queued)
     if changed_elsewhere:
         change_settings_elsewhere(page, server, late_warning_hours=50)
     page.get_by_role("button", name="Close settings").click()
@@ -1540,6 +1553,30 @@ def test_reopened_section_retries_a_queued_undo_after_leaving(
     assert retry.value.request.post_data_json["base"]["settings"] == version
     if changed_elsewhere:
         expect(dialog).to_contain_text("These settings were changed elsewhere")
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_queued_undo_survives_a_failure_outside_automation(downstream, tmp_path, page: Page, closed):
+    server, first, held = queue_late_warning_undo(downstream, tmp_path, page, "24")
+    if closed:
+        page.get_by_role("button", name="Close settings").click()
+        expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+    else:
+        settings_place(page, "Maintenance")
+        page.get_by_label("History Days").fill("45")
+    version = fail_queued_save(page, server, first, held, "24")
+    if closed:
+        page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
+    else:
+        expect(page.get_by_role("main")).to_contain_text("DownStream is restarting")
+    expect(settings_rail(page).get_by_role("link", name="Automation")).to_contain_text("Unsaved")
+    with page.expect_response(lambda r: r.request.method == "PUT") as retry:
+        save_on_leaving_settings(page)
+    assert retry.value.request.post_data_json["base"]["settings"] == version
+    assert retry.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == 24
+    if not closed:
+        assert server.config()["settings"]["history_days"] == 45
 
 
 @pytest.mark.parametrize("with_history", [False, True])
