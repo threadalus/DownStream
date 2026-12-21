@@ -305,10 +305,11 @@ def _audio_choices(part: Row, req: Row, manual: bool) -> list[dict]:
     def selector(track: Row) -> tuple:
         return tuple(track.get(k) for k in ("language", "codec", "channels", "atmos", "bitrate", "descriptive"))
 
+    main_audio = [t for t in part.get("audio") or [] if not (t.get("data") or {}).get("audio_variant")]
     originals: dict[tuple, set] = {}
-    for track in part.get("audio") or []:
+    for track in main_audio:
         originals.setdefault(selector(track), set()).add(track.get("is_original"))
-    for track in part.get("audio") or []:
+    for track in main_audio:
         if len(originals[selector(track)]) > 1:
             continue
         if not _allowed(track, codes) or not language_code(track.get("language")) or not _known_codec(track):
