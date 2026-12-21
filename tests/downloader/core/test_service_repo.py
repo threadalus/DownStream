@@ -1214,6 +1214,54 @@ def test_daily_refresh_follows_the_configured_branch(upstream):
     assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == expected
 
 
+def test_daily_refresh_still_refuses_edits_when_the_clone_cannot_be_locked(upstream, monkeypatch, caplog):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    upstream.commit("X = 2\n")
+    dest.with_name(f".lock-{dest.name}").mkdir()
+
+    assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+    [warning] = warnings_in(caplog)
+    assert "could not lock" in warning and dest.name not in warning
+    assert service_repo.head(dest) == old
+    assert not service_repo.stamp_for(dest).exists()
+
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("X = 'mine'\n")
+    with pytest.raises(service_repo.DirtyServiceRepo):
+        service_repo.resolve_service_repo(upstream.spec, ttl=0)
+    assert source.read_text() == "X = 'mine'\n"
+
+
+def test_force_refresh_reports_a_lock_failure_and_retries(upstream, handmade, caplog):
+    from downstream.downloader.core import services
+
+    dest = upstream.dest
+    old = service_repo.head(dest)
+    new = upstream.commit("2\n", "README")
+    stamp = service_repo.stamp_for(dest)
+    stamp.unlink(missing_ok=True)
+    lock = dest.with_name(f".lock-{dest.name}")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+
+    [failed] = services.refresh_and_reload()
+    assert failed["updated"] is False and failed["changes"] == []
+    [message] = failed["folder_errors"]
+    assert "DownStream could not lock" in message and "Check write access" in message
+    with pytest.raises(OSError) as exc:
+        service_repo.resolve_service_repo(upstream.spec, force=True, ttl=0)
+    assert str(exc.value) == message
+    assert all(text not in message + caplog.text for text in (upstream.spec, dest.name, str(dest.parent)))
+    assert service_repo.head(dest) == old and not stamp.exists()
+
+    lock.rmdir()
+    [recovered] = services.refresh_and_reload()
+    assert recovered["updated"] and recovered["folder_errors"] == []
+    assert service_repo.head(dest) == new and stamp.exists()
+
+
 @pytest.mark.parametrize("pause_before", ["update-ref", "reset"])
 def test_daily_refresh_and_force_refresh_take_turns_on_the_same_clone(upstream, monkeypatch, pause_before):
     monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
