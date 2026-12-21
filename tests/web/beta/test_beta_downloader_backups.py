@@ -479,6 +479,59 @@ def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page
     page.unroute(endpoint)
 
 
+def test_folder_error_from_service_refresh_is_visible(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
+    error = "DownStream could not read service repo github.com/owner/alpha: Permission denied"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "refreshed": False,
+                "repos": [
+                    {"spec": "github.com/owner/alpha", "updated": False, "load_errors": [], "folder_errors": [error]}
+                ],
+            }
+        ),
+    )
+    page.get_by_role("button", name="Refresh Service List").click()
+
+    expect(on_screen(page, error)).to_be_visible()
+    expect(on_screen(page, "Reloaded")).to_have_count(0)
+    page.unroute(endpoint)
+
+
+def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/settings$")
+    error = "DownStream could not read service repo github.com/owner/alpha: Permission denied"
+
+    def refuse_save(route):
+        if route.request.method == "PUT":
+            route.fulfill(
+                json={
+                    "saved": True,
+                    "base": "next",
+                    "versions": [],
+                    "reloaded": False,
+                    "restart": True,
+                    "reload_error": error,
+                    "settings": {"tag": "NEW"},
+                    "serve": {},
+                }
+            )
+        else:
+            route.continue_()
+
+    page.route(endpoint, refuse_save)
+    page.get_by_label("Group Tag", exact=True).fill("NEW")
+    page.get_by_role("button", name="Save Settings").click()
+
+    expect(on_screen(page, error)).to_be_visible()
+    expect(on_screen(page, "Saved. Restart Downloader")).to_have_count(0)
+    page.unroute(endpoint)
+
+
 def test_mixed_service_refresh_failures_are_visible_as_errors(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/downloader")
     endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")

@@ -914,6 +914,21 @@ def test_folder_error_is_logged_once_across_discovery_and_refresh(base, edited_c
         "DownStream could not read service repo (address hidden): Input/output error. "
         "Check access to the folder and try again."
     ) == 1
+    service_repo.clear_folder_error(HIDDEN_SPEC)
+
+
+def test_refresh_rechecks_a_startup_folder_error_before_skipping(base, edited_clone, monkeypatch):
+    service_repo.log_folder_error_once(
+        HIDDEN_SPEC, OSError(errno.EACCES, os.strerror(errno.EACCES), str(edited_clone.dest))
+    )
+    calls = []
+    monkeypatch.setattr(service_repo, "refresh_repo", lambda spec: calls.append(spec) or (edited_clone.dest, []))
+
+    config.directories.services = [HIDDEN_SPEC]
+    result = services.refresh_and_reload()
+
+    assert calls == [HIDDEN_SPEC]
+    assert result[0]["updated"] is True
 
 
 def test_fresh_cli_does_not_refresh_a_repo_rejected_during_startup(tmp_path):

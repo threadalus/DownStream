@@ -93,6 +93,18 @@ def test_unreadable_relative_folder_is_not_treated_as_a_repo(monkeypatch):
     assert folder in candidate.directories.services
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read chmod 000 folders")
+def test_discovery_skips_a_real_permission_denial(service_dir, caplog):
+    service_dir.chmod(0)
+    try:
+        paths, _ = services.discover_services()
+    finally:
+        service_dir.chmod(0o755)
+
+    assert all(path.parent.parent != service_dir for path in paths)
+    assert any("Permission denied" in message for message in caplog.messages)
+
+
 def test_reload_keeps_an_unreadable_service_ahead_of_its_fallback(service_dir, tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()
@@ -160,6 +172,23 @@ def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pyt
     assert services.apply_pending(busy=set()) == ["FOO"]
     assert services.MODULES["FOO"].VERSION == 2
     assert services.PENDING == set()
+
+
+def test_apply_pending_does_not_report_a_folder_skip_as_applied(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    services.PENDING.add("FOO")
+    folder_error = "DownStream could not read service repo github.com/example/repo: Permission denied"
+
+    def skip(_tags, *, operation=None):
+        if operation is None:
+            return []
+        operation.record_folder_error("example/repo", folder_error, already_logged=True)
+        operation.skipped_tags.add("FOO")
+        return []
+
+    monkeypatch.setattr(services, "reload_services", skip)
+
+    assert services.apply_pending(busy=set()) == []
+    assert services.PENDING == {"FOO"}
 
 
 def write_broken_service(root: Path, version: int) -> None:
@@ -850,6 +879,32 @@ def test_refresh_reimports_services_missing_from_the_loaded_state(tmp_path, monk
     assert services.MODULES["FOO"].VERSION == 2
 
 
+def test_refresh_retries_a_service_when_the_repo_head_changed_during_a_folder_skip(
+    service_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (service_dir / ".git").mkdir()
+    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
+    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, []))
+    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: service_dir)
+    monkeypatch.setattr(services, "head", lambda dest: "new-head")
+    monkeypatch.setattr(services, "LOADED_COMMITS", {"FOO": "old-head"})
+
+    write_service(service_dir, 2)
+
+    assert services.refresh_and_reload() == [
+        {
+            "spec": "github.com/owner/repo",
+            "updated": True,
+            "changes": [],
+            "deferred": [],
+            "load_errors": [],
+            "folder_errors": [],
+        }
+    ]
+    assert services.MODULES["FOO"].VERSION == 2
+
+
 def test_reload_rechecks_service_folders_after_staging_before_apply(service_dir, reload_with_accounts, monkeypatch):
     from downstream.downloader.core import config as core_config_mod
     from downstream.downloader.core.engine import EngineError
@@ -892,6 +947,26 @@ def test_reload_checks_service_folders_at_the_apply_boundary(service_dir, reload
 
     with pytest.raises(EngineError, match="Input/output error"):
         reload_with_accounts({"foo1": True})
+
+
+def test_reload_rechecks_service_folders_after_promotion_before_apply(service_dir, reload_with_accounts, monkeypatch):
+    from downstream.downloader.core import config as core_config_mod
+    from downstream.downloader.core.engine import EngineError
+
+    calls = 0
+
+    def check(candidate):
+        nonlocal calls
+        calls += 1
+        if calls > 2:
+            raise ValueError("DownStream could not read services folder: Input/output error")
+
+    monkeypatch.setattr(core_config_mod, "check_service_folders", check, raising=False)
+
+    with pytest.raises(EngineError, match="Input/output error"):
+        reload_with_accounts({"foo1": True})
+
+    assert calls == 3
 
 
 def test_check_service_folders_rejects_a_repo_that_cannot_be_listed(tmp_path, monkeypatch):
