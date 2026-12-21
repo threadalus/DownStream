@@ -112,7 +112,7 @@ from downstream.downloader.core.engine import (
     get_default_loop_bridge,
 )
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
-from downstream.downloader.core.utilities import every_subtitle
+from downstream.downloader.core.utilities import every_subtitle, profile_required_audio
 from downstream.migration import legacy_web_config_path, resolve_env
 from downstream.web import i18n, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
@@ -7868,6 +7868,12 @@ def apply_ladder_tracks(
             audio_quality_priority=[],
         )
         request.update(choice.options)
+        part = choice.parts[0]
+        originals = [a["language"] for a in [part["audio"], *part["other_audio"]] if profiles.lang(a, "orig")]
+        if required := profiles.tokens(request.get("require_audio")):
+            request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
+        elif any("-" in tag for tag in request["a_lang"]):
+            request["profile_original_audio"] = originals
         return choice.tier
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = quality.blind_step(ladder, episodes, found)
@@ -10305,6 +10311,8 @@ def _submit_direct(
         if undelivered:
             payload["force"] = True  # an undelivered attempt's completion receipt would skip this download
         run.card["command"] = options.command_line(payload)
+        if "profile_original_audio" in effective:
+            payload["profile_original_audio"] = effective["profile_original_audio"]
         run.save()
         try:
             marker.touch()
