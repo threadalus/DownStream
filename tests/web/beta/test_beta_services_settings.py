@@ -714,16 +714,27 @@ def test_settings_hub_refuses_another_tab_edit_from_a_different_section(downstre
 
 
 @pytest.mark.parametrize("back_to_hub", [False, True])
-def test_settings_hub_keeps_the_pending_save_across_sections(downstream, tmp_path, page: Page, back_to_hub):
+@pytest.mark.parametrize("save_maintenance", [False, True])
+def test_settings_hub_keeps_the_pending_save_across_sections(
+    downstream, tmp_path, page: Page, back_to_hub, save_maintenance
+):
     server = visit(downstream, tmp_path, page, "settings/automation")
     sent = edit_late_warning_during_save(page)
     main = page.get_by_role("main")
     main.get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
     main.get_by_label("History Days").fill("45")
-    if back_to_hub:
+    if back_to_hub and not save_maintenance:
         main.get_by_role("link", name="Settings", exact=True).click()
     with page.expect_response(lambda r: r.request == sent.request):
         sent.continue_()
+    if save_maintenance:
+        with page.expect_response(lambda r: r.request.method == "PUT") as other:
+            page.get_by_role("button", name="Save", exact=True).click()
+        assert other.value.status == 200
+        assert server.config()["settings"]["late_warning_hours"] == 37
+        assert server.config()["settings"]["history_days"] == 45
+        if back_to_hub:
+            main.get_by_role("link", name="Settings", exact=True).click()
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         save_on_leaving_settings(page)
     assert answer.value.status == 200
