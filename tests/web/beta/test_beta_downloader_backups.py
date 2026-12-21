@@ -531,6 +531,34 @@ def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page:
     page.unroute(endpoint)
 
 
+def test_settings_save_with_restart_required_is_not_shown_as_refused(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = "**/api/downloader/settings"
+
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "exists": True,
+                "read_only": False,
+                "saved": True,
+                "base": "next",
+                "versions": [],
+                "reloaded": False,
+                "restart": True,
+                "settings": {"tag": "NEW"},
+                "serve": {},
+            }
+        ),
+    )
+    page.get_by_label("Group Tag", exact=True).fill("NEW")
+    page.get_by_role("button", name="Save Settings").click()
+
+    expect(on_screen(page, "Saved. Restart Downloader")).to_be_visible()
+    expect(on_screen(page, "DownStream could not apply the saved settings.")).to_have_count(0)
+    page.unroute(endpoint)
+
+
 def test_mixed_service_refresh_failures_are_visible_as_errors(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/downloader")
     endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
