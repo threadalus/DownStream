@@ -7515,7 +7515,9 @@ def _off_review_videos(parts: list[dict], request: dict) -> list[dict]:
     for part in parts:
         selected = part.get("selected")
         if isinstance(selected, dict):
-            ids = selected.get("video") or []
+            ids = selected.get("video")
+            if not isinstance(ids, list):
+                raise ValueError(REMOTE_TRACKS_UNVERIFIED)
             video = next((v for v in part.get("video") or [] if ids and v.get("id") == ids[0]), None)
         else:
             videos = quality.filter_parts_for_request([part], filters)[0].get("video") or []
@@ -7531,17 +7533,24 @@ def _off_review_videos(parts: list[dict], request: dict) -> list[dict]:
 
 
 def _unscored_review(
-    page: dict, request: dict, ladder: dict | None, parts: list[dict], track: dict | None = None
+    page: dict, request: dict, ladder: dict | None, parts: list[dict], track: dict | None = None, *, remote_worker: bool
 ) -> dict:
     chosen = []
     if ladder is None and not page.get("_bypass_track_defaults"):
         from downstream.downloader.core.api.job_preview import video_options
 
         options = parts[0].get("video_options")
-        keys = ("range", "range_priority", "range_fallback", "vcodec_priority")
-        if not isinstance(options, dict) or not all(key in options for key in keys):
+        lists = ("range", "range_priority", "vcodec_priority")
+        if (
+            not isinstance(options, dict)
+            or not isinstance(options.get("range_fallback"), bool)
+            or any(not isinstance(options.get(key), list) for key in lists)
+            or any(part.get("video_options") != options for part in parts[1:])
+        ):
+            if remote_worker:
+                raise ValueError(REMOTE_TRACKS_UNVERIFIED)
             options = video_options(request)
-        request = {**request, **{key: options[key] for key in keys}}
+        request = {**request, **{key: options[key] for key in (*lists, "range_fallback")}}
         chosen = _off_review_videos(parts, request)
         track = max(chosen, key=quality.video_track_rank_key, default=None)
     return {
@@ -7850,8 +7859,12 @@ def _probe_and_rank_episode_sources(
         review = decision
         if manual and include_review and not decision:
             try:
-                review = _unscored_review(page, req, src_ladder, parts, track)
-            except (EngineError, ValueError) as err:
+                review = _unscored_review(page, req, src_ladder, parts, track, remote_worker=bool(backend_name))
+            except (EngineError, JobFailed, KeyError, TypeError, ValueError, OSError, requests.RequestException) as err:
+                if isinstance(err, JobFailed) and err.status == "cancelled":
+                    raise
+                if not isinstance(err, ValueError):
+                    transient_probe_error = True
                 probe_errors.append((page, ep_code, err))
                 continue
         if page.get("_selection") and (not track or series_ladder and not step):
@@ -11713,7 +11726,12 @@ def _run_episodes_in_context(
                             use = {**use, "_profile_stamp": reviewed}
                         elif reviewed:
                             fresh = listing()
-                            if not fresh or _unscored_review(use, request, ladder, fresh)["stamp"] != reviewed:
+                            current_review = (
+                                _unscored_review(use, request, ladder, fresh, remote_worker=bool(backend_name))
+                                if fresh
+                                else None
+                            )
+                            if not current_review or current_review["stamp"] != reviewed:
                                 raise ValueError("Selected tracks changed. Review this download again.")
                         if any(wanted_langs.values()):
                             tracks = tracks_on_service(use, config, request, active_engine, listing=listing)
