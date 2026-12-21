@@ -155,11 +155,26 @@ export interface RecheckLibraryState {
 
 export type RechecksMap = Record<string, RecheckLibraryState>;
 
+export interface SettingsWrite {
+  sent: SettingsDraft;
+  carried?: ReadonlySet<string>;
+}
+
+export interface PendingSettingsSave extends SettingsWrite {
+  part: SettingsPart;
+  result: Promise<SettingsSaveResult | undefined>;
+}
+
+export interface SettingsSaveResult extends SettingsWrite {
+  saved: SettingsConfig;
+}
+
 export interface SettingsDraft {
   fields: Record<string, unknown>;
   routes: Record<string, string>;
   fieldErrors: Array<readonly [string, string]>;
   baseConfig: SettingsConfig;
+  observed?: Record<string, SettingsConfig> | undefined;
 }
 
 export interface SettingsWarmCache {

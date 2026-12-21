@@ -1,21 +1,26 @@
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
+import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
   toStr,
+  type PendingSettingsSave,
   type SettingsConfig,
   type SettingsDraft,
+  type SettingsPart,
+  type SettingsSaveResult,
   type SettingsWarmCache,
 } from './types';
 
 export interface ActiveDraftReader {
+  saving: () => PendingSettingsSave | null;
   read: () => (SettingsDraft & {
     save?: (extra?: Record<string, unknown>) => Promise<void>;
   }) | null;
   discard: () => void;
   refuse: (message: string, targetField: string) => void;
-  take: (failed: SettingsDraft) => void;
+  take: (failed: SettingsDraft, requestBase?: SettingsConfig) => void;
   drop: () => Promise<void> | void;
 }
 
@@ -27,16 +32,16 @@ export function isDraftHeld(draft: SettingsDraft | null | undefined): boolean {
 }
 
 export function mergeDraftOver(
-  base: SettingsDraft,
+  failed: SettingsDraft,
   incoming: SettingsDraft | null,
+  requestBase?: SettingsConfig,
 ): SettingsDraft {
+  const base = requestBase ? { ...failed, baseConfig: requestBase, observed: undefined } : failed;
   if (!incoming) {
     return base;
   }
   return {
-    ...base,
-    fields: { ...base.fields, ...incoming.fields },
-    routes: { ...base.routes, ...incoming.routes },
+    ...combineDrafts(base, incoming, requestBase ? failed : undefined),
     fieldErrors: incoming.fieldErrors.length > 0 ? incoming.fieldErrors : base.fieldErrors,
   };
 }
@@ -45,6 +50,7 @@ export class SettingsStore {
   private readonly runtime: AppRuntime;
   private readonly listeners = new Set<() => void>();
   private draft: SettingsDraft | null = null;
+  private sectionSave: (PendingSettingsSave & { saved?: SettingsConfig }) | null = null;
   private warmCache: SettingsWarmCache | null = null;
   private reader: ActiveDraftReader | null = null;
   private leavingPromise: Promise<void> | null = null;
@@ -137,6 +143,33 @@ export class SettingsStore {
     return this.draft;
   }
 
+  getSectionSave(): SettingsDraft | null {
+    return this.sectionSave?.sent ?? null;
+  }
+
+  completedSave(part?: SettingsPart): SettingsSaveResult | null {
+    const pending = this.sectionSave;
+    return pending?.saved && (!part || pending.part === part)
+      ? { ...pending, saved: pending.saved }
+      : null;
+  }
+
+  sectionLoaded(
+    part: SettingsPart,
+    config: SettingsConfig,
+    kept: SettingsDraft | null,
+    completed?: SettingsSaveResult | null,
+  ): void {
+    const pending = this.sectionSave;
+    if (!pending || pending.part !== part) {
+      return;
+    }
+    pending.carried = carriedSaveKeys(kept, pending, config);
+    if (pending.sent === completed?.sent || !pending.carried.size) {
+      this.sectionSave = null;
+    }
+  }
+
   setDraft(next: SettingsDraft | null): void {
     this.draft = next;
     this.notify();
@@ -157,9 +190,26 @@ export class SettingsStore {
         routes: snapshot.routes,
         fieldErrors: snapshot.fieldErrors,
         baseConfig: snapshot.baseConfig,
+        observed: snapshot.observed,
       };
     } else {
       this.draft = null;
+    }
+    const pending = this.reader.saving();
+    if (pending) {
+      this.sectionSave = pending;
+      void pending.result.then(
+        (result) => {
+          if (result && this.sectionSave === pending) {
+            this.sectionSave.saved = result.saved;
+          }
+        },
+        () => {
+          if (this.sectionSave === pending) {
+            this.sectionSave = null;
+          }
+        },
+      );
     }
     this.reader = null;
   }
@@ -178,6 +228,9 @@ export class SettingsStore {
 
   setReader(reader: ActiveDraftReader | null): void {
     this.reader = reader;
+    if (!reader) {
+      this.sectionSave = null;
+    }
   }
 
   getPending(): (SettingsDraft & {
@@ -195,14 +248,14 @@ export class SettingsStore {
     this.leavingPromise = promise;
   }
 
-  takeFailedSave(failed: SettingsDraft, mineEra: number): void {
+  takeFailedSave(failed: SettingsDraft, mineEra: number, requestBase?: SettingsConfig): void {
     if (mineEra !== this.era) {
       return;
     }
     if (this.reader) {
-      this.reader.take(failed);
+      this.reader.take(failed, requestBase);
     } else {
-      this.draft = mergeDraftOver(failed, this.draft);
+      this.draft = mergeDraftOver(failed, this.draft, requestBase);
       this.notify();
     }
   }
@@ -215,12 +268,14 @@ export class SettingsStore {
 
   /** Once a backup is restored: forgets the saved Radarr address and any save still on its way. */
   settingsRestored(): void {
+    this.era += 1;
+    this.sectionSave = null;
     this.lastRadarrSave = ++this.saveOrder;
     this.latestRadarrUrl = undefined;
     this.runtime.configRestored();
   }
 
-  async saveSettings(
+  private async saveSettings(
     before: SettingsConfig,
     changes: Record<string, unknown>,
     extra: Record<string, unknown> = {},
@@ -267,20 +322,41 @@ export class SettingsStore {
     return saved;
   }
 
-  async saveDraftDirect(
+  async saveDraft(
     draft: SettingsDraft,
     extra: Record<string, unknown> = {},
-  ): Promise<SettingsConfig> {
-    const units = buildSettingsUnits(
-      draft.fields,
-      computeWorkerRoutes(draft.routes, draft.baseConfig),
-    );
-    const saved = await this.saveSettings(draft.baseConfig, units, extra);
+    onSend?: (base: SettingsConfig) => void,
+  ): Promise<SettingsSaveResult | undefined> {
+    const mineEra = this.era;
+    const pending = this.sectionSave;
+    let previous = this.completedSave();
+    if (pending && !previous && !('workers' in draft.fields) && carriedSaveKeys(draft, pending).size) {
+      const result = await pending.result;
+      if (!result || mineEra !== this.era) {
+        return;
+      }
+      previous = { ...pending, saved: result.saved };
+    }
+    const base = chooseSaveBase(draft, previous);
+    if (!base) {
+      throw new Error(
+        'These settings were changed elsewhere since this page was loaded. Reload the page, then make your change again.',
+      );
+    }
+    const units = buildSettingsUnits(draft.fields, computeWorkerRoutes(draft.routes, base));
+    onSend?.(base);
+    const config = await this.saveSettings(base, units, extra);
+    if (mineEra !== this.era) {
+      return;
+    }
+    if (this.sectionSave === pending) {
+      this.sectionSave = null;
+    }
     if (this.draft === draft) {
       this.draft = null;
       this.notify();
     }
-    return saved;
+    return { saved: config, sent: { ...draft, baseConfig: base, observed: undefined } };
   }
 
   reset(): void {
@@ -290,6 +366,7 @@ export class SettingsStore {
     this.latestRadarrUrl = undefined;
     this.warmCache = null;
     this.draft = null;
+    this.sectionSave = null;
     this.reader = null;
     this.leavingPromise = null;
     this.notify();

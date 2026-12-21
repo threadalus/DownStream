@@ -1,5 +1,5 @@
 import { useBlocker } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { HttpError, UnauthorizedError } from '../../api/index';
 import { isLastInputKeyboard, suppressNextViewTransition } from '../../router/router';
 import { Field, Sheet } from '../../ui/index';
@@ -48,6 +48,10 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
   }, [blocker]);
 
   const pendingDraft = isBlocked ? capturedDraft : null;
+  const subscribe = useCallback((notify: () => void) => store.subscribe(notify), [store]);
+  const draftError = useSyncExternalStore(subscribe, () =>
+    isBlocked ? store.getPending()?.fieldErrors[0]?.[1] ?? null : null,
+  );
 
   const needsPassword = Boolean(
     pendingDraft &&
@@ -104,7 +108,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
 
     const work = current.save
       ? current.save(extra)
-      : store.saveDraftDirect(current, extra).then(() => undefined);
+      : store.saveDraft(current, extra).then(() => undefined);
 
     const tracked = work.catch(() => undefined);
     store.setLeavingPromise(tracked);
@@ -116,6 +120,9 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       }
       savingRef.current = false;
       setSaving(false);
+      if (mineEra !== store.getEra()) {
+        return false;
+      }
       setPassword('');
       store.setDraft(null);
       if (blockerRef.current.status === 'blocked') {
@@ -166,7 +173,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       title="Save Changes to Settings?"
       cancel=""
       busy={saving}
-      error={error}
+      error={error ?? draftError}
       onClose={handleContinueEditing}
       onSubmit={handleSave}
     >
