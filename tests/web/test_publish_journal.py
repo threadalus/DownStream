@@ -314,6 +314,25 @@ def adopted(env, monkeypatch):
     return sync, job, stage, out, marker
 
 
+def test_completed_publish_rejects_an_invalid_owner(adopted, monkeypatch):
+    sync, job, stage, _, _ = adopted
+    coord, child = sync.COORDINATOR, job.children[0]
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, child)
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    assert sync.completed_publish(job.id, child, coord)[0] == stage
+    journal = sync._publish_journal_path(stage, coord)
+    entries = json.loads(journal.read_text())
+    entries[0]["owner"]["id"] = "../outside"
+    journal.write_text(json.dumps(entries))
+    before = journal.read_bytes()
+
+    assert sync.completed_publish(job.id, child, coord) is None
+    assert journal.read_bytes() == before
+
+
 @pytest.mark.parametrize("before_card", [False, True])
 def test_an_adopted_publish_recovers_the_publishing_run_from_the_original_stage(adopted, monkeypatch, before_card):
     sync, job, stage, out, marker = adopted
@@ -428,16 +447,18 @@ def test_complete_set_survives_failure_to_record_completion(adopted, monkeypatch
 
 @pytest.mark.parametrize("replay", ["normal", "stat_error", "superseded"])
 def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatch, replay):
-    sync, job, stage, out, _ = adopted
+    sync, job, stage, out, marker = adopted
 
     def fail_queue(*args, **kwargs):
         raise jobs.JobStoreError("busy")
 
     with monkeypatch.context() as patch:
         patch.setattr(jobs.JobStore, "complete_child", fail_queue)
+        patch.setattr(sync, "_delivered", lambda *_: None)
         sync.run_direct_child(job, job.children[0])
     card = sync.list_run_cards()[0]
     assert card["outcome"] == "downloaded"
+    assert marker.exists()
     assert sync.job_store().get_job(job.id).children[0].attempt_job_id
     stat_path = Path.stat
 
@@ -457,12 +478,14 @@ def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatc
         sync.run_direct_child(job, child)
         assert store.get_job(job.id).children[0].attempt_job_id == "new-job"
         assert sync.read_run_card(card["id"]) == card
+        assert marker.exists()
         assert stage.exists() and sync._publish_journal_path(stage, sync.COORDINATOR).exists()
         return
     sync.run_direct_child(job, job.children[0])
 
     assert sync.job_store().get_job(job.id).state == "completed"
     assert sync.read_run_card(card["id"]) == card
+    assert not marker.exists()
     assert not stage.exists() and not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
 
 
