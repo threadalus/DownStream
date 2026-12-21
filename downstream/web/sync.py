@@ -7767,7 +7767,12 @@ def _probe_and_rank_episode_sources(
             wants_video = not req.get("no_video") and (
                 req.get("video_only") or not any(req.get(k) for k in ("audio_only", "subs_only", "chapters_only"))
             )
-            if manual and wants_video and any(not part.get("video") for part in filtered_parts):
+            if (
+                manual
+                and not page.get("_bypass_track_defaults")
+                and wants_video
+                and any(not part.get("video") for part in filtered_parts)
+            ):
                 probe_errors.append((page, ep_code, ValueError("No acceptable video. Choose another source.")))
                 continue
             track = quality.best_video_track(filtered_parts)
