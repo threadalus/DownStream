@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
-import { carriedSaveKeys, chooseSaveBase } from './saveBase';
+import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import { mergeDraftOver } from './settingsStore';
 import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
@@ -130,6 +130,7 @@ describe('the snapshot for a Settings write', () => {
     ['Maintenance after a refusal', edit(original, history), null, original],
     ['Maintenance after another client changed two fields', edit(changed, history), own, changed],
     ['add worker during another save', worker, null, original],
+    ['keep the worker list on its original version after a Settings save', worker, own, original],
     ['add worker after a refusal', worker, null, original],
     ['add worker after another client saved', edit(seen, worker.fields), own, seen],
     ['retype the rejected value', sent, null, original],
@@ -189,6 +190,16 @@ describe('the snapshot for a Settings write', () => {
       expect(body.service_defaults).toEqual({ ...expected.service_defaults, ...routes });
     }
   });
+});
+
+it('keeps the older field’s snapshot and replaces the one for a field edited again', () => {
+  const older = {
+    ...edit(original, { ...history, ...typed }),
+    observed: { history_days: seen, late_warning_hours: original },
+  };
+  const combined = combineDrafts(older, edit(first, { late_warning_hours: 39 }));
+  expect(combined.observed?.['history_days']).toBe(seen);
+  expect(combined.observed?.['late_warning_hours']).toBe(first);
 });
 
 describe('retrying a failed queued save', () => {
