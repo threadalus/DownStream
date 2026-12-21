@@ -721,7 +721,8 @@ def test_retry_names_the_file_that_prevents_restoring_the_backup(env, monkeypatc
         retry.finish("failed")
 
 
-def test_retry_hides_the_path_to_an_unreadable_destination(env, monkeypatch):
+@pytest.mark.parametrize("with_filename", [True, False])
+def test_retry_hides_the_path_to_an_unreadable_destination(env, monkeypatch, with_filename):
     sync, run, stage, out = env
     with monkeypatch.context() as patch:
         _kill_on_move(sync, patch, 2)
@@ -733,6 +734,8 @@ def test_retry_hides_the_path_to_an_unreadable_destination(env, monkeypatch):
 
     def unreadable(path, *args, **kwargs):
         if path == movie:
+            if not with_filename:
+                raise OSError(f"Cannot read {path}")
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return stat_path(path, *args, **kwargs)
 
