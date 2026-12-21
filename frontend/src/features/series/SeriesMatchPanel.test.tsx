@@ -987,6 +987,12 @@ describe('Available Services', () => {
           },
         },
         { service: 'NF', status: 'found', eligibility: 'needs_confirmation' },
+        {
+          service: 'TV',
+          status: 'found',
+          eligibility: 'denied',
+          seasons: { 1: { access: { S01E01: 'needs_confirmation', S01E02: 'denied' } } },
+        },
       ],
     });
     await act(async () => {
@@ -998,6 +1004,8 @@ describe('Available Services', () => {
     expect(listings[0]?.textContent).toContain('Access denied');
     expect(listings[0]?.textContent).toContain('Payment required');
     expect(listings[1]?.textContent).toContain('Needs Confirmation');
+    expect(listings[2]?.textContent).toContain('Access denied');
+    expect(listings[2]?.textContent).toContain('Needs Confirmation');
   });
 
   it('restores a sign-in draft once when setup opens on the mounted overview', async () => {

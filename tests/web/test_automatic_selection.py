@@ -114,6 +114,20 @@ def test_hayu_show_and_episode_links_offer_one_replacement(tmp_path, monkeypatch
     report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
     assert [o["listing_id"] for o in report["offers"]] == [sources.listing_id(link), sources.listing_id(series)]
 
+    for kind in ("audio", "subtitles"):
+        extra = _track_part(season=1, number=1)
+        extra[kind].append({**extra[kind][0], "language": "fr"})
+
+        def different_languages(page, *args, tracks=extra, **kwargs):
+            return [tracks if page["title"] == series["title"] else _track_part(season=1, number=1)]
+
+        monkeypatch.setattr(sync, "list_tracks", different_languages)
+        report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
+        assert {o["listing_id"]: o[kind] for o in report["offers"]} == {
+            sources.listing_id(series): ["en", "fr"],
+            sources.listing_id(link): ["en"],
+        }
+
 
 def test_hayu_alias_rechecked_against_saved_numbering_and_cached_access():
     show, rows = hayu_listings()
