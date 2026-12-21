@@ -18,7 +18,7 @@ LOG = logging.getLogger(__name__)
 
 def version(series):
     stats = series.get("statistics") or {}
-    return fingerprint(
+    digest = fingerprint(
         [
             series.get("tvdbId"),
             series.get("nextAiring"),
@@ -30,6 +30,12 @@ def version(series):
             stats.get("sizeOnDisk"),
         ]
     )
+    return f"{series['tvdbId']}:{digest}" if series.get("tvdbId") else digest
+
+
+def _digest(revision):
+    # Older local indexes store only the digest, which already covers the TVDB ID.
+    return revision.rpartition(":")[2] if revision else None
 
 
 class Episodes:
@@ -69,7 +75,17 @@ class Episodes:
 
     def heights(self, target, series_id, revision):
         saved = self.quality.get(self.key(target, series_id))
-        return saved[1] if saved and saved[0] == revision else []
+        return saved[1] if saved and _digest(saved[0]) == _digest(revision) else []
+
+    async def tvdb_id(self, target, series_id):
+        key = self.key(target, series_id)
+        if key in self.library:
+            revision = self.library[key][2]
+        else:
+            saved = await asyncio.to_thread(self.db.get_cache_entry, INDEX, key)
+            revision = saved[0] if saved else None
+        tvdb = (revision or "").rpartition(":")[0]
+        return int(tvdb) if tvdb.isdecimal() else None
 
     def save(self, key, rows, revision):
         with self.db.write() as conn:
@@ -111,7 +127,7 @@ class Episodes:
                     self.quality.pop(key, None)
                     await asyncio.to_thread(self.db.delete_cache_entry, ROWS, key)
                     await asyncio.to_thread(self.db.delete_cache_entry, INDEX, key)
-            elif self.library[key][2] != revision:
+            elif _digest(self.library[key][2]) != _digest(revision):
                 due.add(key)
             elif now - saved >= MAX_AGE:
                 overdue.append((saved, key))

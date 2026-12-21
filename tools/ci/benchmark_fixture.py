@@ -468,7 +468,14 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
                 if get(path) != (data / path.lstrip("/")).read_bytes():
                     raise ValueError("Wrong artwork response")
         for sid in (1, 2, len(shows)):
-            if get(f"/api/series/{sid}/episodes") != by_series[sid]:
+            rows = get(f"/api/series/{sid}/episodes")
+            if sid == 1:
+                for ep in rows:
+                    aired = datetime.fromisoformat(ep["airDateUtc"]).astimezone(ZONE)
+                    expected = (aired - timedelta(days=2)).replace(hour=21, minute=0, second=0, microsecond=0)
+                    if ep.pop("release", None) != expected.isoformat():
+                        raise ValueError("Wrong episode release")
+            if rows != by_series[sid]:
                 raise ValueError("Wrong episode response")
 
     # Preserve ages and spacing while excluding the wall-clock origin and temporary paths.
@@ -477,6 +484,15 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
     def age(value):
         return (datetime.fromisoformat(value) - origin).total_seconds()
 
+    for row in [*shows, *shelves["tv"]["data"]["schedule"].values()]:
+        if row.get("nextRelease"):
+            aired = datetime.fromisoformat(row["nextAiring"]).astimezone(ZONE)
+            released = datetime.fromisoformat(row["nextRelease"]).astimezone(ZONE)
+            row["nextAiring"] = age(row["nextAiring"])
+            row["nextRelease"] = ((released.date() - aired.date()).days, released.time().isoformat())
+            for entry in row["upcomingReleases"]:
+                at = datetime.fromisoformat(entry["at"]).astimezone(ZONE)
+                entry["at"] = (at - released).total_seconds()
     for run, row in runs.items():
         if row["id"] != run or not run.startswith(datetime.fromisoformat(row["started"]).strftime("%Y%m%d-%H%M%S")):
             raise ValueError("Run identifiers do not match their history")

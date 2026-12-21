@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import { queryKeys, type MoviesPayload } from '../../query/index';
 import {
@@ -14,11 +14,13 @@ import {
   time,
 } from '../../ui/index';
 import { asMoviesPayload, type MovieItem } from '../movies/movieHelpers';
+import { epAtMs, releaseCalendarPath, type CalendarEpisode } from '../schedule/scheduleHelpers';
 import {
   asAppState,
   code,
   episodesPath,
   nextEp,
+  nextReleaseMs,
   orderName,
   isManaged,
   pct,
@@ -30,6 +32,7 @@ import {
 } from '../series/seriesHelpers';
 import type { SeriesEpisode, SeriesItem } from '../series/types';
 import { useLiveMergedRuns } from '../series/useLiveMergedRuns';
+import { useReleaseClock } from '../series/useReleaseClock';
 import {
   collectHomeServices,
   localDayKeyFromMs,
@@ -50,17 +53,6 @@ interface UpgradesPayload {
 
 interface CdmPayload {
   readonly devices?: readonly CdmDeviceLike[];
-}
-
-interface CalendarItem {
-  readonly tvdbId: number;
-  readonly series: string;
-  readonly sxxeyy: string;
-  readonly title?: string;
-  readonly release?: string;
-  readonly airDateUtc?: string;
-  readonly hasFile?: boolean;
-  readonly managed?: boolean;
 }
 
 interface UpcomingPreviewItem {
@@ -88,21 +80,15 @@ export function HomeScreen() {
   const runtime = useAppRuntime();
   const { state: rawState, svc, hasRadarr } = useAppState();
   const { saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor } = useNavigation();
-  const state = asAppState(rawState);
+  const nowMs = useReleaseClock();
+  const state = useMemo(() => asAppState(rawState, nowMs), [rawState, nowMs]);
   const cards = useLiveMergedRuns();
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const [clock] = useState(() => {
-    const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    return {
-      nowMs: now.getTime(),
-      todayKey: localTodayIso(now),
-      todayStartMs: todayStart.getTime(),
-      endDateMs: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 3).getTime(),
-    };
-  });
-  const { nowMs, todayKey, todayStartMs, endDateMs } = clock;
+  const today = new Date(nowMs);
+  const todayKey = localTodayIso(today);
+  const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const endDateMs = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3).getTime();
 
   useEffect(() => {
     if (!peekReturnAnchor('/')) {
@@ -137,8 +123,22 @@ export function HomeScreen() {
     };
   }, [peekReturnAnchor, consumeReturnAnchor]);
 
+  const catalogueMissingCount = useMemo(() => {
+    if (!state) {
+      return 0;
+    }
+    return state.series.reduce((sum, s) => {
+      const managed = isManaged(state.config.series?.[String(s.tvdbId)]);
+      if (!managed || unmonitored(s)) {
+        return sum;
+      }
+      return sum + (s.missing ?? 0);
+    }, 0);
+  }, [state]);
+
   const missingQuery = useQuery<MissingPayload>({
-    queryKey: ['home', 'missing'],
+    queryKey: ['home', 'missing', catalogueMissingCount],
+    enabled: Boolean(state),
     queryFn: () => runtime.http.request<MissingPayload>('/api/missing'),
     staleTime: 30_000,
     retry: false,
@@ -158,12 +158,9 @@ export function HomeScreen() {
     retry: false,
   });
 
-  const calendarQuery = useQuery<CalendarItem[]>({
+  const calendarQuery = useQuery<CalendarEpisode[]>({
     queryKey: ['home', 'calendar', todayKey],
-    queryFn: () =>
-      runtime.http.request<CalendarItem[]>(
-        `/api/calendar?start=${encodeURIComponent(todayKey)}&days=3`,
-      ),
+    queryFn: () => runtime.http.request<CalendarEpisode[]>(releaseCalendarPath(todayKey, 3)),
     staleTime: 30_000,
     retry: false,
   });
@@ -183,13 +180,22 @@ export function HomeScreen() {
 
   const serviceBadges = useMemo(() => collectHomeServices(state, svc), [state, svc]);
 
-  const feature = useMemo(() => pickHomeFeature(state, cards, byTvdb), [state, cards, byTvdb]);
+  const feature = pickHomeFeature(state, cards, byTvdb, nowMs);
 
   const nextFeatureTvdb = feature?.kind === 'next' ? feature.series.tvdbId : null;
   const nextFeatureSeries = feature?.kind === 'next' ? feature.series : null;
 
+  const nextEpisodeId = nextFeatureSeries?.upcomingReleases?.find(
+    (slot) => slot.at === nextFeatureSeries.nextRelease,
+  )?.episodeId;
   const nextEpisodeQuery = useQuery<SeriesEpisode | null>({
-    queryKey: ['home', 'next-ep', nextFeatureTvdb, nextFeatureSeries?.nextAiring ?? ''],
+    queryKey: [
+      'home',
+      'next-ep',
+      nextFeatureTvdb,
+      nextEpisodeId,
+      nextFeatureSeries && nextReleaseMs(nextFeatureSeries),
+    ],
     queryFn: async () => {
       if (!state || !nextFeatureSeries || nextFeatureTvdb === null) {
         return null;
@@ -197,7 +203,7 @@ export function HomeScreen() {
       const eps = await runtime.http.request<SeriesEpisode[]>(
         episodesPath(nextFeatureSeries, state.config.series?.[String(nextFeatureTvdb)]),
       );
-      return nextEp(state, eps, nextFeatureTvdb) ?? null;
+      return nextEp(eps) ?? null;
     },
     enabled: Boolean(state && nextFeatureSeries && nextFeatureTvdb !== null),
     staleTime: 60_000,
@@ -205,21 +211,8 @@ export function HomeScreen() {
     retry: false,
   });
 
-  const fallbackMissingSum = useMemo(() => {
-    if (!state) {
-      return 0;
-    }
-    return state.series.reduce((sum, s) => {
-      const managed = isManaged(state.config.series?.[String(s.tvdbId)]);
-      if (!managed || unmonitored(s)) {
-        return sum;
-      }
-      return sum + (s.missing ?? 0);
-    }, 0);
-  }, [state]);
-
   const missingCount =
-    missingQuery.data?.items !== undefined ? missingQuery.data.items.length : fallbackMissingSum;
+    missingQuery.data?.items !== undefined ? missingQuery.data.items.length : catalogueMissingCount;
   const upgradesCount = upgradesQuery.data?.items?.length ?? 0;
   const cdmSummary = useMemo(() => summarizeCdms(cdmQuery.data?.devices), [cdmQuery.data]);
 
@@ -230,9 +223,8 @@ export function HomeScreen() {
     let skippedHeroSeries = false;
 
     for (const ep of calendarQuery.data ?? []) {
-      const rawAt = ep.release || ep.airDateUtc || '';
-      const atMs = Date.parse(rawAt);
-      if (!Number.isFinite(atMs) || atMs < nowMs - 60_000 || atMs >= endDateMs) {
+      const atMs = epAtMs(ep);
+      if (!Number.isFinite(atMs) || atMs <= nowMs || atMs >= endDateMs) {
         continue;
       }
       if (heroNextTvdb !== null && ep.tvdbId === heroNextTvdb) {
@@ -351,7 +343,7 @@ export function HomeScreen() {
     const cfg = state.config.series?.[String(series.tvdbId)];
     const backdrop = series.fanart || series.poster;
     const signKey = kind === 'sign' ? signInKeyForSeries(state, series) : '';
-    const rel = kind === 'next' ? release(state, series.tvdbId, series.nextAiring) : null;
+    const rel = kind === 'next' ? release(nextReleaseMs(series)) : null;
     const nextEpData = nextEpisodeQuery.data;
 
     let kicker: string;

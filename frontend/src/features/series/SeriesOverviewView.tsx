@@ -35,7 +35,7 @@ import { SeasonQuality, getEpisodeTrailNode } from './SeriesHero';
 import { AvailableServices } from './AvailableServices';
 import { SeriesSettingsSheet } from './SeriesSettingsSheet';
 import {
-  aired,
+  due,
   code,
   episodesPath,
   isManaged,
@@ -46,7 +46,6 @@ import {
   upgradeBatches,
   sonarrPageUrl,
   unmonitored,
-  upcoming,
   upgradeLabel,
 } from './seriesHelpers';
 import type {
@@ -62,6 +61,8 @@ import type {
 } from './types';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useReleaseClock } from './useReleaseClock';
+import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
 
 export interface SeriesOverviewViewProps {
@@ -144,6 +145,7 @@ export function SeriesOverviewView({
   const managed = isManaged(u);
   const trackerConfig = u ?? EMPTY_CONFIG;
 
+  const now = useReleaseClock();
   const [episodes, setEpisodes] = useState<SeriesEpisode[] | null>(null);
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
@@ -521,22 +523,20 @@ export function SeriesOverviewView({
       const baseTrail = getEpisodeTrailNode(e, cardMap, sentIds);
       const trail =
         baseTrail ?? (upgrade?.running ? <span className="status">Downloading</span> : null);
-      const epRel = e.airDateUtc ? release(state, series.tvdbId, e.airDateUtc) : null;
-      const isUpcoming = !aired(e) || upcoming(epRel);
       const kind: EpRowKind = trail
         ? 'busy'
         : upgrade
           ? 'up'
           : e.hasFile
             ? 'disk'
-            : isUpcoming
+            : !due(e, now)
               ? 'unaired'
               : 'miss';
       const selectable = managed && (kind === 'miss' || kind === 'up' || kind === 'disk');
       map.set(e.id, { kind, selectable, upgrade, trail });
     }
     return map;
-  }, [episodes, qt.listing, cardMap, sentIds, managed, state, series.tvdbId]);
+  }, [episodes, qt.listing, cardMap, sentIds, managed, now]);
 
   const epMap = useMemo(
     () => new Map<number, SeriesEpisode>((episodes ?? []).map((e) => [e.id, e])),
@@ -1269,7 +1269,7 @@ export function SeriesOverviewView({
                 const st = epStatusMap.get(ep.id);
                 const checked = activeSelected.has(ep.id);
                 const epDisk = formatDiskPills(ep.file);
-                const epRel = ep.airDateUtc ? release(state, series.tvdbId, ep.airDateUtc) : null;
+                const epRel = release(epAtMs(ep));
                 const canPick = managed && st?.selectable;
 
                 return (

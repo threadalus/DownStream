@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.25] - 2026-12-21
+
+### Fixed
+
+- Opening or reloading a managed series stopped asking streaming services again and showed which seasons still needed a check. (#785)
+- Fixed streaming profiles choosing commentary instead of the main audio or counting it toward a required language. (#811)
+
 ## [2.0.24] - 2026-12-21
 
 ### Fixed

@@ -83,7 +83,13 @@ export function dayDiff(dayKey: string, todayKey: string): number {
   return Math.round((a - b) / 86_400_000);
 }
 
-export function epAtMs(ep: { release?: string; airDateUtc?: string }): number {
+export function releaseCalendarPath(start: string, days: number): string {
+  const earlyDays = 14;
+  const lookback = 2;
+  return `/api/calendar?start=${shiftLocalDayKey(start, -lookback)}&days=${String(days + lookback + earlyDays + 1)}`;
+}
+
+export function epAtMs(ep: { release?: string | null; airDateUtc?: string | null }): number {
   return Date.parse(ep.release || ep.airDateUtc || '');
 }
 
