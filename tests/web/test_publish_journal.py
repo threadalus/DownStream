@@ -567,6 +567,32 @@ def test_an_io_error_syncing_the_journal_folder_fails_the_publish(env, monkeypat
     assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
 
 
+def test_failed_completion_sync_and_partial_rollback_preserve_the_originals(env, monkeypatch):
+    sync, run, stage, out = env
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    fsync, replace = sync.fsync_directory, os.replace
+
+    def fail_completion(folder):
+        if folder == journal.parent and json.loads(journal.read_text())[0].get("done"):
+            raise OSError(errno.EIO, "Input/output error")
+        return fsync(folder)
+
+    def fail_restore(src, dst):
+        if dst == out / FILES[0] and Path(src).name.startswith(".downstream-backup-"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "fsync_directory", fail_completion)
+        patch.setattr(os, "replace", fail_restore)
+        with pytest.raises(sync.JobFailed, match="Input/output error"):
+            _publish(sync, run, stage, out)
+        assert not sync._discard_staging(stage, run.coordinator)
+        assert journal.exists() and stage.exists()
+    assert sync._discard_staging(stage, run.coordinator)
+    assert _contents(out) == {name: f"old {name}" for name in FILES[:2]}
+
+
 @pytest.mark.parametrize("code", [errno.EINVAL, errno.ENOTSUP])
 def test_a_share_that_cannot_sync_folders_still_publishes(env, monkeypatch, code):
     sync, run, stage, out = env
