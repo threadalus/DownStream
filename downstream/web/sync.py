@@ -9889,6 +9889,9 @@ def _all_files_moved(entries: list[dict]) -> bool:
     return all(not Path(item["src"]).exists() and _published_by_journal(item, Path(item["dst"])) for item in entries)
 
 
+class _InvalidPublishJournal(OSError): ...
+
+
 class _PublishedWithPendingCleanup(JobFailed):
     def __init__(self, entries: list[dict], error: OSError):
         reason = no_credentials(error.strerror or "Storage error")
@@ -9941,7 +9944,7 @@ def _settle_publish_journal(
                 raise ValueError("bad file stamp")
             entries.append((item, src, dst, backups))
     except (KeyError, TypeError, ValueError) as exc:
-        raise OSError(f"Invalid publish journal {journal.name}") from exc
+        raise _InvalidPublishJournal(f"Invalid publish journal {journal.name}") from exc
     with contextlib.ExitStack() as stack:
         folders = {dst.parent.resolve() for _, _, dst, _ in entries}
         if locked is None:
@@ -10037,7 +10040,7 @@ def _publish_owner(journal: Path, coord: JobCoordinator, entries: list[dict]) ->
     if not owner:
         return read_run_card(journal.stem, coordinator=coord, strict=True)
     if not isinstance(owner, dict) or not isinstance(owner.get("id"), str) or Path(owner["id"]).name != owner["id"]:
-        raise OSError(f"Invalid publish owner in {journal.name}")
+        raise _InvalidPublishJournal(f"Invalid publish owner in {journal.name}")
     return owner
 
 
@@ -10054,24 +10057,28 @@ def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -
     if not attempt:
         return None
     for journal in (coord.runs_dir() / "publish-journals").glob("*.json"):
-        with contextlib.suppress(OSError):
+        try:
             entries = read_json(journal, [], strict=True, invalid_raises=True)
             owner = _publish_owner(journal, coord, entries)
-            if not owner or owner.get("id") in coord.active_runs:
+        except _InvalidPublishJournal:
+            continue
+        except OSError:
+            source = read_run_card(journal.stem, coordinator=coord, strict=True)
+            if source and source.get("childId") and source["childId"] != child.id:
                 continue
-            if (owner.get("batch"), owner.get("childId"), owner.get("job_id")) != (
-                batch,
-                child.id,
-                attempt,
-            ):
-                continue
-            staging = _staging_root(coord) / journal.stem
-            try:
-                if _settle_publish_journal(staging, coord, action="probe"):
-                    return staging, owner
-            except OSError as error:
-                if error.errno is not None or isinstance(error, PermissionError):
-                    return staging, owner
+            raise
+        if not owner or owner.get("id") in coord.active_runs:
+            continue
+        if (owner.get("batch"), owner.get("childId"), owner.get("job_id")) != (batch, child.id, attempt):
+            continue
+        staging = _staging_root(coord) / journal.stem
+        try:
+            if _settle_publish_journal(staging, coord, action="probe"):
+                return staging, owner
+        except _InvalidPublishJournal:
+            continue
+        except OSError:
+            return staging, owner
     return None
 
 
@@ -10597,7 +10604,14 @@ def run_direct_child(
         request, batch = job.request, job.id
         service = request.service
         assert service and request.title_id
-        staging, owner = completed_publish(batch, child, coord) or (None, None)
+        try:
+            staging, owner = completed_publish(batch, child, coord) or (None, None)
+        except OSError:
+            run = EpisodeRun({}, {"service": service}, "direct", batch=batch, direct_child=child, coordinator=coord)
+            run.attempt_generation = child.attempt_generation
+            run.card.update(job_id=child.attempt_job_id, backend=child.attempt_backend or "")
+            run.finish("failed", "DownStream could not read the saved download. Check the runs folder and try again.")
+            return
         card = _publish_card(owner, coord) if owner else None
         if card and not child.attempt_job_id:
             pending = _InactivePublish(_publish_journal_path(staging, coord), card, child)
