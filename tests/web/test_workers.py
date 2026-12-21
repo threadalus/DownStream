@@ -1615,7 +1615,8 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize(
-    "cut", ["last_move", "before_outcome", "before_card", "after_outcome", "missing_sidecar", "forgotten"]
+    "cut",
+    ["last_move", "before_outcome", "queue_error", "before_card", "after_outcome", "missing_sidecar", "forgotten"],
 )
 def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
     class Killed(BaseException):
@@ -1681,9 +1682,14 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
                 raise Killed
             save(run)
 
+        def queue_error(*args, **kwargs):
+            raise jobs.JobStoreError("Failed to save queue")
+
         with monkeypatch.context() as patch, pytest.raises(Killed):
             if cut == "last_move":
                 patch.setattr(sync, "_flush_publish", kill)
+            elif cut == "queue_error":
+                patch.setattr(jobs.JobStore, "complete_child", queue_error)
             elif cut == "before_card":
                 patch.setattr(sync.EpisodeRun, "save", saving)
             elif cut == "after_outcome":
@@ -1691,6 +1697,10 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
             else:
                 patch.setattr(sync, "_delivered", kill)
             sync.run_direct_child(job, job.children[0])
+            if cut == "queue_error":
+                assert store.get_job(batch).children[0].attempt_job_id
+                assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
+                raise Killed
 
         video, subtitle = out / f"{stem}.mkv", out / f"{stem}.en.srt"
         assert video.read_bytes() == b"new" and subtitle.read_bytes() == b"subtitles"
