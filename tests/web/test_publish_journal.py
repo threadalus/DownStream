@@ -404,6 +404,28 @@ def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch, policy):
         other.finish("failed")
 
 
+def test_retry_names_the_file_that_prevents_restoring_the_backup(env, monkeypatch):
+    sync, run, stage, out = env
+    with monkeypatch.context() as patch:
+        _kill_on_move(sync, patch, 2)
+        with pytest.raises(Killed):
+            _publish(sync, run, stage, out)
+    run.finish("failed")
+    (out / FILES[1]).write_text("another download")
+    retry = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="retry", direct_child=run.durable_child())
+    fresh = stage.with_name(retry.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("retry")
+    try:
+        with pytest.raises(sync.JobFailed, match="movie[.]en[.]srt"):
+            _publish(sync, retry, fresh, out)
+        assert (out / FILES[1]).read_text() == "another download"
+        assert (fresh / FILES[0]).read_text() == "retry"
+        assert sync._publish_journal_path(stage, run.coordinator).is_file()
+    finally:
+        retry.finish("failed")
+
+
 def test_cross_device_copy_whose_source_removal_fails_is_rolled_back(env, monkeypatch):
     sync, run, stage, out = env
     real_move = sync._move_with_exdev_fallback
