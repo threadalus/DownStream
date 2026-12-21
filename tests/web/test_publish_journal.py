@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib
 import json
@@ -502,6 +503,56 @@ def test_another_file_of_the_same_size_and_time_is_never_taken_for_the_publish(e
     assert (out / FILES[0]).read_text() == "NEW movie.mkv"
     assert [p.read_text() for p in out.glob(".downstream-backup-*")] == [f"old {FILES[0]}"]
     assert sync._publish_journal_path(stage, sync.COORDINATOR).is_file() and stage.is_dir()
+
+
+def test_a_takeover_while_waiting_for_the_folder_lock_keeps_the_backups(env, monkeypatch):
+    sync, run, stage, out = env
+    store = run.coordinator.job_store()
+    batch, child_id = run.card["batch"], run.card["childId"]
+    store.start_child_attempt(batch, child_id, "first")
+    run.card["job_id"] = "first"
+    with monkeypatch.context() as patch:
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        with pytest.raises(Killed):
+            _publish(sync, run, stage, out)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    before = _contents(out), journal.read_bytes()
+    lock = sync._publish_lock
+
+    @contextlib.contextmanager
+    def takeover(folder):
+        store.clear_child_attempt(batch, child_id, "first")
+        store.start_child_attempt(batch, child_id, "second")
+        with lock(folder):
+            yield
+
+    monkeypatch.setattr(sync, "_publish_lock", takeover)
+    with pytest.raises(jobs.AttemptConflict):
+        _publish(sync, run, stage, out)
+    assert (_contents(out), journal.read_bytes()) == before
+
+
+def test_an_unreadable_journal_only_blocks_its_output_folder(env, monkeypatch):
+    sync, run, stage, out = env
+    with monkeypatch.context() as patch:
+        _kill_on_move(sync, patch, 2)
+        with pytest.raises(Killed):
+            _publish(sync, run, stage, out)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    journal.write_text("[")
+    before = _contents(out), _contents(stage), journal.read_bytes()
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="another", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    try:
+        with pytest.raises(sync.JobFailed, match="could not read"):
+            _publish(sync, other, fresh, out)
+        elsewhere = out.with_name("elsewhere")
+        assert _publish(sync, other, fresh, elsewhere) == ("downloaded", [str(elsewhere / FILES[0])])
+        assert (_contents(out), _contents(stage), journal.read_bytes()) == before
+    finally:
+        other.finish("failed")
 
 
 def test_a_superseded_attempt_leaves_staging_and_the_journal_alone(env, monkeypatch):
