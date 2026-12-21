@@ -99,6 +99,13 @@ def test_clone_missing_git_returns_none(monkeypatch, tmp_path):
     assert service_repo.resolve_service_repo("a/b") is None
 
 
+def test_refresh_without_git_reports_failure(monkeypatch, tmp_path, stub_clone, caplog):
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
+    assert service_repo.refresh_repo("a/b") == (None, [])
+    assert "Install Git and try again" in caplog.text
+
+
 def test_fresh_clone_skips_pull(monkeypatch, tmp_path):
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
@@ -1081,6 +1088,12 @@ def tagged_repo(upstream, monkeypatch):
     return url, dest
 
 
+def test_refresh_cannot_clone_a_missing_tag(upstream, monkeypatch):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    assert service_repo.refresh_repo(f"{upstream.spec}@missing") == (None, [])
+    assert not upstream.dest.exists()
+
+
 @pytest.mark.parametrize("via", ["cli", "force"])
 @pytest.mark.parametrize("change", ["older", "lightweight", "annotated"])
 def test_force_refresh_follows_the_upstream_tag(upstream, tagged_repo, caplog, monkeypatch, via, change):
@@ -1134,9 +1147,22 @@ def test_failed_tag_refresh_keeps_the_copy_and_reports_failure(upstream, tagged_
     assert "DownStream could not refresh" in caplog.text and "try again" in caplog.text
     [result] = services.refresh_and_reload()
     assert result["updated"] is False and result["changes"] == []
+    assert service_repo.resolve_service_repo(f"{url}@v2", force=True, ttl=0) is None
     assert service_repo.head(dest) == old
     for private in (url, dest.name, str(upstream.repo), "fatal:", "error:"):
         assert private not in caplog.text + str(result)
+
+
+def test_due_forced_refresh_retries_a_restored_tag(upstream, tagged_repo):
+    url, dest = tagged_repo
+    spec = f"{url}@v2"
+    service_repo.stamp_for(dest).unlink()
+    upstream.git("tag", "-d", "v2")
+    service_repo.resolve_service_repo(spec, force=True)
+    new = upstream.commit("X = 3\n")
+    upstream.git("tag", "v2")
+    assert service_repo.resolve_service_repo(spec, force=True) == dest
+    assert service_repo.head(dest) == new
 
 
 def finish_reload(staging) -> None:
