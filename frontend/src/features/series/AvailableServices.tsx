@@ -9,12 +9,15 @@ import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelp
 import type { AppStateData, AvailabilityServiceRow, SeriesConfigEntry, SeriesItem } from './types';
 import type { QualityTrackerHandle } from './useQualityTracker';
 
-export function seasonLines(row: AvailabilityServiceRow) {
+export function seasonLines(row: AvailabilityServiceRow, listings: AvailabilityServiceRow[] = []) {
+  const aliases = row.listing_id ? listings.filter((item) => item.alias_of === row.listing_id) : [];
   const lines: { seasons: number[]; label: string; verified: Record<string, string> }[] = [];
   for (const [key, season] of Object.entries(row.seasons ?? {})) {
     const n = Number(key);
     if (!season || !Number.isInteger(n) || n < 1) continue;
-    const verified = season.verified ?? {};
+    const verified: Record<string, string> = {};
+    for (const alias of aliases) Object.assign(verified, alias.seasons?.[key]?.verified);
+    Object.assign(verified, season.verified);
     const mixed = new Set(Object.values(verified)).size > 1;
     const sample = qualityName(season.quality?.video);
     const label = mixed
@@ -29,7 +32,7 @@ export function seasonLines(row: AvailabilityServiceRow) {
       last.seasons.push(n);
       Object.assign(last.verified, verified);
     } else {
-      lines.push({ seasons: [n], label, verified: { ...verified } });
+      lines.push({ seasons: [n], label, verified });
     }
   }
   return lines;
@@ -317,7 +320,7 @@ export function AvailableServices({
                         Sign in
                       </a>
                     )}
-                    {seasonLines(row).map((line) => {
+                    {seasonLines(row, listings).map((line) => {
                       const text = seasonRange(line.seasons) + ' · ' + line.label;
                       return Object.keys(line.verified).length ? (
                         <details key={text}>
