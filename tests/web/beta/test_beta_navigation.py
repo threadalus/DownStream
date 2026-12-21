@@ -748,62 +748,6 @@ def open_from_search(page: Page, kind: str) -> int:
     return top
 
 
-@pytest.mark.parametrize("width", [320, 375, 390], ids=["320px", "375px", "390px"])
-@pytest.mark.parametrize("incomplete", [False, True], ids=["complete", "incomplete"])
-def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path, page, width, incomplete):
-    server = downstream(configured(tmp_path))
-    server.log_in(page)
-    page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{server.url}/#/")
-    if incomplete:
-        page.route(
-            re.compile(r"/api/(calendar|missing|movies)(?:\?.*)?$"),
-            lambda route: route.fulfill(status=502, body="Unavailable"),
-        )
-
-    page.get_by_role("button", name="Search everything").click()
-    dialog = page.get_by_role("dialog", name="Search everything")
-    search = dialog.get_by_role("searchbox")
-    expect(search).to_be_focused()
-    if incomplete:
-        expect(dialog.get_by_role("status")).to_contain_text("Results are incomplete")
-
-    def assert_controls_fit() -> None:
-        problem = dialog.evaluate(
-            """dialog => {
-                const controls = [...dialog.querySelectorAll('input, button')];
-                const boxes = controls.map(control => {
-                    const box = control.getBoundingClientRect();
-                    return {left: box.left, right: box.right, top: box.top, bottom: box.bottom};
-                });
-                const box = dialog.getBoundingClientRect();
-                return {
-                    dialogRight: box.right,
-                    dialogWidth: dialog.clientWidth,
-                    scrollWidth: dialog.scrollWidth,
-                    viewportWidth: innerWidth,
-                    controls: boxes,
-                };
-            }"""
-        )
-        assert problem["scrollWidth"] <= problem["dialogWidth"], problem
-        assert problem["dialogRight"] <= problem["viewportWidth"], problem
-        assert all(
-            0 <= control["left"] and control["right"] <= problem["viewportWidth"] for control in problem["controls"]
-        ), problem
-
-    search.fill("Harbor Lights")
-    clear = dialog.get_by_role("button", name="Clear search")
-    expect(clear).to_be_visible()
-    clear.focus()
-    expect(clear).to_be_focused()
-    assert_controls_fit()
-    search.fill("x" * 200)
-    assert_controls_fit()
-    search.fill("")
-    assert_controls_fit()
-
-
 def expect_search_restored(page: Page, kind: str, top: int) -> None:
     dialog = page.get_by_role("dialog", name="Search everything")
     expect(dialog.get_by_role("searchbox")).to_have_value("Harbor")
@@ -1223,6 +1167,53 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
         dialog.get_by_role("button", name="Close").click()
     assert calendar == [200]
     assert len(missing) == 2
+
+
+@pytest.mark.browser_context_args(has_touch=True, device_scale_factor=3, is_mobile=True)
+@pytest.mark.parametrize("width", [320, 375, 390])
+@pytest.mark.parametrize("incomplete", [False, True], ids=["complete", "incomplete"])
+def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path, page, width, incomplete):
+    server = downstream(with_radarr(tmp_path))
+    server.sonarr.radarr = [FILM]
+    server.log_in(page)
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(f"{server.url}/#/series")
+    if incomplete:
+        page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}))
+
+    page.get_by_role("button", name="Search everything").tap()
+    dialog = page.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    clear = dialog.get_by_role("button", name="Clear search")
+    close = dialog.get_by_role("button", name="Close")
+    expect(search).to_be_focused()
+    search.press_sequentially("Harbor")
+    expect(dialog.get_by_role("link", name=re.compile("^Harbor Lights"))).to_be_visible()
+    expect(dialog.get_by_role("link", name="The Long Harbor")).to_be_visible()
+    expect(dialog.get_by_role("status")).to_have_count(int(incomplete))
+
+    def assert_controls_fit() -> None:
+        assert dialog.evaluate("d => d.scrollWidth - d.clientWidth") == 0
+        expect(dialog).to_be_in_viewport(ratio=1)
+        expect(close).to_be_in_viewport(ratio=1)
+
+    assert_controls_fit()
+    expect(clear).to_be_in_viewport(ratio=1)
+    search.fill("x" * 200)
+    expect(search).to_have_value("x" * 200)
+    assert_controls_fit()
+    expect(clear).to_be_in_viewport(ratio=1)
+    page.keyboard.press(tab_key(page))
+    expect(clear).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(search).to_have_value("")
+    expect(search).to_be_focused()
+    expect(clear).to_have_count(0)
+    assert_controls_fit()
+    page.keyboard.press(tab_key(page))
+    expect(close).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog).to_have_count(0)
 
 
 @pytest.mark.parametrize("source", ["calendar", "missing", "movies", "incomplete"])
