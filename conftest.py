@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+import atexit
+import os
+import tempfile
+
 import pytest
+
+# Importing the downloader binds its data and config folders, by default this user's real ones: every test process
+# (each xdist worker too) gets temporary ones instead, also passed on to the processes the tests start.
+USER_DIRS = tempfile.TemporaryDirectory(prefix="downstream-tests-")
+atexit.register(USER_DIRS.cleanup)  # removed when the run ends, without the ResourceWarning of an implicit cleanup
+os.environ["DOWNSTREAM_DATA_DIR"] = os.path.join(USER_DIRS.name, "data")
+os.environ["DOWNSTREAM_CONFIG_DIR"] = os.path.join(USER_DIRS.name, "config")
 
 
 def _isolate_downstream_services() -> None:

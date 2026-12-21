@@ -15,6 +15,7 @@ import responses
 
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.authentication import AuthenticationObservation
+from downstream.downloader.core.config import Config
 from downstream.downloader.core.engine import (
     AuthSessionCreated,
     CancelOutcome,
@@ -119,6 +120,14 @@ def test_the_app_reads_no_setting_from_the_shell(tmp_path, monkeypatch):
     assert {k: settings[k] for k in sync.SETTINGS_FROM_ENV if k != "timezone"} == {
         k: sync.SETTINGS_DEFAULTS[k] for k in sync.SETTINGS_FROM_ENV if k != "timezone"
     }
+
+
+def test_the_downloader_folders_stay_out_of_the_user_folders():
+    root = Path(os.environ["DOWNSTREAM_DATA_DIR"]).parent
+    assert root.name.startswith("downstream-tests-")
+    directories = Config().directories
+    for folder in (directories.data, directories.cache, directories.temp, directories.user_configs):
+        assert folder.is_relative_to(root)
 
 
 def test_a_sonarr_set_in_the_shell_stays_out_of_the_tests(tmp_path, monkeypatch):
