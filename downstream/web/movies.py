@@ -1038,6 +1038,7 @@ def movie_request(
                     params["vcodec"] = [codec]
                 if video_range := chosen.get("range"):
                     params["range"] = [video_range]
+    originals = params.pop("profile_original_audio", None)
     flags, listed_flags = (
         {options.flag_of(k): v for k, v in step.items() if k not in NOT_FLAGS} for step in (params, listed_step)
     )
@@ -1057,6 +1058,7 @@ def movie_request(
         {
             **direct.runtime_options(),
             "radarr_tmdb": tmdb,
+            **({"profile_original_audio": originals} if originals is not None else {}),
             **({"listed_fallback": listed_flags} if listed_flags else {}),
         },
     )

@@ -3367,6 +3367,25 @@ def in_mode(sync, fake, mode: str) -> None:
     )
 
 
+def test_movie_profile_metadata_reaches_the_worker_without_becoming_a_download_flag(env):
+    from downstream.web import options
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, "profile")
+    fake.catalogue.tracks[("AA", "AA-603")]["audio"][0]["language"] = "fr-CA"
+    request = movies.movie_request({}, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
+    flags = request.runtime_options()["options"]
+    assert flags["--a-lang"] == ["fr-CA"]
+    assert set(flags) <= {options.flag_of(name) for name, *_ in options.DL_OPTIONS}
+
+    fake.on_call("jobs.get", lambda *a, **kw: {"status": "failed", "error_message": "stopped"})
+    movies.dispatch(request, sync.COORDINATOR)
+    join_downloads(sync)
+    sent = fake.recorded("jobs.start")[0][1]["options"]
+    assert sent["profile_original_audio"] == ["fr-CA"]
+    assert "--profile-" not in options.command_line(dict(sent, service="AA", title_id="AA-603"))
+
+
 def radarr_has(file_id: int | None) -> dict:
     """Radarr's one movie, with this file or none: a later put() is what it answers from then on."""
     film = dict(MATRIX)
