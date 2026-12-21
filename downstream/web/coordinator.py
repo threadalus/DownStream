@@ -1607,21 +1607,28 @@ class JobCoordinator:
 
     def queued_cards(self) -> list[dict[str, Any]]:
         """Return waiting episode cards enriched with durable pause reasons when paused."""
+        return self.queued_cards_with_totals()[0]
+
+    def queued_cards_with_totals(self) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """A pending Stop represents an existing attempt, so count job items instead of run cards."""
         cards = list(self.waiting.values())
         held = {card["batch"] for card in cards if card.get("paused") and card.get("batch")}
+        if not held:
+            return cards, {}
         try:
-            reasons = {
-                job.id: {"scope": why.scope, "code": why.code}
-                for job in (self.job_store().load() if held else ())
-                if job.id in held and (why := job.pause_reason)
-            }
+            records = {job.id: job for job in self.job_store().load() if job.id in held}
         except jobs.JobStoreError as error:
             print(no_credentials(error), flush=True)
-            reasons = {}
-        return [
-            {**card, "pause": reasons[card["batch"]]} if card.get("paused") and card.get("batch") in reasons else card
-            for card in cards
-        ]
+            return cards, {}
+        totals = {}
+        for index, card in enumerate(cards):
+            if not card.get("paused") or not (job := records.get(card.get("batch"))):
+                continue
+            if why := job.pause_reason:
+                cards[index] = {**card, "pause": {"scope": why.scope, "code": why.code}}
+            if card.get("stop_pending"):
+                totals[job.id] = len(job.children)
+        return cards, totals
 
     def add_to_running_job(
         self,

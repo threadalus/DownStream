@@ -16786,7 +16786,8 @@ def _paginated_runs(
             run_cards(), limit=limit, offset=offset, outcome=outcome, run_id=run_id, at=at
         )
     active = frozenset(coord.active_runs)
-    queued = _with_retries(copy.deepcopy(coord.queued_cards()), at)
+    cards, pending_totals = coord.queued_cards_with_totals()
+    queued = _with_retries(copy.deepcopy(cards), at)
     db, runs_dir = coord.runs_state_db()
     db.ensure_store_migrated(state_db.RUNS_STORE, lambda target: target.migrate_runs_dir(runs_dir))
     page = db.query_runs_paginated(
@@ -16797,6 +16798,8 @@ def _paginated_runs(
         active_runs=active,
         queued_cards=queued,
     )
+    for batch, total in pending_totals.items():
+        page["batch_progress"][batch]["total"] = total
     items = _with_retries(page["items"], at)
     selected = _run_for_api(page["selected"], at) if page["selected"] is not None else None
     return {
