@@ -205,6 +205,9 @@ describe('API boundary schemas', () => {
       expect(() =>
         parseBusyPayload({ running: 1, queued: 0, approvals: [], authentication: {} }),
       ).toThrow(PayloadValidationError);
+      expect(() =>
+        parseBusyPayload({ ...parsed, authentication: [{ service: 'ATVP', observation: { state: 123 } }] }),
+      ).toThrow(PayloadValidationError);
     });
   });
 });

@@ -272,6 +272,24 @@ def test_a_remote_approval_cannot_replace_a_local_sign_in_result(downstream, tmp
         expect(apple.get_by_role("button", name="Sign In")).to_be_focused()
 
 
+def test_a_local_sign_in_shows_its_own_approval_when_the_same_service_waits_remotely(downstream, tmp_path, page):
+    visit(downstream, tmp_path, page, "services")
+    page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
+    sheet = page.locator("dialog.sheet[open]")
+    expect(sheet.get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    local = {"message": "Approve on the living room TV"}
+    reply = {
+        **NO_SIGN_INS,
+        "approvals": [{"service": "ATVP", "message": PAIRING}, {"service": "ATVP", **local, "setup": True}],
+        "authentication_setups": [{"service": "ATVP", "state": "authenticating", "approval": local}],
+    }
+    page.route("**/api/busy", lambda route: route.fulfill(json=reply))
+    expect(sheet.get_by_text(local["message"], exact=True)).to_be_visible()
+    expect(sheet.get_by_text("7KQ2-X9", exact=True)).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
+
+
 def waiting_on(page: Page, message: str) -> None:
     """/api/busy as it is while downloader serve waits on a device approval: a service and no run. Answered here, not
     fetched: a poll after the test's server stopped would fail inside Playwright's route."""
