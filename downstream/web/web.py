@@ -1071,9 +1071,7 @@ def _episode_coverage(series: dict) -> str | None:
         return None
     stats = series["statistics"]
     total = stats.get("totalEpisodeCount")
-    if total is None:
-        return "aired"
-    return "all" if isinstance(total, int) and total <= stats["episodeFileCount"] else None
+    return "all" if isinstance(total, int) and total <= stats["episodeFileCount"] else "aired"
 
 
 def _release_inventory_complete(series: dict, show: dict) -> bool:
@@ -3034,8 +3032,10 @@ async def monitor_title(request):
         ):
             raise web.HTTPConflict(text=stale)
         if episode:
-            return client.monitor_episode(target, episode, desired)
-        result = client.monitor_series(target, identity, desired)
+            result = client.monitor_episode(target, episode, desired)
+            coord.broadcast_episodes_cache.clear(identity)
+        else:
+            result = client.monitor_series(target, identity, desired)
         client.invalidate_series_cache()
         return result
 
@@ -9469,6 +9469,9 @@ async def episodes(request):
     series_id = request.match_info["series_id"]
     coord = _coordinator(request)
     _reject_sonarr_selector(request.query)
+    tvdb = request.query.get("tvdb")
+    if tvdb and not re.fullmatch(r"[0-9]{1,10}", tvdb):
+        raise web.HTTPBadRequest(text="Invalid TVDB ID")
     target = sonarr_sync.sonarr_target(coordinator=coord)
     client = sonarr_sync._sonarr_client(coord)
     try:  # each episode with its file in one answer, not the files asked apart
@@ -9491,12 +9494,12 @@ async def episodes(request):
                 library = (await asyncio.to_thread(client.series_by_tvdb, target, set(timed))).values()
             except sonarr.SONARR_ERRORS:
                 library = []
-        tvdb_id = next((s["tvdbId"] for s in library if str(s.get("id")) == series_id), None)
+        tvdb_id = next((s.get("tvdbId") for s in library if str(s.get("id")) == series_id), None)
+        if tvdb_id is None and tvdb:
+            tvdb_id = int(tvdb)
         if tvdb_id in timed:
             eps = await asyncio.to_thread(on_coordinator, coord, _episode_releases, timed[tvdb_id], eps) or eps
-    if tvdb := request.query.get("tvdb"):
-        if not re.fullmatch(r"[0-9]{1,10}", tvdb):
-            raise web.HTTPBadRequest(text="Invalid TVDB ID")
+    if tvdb:
         show = (config.get("series") or {}).get(int(tvdb)) or {}
         for e in eps:
             season = e["seasonNumber"]

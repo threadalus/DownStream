@@ -378,11 +378,14 @@ class SonarrEpisodesCache:
         self._cleared = 0
         self._entries: dict[int, _EpisodesCacheEntry] = {}
 
-    def clear(self) -> None:
+    def clear(self, series_id: int | None = None) -> None:
         with self._lock:
             self._turn += 1
             self._cleared = self._turn
-            self._entries.clear()
+            if series_id is None:
+                self._entries.clear()
+            else:
+                self._entries.pop(series_id, None)
 
     def episodes(
         self,

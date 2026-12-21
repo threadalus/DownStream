@@ -11023,7 +11023,9 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
     assert "release" not in episodes[number - 1]
 
 
-@pytest.mark.parametrize("snapshot", [None, {"series": []}, {"series": [{"id": 8, "tvdbId": 2}]}])
+@pytest.mark.parametrize(
+    "snapshot", [None, {"series": []}, {"series": [{"id": 3}]}, {"series": [{"id": 8, "tvdbId": 2}]}]
+)
 def test_episode_page_keeps_release_when_the_catalogue_cannot_map_the_series(tmp_path, monkeypatch, snapshot):
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -11161,7 +11163,15 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
         },
     }
     web.write_config({**web.read_config(), **config, "auth": {"password": web.hash_password("pw"), "secret": "x" * 64}})
-    library = [{"id": 3, "tvdbId": 2, "title": "Scheduled"}, {"id": 5, "tvdbId": 4, "title": "Plain"}]
+    library = [
+        {
+            "id": 3,
+            "tvdbId": 2,
+            "title": "Scheduled",
+            "statistics": {"episodeCount": 0, "episodeFileCount": 0, "totalEpisodeCount": 4},
+        },
+        {"id": 5, "tvdbId": 4, "title": "Plain"},
+    ]
     episodes = {
         "3": [
             {"id": 30, "seriesId": 3, "seasonNumber": 0, "episodeNumber": 1, "airDateUtc": "2026-12-16T09:00:00Z"},

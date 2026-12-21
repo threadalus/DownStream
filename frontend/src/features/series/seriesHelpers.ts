@@ -161,10 +161,13 @@ export function nextEp(eps: readonly SeriesEpisode[]): SeriesEpisode | undefined
 
 export function episodesPath(
   series: Pick<SeriesItem, 'id' | 'tvdbId'>,
-  config?: { episode_map?: Record<string, unknown> },
+  config?: Pick<SeriesConfigEntry, 'release_time' | 'release_day' | 'broadcast'> & {
+    episode_map?: Record<string, unknown>;
+  },
 ): string {
   const mapped = config?.episode_map && Object.keys(config.episode_map).length > 0;
-  return `/api/series/${String(series.id)}/episodes${mapped ? `?tvdb=${String(series.tvdbId)}` : ''}`;
+  const timed = config?.release_time || config?.broadcast?.time || (config?.release_day ?? 0) < 0;
+  return `/api/series/${String(series.id)}/episodes${mapped || timed ? `?tvdb=${String(series.tvdbId)}` : ''}`;
 }
 
 const NUMBERING_KEYS = [
