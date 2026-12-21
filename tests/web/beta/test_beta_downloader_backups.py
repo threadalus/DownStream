@@ -503,25 +503,24 @@ def test_folder_error_from_service_refresh_is_visible(downstream, tmp_path, page
 
 def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/downloader")
-    endpoint = re.compile(r"/api/downloader/settings$")
+    endpoint = "**/api/downloader/settings"
     error = "DownStream could not read service repo github.com/owner/alpha: Permission denied"
 
     def refuse_save(route):
-        if route.request.method == "PUT":
-            route.fulfill(
-                json={
-                    "saved": True,
-                    "base": "next",
-                    "versions": [],
-                    "reloaded": False,
-                    "restart": True,
-                    "reload_error": error,
-                    "settings": {"tag": "NEW"},
-                    "serve": {},
-                }
-            )
-        else:
-            route.continue_()
+        route.fulfill(
+            json={
+                "exists": True,
+                "read_only": False,
+                "saved": True,
+                "base": "next",
+                "versions": [],
+                "reloaded": False,
+                "restart": True,
+                "reload_error": error,
+                "settings": {"tag": "NEW"},
+                "serve": {},
+            }
+        )
 
     page.route(endpoint, refuse_save)
     page.get_by_label("Group Tag", exact=True).fill("NEW")

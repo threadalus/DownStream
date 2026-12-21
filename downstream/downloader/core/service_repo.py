@@ -364,6 +364,7 @@ class ServiceRefreshState:
     failed: dict[str | Path, str] = field(default_factory=dict)
     folder_errors: dict[str | Path, str] = field(default_factory=dict)
     logged: set[str | Path] = field(default_factory=set)
+    skipped_tags: set[str] = field(default_factory=set)
 
     def record_folder_error(self, entry: str | Path, error: OSError | str, *, already_logged: bool = False) -> str:
         message = error if isinstance(error, str) else folder_error(entry, error)

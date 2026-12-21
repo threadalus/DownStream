@@ -88,6 +88,8 @@ export interface DownloaderSettingsPayload {
   read_only?: boolean;
   base?: string;
   restart?: boolean;
+  reloaded?: boolean;
+  reload_error?: string;
   advanced?: string[];
   settings?: Record<string, unknown>;
   serve?: Record<string, unknown>;
@@ -223,13 +225,14 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
         },
       );
       setSaving(false);
+      const refusal = res.reloaded === false ? res.reload_error || 'DownStream could not apply the saved settings.' : '';
       onSaved(res, {
-        bad: false,
-        text: res.restart
+        bad: Boolean(refusal),
+        text: refusal || (res.restart
           ? 'Saved. Restart Downloader to apply serve changes.'
-          : 'Saved and applied.',
+          : 'Saved and applied.'),
       });
-      say('Downloader settings saved');
+      say(refusal || 'Downloader settings saved');
     } catch (caught: unknown) {
       setSaving(false);
       const msg = caught instanceof Error ? caught.message : String(caught);
@@ -253,9 +256,10 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
         onClose={() => { setAdvanced(false); }}
         onSaved={(next) => {
           setAdvanced(false);
+          const refusal = next.reloaded === false ? next.reload_error || 'DownStream could not apply the saved settings.' : '';
           onSaved(next, {
-            bad: false,
-            text: next.restart ? 'Saved. Restart Downloader to apply changes.' : 'Saved and applied.',
+            bad: Boolean(refusal),
+            text: refusal || (next.restart ? 'Saved. Restart Downloader to apply changes.' : 'Saved and applied.'),
           });
         }}
       />

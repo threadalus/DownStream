@@ -921,8 +921,9 @@ def test_refresh_rechecks_a_startup_folder_error_before_skipping(base, edited_cl
     service_repo.log_folder_error_once(
         HIDDEN_SPEC, OSError(errno.EACCES, os.strerror(errno.EACCES), str(edited_clone.dest))
     )
+    edited_clone.broken.clear()
     calls = []
-    monkeypatch.setattr(service_repo, "refresh_repo", lambda spec: calls.append(spec) or (edited_clone.dest, []))
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: calls.append(spec) or (edited_clone.dest, []))
 
     config.directories.services = [HIDDEN_SPEC]
     result = services.refresh_and_reload()

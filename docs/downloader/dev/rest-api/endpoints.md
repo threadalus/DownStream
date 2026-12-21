@@ -969,7 +969,7 @@ The `409` guard is about active file I/O, not an arbitrary lock. An in-flight jo
 
 ### `POST /api/maintenance/refresh-services`
 
-git-pull every service repository configured under `directories.services` and re-import the services that changed, without a restart. `refreshed` becomes `true` when all repos updated successfully, or when you configure no repository. `deferred` lists the services that have a running or queued job: they keep their current code until that job finishes, then swap. `load_errors` lists the services whose new code failed to import; the server drops them until the next successful refresh. `folder_errors` lists repositories that could not be read and were left untouched for this operation. `spec` is the repository's `host/owner/repo`, or `(address hidden)` when its address has a form that could hold a password elsewhere.
+git-pull every service repository configured under `directories.services` and re-import the services that changed, without a restart. `refreshed` becomes `true` when all repos updated successfully, or when you configure no repository. `deferred` lists the services that have a running or queued job: they keep their current code until that job finishes, then swap. `load_errors` lists the services whose new code failed to import; the server drops them until the next successful refresh. `folder_errors` lists repositories that could not be read while discovering or loading services. The running service code stays in place for that repository, even if its repository sync completed before the error. `spec` is the repository's `host/owner/repo`, or `(address hidden)` when its address has a form that could hold a password elsewhere.
 
 === "Response `200`"
 

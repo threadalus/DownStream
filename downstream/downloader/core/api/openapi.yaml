@@ -1757,7 +1757,8 @@ paths:
         that changed, without a restart. `refreshed` is true when all repos synced, or when you configured no repos. The `repos`
         field holds the per-repo results: `deferred` names the services that keep their current code until their running or
         queued jobs finish, `load_errors` names the services whose new code failed to import, and `folder_errors` names
-        repositories that could not be read and were left untouched for this operation.
+        repositories that could not be read while discovering or loading services. The running service code stays in
+        place for that repository, even if its repository sync completed before the error.
 
         '
       responses:

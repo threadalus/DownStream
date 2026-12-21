@@ -99,7 +99,8 @@ directories:
     `POST /api/maintenance/refresh-services` endpoint hard-reset the clones and then re-import
     only the services that changed. A service with a running or queued download job keeps its
     current code until that job finishes, then swaps; `GET /api/services` marks it with
-    `pending_update` in the meantime.
+    `pending_update` in the meantime. If the folder cannot be read after the repository sync,
+    the running service code stays in place and the response reports the folder error.
 
 !!! warning "Read-only installs and reinstalls"
     If the services directory lives inside the installed package, a reinstall can delete the

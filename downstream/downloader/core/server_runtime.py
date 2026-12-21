@@ -1442,6 +1442,12 @@ class ServerRuntime:
                 return ConfigReloadOutcome(applied=False, error=err)
             if before_apply is not None:
                 before_apply()
+                try:
+                    core_config_module.check_service_folders(candidate_config)
+                except (Exception, SystemExit) as exc:
+                    err = str(exc).removeprefix("ERROR: ")
+                    active_log.error("Config reload rejected, keeping the running config: %s", err)
+                    return ConfigReloadOutcome(applied=False, error=err)
 
             old_cache_root = Path(core_config_module.config.directories.cache)
             old_devices = _device_stems(core_config_module.config.serve)
