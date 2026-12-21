@@ -1137,6 +1137,7 @@ def test_daily_refresh_and_reload_keep_a_rewritten_repo(upstream, handmade, monk
         assert REFUSED in warning and "services_repo_force" in warning and "discard local changes" in warning
         assert all(text not in warning for text in (upstream.spec, dest.name, "fatal:"))
         assert service_repo.head(dest) == old
+        assert service_repo.head_of(dest, "@{u}") == old
         assert service_repo.is_dirty(dest) is False
 
     service_repo.stamp_for(dest).unlink()
