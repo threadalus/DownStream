@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-12-22
+
+### Fixed
+
+- Restored missing download choices in episode reviews when one service used a streaming profile and another used a quality ladder or Off. (#823)
+
 ## [2.3.2] - 2026-12-22
 
 ### Fixed
