@@ -1417,6 +1417,30 @@ def evening_release(tmp_path):
 
 
 @MELBOURNE
+def test_episode_page_keeps_a_delayed_release_when_the_tv_catalogue_is_busy(downstream, tmp_path, page, monkeypatch):
+    config, before = evening_release(tmp_path)
+    show = config["series"][900001]
+    show["release_day"] = 1
+    show["broadcast"]["start"] = (before.date() - timedelta(days=1)).isoformat()
+    server = signed_in(downstream, tmp_path, page, config)
+    read = server.web.catalogue.Shelf.read
+
+    async def busy(shelf, **kwargs):
+        if shelf.name == "tv" and kwargs.get("cached_only"):
+            return None
+        return await read(shelf, **kwargs)
+
+    monkeypatch.setattr(server.web.catalogue.Shelf, "read", busy)
+    page.clock.set_fixed_time(before)
+    page.goto(f"{server.url}/#/series/900001/episodes/1003")
+    expect(page.locator(".detail-pill")).to_contain_text("21:00")
+    page.goto(f"{server.url}/#/series/900001/episodes")
+    expect(page.locator('[data-ep="1003"] .ep-pill')).to_contain_text("21:00")
+    page.goto(f"{server.url}/#/series/900001")
+    expect(page.locator('[data-episode-row="1003"]')).to_contain_text("21:00")
+
+
+@MELBOURNE
 def test_saved_release_time_updates_home_and_library(downstream, tmp_path, page):
     config, before = evening_release(tmp_path)
     config["series"][900001]["release_time"] = "20:00"

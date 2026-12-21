@@ -739,18 +739,43 @@ def test_missing_of_managed_skips_complete_timed_series_even_with_a_cold_cache(t
     config = {**web.read_config(), "series": shows}
     web.write_config(config)
     library = [
-        {"id": i, "tvdbId": i, "title": str(i), "statistics": {"episodeCount": 1, "episodeFileCount": 1}} for i in shows
+        {
+            "id": i,
+            "tvdbId": i,
+            "title": str(i),
+            "statistics": {"totalEpisodeCount": 4, "episodeCount": 1, "episodeFileCount": 1},
+            "seasons": [
+                {
+                    "seasonNumber": 0,
+                    "monitored": False,
+                    "statistics": {"totalEpisodeCount": 1, "episodeCount": 0, "episodeFileCount": 0},
+                },
+                {
+                    "seasonNumber": 1,
+                    "monitored": True,
+                    "statistics": {"totalEpisodeCount": 2, "episodeCount": 1, "episodeFileCount": 1},
+                },
+                {
+                    "seasonNumber": 2,
+                    "monitored": False,
+                    "statistics": {"totalEpisodeCount": 1, "episodeCount": 0, "episodeFileCount": 0},
+                },
+            ],
+        }
+        for i in shows
     ]
     episodes = [
         {
-            "id": i,
+            "id": i * 10 + n,
             "seriesId": i,
-            "seasonNumber": 1,
-            "episodeNumber": 1,
-            "airDateUtc": "2026-10-01T09:00:00Z",
-            "hasFile": True,
+            "seasonNumber": season,
+            "episodeNumber": number,
+            "airDateUtc": "2026-10-01T09:00:00Z" if number == 1 else None,
+            "monitored": season == 1,
+            "hasFile": season == 1 and number == 1,
         }
         for i in shows
+        for n, (season, number) in enumerate([(0, 1), (1, 1), (1, 2), (2, 1)])
     ]
     fake = FakeSonarr(series=library, episodes=episodes)
     web.sonarr_sync.set_sonarr(fake)

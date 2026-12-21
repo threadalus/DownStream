@@ -11023,6 +11023,66 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
     assert "release" not in episodes[number - 1]
 
 
+@pytest.mark.parametrize("snapshot", [None, {"series": []}, {"series": [{"id": 8, "tvdbId": 2}]}])
+def test_episode_page_keeps_release_when_the_catalogue_cannot_map_the_series(tmp_path, monkeypatch, snapshot):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": 1, "release_gap": 35}}
+    web.write_config(config)
+    episodes = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value=snapshot))
+    cache = SimpleNamespace(read=AsyncMock(return_value=episodes))
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={"tvdb": "2"},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda *a, **kw: pytest.fail("Contacted Sonarr while browsing"))
+    rows = json.loads(asyncio.run(web.episodes(request)).text)
+    assert rows[1]["release"] == "2026-07-14T20:35:00+10:00"
+
+
+def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": -1}}
+    web.write_config(config)
+    series = {
+        "id": 3,
+        "tvdbId": 2,
+        "title": "Early",
+        "nextAiring": "2026-07-14T09:30:00Z",
+        "statistics": {"episodeCount": 0, "episodeFileCount": 0, "totalEpisodeCount": 1},
+    }
+    episode = {
+        "id": 42,
+        "seriesId": 3,
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "airDateUtc": series["nextAiring"],
+        "monitored": True,
+    }
+    fake = FakeSonarr(series=[series], episodes=[episode])
+    web.sonarr_sync.set_sonarr(fake)
+    now = web.sonarr_sync.parse_time("2026-07-13T10:00:00Z")
+    assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [42]
+    request = SimpleNamespace(
+        match_info={"tvdb": "2", "episode_id": "42"},
+        json=AsyncMock(return_value={"id": 3, "expected": True, "monitored": False}),
+        app={},
+    )
+    assert json.loads(asyncio.run(web.monitor_title(request)).text) == {"monitored": False}
+    assert web.missing_of_managed(None, now) == []
+    assert sum(op == "series_list" for op, *_ in fake.calls) == 2
+
+
 @pytest.mark.parametrize("aired", [0, 4])
 def test_series_and_catch_up_count_the_same_missing_episodes_at_release(tmp_path, monkeypatch, aired):
     web = reloaded_web(tmp_path, monkeypatch)
@@ -11031,7 +11091,12 @@ def test_series_and_catch_up_count_the_same_missing_episodes_at_release(tmp_path
     config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": -1, "release_gap": 35}}
     web.write_config(config)
     library = [
-        {"id": 3, "tvdbId": 2, "title": "Early", "statistics": {"episodeCount": aired, "episodeFileCount": aired}}
+        {
+            "id": 3,
+            "tvdbId": 2,
+            "title": "Early",
+            "statistics": {"episodeCount": aired, "episodeFileCount": aired, "totalEpisodeCount": aired + 2},
+        }
     ]
     eps = [
         {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-14T09:30:00Z"}
