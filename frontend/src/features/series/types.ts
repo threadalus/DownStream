@@ -128,6 +128,8 @@ export interface SeriesItem {
   firstAired?: string | null;
   diskHeights?: number[];
   nextAiring?: string | null;
+  nextRelease?: string | null;
+  upcomingReleases?: { at: string; episodeId: number; newMissing: number }[];
   missing?: number;
   monitored?: boolean;
   order?: string;
@@ -158,6 +160,7 @@ export interface SeriesEpisode extends AvailabilityEpisode {
   title: string;
   combined?: string | null;
   airDateUtc?: string | null;
+  release?: string | null;
   hasFile: boolean;
   monitored: boolean;
   episodeFileId?: number | null;

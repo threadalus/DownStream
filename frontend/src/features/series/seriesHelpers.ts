@@ -10,6 +10,7 @@ import {
   type ServiceNameResolver,
   type UpgradeCandidate,
 } from '../../ui/index';
+import { epAtMs } from '../schedule/scheduleHelpers';
 import type {
   AppStateData,
   MergedRunCard,
@@ -22,7 +23,22 @@ import type {
   SeriesSourceEntry,
 } from './types';
 
-export function asAppState(raw: unknown): AppStateData | undefined {
+function seriesAt(series: SeriesItem, now: number): SeriesItem {
+  const releases = series.upcomingReleases;
+  if (!releases?.[0] || Date.parse(releases[0].at) > now) {
+    return series;
+  }
+  let missing = series.missing ?? 0;
+  for (const slot of releases) {
+    if (Date.parse(slot.at) > now) {
+      return { ...series, missing, nextRelease: slot.at };
+    }
+    missing += slot.newMissing;
+  }
+  return { ...series, missing, nextRelease: null };
+}
+
+export function asAppState(raw: unknown, now?: number): AppStateData | undefined {
   if (!raw || typeof raw !== 'object') {
     return undefined;
   }
@@ -32,7 +48,7 @@ export function asAppState(raw: unknown): AppStateData | undefined {
   }
   return {
     config: data.config,
-    series: data.series,
+    series: now === undefined ? data.series : data.series.map((s) => seriesAt(s, now)),
     services: data.services ?? [],
     service_names: data.service_names ?? {},
     authentication: data.authentication ?? {},
@@ -101,98 +117,17 @@ export function weekday(d: Date | string | number): string {
   return `${day(d, { weekday: 'short' })} ${day(d, { day: 'numeric', month: 'short' })}`;
 }
 
-const clocks = new Map<string, Intl.DateTimeFormat>();
-
-function wall(t: number, tz: string): number {
-  let fmt = clocks.get(tz);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-    });
-    clocks.set(tz, fmt);
-  }
-  const parts: Record<string, number> = {};
-  for (const part of fmt.formatToParts(t)) {
-    if (part.type !== 'literal') {
-      parts[part.type] = Number(part.value);
-    }
-  }
-  return Date.UTC(
-    parts['year'] ?? 1970,
-    (parts['month'] ?? 1) - 1,
-    parts['day'] ?? 1,
-    parts['hour'] ?? 0,
-    parts['minute'] ?? 0,
-  );
-}
-
-export function zoned(w: number, tz: string): Date {
-  const off = (t: number) => wall(t, tz) - t;
-  const before = off(w - 864e5);
-  const after = off(w + 864e5);
-  return new Date(w - (off(w - Math.max(before, after)) === before ? before : after));
-}
-
 export interface ReleaseInfo {
   date: Date;
   time: string;
   at: Date;
 }
 
-export function release(
-  state: AppStateData | undefined,
-  tvdb: number | string,
-  iso: string | null | undefined,
-): ReleaseInfo | null {
-  if (!iso) {
+export function release(atMs: number): ReleaseInfo | null {
+  if (!Number.isFinite(atMs)) {
     return null;
   }
-  const u = state?.config.series?.[String(tvdb)] ?? {};
-  // As the server's release_slot: its own time, else its broadcast's; with neither, only days before count (midnight).
-  const own = Boolean(u.release_time || u.broadcast?.time) || (u.release_day ?? 0) < 0;
-  // With a broadcast gap, the airing itself says when in the evening this episode comes.
-  const clock = (airing: string) =>
-    u.release_time || (u.broadcast?.gap ? airing : u.broadcast?.time) || '00:00';
-  const d = new Date(iso);
-  const rz = own
-    ? (u.release_time && u.release_zone) || state?.config.settings?.timezone || ''
-    : '';
-  if (rz) {
-    try {
-      const a = new Date(wall(d.getTime(), rz));
-      const [h = 0, m = 0] = clock(a.toISOString().slice(11, 16)).split(':').map(Number);
-      const at = zoned(
-        Date.UTC(
-          a.getUTCFullYear(),
-          a.getUTCMonth(),
-          a.getUTCDate() + (u.release_day ?? 0),
-          h || 0,
-          m || 0,
-        ),
-        rz,
-      );
-      return {
-        date: new Date(at.getFullYear(), at.getMonth(), at.getDate()),
-        time: hm(at),
-        at,
-      };
-    } catch {
-      // Fall back to local browser wall-clock conversion.
-    }
-  }
-  // This clock may not be the server's. A broadcast's airing is on its own time already, so only its day moves.
-  const days = own ? u.release_day ?? 0 : 0;
-  const [h = 0, m = 0] = (u.release_time || (u.broadcast?.time ? hm(d) : '00:00')).split(':').map(Number);
-  const at =
-    u.release_time || days
-      ? new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, h || 0, m || 0)
-      : d;
+  const at = new Date(atMs);
   return {
     date: new Date(at.getFullYear(), at.getMonth(), at.getDate()),
     time: hm(at),
@@ -200,8 +135,9 @@ export function release(
   };
 }
 
-export function upcoming(r: ReleaseInfo | null | undefined): boolean {
-  return Boolean(r && r.at > new Date());
+export function nextReleaseMs(series: SeriesItem): number {
+  const at = series.nextRelease === undefined ? series.nextAiring : series.nextRelease;
+  return Date.parse(at ?? '');
 }
 
 export function soon(r: ReleaseInfo): string {
@@ -216,14 +152,11 @@ export function soon(r: ReleaseInfo): string {
   return thisYear(r.date) ? weekday(r.date) : day(r.date);
 }
 
-export function nextEp(
-  state: AppStateData | undefined,
-  eps: readonly SeriesEpisode[],
-  tvdb: number | string,
-): SeriesEpisode | undefined {
+export function nextEp(eps: readonly SeriesEpisode[]): SeriesEpisode | undefined {
+  const now = Date.now();
   return eps
-    .filter((e) => e.seasonNumber > 0 && upcoming(release(state, tvdb, e.airDateUtc)))
-    .sort((a, b) => (a.airDateUtc ?? '').localeCompare(b.airDateUtc ?? ''))[0];
+    .filter((e) => (e.release ? e.monitored : e.seasonNumber > 0) && epAtMs(e) > now)
+    .sort((a, b) => epAtMs(a) - epAtMs(b))[0];
 }
 
 export function episodesPath(
@@ -304,12 +237,8 @@ export function queued(c: MergedRunCard): boolean {
   return Boolean(c.waiting) || c.step === 'queued';
 }
 
-export function due(
-  state: AppStateData | undefined,
-  tvdb: number | string,
-  e: { airDateUtc?: string | null },
-): boolean {
-  return aired(e) && !upcoming(release(state, tvdb, e.airDateUtc));
+export function due(ep: Pick<SeriesEpisode, 'airDateUtc' | 'release'>, now = Date.now()): boolean {
+  return epAtMs(ep) <= now;
 }
 
 export function later(r: ReleaseInfo): string {
