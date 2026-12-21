@@ -228,8 +228,19 @@ def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
     request keys. A missing default reads as null."""
     properties = download_fields.request_schema()["properties"]
     assert DEFAULT_DOWNLOAD_PARAMS.keys() <= properties.keys()
-    assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {"service", "title_id", "remote", "client_name", "cdm"}
+    assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {
+        "service",
+        "title_id",
+        "remote",
+        "client_name",
+        "cdm",
+        "profile_original_audio",
+    }
     assert {key: properties[key].get("default") for key in DEFAULT_DOWNLOAD_PARAMS} == DEFAULT_DOWNLOAD_PARAMS
+
+
+def test_profile_original_audio_takes_a_list_of_language_tags():
+    assert refusal({"profile_original_audio": "en-GB"}) == "profile_original_audio must be an array of language strings"
 
 
 def test_every_dl_option_reaches_dl_result():
