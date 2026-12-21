@@ -1,13 +1,15 @@
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
+import { chooseSaveBase, combineDrafts, type PreviousSave } from './saveBase';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
-  normField,
   toStr,
   type PendingSettingsSave,
   type SettingsConfig,
   type SettingsDraft,
+  type SettingsPart,
+  type SettingsSaveResult,
   type SettingsWarmCache,
 } from './types';
 
@@ -37,45 +39,16 @@ export function mergeDraftOver(
     return base;
   }
   return {
-    ...base,
-    fields: { ...base.fields, ...incoming.fields },
-    routes: { ...base.routes, ...incoming.routes },
+    ...combineDrafts(base, incoming),
     fieldErrors: incoming.fieldErrors.length > 0 ? incoming.fieldErrors : base.fieldErrors,
   };
-}
-
-function draftBase(
-  draft: SettingsDraft,
-  pendingSave: PendingSettingsSave,
-  saved: SettingsConfig,
-): SettingsConfig {
-  const { baseConfig } = draft;
-  for (const [name, value] of Object.entries(draft.fields)) {
-    if (name in pendingSave.fields) {
-      continue;
-    }
-    const now = normField(name, saved.settings[name]);
-    if (now !== normField(name, baseConfig.settings[name]) && now !== normField(name, value)) {
-      return baseConfig;
-    }
-  }
-  for (const [tag, worker] of Object.entries(draft.routes)) {
-    if (tag in pendingSave.routes) {
-      continue;
-    }
-    const now = saved.service_defaults?.[tag]?.worker ?? '';
-    if (now !== (baseConfig.service_defaults?.[tag]?.worker ?? '') && now !== worker) {
-      return baseConfig;
-    }
-  }
-  return saved;
 }
 
 export class SettingsStore {
   private readonly runtime: AppRuntime;
   private readonly listeners = new Set<() => void>();
   private draft: SettingsDraft | null = null;
-  private sectionSave: PendingSettingsSave | null = null;
+  private sectionSave: (PendingSettingsSave & { saved?: SettingsConfig }) | null = null;
   private warmCache: SettingsWarmCache | null = null;
   private reader: ActiveDraftReader | null = null;
   private leavingPromise: Promise<void> | null = null;
@@ -168,25 +141,21 @@ export class SettingsStore {
     return this.draft;
   }
 
-  configForDraft(config: SettingsConfig, draft: SettingsDraft | null): SettingsConfig {
-    const sent = this.sectionSave;
-    if (!draft || !sent) {
-      return config;
+  getSectionSave(): SettingsDraft | null {
+    return this.sectionSave?.sent ?? null;
+  }
+
+  completedSave(part?: SettingsPart): PreviousSave | null {
+    const pending = this.sectionSave;
+    return pending?.saved && pending.part === part
+      ? { sent: pending.sent, saved: pending.saved }
+      : null;
+  }
+
+  retireSave(previous: PreviousSave): void {
+    if (this.sectionSave?.sent === previous.sent) {
+      this.sectionSave = null;
     }
-    const settings = { ...config.settings };
-    const routes = { ...config.service_defaults };
-    for (const name of Object.keys(draft.fields)) {
-      if (name in sent.fields) {
-        settings[name] = sent.fields[name];
-      }
-    }
-    for (const tag of Object.keys(draft.routes)) {
-      const route = sent.routes[tag];
-      if (route) {
-        routes[tag] = route;
-      }
-    }
-    return { ...config, settings, service_defaults: routes };
   }
 
   setDraft(next: SettingsDraft | null): void {
@@ -209,19 +178,26 @@ export class SettingsStore {
         routes: snapshot.routes,
         fieldErrors: snapshot.fieldErrors,
         baseConfig: snapshot.baseConfig,
+        observed: snapshot.observed,
       };
-      const saving = this.reader.saving();
-      if (saving) {
-        this.sectionSave = saving;
-        void saving.result.catch(() => {
+    } else {
+      this.draft = null;
+    }
+    const saving = this.reader.saving();
+    if (saving) {
+      this.sectionSave = saving;
+      void saving.result.then(
+        (result) => {
+          if (result && this.sectionSave === saving) {
+            this.sectionSave.saved = result.config;
+          }
+        },
+        () => {
           if (this.sectionSave === saving) {
             this.sectionSave = null;
           }
-        });
-      }
-    } else {
-      this.draft = null;
-      this.sectionSave = null;
+        },
+      );
     }
     this.reader = null;
   }
@@ -287,7 +263,7 @@ export class SettingsStore {
     this.runtime.configRestored();
   }
 
-  async saveSettings(
+  private async saveSettings(
     before: SettingsConfig,
     changes: Record<string, unknown>,
     extra: Record<string, unknown> = {},
@@ -337,32 +313,45 @@ export class SettingsStore {
   async saveDraft(
     draft: SettingsDraft,
     extra: Record<string, unknown> = {},
-  ): Promise<SettingsConfig | undefined> {
-    const previous = this.sectionSave;
-    let base = draft.baseConfig;
-    if (previous) {
-      const mineEra = this.era;
-      const saved = await previous.result;
-      if (!saved || mineEra !== this.era) {
+    kept: SettingsDraft | null = null,
+  ): Promise<SettingsSaveResult | undefined> {
+    const mineEra = this.era;
+    const pending = this.sectionSave;
+    let previous: PreviousSave | null = null;
+    if (pending?.saved) {
+      previous = { sent: pending.sent, saved: pending.saved };
+    } else if (pending && !('workers' in draft.fields)) {
+      const result = await pending.result;
+      if (!result || mineEra !== this.era) {
         return;
       }
-      base = draftBase(draft, previous, saved);
+      previous = { sent: pending.sent, saved: result.config };
+    }
+    const base = chooseSaveBase(draft, previous);
+    if (!base) {
+      throw new Error(
+        'These settings were changed elsewhere since this page was loaded. Reload the page, then make your change again.',
+      );
     }
     const units = buildSettingsUnits(draft.fields, computeWorkerRoutes(draft.routes, base));
-    const saved = await this.saveSettings(base, units, extra);
-    if (
-      previous &&
-      this.sectionSave === previous &&
-      (Object.keys(draft.fields).some((name) => name in previous.fields) ||
-        Object.keys(draft.routes).some((tag) => tag in previous.routes))
-    ) {
+    const config = await this.saveSettings(base, units, extra);
+    if (mineEra !== this.era) {
+      return;
+    }
+    if (previous && this.sectionSave === pending) {
       this.sectionSave = null;
     }
     if (this.draft === draft) {
       this.draft = null;
       this.notify();
     }
-    return saved;
+    if (kept && previous) {
+      const advanced = chooseSaveBase(kept, previous);
+      if (advanced === previous.saved) {
+        kept = { ...kept, baseConfig: advanced, observed: undefined };
+      }
+    }
+    return { config, kept };
   }
 
   reset(): void {

@@ -116,6 +116,9 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       }
       savingRef.current = false;
       setSaving(false);
+      if (mineEra !== store.getEra()) {
+        return false;
+      }
       setPassword('');
       store.setDraft(null);
       if (blockerRef.current.status === 'blocked') {

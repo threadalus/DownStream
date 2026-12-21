@@ -42,6 +42,7 @@ import {
   WorkerSheet,
   type ChangelogData,
 } from './SettingsDialogs';
+import { combineDrafts, type PreviousSave } from './saveBase';
 import {
   getSettingsStore,
   isDraftHeld,
@@ -71,6 +72,7 @@ import {
   type SettingsDraft,
   type SettingsHealth,
   type SettingsPart,
+  type SettingsSaveResult,
   type SettingsScreenProps,
   type SettingsUiConfigResponse,
   type SettingsValues,
@@ -189,6 +191,38 @@ function computePartEdits(
   return out;
 }
 
+function formDraft(
+  part: SettingsPart,
+  fields: FormFieldMap,
+  routes: Record<string, string>,
+  baseConfig: SettingsConfig,
+  sent: SettingsDraft | null,
+  kept?: SettingsDraft | null,
+): SettingsDraft {
+  const compared = { ...baseConfig.settings };
+  for (const [name, value] of Object.entries(sent?.fields ?? {})) {
+    const carried = kept && name in kept.fields && compared[name] === sent?.baseConfig.settings[name];
+    if (kept === undefined || carried) {
+      compared[name] = value;
+    }
+  }
+  const changedRoutes: Record<string, string> = {};
+  for (const [tag, worker] of Object.entries(routes)) {
+    const saved = baseConfig.service_defaults?.[tag]?.worker ?? '';
+    const before = sent?.baseConfig.service_defaults?.[tag]?.worker ?? '';
+    const pending = kept === undefined || (kept && tag in kept.routes && saved === before);
+    if (worker !== (pending ? sent?.routes[tag] ?? saved : saved)) {
+      changedRoutes[tag] = worker;
+    }
+  }
+  return {
+    fields: computePartEdits(part, fields, compared),
+    routes: changedRoutes,
+    fieldErrors: [],
+    baseConfig,
+  };
+}
+
 function splitDraftForPart(
   draft: SettingsDraft | null,
   part: SettingsPart,
@@ -214,12 +248,15 @@ function splitDraftForPart(
     routes,
     fieldErrors,
     baseConfig: draft.baseConfig,
+    observed: draft.observed,
   };
 }
 
 function computeMovedErrors(
   draft: SettingsDraft | null,
   currentSettings: SettingsValues,
+  sent?: SettingsDraft | null,
+  completed?: PreviousSave | null,
 ): Array<readonly [string, string]> {
   if (!draft) {
     return [];
@@ -230,9 +267,13 @@ function computeMovedErrors(
       continue;
     }
     const nowVal = normField(name, currentSettings[name]);
-    const baseVal = normField(name, draft.baseConfig.settings[name]);
+    const seen = completed && name in completed.sent.fields
+      ? completed.saved
+      : draft.observed?.[name] ?? draft.baseConfig;
+    const baseVal = normField(name, seen.settings[name]);
     const typedVal = normField(name, typed);
-    if (nowVal !== baseVal && nowVal !== typedVal) {
+    const own = sent && name in sent.fields && nowVal === normField(name, sent.fields[name]);
+    if (!own && nowVal !== baseVal && nowVal !== typedVal) {
       errors.push([name, 'Changed elsewhere since you typed this. Save puts yours in its place.']);
     }
   }
@@ -489,8 +530,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   // Present fresh data into state (merging any kept draft)
   const present = useCallback(
-    (data: SettingsWarmCache, keptDraft: SettingsDraft | null) => {
-      const cfg = store.configForDraft(data.saved.config, keptDraft);
+    (data: SettingsWarmCache, keptDraft: SettingsDraft | null, completed?: PreviousSave | null) => {
+      if (completed) {
+        store.retireSave(completed);
+      }
+      const cfg = data.saved.config;
       const names = data.saved.service_names ?? {};
       const svcs = deriveServices(data.saved, names);
 
@@ -573,7 +617,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       restDraftRef.current =
         isDraftHeld(rest) || (rest?.fieldErrors.length ?? 0) > 0 ? rest : null;
 
-      const movedErrors = computeMovedErrors(here, cfg.settings);
+      const movedErrors = computeMovedErrors(here, cfg.settings, store.getSectionSave(), completed);
       const allErrors = [...movedErrors, ...(here?.fieldErrors ?? [])];
       applyRefusals(allErrors);
     },
@@ -629,6 +673,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const loadData = useCallback(
     async (warm: SettingsWarmCache | null, keptOverride?: SettingsDraft | null) => {
       const mine = ++loadSeqRef.current;
+      const completed = store.completedSave(part);
       try {
         const [saved, me, statusHealth, runs] = await Promise.all([
           runtime.http.request<SettingsUiConfigResponse>('/api/ui/config'),
@@ -669,7 +714,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             !hasPending &&
             JSON.stringify(warm) !== JSON.stringify(fresh))
         ) {
-          present(fresh, keptOverride === undefined ? hubDraftRef.current : keptOverride);
+          present(fresh, keptOverride === undefined ? hubDraftRef.current : keptOverride, completed);
         }
         if (part === 'availability' && fresh.runs) {
           scheduleRecheckPoll(fresh.runs);
@@ -705,31 +750,26 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
       const askedFields = { ...formFieldsRef.current };
       const askedRoutes = { ...formRoutesRef.current };
-      const beforeConfig = also && isDraftHeld(also) ? also.baseConfig : currentConfig;
-      const localEdits = computePartEdits(activePart, askedFields, currentConfig.settings);
-      const mergedFields = { ...(also?.fields ?? {}), ...localEdits };
-      const routed = computeWorkerRoutes(askedRoutes, currentConfig);
-      const draft: SettingsDraft = {
-        fields: mergedFields,
-        routes: {
-          ...also?.routes,
-          ...Object.fromEntries(Object.keys(routed).map((tag) => [tag, askedRoutes[tag] ?? ''])),
-        },
-        baseConfig: beforeConfig,
-        fieldErrors: [],
-      };
+      const local = formDraft(
+        activePart,
+        askedFields,
+        askedRoutes,
+        currentConfig,
+        store.getSectionSave(),
+        initialBoot.kept,
+      );
+      const draft = combineDrafts(also, local);
       const mineEra = store.getEra();
-      const result = store.saveDraft(draft, extra);
-
-      const saving = { fields: mergedFields, routes: routed, result };
+      const result = store.saveDraft(draft, extra, also ? null : restDraftRef.current);
+      const saving = { part: activePart, sent: draft, result };
       inFlightSaveRef.current = saving;
-      let saved: SettingsConfig | undefined;
+      let answer: SettingsSaveResult | undefined;
       try {
-        saved = await result;
+        answer = await result;
       } catch (caught: unknown) {
         const err = caught instanceof Error ? caught : new Error(String(caught));
         const status = caught instanceof HttpError ? caught.status : 0;
-        const names = Object.keys(mergedFields);
+        const names = Object.keys(draft.fields);
         const failedDraft: SettingsDraft = {
           ...draft,
           fieldErrors: [[status === 400 && names.length === 1 ? (names[0] ?? '') : '', err.message]],
@@ -744,15 +784,14 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
       }
 
-      if (!saved || !mountedRef.current || mineEra !== store.getEra()) {
+      if (!answer || !mountedRef.current || mineEra !== store.getEra()) {
         return;
       }
+      const { config: saved, kept } = answer;
       setConfig(saved);
       configRef.current = saved;
-      if (also) {
-        setRestDraft(null);
-        restDraftRef.current = null;
-      }
+      setRestDraft(kept);
+      restDraftRef.current = kept;
 
       setFormFields((prev) => {
         const next: FormFieldMap = { ...prev };
@@ -788,7 +827,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
       say('Saved');
     },
-    [store],
+    [initialBoot.kept, store],
   );
 
   // Build current draft snapshot (matching settings.js read())
@@ -799,43 +838,30 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       return hubDraftRef.current;
     }
 
-    const sent = inFlightSaveRef.current;
-    const afterConfig: SettingsConfig = {
-      ...currentConfig,
-      settings: { ...currentConfig.settings, ...sent?.fields },
-      service_defaults: { ...currentConfig.service_defaults, ...sent?.routes },
-    };
-
-    const fields = computePartEdits(activePart, formFieldsRef.current, afterConfig.settings);
-    const routed =
-      activePart === 'connections'
-        ? computeWorkerRoutes(formRoutesRef.current, afterConfig)
-        : {};
-    const routes: Record<string, string> = {};
-    for (const tag of Object.keys(routed)) {
-      routes[tag] = formRoutesRef.current[tag] ?? '';
-    }
-
-    const errs: Array<readonly [string, string]> = [];
+    const saving = inFlightSaveRef.current;
+    const local = formDraft(
+      activePart,
+      formFieldsRef.current,
+      formRoutesRef.current,
+      currentConfig,
+      saving?.sent ?? store.getSectionSave(),
+      saving ? undefined : initialBoot.kept,
+    );
     for (const [k, msg] of Object.entries(fieldErrorsRef.current)) {
-      errs.push([k, msg]);
+      local.fieldErrors.push([k, msg]);
     }
     if (formErrorRef.current) {
-      errs.push(['', formErrorRef.current]);
+      local.fieldErrors.push(['', formErrorRef.current]);
     }
 
-    const rest = restDraftRef.current;
     return {
-      fields: { ...(rest?.fields ?? {}), ...fields },
-      routes: { ...(rest?.routes ?? {}), ...routes },
-      fieldErrors: [...(rest?.fieldErrors ?? []), ...errs],
-      baseConfig: rest && isDraftHeld(rest) ? rest.baseConfig : afterConfig,
+      ...combineDrafts(restDraftRef.current, local),
       save: async (extra?: Record<string, unknown>) => {
         await inFlightSaveRef.current?.result.catch(() => undefined);
         await commitSave(extra, restDraftRef.current);
       },
     };
-  }, [commitSave]);
+  }, [commitSave, initialBoot.kept, store]);
 
   // Register live reader on the store and persist draft on unmount when staying inside /settings
   useEffect(() => {
@@ -964,19 +990,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   }, [applyRefusals, loadData, part, present, readCurrentDraft, scheduleRecheckPoll, store]);
 
   // Derived edited state for current part
-  const currentEdits = useMemo(() => {
-    if (!part || !config) {
-      return {};
-    }
-    return computePartEdits(part, formFields, config.settings);
-  }, [config, formFields, part]);
-
-  const currentRouted = useMemo(() => {
-    if (part !== 'connections' || !config) {
-      return {};
-    }
-    return computeWorkerRoutes(formRoutes, config);
-  }, [config, formRoutes, part]);
+  const { fields: currentEdits, routes: currentRouted } = part && config
+    ? formDraft(part, formFields, formRoutes, config, store.getSectionSave(), initialBoot.kept)
+    : { fields: {}, routes: {} };
 
   const isDirty =
     Object.keys(currentEdits).length > 0 || Object.keys(currentRouted).length > 0;
@@ -1115,7 +1131,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   // Workers save (preserves unsaved form edits and updates renamed/removed worker routes!)
   const handleSaveWorkers = useCallback(
     async (
-      units: Record<string, unknown>,
+      changes: Pick<SettingsDraft, 'fields' | 'routes'>,
       announcement: string,
       wasName = '',
       nowName = '',
@@ -1124,8 +1140,15 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       if (!currentConfig) {
         return;
       }
-      const keep = readCurrentDraft();
-      const saved = await store.saveSettings(currentConfig, units);
+      const answer = await store.saveDraft(
+        { ...changes, baseConfig: currentConfig, fieldErrors: [] },
+        {},
+        readCurrentDraft(),
+      );
+      if (!answer || !mountedRef.current) {
+        return;
+      }
+      const { config: saved, kept: keep } = answer;
       if (keep && wasName) {
         const updatedRoutes: Record<string, string> = {};
         for (const [tag, worker] of Object.entries(keep.routes)) {
@@ -1138,9 +1161,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           }
         }
         keep.routes = updatedRoutes;
-      }
-      if (!mountedRef.current) {
-        return;
       }
       setConfig(saved);
       configRef.current = saved;
