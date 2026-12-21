@@ -1253,7 +1253,8 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             "RTLP", title, (jobs.DirectItemRequest("film", None, "Film"),), output_dir=str(downloads / "out")
         ).to_normalized_request(downloads)
     else:
-        request = web.download_request([101], "manual", False, None)
+        episode_ids = [101, 102] if action == "retry" else [101]
+        request = web.download_request(episode_ids, "manual", False, None)
     store = sync.job_store()
     batch = store.admit(request).job_id
     backend = "eu-worker" if worker else ""
@@ -1300,7 +1301,8 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             _configure_worker(sync, worker)
         else:
             sync.set_engine(EmbeddedEngine())
-        monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [_episode()])
+        episodes = {101: _episode(), 102: _episode(num=6, ep_id=102)}
+        monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [episodes[i] for i in ids])
         waiting = threading.Event()
         resume = sync.COORDINATOR.await_job_resume
 
@@ -1311,7 +1313,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             return resume(run_id, *args)
 
         monkeypatch.setattr(sync.COORDINATOR, "await_job_resume", wait)
-        assert web.resume_queue() == 1
+        assert web.resume_queue() == len(saved.children)
         assert waiting.wait(5), web.run_cards()
         return web.sync_threads[-1]
 
@@ -1364,7 +1366,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         assert paused.children[0].attempt_job_id == attempt
         page = web._paginated_runs(sync.COORDINATOR, limit=10, offset=0, outcome="all", run_id=None)
         assert any(card["batch"] == batch and card["paused"] for card in page["queued"])
-        assert page["batch_progress"][batch] == {"done": 0, "total": 1}
+        assert page["batch_progress"][batch] == {"done": 0, "total": len(saved.children)}
         if action == "restart":
             restart()
         if worker:

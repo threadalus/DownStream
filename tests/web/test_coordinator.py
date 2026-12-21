@@ -2333,6 +2333,30 @@ def test_start_sync_worker_cleanup_does_not_clear_newer_reservation(tmp_path: Pa
     assert batch not in coord.reserved_starts
 
 
+@pytest.mark.parametrize("owner", ["chain", "audio"])
+def test_stop_paused_runs_keeps_batch_owner_registered(tmp_path: Path, owner: str):
+    from downstream.web.coordinator import AudioPass
+
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-paused"
+    if owner == "chain":
+        with coord.jobs_lock:
+            coord.open_chain(batch)
+        group = {"episodes": [], "stubs": {}, "closed": False}
+        coord.register_batch_worker(batch, group)
+        coord.unregister_batch_worker(batch, group)
+    else:
+        with coord.jobs_lock:
+            assert coord.register_audio_pass(batch, AudioPass(lambda: None))
+    marker = coord.running_jobs[batch]
+    coord.pause_job(batch, True)
+    card = {"id": "run", "batch": batch, "unconfirmed_job": {"job_id": "attempt"}}
+
+    assert coord.stop_paused_runs(batch, [card])
+    assert coord.running_jobs.get(batch) is marker
+    assert coord.claim_resume_slot(batch) == ("already_active", None)
+
+
 def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path):
     from downstream.web.coordinator import AudioPass
 
