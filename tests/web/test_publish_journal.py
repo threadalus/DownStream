@@ -489,6 +489,53 @@ def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatc
     assert not stage.exists() and not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
 
 
+@pytest.mark.parametrize("fault", ["saved_success", "saved_failure", "busy_activity", "new_attempt"])
+def test_retry_rechecks_publish_ownership_and_saved_outcome(adopted, monkeypatch, fault):
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    child = job.children[0]
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, child)
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    owner = json.loads(journal.read_text())[0]["owner"]
+    card = sync.read_run_card(owner["id"])
+    store.fail_child(job.id, child.id, jobs.classify_failure())
+    retry = store.retry_item(job.id, child.id)
+    if fault in ("saved_success", "saved_failure"):
+        card.update(outcome="downloaded" if fault == "saved_success" else "failed", ended=coord.now().isoformat())
+        sync.write_run_card(card["id"], card)
+    if fault == "new_attempt":
+        store.start_child_attempt(job.id, child.id, "another-worker")
+    monkeypatch.setattr(sync, "_submit_direct", lambda *a, **kw: pytest.fail("downloaded twice"))
+
+    def busy(*a, **kw):
+        raise OSError(errno.EIO, "Activity unavailable")
+
+    with monkeypatch.context() as patch:
+        if fault == "busy_activity":
+            patch.setattr(sync, "write_run_card", busy)
+        sync.run_direct_child(retry, retry.children[0])
+
+    if fault == "new_attempt":
+        assert store.get_job(job.id).children[0].attempt_job_id == "another-worker"
+        assert sync.read_run_card(card["id"]) == card
+        assert marker.exists() and journal.exists() and stage.exists()
+        assert len(list(out.glob(".downstream-backup-*"))) == 2
+        return
+    assert store.get_job(job.id).state == "completed"
+    if fault == "busy_activity":
+        assert journal.exists() and stage.exists()
+        sync.settle_publish_journals(store.load(), coord)
+    else:
+        assert sync.read_run_card(card["id"]) == card
+    assert sum(c["outcome"] == "downloaded" for c in sync.list_run_cards()) == 1
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not marker.exists() and not journal.exists() and not stage.exists()
+
+
 @pytest.mark.parametrize("policy", ["replace", "keep_both"])
 def test_deleted_subtitle_after_queue_completion_releases_the_names(adopted, monkeypatch, policy):
     sync, job, stage, out, _ = adopted
