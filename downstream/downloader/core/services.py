@@ -1065,7 +1065,7 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
         dest: Path | None = None
         changes: list[str] = []
         failure = pending_folder_error(spec)
-        if failure and not _repo_folder_is_readable(spec):
+        if failure and not _can_refresh_repo(spec):
             operation.record_folder_error(spec, failure)
         if spec not in operation.folder_errors:
             try:
@@ -1179,11 +1179,13 @@ def apply_pending(busy: set[str] | None = None) -> list[str]:
     return [tag for tag in ready if tag not in failed and tag not in operation.skipped_tags]
 
 
-def _repo_folder_is_readable(spec: str) -> bool:
+def _can_refresh_repo(spec: str) -> bool:
     try:
         folder = repos_base() / parse_spec(spec)[2]
         with os.scandir(folder):
             pass
+    except FileNotFoundError:
+        clear_folder_error(spec)
     except OSError:
         return False
     return True
