@@ -44,6 +44,31 @@ def test_library_preloads_the_other_tab_without_fetching_its_data(downstream, tm
     assert requests.count(script) == 1
 
 
+@pytest.mark.parametrize("section", ["series", "movies"])
+def test_long_poster_title_keeps_library_details_aligned(downstream, tmp_path, screen, monkeypatch, section):
+    server = downstream(with_radarr(tmp_path))
+    titles = ["Harbor", "Harbor Lights Beyond the Midnight Horizon"]
+    if section == "series":
+        shows = [dict(server.web.series_entry(series(i)), title=title) for i, title in enumerate(titles, 1)]
+        monkeypatch.setattr(server.web, "sonarr_series", lambda: shows)
+    else:
+        server.sonarr.radarr = [dict(FILM, id=i, tmdbId=700000 + i, title=title) for i, title in enumerate(titles, 1)]
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/{section}")
+    screen.get_by_role("button", name="Grid view").click()
+    labels = screen.locator(".lib-tile-title")
+    expect(labels).to_have_text(titles)
+    for selector in (".lib-tile-sub", ".lib-meta", ".lib-choose-btn"):
+        tops = screen.locator(".lib-tile").evaluate_all(
+            "(tiles, sel) => tiles.map(tile => tile.querySelector(sel).getBoundingClientRect().top)", selector
+        )
+        assert tops[0] == pytest.approx(tops[1], abs=1), selector
+    expect(labels.last).to_have_css("text-overflow", "ellipsis")
+    assert labels.last.evaluate("el => el.scrollWidth > el.clientWidth")
+    expect(labels.last).to_have_attribute("title", titles[1])
+    assert_no_sideways_scroll(screen)
+
+
 @pytest.mark.parametrize("width", [320, 390, 670, 761, 1280])
 def test_mobile_service_logos(downstream, tmp_path, page, width, monkeypatch):
     page.set_viewport_size({"width": width, "height": 800})
