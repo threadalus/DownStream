@@ -9992,7 +9992,7 @@ def _settle_publish_journal(
             except OSError:
                 blocked.append(dst.name)
         if blocked:
-            raise OSError(", ".join(blocked))
+            raise OSError(errno.EBUSY, "Could not restore file", blocked[0])
         _flush_publish(_journal_paths(raw))
         journal.unlink(missing_ok=True)
         return []
@@ -10184,7 +10184,9 @@ def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: 
                     inactive.settle(coord, locked=folders)
                 except OSError as exc:
                     if inactive.journal.exists():
-                        blocked = Path(exc.filename).name if exc.filename else str(exc)
+                        blocked = (
+                            Path(exc.filename).name if exc.filename else ", ".join(sorted(p.name for p in destinations))
+                        )
                         raise JobFailed(
                             f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
                             "Check the download folder and free space, then try again."
@@ -10590,7 +10592,12 @@ def run_direct_child(
                 if staging is not None:
                     run.attempt_generation = child.attempt_generation
                     run.card.update(job_id=child.attempt_job_id, attempt_generation=child.attempt_generation)
-                    published = _settle_publish_journal(staging, coord, owner=run)
+                    try:
+                        published = _settle_publish_journal(staging, coord, owner=run)
+                    except OSError as exc:
+                        raise JobFailed(
+                            "DownStream could not verify the saved files. Check the download folder and try again."
+                        ) from exc
                     if not published:
                         raise JobFailed(
                             "DownStream could not recover the download. Check the download folder and try again."
