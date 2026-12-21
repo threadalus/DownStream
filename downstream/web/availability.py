@@ -143,13 +143,13 @@ def probe_failed(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _turned_off(ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, tag: str) -> bool:
-    """Whether the series is Off and not attached to ``tag``, so the default profile there can't pick its winner."""
+def _turned_off(ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, season: str, tag: str) -> bool:
+    """Whether this season is Off and not attached to ``tag``, so its default profile can't pick a winner."""
     own = show or {}
     return bool(
         not ladder
-        and own.get("ladder")
-        and not own.get("season_ladders")
+        and own.get("ladder") == "off"
+        and str(season) not in {str(key) for key in (own.get("season_ladders") or {})}
         and all(src["service"] != tag for src in sources.series_sources(own))
     )
 
@@ -168,11 +168,12 @@ def _lacks_samples(
     seasons = row.get("seasons")
     if row.get("status") != "found" or row.get("probe_failed") or not isinstance(seasons, Mapping):
         return False
-    return not _turned_off(ladder, show, tag) and any(
+    return any(
         _SEASON_NUMBER.fullmatch(str(key))
         and isinstance(season, Mapping)
         and isinstance(season.get("quality"), Mapping)
         and "sample_parts" not in season["quality"]
+        and not _turned_off(ladder, show, str(key), tag)
         and _season_estimate(_season_ladder(ladder, show, config, key), show, config, key, row, ())
         for key, season in seasons.items()
     )
@@ -1241,7 +1242,7 @@ def _season_estimate(
     if ladder and "profile" not in ladder:
         return None
     tag = str(row["service"])
-    if _turned_off(ladder, show, tag):
+    if _turned_off(ladder, show, season, tag):
         evidence = ()
     pages = [src for src in sources.series_sources(show) if src["service"] == tag] or [{"service": tag}]
     page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
