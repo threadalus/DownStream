@@ -1065,6 +1065,80 @@ def set_git_config(monkeypatch, folder: Path, key: str, value: str) -> None:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
 
 
+@pytest.fixture
+def tagged_repo(upstream, monkeypatch):
+    from downstream.downloader.core.config import config
+
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [f"{url}@v2"])
+    upstream.git("tag", "v1")
+    upstream.commit("X = 2\n")
+    upstream.git("tag", "v2")
+    dest = service_repo.resolve_service_repo(f"{url}@v2")
+    assert service_repo.head(dest) == service_repo.head(upstream.repo)
+    return url, dest
+
+
+@pytest.mark.parametrize("via", ["cli", "force"])
+@pytest.mark.parametrize("change", ["older", "lightweight", "annotated"])
+def test_force_refresh_follows_the_upstream_tag(upstream, tagged_repo, caplog, monkeypatch, via, change):
+    from click.testing import CliRunner
+
+    from downstream.downloader.commands.util import util
+    from downstream.downloader.core.config import config
+
+    url, dest = tagged_repo
+    if change == "older":
+        spec = f"{url}@v1"
+        expected = service_repo.head_of(upstream.repo, "v1")
+    else:
+        spec = f"{url}@v2"
+        expected = upstream.commit("X = 3\n")
+        annotate = ["-a", "-m", "release"] if change == "annotated" else []
+        upstream.git("tag", "-f", *annotate, "v2")
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("X = 'local'\n")
+    if via == "cli":
+        monkeypatch.setattr(config.directories, "services", [spec])
+        caplog.set_level("INFO")
+        assert CliRunner().invoke(util, ["refresh-services"]).exit_code == 0
+        assert "!EXAMPLE ~EXAMPLE" in caplog.text
+    else:
+        assert service_repo.resolve_service_repo(spec, force=True, ttl=0) == dest
+    assert service_repo.head(dest) == expected
+    assert source.read_text() == git_out(upstream.repo, "show", f"{expected}:EXAMPLE/__init__.py")
+
+
+@pytest.mark.parametrize("failure", ["deleted", "offline", "reset"])
+def test_failed_tag_refresh_keeps_the_copy_and_reports_failure(upstream, tagged_repo, caplog, failure):
+    from click.testing import CliRunner
+
+    from downstream.downloader.commands.util import util
+    from downstream.downloader.core import services
+
+    url, dest = tagged_repo
+    old = service_repo.head(dest)
+    if failure == "deleted":
+        upstream.git("tag", "-d", "v2")
+    elif failure == "offline":
+        upstream.repo.rename(upstream.repo.with_name("offline.git"))
+    else:
+        upstream.git("tag", "-f", "v2", "v1")
+        (dest / ".git" / "index.lock").touch()
+    caplog.clear()
+    caplog.set_level("INFO")
+    assert CliRunner().invoke(util, ["refresh-services"]).exit_code == 0
+    assert "Up to date" not in caplog.text
+    assert "DownStream could not refresh" in caplog.text and "try again" in caplog.text
+    [result] = services.refresh_and_reload()
+    assert result["updated"] is False and result["changes"] == []
+    assert service_repo.head(dest) == old
+    for private in (url, dest.name, str(upstream.repo), "fatal:", "error:"):
+        assert private not in caplog.text + str(result)
+
+
 def finish_reload(staging) -> None:
     staging.promote()
     staging.commit()
