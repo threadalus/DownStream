@@ -460,7 +460,7 @@ def test_a_backups_folder_it_cannot_read_is_said(downstream, tmp_path, page: Pag
 
 
 def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/downloader")
+    visit(downstream, tmp_path, page, "settings/downloader")
     endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
     error = "DownStream could not read service repo github.com/owner/alpha: Input/output error"
     page.route(

@@ -903,11 +903,11 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
 
 
 def test_folder_error_is_logged_once_across_discovery_and_refresh(base, edited_clone, caplog):
-    from downstream.downloader.core.service_repo import log_folder_error
+    from downstream.downloader.core.service_repo import log_folder_error_once
 
     error = OSError(errno.EIO, os.strerror(errno.EIO), str(edited_clone.dest))
-    log_folder_error(HIDDEN_SPEC, error)
-    log_folder_error(HIDDEN_SPEC, error)
+    log_folder_error_once(HIDDEN_SPEC, error)
+    log_folder_error_once(HIDDEN_SPEC, error)
 
     assert [record.getMessage() for record in caplog.records].count(
         "DownStream could not read service repo (address hidden): Input/output error. "

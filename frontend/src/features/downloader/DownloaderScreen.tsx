@@ -55,6 +55,18 @@ interface DownloaderCap {
   why?: string;
 }
 
+interface RefreshRepoResult {
+  spec?: string;
+  updated?: boolean;
+  load_errors?: string[];
+}
+
+interface MaintenanceResponse {
+  freed_bytes?: number;
+  refreshed?: boolean;
+  repos?: RefreshRepoResult[];
+}
+
 interface DownloaderStatus {
   ok: boolean;
   error?: string;
@@ -687,14 +699,22 @@ export function DownloaderScreen() {
     const setMap = isCache ? setCacheStates : setUpkeepStates;
     setMap((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), busy: true } }));
     try {
-      const ans = await runtime.http.request<{ freed_bytes?: number }>(path, {
+      const ans = await runtime.http.request<MaintenanceResponse>(path, {
         method: 'POST',
         body: {},
       });
       if (!mountedRef.current) {
         return;
       }
-      const text = ans.freed_bytes ? `Freed ${size(ans.freed_bytes)}` : doneWord;
+      const failedRepos = ans.repos?.filter((repo) => repo.updated === false) ?? [];
+      const text =
+        key === 'refresh-services' && ans.refreshed === false
+          ? failedRepos
+              .flatMap((repo) => repo.load_errors ?? [`Could not update ${repo.spec ?? 'the service repo'}.`])
+              .join(' ')
+          : ans.freed_bytes
+            ? `Freed ${size(ans.freed_bytes)}`
+            : doneWord;
       setMap((prev) => ({ ...prev, [key]: { busy: false, note: text, bad: false } }));
       say(text);
     } catch (caught: unknown) {

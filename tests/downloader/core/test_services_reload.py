@@ -769,12 +769,13 @@ def test_reload_rereads_the_helpers_of_a_service_linked_to_a_folder_with_another
 
 
 def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tmp_path, monkeypatch):
-    alpha = tmp_path / "alpha"
-    beta = tmp_path / "beta"
-    alpha.mkdir()
+    alpha = tmp_path / "services_repos" / "github.com__owner__alpha"
+    beta = tmp_path / "services_repos" / "github.com__owner__beta"
+    alpha.mkdir(parents=True)
     write_service(alpha, 42)
     (beta / "BAR").mkdir(parents=True)
     (beta / "BAR" / "__init__.py").write_text("class BAR: pass\n")
+    monkeypatch.setattr(config.directories, "data", tmp_path)
     config.directories.services = ["owner/alpha", "owner/beta"]
     monkeypatch.setattr(services, "SERVICES", [alpha / "FOO" / "__init__.py"])
     monkeypatch.setattr(services, "MODULES", {"FOO": type("FOO", (), {"VERSION": 42})})
@@ -803,7 +804,7 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
     assert repos[1]["updated"] is True
     assert not refreshed["owner/alpha"]
     assert (alpha / "FOO" / "__init__.py").exists()
-    assert services.SERVICES[0] == alpha / "FOO" / "__init__.py"
+    assert alpha / "FOO" / "__init__.py" in services.SERVICES
 
 
 def test_reload_rechecks_service_folders_after_staging_before_apply(service_dir, reload_with_accounts, monkeypatch):

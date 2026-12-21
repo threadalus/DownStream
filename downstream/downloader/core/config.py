@@ -587,9 +587,7 @@ class Config:
         return loaded
 
 
-def read_reload_config(path: Path | None) -> Config:
-    """Check every configured service folder before staging repos or changing the running config."""
-    candidate = Config.from_yaml(path) if path is not None else config
+def check_service_folders(candidate: Config) -> None:
     entries = candidate.directories.services
     base = None
     for entry in entries:
@@ -605,6 +603,11 @@ def read_reload_config(path: Path | None) -> Config:
             continue
         except OSError as exc:
             raise ValueError(folder_error(entry, exc)) from None
+
+
+def read_reload_config(path: Path | None) -> Config:
+    candidate = Config.from_yaml(path) if path is not None else config
+    check_service_folders(candidate)
     return candidate
 
 

@@ -24,7 +24,14 @@ def util() -> None:
 def refresh_services() -> None:
     """Force a refresh (git pull) of all service repos configured in directories.services."""
     from downstream.downloader.core.config import config
-    from downstream.downloader.core.service_repo import folder_error, is_repo_spec, refresh_repo, shown_address
+    from downstream.downloader.core.service_repo import (
+        clear_folder_error,
+        consume_folder_error,
+        is_repo_spec,
+        log_folder_error,
+        refresh_repo,
+        shown_address,
+    )
 
     log = logging.getLogger("util")
 
@@ -39,8 +46,10 @@ def refresh_services() -> None:
     for spec in specs:
         try:
             dest, changes = refresh_repo(spec)
+            clear_folder_error(spec)
         except OSError as exc:
-            log.error("%s", folder_error(spec, exc))
+            if not consume_folder_error(spec, exc):
+                log_folder_error(spec, exc)
             continue
         name = shown_address(spec)
         if not dest:

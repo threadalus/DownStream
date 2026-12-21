@@ -313,11 +313,45 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
         raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
 
 
-def folder_error(entry: str | Path, error: OSError) -> str:
-    """Only the configured repo address can identify a clone safely. Its folder can contain a password."""
-    source = f"service repo {shown_address(entry)}" if isinstance(entry, str) else f"services folder {entry}"
+def folder_error(repo_or_folder: str | Path, error: OSError) -> str:
+    source = (
+        f"service repo {shown_address(repo_or_folder)}"
+        if isinstance(repo_or_folder, str)
+        else f"services folder {repo_or_folder}"
+    )
     reason = os.strerror(error.errno) if error.errno else "Disk error"
     return no_credentials(f"DownStream could not read {source}: {reason}. Check access to the folder and try again.")
+
+
+_FOLDER_ERROR_LOGS: dict[str, str] = {}
+
+
+def log_folder_error(entry: str | Path, error: OSError) -> str:
+    message = folder_error(entry, error)
+    log.error("%s", message)
+    return message
+
+
+def log_folder_error_once(entry: str | Path, error: OSError) -> str:
+    message = folder_error(entry, error)
+    key = str(entry)
+    if _FOLDER_ERROR_LOGS.get(key) != message:
+        log.error("%s", message)
+        _FOLDER_ERROR_LOGS[key] = message
+    return message
+
+
+def consume_folder_error(entry: str | Path, error: OSError) -> bool:
+    message = folder_error(entry, error)
+    key = str(entry)
+    if _FOLDER_ERROR_LOGS.get(key) != message:
+        return False
+    del _FOLDER_ERROR_LOGS[key]
+    return True
+
+
+def clear_folder_error(entry: str | Path) -> None:
+    _FOLDER_ERROR_LOGS.pop(str(entry), None)
 
 
 def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:
