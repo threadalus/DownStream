@@ -129,7 +129,7 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
         monkeypatch.setattr(services, name, [])
     for name in ("MODULES", "ALIASES", "LOADED_COMMITS"):
         monkeypatch.setattr(services, name, {})
-    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set(), raising=False)
+    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set())
     monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
     return tmp_path / "services_repos"
 

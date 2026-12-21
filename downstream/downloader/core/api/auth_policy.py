@@ -293,7 +293,11 @@ def validate_server_accounts(
             broken = set() if candidate_metadata else services.failed_tags(services.LOAD_ERRORS) - set(services.MODULES)
             declared = CandidateServiceMetadata(path for path in services.SERVICES if path.parent.stem in broken)
             if declared.get_tag(canonical_tag) not in registry.get_tags():
-                if not candidate_metadata and service_repo.has_pending_folder_errors():
+                if (
+                    not candidate_metadata
+                    and getattr(cfg, "directories", None) is config_module.config.directories
+                    and service_repo.has_pending_folder_errors(cfg.directories.services)
+                ):
                     continue
                 raise ValueError(
                     f"serve.server_accounts.{tag}: DownStream has no service with this tag or alias. Use the service's tag, "

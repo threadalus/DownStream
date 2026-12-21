@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import importlib.util
 import inspect
 import logging
@@ -100,7 +101,8 @@ def _service_files(
                 return []
         except (FileNotFoundError, NotADirectoryError):
             return []
-        found = [*service_dir.glob("*/__init__.py"), *(extra or {}).get(service_dir, ())]
+        found = [child / "__init__.py" for child in service_dir.iterdir() if child.is_dir()]
+        found.extend((extra or {}).get(service_dir, ()))
         return [path for path in found if path.is_file()]
 
 
@@ -698,7 +700,6 @@ class CandidateServiceMetadata:
 def discover_services(
     *,
     unavailable: dict[str, str] | None = None,
-    protected: Mapping[str | Path, str] | None = None,
     operation: ServiceRefreshState | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
@@ -707,14 +708,12 @@ def discover_services(
     preserved: dict[Path, list[Path]] = {}
     raw = config.directories.services
     entries = list(raw if isinstance(raw, list) else [raw])
-    protected_entries = operation.failed if operation is not None else (protected or {})
+    protected_entries = operation.folder_errors if operation is not None else {}
     for entry in entries:
         if entry in protected_entries:
             folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else Path(entry)
             failed_folders[folder] = protected_entries[entry]
             preserved[folder] = [path for path in SERVICES if path.parent.parent == folder]
-            if operation is not None:
-                operation.skipped_tags.update(path.parent.stem for path in preserved[folder])
 
     def on_error(entry: Path | str, exc: OSError) -> list[Path]:
         if operation is not None:
@@ -725,10 +724,7 @@ def discover_services(
         failed_folders[folder] = message
         if unavailable is None:
             return []
-        preserved_paths = [path for path in SERVICES if path.parent.parent == folder]
-        if operation is not None:
-            operation.skipped_tags.update(path.parent.stem for path in preserved_paths)
-        return preserved_paths
+        return [path for path in SERVICES if path.parent.parent == folder]
 
     paths, shadowed = _scan_service_dirs(
         (e if is_repo_spec(e) else Path(e) for e in entries), on_error=on_error, preserved=preserved
@@ -812,6 +808,7 @@ MODULES: dict[str, type[Service]] = {}
 LOAD_ERRORS: list[str] = []
 ALIASES: dict[str, tuple[str, ...]] = {}
 
+FOLDER_ERROR_RETRIES: set[tuple[str, str]] = set()
 PENDING: set[str] = set()
 PENDING_SINCE: dict[str, float] = {}
 LOADED_COMMITS: dict[str, str] = {}
@@ -900,7 +897,6 @@ def _drop_bytecode(init: Path) -> None:
 def reload_services(
     tags: Iterable[str],
     *,
-    protected: Mapping[str | Path, str] | None = None,
     operation: ServiceRefreshState | None = None,
 ) -> list[str]:
     """Re-import the given service tags after a repo refresh; returns load errors.
@@ -910,20 +906,17 @@ def reload_services(
     longer finds instead of reloading it.
     """
     wanted = {tag for tag in tags if tag and not tag.startswith("_")}
-    requested = set(wanted)
     if not wanted:
         return []
     with RELOAD_LOCK:
         import downstream.services as services_pkg
 
         unavailable: dict[str, str] = {}
-        paths, shadowed = discover_services(unavailable=unavailable, protected=protected, operation=operation)
-        skipped = (
-            []
-            if operation is not None
-            else [f"{tag}: {unavailable[tag]}" for tag in sorted(wanted & unavailable.keys())]
-        )
-        wanted.difference_update(unavailable)
+        paths, shadowed = discover_services(unavailable=unavailable, operation=operation)
+        skipped = wanted & unavailable.keys()
+        if operation is not None:
+            operation.skipped_tags.update(skipped)
+        wanted.difference_update(skipped)
         for tag in wanted:
             prefixes = (tag, f"downstream.services.{tag}")
             for name in [
@@ -957,21 +950,31 @@ def reload_services(
             except Exception as e:
                 cause = e.__cause__
                 source = found[tag].parent.parent
-                if operation is not None and isinstance(cause, OSError) and (spec := _clone_spec(source)) is not None:
+                if (
+                    operation is not None
+                    and isinstance(cause, OSError)
+                    and cause.errno in (errno.EACCES, errno.EPERM, errno.EIO)
+                    and cause.filename is not None
+                    and Path(os.path.abspath(os.fsdecode(cause.filename))).is_relative_to(source.absolute())
+                    and (spec := _clone_spec(source)) is not None
+                ):
                     operation.record_folder_error(spec, cause)
                     operation.skipped_tags.add(tag)
                     continue
                 errors.append(str(e))
         LOAD_ERRORS.extend(errors)
         register_service_binaries(MODULES)
-        skipped_tags = (set(unavailable) | (operation.skipped_tags if operation is not None else set())) & requested
-        PENDING.difference_update(requested - skipped_tags)
-        for tag in requested - skipped_tags:
+        completed = wanted - operation.skipped_tags if operation is not None else wanted
+        FOLDER_ERROR_RETRIES.difference_update({pair for pair in FOLDER_ERROR_RETRIES if pair[1] in completed})
+        PENDING.difference_update(completed)
+        for tag in completed:
             PENDING_SINCE.pop(tag, None)
         # Only the tags that imported: a failed re-import keeps the old module running, so
         # stamping it with the new HEAD would name code that is not running.
         record_loaded_commits(imported)
-        return skipped + errors
+        if operation is None:
+            return [f"{tag}: {unavailable[tag]}" for tag in sorted(skipped)] + errors
+        return errors
 
 
 def repo_specs() -> list[str]:
@@ -991,55 +994,45 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
     busy = busy or set()
     repos: list[dict[str, Any]] = []
     operation = ServiceRefreshState()
-    for spec in repo_specs():
-        if spec in operation.failed:
-            repos.append(
-                {
-                    "spec": shown_address(spec),
-                    "updated": False,
-                    "changes": [],
-                    "deferred": [],
-                    "load_errors": [],
-                    "folder_errors": [operation.folder_errors[spec]],
-                }
-            )
-            continue
+    specs = repo_specs()
+    for spec in specs:
         dest: Path | None = None
         changes: list[str] = []
-        if failure := pending_folder_error(spec):
-            if _repo_folder_is_readable(spec):
-                clear_folder_error(spec)
-            else:
-                operation.record_folder_error(spec, failure, already_logged=True)
-        if spec not in operation.failed:
+        failure = pending_folder_error(spec)
+        if failure and not _repo_folder_is_readable(spec):
+            operation.record_folder_error(spec, failure)
+        if spec not in operation.folder_errors:
             try:
                 dest, changes = refresh_repo(spec)
-                clear_folder_error(spec)
             except OSError as exc:
                 operation.record_folder_error(spec, exc)
         tags = {line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_")}
+        operation.skipped_tags.clear()
         if dest:
+            with RELOAD_LOCK:
+                tags.update(tag for repo, tag in FOLDER_ERROR_RETRIES if repo == spec)
             try:
                 repo_tags = set(service_tags(dest))
             except OSError as exc:
                 operation.record_folder_error(spec, exc)
-                dest, changes, tags = None, [], set()
+                operation.skipped_tags.update(tags)
+                dest = None
             else:
-                tags.update(repo_tags - set(MODULES) - failed_tags(LOAD_ERRORS))
-                current_head = head(dest)
-                if current_head:
-                    tags.update(
-                        tag
-                        for tag in repo_tags & set(MODULES)
-                        if LOADED_COMMITS.get(tag) and LOADED_COMMITS[tag] != current_head
-                    )
-        deferred = sorted(tags & busy)
+                clear_folder_error(spec)
+                if failure or "cloned (new)" in changes:
+                    tags.update(repo_tags)
+                else:
+                    tags.update(repo_tags - set(Services.get_tags()) - failed_tags(LOAD_ERRORS))
+        deferred = sorted((tags - operation.skipped_tags) & busy)
         PENDING.update(deferred)
         now = time.time()
         for tag in deferred:
             PENDING_SINCE.setdefault(tag, now)
-        errors = reload_services(tags - busy, operation=operation)
-        folder_errors = [operation.folder_errors[spec]] if spec in operation.folder_errors else []
+        errors = reload_services(tags - busy - operation.skipped_tags, operation=operation)
+        skipped = sorted(operation.skipped_tags)
+        if skipped:
+            with RELOAD_LOCK:
+                FOLDER_ERROR_RETRIES.update((spec, tag) for tag in skipped)
         repos.append(
             {
                 "spec": shown_address(spec),
@@ -1047,9 +1040,12 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
                 "changes": list(changes),
                 "deferred": deferred,
                 "load_errors": errors,
-                "folder_errors": folder_errors,
+                **({"folder_error_tags": skipped} if skipped else {}),
             }
         )
+    for spec, result in zip(specs, repos, strict=True):
+        message = operation.folder_errors.get(spec)
+        result["folder_errors"] = [message] if message else []
     return repos
 
 

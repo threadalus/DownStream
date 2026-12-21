@@ -44,7 +44,7 @@ def isolate_registry(monkeypatch):
         "LOADED_COMMITS",
     ):
         monkeypatch.setattr(services, name, getattr(services, name).copy())
-    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set(), raising=False)
+    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set())
 
 
 @pytest.fixture
@@ -945,7 +945,7 @@ def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, m
         real_scandir = os.scandir
 
         def deny(path):
-            if path == alpha:
+            if Path(path) == alpha:
                 raise PermissionError(errno.EACCES, "Permission denied", str(path))
             return real_scandir(path)
 
@@ -1028,7 +1028,7 @@ def test_refresh_retries_skipped_changes_after_folder_inspection_recovers(live_r
         real_scandir = os.scandir
 
         def deny(path):
-            if path == live_repo:
+            if Path(path) == live_repo:
                 raise PermissionError(errno.EACCES, "Permission denied", str(path))
             return real_scandir(path)
 

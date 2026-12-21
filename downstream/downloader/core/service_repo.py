@@ -210,7 +210,10 @@ def is_repo_spec(value: object) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
-        return False
+        from downstream.downloader.core import config as config_module
+
+        current = getattr(config_module, "config", None)
+        return current is not None and value in current.directories.services
     return False
 
 
@@ -313,42 +316,43 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
         raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
 
 
-def folder_error(repo_or_folder: str | Path, error: OSError) -> str:
+def _folder_error_text(repo_or_folder: str | Path, error: OSError) -> str:
     source = (
         f"service repo {shown_address(repo_or_folder)}"
         if isinstance(repo_or_folder, str)
         else f"services folder {repo_or_folder}"
     )
     reason = os.strerror(error.errno) if error.errno else "Disk error"
-    return no_credentials(f"DownStream could not read {source}: {reason}. Check access to the folder and try again.")
+    return f"DownStream could not read {source}: {reason}. Check access to the folder and try again."
+
+
+def folder_error(entry: str | Path, error: OSError) -> str:
+    return no_credentials(_folder_error_text(entry, error))
 
 
 _FOLDER_ERROR_LOGS: dict[str, str] = {}
 
 
 def log_folder_error(entry: str | Path, error: OSError) -> str:
-    message = folder_error(entry, error)
-    log.error("%s", message)
-    return message
+    text = _folder_error_text(entry, error)
+    log.error("%s", redact_text(text))
+    return no_credentials(text)
 
 
 def log_folder_error_once(entry: str | Path, error: OSError) -> str:
     message = folder_error(entry, error)
     key = str(entry)
     if _FOLDER_ERROR_LOGS.get(key) != message:
-        log.error("%s", message)
+        log_folder_error(entry, error)
         _FOLDER_ERROR_LOGS[key] = message
     return message
 
 
 def pending_folder_error(entry: str | Path) -> str | None:
-    return _FOLDER_ERROR_LOGS.pop(str(entry), None)
+    return _FOLDER_ERROR_LOGS.get(str(entry))
 
 
-def has_pending_folder_errors() -> bool:
-    from downstream.downloader.core.config import config
-
-    entries = config.directories.services
+def has_pending_folder_errors(entries: Any) -> bool:
     entries = entries if isinstance(entries, (list, tuple)) else [entries]
     return any(str(entry) in _FOLDER_ERROR_LOGS for entry in entries)
 
@@ -361,19 +365,13 @@ def clear_folder_error(entry: str | Path) -> None:
 class ServiceRefreshState:
     """Folder failures and their results for one service refresh operation."""
 
-    failed: dict[str | Path, str] = field(default_factory=dict)
     folder_errors: dict[str | Path, str] = field(default_factory=dict)
-    logged: set[str | Path] = field(default_factory=set)
     skipped_tags: set[str] = field(default_factory=set)
 
-    def record_folder_error(self, entry: str | Path, error: OSError | str, *, already_logged: bool = False) -> str:
-        message = error if isinstance(error, str) else folder_error(entry, error)
-        self.failed[entry] = message
-        self.folder_errors[entry] = message
-        if not already_logged and entry not in self.logged:
-            log.error("%s", message)
-            self.logged.add(entry)
-        return message
+    def record_folder_error(self, entry: str | Path, error: OSError | str) -> str:
+        if entry not in self.folder_errors:
+            self.folder_errors[entry] = error if isinstance(error, str) else log_folder_error(entry, error)
+        return self.folder_errors[entry]
 
 
 def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:
@@ -1056,7 +1054,9 @@ def head_of(dest: Path, ref: str) -> str | None:
 
 def service_tags(dest: Path) -> list[str]:
     """The tag of every service in the clone at ``dest``."""
-    return sorted({p.parent.stem for p in dest.glob("*/__init__.py") if not p.parent.stem.startswith("_")})
+    return sorted(
+        {child.stem for child in dest.iterdir() if not child.stem.startswith("_") and (child / "__init__.py").is_file()}
+    )
 
 
 def local_dirty_services(dest: Path) -> list[str]:

@@ -298,13 +298,6 @@ class EmbeddedSystem:
                             )
 
                     config_file = resolved_path if resolved_path and resolved_path.is_file() else None
-                    try:
-                        reloaded = await asyncio.to_thread(core_config_module.read_reload_config, config_file)
-                    except (Exception, SystemExit) as exc:
-                        raise EngineError(
-                            APIErrorCode.INVALID_INPUT,
-                            f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
-                        ) from None
 
                     def _reload_services_off_loop() -> tuple[str, ...]:
                         with services_module.RELOAD_LOCK:
@@ -339,6 +332,14 @@ class EmbeddedSystem:
 
                     outcome: ConfigReloadOutcome
                     if config_file is not None:
+                        try:
+                            reloaded = await asyncio.to_thread(core_config_module.read_reload_config, config_file)
+                        except (Exception, SystemExit) as exc:
+                            raise EngineError(
+                                APIErrorCode.INVALID_INPUT,
+                                f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
+                            ) from None
+
                         explicit_serve = server_runtime.options.explicit_serve_cfg
                         candidate_services: services_module.CandidateServiceMetadata | None = None
                         if reload_services:

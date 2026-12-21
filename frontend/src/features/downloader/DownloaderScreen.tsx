@@ -225,7 +225,7 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
         },
       );
       setSaving(false);
-      const refusal = res.reloaded === false ? res.reload_error || 'DownStream could not apply the saved settings.' : '';
+      const refusal = res.reload_error;
       onSaved(res, {
         bad: Boolean(refusal),
         text: refusal || (res.restart
@@ -256,7 +256,7 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
         onClose={() => { setAdvanced(false); }}
         onSaved={(next) => {
           setAdvanced(false);
-          const refusal = next.reloaded === false ? next.reload_error || 'DownStream could not apply the saved settings.' : '';
+          const refusal = next.reload_error;
           onSaved(next, {
             bad: Boolean(refusal),
             text: refusal || (next.restart ? 'Saved. Restart Downloader to apply changes.' : 'Saved and applied.'),

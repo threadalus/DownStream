@@ -610,8 +610,8 @@ def check_service_folders(candidate: Config) -> None:
             raise ValueError(folder_error(entry, exc)) from None
 
 
-def read_reload_config(path: Path | None) -> Config:
-    candidate = Config.from_yaml(path) if path is not None else config
+def read_reload_config(path: Path) -> Config:
+    candidate = Config.from_yaml(path)
     check_service_folders(candidate)
     return candidate
 

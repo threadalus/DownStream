@@ -46,7 +46,7 @@ def refresh_services() -> None:
     operation = ServiceRefreshState()
     for spec in specs:
         if failure := pending_folder_error(spec):
-            operation.record_folder_error(spec, failure, already_logged=True)
+            operation.record_folder_error(spec, failure)
             continue
         try:
             dest, changes = refresh_repo(spec)
