@@ -4,6 +4,7 @@ import { useAppRuntime, useAppState } from '../../app/index';
 import {
   ServiceOfferList,
   offerDisplayService,
+  offerTracks,
   qualityName,
   upgradeOffer,
   type ServiceOfferActionKind,
@@ -111,6 +112,7 @@ export function EpisodeOffers({
     const listingId = offer.listing_id;
     const serviceName = displayTag === 'ITUNES' ? 'iTunes' : svc(displayTag);
     const targetQuality = qualityName(offer.video);
+    const tracks = offerTracks(offer);
     const isUpgrade = target === offer;
     const kind: ServiceOfferActionKind = !episode.hasFile
       ? 'download'
@@ -122,7 +124,8 @@ export function EpisodeOffers({
       tag,
       displayTag,
       serviceName,
-      facts: [targetQuality, offer.code],
+      facts: [targetQuality, ...tracks.formats, offer.code],
+      extraContent: tracks.details,
       actionKind: kind,
       actionDisabled: Boolean(disabled || busyTag || (episode.hasFile && !episode.episodeFileId)),
       actionBusy: busyTag === tag,

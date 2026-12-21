@@ -512,6 +512,7 @@ def test_the_languages_shown_are_each_told_once_forced_subtitles_aside(env):
     )
     (match,) = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).to_public()["matches"]
     assert (match["audio"], match["subtitles"]) == (("en", "fr"), ("fr",))
+    assert "audio_formats" not in match
 
 
 def test_a_remake_on_one_service_is_a_miss_there_not_a_match_nor_a_failure(env):
@@ -1726,6 +1727,18 @@ def test_a_movie_is_searched_then_downloaded_from_the_match_picked_through_the_p
     web, run = page
     fake = env[3]
     on_services(fake, {"AA": [video(2160, "DV", 24500)], "BB": [video(1080)]})
+    surround = {"language": "en", "codec": "EC3", "codec_display": "DD+", "channels": "5.1", "atmos": True}
+    stereo = {"language": "fr", "codec": "AAC", "channels": 2.0}
+    fake.catalogue.tracks["AA", "AA-603"]["audio"] = [
+        {**surround, "id": "private-track", "data": {"url": "private-url"}},
+        {**surround, "bitrate": 768},
+        stereo,
+        {**stereo, "descriptive": True},
+        {**stereo, "name": "Director commentary", "data": {"audio_variant": True}},
+        {**stereo, "data": {"audio_variant": True}},
+        {"language": "de"},
+    ]
+    fake.catalogue.tracks["BB", "BB-603"]["audio"] = [{"codec": "AC3", "channels": "5.1", "data": "private"}]
     set_config(web.sonarr_sync, movies={603: {"options": {"--proxy": PROXY}}})
     radarr_list([{**MATRIX, "hasFile": False}])
     sent = sent_by(web.movies, monkeypatch)
@@ -1758,6 +1771,16 @@ def test_a_movie_is_searched_then_downloaded_from_the_match_picked_through_the_p
 
     status, found, listed, bad, good, unknown = run(steps)
     assert status == 200 and found == listed["search"]
+    first, second = found["matches"]
+    assert first["audio"] == ["en", "fr", "de"]
+    assert first["audio_formats"] == [
+        {"language": "en", "format": "DD+ 5.1 Atmos"},
+        {"language": "fr", "format": "AAC 2.0"},
+        {"language": "fr", "format": "AAC 2.0 (audio description)"},
+        {"language": "fr", "format": "AAC 2.0 (commentary)"},
+        {"language": "fr", "format": "AAC 2.0 (alternate mix)"},
+    ]
+    assert second["audio_formats"] == [{"language": "", "format": "AC3 5.1"}]
     assert [(m["service"], m["title"], m["quality"]) for m in found["matches"]] == [
         ("AA", "AA-603", "2160p HEVC DV · 24.5 Mbps"),
         ("BB", "BB-603", "1080p HEVC SDR"),
@@ -2667,6 +2690,7 @@ def test_recheck_partial_merges_by_service_and_retries_failures(env, monkeypatch
     sync, movies, _, fake, _ = env
     coord = sync.COORDINATOR
     on_services(fake, {"AA": [video(1080)], "BB": [video(2160)]})
+    fake.catalogue.tracks["BB", "BB-603"]["audio"] = [{"language": "de", "codec": "AAC", "channels": "2.0"}]
     now = 1800000000
     calls = []
     original = movies.search_service
@@ -2703,6 +2727,8 @@ def test_recheck_partial_merges_by_service_and_retries_failures(env, monkeypatch
     assert check(["AA"], "full", eligible=["AA", "BB"])
     report = movies.read_state(coord)["603"]["search"]
     assert [r["service"] for r in report["matches"]] == ["BB", "AA"]
+    assert report["matches"][0]["audio_formats"] == [{"language": "de", "format": "AAC 2.0"}]
+    assert "audio_formats" not in report["matches"][1]
     assert report["service_searched_at"] == {"AA": 1800086400, "BB": 1800000000}
     assert report["searched_at"] == 1800000000
     now += 86400

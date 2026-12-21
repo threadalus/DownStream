@@ -238,16 +238,22 @@ def compact(track: Row) -> dict:
 def sample_parts(parts: Sequence[Row]) -> list[dict]:
     """Keep track evidence for re-scoring estimates without caching provider URLs or credentials."""
 
-    def evidence(track: Row) -> dict:
+    variants: dict[str, str] = {}
+
+    def evidence(kind: str, track: Row) -> dict:
         row = compact(track)
-        if (track.get("data") or {}).get("audio_variant"):  # the download keeps these beside the main audio
-            row.update(name=track.get("name"), data={"audio_variant": True})
+        if kind == "audio" and quality.is_commentary(track):
+            row["commentary"] = True
+        if (track.get("data") or {}).get("audio_variant"):
+            # Selection groups alternate mixes by name. Preserve equality without saving provider text.
+            group = variants.setdefault(str(track.get("name") or ""), str(len(variants)))
+            row.update(name=group, data={"audio_variant": True})
         return row
 
     return [
         {
             **{
-                key: [evidence(t) for t in part.get(key) or []]
+                key: [evidence(key, t) for t in part.get(key) or []]
                 for key in ("video", "audio", "subtitles")
                 if part.get(key) is not None
             },
@@ -259,6 +265,18 @@ def sample_parts(parts: Sequence[Row]) -> list[dict]:
         }
         for part in parts
     ]
+
+
+def estimate_audio_label(choice: Decision, parts: Sequence[Row]) -> str:
+    """Read the mix from the chosen track without adding display fields to download identity."""
+    if choice.reasons or not choice.parts:
+        return ""
+    audio = choice.parts[0]["audio"]
+    # Equal choices keep listing order. Alternate mixes never compete for the primary slot.
+    for track in parts[0].get("audio") or ():
+        if not (track.get("data") or {}).get("audio_variant") and compact(track) == audio:
+            return quality.listed_audio_label({**audio, "commentary": quality.is_commentary(track)})
+    return quality.listed_audio_label(audio)
 
 
 def tokens(raw: Any) -> list[str]:

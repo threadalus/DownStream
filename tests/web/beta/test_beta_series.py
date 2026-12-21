@@ -3615,6 +3615,10 @@ def test_episodes_still_to_air_need_no_check(downstream, tmp_path, page):
 
 def test_an_episode_is_checked_when_asked(downstream, tmp_path, screen):
     server = signed_in(downstream, tmp_path, screen)
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E03"] = {
+        "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "atmos": True}],
+        "subtitles": [{"language": "es"}],
+    }
     sent = quality_checks(screen)
     open_episodes(server, screen, "900001/episodes/1003")
     found = screen.get_by_role("region", name="Available On")
@@ -3623,6 +3627,12 @@ def test_an_episode_is_checked_when_asked(downstream, tmp_path, screen):
     assert_accessible(screen)
     found.get_by_role("button", name="Check Episode").click()
     expect(found).to_contain_text("Available · Apple TV+ · 1080p")
+    expect(found.locator(".opt24-facts")).to_contain_text("Dolby Digital+ 5.1 Atmos · S01E03")
+    calls = service_calls(server)
+    found.get_by_text("Audio & subtitles").click()
+    expect(found.get_by_text("Dolby Digital+ 5.1 Atmos: English")).to_be_visible()
+    expect(found.get_by_text("Subtitles: Spanish")).to_be_visible()
+    assert service_calls(server) == calls
     expect(found.get_by_text(UNCHECKED)).to_have_count(0)
     expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
     assert sent == ["series/900001/availability?episode=1003"]
@@ -3643,6 +3653,131 @@ def test_an_episode_page_shows_the_saved_listing_until_it_is_checked(downstream,
     expect(found).to_contain_text("720p")
     expect(on_screen(page, UNCHECKED)).to_have_count(0)
     assert sent == []
+
+
+@pytest.mark.parametrize("profile", [False, True])
+def test_season_commentary_survives_profile_estimation_and_reload(downstream, tmp_path, screen, profile):
+    from downstream.web.profiles import templates
+
+    config = configured(tmp_path)
+    if profile:
+        config.update(templates())
+        config["settings"]["quality_ladder"] = "1080p Quality HDR"
+    server = downstream(config)
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]] = {
+        "video": [{"codec": "HEVC", "range": "HDR10", "height": 1080, "width": 1920, "bitrate": 5000000}],
+        "audio": [
+            {"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000, "name": "Director commentary"}
+        ],
+    }
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/series/900001")
+    services = screen.get_by_role("region", name="Available Services")
+
+    def check_estimate(response):
+        rows = response.value.json()["services"]
+        quality = next(row for row in rows if row["service"] == "ATVP")["seasons"]["1"]["quality"]
+        assert quality["audio"] == "EC3 5.1 (commentary)"
+        assert "Director commentary" not in str(quality)
+        expect(services).to_contain_text("Dolby Digital+ 5.1 (commentary) (estimate)")
+
+    with screen.expect_response(re.compile(r"/availability\?refresh=1$")) as fresh:
+        services.get_by_role("button", name="Refresh", exact=True).click()
+    check_estimate(fresh)
+    with screen.expect_response(re.compile(r"/availability\?cached=1$")) as cached:
+        screen.reload()
+    check_estimate(cached)
+
+
+def test_saved_episode_audio_comes_only_from_that_episodes_check(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E01"] = {
+        "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "atmos": True}],
+    }
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E03"] = {
+        "audio": [{"language": "en", "codec": "AAC", "channels": "2.0"}],
+    }
+    response = screen.request.get(f"{server.url}/api/series/900001/availability?episode=1003").json()
+    assert response["episode"]["offers"][0]["audio_formats"] == [{"language": "en", "format": "AAC 2.0"}]
+    before = service_calls(server)
+    open_episodes(server, screen, "900001/episodes/1003")
+    found = screen.get_by_role("region", name="Available On")
+    expect(found.locator(".qavail")).to_have_text("1080p · AAC 2.0")
+    assert service_calls(server) == before
+
+
+def test_reopened_episode_keeps_each_mix_and_all_subtitles_without_rechecking(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E03"] = {
+        "audio": [
+            {"language": "en", "codec": "AAC", "channels": "2.0"},
+            {"language": "fr", "codec": "EC3", "channels": "5.1", "atmos": True},
+            {"language": "nl"},
+        ],
+        "subtitles": [{"language": code} for code in ("en", "fr", "de", "pt", "es", "ja", "zh", "ko", "it", "nl")],
+    }
+    sent = quality_checks(screen)
+    open_episodes(server, screen, "900001/episodes/1003")
+    found = screen.get_by_role("region", name="Available On")
+    found.get_by_role("button", name="Check Episode").click()
+    expect(found.get_by_text("Audio & subtitles")).to_be_visible()
+    before = service_calls(server)
+
+    def check_details():
+        found.get_by_text("Audio & subtitles").click()
+        expect(found.locator(".offer-tracks p")).to_have_text(
+            [
+                "AAC 2.0: English",
+                "Dolby Digital+ 5.1 Atmos: French",
+                "Audio: Dutch",
+                "Subtitles: German, English, Spanish, French, Italian, Japanese, Korean, Dutch, Portuguese, Chinese",
+            ]
+        )
+
+    check_details()
+    screen.reload()
+    expect(found.locator(".qavail")).to_be_visible()
+    check_details()
+    expect(found.get_by_role("button", name="Check Episode")).to_be_enabled()
+    open_episodes(server, screen)
+    row = screen.locator('[data-ep="1003"]')
+    expect(row.locator(".qavail")).to_have_text("1080p · AAC 2.0: English · Dolby Digital+ 5.1 Atmos: French")
+    expect(row.locator(".qavail :is(button, a, details, summary)")).to_have_count(0)
+    expect(screen.locator('[data-ep="1001"] .qavail')).to_have_text("")
+    row.get_by_role("checkbox").check()
+    expect(screen.get_by_role("button", name="Choose Tracks")).to_be_in_viewport()
+    assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert sent == ["series/900001/availability?episode=1003"]
+    assert service_calls(server) == before
+
+
+def test_episode_rows_show_only_the_checked_mix_for_each_offer(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    services = []
+    for tag, audio in [("ATVP", "EC3 5.1 Atmos (audio description)"), ("STAN", "AAC 2.0")]:
+        season = {
+            "access": {"S01E01": "eligible", "S01E03": "eligible"},
+            "quality": {"video": "2160p", "audio": "AC3 5.1"},
+            "verified": {"S01E03": "1080p AVC SDR"},
+            "verified_audio": {"S01E03": audio},
+        }
+        services.append({"service": tag, "status": "found", "seasons": {"1": season}})
+    replace(screen, r"series/900001/availability\?cached=1", body=json.dumps({"services": services}))
+    before = service_calls(server)
+    open_episodes(server, screen)
+    row = screen.locator('[data-ep="1003"]')
+    row.get_by_role("checkbox").check()
+    offers = row.locator(".offer")
+    expect(offers.filter(has=screen.get_by_role("img", name="Apple TV+"))).to_have_text(
+        "1080p · Dolby Digital+ 5.1 Atmos (audio description)"
+    )
+    expect(offers.filter(has=screen.get_by_role("img", name="Stan"))).to_have_text("1080p · AAC 2.0")
+    expect(screen.locator('[data-ep="1001"] .qavail')).to_have_text("")
+    assert service_calls(server) == before
+    if screen.viewport_size["width"] == 390:
+        screen.set_viewport_size({"width": 320, "height": 844})
+    assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(screen.get_by_role("button", name="Choose Tracks")).to_be_in_viewport()
 
 
 def test_an_unmanaged_series_is_not_checked_by_its_episode_page(downstream, tmp_path, page):

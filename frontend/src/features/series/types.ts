@@ -1,4 +1,5 @@
 import type { ConfigSnapshot, LiveRunCard } from '../../api/index';
+import type { OfferTracks } from '../../ui/AvailabilityParts';
 import type {
   AvailabilityEpisode,
   CachedAvailability,
@@ -199,9 +200,7 @@ export interface ProbeResult extends ProbeListing {
   season_map?: Record<string, number | string>;
 }
 
-export interface VerifiedOffer {
-  audio?: string[];
-  subtitles?: string[];
+export interface VerifiedOffer extends OfferTracks {
   service: string;
   listing_id: string;
   catalog: string;
@@ -235,6 +234,8 @@ export interface AvailabilityServiceRow {
     {
       episode_titles?: string[] | null;
       verified?: Record<string, string>;
+      verified_audio?: Record<string, string>;
+      verified_tracks?: Record<string, OfferTracks>;
       access?: Record<string, string>;
       quality_stale?: boolean;
       quality?: {

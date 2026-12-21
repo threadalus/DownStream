@@ -1,4 +1,5 @@
 import { language, type EpisodeFileInfo, type ProfileDecision } from '../../ui/index';
+import type { OfferTracks } from '../../ui/AvailabilityParts';
 
 export interface MovieDecision extends ProfileDecision {
   movieFileId?: number | null;
@@ -7,7 +8,7 @@ export interface MovieDecision extends ProfileDecision {
   };
 }
 
-export interface MovieSearchMatch {
+export interface MovieSearchMatch extends OfferTracks {
   service: string;
   display_service?: string;
   title?: string;
@@ -18,8 +19,6 @@ export interface MovieSearchMatch {
   ladder_fit?: boolean;
   ladder_step?: number | string | null;
   step_label?: string | null;
-  audio?: string[];
-  subtitles?: string[];
   decision?: MovieDecision | null;
 }
 

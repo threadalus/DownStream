@@ -497,6 +497,7 @@ class MovieCandidate:
     probe_failed: bool = False
 
     decision: dict | None = None
+    audio_formats: tuple[dict[str, str], ...] = ()
 
     @property
     def quality_label(self) -> str:
@@ -537,6 +538,8 @@ class MovieCandidate:
             del public["probe_failed"]
         if self.decision is None:
             public.pop("decision")
+        if not self.audio_formats:
+            public.pop("audio_formats")
         return {**public, "title": public.pop("title_id"), "quality": self.quality_label}
 
 
@@ -585,6 +588,7 @@ def judged(
     film: MovieCandidate, ladder: dict | None, parts: list[dict], generate_dv: bool, request: dict | None = None
 ) -> MovieCandidate:
     """The film with the picture its ladder would take there, or the service's best when there is none to take."""
+    film = replace(film, audio_formats=quality.audio_formats(parts))
     if ladder and "profile" in ladder:
         choice = profiles.select(ladder, film.service, parts, request)
         film = replace(film, decision=choice.public(film.title_id))

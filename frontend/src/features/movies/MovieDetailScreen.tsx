@@ -19,6 +19,7 @@ import {
   buildSignInHref,
   formatDiskPills,
   offerActionLabel,
+  offerTracks,
   type ServiceOfferActionKind,
   type ServiceOfferItem,
 } from '../../ui/AvailabilityParts';
@@ -47,7 +48,6 @@ import {
   movieRunIds,
   searchCoversFile,
   searchedAnotherFile,
-  spokenLine,
   statusWord,
   suggestionHit,
   type MovieItem,
@@ -497,12 +497,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       : h.height
         ? `${String(h.height)}p`
         : '';
-    const secondaryLine = [
-      spokenLine('Audio', h.audio),
-      spokenLine('Subtitles', h.subtitles),
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const tracks = offerTracks(h);
     const actionKey = `get-${String(i)}`;
     const rowBusy = busyAction === actionKey;
     const disabled =
@@ -529,17 +524,9 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       key: `${tag}-${String(i)}`,
       tag: h.service,
       displayTag: tag,
-      facts: qualityFact ? [qualityFact] : [],
+      facts: [qualityFact, ...tracks.formats],
       errorText: h.track_error ?? null,
-      extraContent: secondaryLine ? (
-        <>
-          <details className="movie-tracks">
-            <summary>Audio &amp; subtitles <Icon name="chev" /></summary>
-            <p>{secondaryLine}</p>
-          </details>
-          {extraContent}
-        </>
-      ) : extraContent,
+      extraContent: tracks.details ? <>{tracks.details}{extraContent}</> : extraContent,
       needsSignIn,
       signInHref: buildSignInHref(h.service, returnHash),
       actionKind: kind,

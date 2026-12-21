@@ -301,6 +301,41 @@ def test_sonarr_season_ten_never_extends_a_nine_season_listing(downstream, tmp_p
     expect(screen.get_by_role("dialog").locator("[data-offer-action]")).to_have_count(0)
 
 
+def test_quick_picker_shows_each_episode_offers_audio(downstream, tmp_path, screen):
+    server = _seed_fbi_install(downstream, tmp_path)
+    server.downloader.tracks_payload_by_source["BINGE", URLS["BINGE"], "S08E01"] = {
+        "audio": [{"language": "en", "codec": "AAC", "channels": "2.0"}],
+    }
+    server.downloader.tracks_payload_by_source["PMTP", URLS["PMTP"], "S08E01"] = {
+        "audio": [
+            {"language": "en", "codec": "DD+", "channels": "5.1", "atmos": True},
+            {"language": "fr", "codec": "AAC", "channels": "2.0"},
+        ],
+        "subtitles": [{"language": code} for code in ("en", "fr", "de", "it", "ja", "es")],
+    }
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/series/900002")
+    avail_region(screen).get_by_role("button", name="Start Managing").click()
+    expect(series_action(screen, "Series Settings")).to_be_visible()
+    screen.keyboard.press("Escape")
+    screen.locator('[data-season-tab="8"]').click()
+    screen.locator('[data-ep-pick="2081"]').click()
+    dialog = screen.get_by_role("dialog")
+    paramount = dialog.locator('[data-service="PMTP"]')
+    binge = dialog.locator('[data-service="BINGE"]')
+    expect(paramount.locator(".opt24-facts")).to_contain_text("Dolby Digital+ 5.1 Atmos · AAC 2.0 · S08E01")
+    expect(binge.locator(".opt24-facts")).to_have_text("1080p H.264 SDR · AAC 2.0 · S08E01")
+    paramount.get_by_text("Audio & subtitles").click()
+    expect(paramount.get_by_text("Dolby Digital+ 5.1 Atmos: English")).to_be_visible()
+    expect(paramount.get_by_text("AAC 2.0: French")).to_be_visible()
+    expect(paramount.get_by_text("Subtitles: German, English, Spanish, French, Italian, Japanese")).to_be_visible()
+    expect(binge.get_by_role("button", name="Download from Binge")).to_be_enabled()
+    assert_accessible(screen)
+    if screen.viewport_size["width"] == 390:
+        screen.set_viewport_size({"width": 320, "height": 844})
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+
+
 def test_episode_winner_and_one_off_do_not_invent_season_coverage(downstream, tmp_path, screen):
     server = _seed_fbi_install(downstream, tmp_path)
     server.log_in(screen)
@@ -598,7 +633,7 @@ def test_ambiguous_match_and_unverified_episodes_are_not_offered(downstream, tmp
 def test_checked_quality_expands_within_a_single_listing_without_filling_gaps(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     server.log_in(screen)
-    sampled = {"quality": {"video": "1080p"}}
+    sampled = {"quality": {"video": "1080p", "audio": "EC3 5.1 Atmos"}}
     row = {
         "service": "STAN",
         "name": "Stan",
@@ -607,8 +642,12 @@ def test_checked_quality_expands_within_a_single_listing_without_filling_gaps(do
         "seasons": {
             "1": sampled,
             "2": sampled,
-            "3": {**sampled, "verified": {"S03E01": "1080p", "S03E02": "720p"}},
-            "4": sampled,
+            "3": {
+                **sampled,
+                "verified": {"S03E01": "1080p", "S03E02": "720p"},
+                "verified_audio": {"S03E01": "AAC 2.0"},
+            },
+            "4": {"quality": {"video": "1080p", "audio": "AAC 2.0"}},
             "6": sampled,
         },
     }
@@ -616,10 +655,10 @@ def test_checked_quality_expands_within_a_single_listing_without_filling_gaps(do
     screen.route(re.compile(r"/api/series/900002/availability"), lambda route: route.fulfill(json=payload))
     screen.goto(f"{server.url}/#/series/900002")
     service = avail_region(screen).get_by_role("region", name="Stan")
-    expect(service.get_by_text("Seasons 1–2 · 1080p (estimate)")).to_be_visible()
-    expect(service.get_by_text("Season 4 · 1080p (estimate)")).to_be_visible()
-    expect(service.get_by_text("Season 6 · 1080p (estimate)")).to_be_visible()
+    expect(service.get_by_text("Seasons 1–2 · 1080p · Dolby Digital+ 5.1 Atmos (estimate)")).to_be_visible()
+    expect(service.get_by_text("Season 4 · 1080p · AAC 2.0 (estimate)")).to_be_visible()
+    expect(service.get_by_text("Season 6 · 1080p · Dolby Digital+ 5.1 Atmos (estimate)")).to_be_visible()
     service.get_by_text("Season 3 · Mixed Quality").click()
-    expect(service.get_by_text("S03E01 · 1080p")).to_be_visible()
-    expect(service.get_by_text("S03E02 · 720p")).to_be_visible()
+    expect(service.get_by_text("S03E01 · 1080p · AAC 2.0", exact=True)).to_be_visible()
+    expect(service.get_by_text("S03E02 · 720p", exact=True)).to_be_visible()
     assert_accessible(screen)

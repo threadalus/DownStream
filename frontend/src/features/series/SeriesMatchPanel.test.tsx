@@ -23,6 +23,7 @@ import {
   ServiceOfferList,
   buildSignInHref,
   formatDiskPills,
+  formatOfferTracks,
   seriesAvailability,
   type ServiceOfferItem,
 } from '../../ui/AvailabilityParts';
@@ -968,6 +969,47 @@ describe('Available Services', () => {
     expect(appEl.textContent).not.toContain(episode);
   });
 
+  it('keeps a Hayu alias check intact unless the primary has its own check for that episode', () => {
+    const primary = {
+      service: 'HAYU', status: 'found', listing_id: 'show',
+      seasons: { 1: { verified: { S01E01: '1080p', S01E03: '1080p' }, verified_audio: { S01E03: 'AAC 2.0' } } },
+    };
+    const alias = {
+      service: 'HAYU', status: 'found', listing_id: 'episode', alias_of: 'show',
+      seasons: {
+        1: {
+          verified: { S01E01: '720p', S01E02: '1080p' },
+          verified_audio: { S01E01: 'EC3 5.1 Atmos', S01E02: 'EC3 5.1' },
+          verified_tracks: {
+            S01E01: { audio_formats: [{ language: 'fr', format: 'EC3 5.1 Atmos' }] },
+            S01E02: { audio_formats: [{ language: 'fr', format: 'EC3 5.1' }, { language: 'en', format: 'AAC 2.0' }] },
+          },
+        },
+      },
+    };
+    expect(seasonLines(primary, [alias, primary])).toEqual([{
+      seasons: [1], label: 'Mixed Quality',
+      verified: {
+        S01E01: '1080p',
+        S01E02: '1080p · Dolby Digital+ 5.1: French · AAC 2.0: English',
+        S01E03: '1080p · AAC 2.0',
+      },
+    }]);
+    const access = { S01E01: 'eligible', S01E02: 'eligible' };
+    for (const pair of [[primary, alias], [alias, primary]]) {
+      const services = pair.map((item) => ({
+        ...item, seasons: { 1: { ...item.seasons[1], access } },
+      }));
+      const { episodes } = seriesAvailability(
+        {}, [1, 2].map(id => ({ id, seasonNumber: 1, episodeNumber: id })), null, { services },
+      );
+      expect(episodes.get(1)?.services).toMatchObject([{ resolution: '1080p', verifiedAudio: '', tracks: undefined }]);
+      expect(episodes.get(2)?.services).toMatchObject([{
+        resolution: '1080p', tracks: alias.seasons[1].verified_tracks.S01E02,
+      }]);
+    }
+  });
+
   it('keeps confirmation on unresolved listings without flagging eligible services for unchecked episodes', async () => {
     const { render } = servicesView({}, {
       services: [
@@ -1107,6 +1149,77 @@ describe('Available Services', () => {
       [[8, 9], '720p (estimate)'],
     ]);
     expect(lines[4]?.verified).toEqual({ S07E01: '1080p', S07E02: '720p' });
+  });
+
+  it('splits identical video estimates by audio and keeps episode checks separate', () => {
+    const stereo = { quality: { video: '1080p', audio: 'AAC 2.0' } };
+    const surround = { quality: { video: '1080p', audio: 'EC3 5.1 Atmos' } };
+    const lines = seasonLines({
+      service: 'STAN',
+      status: 'found',
+      seasons: {
+        1: stereo,
+        2: surround,
+        3: { ...surround, verified: { S03E01: '720p' }, verified_audio: { S03E01: 'AC3 5.1' } },
+        4: { quality: { video: '1080p' } },
+        5: { ...stereo, quality_stale: true },
+        6: { ...surround, quality_stale: true },
+        7: {
+          ...stereo,
+          verified: { S07E01: '1080p', S07E02: '1080p' },
+          verified_audio: { S07E01: 'AAC 2.0', S07E02: 'EC3 5.1' },
+        },
+        8: { quality: { video: '', audio: '', height: 2160 } },
+      },
+    });
+    expect(lines.map((line) => [line.seasons, line.label])).toEqual([
+      [[1], '1080p · AAC 2.0 (estimate)'],
+      [[2, 3], '1080p · Dolby Digital+ 5.1 Atmos (estimate)'],
+      [[4], '1080p (estimate)'],
+      [[5], 'Check incomplete'],
+      [[6], 'Check incomplete'],
+      [[7], 'Mixed Quality'],
+      [[8], 'Quality unknown'],
+    ]);
+    expect(lines[1]?.verified).toEqual({ S03E01: '720p · Dolby Digital 5.1' });
+  });
+
+  it('counts distinct audio formats when several languages share a mix', () => {
+    const tracks = formatOfferTracks({
+      audio_formats: [
+        { language: 'en', format: 'AAC 2.0' },
+        { language: 'fr', format: 'EC3 5.1 Atmos' },
+        { language: 'de', format: 'AC3 5.1' },
+        { language: 'es', format: 'AAC 2.0' },
+      ],
+    });
+    expect(tracks.summary).toBe('3 audio formats');
+  });
+
+  it('keeps saved mixes on their own listing and qualifies multilingual episode summaries', () => {
+    const stereo = { language: 'en', format: 'AAC 2.0' };
+    const surround = { language: 'fr', format: 'EC3 5.1 Atmos' };
+    const rows = [[stereo, surround], [stereo]].map((audio_formats, i) => ({
+      service: 'STAN',
+      status: 'found',
+      listing_id: String(i),
+      seasons: {
+        1: {
+          access: { S01E01: 'eligible' },
+          verified: { S01E01: '1080p' },
+          verified_audio: { S01E01: i ? stereo.format : surround.format },
+          verified_tracks: { S01E01: { audio_formats } },
+        },
+      },
+    }));
+    const result = seriesAvailability(
+      {}, [{ id: 1, seasonNumber: 1, episodeNumber: 1 }], null, { services: rows },
+    );
+    expect(result.episodes.get(1)?.services).toHaveLength(2);
+    expect(rows.map(row => seasonLines(row)[0]?.verified)).toEqual([
+      { S01E01: '1080p · AAC 2.0: English · Dolby Digital+ 5.1 Atmos: French' },
+      { S01E01: '1080p · AAC 2.0' },
+    ]);
   });
 
   it('keeps legacy episode matches for included services when another is excluded', () => {

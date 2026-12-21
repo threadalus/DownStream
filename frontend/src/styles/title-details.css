@@ -135,7 +135,7 @@
     min-width: 0;
     font-size: var(--small);
   }
-  & .series-listing, & .movie-tracks, & [data-found] .opt24-facts, & [data-found] > .fnote:not(.bad) {
+  & .series-listing, & [data-found] .opt24-facts, & [data-found] > .fnote:not(.bad) {
     color: var(--board-secondary);
   }
   & .series-listing {
@@ -165,10 +165,6 @@
   & .series-actions .board-card button:last-child { color: var(--bad); }
   & .series-actions > button { margin: 14px 0 0 auto; display: flex; }
   & [data-found] .opt24-extra { margin-top: 3px; }
-  & .movie-tracks summary { display: flex; align-items: center; cursor: pointer; min-height: 22px; }
-  & .movie-tracks summary::-webkit-details-marker { display: none; }
-  & .movie-tracks .ic { width: 14px; rotate: 90deg; }
-  & .movie-tracks[open] .ic { rotate: -90deg; }
   & [data-found] > .fnote { margin: 8px 0 0; font-size: var(--small); }
   & .movie-dates.board-card {
     display: grid;

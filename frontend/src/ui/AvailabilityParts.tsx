@@ -1,6 +1,8 @@
 import { Button } from './journeys/Board';
 import { useState, type ReactNode } from 'react';
 import { codecName } from './codecs';
+import { language } from './format';
+import { Icon } from './Icon';
 import { SafeImage } from './SafeImage';
 
 export type ServiceNameResolver = (tag: string) => string;
@@ -104,6 +106,7 @@ export interface ProbeListing {
 
 export interface CachedAvailabilityService {
   listing_id?: string;
+  alias_of?: string;
   url?: string | null;
   excluded?: boolean;
   catalog?: string;
@@ -116,6 +119,8 @@ export interface CachedAvailabilityService {
       episode_titles?: string[] | null;
       access?: Record<string, string>;
       verified?: Record<string, string>;
+      verified_audio?: Record<string, string>;
+      verified_tracks?: Record<string, OfferTracks>;
       quality?: QualitySample | null;
       sample_episode?: string | null;
     } | undefined
@@ -138,9 +143,12 @@ export interface SeasonAvailability {
 }
 
 export interface EpisodeOffer {
+  key?: string;
   service: string;
   change: string | false | undefined;
   resolution: string;
+  verifiedAudio?: string;
+  tracks?: OfferTracks | undefined;
   sample: QualitySample | null | undefined;
 }
 
@@ -673,7 +681,22 @@ export function seriesAvailability(
         const service = offerDisplayService(row);
         const video = info.verified?.[code];
         const change = row === target && upgrade && !upgrade.running ? upgradeChange(upgrade) : undefined;
-        offers.set(service, { service, change, resolution: video?.match(/^[0-9]+p/)?.[0] ?? '', sample: null });
+        const key = row.alias_of || row.listing_id || service;
+        const previous = offers.get(key);
+        // An equivalent URL may be the only one checked. Prefer a primary check as a whole.
+        if (previous && (!video || (row.alias_of && previous.resolution))) {
+          if (change) previous.change = change;
+          continue;
+        }
+        offers.set(key, {
+          key,
+          service,
+          change: change ?? previous?.change,
+          resolution: video?.match(/^[0-9]+p/)?.[0] ?? '',
+          verifiedAudio: qualityName(info.verified_audio?.[code]),
+          tracks: info.verified_tracks?.[code],
+          sample: null,
+        });
       }
     } else if (upgrade) {
       const legacy = upgrade.display_service || upgrade.service || pageTag(u, n);
@@ -832,7 +855,7 @@ export function AvailabilityLine({
   }
   return (
     <span className="qavail">
-      {list.map(({ service, resolution, sample, change }) => {
+      {list.map(({ key, service, resolution, sample, change, verifiedAudio, tracks }) => {
         const note = sample
           ? [
               `Season sample${sample.episode ? ` (${sample.episode})` : ''}`,
@@ -856,15 +879,17 @@ export function AvailabilityLine({
             : resolution && !change.endsWith(resolution)
               ? `${resolution} · ${change}`
               : change;
-        const description = [note, comparison].filter(Boolean).join(' · ');
+        const saved = tracks && formatOfferTracks(tracks);
+        const description = [note, comparison, saved?.lines.join(' · ')].filter(Boolean).join(' · ');
+        const audio = saved?.summary ?? verifiedAudio;
         return (
-          <span className="offer" key={service}>
+          <span className="offer" key={key ?? service}>
             <ServiceLogo
               tag={service}
               resolveServiceName={resolveServiceName}
               description={description}
             />
-            <span>{label}</span>
+            <span>{[label, audio].filter(Boolean).join(' · ')}</span>
           </span>
         );
       })}
@@ -929,6 +954,57 @@ export function buildSignInHref(tag: string, returnHash?: string): string {
     return: currentHash,
   });
   return `#/services?${params.toString()}`;
+}
+
+export interface OfferTracks {
+  audio?: string[];
+  subtitles?: string[];
+  audio_formats?: { language: string; format: string }[];
+}
+
+export function formatOfferTracks(offer: OfferTracks) {
+  const groups = new Map<string, Set<string>>();
+  const unlabelled = new Set(offer.audio);
+  for (const { language: code, format } of offer.audio_formats ?? []) {
+    const label = qualityName(format);
+    if (!label) continue;
+    const names = groups.get(label) ?? new Set<string>();
+    if (code) {
+      names.add(language(code));
+      unlabelled.delete(code);
+    }
+    groups.set(label, names);
+  }
+  const formats = [...groups.keys()];
+  const lines: string[] = [];
+  const labels: string[] = [];
+  for (const [label, names] of groups) {
+    const mix = names.size ? `${label}: ${[...names].join(', ')}` : label;
+    if (names.size) lines.push(mix);
+    labels.push(mix);
+  }
+  const qualified = groups.size > 1 || unlabelled.size ? labels.join(' · ') : formats[0] ?? '';
+  if (unlabelled.size) lines.push('Audio: ' + [...unlabelled].map(language).join(', '));
+  if (offer.subtitles?.length) lines.push('Subtitles: ' + offer.subtitles.map(language).join(', '));
+  return {
+    formats,
+    qualified,
+    summary: groups.size > 2 ? `${String(groups.size)} audio formats` : qualified,
+    lines,
+  };
+}
+
+export function offerTracks(offer: OfferTracks) {
+  const { formats, lines } = formatOfferTracks(offer);
+  return {
+    formats,
+    details: lines.length ? (
+      <details className="offer-tracks">
+        <summary>Audio &amp; subtitles <Icon name="chev" /></summary>
+        {lines.map((line) => <p key={line}>{line}</p>)}
+      </details>
+    ) : null,
+  };
 }
 
 export interface ServiceOfferItem {

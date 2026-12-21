@@ -1,6 +1,6 @@
 import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { ServiceLogo, buildSignInHref, qualityName } from '../../ui/AvailabilityParts';
+import { ServiceLogo, buildSignInHref, formatOfferTracks, qualityName } from '../../ui/AvailabilityParts';
 import { Button, Card } from '../../ui/journeys/Board';
 import { ConfirmDialog, Icon, say } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
@@ -16,10 +16,22 @@ export function seasonLines(row: AvailabilityServiceRow, listings: AvailabilityS
     const n = Number(key);
     if (!season || !Number.isInteger(n) || n < 1) continue;
     const verified: Record<string, string> = {};
-    for (const alias of aliases) Object.assign(verified, alias.seasons?.[key]?.verified);
-    Object.assign(verified, season.verified);
-    const mixed = new Set(Object.values(verified)).size > 1;
-    const sample = qualityName(season.quality?.video);
+    const videos = new Set<string>();
+    const audioFormats = new Set<string>();
+    for (const source of [row, ...aliases.toReversed()]) {
+      const info = source.seasons?.[key];
+      for (const [code, video] of Object.entries(info?.verified ?? {})) {
+        if (code in verified) continue;
+        const tracks = info?.verified_tracks?.[code];
+        const saved = tracks && formatOfferTracks(tracks);
+        const audio = saved?.qualified ?? qualityName(info?.verified_audio?.[code]);
+        if (audio) audioFormats.add(saved ? saved.formats.toSorted().join(' · ') : audio);
+        videos.add(video);
+        verified[code] = [qualityName(video), audio].filter(Boolean).join(' · ');
+      }
+    }
+    const mixed = videos.size > 1 || audioFormats.size > 1;
+    const sample = qualityName([season.quality?.video, season.quality?.audio].filter(Boolean).join(' · '));
     const label = mixed
       ? 'Mixed Quality'
       : season.quality_stale
@@ -28,7 +40,7 @@ export function seasonLines(row: AvailabilityServiceRow, listings: AvailabilityS
           ? sample + ' (estimate)'
           : 'Quality unknown';
     const last = lines.at(-1);
-    if (sample && !mixed && last?.label === label && last.seasons.at(-1) === n - 1) {
+    if (sample && !mixed && !season.quality_stale && last?.label === label && last.seasons.at(-1) === n - 1) {
       last.seasons.push(n);
       Object.assign(last.verified, verified);
     } else {
@@ -327,9 +339,9 @@ export function AvailableServices({
                           <summary>{text}</summary>
                           {Object.entries(line.verified)
                             .sort()
-                            .map(([code, video]) => (
+                            .map(([code, quality]) => (
                               <div key={code}>
-                                {code} · {qualityName(video)}
+                                {code} · {quality}
                               </div>
                             ))}
                         </details>

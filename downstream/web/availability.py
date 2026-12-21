@@ -307,6 +307,10 @@ def _keep_episode_quality(row: dict, previous: Mapping | None) -> dict:
         }
         if checked:
             seasons[key] = {**season, "verified": checked}
+            for field in ("verified_audio", "verified_tracks"):
+                values = old.get(field) or {}
+                if kept := {code: values[code] for code in checked if values.get(code)}:
+                    seasons[key][field] = kept
     return {**row, "seasons": seasons}
 
 
@@ -514,7 +518,26 @@ def merge_availability_cache_entry(
         top_started_candidates.append(probe_started)
     merged_probe_started = max(top_started_candidates, default=0)
 
+    # A refresh can invalidate display evidence while a still older episode check is in flight.
+    # Keep its ordering guard outside the public rows until the service probe supersedes it.
+    checks = existing.get("_verified_started") if isinstance(existing, Mapping) else None
+    retained = {}
+    if isinstance(checks, Mapping):
+        for tag, rows in merged_rows.items():
+            started = merged_started.get(tag, merged_probe_started)
+            for row in rows:
+                listing = sources.listing_id(row)
+                stamps = checks.get(listing)
+                if isinstance(stamps, Mapping):
+                    newer = {
+                        code: ts
+                        for code, ts in stamps.items()
+                        if isinstance(ts, int) and started < ts <= effective_now_ns
+                    }
+                    if newer:
+                        retained[listing] = newer
     return {
+        **({"_verified_started": retained} if retained else {}),
         "checked": merged_checked,
         "probe_started": merged_probe_started,
         "membership_started": merged_membership_started,
@@ -1151,7 +1174,7 @@ _TRACK: dict[str, Any] = {
     **dict.fromkeys(("codec", "range", "language", "name"), _text),
     "data": {"audio_variant": _flag},
     **dict.fromkeys(("atmos", "is_original", "is_original_lang", "descriptive", "hdr10_base", "hdr10plus"), _flag),
-    **dict.fromkeys(("forced", "sdh", "cc"), _flag),
+    **dict.fromkeys(("forced", "sdh", "cc", "commentary"), _flag),
     "channels": lambda value: _number(value) or (isinstance(value, str) and bool(_CHANNELS.fullmatch(value))),
     "layers": [_text],
 }
@@ -1519,15 +1542,17 @@ def _evaluate_rows(
                     evidence, ladder=active, generate_dv=_gen_dv(tag)
                 )
                 audio_label = str((evidence or {}).get("audio") or "")
-                choice = _season_estimate(active, show, config, key, row, (evidence or {}).get("sample_parts") or [])
+                samples = (evidence or {}).get("sample_parts") or []
+                choice = _season_estimate(active, show, config, key, row, samples)
                 estimate = choice.public() if choice else None
                 rebuilt = dict(season_info)
+                rebuilt.pop("_verified_started", None)
                 rebuilt_seasons[key] = rebuilt
                 if choice:
                     part = choice.parts[0] if not choice.reasons else {}
                     step, track = choice.tier if part else None, part.get("video")
                     video_label = quality.track_label(track)
-                    audio_label = quality.audio_label(part.get("audio"))
+                    audio_label = profiles.estimate_audio_label(choice, samples)
                 if attached_tags is not None and evidence is not None:
                     updated = dict(evidence)
                     updated.pop("estimate", None)

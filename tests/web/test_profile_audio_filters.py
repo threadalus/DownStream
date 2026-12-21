@@ -350,9 +350,34 @@ def test_commentary_alone_cannot_satisfy_a_language(params: dict, show: dict) ->
     assert decision.reasons == ["Required audio unavailable or unknown"]
 
 
+@pytest.mark.parametrize("first", [True, False])
+def test_commentary_labels_do_not_change_profile_identity_or_download(first: bool, download: Download) -> None:
+    named = {**ENGLISH, "name": "Director commentary", "data": {"private": "provider value"}}
+    listed = part(named, ENGLISH) if first else part(ENGLISH, named)
+    original = profiles.select(ladder_for(), "ATVP", [part(ENGLISH, ENGLISH)]).public()
+    sample = profiles.sample_parts([listed])
+    assert sample[0]["audio"][int(not first)] == {**profiles.compact(ENGLISH), "commentary": True}
+    for evidence in ([listed], sample):
+        decision = profiles.select(ladder_for(), "ATVP", evidence)
+        assert decision.public() == original
+        assert profiles.estimate_audio_label(decision, evidence) == ("EC3 5.1 (commentary)" if first else "EC3 5.1")
+    assert download(queued([listed], {"a_lang": ["en"]}), listed) == listed["audio"][:1]
+
+
+@pytest.mark.parametrize("sampled", [False, True], ids=["raw", "sampled"])
+def test_season_label_skips_an_identical_commentary_variant_listed_first(sampled: bool) -> None:
+    variant = {**ENGLISH, "name": "Director commentary", "data": {"audio_variant": True}}
+    parts = [part(variant, ENGLISH)]
+    evidence = profiles.sample_parts(parts) if sampled else parts
+    decision = profiles.select(ladder_for(), "ATVP", evidence)
+    assert not decision.reasons
+    assert profiles.estimate_audio_label(decision, evidence) == "EC3 5.1"
+
+
 def test_a_season_estimate_chooses_main_audio_over_commentary() -> None:
     parts = [part(ENGLISH, COMMENTARY)]
     quality = {"sample_parts": profiles.sample_parts(parts)}
+    assert "Commentary" not in str(quality)
     row = {"service": "ATVP", "status": "found", "seasons": {"1": {"quality": quality}}}
     winners = availability.compute_season_winners([row], ladder=ladder_for(), show={}, config=config_for())
     estimate = winners["1"]["estimate"]
@@ -404,6 +429,25 @@ def test_a_season_is_not_won_by_a_replaced_source() -> None:
     ]
     winners = availability.compute_season_winners(rows, ladder=None, show={}, config=config)
     assert winners["1"]["service"] == "AMZN"
+
+
+def test_movie_lists_service_audio_without_changing_profile_languages() -> None:
+    film = movies.MovieCandidate("NF", "1", "Movie", 2000, "id")
+    listed = part(ENGLISH, {**FRENCH, "atmos": True})
+    match = movies.judged(film, ladder_for(), [listed], False, {"a_lang": ["en"]})
+    assert match.ladder_fit and match.audio == ("en",)
+    assert match.to_public()["audio_formats"] == (
+        {"language": "en", "format": "EC3 5.1"},
+        {"language": "fr", "format": "EC3 5.1 Atmos"},
+    )
+
+
+def test_season_estimate_identifies_profile_selected_audio_description() -> None:
+    config = {**config_for(), "defaults": {"--audio-description-only": True}}
+    sample = profiles.sample_parts([part({**ENGLISH, "descriptive": True})])
+    row = {"service": "NF", "status": "found", "seasons": {"1": {"quality": {"sample_parts": sample}}}}
+    view = availability.recompute_availability_view([row], ladder=ladder_for(), show={}, config=config)
+    assert view["services"][0]["seasons"]["1"]["quality"]["audio"] == "EC3 5.1 (audio description)"
 
 
 def test_a_movie_match_shows_the_reason_and_is_no_upgrade() -> None:

@@ -15,6 +15,7 @@ import {
   AvailabilityLine,
   formatDiskPills,
   offerActionLabel,
+  offerTracks,
 } from '../../ui/AvailabilityParts';
 import {
   DetailPoster,
@@ -395,7 +396,16 @@ function EpisodeDetailLoaded({
             {!(qt.ready && upgradesRead) && !qt.error ? (
               <Skeleton rows={1} />
             ) : savedOffers.length ? (
-              <AvailabilityLine list={savedOffers} disk={episode.file?.height ?? null} busy={isBusy} resolveServiceName={svc} />
+              savedOffers.map(({ tracks, ...offer }) => {
+                const saved = tracks && offerTracks(tracks);
+                const item = saved ? { ...offer, verifiedAudio: saved.formats.join(' · ') } : offer;
+                return (
+                  <div key={offer.key ?? offer.service}>
+                    <AvailabilityLine list={[item]} disk={episode.file?.height ?? null} busy={isBusy} resolveServiceName={svc} />
+                    {saved?.details}
+                  </div>
+                );
+              })
             ) : qt.ready ? (
               outcome || !searched.length
                 ? <EmptyState icon="clock" title={outcome ?? 'Not Checked Yet'} />
