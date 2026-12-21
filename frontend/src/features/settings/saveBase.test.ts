@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
-import { chooseSaveBase, needsSaveResult } from './saveBase';
+import { carriedSaveKeys, chooseSaveBase, needsSaveResult } from './saveBase';
 import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
@@ -96,7 +96,7 @@ describe('the snapshot for a Settings write', () => {
     ['undo a separate save', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
     ['undo a separate save on leaving', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
     ['undo a worker change', edit(route, {}, clear.routes), null, route],
-    ['no interim draft before reopening the section', trial, own, first],
+    ['no interim draft before reopening the section', edit(returned, typed), null, returned],
     ['reopen without misattributing a pending save to another tab', maintenance, null, original],
     ['undo both Maintenance changes', edit(later, { history_days: 30, debug: false }), null, later],
     ['a rejected save predates a restore', edit(restored, history), null, restored],
@@ -144,7 +144,7 @@ describe('the snapshot for a Settings write', () => {
   });
 });
 
-describe('a new edit after leaving without a draft', () => {
+describe('waiting for a save that the draft depends on', () => {
   it.each([
     ['the earlier value is still on screen', trial, sent, true],
     ['the server already shows the saved value', edit(first, typed), sent, false],
@@ -155,5 +155,27 @@ describe('a new edit after leaving without a draft', () => {
     ['the server already shows the route', edit(route, {}, clear.routes), routed.sent, false],
   ] as const)('%s', (_, draft, earlier, wait) => {
     expect(needsSaveResult(draft, earlier)).toBe(wait);
+  });
+});
+
+describe('reopening a section while a save is pending', () => {
+  it.each([
+    ['no draft', null, returned, sent, []],
+    ['an unrelated edit', edit(original, sync), returned, sent, []],
+    ['the next edit to the same field', trial, returned, sent, ['late_warning_hours']],
+    ['a different version', trial, newer, sent, []],
+    ['another route', edit(original, {}, { DSNP: 'us' }), original, routed.sent, []],
+    ['an undo of the same route', clear, original, routed.sent, ['worker:ATVP']],
+  ] as const)('%s', (_, kept, config, earlier, keys) => {
+    expect([...carriedSaveKeys(kept, config, earlier)]).toEqual(keys);
+  });
+
+  it('keeps the fresh read for a newly edited field even when another sent field has a draft', () => {
+    const earlier = edit(original, { ...sent.fields, sync_every_hours: 6 });
+    const carried = carriedSaveKeys(edit(original, sync), returned, earlier);
+    const previous = { sent: earlier, saved: snapshot(37, 6), carried };
+    expect(chooseSaveBase(edit(returned, sync), previous)).toBe(previous.saved);
+    expect(chooseSaveBase(edit(returned, typed), previous)).toBe(returned);
+    expect(chooseSaveBase(edit(returned, { ...typed, ...sync }), previous)).toBe(returned);
   });
 });
