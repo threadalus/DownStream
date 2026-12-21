@@ -307,9 +307,10 @@ def _keep_episode_quality(row: dict, previous: Mapping | None) -> dict:
         }
         if checked:
             seasons[key] = {**season, "verified": checked}
-            audio = old.get("verified_audio") or {}
-            if kept := {code: audio[code] for code in checked if audio.get(code)}:
-                seasons[key]["verified_audio"] = kept
+            for field in ("verified_audio", "_verified_started"):
+                values = old.get(field) or {}
+                if kept := {code: values[code] for code in checked if values.get(code)}:
+                    seasons[key][field] = kept
     return {**row, "seasons": seasons}
 
 
@@ -1484,6 +1485,7 @@ def _evaluate_rows(
                 choice = _season_estimate(active, show, config, key, row, (evidence or {}).get("sample_parts") or [])
                 estimate = choice.public() if choice else None
                 rebuilt = dict(season_info)
+                rebuilt.pop("_verified_started", None)
                 rebuilt_seasons[key] = rebuilt
                 if choice:
                     part = choice.parts[0] if not choice.reasons else {}

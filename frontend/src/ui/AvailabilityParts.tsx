@@ -828,7 +828,6 @@ export interface AvailabilityLineProps {
   list: readonly EpisodeOffer[];
   disk?: number | null;
   busy?: boolean;
-  showAudio?: boolean;
   resolveServiceName?: ServiceNameResolver;
 }
 
@@ -836,7 +835,6 @@ export function AvailabilityLine({
   list,
   disk,
   busy = false,
-  showAudio = false,
   resolveServiceName = identityServiceName,
 }: AvailabilityLineProps) {
   if (!list.length) {
@@ -876,7 +874,7 @@ export function AvailabilityLine({
               resolveServiceName={resolveServiceName}
               description={description}
             />
-            <span>{[label, showAudio && verifiedAudio].filter(Boolean).join(' · ')}</span>
+            <span>{[label, verifiedAudio].filter(Boolean).join(' · ')}</span>
           </span>
         );
       })}

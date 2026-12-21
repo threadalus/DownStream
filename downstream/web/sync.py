@@ -7429,6 +7429,11 @@ def _keep_verified(coord: JobCoordinator, ep: dict, candidates: list[dict], prob
             code = candidate["service_sxxeyy"]
             season = str(int(code[1 : code.index("E")]))
             info = row.setdefault("seasons", {}).setdefault(season, {})
+            checks = info.setdefault("_verified_started", {})
+            latest = checks.get(code)
+            if isinstance(latest, int) and probe_started < latest <= now:
+                continue
+            checks[code] = probe_started
             info.setdefault("verified", {})[code] = quality.track_label(candidate["track"])
             audio = quality.listed_audio_label(quality.best_audio_track(candidate.get("cached_parts") or []))
             if audio:

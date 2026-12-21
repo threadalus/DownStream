@@ -697,7 +697,7 @@ def summarize_tracks(parts: Sequence[Mapping[str, Any]]) -> dict[str, str] | Non
     best_video = best_video_track(parts)
     best_audio = best_audio_track(parts)
     v_label = track_label(best_video) if best_video is not None else ""
-    a_label = audio_label(best_audio) if best_audio is not None else ""
+    a_label = listed_audio_label(best_audio)
     if not v_label and not a_label:
         return None
     return {"video": v_label, "audio": a_label}

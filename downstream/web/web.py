@@ -11761,7 +11761,7 @@ def _season_qualities_multi(
             )
             available_video = quality.best_video_track(parts)
             step_num, selected_video = climbed if climbed is not None else (None, available_video)
-            audio_str = quality.audio_label(best_audio)
+            audio_str = quality.listed_audio_label(best_audio)
             season_candidates.append(
                 {
                     "service": tag,
@@ -11916,7 +11916,7 @@ def season_qualities(
             part = choice.parts[0] if not choice.reasons else {}
             summary = {
                 "video": quality.track_label(part.get("video")),
-                "audio": quality.audio_label(part.get("audio")),
+                "audio": quality.listed_audio_label(part.get("audio")),
                 "estimate": choice.public(),
             }
         if outcomes is not None:

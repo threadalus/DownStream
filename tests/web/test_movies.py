@@ -1735,6 +1735,7 @@ def test_a_movie_is_searched_then_downloaded_from_the_match_picked_through_the_p
         stereo,
         {**stereo, "descriptive": True},
         {**stereo, "name": "Director commentary", "data": {"audio_variant": True}},
+        {**stereo, "data": {"audio_variant": True}},
         {"language": "de"},
     ]
     fake.catalogue.tracks["BB", "BB-603"]["audio"] = [{"codec": "AC3", "channels": "5.1", "data": "private"}]
@@ -1777,6 +1778,7 @@ def test_a_movie_is_searched_then_downloaded_from_the_match_picked_through_the_p
         {"language": "fr", "format": "AAC 2.0"},
         {"language": "fr", "format": "AAC 2.0 (audio description)"},
         {"language": "fr", "format": "AAC 2.0 (commentary)"},
+        {"language": "fr", "format": "AAC 2.0 (alternate mix)"},
     ]
     assert second["audio_formats"] == [{"language": "", "format": "AC3 5.1"}]
     assert [(m["service"], m["title"], m["quality"]) for m in found["matches"]] == [
