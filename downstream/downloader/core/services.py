@@ -956,7 +956,7 @@ def reload_services(
                     and cause.errno in (errno.EACCES, errno.EPERM, errno.EIO)
                     and cause.filename is not None
                     and Path(os.path.abspath(os.fsdecode(cause.filename))).is_relative_to(source.absolute())
-                    and (spec := _clone_spec(source)) is not None
+                    and (spec := _clone_spec(source))
                 ):
                     operation.record_folder_error(spec, cause)
                     operation.skipped_tags.add(tag)
