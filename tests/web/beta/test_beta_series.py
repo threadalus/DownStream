@@ -3024,6 +3024,21 @@ def test_incompatible_saved_services_are_unchecked_on_open(downstream, tmp_path,
     assert service_calls(server) == before
 
 
+def test_retrying_a_failed_cached_availability_read_refreshes_services(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page, managed_without_a_match(tmp_path))
+    searchable_services(server)
+    before = service_calls(server)
+    replace(page, r"series/900001/availability\?cached=1", 502, DOWN)
+    page.goto(f"{server.url}/#/series/900001")
+    services = page.get_by_role("region", name="Available Services")
+    expect(services.get_by_role("alert")).to_contain_text(DOWN)
+    assert service_calls(server) == before
+    with page.expect_request(re.compile(r"/api/series/900001/availability\?refresh=1$")):
+        services.get_by_role("button", name="Try Again").click()
+    expect(services.get_by_role("region", name="Apple TV+")).to_contain_text("1080p")
+    assert service_calls(server) > before
+
+
 def test_retrying_a_saved_listing_reads_it_without_asking_services(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     save_listing(server, qualities={"1": {"video": "720p AVC SDR"}})

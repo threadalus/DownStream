@@ -145,12 +145,14 @@ def test_availability_loads_lists_services_refreshes_and_recovers_from_errors(do
     assert_accessible(screen)
 
     wait_until(lambda: held, 5)
+    assert held[0].request.url == f"{server.url}/api/series/900002/availability"
     held[0].fulfill(status=502, content_type="text/plain", body="Availability probe timed out")
     expect(avail_region(screen).get_by_role("alert")).to_contain_text("Availability probe timed out")
     assert_accessible(screen)
 
     screen.unroute(re.compile(r"/api/series/900002/availability"))
-    avail_region(screen).get_by_role("button", name="Try Again").click()
+    with screen.expect_request(re.compile(r"/api/series/900002/availability\?refresh=1$")):
+        avail_region(screen).get_by_role("button", name="Try Again").click()
 
     avail = avail_region(screen)
     expect(avail.get_by_text("Seasons 1–6 · 2160p H.265 Dolby Vision (estimate)")).to_be_visible()
