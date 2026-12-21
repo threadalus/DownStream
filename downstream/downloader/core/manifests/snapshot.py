@@ -35,11 +35,28 @@ MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 def capture(tracks: Tracks, level: int = zlib.Z_DEFAULT_COMPRESSION) -> Snapshot:
     """The snapshot of these tracks, JSON-safe, at zlib ``level`` (0 gives an uncompressed zlib stream)."""
     counts: dict[int, int] = {}
-    return {
+    saved = {
         "manifests": whole_manifests(tracks, level, counts),
         "track_manifests": fragments(tracks, level, counts),
         "hls_playlists": playlists(tracks, level),
     }
+    exclusions = [
+        {"track_id": str(track.id)}
+        for track in tracks
+        if track.data.get("dash", {}).get("inherit_manifest_query_for_media") is False
+    ]
+    if exclusions:
+        saved["dash_media_query_exclusions"] = exclusions
+    return saved
+
+
+def restore_media_queries(tracks: Tracks, snapshot: Any) -> None:
+    excluded = {
+        e["track_id"] for e in entries(snapshot, "dash_media_query_exclusions") if isinstance(e.get("track_id"), str)
+    }
+    for track in tracks:
+        if str(track.id) in excluded and (dash := track.data.get("dash")):
+            dash["inherit_manifest_query_for_media"] = False
 
 
 def restore(tracks: Tracks, snapshot: Any, language: Any = None) -> None:
@@ -50,6 +67,7 @@ def restore(tracks: Tracks, snapshot: Any, language: Any = None) -> None:
     budget = [MAX_SNAPSHOT_BYTES]
     restore_fragments(tracks, entries(snapshot, "track_manifests"), budget)
     restore_manifests(tracks, entries(snapshot, "manifests"), budget, language)
+    restore_media_queries(tracks, snapshot)
 
 
 def parse(snapshot: Any, url: str, language: Any = None) -> Tracks | None:
@@ -69,7 +87,10 @@ def parse(snapshot: Any, url: str, language: Any = None) -> Tracks | None:
     except Exception as e:
         log.warning("Failed to re-parse the saved %s manifest from %s: %s", entry.get("type"), url, e)
         return None
-    return tracks if tracks is not None and list(tracks) else None
+    if not tracks:
+        return None
+    restore_media_queries(tracks, snapshot)
+    return tracks
 
 
 def whole_manifest(snapshot: Any, url: str) -> dict[str, Any] | None:
