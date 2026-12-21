@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-22
+
+### Added
+
+- Added audio formats, channel layouts and Atmos to movie and episode offers and season estimates, with full audio and subtitle language lists in offer details. (#830)
+
 ## [2.2.1] - 2026-12-22
 
 ### Fixed
