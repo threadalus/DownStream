@@ -84,15 +84,15 @@ def test_stale_chunk_prompt_preserves_open_draft_without_reloading(downstream, t
     banner.get_by_role("button", name="Later").click()
     expect(banner.get_by_role("button", name="Review")).to_be_visible()
     expect(banner.get_by_role("button", name="Reload")).to_have_count(0)
-    page.get_by_role("dialog").get_by_role("button", name="Close").click()
-    expect(page.get_by_role("dialog")).to_be_hidden()
+    page.get_by_role("dialog", name="Sync and app updates").get_by_role("button", name="Close").click()
+    expect(page.get_by_role("dialog", name="Sync and app updates")).to_be_hidden()
     expect(cache).to_have_value("/srv/unsaved-draft")
 
 
 def test_signing_out_from_a_screen_clears_its_screen_scope(downstream, tmp_path, screen):
     open_series(downstream, tmp_path, screen)
     screen.evaluate("location.hash = '#/settings/account'")
-    expect(screen.get_by_role("heading", name="Account & Security", exact=True)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Account", level=1)).to_be_visible()
     expect(screen.locator("#app")).to_have_attribute("data-screen", "settings")
     screen.get_by_role("button", name="Sign Out", exact=True).click()
     screen.get_by_role("alertdialog", name="Sign out of this browser?").get_by_role(

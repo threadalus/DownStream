@@ -166,7 +166,7 @@ _GOALS = {
     "/downloads/languages": "Language checks show the expected results and available actions.",
     "/services": "Configured services display current sign-in states and actions.",
     "/services/devices": "Device count, names, statuses and routes match the isolated fixture.",
-    "/settings": "The expected settings sections and current summaries are visible.",
+    "/settings": "The grouped Settings menu opens with Display selected and the current theme visible.",
     "/settings/connections": "Saved connections and worker rows match the configuration.",
     "/settings/downloads": "Current download preferences and quality links are available.",
     "/settings/automation": "Saved automation and sync intervals populate the form.",

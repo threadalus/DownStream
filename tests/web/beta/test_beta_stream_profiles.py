@@ -35,13 +35,13 @@ def test_download_profiles_from_settings(downstream, tmp_path, screen):
     page = screen
     server = server_with_tracks(downstream, tmp_path, page, "settings")
     main = page.get_by_role("main")
+    rail = page.get_by_role("navigation", name="Settings sections")
     writes = []
     page.on("request", lambda r: writes.append(r.post_data_json) if r.method == "PUT" else None)
-    main.get_by_role("link", name="Automation").click()
+    rail.get_by_role("link", name="Automation").click()
     page.get_by_label("Late Warning (hours)").fill("37")
-    main.get_by_role("link", name="Settings", exact=True).click()
-    expect(main.get_by_role("link", name="Automation")).to_contain_text("Unsaved")
-    main.get_by_role("link", name="Download Profiles").click()
+    expect(rail.get_by_role("link", name="Automation")).to_contain_text("Unsaved")
+    rail.get_by_role("link", name="Download Profiles").click()
     expect(page).to_have_url(f"{server.url}/#/settings/profiles")
     presets = main.get_by_role("region", name="Presets")
     expect(presets.get_by_role("link")).to_have_text([p["name"] for p in templates()["quality_ladders"]])
@@ -52,7 +52,7 @@ def test_download_profiles_from_settings(downstream, tmp_path, screen):
     preset.click()
     name = page.get_by_label("Name", exact=True)
     expect(name).to_have_value("1080p Quality HDR")
-    main.get_by_role("link", name="Download Profiles").click()
+    rail.get_by_role("link", name="Download Profiles").click()
     preset.click()
     name.fill("Living Room")
     assert not writes and not server.downloader.jobs
@@ -63,9 +63,8 @@ def test_download_profiles_from_settings(downstream, tmp_path, screen):
     expect(page.get_by_role("button", name="Duplicate")).to_be_visible()
     assert len(writes) == 1 and set(writes[0]["changed"]) == {"quality_ladders", "scoring_rules"}
     assert server.config()["quality_ladders"][-1]["profile"] and not server.downloader.jobs
-    main.get_by_role("link", name="Download Profiles").click()
-    main.get_by_role("link", name="Settings", exact=True).click()
-    main.get_by_role("link", name="Automation").click()
+    rail.get_by_role("link", name="Download Profiles").click()
+    rail.get_by_role("link", name="Automation").click()
     expect(page.get_by_label("Late Warning (hours)")).to_have_value("37")
 
 

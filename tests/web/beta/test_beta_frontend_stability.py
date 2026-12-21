@@ -473,12 +473,14 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
 
     # Navigate away before release request finishes and before 1500ms upgrade poll fires.
     page.evaluate("location.hash = '#/downloads/stats'")
-    expect(page.get_by_role("heading", name="Stats", level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Statistics", level=1)).to_be_visible()
     left_upgrades = len(upgrade_hits)
 
     held_rel[0].fulfill(json={"suggestion": None, "seen": 0})
     page.wait_for_timeout(1900)
-    assert page.locator("dialog[open]").count() == 0, "Stale Series Settings dialog opened after route leave"
+    assert page.locator("dialog[open]:not(.settings-modal)").count() == 0, (
+        "Stale Series Settings dialog opened after route leave"
+    )
     assert len(upgrade_hits) == left_upgrades, "upgradesOf timer kept polling after leaving series detail"
 
     # 2. Downloads showReference closed before response must not throw; openJobOpts left must not open sheet.
@@ -537,11 +539,13 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
         job_options.click()
     _until_route(page, lambda: len(held_opts) == 1)
     page.evaluate("location.hash = '#/downloads/stats'")
-    expect(page.get_by_role("heading", name="Stats", level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Statistics", level=1)).to_be_visible()
     assert len(held_opts) == 1
     held_opts[0].fulfill(json={"options": {}, "service_options": {}})
     page.wait_for_timeout(200)
-    assert page.locator("dialog[open]").count() == 0, "Stale Job Options dialog opened after route leave"
+    assert page.locator("dialog[open]:not(.settings-modal)").count() == 0, (
+        "Stale Job Options dialog opened after route leave"
+    )
 
     # 3. Catch-Up checking timer must cancel on route leave.
     runs_after: list[str] = []
@@ -561,7 +565,7 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
     page.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 1").click()
     expect(page.locator("#live")).to_have_text("1 episode queued")
     page.evaluate("location.hash = '#/downloads/stats'")
-    expect(page.get_by_role("heading", name="Stats", level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Statistics", level=1)).to_be_visible()
     before_cu = len(runs_after)
     page.wait_for_timeout(2400)
     assert len(runs_after) == before_cu, "Catch-Up checking timer kept polling /api/runs after leaving"

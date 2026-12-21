@@ -66,7 +66,7 @@ def test_router_matches_both_metadata_and_seed_data(manifest, monkeypatch):
     fallback = next(row for row in routes if row["kind"] == "fallback")
     assert fallback["expected_hash"] == "#/"
     assert set(hashes) == expected | {fallback["hash"]}
-    assert hashes["#/settings/account"]["label"] == "Account & Security"
+    assert hashes["#/settings/account"]["label"] == "Account"
     assert hashes["#/inbox"]["component"] == "HomeScreen"
     assert "bell" in hashes["#/inbox"]["completion"].lower()
     assert hashes["#/services?signin=DSNP&return=%23%2Fseries"]["expected_hash"] == "#/services"
@@ -178,7 +178,7 @@ def test_screen_and_navigation_cases_have_observable_goals(manifest):
     transitions = manifest["transitions"]
     for source, target in (
         ("AppShell.tsx", "/series"),
-        ("SettingsScreen.tsx", "/settings/account"),
+        ("SettingsModal.tsx", "/settings/account"),
         ("CommandPalette.tsx", "/schedule"),
         ("HomeScreen.tsx", "/services/devices"),
     ):
