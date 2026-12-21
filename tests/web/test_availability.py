@@ -2574,6 +2574,40 @@ def test_recompute_evaluates_each_season_once(monkeypatch):
     assert len(view["winners"]["1"]["alternatives"]) == 1
 
 
+def _found_row(url: str, titles: list[str]) -> dict:
+    return {
+        "service": "BINGE",
+        "status": "found",
+        "url": url,
+        "seasons": {"1": {"episodes": len(titles), "episode_titles": titles, "quality": {"video": "1080p"}}},
+    }
+
+
+def test_recompute_collapses_same_listing_under_two_urls() -> None:
+    saved_url = "https://binge.com.au/en-AU/show-detail/below-deck/ArticleId:abc/abc"
+    found_url = "https://binge.com.au/title/ArticleId:abc"
+    seasons = ["Deck One", "Deck Two"]
+    show = {"service": "BINGE", "title": saved_url}
+    for rows in (
+        [_found_row(saved_url, seasons), _found_row(found_url, seasons)],
+        [_found_row(found_url, seasons), _found_row(saved_url, seasons)],
+    ):
+        view = availability.recompute_availability_view(rows, ladder=None, show=show, config={})
+        assert [row["url"] for row in view["services"]] == [saved_url]
+    # A listing carrying different episodes is a separate listing, not a duplicate.
+    other = _found_row("https://binge.com.au/title/ArticleId:xyz", ["Other One"])
+    view = availability.recompute_availability_view(
+        [_found_row(saved_url, seasons), other], ladder=None, show=show, config={}
+    )
+    assert len(view["services"]) == 2
+    # Two saved listings stay separate even when they list the same episodes.
+    both_saved = {"sources": [{"service": "BINGE", "title": saved_url}, {"service": "BINGE", "title": found_url}]}
+    view = availability.recompute_availability_view(
+        [_found_row(saved_url, seasons), _found_row(found_url, seasons)], ladder=None, show=both_saved, config={}
+    )
+    assert len(view["services"]) == 2
+
+
 def test_recomputed_winner_uses_refreshed_cached_match() -> None:
     evidence = {"step": 1, "matched_video": "old", "matched_track": {"height": 2160, "codec": "HEVC", "range": "DV"}}
     rows = [{"service": "NF", "status": "found", "seasons": {"1": {"quality": evidence}}}]
