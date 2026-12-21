@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.24] - 2026-12-21
+
+### Fixed
+
+- Kept dates and badges aligned under long titles in the Movies and TV Shows grids. (#793)
+- Fixed downloads that rejected regional audio such as Canadian French after a streaming profile accepted it. (#790)
+
 ## [2.0.23] - 2026-12-21
 
 ### Fixed
