@@ -254,6 +254,8 @@ export interface AvailabilityWinnerEntry {
 }
 
 export interface AvailabilityResponse extends CachedAvailability {
+  cached?: boolean;
+  checked?: string;
   episode?: EpisodeCheck;
   priority?: string[];
   services: AvailabilityServiceRow[];

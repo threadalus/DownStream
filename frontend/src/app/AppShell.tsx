@@ -212,11 +212,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     };
   }, [routeMeta]);
 
-  // Listen for explicit screen redraws and skipped view transitions.
   useEffect(() => {
-    const onRedraw = () => {
-      setMainRev((n) => n + 1);
-    };
     const onSkipped = () => {
       transitionSkippedRef.current = true;
     };
@@ -226,11 +222,9 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
         setMainRev((n) => n + 1);
       }
     });
-    window.addEventListener('downstream:redraw', onRedraw);
     window.addEventListener('downstream:transition-skipped', onSkipped);
     return () => {
       unsubResolved();
-      window.removeEventListener('downstream:redraw', onRedraw);
       window.removeEventListener('downstream:transition-skipped', onSkipped);
     };
   }, [router]);

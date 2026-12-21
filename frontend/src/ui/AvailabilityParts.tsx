@@ -227,7 +227,7 @@ export function resolutionOf(text: string | null | undefined): string | undefine
   return text?.match(/\b\d+p\b/i)?.[0];
 }
 
-function upgradeChange(up: UpgradeCandidate): string {
+export function upgradeChange(up: UpgradeCandidate): string {
   if (up.decision) {
     const gain = up.decision.comparison.gain;
     return `${up.decision.comparison.reason} · +${String(gain ?? 0)} points`;
