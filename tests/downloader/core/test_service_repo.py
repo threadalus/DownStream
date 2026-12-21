@@ -1112,6 +1112,75 @@ def go_back(up) -> None:
 REWRITES = [rewrite_unrelated, rewrite_last_commit, rewrite_and_forget_the_live_commit, go_back]
 
 
+@pytest.mark.parametrize("already_fetched", [False, True])
+def test_daily_refresh_and_reload_keep_a_rewritten_repo(upstream, handmade, monkeypatch, caplog, already_fetched):
+    from downstream.downloader.core import services
+
+    dest = upstream.dest
+    old = service_repo.head(dest)
+    monkeypatch.setattr(services, "DIRTY_REPOS", [])
+    (upstream.repo / "README").write_text("2\n")
+    upstream.git("commit", "--amend", "-qam", "amended")
+    if already_fetched:
+        git_out(dest, "fetch", "origin")
+        assert service_repo.head_of(dest, "@{u}") == service_repo.head(upstream.repo) != old
+    else:
+        git_out(dest, "config", "core.logAllRefUpdates", "false")
+
+    for _ in range(2):
+        caplog.clear()
+        assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+        [warning] = warnings_in(caplog)
+        assert "using existing copy" in warning
+        assert all(text not in warning for text in (upstream.spec, dest.name, "fatal:"))
+        assert service_repo.head(dest) == old
+        assert service_repo.is_dirty(dest) is False
+
+    service_repo.stamp_for(dest).unlink()
+    paths, _ = services.discover_services()
+    assert handmade.init in paths
+    services.check_load_errors("HANDMADE")
+    caplog.clear()
+    assert handmade.reload("v1") == ()
+    [warning] = warnings_in(caplog)
+    assert REFUSED in warning
+    assert service_repo.head(dest) == old
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["edit", "commit"])
+def test_daily_refresh_refuses_local_work_before_and_after_a_rewrite(upstream, monkeypatch, commit):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    upstream.commit("X = 'live'\n")
+    dest = live_clone(upstream)
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("X = 'mine'\n")
+    if commit:
+        upstream.git("-C", str(dest), "commit", "-qam", "mine")
+    mine = service_repo.head(dest)
+
+    for rewritten in (False, True):
+        if rewritten:
+            rewrite_last_commit(upstream)
+            git_out(dest, "fetch", "origin")
+        with pytest.raises(service_repo.DirtyServiceRepo):
+            service_repo.resolve_service_repo(upstream.spec, ttl=0)
+        assert service_repo.head(dest) == mine
+        assert source.read_text() == "X = 'mine'\n"
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_force_refresh_follows_a_rewrite_after_a_refused_pull(upstream, monkeypatch, manual):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = live_clone(upstream)
+    rewrite_last_commit(upstream)
+    service_repo.resolve_service_repo(upstream.spec, ttl=0)
+    if manual:
+        service_repo.refresh_repo(upstream.spec)
+    else:
+        service_repo.resolve_service_repo(upstream.spec, force=True, ttl=0)
+    assert service_repo.head(dest) == service_repo.head(upstream.repo)
+
+
 @pytest.mark.parametrize("rewrite", REWRITES)
 def test_rewritten_upstream_keeps_the_live_copy(upstream, caplog, rewrite):
     """#244: without force, a reload refuses an upstream commit that does not descend from the live one."""
