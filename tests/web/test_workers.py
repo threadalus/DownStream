@@ -10,6 +10,7 @@ import os
 import threading
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1613,6 +1614,53 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
         publish("long-3", "a.mkv", f"a{tail}")
 
 
+@contextmanager
+def _film_download(sync, downloads, monkeypatch, remote, policy, *, absolute=False):
+    monkeypatch.setattr(sync, "no_cdm", lambda *a, **kw: "")
+    out = downloads / "films"
+    out.mkdir()
+    store = sync.job_store()
+    req = jobs.DirectDownloadRequest(
+        "RTLP",
+        "film",
+        (jobs.DirectItemRequest("f", None, "Film"),),
+        options={"--existing-file-policy": policy},
+        output_dir=str(out),
+    ).to_normalized_request(downloads)
+    batch = store.admit(req).job_id
+    job = store.get_job(batch)
+    worker = MockWorkerHTTP(downloads) if remote else None
+    result = {"status": "completed", "output_files": ["film.mkv"]}
+    starts = []
+
+    def download(body):
+        staging = worker.to_local(body["output_dir"]) if worker else Path(body["output_dir"])
+        starts.append(staging)
+        (staging / "film.mkv").write_bytes(b"new")
+        (staging / "film.en.srt").write_bytes(b"subtitles")
+        result["parameters"] = body
+        if absolute:
+            result["output_files"] = [f"{body['output_dir']}/film.mkv"]
+        return {"job_id": str(uuid.uuid4()), "status": "queued", "created_time": ""}
+
+    try:
+        if worker:
+            _configure_worker(sync, worker)
+            worker.on_start = download
+            worker.on_get = lambda *_: result
+        else:
+            fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+            fake.on_call("jobs.start", lambda *a, options, **kw: JobStarted(**download(options)))
+            fake.on_call("jobs.get", lambda *a, **kw: result)
+            sync.set_engine(fake.sync())
+
+        yield job, out, starts, worker
+    finally:
+        if worker:
+            sync.COORDINATOR.close_workers()
+            worker.close()
+
+
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize(
     "cut",
@@ -1634,47 +1682,13 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
         pass
 
     sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
-    monkeypatch.setattr(sync, "no_cdm", lambda *a, **kw: "")
-    out = downloads / "films"
-    out.mkdir()
-    (out / "film.mkv").write_bytes(b"original")
     policy = "replace" if cut == "forgotten" else "keep_both"
     stem = "film" if policy == "replace" else "film (1)"
-    store = sync.job_store()
-    req = jobs.DirectDownloadRequest(
-        "RTLP",
-        "film",
-        (jobs.DirectItemRequest("f", None, "Film"),),
-        options={"--existing-file-policy": policy},
-        output_dir=str(out),
-    ).to_normalized_request(downloads)
-    batch = store.admit(req).job_id
-    job = store.get_job(batch)
-    marker = sync._unpublished_marker(sync.COORDINATOR, job.children[0])
-    worker = MockWorkerHTTP(downloads) if remote else None
-    result = {"status": "completed", "output_files": ["film.mkv"]}
-    starts = []
-
-    def download(body):
-        staging = worker.to_local(body["output_dir"]) if worker else Path(body["output_dir"])
-        starts.append(staging)
-        (staging / "film.mkv").write_bytes(b"new")
-        (staging / "film.en.srt").write_bytes(b"subtitles")
-        result["parameters"] = body
-        if cut == "before_outcome":
-            result["output_files"] = [f"{body['output_dir']}/film.mkv"]
-        return {"job_id": "22222222-2222-4222-8222-222222222222", "status": "queued", "created_time": ""}
-
-    try:
-        if worker:
-            _configure_worker(sync, worker)
-            worker.on_start = download
-            worker.on_get = lambda *_: result
-        else:
-            fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
-            fake.on_call("jobs.start", lambda *a, options, **kw: JobStarted(**download(options)))
-            fake.on_call("jobs.get", lambda *a, **kw: result)
-            sync.set_engine(fake.sync())
+    with _film_download(sync, downloads, monkeypatch, remote, policy, absolute=cut == "before_outcome") as download:
+        job, out, starts, worker = download
+        (out / "film.mkv").write_bytes(b"original")
+        batch, store = job.id, sync.job_store()
+        marker = sync._unpublished_marker(sync.COORDINATOR, job.children[0])
 
         def kill(*_):
             raise Killed
@@ -1778,10 +1792,67 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
         assert not marker.exists() and not starts[0].exists()
         assert not sync._publish_journal_path(starts[0], sync.COORDINATOR).exists()
         assert not list(out.glob(".downstream-backup-*"))
-    finally:
-        if worker:
-            sync.COORDINATOR.close_workers()
-            worker.close()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("cut", ["_flush_publish", "_delivered"])
+@pytest.mark.parametrize("policy", ["keep_both", "refuse"])
+@pytest.mark.parametrize("recover", ["restart", "retry", "retry_while_denied"])
+def test_recover_direct_publish_after_library_outage(tmp_path, monkeypatch, remote, cut, policy, recover):
+    class Killed(BaseException):
+        pass
+
+    def kill(*_):
+        raise Killed
+
+    sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
+    coord, store = sync.COORDINATOR, sync.job_store()
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    with _film_download(sync, downloads, monkeypatch, remote, policy) as (job, out, starts, _):
+        child = job.children[0]
+        with monkeypatch.context() as patch, pytest.raises(Killed):
+            patch.setattr(sync, cut, kill)
+            sync.run_direct_child(job, child)
+        coord.active_runs.clear()
+        coord.active_run_cards.clear()
+        (stage,) = starts
+        marker = sync._unpublished_marker(coord, child)
+        journal = sync._publish_journal_path(stage, coord)
+        stat_path = Path.stat
+
+        def deny(path, *args, **kwargs):
+            if path.parent == out:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return stat_path(path, *args, **kwargs)
+
+        def retry():
+            retried = store.retry_item(job.id, child.id)
+            sync.run_direct_child(retried, retried.children[0])
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", deny)
+            web.resume_queue()
+            resumed = store.get_job(job.id)
+            sync.run_direct_child(resumed, resumed.children[0])
+            assert store.get_job(job.id).state == "failed"
+            assert journal.is_file() and stage.is_dir() and marker.is_file()
+            if recover == "retry_while_denied":
+                retry()
+                assert store.get_job(job.id).state == "failed"
+                assert journal.is_file() and stage.is_dir() and marker.is_file()
+                assert starts == [stage]
+
+        if recover == "restart":
+            web.resume_queue()
+        else:
+            retry()
+        assert starts == [stage]
+        assert store.get_job(job.id).state == "completed"
+        assert {p.name: p.read_bytes() for p in out.iterdir()} == {"film.mkv": b"new", "film.en.srt": b"subtitles"}
+        assert not journal.exists() and not stage.exists() and not marker.exists()
+        page = web._paginated_runs(coord, limit=10, offset=0, outcome="all", run_id=None)
+        assert page["counts"]["downloaded"] == page["counts"]["all"] == 1, page["counts"]
+        assert set(page["items"][0]["output_files"]) == {str(out / "film.mkv"), str(out / "film.en.srt")}
 
 
 def test_publication_lost_to_a_full_disk_is_downloaded_again(tmp_path, monkeypatch):
