@@ -394,39 +394,6 @@ def best_video_track(
     return max(videos, key=video_track_rank_key, default=None)
 
 
-def best_video_track_with_range_priority(
-    parts: Sequence[Mapping[str, Any]],
-    req: Mapping[str, object] | None = None,
-) -> dict[str, Any] | None:
-    videos = [
-        dict(t)
-        for part in parts
-        if isinstance(part, Mapping)
-        for t in (part.get("video") or ())
-        if isinstance(t, Mapping)
-    ]
-    priorities = [norm_range_name(value) for value in (req or {}).get("range_priority") or ()]
-    if not priorities or not (req or {}).get("range_fallback"):
-        return max(videos, key=video_track_rank_key, default=None)
-
-    def range_rank(track: Mapping[str, Any]) -> int:
-        raw = norm_range_name(track.get("range"))
-        layers = {norm_range_name(layer) for layer in (track.get("layers") or ()) if layer}
-        labels = {raw, *layers}
-        if raw == "DV" or "DV" in layers:
-            if "HDR10P" in labels:
-                labels.add("DV+HDR10+")
-            elif "HDR10" in labels:
-                labels.add("DV+HDR10")
-        return min((priorities.index(label) for label in labels if label in priorities), default=len(priorities))
-
-    return max(
-        videos,
-        key=lambda track: (eq_height(track), -range_rank(track), int(track.get("bitrate") or 0)),
-        default=None,
-    )
-
-
 def best_audio_track(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """Return the highest-ranked audio track across ``parts``."""
     audios = [

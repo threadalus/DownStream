@@ -553,6 +553,24 @@ paths:
                       cookies or cache.
 
                       '
+                  video_options:
+                    type: object
+                    description: The effective video settings for download_params on this server, per title.
+                    properties:
+                      range:
+                        type: array
+                        items:
+                          type: string
+                      range_priority:
+                        type: array
+                        items:
+                          type: string
+                      range_fallback:
+                        type: boolean
+                      vcodec_priority:
+                        type: array
+                        items:
+                          type: string
                   selected:
                     type: object
                     description: The tracks that the download job of `download_params` keeps under this server's config. Each

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from downstream.downloader.core.api.download_manager import plan_keys
-from downstream.downloader.core.api.job_admission import job_spec
+from downstream.downloader.core.api.job_admission import job_parameters, job_spec
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.config import config
 from downstream.downloader.core.launch import load_service_config
@@ -22,18 +22,46 @@ from downstream.downloader.core.utils.redact import no_credentials
 log = logging.getLogger("api")
 
 
+def video_options(job: dict[str, Any]) -> dict[str, Any]:
+    from click import ClickException
+    from downstream.downloader.commands.dl import apply_run_config, dl
+
+    params = job_parameters(job, None)
+    try:
+        ctx = api_plan(params, plan_keys(params)).context(dl.cli, job["service"])
+        apply_run_config(ctx, job["service"], log)
+    except ClickException as error:
+        raise ValueError(
+            "DownStream could not apply the video settings. Check the Downloader settings and try again."
+        ) from error
+    return _video_options(ctx.params)
+
+
+def _video_options(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "range": [r.name for r in params["range_"]],
+        "range_priority": params["range_priority"],
+        "range_fallback": params["range_fallback"],
+        "vcodec_priority": params["vcodec_priority"],
+    }
+
+
 @dataclass(frozen=True)
 class JobPreview:
     """The track selection of one download job, applied to listed titles."""
 
-    selection: TrackSelection
+    selection: TrackSelection | None
     audio_language_priority: list[str]
+    video_options: dict[str, Any]
 
     def selected(self, title: Title_T, tracks: Tracks, service: TitleSource) -> dict[str, Any]:
-        """The ``selected`` entry of a listed title, or nothing when the job would skip the title.
+        """The job's video settings, plus its selected tracks when a priority list ranks them.
 
         ``video`` has the track that a file is made from first: for a hybrid, its base and not the Dolby Vision track.
         """
+        settings = {"video_options": self.video_options}
+        if self.selection is None:
+            return settings
         job_title = copy.copy(title)
         job_title.tracks = Tracks()
         try:
@@ -42,9 +70,9 @@ class JobPreview:
             outcome = self.selection.select(job_title, service.NO_SUBTITLES)
         except Exception as e:  # the tracks are listed even so
             log.warning(f"Could not tell which tracks of {title} a download keeps: {no_credentials(e)}")
-            return {}
+            return settings
         if isinstance(outcome, Skip):
-            return {}
+            return settings
 
         videos, hybrid = outcome.tracks.videos, Video.Range.HYBRID in outcome.ranges
         if hybrid:
@@ -54,19 +82,20 @@ class JobPreview:
                 reverse=True,
             )
         return {
+            **settings,
             "selected": {
                 "video": [video.id for video in videos],
                 "audio": [audio.id for audio in outcome.tracks.audio],
                 # a hybrid that --generate-dv makes keeps the range the job names
                 "hybrid": hybrid and not self.selection.generated_dv_bases,
-            }
+            },
         }
 
 
 def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPolicy | None) -> JobPreview | None:
     """The preview of the download job that ``POST /api/download`` would make of ``job``, under this server's config.
 
-    None without a priority list, for a relayed job, for one that reads more than a listing has, and for one that
+    None for a relayed job, for one that reads more than a listing has, and for one that
     this server would refuse.
     """
     from downstream.downloader.commands.dl import apply_default_language, apply_run_config, dl
@@ -84,11 +113,10 @@ def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPol
         own_audio, own_subtitle = own.get("audio"), own.get("subtitle")
         audio = {**config.audio, **(own_audio if isinstance(own_audio, dict) else {})}
         languages = audio.get("language_priority") or []
-        if not languages and not any(ctx.params[name] for name in PRIORITY_CONFIG):
-            return None
+        ranked = languages or any(ctx.params[name] for name in PRIORITY_CONFIG)
         if not ctx.params["sdh_mode"] and isinstance(own_subtitle, dict):
             ctx.params["sdh_mode"] = own_subtitle.get("sdh_mode")
-        return JobPreview(track_selection(**ctx.params), languages)
+        return JobPreview(track_selection(**ctx.params) if ranked else None, languages, _video_options(ctx.params))
     except Exception as e:  # the tracks are listed even so
         log.warning(f"Could not tell which tracks a {service} download keeps: {no_credentials(e)}")
         return None
