@@ -262,66 +262,54 @@ async def test_a_series_without_a_profile_keeps_its_winners_and_schedule(tmp_pat
     assert series.asked() == ["list_titles"] * 2
 
 
-async def test_an_off_series_is_not_won_by_the_default_profile(tmp_path: Path) -> None:
-    winner = (await Series(tmp_path, NO_PROFILE["off under a default profile"]).view())["winners"]["1"]
-    assert (winner["service"], winner["alternatives"], "estimate" in winner) == ("AAAA", [], False)
-
-
 @pytest.mark.parametrize(
-    ("levels", "expected_service"),
-    [
-        ({"series": {"ladder": "off"}}, "BBBB"),
-        ({"settings": {"quality_ladder": HDR}, "series": {"ladder": "off"}}, None),
-        (
-            {
-                "settings": {"quality_ladder": HDR},
-                "series": {"ladder": "off", "season_ladders": {"2": HDR}},
-            },
-            None,
-        ),
-        (
-            {
-                "service_defaults": {tag: {"ladder": ladder} for tag, ladder in PER_SERVICE.items()},
-                "series": {"ladder": "off"},
-            },
-            None,
-        ),
-    ],
-    ids=["none", "tv-default", "season-override", "service-default"],
+    "defaults", [{}, {"settings": {"quality_ladder": HDR}}, BELOW_THE_SERIES["services"]], ids=["none", "tv", "service"]
 )
-async def test_off_seasons_do_not_use_default_profiles_fresh_and_cached(
-    tmp_path: Path, levels: dict[str, Any], expected_service: str | None
-) -> None:
-    series = Series(tmp_path, levels)
+@pytest.mark.parametrize("season_profile", [False, True])
+async def test_off_series_keeps_the_same_unscored_winner(tmp_path: Path, defaults: dict, season_profile: bool) -> None:
+    series = Series(tmp_path, {**defaults, "series": {"ladder": "off"}})
+    if season_profile:
+        series.show["season_ladders"] = {"2": HDR}
+        for titles in series.engine.catalogue.titles.values():
+            titles.append({**titles[0], "season": 2})
 
     fresh = await series.view()
-    cached = await series.view(cached_only=True)
+    assert fresh["cached"] is False
+    winner = fresh["winners"]["1"]
+    assert (winner["service"], "estimate" in winner) == ("BBBB", False)
+    assert [alt["service"] for alt in winner["alternatives"]] == ["AAAA"]
+    assert all("estimate" not in row["seasons"]["1"]["quality"] for row in fresh["services"])
+    if season_profile:
+        assert fresh["winners"]["2"]["estimate"]["score"] == 1150
 
-    assert fresh["winners"] == cached["winners"]
-    if expected_service is None:
-        assert fresh["winners"] == {}
-    else:
-        winner = fresh["winners"]["1"]
-        assert (winner["service"], "estimate" in winner) == (expected_service, False)
+    series.asked()
+    for options in ({}, {"cached_only": True}):
+        cached = await series.view(**options)
+        assert (cached["cached"], cached["winners"]) == (True, fresh["winners"])
+    assert series.asked() == []
+
+
+async def test_an_off_series_keeps_discovered_alternatives_to_saved_sources(tmp_path: Path) -> None:
+    series = Series(tmp_path, NO_PROFILE["off under a default profile"])
+    fresh = await series.view()
+
+    assert fresh["configured_winners"]["1"]["service"] == "AAAA"
+    assert "estimate" not in fresh["configured_winners"]["1"]
+    assert fresh["winners"]["1"]["service"] == "BBBB"
+    assert "estimate" not in fresh["winners"]["1"]
 
 
 async def test_service_profile_on_an_off_series_still_scores(tmp_path: Path) -> None:
-    series = Series(
-        tmp_path,
-        {
-            "series": {
-                "ladder": "off",
-                "sources": [{"service": "AAAA", "title": PAGES["AAAA"], "ladder": HDR}],
-            }
-        },
-    )
+    source = {"service": "AAAA", "title": PAGES["AAAA"], "ladder": HDR}
+    series = Series(tmp_path, {"series": {"ladder": "off", "sources": [source]}})
 
     fresh = await series.view()
-    cached = await series.view(cached_only=True)
-
-    assert fresh["winners"] == cached["winners"]
     winner = fresh["winners"]["1"]
     assert (winner["service"], winner["estimate"]["score"]) == ("AAAA", 850)
+    series.asked()
+    cached = await series.view(cached_only=True)
+    assert (cached["cached"], cached["winners"]) == (True, fresh["winners"])
+    assert series.asked() == []
 
 
 async def test_samples_keep_no_url_credential_or_provider_id(tmp_path: Path) -> None:
