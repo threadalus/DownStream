@@ -855,6 +855,182 @@ def test_another_section_can_retry_a_save_that_failed_while_loading(downstream, 
     assert server.config()["settings"]["history_days"] == 45
 
 
+def change_settings_elsewhere(page: Page, server, **changes):
+    settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
+    assert save_config(page, server.url, {"settings": {**settings, **changes}}).ok
+
+
+@pytest.mark.parametrize(
+    "section, outcome",
+    [
+        ("Maintenance", "conflict"),
+        ("Maintenance", "failed"),
+        ("Maintenance", "changed"),
+        ("Connections", "pending"),
+        ("Connections", "failed"),
+        ("Connections", "changed"),
+    ],
+)
+def test_an_unrelated_save_keeps_late_warning(downstream, tmp_path, page: Page, section, outcome):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, history_days=30)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    if outcome == "changed":
+        with page.expect_response(lambda r: r.request == sent.request):
+            sent.continue_()
+        change_settings_elsewhere(page, server, late_warning_hours=50, history_days=40)
+    if outcome == "conflict":
+        change_settings_elsewhere(page, server, late_warning_hours=50)
+    main = page.get_by_role("main")
+    main.get_by_role("link", name=re.compile(rf"^{section}\b")).click()
+    if section == "Maintenance":
+        expect(main.get_by_label("History Days")).to_have_value("40" if outcome == "changed" else "30")
+    else:
+        expect(main.get_by_role("button", name="Add Worker")).to_be_visible()
+    if outcome == "conflict":
+        sent.continue_()
+        expect(main).to_contain_text("These settings were changed elsewhere")
+    if outcome == "failed":
+        sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+        expect(main).to_contain_text("DownStream is restarting")
+    expected = 50 if outcome in ("changed", "conflict") else 24
+    assert server.config()["settings"]["late_warning_hours"] == expected
+    if section == "Maintenance":
+        main.get_by_label("History Days").fill("45")
+        save = main.get_by_role("button", name="Save", exact=True)
+    else:
+        main.get_by_role("button", name="Add Worker").click()
+        dialog = page.get_by_role("dialog", name="Add Worker")
+        dialog.get_by_label("Name").fill("us-worker")
+        dialog.get_by_label("URL").fill("http://us-worker.test:8788")
+        save = dialog.get_by_role("button", name="Save", exact=True)
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.request != sent.request) as answer:
+        save.click()
+    assert answer.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == expected
+    if section == "Maintenance":
+        assert server.config()["settings"]["history_days"] == 45
+    else:
+        assert server.config()["settings"]["workers"][0]["name"] == "us-worker"
+    if outcome == "pending":
+        sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+
+
+def test_reopened_section_can_retype_the_failed_value(downstream, tmp_path, page: Page):
+    server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history=False)
+    sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    expect(page.get_by_role("main")).to_contain_text("DownStream is restarting")
+    page.get_by_label("Late Warning (hours)").fill("37")
+    expect(page.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+    save_on_leaving_settings(page)
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+
+
+def test_reopened_section_warns_when_another_tab_changed_the_saved_field(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_late_warning_during_save(page)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    change_settings_elsewhere(page, server, late_warning_hours=50, sync_every_hours=9)
+    main = page.get_by_role("main")
+    main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    expect(main.get_by_label("Late Warning (hours)")).to_have_value("38")
+    expect(main.get_by_label("Sync Every (hours)")).to_have_value("9")
+    expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 50
+
+
+def edit_sync_during_save(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"]["sync_every_hours"] = 4
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = save_late_warning(page)
+    page.get_by_label("Sync Every (hours)").fill("7")
+    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Automation\b"))).to_contain_text("Unsaved")
+    return server, sent
+
+
+@pytest.mark.parametrize("changed_again", [False, True])
+def test_reopened_section_saves_against_the_value_shown(downstream, tmp_path, page: Page, changed_again):
+    server, sent = edit_sync_during_save(downstream, tmp_path, page)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    change_settings_elsewhere(page, server, late_warning_hours=50)
+    main = page.get_by_role("main")
+    main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    expect(main.get_by_label("Late Warning (hours)")).to_have_value("50")
+    main.get_by_label("Late Warning (hours)").fill("38")
+    if changed_again:
+        change_settings_elsewhere(page, server, late_warning_hours=37)
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        main.get_by_role("button", name="Save", exact=True).click()
+    assert answer.value.status == (409 if changed_again else 200)
+    if changed_again:
+        expect(main).to_contain_text("These settings were changed elsewhere")
+    settings = server.config()["settings"]
+    assert settings["late_warning_hours"] == (37 if changed_again else 38)
+    assert settings["sync_every_hours"] == (4 if changed_again else 7)
+
+
+def test_settings_hub_keeps_the_original_base_when_another_tab_saved_the_same_value(downstream, tmp_path, page: Page):
+    server, sent = edit_sync_during_save(downstream, tmp_path, page)
+    change_settings_elsewhere(page, server, sync_every_hours=7)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["sync_every_hours"] == 7
+    change_settings_elsewhere(page, server, sync_every_hours=9)
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 409
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
+    assert server.config()["settings"]["sync_every_hours"] == 9
+
+
+@pytest.mark.parametrize("where", ["section", "leave", "worker"])
+def test_undo_after_a_followup_save(downstream, tmp_path, page: Page, where):
+    main = page.get_by_role("main")
+    save = main.get_by_role("button", name="Save", exact=True)
+    if where == "worker":
+        config = configured(tmp_path)
+        config["series"] = {}
+        config["settings"]["workers"] = [{"name": "eu-worker", "url": "http://eu-worker.test:8788", "enabled": True}]
+        server = visit(downstream, tmp_path, page, "settings/connections", config)
+        held = hold_saves(page)
+        main.get_by_label("Cache Folder").fill("/srv/cache-1")
+        save.click()
+        sent = held_one(page, held)
+        route = main.get_by_role("region", name="Service Routing").get_by_label("Apple TV+")
+        route.select_option("eu-worker")
+        main.get_by_role("link", name="Settings", exact=True).click()
+    else:
+        server, sent = edit_sync_during_save(downstream, tmp_path, page)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    section = "Connections" if where == "worker" else "Automation"
+    main.get_by_role("link", name=re.compile(rf"^{section}\b")).click()
+    save.click()
+    expect(save).to_be_disabled()
+    if where == "worker":
+        assert server.config()["service_defaults"]["ATVP"]["worker"] == "eu-worker"
+        route.select_option("")
+    else:
+        assert server.config()["settings"]["sync_every_hours"] == 7
+        main.get_by_label("Sync Every (hours)").fill("4")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        if where == "section":
+            save.click()
+        else:
+            save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    if where == "worker":
+        assert not server.config().get("service_defaults", {}).get("ATVP", {}).get("worker")
+    else:
+        assert server.config()["settings"]["sync_every_hours"] == 4
+
+
 def test_a_draft_typed_over_a_value_changed_elsewhere_says_so(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/connections")
     downloader = page.get_by_role("region", name="Downloader")
