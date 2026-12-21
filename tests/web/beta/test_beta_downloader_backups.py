@@ -479,6 +479,36 @@ def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page
     page.unroute(endpoint)
 
 
+def test_service_refresh_hides_the_path_of_a_missing_import(downstream, tmp_path, page: Page, monkeypatch):
+    from downstream.downloader.core import service_repo, services
+    from downstream.downloader.core.engine import RefreshResult
+
+    spec = "https://user:madeup@example.com/team/beta.git"
+    repo = tmp_path / "services_repos" / service_repo.parse_spec(spec)[2]
+    init = repo / "BETA" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(services.config.directories, "services", [spec])
+        patch.setattr(services, "refresh_repo", lambda spec: (repo, ["~BETA"]))
+        patch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: repo)
+        for name in ("SERVICES", "SHADOWED", "LOAD_ERRORS"):
+            patch.setattr(services, name, [])
+        repos = services.refresh_and_reload()
+
+    server = visit(downstream, tmp_path, page, "settings/downloader")
+    result = RefreshResult(refreshed=True, repos=repos)
+    server.downloader.engine.on_call("catalogue.refresh_services", lambda **kwargs: result)
+    with page.expect_response("**/api/downloader/maintenance/refresh-services") as response:
+        page.get_by_role("button", name="Refresh Service List").click()
+    row = page.locator(".cell", has=page.get_by_role("button", name="Refresh Service List"))
+    expect(row).to_contain_text("BETA: failed to import - FileNotFoundError")
+    for text in (row.inner_text(), response.value.text()):
+        assert repo.name not in text
+        assert str(tmp_path) not in text
+        assert "madeup" not in text
+
+
 def test_folder_error_from_service_refresh_is_visible(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/downloader")
     endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")

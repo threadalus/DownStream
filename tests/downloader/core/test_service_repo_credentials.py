@@ -555,6 +555,30 @@ def test_an_import_error_keeps_its_text_for_an_ordinary_repo(base):
             assert "madeup" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "code, kind",
+    [
+        ("from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()", "FileNotFoundError"),
+        ("raise ImportError(r'cannot import helper (C:\\private\\example.py)')", "ImportError"),
+        ("raise ValueError('https://user:madeup@example.com/file?token=hiddenvalue')", "ValueError"),
+    ],
+)
+def test_service_load_errors_hide_server_paths_and_credentials(base, code, kind):
+    config.directories.services = ["owner/repo"]
+    init = base / "github.com__owner__repo" / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text(code + "\n")
+    services.SERVICES.append(init)
+    assert services.ensure_loaded("EXAMPLE") is None
+
+    with pytest.raises(click.ClickException) as failure:
+        services.check_load_errors("EXAMPLE")
+    message = failure.value.message
+    assert f"EXAMPLE: failed to import - {kind}" in message
+    for private in ("services_repos", "github.com__owner__repo", "private", "madeup", "hiddenvalue"):
+        assert private not in message
+
+
 def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
