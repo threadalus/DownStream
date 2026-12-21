@@ -167,6 +167,23 @@ def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
     except APIError as e:
         raise invalid(e.message, data) from None
 
+    reviewed = data.get("reviewed_video_ids")
+    if reviewed is not None and (
+        not isinstance(reviewed, dict)
+        or not reviewed
+        or any(
+            not isinstance(part, str)
+            or not part.isascii()
+            or not part.isdigit()
+            or not isinstance(ids, list)
+            or not ids
+            or not all(isinstance(track, str) and track for track in ids)
+            or len(set(ids)) != len(ids)
+            for part, ids in reviewed.items()
+        )
+    ):
+        raise invalid("reviewed_video_ids must map episode part numbers to nonempty lists of unique video IDs", data)
+
     checked = dict(data)
     # The serve user would create and write any directory a client names; keep it under downloads.
     if data.get("output_dir"):

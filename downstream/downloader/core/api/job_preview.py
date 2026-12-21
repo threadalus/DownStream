@@ -10,7 +10,7 @@ from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.config import config
 from downstream.downloader.core.launch import load_service_config
-from downstream.downloader.core.run_plan import api_plan, track_selection
+from downstream.downloader.core.run_plan import api_plan, session_request, track_selection
 from downstream.downloader.core.title_source import TitleSource
 from downstream.downloader.core.titles import Title_T
 from downstream.downloader.core.tracks import Tracks, Video
@@ -22,18 +22,31 @@ from downstream.downloader.core.utils.redact import no_credentials
 log = logging.getLogger("api")
 
 
+def _video_options(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "range": [r.name for r in params["range_"]],
+        "range_priority": params["range_priority"],
+        "range_fallback": params["range_fallback"],
+        "vcodec_priority": params["vcodec_priority"],
+    }
+
+
 @dataclass(frozen=True)
 class JobPreview:
     """The track selection of one download job, applied to listed titles."""
 
     selection: TrackSelection
+    ranked: bool
+    listing_filters: dict[str, Any]
     audio_language_priority: list[str]
+    video_options: dict[str, Any]
 
     def selected(self, title: Title_T, tracks: Tracks, service: TitleSource) -> dict[str, Any]:
-        """The ``selected`` entry of a listed title, or nothing when the job would skip the title.
+        """The job's video IDs for review and, when a priority list applies, its picks for Choose Tracks.
 
         ``video`` has the track that a file is made from first: for a hybrid, its base and not the Dolby Vision track.
         """
+        settings: dict[str, Any] = {"video_options": self.video_options}
         job_title = copy.copy(title)
         job_title.tracks = Tracks()
         try:
@@ -42,9 +55,9 @@ class JobPreview:
             outcome = self.selection.select(job_title, service.NO_SUBTITLES)
         except Exception as e:  # the tracks are listed even so
             log.warning(f"Could not tell which tracks of {title} a download keeps: {no_credentials(e)}")
-            return {}
+            return settings
         if isinstance(outcome, Skip):
-            return {}
+            return {**settings, "download_video_ids": []}
 
         videos, hybrid = outcome.tracks.videos, Video.Range.HYBRID in outcome.ranges
         if hybrid:
@@ -53,20 +66,21 @@ class JobPreview:
                 key=lambda v: v.native_hybrid or (v.hybrid_ingredient and v.range != Video.Range.DV),
                 reverse=True,
             )
-        return {
-            "selected": {
-                "video": [video.id for video in videos],
+        settings["download_video_ids"] = [str(video.id) for video in videos]
+        if self.ranked:
+            settings["selected"] = {
+                "video": settings["download_video_ids"],
                 "audio": [audio.id for audio in outcome.tracks.audio],
                 # a hybrid that --generate-dv makes keeps the range the job names
                 "hybrid": hybrid and not self.selection.generated_dv_bases,
             }
-        }
+        return settings
 
 
 def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPolicy | None) -> JobPreview | None:
     """The preview of the download job that ``POST /api/download`` would make of ``job``, under this server's config.
 
-    None without a priority list, for a relayed job, for one that reads more than a listing has, and for one that
+    None for a relayed job, for one that reads more than a listing has, and for one that
     this server would refuse.
     """
     from downstream.downloader.commands.dl import apply_default_language, apply_run_config, dl
@@ -78,17 +92,23 @@ def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPol
         own = ci_get(config.services, service) or {}
         apply_default_language(ctx, load_service_config(service), own.get("dl") or {})
         # --enrich can change the title language after the listing
-        if ctx.params.get("remote") or ctx.params.get("enrich"):
+        if any(ctx.params.get(key) for key in ("remote", "enrich", "real_video_bitrate", "real_audio_bitrate")):
             return None
         # dl merges services.<TAG>.audio and .subtitle over audio and subtitle for its run
         own_audio, own_subtitle = own.get("audio"), own.get("subtitle")
         audio = {**config.audio, **(own_audio if isinstance(own_audio, dict) else {})}
         languages = audio.get("language_priority") or []
-        if not languages and not any(ctx.params[name] for name in PRIORITY_CONFIG):
-            return None
+        ranked = languages or any(ctx.params[name] for name in PRIORITY_CONFIG)
         if not ctx.params["sdh_mode"] and isinstance(own_subtitle, dict):
             ctx.params["sdh_mode"] = own_subtitle.get("sdh_mode")
-        return JobPreview(track_selection(**ctx.params), languages)
+        filters = session_request(ctx.params, {})
+        return JobPreview(
+            track_selection(**ctx.params),
+            bool(ranked),
+            {k: v for k, v in filters.items() if k not in ("service_params", "profile", "no_proxy")},
+            languages,
+            _video_options(ctx.params),
+        )
     except Exception as e:  # the tracks are listed even so
         log.warning(f"Could not tell which tracks a {service} download keeps: {no_credentials(e)}")
         return None

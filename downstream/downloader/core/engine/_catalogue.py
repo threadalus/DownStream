@@ -300,6 +300,13 @@ class EmbeddedCatalogue:
                         details={"service": service},
                     )
             http.require_fields(data, "service", "title_id")
+            use_download_filters = data.pop("use_download_filters", False)
+            if not isinstance(use_download_filters, bool):
+                raise EngineError(
+                    APIErrorCode.INVALID_PARAMETERS,
+                    "Invalid use_download_filters parameter: must be a boolean",
+                    details={"service": service},
+                )
             download_params = data.pop("download_params", None)
             if download_params is not None and not isinstance(download_params, dict):
                 raise EngineError(
@@ -328,6 +335,14 @@ class EmbeddedCatalogue:
             request_cache = request_cache_mod.RequestCache()
             lease = None
             try:
+                preview = None
+                if download_params is not None and not server:
+                    preview = await asyncio.to_thread(
+                        job_preview.job_preview, download_params, normalized_service, title_id, eff_policy
+                    )
+                    if use_download_filters and preview:
+                        data.setdefault("service_params", {})
+                        data.update(preview.listing_filters)
                 if server and info:
                     lease, titles = await relay_pool.leased_titles(
                         data,
@@ -355,12 +370,6 @@ class EmbeddedCatalogue:
                     service_instance = launched.service
                     call = asyncio.to_thread
                     titles = await call(service_instance.get_titles)
-
-                preview = None
-                if download_params is not None and not server:
-                    preview = await asyncio.to_thread(
-                        job_preview.job_preview, download_params, normalized_service, title_id, eff_policy
-                    )
 
                 wanted_param = data.get("wanted")
                 season = data.get("season")

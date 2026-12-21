@@ -2066,6 +2066,7 @@ class dl:
         existing_file_policy: str | None = None,
         nfo: bool | None = None,
         license_first: bool = False,
+        reviewed_video_ids: dict[str, list[str]] | None = None,
         *_: Any,
         **__: Any,
     ) -> RunOutcome:
@@ -2660,6 +2661,19 @@ class dl:
                         group_key=lambda t: (t.codec, t.channels, str(t.language), t.descriptive),
                     )
 
+            pinned_ids = None
+            if reviewed_video_ids is not None:
+                from downstream.downloader.core.wire import reviewed_video_id
+
+                expected = reviewed_video_ids.get(str(getattr(title, "part", None) or 0))
+                available: dict[str, list[Video]] = {}
+                for video in title.tracks.videos:
+                    available.setdefault(reviewed_video_id(video), []).append(video)
+                if not expected or any(len(available.get(ident, [])) != 1 for ident in expected):
+                    raise RunStopped("The reviewed video changed. Review this download again.")
+                title.tracks.videos = [available[ident][0] for ident in expected]
+                pinned_ids = {v.id for v in title.tracks.videos}
+
             with console.status("Sorting tracks by language and bitrate...", spinner="dots"):
                 selection.sort(title, config.audio.get("language_priority") or [])
                 subtitle_priority = config.subtitle.get("language_priority") or []
@@ -2688,6 +2702,8 @@ class dl:
             if isinstance(outcome, Skip):
                 skip_title(title, outcome.reason, outcome.kind_only)
                 continue
+            if pinned_ids is not None and {v.id for v in outcome.tracks.videos} != pinned_ids:
+                raise RunStopped("The reviewed video changed. Review this download again.")
             redraw_header(title.tracks.audio)
             range_ = outcome.ranges
 

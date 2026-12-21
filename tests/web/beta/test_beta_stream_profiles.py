@@ -1,7 +1,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from beta_harness import SERIES, SETTLED, assert_accessible, configured, jobs_for, on_screen, wait_until
+from beta_harness import HEADERS, SERIES, SETTLED, assert_accessible, configured, jobs_for, on_screen, wait_until
 from downstream.web.profiles import templates
 from downstream.web.sources import listing_id
 
@@ -436,6 +436,306 @@ def test_changed_automatic_selection_requires_new_review(downstream, tmp_path, p
     assert result.value.status == 409 and not server.downloader.jobs
 
 
+def mixed_listing(downloader, service, title_id, **kwargs):
+    from tests.web.test_off_range_selection import preview_part
+
+    tracks = downloader._list_tracks(service, title_id, **kwargs)
+    options = kwargs.get("options") or {}
+    if service == "DSNP" and "download_params" in options:
+        for part in tracks.episodes:
+            ranges = options.get("range_") or ["SDR"]
+            part["video"] = [video for video in part["video"] if video["range"] in ranges]
+            part.update(preview_part(part, service, title_id, options["download_params"]))
+    return tracks
+
+
+def mixed_series(downstream, tmp_path, page, ladder):
+    cfg = {**configured(tmp_path), **templates()}
+    cfg["quality_ladders"].append({"name": "HD", "steps": [{"codec": "", "range": "", "min": 1080, "max": 1080}]})
+    cfg["service_defaults"] = {"ATVP": {"ladder": "1080p Quality HDR"}, "DSNP": {"ladder": ladder}}
+    cfg["series"][900001]["sources"] = [
+        {"service": "ATVP", "title": SERIES[0][3]},
+        {"service": "DSNP", "title": "harbor"},
+    ]
+    server = downstream(cfg)
+    second_listing(server, "DSNP")
+    server.downloader.engine.on_call(
+        "catalogue.list_tracks", lambda *a, **kw: mixed_listing(server.downloader, *a, **kw)
+    )
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]] = {
+        "audio": [{"language": "en", "is_original": True, "channels": "5.1", "codec": "EC3"}],
+    }
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900001/episodes")
+    return server
+
+
+@pytest.mark.parametrize("ladder", ["HD", "off"])
+def test_mixed_review_queues_the_only_eligible_listing(downstream, tmp_path, page, ladder):
+    server = mixed_series(downstream, tmp_path, page, ladder)
+    page.locator('.tick[value="1003"]').check()
+    with page.expect_response("**/api/profiles/preview") as preview:
+        page.locator("[data-get]").click()
+    dialog = page.get_by_role("dialog", name="Review Download")
+    report = preview.value.json()[0]
+    assert [match["service"] for match in report["matches"]] == ["DSNP"]
+    assert {"tier", "score", "comparison"}.isdisjoint(report["matches"][0])
+    assert [failure["service"] for failure in report["failures"]] == ["ATVP"]
+    expect(dialog).to_contain_text("Disney+")
+    expect(dialog).to_contain_text("Not scored")
+    expect(dialog).to_contain_text("1080p H.264 SDR")
+    expect(dialog).not_to_contain_text("Tier ")
+    expect(dialog).not_to_contain_text("Score breakdown")
+    dialog.get_by_role("button", name="Download", exact=True).click()
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    assert [job["service"] for job in jobs_for(server, "S01E03")] == ["DSNP"]
+
+
+@pytest.mark.parametrize("priority", [[], ["SDR", "HDR10"], ["HDR10", "SDR"]])
+def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path, page, monkeypatch, caplog, priority):
+    from downstream.downloader.core.config import config
+    from tests.web.test_off_range_selection import HDR10, SDR, downloaded_result, manifest
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
+    monkeypatch.setattr(config, "video", {"range_priority": priority})
+    listed = manifest(HDR10, SDR)
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = listed
+
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    preview = f"{server.url}/api/profiles/preview"
+    (choice,) = page.request.post(preview, headers=HEADERS, data=body).json()[0]["matches"]
+    expected = HDR10 if priority == ["HDR10", "SDR"] else SDR
+    assert choice["video"]["range"] == expected["range"]
+    body["profile_stamps"] = {"1003": choice["stamp"]}
+    download = f"{server.url}/api/ui/download"
+    monkeypatch.setattr(config, "video", {"range_priority": ["SDR"]})
+    assert page.request.post(download, headers=HEADERS, data=body).status == 409
+    assert not server.downloader.jobs
+    monkeypatch.setattr(config, "video", {"range_priority": priority})
+    assert page.request.post(download, headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    (job,) = jobs_for(server, "S01E03")
+    options = server.downloader.job_options[job["job_id"]]
+    kept = downloaded_result(monkeypatch, caplog, listed, {**options, "service": job["service"], "title_id": "harbor"})
+    assert kept["video"] == [expected["id"]]
+
+
+@pytest.mark.parametrize("stage", ["preview", "recheck"])
+@pytest.mark.parametrize(
+    "videos",
+    [[None], [5], ["bad"], "bad", [{"id": "another-video"}]],
+    ids=["null", "integer", "string", "string-list", "missing-id"],
+)
+def test_malformed_off_video_is_isolated(downstream, tmp_path, page, stage, videos):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    downloader = server.downloader
+    downloader.tracks_payload_by_source["ATVP", SERIES[0][3]]["video"] = [
+        {"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000}
+    ]
+    attempts = []
+
+    def listed(service, title_id, **kwargs):
+        result = mixed_listing(downloader, service, title_id, **kwargs)
+        if service == "DSNP" and (stage == "preview" or attempts):
+            result.episodes[0]["video"] = videos
+        return result
+
+    def start(service, title_id, **kwargs):
+        attempts.append(service)
+        raise downloader.error(404, "Episode unavailable")
+
+    downloader.engine.on_call("catalogue.list_tracks", listed)
+    downloader.engine.on_call("jobs.start", start)
+    body = {"episodeIds": [1003]}
+    preview = page.request.post(f"{server.url}/api/profiles/preview", headers=HEADERS, data=body)
+    assert preview.ok
+    report = preview.json()[0]
+    matches = [match["service"] for match in report["matches"]]
+    reason = "DownStream could not verify the requested video. Check your download settings or choose another source."
+    if stage == "preview":
+        assert matches == ["ATVP"]
+        assert report["failures"] == [{"service": "DSNP", "reason": reason}]
+        return
+
+    assert matches == ["ATVP", "DSNP"]
+    body["profile_stamps"] = {"1003": [match["stamp"] for match in report["matches"]]}
+    assert page.request.post(f"{server.url}/api/ui/download", headers=HEADERS, data=body).ok
+    sync = server.web.sonarr_sync
+    wait_until(lambda: attempts and not sync.EpisodeRun.active, 10)
+    assert attempts == ["ATVP"]
+    card = next(c for c in sync.list_run_cards() if c["episodeId"] == 1003)
+    assert card["outcome"] == "failed"
+    assert card["cause"] == reason
+
+
+@pytest.mark.parametrize("mode", ["automatic", "manual", "changed fallback", "changed during attempt"])
+def test_mixed_review_limits_fallback_to_reviewed_choices(downstream, tmp_path, page, mode):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]]["video"] = [
+        {"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000}
+    ]
+    attempts = []
+
+    def start(service, title_id, **kwargs):
+        attempts.append(service)
+        if service == "ATVP" and mode == "changed during attempt":
+            server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"audio": [{"language": "fr"}]}
+        if service == "ATVP" or mode == "manual":
+            raise server.downloader.error(404, "Episode unavailable")
+        return server.downloader._start_job(service, title_id, **kwargs)
+
+    server.downloader.engine.on_call("jobs.start", start)
+    page.locator('.tick[value="1003"]').check()
+    with page.expect_response("**/api/profiles/preview") as preview:
+        page.locator("[data-get]").click()
+    matches = preview.value.json()[0]["matches"]
+    assert [match["service"] for match in matches] == ["ATVP", "DSNP"]
+    dialog = page.get_by_role("dialog", name="Review Download")
+    if mode == "manual":
+        dialog.get_by_label("Source").select_option(label="Disney+")
+    if mode == "changed fallback":
+        server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"audio": [{"language": "fr"}]}
+    with page.expect_request("**/api/ui/download") as sent:
+        dialog.get_by_role("button", name="Download", exact=True).click()
+    body = sent.value.post_data_json
+    if mode == "manual":
+        assert body["service"] == "DSNP" and body["listing_id"] == listing_id({"service": "DSNP", "title": "harbor"})
+        assert body["profile_stamps"]["1003"] == matches[1]["stamp"]
+    else:
+        assert body["profile_stamps"]["1003"] == [match["stamp"] for match in matches]
+    if mode == "automatic":
+        wait_until(lambda: jobs_for(server, "S01E03"), 10)
+        assert attempts == ["ATVP", "DSNP"]
+    else:
+        wait_until(lambda: attempts and (len(attempts) > 1 or not server.web.sonarr_sync.EpisodeRun.active), 10)
+        assert attempts == (["DSNP"] if mode == "manual" else ["ATVP"])
+
+
+def test_explicit_legacy_review_expires_when_tracks_change_and_cannot_approve_an_upgrade(downstream, tmp_path, page):
+    server = mixed_series(downstream, tmp_path, page, "HD")
+    body = {"episodeIds": [1001], "service": "DSNP", "replace": True}
+    preview = f"{server.url}/api/profiles/preview"
+    report = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    (match,) = report["matches"]
+    assert match["service"] == "DSNP" and "comparison" not in match
+    upgrade = page.request.post(preview, headers=HEADERS, data={**body, "profile_upgrade": True}).json()[0]
+    assert not upgrade["matches"] and upgrade["failures"][0]["service"] == "DSNP"
+    assert "Choose a source with a streaming profile" in upgrade["failures"][0]["reason"]
+    body["profile_stamps"] = {"1001": match["stamp"]}
+    download = f"{server.url}/api/ui/download"
+    refused = page.request.post(download, headers=HEADERS, data={**body, "profile_upgrade": True})
+    assert refused.status == 409 and "upgrade policy" in refused.text()
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"subtitles": [{"language": "en", "id": "new"}]}
+    stale = page.request.post(download, headers=HEADERS, data=body)
+    assert stale.status == 409 and "Review the download again" in stale.text()
+    assert not server.downloader.jobs
+    fresh = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    body["profile_stamps"] = {"1001": fresh["matches"][0]["stamp"]}
+    assert page.request.post(download, headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E01"), 10)
+    assert [job["service"] for job in jobs_for(server, "S01E01")] == ["DSNP"]
+
+
+def test_unscored_upgrade_scan_skips_the_off_listing(downstream, tmp_path, page):
+    from beta_harness import upgrades
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    server.web.UPGRADE_PAUSE = 0
+    assert server.web.scan_upgrades({900001})
+    result = upgrades(server, page)
+    assert result["scan"]["done"] == 2
+    assert result["items"] == []
+
+
+def test_unscored_hls_review_survives_url_renewal(downstream, tmp_path, page):
+    from downstream.downloader.core.manifests.hls import HLS
+    from downstream.downloader.core.wire import serialize_tracks
+
+    def tracks(version):
+        master = (
+            "#EXTM3U\n"
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="en",NAME="English",LANGUAGE="en",CHANNELS="2",'
+            f'URI="audio.m3u8?v={version}"\n'
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",LANGUAGE="en",'
+            f'URI="subs.m3u8?v={version}"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",'
+            f'AUDIO="en",SUBTITLES="sub"\nvideo.m3u8?v={version}\n'
+        )
+        return serialize_tracks(HLS.from_text(master, "https://example.test/master.m3u8").to_tracks("en"), None)
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    payload = tracks(1)
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = payload
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    preview = f"{server.url}/api/profiles/preview"
+    (choice,) = page.request.post(preview, headers=HEADERS, data=body).json()[0]["matches"]
+    body["profile_stamps"] = {"1003": choice["stamp"]}
+    payload.update(tracks(2))
+    download = f"{server.url}/api/ui/download"
+    payload["video"][0]["height"] = 720
+    assert page.request.post(download, headers=HEADERS, data=body).status == 409
+    payload["video"][0]["height"] = 1080
+    assert page.request.post(download, headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    assert [job["service"] for job in jobs_for(server, "S01E03")] == ["DSNP"]
+
+
+def test_unscored_review_requires_video_on_every_part(downstream, tmp_path, page):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    downloader = server.downloader
+    episode = downloader.titles_by_source["DSNP", "harbor"][-1]
+    downloader.titles_by_source["DSNP", "harbor"] = [{**episode, "part": n} for n in (1, 2)]
+
+    def listed(service, title_id, **kwargs):
+        result = mixed_listing(downloader, service, title_id, **kwargs)
+        if service == "DSNP":
+            first = result.episodes[0]
+            first["title"]["part"] = 1
+            result.raw["episodes"].append(
+                {**first, "title": {**first["title"], "part": 2}, "video": [], "download_video_ids": []}
+            )
+        return result
+
+    downloader.engine.on_call("catalogue.list_tracks", listed)
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    preview = f"{server.url}/api/profiles/preview"
+    report = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    assert not report["matches"]
+    assert "no acceptable video" in report["failures"][0]["reason"]
+    body["options"] = {"--audio-only": True}
+    audio = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    assert [choice["service"] for choice in audio["matches"]] == ["DSNP"], audio["failures"]
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_unscored_review_explains_unavailable_sources(downstream, tmp_path, page, remote):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    if remote:
+        body["options"] = {"--remote": True}
+    else:
+        server.downloader.titles_by_source["DSNP", "harbor"] = []
+    preview = f"{server.url}/api/profiles/preview"
+    report = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    assert not report["matches"]
+    reason = report["failures"][0]["reason"]
+    assert ("Update the worker" if remote else "Episode unavailable") in reason
+    assert "choose another source" in reason.lower()
+
+
+def test_mixed_review_explains_each_rejection(downstream, tmp_path, page):
+    server = mixed_series(downstream, tmp_path, page, "HD")
+    server.downloader.tracks_by_source["DSNP", "harbor"] = [{"height": 720, "codec": "AVC", "range": "SDR"}]
+    page.locator('.tick[value="1003"]').check()
+    page.locator("[data-get]").click()
+    dialog = page.get_by_role("dialog", name="Review Download")
+    expect(dialog).to_contain_text("No eligible source")
+    expect(dialog).to_contain_text("Apple TV+ · No verified video")
+    expect(dialog).to_contain_text("Disney+ · 720p · Below minimum")
+    expect(dialog.get_by_role("button", name="Download", exact=True)).to_have_count(0)
+
+
 @pytest.mark.parametrize("mode", ["automatic", "manual", "distinct", "season", "season_default"])
 def test_saved_fallback_and_source_profiles_agree_with_review(downstream, tmp_path, page, mode):
     cfg = {**configured(tmp_path), **templates()}
@@ -581,3 +881,24 @@ def test_movie_upgrade_uses_eligible_improvement_after_search(downstream, tmp_pa
         page.locator("[data-confirm-download]").click()
     wait_until(lambda: bool(server.downloader.jobs))
     assert next(iter(server.downloader.jobs.values()))["service"] == "DSNP"
+
+
+def test_off_queue_keeps_the_reviewed_id_when_equal_videos_change_order(
+    downstream, tmp_path, page, monkeypatch, caplog
+):
+    from downstream.downloader.core.config import config
+    from tests.web.test_off_range_selection import SDR, downloaded_result, manifest
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
+    first, second = SDR, {**SDR, "id": "second"}
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = manifest(first, second)
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    report = page.request.post(f"{server.url}/api/profiles/preview", headers=HEADERS, data=body).json()[0]
+    body["profile_stamps"] = {"1003": report["matches"][0]["stamp"]}
+    assert page.request.post(f"{server.url}/api/ui/download", headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    (job,) = jobs_for(server, "S01E03")
+    options = server.downloader.job_options[job["job_id"]]
+    request = {**options, "service": "DSNP", "title_id": "harbor"}
+    assert downloaded_result(monkeypatch, caplog, manifest(second, first), request)["video"] == ["sdr"]

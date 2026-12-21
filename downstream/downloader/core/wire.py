@@ -12,6 +12,8 @@ another version, and the export form refuses a malformed value.
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import logging
 import re
 from collections.abc import Callable, Iterable
@@ -778,6 +780,29 @@ def served_url(track: Any) -> str | None:
             server_log.warning(f"Could not resolve the URL of track {track.id}: {e}")
             return None
     return shared_url(getattr(track, "url", None))
+
+
+def reviewed_video_id(track: Video | dict[str, Any]) -> str:
+    """HLS IDs can change when a playlist URL renews. Match the same rendition without saving its URL."""
+    if isinstance(track, Video):
+        if descriptor_name(track) != "HLS":
+            return str(track.id)
+        track = serialize_video_track(track)
+    if track.get("descriptor") != "HLS":
+        return str(track["id"])
+    fields = (
+        "width",
+        "height",
+        "codec",
+        "range",
+        "bitrate_bps",
+        "fps",
+        "language",
+        "name",
+        "dv_compatible_bitstream",
+        "hdr10plus",
+    )
+    return "hls-" + hashlib.sha256(json.dumps([track.get(k) for k in fields]).encode()).hexdigest()
 
 
 def serialize_video_track(

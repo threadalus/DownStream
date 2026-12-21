@@ -62,6 +62,16 @@ export interface ProfileDecision {
   comparison?: ProfileComparison | null;
 }
 
+interface UnscoredListing {
+  scored: false;
+  listing_id?: string;
+  service: string;
+  stamp: string;
+  video: ProfileTrackVideo | null;
+}
+
+type ReviewChoice = ProfileDecision | UnscoredListing;
+
 export interface ProfileFailure {
   service: string;
   reason: string;
@@ -71,7 +81,7 @@ export interface ProfileReport {
   id: number | string;
   code?: string | null;
   complete?: boolean;
-  matches: ProfileDecision[];
+  matches: ReviewChoice[];
   failures: ProfileFailure[];
 }
 
@@ -100,12 +110,8 @@ function formatSigned(value: number): string {
   return value.toLocaleString('en-AU', { signDisplay: 'always' });
 }
 
-function formatTracks(part: ProfilePart | undefined): string {
-  if (!part) {
-    return '';
-  }
-  const { video: v, audio: a, other_audio: extra, subtitles: s } = part;
-  const videoText = [
+function formatVideo(v: ProfileTrackVideo): string {
+  return [
     v.height ? `${String(v.height)}p` : '',
     codecName(v.codec),
     v.range === 'HDR10P' ? 'HDR10+' : (v.range ?? ''),
@@ -113,6 +119,13 @@ function formatTracks(part: ProfilePart | undefined): string {
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+function formatTracks(part: ProfilePart | undefined): string {
+  if (!part) {
+    return '';
+  }
+  const { video: v, audio: a, other_audio: extra, subtitles: s } = part;
   const audioText = [
     a.language ?? '',
     codecName(a.codec),
@@ -131,7 +144,7 @@ function formatTracks(part: ProfilePart | undefined): string {
   const subtitlesText = s?.length
     ? `Subtitles ${s.map((t) => `${t.language}${t.forced ? ' (forced)' : ''}`).join(', ')}`
     : '';
-  return [videoText, audioText, extraAudioText, subtitlesText].filter(Boolean).join(' · ');
+  return [formatVideo(v), audioText, extraAudioText, subtitlesText].filter(Boolean).join(' · ');
 }
 
 export interface DecisionViewProps {
@@ -214,7 +227,7 @@ export function ProfileReportSection({
   onSelectSource,
   resolveServiceName = identityServiceName,
 }: ProfileReportSectionProps) {
-  const listingName = (decision: ProfileDecision, index: number): string => {
+  const listingName = (decision: ReviewChoice, index: number): string => {
     const duplicate = report.matches.some(
       (other, otherIndex) => otherIndex !== index && other.service === decision.service,
     );
@@ -236,11 +249,18 @@ export function ProfileReportSection({
             <div className="cell" key={`${decision.service}-${String(index)}`}>
               <div>
                 <h3>{listingName(decision, index)}</h3>
-                <DecisionView
-                  decision={decision}
-                  recommended={index === 0}
-                  resolveServiceName={resolveServiceName}
-                />
+                {'scored' in decision ? (
+                  <>
+                    <div className="t">{index === 0 ? 'Recommended · ' : ''}Not scored</div>
+                    {decision.video ? <div className="s">{formatVideo(decision.video)}</div> : null}
+                  </>
+                ) : (
+                  <DecisionView
+                    decision={decision}
+                    recommended={index === 0}
+                    resolveServiceName={resolveServiceName}
+                  />
+                )}
               </div>
             </div>
           ))

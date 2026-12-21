@@ -45,7 +45,13 @@ Stereo loses 200 points.
 
 Season results are estimates based on sampled tracks. Check the individual episode or movie for the actual
 selection, score breakdown, rejected services and available alternatives. An unknown score means a fact was
-missing. DownStream checks the reviewed tracks again before queuing. If the recommendation changes, review it again.
+missing. If a service uses an existing quality ladder or Off, its eligible listings appear as **Not scored**.
+You can download them, but they cannot qualify for a streaming profile upgrade.
+With Off, the review shows the video the worker selected with your download settings. A video download
+requires a match for every part of the episode. You can still request audio only. If an older remote worker
+omits the video settings or selected video IDs, update the worker or choose another source.
+DownStream checks the tracks again before queuing. With Off, the download keeps the reviewed videos even if
+the service changes their order. If a video changes or disappears, review the download again.
 Automatic can try other reviewed streams if a download fails. Choosing a specific listing limits the download
 to that listing. If Radarr replaces a movie after your search, search again to review the new file.
 
