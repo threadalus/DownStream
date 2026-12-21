@@ -1099,6 +1099,7 @@ def change_settings_elsewhere(page: Page, server, **changes):
         ("Maintenance", "failed"),
         ("Maintenance", "changed"),
         ("Connections", "pending"),
+        ("Connections", "completed"),
         ("Connections", "failed"),
         ("Connections", "changed"),
     ],
@@ -1108,9 +1109,10 @@ def test_an_unrelated_save_keeps_late_warning(downstream, tmp_path, page: Page, 
     config["settings"].update(late_warning_hours=24, history_days=30)
     server = visit(downstream, tmp_path, page, "settings/automation", config)
     sent = edit_late_warning_during_save(page)
-    if outcome == "changed":
-        with page.expect_response(lambda r: r.request == sent.request):
+    if outcome in ("completed", "changed"):
+        with page.expect_request_finished(lambda r: r == sent.request):
             sent.continue_()
+    if outcome == "changed":
         change_settings_elsewhere(page, server, late_warning_hours=50, history_days=40)
     if outcome == "conflict":
         change_settings_elsewhere(page, server, late_warning_hours=50)
@@ -1126,7 +1128,7 @@ def test_an_unrelated_save_keeps_late_warning(downstream, tmp_path, page: Page, 
     if outcome == "failed":
         sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
         expect(main).to_contain_text("DownStream is restarting")
-    expected = 50 if outcome in ("changed", "conflict") else 24
+    expected = {"changed": 50, "conflict": 50, "completed": 37}.get(outcome, 24)
     assert server.config()["settings"]["late_warning_hours"] == expected
     if section == "Maintenance":
         main.get_by_label("History Days").fill("45")
@@ -1147,6 +1149,13 @@ def test_an_unrelated_save_keeps_late_warning(downstream, tmp_path, page: Page, 
         assert server.config()["settings"]["workers"][0]["name"] == "us-worker"
     if outcome == "pending":
         sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    if outcome == "completed":
+        expect(page.get_by_role("dialog", name="Add Worker")).to_be_hidden()
+        with page.expect_response(lambda r: r.request.method == "PUT") as followup:
+            save_on_leaving_settings(page)
+        assert followup.value.status == 200
+        assert server.config()["settings"]["late_warning_hours"] == 38
+        assert server.config()["settings"]["workers"][0]["name"] == "us-worker"
 
 
 def test_settings_dialog_refuses_mixed_edits_when_both_fields_changed_elsewhere(downstream, tmp_path, page: Page):
@@ -1462,12 +1471,17 @@ def test_delayed_save_uses_the_later_worker_read(downstream, tmp_path, page: Pag
 def test_reopened_section_warns_about_a_moved_worker_route(downstream, tmp_path, page: Page):
     server, route = worker_settings(downstream, tmp_path, page)
     route.select_option("north")
-    main = page.get_by_role("main")
-    settings_place(page, "Display")
+    routing = page.get_by_role("region", name="Service Routing")
+    open_settings_link(page, "Display")
     assert save_config(page, server.url, {"service_defaults": {"ATVP": {"worker": "west"}}}).ok
-    settings_place(page, "Connections")
+    observed = open_settings_link(page, "Connections")
     expect(route).to_have_value("north")
-    expect(main.get_by_role("region", name="Service Routing")).to_contain_text("Changed elsewhere since you typed this")
+    expect(on_screen(routing, "Changed elsewhere since you typed this")).to_be_visible()
+    open_settings_link(page, "Display")
+    reopened = open_settings_link(page, "Connections")
+    assert reopened["service_defaults"] == observed["service_defaults"]
+    expect(route).to_have_value("north")
+    expect(on_screen(routing, "Changed elsewhere since you typed this")).to_be_visible()
 
 
 def test_reopened_section_warns_when_another_client_undoes_a_saved_route(downstream, tmp_path, page: Page):
