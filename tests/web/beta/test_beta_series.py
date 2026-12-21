@@ -2346,6 +2346,8 @@ def test_series_settings_repeated_back_still_asks_once_and_restores_the_original
     page.goto(f"{server.url}/{start}")
     first = f"{server.url}/{start.split('?')[0]}"
     expect(page).to_have_url(first)
+    # A direct series URL already matches before the router has registered the initial history entry.
+    expect(heading(page, "Harbor Lights" if start == "#/series/900001" else "Services")).to_be_visible()
     page.evaluate("location.hash = '#/settings/quality/9999'")
     expect(page).to_have_url(re.compile(r"#/settings/quality$"))
     page.evaluate("location.hash = '#/series/900001'")
