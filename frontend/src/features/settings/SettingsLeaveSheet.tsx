@@ -4,15 +4,15 @@ import { HttpError, UnauthorizedError } from '../../api/index';
 import { isLastInputKeyboard, suppressNextViewTransition } from '../../router/router';
 import { Field, Sheet } from '../../ui/index';
 import type { SettingsStore } from './settingsStore';
-import type { SettingsDraft } from './types';
 
 export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [capturedDraft, setCapturedDraft] = useState<
-    (SettingsDraft & { save?: (extra?: Record<string, unknown>) => Promise<void> }) | null
-  >(null);
+  const [captured, setCaptured] = useState<{
+    draft: NonNullable<ReturnType<SettingsStore['getPending']>>;
+    era: number;
+  } | null>(null);
 
   const savingRef = useRef(false);
   const nextHrefRef = useRef<string | null>(null);
@@ -30,7 +30,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       if (pending) {
         nextHrefRef.current = typeof next.fullPath === 'string' ? next.fullPath : next.pathname;
         blockedByKeyboardRef.current = isLastInputKeyboard();
-        setCapturedDraft(pending);
+        setCaptured({ draft: pending, era: store.getEra() });
         setPassword('');
         setError(null);
         return true;
@@ -47,11 +47,21 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
     blockerRef.current = blocker;
   }, [blocker]);
 
-  const pendingDraft = isBlocked ? capturedDraft : null;
   const subscribe = useCallback((notify: () => void) => store.subscribe(notify), [store]);
+  const era = useSyncExternalStore(subscribe, () => store.getEra());
+  const pendingDraft = isBlocked && captured?.era === era ? captured.draft : null;
   const draftError = useSyncExternalStore(subscribe, () =>
-    isBlocked ? store.getPending()?.fieldErrors[0]?.[1] ?? null : null,
+    pendingDraft ? store.getPending()?.fieldErrors[0]?.[1] ?? null : null,
   );
+
+  useEffect(() => {
+    if (blocker.status === 'blocked' && captured && captured.era !== era) {
+      if (blockedByKeyboardRef.current) {
+        suppressNextViewTransition();
+      }
+      blocker.proceed();
+    }
+  }, [blocker, captured, era]);
 
   const needsPassword = Boolean(
     pendingDraft &&
@@ -92,7 +102,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
     if (needsPassword && !password) {
       return false;
     }
-    const current = store.getPending() ?? pendingDraft;
+    const current = captured?.era === store.getEra() ? store.getPending() ?? pendingDraft : null;
     if (!current) {
       if (blocker.status === 'blocked') {
         blocker.proceed();

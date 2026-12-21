@@ -199,20 +199,6 @@ function formDraft(
   sent: SettingsDraft | null,
   kept?: SettingsDraft | null,
 ): SettingsDraft {
-  const keptFields = kept?.fields ?? {};
-  const retainedFields = new Set(PART_FIELDS[part].filter((name) => name in keptFields));
-  const retainedRoutes = part === 'connections' ? Object.keys(kept?.routes ?? {}) : [];
-  const hasRetained = retainedFields.size > 0 || retainedRoutes.length > 0;
-  const retainedKeys = new Set([
-    ...retainedFields,
-    ...retainedRoutes.map((tag) => `worker:${tag}`),
-  ]);
-  const observed: Record<string, SettingsConfig> = {};
-  if (hasRetained && kept) {
-    for (const key of retainedKeys) {
-      observed[key] = kept.observed?.[key] ?? kept.baseConfig;
-    }
-  }
   const compared = { ...baseConfig.settings };
   for (const [name, value] of Object.entries(sent?.fields ?? {})) {
     const carried = kept && name in kept.fields && sent && sameVersion(baseConfig, sent.baseConfig, 'settings');
@@ -230,23 +216,22 @@ function formDraft(
     }
   }
   const editedFields = computePartEdits(part, fields, compared);
-  for (const name of Object.keys(editedFields)) {
-    if (!retainedKeys.has(name)) {
-      observed[name] = baseConfig;
+  const observed: Record<string, SettingsConfig> = {};
+  if (kept) {
+    for (const name of Object.keys(editedFields)) {
+      observed[name] = name in kept.fields ? kept.observed?.[name] ?? kept.baseConfig : baseConfig;
     }
-  }
-  for (const tag of Object.keys(changedRoutes)) {
-    const key = `worker:${tag}`;
-    if (!retainedKeys.has(key)) {
-      observed[key] = baseConfig;
+    for (const tag of Object.keys(changedRoutes)) {
+      const key = `worker:${tag}`;
+      observed[key] = tag in kept.routes ? kept.observed?.[key] ?? kept.baseConfig : baseConfig;
     }
   }
   return {
     fields: editedFields,
     routes: changedRoutes,
     fieldErrors: [],
-    baseConfig: hasRetained && kept ? kept.baseConfig : baseConfig,
-    observed: Object.keys(observed).length > 0 ? observed : undefined,
+    baseConfig: kept?.baseConfig ?? baseConfig,
+    observed: kept ? observed : undefined,
   };
 }
 
@@ -488,7 +473,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   // Refs for async safety and draft synchronization
   const mountedRef = useRef(true);
-  const restoreInvalidatedRef = useRef(false);
   const touchedRef = useRef(false);
   const discardedRef = useRef(false);
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -575,9 +559,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   // Present fresh data into state (merging any kept draft)
   const present = useCallback(
     (data: SettingsWarmCache, keptDraft: SettingsDraft | null, completed?: SettingsSaveResult | null) => {
-      restoreInvalidatedRef.current = false;
-      retainedDraftRef.current = keptDraft;
-      setRetainedDraft(keptDraft);
+      const retained = keptDraft && completed ? advanceDraft(keptDraft, completed) : keptDraft;
       const cfg = data.saved.config;
       const names = data.saved.service_names ?? {};
       const svcs = deriveServices(data.saved, names);
@@ -638,8 +620,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       });
 
       if (!part) {
-        setHubDraft(keptDraft);
-        hubDraftRef.current = keptDraft;
+        setHubDraft(retained);
+        hubDraftRef.current = retained;
         setRestDraft(null);
         restDraftRef.current = null;
         return;
@@ -647,10 +629,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
       setHubDraft(null);
       hubDraftRef.current = null;
-      const here = splitDraftForPart(keptDraft, part, true);
+      const here = splitDraftForPart(retained, part, true);
+      retainedDraftRef.current = here;
+      setRetainedDraft(here);
       const movedErrors = computeMovedErrors(here, cfg, store.getSectionSave(), completed);
       store.sectionLoaded(part, cfg, here, completed);
-      const rest = splitDraftForPart(keptDraft, part, false);
+      const rest = splitDraftForPart(retained, part, false);
       const nextFields = readPartFieldsFromSettings(part, cfg.settings, here?.fields);
       const nextRoutes =
         part === 'connections' ? readRoutesFromConfig(cfg, svcs, here?.routes) : {};
@@ -785,7 +769,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const commitSave = useCallback(
     async (
       extra: Record<string, unknown> = {},
-      also: SettingsDraft | null = null,
       leaving = false,
     ): Promise<void> => {
       const currentConfig = configRef.current;
@@ -802,10 +785,13 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         askedRoutes,
         currentConfig,
         store.getSectionSave(),
-        leaving ? retainedDraftRef.current : undefined,
+        retainedDraftRef.current,
       );
       const previous = store.completedSave();
-      const draft = advanceDraft(combineDrafts(also, local), previous);
+      const edits = leaving
+        ? combineDrafts(restDraftRef.current, local)
+        : { ...local, baseConfig: currentConfig, observed: undefined };
+      const draft = advanceDraft(edits, previous);
       const mineEra = store.getEra();
       let requestBase: SettingsConfig | undefined;
       const result = store.saveDraft(draft, extra, (base) => {
@@ -841,20 +827,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setConfig(saved);
       configRef.current = saved;
       const rest = restDraftRef.current;
-      const kept = !also && rest ? advanceDraft(rest, previous, answer) : null;
-      if (leaving) {
-        retainedDraftRef.current = null;
-        setRetainedDraft(null);
-      } else {
-        const retained = retainedDraftRef.current;
-        const remaining = retained && splitDraftForPart(retained, activePart, false);
-        const nextRetained =
-          remaining && (isDraftHeld(remaining) || remaining.fieldErrors.length > 0)
-            ? remaining
-            : null;
-        retainedDraftRef.current = nextRetained;
-        setRetainedDraft(nextRetained);
-      }
+      const kept = !leaving && rest ? advanceDraft(rest, previous, answer) : null;
+      retainedDraftRef.current = null;
+      setRetainedDraft(null);
       setRestDraft(kept);
       restDraftRef.current = kept;
 
@@ -897,9 +872,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   // Build current draft snapshot (matching settings.js read())
   const readCurrentDraft = useCallback(() => {
-    if (restoreInvalidatedRef.current) {
-      return null;
-    }
     const activePart = partRef.current;
     const currentConfig = configRef.current;
     if (!activePart || !currentConfig) {
@@ -927,7 +899,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       ...(saving ? advanceDraft(draft, store.completedSave()) : draft),
       save: async (extra?: Record<string, unknown>) => {
         await inFlightSaveRef.current?.result.catch(() => undefined);
-        await commitSave(extra, restDraftRef.current, true);
+        await commitSave(extra, true);
       },
     };
   }, [commitSave, store]);
@@ -1019,7 +991,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
       },
       drop: async () => {
-        restoreInvalidatedRef.current = true;
+        configRef.current = null;
+        setConfig(null);
+        setRestoreBackupOpen(false);
         retainedDraftRef.current = null;
         setRetainedDraft(null);
         inFlightSaveRef.current = null;
