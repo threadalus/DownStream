@@ -78,6 +78,12 @@ def test_tests_keep_the_downloader_out_of_the_user_folders() -> None:
         Path(user_paths._user_dir("XDG_CONFIG_HOME", user_paths._dirs.user_config_dir)).expanduser().resolve(),
     ]
     for directories in (Config._Directories, config.directories, Config().directories):
-        for folder in (directories.data, directories.cache, directories.temp, directories.user_configs):
+        for folder in (
+            directories.data,
+            directories.cache,
+            directories.temp,
+            directories.downloads,
+            directories.user_configs,
+        ):
             assert Path(folder).resolve().is_relative_to(root)
             assert not any(Path(folder).resolve().is_relative_to(path) for path in real)

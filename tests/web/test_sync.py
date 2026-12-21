@@ -126,7 +126,13 @@ def test_the_downloader_folders_stay_out_of_the_user_folders():
     root = Path(os.environ["DOWNSTREAM_DATA_DIR"]).parent
     assert root.name.startswith("downstream-tests-")
     directories = Config().directories
-    for folder in (directories.data, directories.cache, directories.temp, directories.user_configs):
+    for folder in (
+        directories.data,
+        directories.cache,
+        directories.temp,
+        directories.downloads,
+        directories.user_configs,
+    ):
         assert folder.is_relative_to(root)
 
 
