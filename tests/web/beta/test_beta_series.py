@@ -2914,7 +2914,7 @@ def open_episodes(server, page: Page, where: str = "900001/episodes") -> None:
     drawn(page)
 
 
-def save_listing(server, seasons=(1,), qualities=None) -> None:
+def save_listing(server, seasons=(1,), qualities=None, *, episodes=range(1, 5)) -> None:
     """Harbor Lights as its service listed it at the last check, with a quality for some of its seasons."""
     server.web.keep_service_list(
         900001,
@@ -2923,9 +2923,9 @@ def save_listing(server, seasons=(1,), qualities=None) -> None:
             "available": {
                 str(1000 + (season - 1) * 20 + n): {"service": f"S{season:02}E0{n}"}
                 for season in seasons
-                for n in range(1, 5)
+                for n in episodes
             },
-            "titles": [{"key": f"S{season:02}E0{n}"} for season in seasons for n in range(1, 5)],
+            "titles": [{"key": f"S{season:02}E0{n}"} for season in seasons for n in episodes],
         },
         qualities=qualities,
     )
@@ -3010,9 +3010,33 @@ def test_series_checks_quality_on_request(downstream, tmp_path, page):
     page.unroute(re.compile(r"/api/probe/qualities$"))
     check.click()
     expect(season).to_contain_text("1080p")
+    expect(check).to_be_enabled()
     page.reload()
     expect(season).to_contain_text("1080p")
-    assert sent == ["probe/qualities"] * 2
+    assert sorted(sent) == ["probe/qualities", "probe/qualities", "series/900001/availability"]
+
+
+def test_retrying_an_incomplete_quality_check_updates_the_episode_listing(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    save_listing(server, episodes=(1, 2))
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]] = {"error": "Apple TV+ is down"}
+    sent = quality_checks(page)
+    page.goto(f"{server.url}/#/series/900001")
+    listing = page.locator("[data-listing]")
+    season = page.locator('[data-sq="1"]')
+    expect(listing).to_contain_text("2 episodes")
+    expect(season).to_have_text(UNCHECKED)
+    check = page.get_by_role("button", name="Check Episodes")
+    check.click()
+    expect(season).to_have_text("Check incomplete")
+    assert sent == ["probe/qualities"]
+
+    check.click()
+    expect(listing).to_contain_text("4 episodes")
+    expect(check).to_be_enabled()
+    expect(season).to_have_text("Check incomplete")
+    page.reload()
+    expect(listing).to_contain_text("4 episodes")
 
 
 def test_managed_series_without_a_match_reads_saved_services_until_refresh(downstream, tmp_path, page):
