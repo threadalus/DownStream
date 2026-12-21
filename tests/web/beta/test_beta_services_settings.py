@@ -830,6 +830,35 @@ def test_reopened_section_uses_its_own_save(downstream, tmp_path, page: Page, wi
         assert server.config()["settings"]["history_days"] == 45
 
 
+@pytest.mark.parametrize("reply_pending", [False, True])
+@pytest.mark.parametrize("other_client", [False, True])
+def test_reopened_section_recognizes_its_own_save_during_load(
+    downstream, tmp_path, page: Page, reply_pending, other_client
+):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_late_warning_during_save(page)
+    reads = []
+    page.route("**/api/ui/config", lambda route: reads.append(route))
+    main = page.get_by_role("main")
+    main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    wait_until(lambda: page.evaluate("true") and reads)
+    page.unroute("**/api/ui/config")
+    if reply_pending:
+        reply = sent.fetch()
+        assert reply.ok
+    else:
+        with page.expect_request_finished(lambda request: request == sent.request):
+            sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    if other_client:
+        change_settings_elsewhere(page, server, late_warning_hours=50)
+    reads[0].continue_()
+    expect(main.get_by_label("Late Warning (hours)")).to_have_value("38")
+    expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible(visible=other_client)
+    if reply_pending:
+        answer_late(page, sent, reply)
+
+
 @pytest.mark.parametrize("save_section_first", [False, True])
 def test_reopened_section_can_retry_a_failed_save_with_another_draft(
     downstream, tmp_path, page: Page, save_section_first
