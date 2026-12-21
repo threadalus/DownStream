@@ -74,6 +74,7 @@ import glob
 import hashlib
 import inspect
 import json
+import logging
 import queue
 import os
 import re
@@ -7505,13 +7506,58 @@ def _unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[
             details["id"] = track.get("id")
         return details
 
-    filters = {k: request[k] for k in _MANUAL_TRACK_YAML_KEYS | {"generate_dv"} if k in request}
+    filters = {
+        k: request[k]
+        for k in _MANUAL_TRACK_YAML_KEYS | {"generate_dv", "range_priority", "range_fallback"}
+        if k in request
+    }
     tracks = [
         {kind: [track_evidence(t) for t in part.get(kind) or []] for kind in ("video", "audio", "subtitles")}
         for part in parts
     ]
     evidence = [sources.listing_key(page), request["wanted"], ladder, filters, tracks]
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+def _effective_range_request(request: Mapping[str, object]) -> dict[str, object]:
+    if not request.get("service") or not request.get("title_id"):
+        return {}
+    from downstream.downloader.commands.dl import apply_run_config, dl
+    from downstream.downloader.core.api.download_manager import plan_keys
+    from downstream.downloader.core.api.job_admission import service_dl_defaults
+    from downstream.downloader.core.config import config as downloader_config
+    from downstream.downloader.core.dl_options import DEFAULT_DOWNLOAD_PARAMS
+    from downstream.downloader.core.run_plan import cast_plan
+    from click.core import ParameterSource
+
+    service = str(request["service"])
+    sent = {
+        key: value
+        for key, value in request.items()
+        if key not in {"service", "title_id", "wanted", "output_dir", "service_params"}
+    }
+    serve_defaults = {
+        key: value
+        for key, value in (downloader_config.serve or {}).items()
+        if key in DEFAULT_DOWNLOAD_PARAMS and value is not None
+    }
+    params = {
+        **DEFAULT_DOWNLOAD_PARAMS,
+        **serve_defaults,
+        **service_dl_defaults(service),
+        **sent,
+        "client_keys": sorted(sent),
+    }
+    plan = cast_plan(params, plan_keys(params) or set())
+    context = plan.context(dl.cli, service)
+    if "range" in serve_defaults:
+        context.set_parameter_source("range_", ParameterSource.DEFAULT_MAP)
+    apply_run_config(context, service, logging.getLogger("download"))
+    return {
+        "range": [getattr(value, "value", value) for value in context.params.get("range_") or ()],
+        "range_priority": list(context.params.get("range_priority") or ()),
+        "range_fallback": bool(context.params.get("range_fallback")),
+    }
 
 
 def _probe_and_rank_episode_sources(
@@ -7717,6 +7763,7 @@ def _probe_and_rank_episode_sources(
         step: int | None = None
         track: dict | None = None
         decision = None
+        effective_req = req
         if src_ladder and "profile" in src_ladder:
             choice = profiles.select(src_ladder, page["service"], parts, req, profile_source(page, config))
             if choice.reasons:
@@ -7763,9 +7810,11 @@ def _probe_and_rank_episode_sources(
                     else:
                         step = None
         else:
-            filtered_parts = quality.filter_parts_for_request(parts, req)
-            wants_video = not req.get("no_video") and (
-                req.get("video_only") or not any(req.get(k) for k in ("audio_only", "subs_only", "chapters_only"))
+            effective_req = {**req, **_effective_range_request(req)}
+            filtered_parts = quality.filter_parts_for_request(parts, effective_req)
+            wants_video = not effective_req.get("no_video") and (
+                effective_req.get("video_only")
+                or not any(effective_req.get(k) for k in ("audio_only", "subs_only", "chapters_only"))
             )
             if (
                 manual
@@ -7775,7 +7824,7 @@ def _probe_and_rank_episode_sources(
             ):
                 probe_errors.append((page, ep_code, ValueError("No acceptable video. Choose another source.")))
                 continue
-            track = quality.best_video_track(filtered_parts)
+            track = quality.best_video_track_with_range_priority(filtered_parts, effective_req)
             if series_ladder is not None:
                 mapped = quality.map_tracks_to_ladder(series_ladder, filtered_parts, gen_dv)
                 if mapped is not None:
@@ -7792,7 +7841,7 @@ def _probe_and_rank_episode_sources(
                 "service": page["service"],
                 "scored": False,
                 "video": profiles.compact(track) if track else None,
-                "stamp": _unscored_stamp(page, req, src_ladder, parts),
+                "stamp": _unscored_stamp(page, effective_req, src_ladder, parts),
             }
         candidates.append(
             {
