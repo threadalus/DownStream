@@ -337,6 +337,8 @@ def test_pending_folder_error_is_limited_to_the_validated_service_entries(monkey
 
     with pytest.raises(ValueError, match="UNKNOWN: DownStream has no service"):
         auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False)
+
+
 def test_boolean_account_under_an_alias_a_failed_reload_did_not_bring_in_is_refused(tmp_path, monkeypatch):
     from downstream.downloader.core import services as services_mod
 
