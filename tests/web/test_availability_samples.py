@@ -267,6 +267,63 @@ async def test_an_off_series_is_not_won_by_the_default_profile(tmp_path: Path) -
     assert (winner["service"], winner["alternatives"], "estimate" in winner) == ("AAAA", [], False)
 
 
+@pytest.mark.parametrize(
+    ("levels", "expected_service"),
+    [
+        ({"series": {"ladder": "off"}}, "BBBB"),
+        ({"settings": {"quality_ladder": HDR}, "series": {"ladder": "off"}}, None),
+        (
+            {
+                "settings": {"quality_ladder": HDR},
+                "series": {"ladder": "off", "season_ladders": {"2": HDR}},
+            },
+            None,
+        ),
+        (
+            {
+                "service_defaults": {tag: {"ladder": ladder} for tag, ladder in PER_SERVICE.items()},
+                "series": {"ladder": "off"},
+            },
+            None,
+        ),
+    ],
+    ids=["none", "tv-default", "season-override", "service-default"],
+)
+async def test_off_seasons_do_not_use_default_profiles_fresh_and_cached(
+    tmp_path: Path, levels: dict[str, Any], expected_service: str | None
+) -> None:
+    series = Series(tmp_path, levels)
+
+    fresh = await series.view()
+    cached = await series.view(cached_only=True)
+
+    assert fresh["winners"] == cached["winners"]
+    if expected_service is None:
+        assert fresh["winners"] == {}
+    else:
+        winner = fresh["winners"]["1"]
+        assert (winner["service"], "estimate" in winner) == (expected_service, False)
+
+
+async def test_service_profile_on_an_off_series_still_scores(tmp_path: Path) -> None:
+    series = Series(
+        tmp_path,
+        {
+            "series": {
+                "ladder": "off",
+                "sources": [{"service": "AAAA", "title": PAGES["AAAA"], "ladder": HDR}],
+            }
+        },
+    )
+
+    fresh = await series.view()
+    cached = await series.view(cached_only=True)
+
+    assert fresh["winners"] == cached["winners"]
+    winner = fresh["winners"]["1"]
+    assert (winner["service"], winner["estimate"]["score"]) == ("AAAA", 850)
+
+
 async def test_samples_keep_no_url_credential_or_provider_id(tmp_path: Path) -> None:
     series = Series(tmp_path, BELOW_THE_SERIES["sources"])
     await series.view()
