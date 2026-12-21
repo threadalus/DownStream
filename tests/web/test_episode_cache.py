@@ -83,6 +83,24 @@ async def test_poster_quality_uses_local_files_and_survives_restart(db):
     assert fetch.call_count == 1
 
 
+async def test_adding_the_tvdb_id_to_revisions_keeps_existing_episodes_and_quality(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    fetch = Mock(side_effect=AssertionError("Refetched unchanged episodes"))
+    cache = episode_cache.Episodes(db, fetch)
+    key = cache.key(target, 3)
+    episode = {"seasonNumber": 1, "hasFile": True, "file": {"height": 720}}
+    old = episode_cache.fingerprint([9003, None, None, None, None, None, None, None])
+    cache.save(key, [episode], old)
+    assert await cache.tvdb_id(target, 3) is None
+    revision = episode_cache.version({"tvdbId": 9003})
+    cache.publish({key: (target, 3, revision)})
+    await cache.refresh()
+    assert cache.heights(target, 3, revision) == [720]
+    assert await cache.tvdb_id(target, 3) == 9003
+    assert await cache.tvdb_id(sonarr.SonarrTarget("https://two", "a"), 3) is None
+    fetch.assert_not_called()
+
+
 def test_poster_quality_uses_current_library_revision(db):
     from downstream.web import web
 
