@@ -22,7 +22,9 @@ import yaml
 from aiohttp import web as aioweb
 from aiohttp.test_utils import TestClient, TestServer
 
-from downstream.downloader.core.engine import EngineConfig, FakeEngine, JobStarted
+from downstream.downloader.core.api.errors import EngineError
+from downstream.downloader.core.engine import CancelOutcome, EngineConfig, FakeEngine, JobStarted
+from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import jobs
 
 SONARR = "http://sonarr:8989"
@@ -1298,6 +1300,100 @@ def test_stop_restarted_paused_movie_stops_waiting_worker_when_remote_is_unreach
             worker_thread.join(2)
         sync.COORDINATOR.close_workers()
         if not worker._closed:
+            worker.close()
+        if worker_back is not None and not worker_back._closed:
+            worker_back.close()
+
+
+@pytest.mark.parametrize("backend", ["builtin", "remote"])
+def test_stop_restarted_paused_episode_keeps_unconfirmed_attempt_for_later_stop(tmp_path, monkeypatch, backend):
+    sync, web, _ = _reload_modules(tmp_path, monkeypatch)
+    worker = MockWorkerHTTP(tmp_path / "dl") if backend == "remote" else None
+    worker_back = None
+    unavailable = True
+    cancelled: list[str] = []
+    attempt_id = "99999999-9999-4999-8999-999999999992"
+    batch = None
+    thread = None
+    try:
+        if worker is not None:
+            _configure_worker(sync, worker, service="RTLP")
+            worker.close()
+        else:
+            fake = FakeEngine(
+                services=SERVICES,
+                config=EngineConfig(dl={}, cdm={"default": "local_wvd"}),
+                jobs={attempt_id: {"job_id": attempt_id, "status": "downloading"}},
+            )
+
+            def get_job(job_id, **_):
+                if unavailable:
+                    raise EngineError(APIErrorCode.NETWORK_ERROR, "downloader serve is unreachable", retryable=True)
+                return {"job_id": job_id, "status": "downloading", "parameters": {}}
+
+            def cancel_job(job_id, **_):
+                if unavailable:
+                    raise EngineError(APIErrorCode.NETWORK_ERROR, "downloader serve is unreachable", retryable=True)
+                cancelled.append(job_id)
+                return CancelOutcome(job_id=job_id, action="cancelled")
+
+            fake.on_call("jobs.get", get_job)
+            fake.on_call("jobs.cancel", cancel_job)
+            sync.set_engine(fake.sync())
+
+        request = jobs.NormalizedJobRequest("RTLP", "show", (jobs.episode_item(101),), {})
+        store = sync.job_store()
+        batch = store.admit(request, paused=True).job_id
+        child_id = request.items[0].id
+        store.start_child_attempt(batch, child_id, attempt_id, backend="eu-worker" if worker else "")
+        run = sync.EpisodeRun(_episode(), {"service": "RTLP"}, "manual", batch=batch)
+        run.card.update(job_id=attempt_id, backend="eu-worker" if worker else "", step="queued")
+        run.save()
+        child = store.get_job(batch).children[0]
+
+        def resume() -> None:
+            with sync.on_coordinator(sync.COORDINATOR):
+                sync.resume_durable_attempt(run, batch, child, run.card["backend"])
+
+        thread = threading.Thread(target=resume, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if run.card.get("unconfirmed_job"):
+                break
+            time.sleep(0.01)
+        assert run.card.get("unconfirmed_job")
+
+        with pytest.raises(web.web.HTTPBadGateway):
+            asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+        thread.join(2)
+        assert not thread.is_alive()
+        assert store.get_job(batch).children[0].attempt_job_id == attempt_id
+
+        unavailable = False
+        if worker is not None:
+            sync.COORDINATOR.close_workers()
+            worker_back = MockWorkerHTTP(tmp_path / "dl")
+            _configure_worker(sync, worker_back, service="RTLP")
+            worker_back.jobs_data[attempt_id] = {
+                "job_id": attempt_id,
+                "service": "RTLP",
+                "title_id": "show",
+                "created_time": datetime.now(timezone.utc).isoformat(),
+                "status": "downloading",
+                "parameters": {},
+            }
+        response = asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+        assert json.loads(response.text) == {"cancelled": 1}
+        assert (worker_back.cancelled if worker_back is not None else cancelled) == [attempt_id]
+        assert store.get_job(batch).children[0].state == "stopped"
+    finally:
+        if thread is not None:
+            thread.join(2)
+        if batch:
+            sync.COORDINATOR.stop_waiting_runs(list(sync.EpisodeRun.active))
+            sync.COORDINATOR.pause_job(batch, False)
+        sync.COORDINATOR.close_workers()
+        if worker is not None and not worker._closed:
             worker.close()
         if worker_back is not None and not worker_back._closed:
             worker_back.close()
