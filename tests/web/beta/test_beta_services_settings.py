@@ -928,6 +928,23 @@ def test_an_unrelated_save_keeps_late_warning(downstream, tmp_path, page: Page, 
         sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
 
 
+def test_settings_hub_refuses_mixed_edits_when_both_fields_changed_elsewhere(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_late_warning_during_save(page)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    change_settings_elsewhere(page, server, late_warning_hours=50, history_days=40)
+    main = page.get_by_role("main")
+    main.get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
+    history = main.get_by_label("History Days")
+    expect(history).to_have_value("40")
+    history.fill("45")
+    save_on_leaving_settings(page)
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
+    assert server.config()["settings"]["late_warning_hours"] == 50
+    assert server.config()["settings"]["history_days"] == 40
+
+
 def test_reopened_section_can_retype_the_failed_value(downstream, tmp_path, page: Page):
     server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history=False)
     sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")

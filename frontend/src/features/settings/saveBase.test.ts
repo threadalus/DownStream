@@ -43,7 +43,7 @@ const later = snapshot(37, 4, 45);
 later.settings.debug = true;
 
 describe('the snapshot for a Settings write', () => {
-  const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig]> = [
+  const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
     ['hub after the first answer', trial, own, first],
     ['hub waiting for the answer', trial, own, first],
     ['retry after failure before leaving', trial, null, original],
@@ -94,7 +94,9 @@ describe('the snapshot for a Settings write', () => {
     ['a rejected save predates a restore', edit(restored, history), null, restored],
     ['the response has an unseen change in a second section',
       { ...maintenance, observed: { history_days: changed } },
-      { sent, saved: snapshot(37, 4, 55) }, changed],
+      { sent, saved: snapshot(37, 4, 55) }, null],
+    ['neither snapshot matches both sections',
+      { ...maintenance, observed: { history_days: changed } }, own, null],
     ['the response agrees with the newer observed history',
       { ...maintenance, observed: { history_days: changed } },
       { sent, saved: snapshotWithHistory }, snapshotWithHistory],
@@ -103,6 +105,9 @@ describe('the snapshot for a Settings write', () => {
   it.each(cases)('%s', (_, draft, earlier, expected) => {
     const base = chooseSaveBase(draft, earlier);
     expect(base).toBe(expected);
+    if (!base || !expected) {
+      return;
+    }
     const routes = computeWorkerRoutes(draft.routes, base);
     const body = buildSaveConfigBody(base, buildSettingsUnits(draft.fields, routes));
     expect(body.base).toBe(expected.versions);
