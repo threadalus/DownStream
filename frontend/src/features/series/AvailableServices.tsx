@@ -14,9 +14,15 @@ export function seasonLines(row: AvailabilityServiceRow) {
   for (const [key, season] of Object.entries(row.seasons ?? {})) {
     const n = Number(key);
     if (!season || !Number.isInteger(n) || n < 1) continue;
-    const verified = season.verified ?? {};
-    const mixed = new Set(Object.values(verified)).size > 1;
-    const sample = qualityName(season.quality?.video);
+    const verified: Record<string, string> = {};
+    const audioFormats = new Set<string>();
+    for (const [code, video] of Object.entries(season.verified ?? {})) {
+      const audio = qualityName(season.verified_audio?.[code]);
+      if (audio) audioFormats.add(audio);
+      verified[code] = [qualityName(video), audio].filter(Boolean).join(' · ');
+    }
+    const mixed = new Set(Object.values(season.verified ?? {})).size > 1 || audioFormats.size > 1;
+    const sample = qualityName([season.quality?.video, season.quality?.audio].filter(Boolean).join(' · '));
     const label = mixed
       ? 'Mixed Quality'
       : season.quality_stale
@@ -25,11 +31,11 @@ export function seasonLines(row: AvailabilityServiceRow) {
           ? sample + ' (estimate)'
           : 'Quality unknown';
     const last = lines.at(-1);
-    if (sample && !mixed && last?.label === label && last.seasons.at(-1) === n - 1) {
+    if (sample && !mixed && !season.quality_stale && last?.label === label && last.seasons.at(-1) === n - 1) {
       last.seasons.push(n);
       Object.assign(last.verified, verified);
     } else {
-      lines.push({ seasons: [n], label, verified: { ...verified } });
+      lines.push({ seasons: [n], label, verified });
     }
   }
   return lines;
@@ -320,9 +326,9 @@ export function AvailableServices({
                           <summary>{text}</summary>
                           {Object.entries(line.verified)
                             .sort()
-                            .map(([code, video]) => (
+                            .map(([code, quality]) => (
                               <div key={code}>
-                                {code} · {qualityName(video)}
+                                {code} · {quality}
                               </div>
                             ))}
                         </details>

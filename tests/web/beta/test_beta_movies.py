@@ -359,6 +359,9 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
 
 def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream, tmp_path, screen):
     server = shelf(downstream, tmp_path, screen)
+    server.downloader.tracks_payload_by_source["ATVP", FILM_PAGES["ATVP"]] = {
+        "audio": [{"language": lang, "codec": "AAC", "channels": "2.0"} for lang in ("en", "fr")],
+    }
     movie_page(server, screen)
     found = search_services(screen)
     expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
@@ -371,10 +374,12 @@ def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream,
     sign_in = screen.get_by_role("button", name="Sign in to Apple TV+")
     expect(sign_in).to_be_enabled()
     offer = found.get_by_role("listitem").filter(has=sign_in)
+    expect(offer.locator(".opt24-facts")).to_contain_text("AAC 2.0")
     tracks = offer.get_by_text("Audio & subtitles")
     expect(tracks).to_be_visible()
     tracks.click()
-    expect(offer.get_by_text("Audio: English, French · Subtitles: English")).to_be_visible()
+    expect(offer.get_by_text("AAC 2.0: English, French")).to_be_visible()
+    expect(offer.get_by_text("Subtitles: English")).to_be_visible()
     expect(offer.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)
     expect(found.get_by_role("button", name="Download from Disney+")).to_be_enabled()
     sign_in.click()
@@ -1042,6 +1047,39 @@ def test_a_screen_whose_first_refresh_died_with_the_server_refreshes_once_it_is_
     host.stop()
     host.start(synced=True)
     expect(status_on(page, screen_of, "On disk")).to_be_visible(timeout=15_000)
+
+
+def test_service_audio_is_independent_of_disk_and_lists_all_track_languages(downstream, tmp_path, screen):
+    server = shelf(downstream, tmp_path, screen)
+    file = {"id": 5, "mediaInfo": {"audioCodec": "AC3", "audioChannels": 5.1}}
+    server.sonarr.radarr = [{**FILM, "hasFile": True, "movieFile": file}]
+    codes = ("fr", "es", "de", "it", "pt", "ja", "ko")
+    server.downloader.tracks_payload_by_source["ATVP", FILM_PAGES["ATVP"]] = {
+        "audio": [
+            {"language": "en", "codec": "EC3", "channels": "5.1", "atmos": True},
+            *({"language": code, "codec": "AAC", "channels": "2.0"} for code in codes),
+            {"language": "nl"},
+        ],
+        "subtitles": [{"language": code} for code in codes],
+    }
+    server.downloader.tracks_payload_by_source["DSNP", FILM_PAGES["DSNP"]] = {
+        "audio": [{"language": "en", "codec": "AAC", "channels": "2.0"}],
+    }
+    movie_page(server, screen)
+    found = search_services(screen)
+    apple, disney = found.get_by_role("listitem").all()
+    expect(screen.locator(".detail-pills")).to_contain_text("Dolby Digital 5.1")
+    expect(apple.locator(".opt24-facts")).to_contain_text("Dolby Digital+ 5.1 Atmos · AAC 2.0")
+    expect(disney.locator(".opt24-facts")).to_have_text("1080p H.264 SDR · 6.4 Mbps · AAC 2.0")
+    expect(apple.get_by_role("button", name="Replace from Apple TV+")).to_be_enabled()
+    apple.get_by_text("Audio & subtitles").click()
+    languages = "French, Spanish, German, Italian, Portuguese, Japanese, Korean"
+    expect(apple.get_by_text("Dolby Digital+ 5.1 Atmos: English")).to_be_visible()
+    expect(apple.get_by_text("AAC 2.0: " + languages)).to_be_visible()
+    expect(apple.get_by_text("Audio: Dutch")).to_be_visible()
+    expect(apple.get_by_text("Subtitles: " + languages)).to_be_visible()
+    assert len(server.downloader.engine.recorded("catalogue.list_tracks")) == 2
+    assert_accessible(screen)
 
 
 def test_on_disk_details_refresh_after_replacement_without_losing_edits(downstream, tmp_path, screen, monkeypatch):

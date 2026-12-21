@@ -7430,6 +7430,11 @@ def _keep_verified(coord: JobCoordinator, ep: dict, candidates: list[dict], prob
             season = str(int(code[1 : code.index("E")]))
             info = row.setdefault("seasons", {}).setdefault(season, {})
             info.setdefault("verified", {})[code] = quality.track_label(candidate["track"])
+            audio = quality.listed_audio_label(quality.best_audio_track(candidate.get("cached_parts") or []))
+            if audio:
+                info.setdefault("verified_audio", {})[code] = audio
+            else:
+                info.get("verified_audio", {}).pop(code, None)
             info.setdefault("access", {})[code] = "eligible"
             row["status"] = "found"
             changed = True

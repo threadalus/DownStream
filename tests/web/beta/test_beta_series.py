@@ -3612,6 +3612,10 @@ def test_episodes_still_to_air_need_no_check(downstream, tmp_path, page):
 
 def test_an_episode_is_checked_when_asked(downstream, tmp_path, screen):
     server = signed_in(downstream, tmp_path, screen)
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E03"] = {
+        "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "atmos": True}],
+        "subtitles": [{"language": "es"}],
+    }
     sent = quality_checks(screen)
     open_episodes(server, screen, "900001/episodes/1003")
     found = screen.get_by_role("region", name="Available On")
@@ -3620,6 +3624,12 @@ def test_an_episode_is_checked_when_asked(downstream, tmp_path, screen):
     assert_accessible(screen)
     found.get_by_role("button", name="Check Episode").click()
     expect(found).to_contain_text("Available · Apple TV+ · 1080p")
+    expect(found.locator(".opt24-facts")).to_contain_text("Dolby Digital+ 5.1 Atmos · S01E03")
+    calls = service_calls(server)
+    found.get_by_text("Audio & subtitles").click()
+    expect(found.get_by_text("Dolby Digital+ 5.1 Atmos: English")).to_be_visible()
+    expect(found.get_by_text("Subtitles: Spanish")).to_be_visible()
+    assert service_calls(server) == calls
     expect(found.get_by_text(UNCHECKED)).to_have_count(0)
     expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
     assert sent == ["series/900001/availability?episode=1003"]
@@ -3640,6 +3650,23 @@ def test_an_episode_page_shows_the_saved_listing_until_it_is_checked(downstream,
     expect(found).to_contain_text("720p")
     expect(on_screen(page, UNCHECKED)).to_have_count(0)
     assert sent == []
+
+
+def test_saved_episode_audio_comes_only_from_that_episodes_check(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E01"] = {
+        "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "atmos": True}],
+    }
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E03"] = {
+        "audio": [{"language": "en", "codec": "AAC", "channels": "2.0"}],
+    }
+    response = screen.request.get(f"{server.url}/api/series/900001/availability?episode=1003").json()
+    assert response["episode"]["offers"][0]["audio_formats"] == [{"language": "en", "format": "AAC 2.0"}]
+    before = service_calls(server)
+    open_episodes(server, screen, "900001/episodes/1003")
+    found = screen.get_by_role("region", name="Available On")
+    expect(found.locator(".qavail")).to_have_text("1080p · AAC 2.0")
+    assert service_calls(server) == before
 
 
 def test_an_unmanaged_series_is_not_checked_by_its_episode_page(downstream, tmp_path, page):

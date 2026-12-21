@@ -406,6 +406,25 @@ def test_a_season_is_not_won_by_a_replaced_source() -> None:
     assert winners["1"]["service"] == "AMZN"
 
 
+def test_movie_lists_service_audio_without_changing_profile_languages() -> None:
+    film = movies.MovieCandidate("NF", "1", "Movie", 2000, "id")
+    listed = part(ENGLISH, {**FRENCH, "atmos": True})
+    match = movies.judged(film, ladder_for(), [listed], False, {"a_lang": ["en"]})
+    assert match.ladder_fit and match.audio == ("en",)
+    assert match.to_public()["audio_formats"] == (
+        {"language": "en", "format": "EC3 5.1"},
+        {"language": "fr", "format": "EC3 5.1 Atmos"},
+    )
+
+
+def test_season_estimate_identifies_profile_selected_audio_description() -> None:
+    config = {**config_for(), "defaults": {"--audio-description-only": True}}
+    sample = profiles.sample_parts([part({**ENGLISH, "descriptive": True})])
+    row = {"service": "NF", "status": "found", "seasons": {"1": {"quality": {"sample_parts": sample}}}}
+    view = availability.recompute_availability_view([row], ladder=ladder_for(), show={}, config=config)
+    assert view["services"][0]["seasons"]["1"]["quality"]["audio"] == "EC3 5.1 (audio description)"
+
+
 def test_a_movie_match_shows_the_reason_and_is_no_upgrade() -> None:
     ladder = ladder_for()
     ladder["profile"]["upgrades"] = True

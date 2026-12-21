@@ -1032,6 +1032,39 @@ describe('Available Services', () => {
     expect(lines[4]?.verified).toEqual({ S07E01: '1080p', S07E02: '720p' });
   });
 
+  it('splits identical video estimates by audio and keeps episode checks separate', () => {
+    const stereo = { quality: { video: '1080p', audio: 'AAC 2.0' } };
+    const surround = { quality: { video: '1080p', audio: 'EC3 5.1 Atmos' } };
+    const lines = seasonLines({
+      service: 'STAN',
+      status: 'found',
+      seasons: {
+        1: stereo,
+        2: surround,
+        3: { ...surround, verified: { S03E01: '720p' }, verified_audio: { S03E01: 'AC3 5.1' } },
+        4: { quality: { video: '1080p' } },
+        5: { ...stereo, quality_stale: true },
+        6: { ...surround, quality_stale: true },
+        7: {
+          ...stereo,
+          verified: { S07E01: '1080p', S07E02: '1080p' },
+          verified_audio: { S07E01: 'AAC 2.0', S07E02: 'EC3 5.1' },
+        },
+        8: { quality: { video: '', audio: '', height: 2160 } },
+      },
+    });
+    expect(lines.map((line) => [line.seasons, line.label])).toEqual([
+      [[1], '1080p · AAC 2.0 (estimate)'],
+      [[2, 3], '1080p · Dolby Digital+ 5.1 Atmos (estimate)'],
+      [[4], '1080p (estimate)'],
+      [[5], 'Check incomplete'],
+      [[6], 'Check incomplete'],
+      [[7], 'Mixed Quality'],
+      [[8], 'Quality unknown'],
+    ]);
+    expect(lines[1]?.verified).toEqual({ S03E01: '720p · Dolby Digital 5.1' });
+  });
+
   it('keeps legacy episode matches for included services when another is excluded', () => {
     const result = seriesAvailability(
       { service: 'STAN' },

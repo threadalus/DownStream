@@ -147,6 +147,8 @@ def test_911_sync_rechecks_exact_episode_and_uses_alternative(tmp_path, monkeypa
                 season=10,
                 number=1,
                 audio_langs=["fr"] if tag == "FRENCH" else ["en"],
+                atmos=tag == "FIRST",
+                channels="2.0" if tag == "OTHER" else "5.1",
             )
         ]
 
@@ -173,11 +175,16 @@ def test_911_sync_rechecks_exact_episode_and_uses_alternative(tmp_path, monkeypa
     cache = web._read_availability_entry(sync.current_coordinator(), "911")
     other = next(row for row in cache["services"] if row["service"] == "OTHER")
     assert "1080p" in other["seasons"]["10"]["verified"]["S10E01"]
+    assert other["seasons"]["10"]["verified_audio"] == {"S10E01": "DD+ 2.0"}
     assert "10" not in next(row for row in cache["services"] if row["service"] == "DSNP")["seasons"]
     monkeypatch.setattr(sync, "chosen_episodes", lambda *a, **k: [ep])
     report = web._check_episode(sync.current_coordinator(), 911, 101, config, rows)
     assert report["state"] == "Available"
     assert [o["service"] for o in report["offers"]] == ["FIRST", "OTHER"]
+    assert [o["audio_formats"] for o in report["offers"]] == [
+        ({"language": "en", "format": "DD+ 5.1 Atmos"},),
+        ({"language": "en", "format": "DD+ 2.0"},),
+    ]
     reasons = {item["service"]: item["reason"] for item in report["failures"]}
     assert reasons["LOW"] == "720p · Below minimum"
     assert reasons["FRENCH"] == "Required audio unavailable"
@@ -447,6 +454,7 @@ def test_refresh_keeps_verified_quality_only_for_still_eligible_episodes_of_that
     common = dict(current_tags=["TV"], service_signatures={"TV": "v1"}, full_probe_signature="v1", checked=now)
     base = {"service": "TV", "status": "found", "url": "saved", "probed_at": now}
     old = {**base, "seasons": {"1": {"verified": {"S01E01": "720p", "S01E02": "1080p", "S01E03": "2160p"}}}}
+    old["seasons"]["1"]["verified_audio"] = {"S01E01": "AAC 2.0", "S01E02": "DD+ 5.1", "S01E03": "DD+ 5.1 Atmos"}
     current = {**base, "seasons": {"1": {"access": {"S01E01": "eligible", "S01E02": "denied"}}}}
     cache = availability.merge_availability_cache_entry(None, probed_rows=[old], probe_started=1, **common)
     updated = availability.merge_availability_cache_entry(
@@ -454,6 +462,8 @@ def test_refresh_keeps_verified_quality_only_for_still_eligible_episodes_of_that
     )
     saved, other = updated["services"]
     assert saved["seasons"]["1"]["verified"] == {"S01E01": "720p"}
+    assert saved["seasons"]["1"]["verified_audio"] == {"S01E01": "AAC 2.0"}
+    assert "verified_audio" not in other["seasons"]["1"]
     assert "verified" not in other["seasons"]["1"]
 
 
@@ -572,3 +582,21 @@ def test_newer_service_discovery_wins_over_inflight_episode_check(tmp_path, monk
     candidate = {"show": {"service": "STAN", "title": "show"}, "service_sxxeyy": "S01E01", "track": {}}
     sync._keep_verified(coord, {"series": SERIE}, [candidate], 100)
     assert web._read_availability_entry(coord, "911")["services"] == [row]
+
+
+def test_rechecking_without_audio_clears_only_that_episodes_old_mix(tmp_path, monkeypatch):
+    from test_multi_service_sync import _reload
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    coord = sync.current_coordinator()
+    season = {
+        "verified": {"S01E01": "720p", "S01E02": "1080p"},
+        "verified_audio": {"S01E01": "DD+ 5.1 Atmos", "S01E02": "AAC 2.0"},
+    }
+    row = {"service": "STAN", "url": "show", "status": "found", "seasons": {"1": season}}
+    web._write_availability_entry(coord, "911", {"services": [row]})
+    candidate = {"show": {"service": "STAN", "title": "show"}, "service_sxxeyy": "S01E01", "track": {"height": 1080}}
+    sync._keep_verified(coord, {"series": SERIE}, [candidate], 100)
+    current = web._read_availability_entry(coord, "911")["services"][0]["seasons"]["1"]
+    assert current["verified_audio"] == {"S01E02": "AAC 2.0"}
+    assert current["verified"]["S01E01"].startswith("1080p")

@@ -3918,6 +3918,7 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
                 "catalog": sources.listing_key(c["show"])[1],
                 "video": quality.track_label(c["track"]),
                 "code": c["service_sxxeyy"],
+                "audio_formats": quality.audio_formats(c.get("cached_parts") or []),
                 **{
                     kind: sorted(
                         {

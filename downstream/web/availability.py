@@ -307,6 +307,9 @@ def _keep_episode_quality(row: dict, previous: Mapping | None) -> dict:
         }
         if checked:
             seasons[key] = {**season, "verified": checked}
+            audio = old.get("verified_audio") or {}
+            if kept := {code: audio[code] for code in checked if audio.get(code)}:
+                seasons[key]["verified_audio"] = kept
     return {**row, "seasons": seasons}
 
 
@@ -1486,7 +1489,7 @@ def _evaluate_rows(
                     part = choice.parts[0] if not choice.reasons else {}
                     step, track = choice.tier if part else None, part.get("video")
                     video_label = quality.track_label(track)
-                    audio_label = quality.audio_label(part.get("audio"))
+                    audio_label = quality.listed_audio_label(part.get("audio"))
                 if attached_tags is not None and evidence is not None:
                     updated = dict(evidence)
                     updated.pop("estimate", None)

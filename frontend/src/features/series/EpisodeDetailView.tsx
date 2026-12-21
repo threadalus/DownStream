@@ -395,7 +395,7 @@ function EpisodeDetailLoaded({
             {!(qt.ready && upgradesRead) && !qt.error ? (
               <Skeleton rows={1} />
             ) : savedOffers.length ? (
-              <AvailabilityLine list={savedOffers} disk={episode.file?.height ?? null} busy={isBusy} resolveServiceName={svc} />
+              <AvailabilityLine list={savedOffers} showAudio disk={episode.file?.height ?? null} busy={isBusy} resolveServiceName={svc} />
             ) : qt.ready ? (
               outcome || !searched.length
                 ? <EmptyState icon="clock" title={outcome ?? 'Not Checked Yet'} />

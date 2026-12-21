@@ -233,6 +233,17 @@
   margin-top: 4px;
 }
 
+.offer-tracks {
+  color: var(--board-secondary);
+  font-size: var(--small, .8125rem);
+  overflow-wrap: anywhere;
+}
+
+.offer-tracks summary { display: flex; align-items: center; cursor: pointer; min-height: 22px; }
+.offer-tracks summary::-webkit-details-marker { display: none; }
+.offer-tracks .ic { width: 14px; flex: none; rotate: 90deg; }
+.offer-tracks[open] .ic { rotate: -90deg; }
+
 .opt24-cta {
   flex: none;
   min-height: 36px;
@@ -771,6 +782,9 @@ dialog.match-panel::backdrop {
   .opt24-card {
     gap: 10px;
     padding: 12px;
+  }
+
+  .opt24 {
     flex-wrap: wrap;
   }
 
