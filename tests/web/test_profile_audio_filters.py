@@ -364,6 +364,16 @@ def test_commentary_labels_do_not_change_profile_identity_or_download(first: boo
     assert download(queued([listed], {"a_lang": ["en"]}), listed) == listed["audio"][:1]
 
 
+@pytest.mark.parametrize("sampled", [False, True], ids=["raw", "sampled"])
+def test_season_label_skips_an_identical_commentary_variant_listed_first(sampled: bool) -> None:
+    variant = {**ENGLISH, "name": "Director commentary", "data": {"audio_variant": True}}
+    parts = [part(variant, ENGLISH)]
+    evidence = profiles.sample_parts(parts) if sampled else parts
+    decision = profiles.select(ladder_for(), "ATVP", evidence)
+    assert not decision.reasons
+    assert profiles.estimate_audio_label(decision, evidence) == "EC3 5.1"
+
+
 def test_a_season_estimate_chooses_main_audio_over_commentary() -> None:
     parts = [part(ENGLISH, COMMENTARY)]
     quality = {"sample_parts": profiles.sample_parts(parts)}

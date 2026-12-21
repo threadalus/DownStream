@@ -23,6 +23,7 @@ import {
   ServiceOfferList,
   buildSignInHref,
   formatDiskPills,
+  formatOfferTracks,
   seriesAvailability,
   type ServiceOfferItem,
 } from '../../ui/AvailabilityParts';
@@ -1181,6 +1182,18 @@ describe('Available Services', () => {
       [[8], 'Quality unknown'],
     ]);
     expect(lines[1]?.verified).toEqual({ S03E01: '720p · Dolby Digital 5.1' });
+  });
+
+  it('counts distinct audio formats when several languages share a mix', () => {
+    const tracks = formatOfferTracks({
+      audio_formats: [
+        { language: 'en', format: 'AAC 2.0' },
+        { language: 'fr', format: 'EC3 5.1 Atmos' },
+        { language: 'de', format: 'AC3 5.1' },
+        { language: 'es', format: 'AAC 2.0' },
+      ],
+    });
+    expect(tracks.summary).toBe('3 audio formats');
   });
 
   it('keeps saved mixes on their own listing and qualifies multilingual episode summaries', () => {
