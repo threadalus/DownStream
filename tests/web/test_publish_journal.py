@@ -60,9 +60,9 @@ def env(tmp_path, monkeypatch):
     run.finish("failed", "cleanup")
 
 
-def _publish(sync, run, stage, out):
+def _publish(sync, run, stage, out, policy="replace"):
     return sync._publish_staged_direct_outputs(
-        run, stage, out, [FILES[0]], str(stage), require_video=True, policy="replace"
+        run, stage, out, [FILES[0]], str(stage), require_video=True, policy=policy
     )
 
 
@@ -138,6 +138,9 @@ def test_kill_mid_publish_then_resume_publishes_every_file(env, monkeypatch):
     assert sorted(published) == sorted(str(out / name) for name in FILES)
     assert _contents(out) == {name: f"new {name}" for name in FILES}
     assert not list(out.glob(".downstream-backup-*"))
+    assert sync._publish_journal_path(stage, sync.COORDINATOR).exists()
+    run.finish(outcome)
+    sync._discard_staging(stage, sync.COORDINATOR)
     assert not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
 
 
@@ -328,6 +331,78 @@ def test_failed_in_process_rollback_keeps_the_journal(env, monkeypatch):
     assert not journal.exists()
 
 
+@pytest.mark.parametrize("policy", ["keep_both", "refuse", "replace"])
+@pytest.mark.parametrize("still_full", [False, True])
+def test_retry_after_failed_rollback(env, monkeypatch, policy, still_full):
+    sync, run, stage, out = env
+    coord, store = run.coordinator, run.coordinator.job_store()
+    batch, child_id = run.card["batch"], run.card["childId"]
+    store.start_child_attempt(batch, child_id, "first")
+    run.card["job_id"] = "first"
+    run.save()
+    if policy != "replace":
+        for path in out.iterdir():
+            path.unlink()
+    real_replace = os.replace
+
+    def full(src, dst):
+        if (src, dst) in ((stage / FILES[1], out / FILES[1]), (out / FILES[0], stage / FILES[0])) or (
+            Path(src).name.startswith(".downstream-backup-") and dst == out / FILES[0]
+        ):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(sync.JobFailed, match="Failed to publish"):
+        _publish(sync, run, stage, out, policy)
+    assert not sync._discard_staging(stage, coord)
+    run.finish("failed", "No space left on device")
+    journal = sync._publish_journal_path(stage, coord)
+    assert journal.exists() and (out / FILES[0]).read_text() == "new movie.mkv"
+    store.retry_item(batch, child_id)
+    child = store.start_child_attempt(batch, child_id, "second").children[0]
+    retry = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch=batch, direct_child=child)
+    retry.card["job_id"] = "second"
+    fresh = stage.with_name(retry.id)
+    fresh.mkdir()
+    for name in FILES:
+        (fresh / name).write_text(f"retry {name}")
+    try:
+        if still_full:
+            before = _contents(out)
+            with pytest.raises(sync.JobFailed, match="DownStream.*movie[.]mkv.*try again"):
+                _publish(sync, retry, fresh, out, policy)
+            assert _contents(out) == before and journal.exists() and stage.exists()
+            assert _contents(fresh) == {name: f"retry {name}" for name in FILES}
+        else:
+            monkeypatch.setattr(os, "replace", real_replace)
+            assert _publish(sync, retry, fresh, out, policy)[0] == "downloaded"
+            assert _contents(out) == {name: f"retry {name}" for name in FILES}
+            assert not journal.exists() and not stage.exists()
+    finally:
+        retry.finish("failed" if still_full else "downloaded")
+
+
+def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch):
+    sync, run, stage, out = env
+    with monkeypatch.context() as patch:
+        _kill_on_move(sync, patch, 2)
+        with pytest.raises(Killed):
+            _publish(sync, run, stage, out)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    before = _contents(out), _contents(stage), journal.read_bytes()
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="another", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    try:
+        with pytest.raises(sync.JobFailed, match="already exists"):
+            _publish(sync, other, fresh, out, "refuse")
+        assert (_contents(out), _contents(stage), journal.read_bytes()) == before
+    finally:
+        other.finish("failed")
+
+
 def test_cross_device_copy_whose_source_removal_fails_is_rolled_back(env, monkeypatch):
     sync, run, stage, out = env
     real_move = sync._move_with_exdev_fallback
@@ -379,7 +454,7 @@ def test_published_files_are_flushed_before_the_journal_goes(env, monkeypatch):
     monkeypatch.setattr(sync, "_flush_publish", flush)
     _publish(sync, run, stage, out)
 
-    assert {out / name for name in FILES} <= set(flushed) and not journal.exists()
+    assert {out / name for name in FILES} <= set(flushed) and journal.exists()
 
 
 def test_another_file_of_the_same_size_and_time_is_never_taken_for_the_publish(env, monkeypatch):
@@ -492,7 +567,7 @@ def test_a_share_whose_folders_refuse_fsync_still_writes_the_journal(env, monkey
 
     assert _publish(sync, run, stage, out)[0] == "downloaded"
     assert _contents(out) == {name: f"new {name}" for name in FILES}
-    assert not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
+    assert sync._publish_journal_path(stage, sync.COORDINATOR).exists()
 
 
 def test_an_io_error_after_the_journal_goes_puts_it_back(env, monkeypatch):

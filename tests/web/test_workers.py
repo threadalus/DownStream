@@ -1613,6 +1613,103 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
         publish("long-3", "a.mkv", f"a{tail}")
 
 
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("cut", ["before_outcome", "after_outcome", "missing_sidecar", "forgotten"])
+def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
+    class Killed(BaseException):
+        pass
+
+    sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
+    monkeypatch.setattr(sync, "no_cdm", lambda *a, **kw: "")
+    out = downloads / "films"
+    out.mkdir()
+    (out / "film.mkv").write_bytes(b"original")
+    policy = "replace" if cut == "forgotten" else "keep_both"
+    stem = "film" if policy == "replace" else "film (1)"
+    store = sync.job_store()
+    req = jobs.DirectDownloadRequest(
+        "RTLP",
+        "film",
+        (jobs.DirectItemRequest("f", None, "Film"),),
+        options={"--existing-file-policy": policy},
+        output_dir=str(out),
+    ).to_normalized_request(downloads)
+    batch = store.admit(req).job_id
+    job = store.get_job(batch)
+    marker = sync._unpublished_marker(sync.COORDINATOR, job.children[0])
+    worker = MockWorkerHTTP(downloads) if remote else None
+    result = {"status": "completed", "output_files": ["film.mkv"]}
+    starts = []
+
+    def download(body):
+        staging = worker.to_local(body["output_dir"]) if worker else Path(body["output_dir"])
+        starts.append(staging)
+        (staging / "film.mkv").write_bytes(b"new")
+        (staging / "film.en.srt").write_bytes(b"subtitles")
+        result["parameters"] = body
+        if cut == "before_outcome":
+            result["output_files"] = [f"{body['output_dir']}/film.mkv"]
+        return {"job_id": "22222222-2222-4222-8222-222222222222", "status": "queued", "created_time": ""}
+
+    try:
+        if worker:
+            _configure_worker(sync, worker)
+            worker.on_start = download
+            worker.on_get = lambda *_: result
+        else:
+            fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+            fake.on_call("jobs.start", lambda *a, options, **kw: JobStarted(**download(options)))
+            fake.on_call("jobs.get", lambda *a, **kw: result)
+            sync.set_engine(fake.sync())
+
+        def kill(*_):
+            raise Killed
+
+        finish = sync.EpisodeRun.finish
+
+        def saved(run, *args, **kwargs):
+            finish(run, *args, **kwargs)
+            assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
+            raise Killed
+
+        with monkeypatch.context() as patch, pytest.raises(Killed):
+            if cut == "after_outcome":
+                patch.setattr(sync.EpisodeRun, "finish", saved)
+            else:
+                patch.setattr(sync, "_delivered", kill)
+            sync.run_direct_child(job, job.children[0])
+
+        video, subtitle = out / f"{stem}.mkv", out / f"{stem}.en.srt"
+        assert video.read_bytes() == b"new" and subtitle.read_bytes() == b"subtitles"
+        if cut == "missing_sidecar":
+            subtitle.unlink()
+        if cut == "forgotten":
+            monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+        sync.COORDINATOR.active_runs.clear()
+        sync.COORDINATOR.active_run_cards.clear()
+        monkeypatch.setattr(sync, "_move_with_exdev_fallback", lambda *_: pytest.fail("moved output twice"))
+        monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+        web.resume_queue()
+        resumed = store.get_job(batch)
+        if cut != "after_outcome":
+            sync.run_direct_child(resumed, resumed.children[0])
+        card = sync.list_run_cards()[0]
+        assert len(starts) == 1
+        assert video.read_bytes() == b"new"
+        if cut == "missing_sidecar":
+            assert card["outcome"] == "failed" and store.get_job(batch).state == "failed"
+            return
+        assert store.get_job(batch).state == "completed", card["cause"]
+        assert card["outcome"] == "downloaded"
+        assert set(card["output_files"]) == {str(video), str(subtitle)}
+        assert not marker.exists() and not starts[0].exists()
+        assert not sync._publish_journal_path(starts[0], sync.COORDINATOR).exists()
+        assert not list(out.glob(".downstream-backup-*"))
+    finally:
+        if worker:
+            worker.close()
+
+
 def test_publication_lost_to_a_full_disk_is_downloaded_again(tmp_path, monkeypatch):
     sync, _, downloads = _reload_modules(tmp_path, monkeypatch)
     worker = MockWorkerHTTP(downloads)
