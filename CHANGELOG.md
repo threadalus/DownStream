@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.21] - 2026-12-21
+
+### Fixed
+
+- Fixed downloads that picked different audio or stopped when a worker's settings conflicted with a streaming profile. (#781)
+
 ## [2.0.20] - 2026-12-21
 
 ### Security
