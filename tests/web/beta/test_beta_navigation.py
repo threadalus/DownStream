@@ -748,6 +748,63 @@ def open_from_search(page: Page, kind: str) -> int:
     return top
 
 
+@pytest.mark.parametrize("width", [320, 375, 390], ids=["320px", "375px", "390px"])
+@pytest.mark.parametrize("incomplete", [False, True], ids=["complete", "incomplete"])
+def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path, page, width, incomplete):
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(f"{server.url}/#/")
+    if incomplete:
+        page.route(
+            re.compile(r"/api/(calendar|missing|movies)(?:\\?.*)?$"),
+            lambda route: route.fulfill(status=502, body="Unavailable"),
+        )
+
+    page.get_by_role("button", name="Search everything").click()
+    dialog = page.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    if incomplete:
+        expect(dialog.get_by_role("status")).to_contain_text("Results are incomplete")
+
+    def assert_controls_fit() -> None:
+        problem = dialog.evaluate(
+            """dialog => {
+                const controls = [...dialog.querySelectorAll('input, button')];
+                const boxes = controls.map(control => {
+                    const box = control.getBoundingClientRect();
+                    return {left: box.left, right: box.right, top: box.top, bottom: box.bottom};
+                });
+                const box = dialog.getBoundingClientRect();
+                return {
+                    dialogRight: box.right,
+                    dialogWidth: dialog.clientWidth,
+                    scrollWidth: dialog.scrollWidth,
+                    viewportWidth: innerWidth,
+                    controls: boxes,
+                };
+            }"""
+        )
+        assert problem["scrollWidth"] <= problem["dialogWidth"], problem
+        assert problem["dialogRight"] <= problem["viewportWidth"], problem
+        assert all(
+            0 <= control["left"] and control["right"] <= problem["viewportWidth"]
+            for control in problem["controls"]
+        ), problem
+
+    search.fill("Harbor Lights")
+    clear = dialog.get_by_role("button", name="Clear search")
+    expect(clear).to_be_visible()
+    clear.focus()
+    expect(clear).to_be_focused()
+    assert_controls_fit()
+    search.fill("x" * 200)
+    assert_controls_fit()
+    search.fill("")
+    assert_controls_fit()
+
+
 def expect_search_restored(page: Page, kind: str, top: int) -> None:
     dialog = page.get_by_role("dialog", name="Search everything")
     expect(dialog.get_by_role("searchbox")).to_have_value("Harbor")
