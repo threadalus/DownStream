@@ -2276,6 +2276,7 @@ def test_settings_scrolls_independently_and_closes_a_direct_link(downstream, tmp
     title = panel.get_by_role("heading", name="Connections", level=1)
     close = panel.get_by_role("button", name="Close settings")
     expect(panel.get_by_label("Cache Folder")).to_be_visible()
+    expect(title).to_be_focused()
     expect(rail.get_by_role("link", name="Connections")).to_be_in_viewport(ratio=1)
     heading_box, close_box = title.bounding_box(), close.bounding_box()
     assert heading_box["x"] + heading_box["width"] <= close_box["x"]
