@@ -789,8 +789,7 @@ def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path,
         assert problem["scrollWidth"] <= problem["dialogWidth"], problem
         assert problem["dialogRight"] <= problem["viewportWidth"], problem
         assert all(
-            0 <= control["left"] and control["right"] <= problem["viewportWidth"]
-            for control in problem["controls"]
+            0 <= control["left"] and control["right"] <= problem["viewportWidth"] for control in problem["controls"]
         ), problem
 
     search.fill("Harbor Lights")
