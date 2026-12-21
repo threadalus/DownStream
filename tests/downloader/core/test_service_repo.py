@@ -1172,13 +1172,44 @@ def test_daily_refresh_refuses_local_work_before_and_after_a_rewrite(upstream, m
 def test_force_refresh_follows_a_rewrite_after_a_refused_pull(upstream, monkeypatch, manual):
     monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
     dest = live_clone(upstream)
+    old = service_repo.head(dest)
     rewrite_last_commit(upstream)
     service_repo.resolve_service_repo(upstream.spec, ttl=0)
+    assert service_repo.head(dest) == old
     if manual:
         service_repo.refresh_repo(upstream.spec)
     else:
         service_repo.resolve_service_repo(upstream.spec, force=True, ttl=0)
     assert service_repo.head(dest) == service_repo.head(upstream.repo)
+
+
+def test_daily_refresh_follows_the_configured_branch(upstream):
+    dest = live_clone(upstream)
+    git_out(dest, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/alias")
+    git_out(dest, "fetch", "origin")
+    expected = upstream.commit("X = 2\n")
+    service_repo.pull(dest, service_repo.stamp_for(dest))
+    assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == expected
+
+
+def test_daily_refresh_does_not_undo_a_newer_force_refresh(upstream, monkeypatch):
+    dest = live_clone(upstream)
+    stamp = service_repo.stamp_for(dest)
+    upstream.commit("X = 2\n")
+    run = service_repo._run_git
+    newer = None
+
+    def overlap(args, **kwargs):
+        nonlocal newer
+        if "update-ref" in args or "pull" in args:
+            monkeypatch.setattr(service_repo, "_run_git", run)
+            newer = upstream.commit("X = 3\n")
+            service_repo.force_sync(dest, stamp)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(service_repo, "_run_git", overlap)
+    service_repo.pull(dest, stamp)
+    assert newer and service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == newer
 
 
 @pytest.mark.parametrize("rewrite", REWRITES)
