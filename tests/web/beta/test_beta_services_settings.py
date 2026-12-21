@@ -616,8 +616,10 @@ def test_settings_hub_refuses_a_conflict_after_its_own_save(downstream, tmp_path
     assert server.config()["settings"]["late_warning_hours"] == 50
 
 
-def test_settings_hub_saves_the_later_worker_route(downstream, tmp_path, page: Page):
+@pytest.mark.parametrize("where", ["hub", "Connections", "Maintenance"])
+def test_settings_hub_saves_the_later_worker_route(downstream, tmp_path, page: Page, where):
     config = configured(tmp_path)
+    config["series"] = {}
     config["settings"]["workers"] = [{"name": "eu-worker", "url": "http://eu-worker.test:8788", "enabled": True}]
     server = visit(downstream, tmp_path, page, "settings/connections", config)
     held = hold_saves(page)
@@ -627,7 +629,14 @@ def test_settings_hub_saves_the_later_worker_route(downstream, tmp_path, page: P
     sent = held_one(page, held)
     route.select_option("")
     page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
+    main = page.get_by_role("main")
+    expect(main.get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
+    if where != "hub":
+        main.get_by_role("link", name=re.compile(rf"^{where}\b")).click()
+        if where == "Connections":
+            expect(route).to_have_value("")
+        else:
+            main.get_by_label("History Days").fill("45")
     with page.expect_response(lambda r: r.request == sent.request):
         sent.continue_()
     assert server.config()["service_defaults"]["ATVP"]["worker"] == "eu-worker"
