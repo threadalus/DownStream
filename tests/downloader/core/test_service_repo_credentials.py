@@ -129,6 +129,8 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
         monkeypatch.setattr(services, name, [])
     for name in ("MODULES", "ALIASES", "LOADED_COMMITS"):
         monkeypatch.setattr(services, name, {})
+    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set(), raising=False)
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
     return tmp_path / "services_repos"
 
 
@@ -987,3 +989,26 @@ service_repo.refresh_repo = refresh
     assert edit.read_text().splitlines()[-1] == "    VERSION = 'local'"
     assert not (root / "refresh-called").exists()
     assert result.stderr.count("DownStream could not read service repo") == 1
+
+
+def test_refresh_does_not_sync_a_still_unreadable_startup_repo(base, edited_clone, monkeypatch, caplog):
+    service_repo.log_folder_error_once(HIDDEN_SPEC, PermissionError(errno.EACCES, "Permission denied"))
+    real_scandir = os.scandir
+
+    def deny(path):
+        if path == edited_clone.dest:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", deny)
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: pytest.fail("unreadable repo refreshed"))
+    [result] = services.refresh_and_reload()
+    assert not result["updated"] and result["folder_errors"]
+    assert caplog.text.count("DownStream could not read service repo") == 1
+
+
+def test_folder_error_keeps_the_local_path_only_in_the_log(caplog):
+    folder = Path(services.__file__).resolve().parent
+    message = service_repo.log_folder_error(folder, PermissionError(errno.EACCES, "Permission denied"))
+    assert str(folder) in caplog.text
+    assert str(folder) not in message

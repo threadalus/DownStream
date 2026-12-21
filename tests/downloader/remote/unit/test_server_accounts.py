@@ -297,44 +297,25 @@ def test_boolean_account_for_a_service_that_fails_to_load_is_accepted_at_startup
         auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False)
 
 
-def test_boolean_account_for_an_unreadable_repo_is_deferred_at_startup(monkeypatch):
+def test_unreadable_repo_defers_account_validation_only_at_startup(monkeypatch):
     from downstream.downloader.core import service_repo, services as services_mod
 
     monkeypatch.setattr(services_mod, "SERVICES", [])
     monkeypatch.setattr(services_mod, "MODULES", {})
     monkeypatch.setattr(services_mod, "LOAD_ERRORS", [])
-    monkeypatch.setattr(service_repo, "has_pending_folder_errors", lambda: True)
-    cfg = SimpleNamespace(serve={"server_accounts": {"ALPHA": True}}, credentials={})
-
+    monkeypatch.setattr(config.directories, "services", ["owner/alpha"])
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {"owner/alpha": "Permission denied"})
+    cfg = SimpleNamespace(serve={"server_accounts": {"ALPHA": True}}, credentials={}, directories=config.directories)
     assert auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False) == {"ALPHA": True}
 
+    cfg.serve = {"server_accounts": {"UNKNOWN": True}}
+    for entries in (["owner/other"], ["owner/alpha"]):
+        cfg.directories = SimpleNamespace(services=entries)
+        with pytest.raises(ValueError, match="UNKNOWN: DownStream has no service"):
+            auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False)
 
-def test_pending_folder_error_does_not_defer_an_unrelated_unknown_account(monkeypatch):
-    from downstream.downloader.core import service_repo, services as services_mod
-
-    monkeypatch.setattr(services_mod, "SERVICES", [])
-    monkeypatch.setattr(services_mod, "MODULES", {"KNOWN": object()})
-    monkeypatch.setattr(services_mod, "LOAD_ERRORS", [])
-    monkeypatch.setattr(service_repo, "has_pending_folder_errors", lambda entries=None: True)
-    cfg = SimpleNamespace(serve={"server_accounts": {"UNKNOWN": True}}, credentials={})
-
-    with pytest.raises(ValueError, match="UNKNOWN: DownStream has no service"):
-        auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False)
-
-
-def test_pending_folder_error_is_limited_to_the_validated_service_entries(monkeypatch):
-    from downstream.downloader.core import service_repo, services as services_mod
-
-    monkeypatch.setattr(services_mod, "SERVICES", [])
-    monkeypatch.setattr(services_mod, "MODULES", {})
-    monkeypatch.setattr(services_mod, "LOAD_ERRORS", [])
-    monkeypatch.setattr(service_repo, "has_pending_folder_errors", lambda entries=None: entries == ["owner/old"])
-    cfg = SimpleNamespace(
-        serve={"server_accounts": {"UNKNOWN": True}},
-        credentials={},
-        directories=SimpleNamespace(services=["owner/new"]),
-    )
-
+    service_repo.clear_folder_error("owner/alpha")
+    cfg.directories = config.directories
     with pytest.raises(ValueError, match="UNKNOWN: DownStream has no service"):
         auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False)
 

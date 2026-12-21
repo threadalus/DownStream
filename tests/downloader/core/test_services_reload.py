@@ -31,6 +31,22 @@ def write_service(root: Path, version: int) -> None:
     os.utime(init, (time.time() + version, time.time() + version))
 
 
+@pytest.fixture(autouse=True)
+def isolate_registry(monkeypatch):
+    for name in (
+        "SERVICES",
+        "MODULES",
+        "SHADOWED",
+        "ALIASES",
+        "LOAD_ERRORS",
+        "PENDING",
+        "PENDING_SINCE",
+        "LOADED_COMMITS",
+    ):
+        monkeypatch.setattr(services, name, getattr(services, name).copy())
+    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set(), raising=False)
+
+
 @pytest.fixture
 def service_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "svc"
@@ -42,7 +58,6 @@ def service_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(services, "ALIASES", {})
     monkeypatch.setattr(services, "LOAD_ERRORS", [])
     monkeypatch.setattr(services, "PENDING", set())
-    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set(), raising=False)
     assert services.reload_services(["FOO"]) == []
     assert services.MODULES["FOO"].VERSION == 1
     yield root
@@ -93,9 +108,9 @@ def test_reload_preserves_services_when_folder_listing_is_denied(service_dir, mo
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
         return real_scandir(path)
 
-    monkeypatch.setattr(services.os, "scandir", deny_listing)
-
-    [failure] = services.reload_services(["FOO"])
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", deny_listing)
+        [failure] = services.reload_services(["FOO"])
 
     assert failure.startswith("FOO: ") and os.strerror(errno.EACCES) in failure
     assert services.Services.get_path("FOO") == service_dir / "FOO"
@@ -193,21 +208,18 @@ def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pyt
     assert services.PENDING == set()
 
 
-def test_apply_pending_does_not_report_a_folder_skip_as_applied(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
+def test_apply_pending_does_not_report_a_folder_skip_as_applied(service_dir, monkeypatch):
+    write_service(service_dir, 2)
     services.PENDING.add("FOO")
-    folder_error = "DownStream could not read service repo github.com/example/repo: Permission denied"
+    with monkeypatch.context() as patch:
+        deny_stat(patch, service_dir)
+        assert services.apply_pending() == []
+        assert services.MODULES["FOO"].VERSION == 1
+        assert services.PENDING == {"FOO"}
 
-    def skip(_tags, *, operation=None):
-        if operation is None:
-            return []
-        operation.record_folder_error("example/repo", folder_error, already_logged=True)
-        operation.skipped_tags.add("FOO")
-        return []
-
-    monkeypatch.setattr(services, "reload_services", skip)
-
-    assert services.apply_pending(busy=set()) == []
-    assert services.PENDING == {"FOO"}
+    assert services.apply_pending() == ["FOO"]
+    assert services.MODULES["FOO"].VERSION == 2
+    assert not services.PENDING
 
 
 def write_broken_service(root: Path, version: int) -> None:
@@ -282,15 +294,12 @@ def drained_restart(monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
 
 
 def test_restart_without_config_logs_unavailable_service_folder(service_dir, monkeypatch, caplog):
-    def discover(unavailable=None, **kwargs):
-        unavailable["FOO"] = "DownStream could not read services folder: Permission denied"
-        return [service_dir / "FOO" / "__init__.py"], []
-
-    monkeypatch.setattr(services, "discover_services", discover)
-
-    drained_restart(monkeypatch)
-
-    assert "DownStream could not read services folder: Permission denied" in caplog.text
+    with monkeypatch.context() as patch:
+        deny_stat(patch, service_dir)
+        assert drained_restart(patch) == ()
+    assert services.MODULES["FOO"].VERSION == 1
+    assert caplog.text.count("DownStream could not read services folder") == 1
+    assert os.strerror(errno.EACCES) in caplog.text
 
 
 def test_restart_reimports_a_local_service_edited_in_place(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
@@ -851,10 +860,11 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
     monkeypatch.setattr(services, "MODULES", {"FOO": type("FOO", (), {"VERSION": 42})})
     monkeypatch.setattr(services, "ALIASES", {"FOO": ()})
     monkeypatch.setattr(services, "repo_specs", lambda: list(repo_order))
-    refreshed = {"owner/alpha": False}
+    refreshed = []
     alpha_checks = 0
 
     def refresh(spec):
+        refreshed.append(spec)
         if spec == "owner/alpha":
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return beta, ["~BAR"]
@@ -878,7 +888,7 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
     results = {repo["spec"]: repo for repo in repos}
     assert results["github.com/owner/alpha"]["folder_errors"]
     assert results["github.com/owner/beta"]["folder_errors"] == []
-    assert not refreshed["owner/alpha"]
+    assert refreshed == (["owner/beta"] if repo_order[0] == "owner/beta" else list(repo_order))
     assert "VERSION = 42" in (alpha / "FOO" / "__init__.py").read_text()
     assert alpha / "FOO" / "__init__.py" in services.SERVICES
 
@@ -964,120 +974,124 @@ def test_refresh_does_not_retry_a_permanently_broken_service(tmp_path, monkeypat
     assert services.LOAD_ERRORS == ["FOO: failed to import - ImportError: boom"]
 
 
-def test_refresh_retries_a_service_when_the_repo_head_changed_during_a_folder_skip(
-    service_dir: Path, monkeypatch: pytest.MonkeyPatch
-):
-    (service_dir / ".git").mkdir()
+@pytest.fixture
+def live_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "services_repos" / "github.com__owner__repo"
+    repo.mkdir(parents=True)
+    write_service(repo, 1)
+    monkeypatch.setattr(config.directories, "data", tmp_path)
     monkeypatch.setattr(config.directories, "services", ["owner/repo"])
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, []))
-    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: service_dir)
+    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: repo)
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (repo, []))
+    assert services.reload_services(["FOO"]) == []
+    return repo
+
+
+@pytest.mark.parametrize("busy", [set(), {"FOO"}])
+def test_refresh_does_not_reload_unchanged_tags_after_another_service_changes(live_repo, monkeypatch, busy):
+    original = services.MODULES["FOO"]
+    (live_repo / "BAR").mkdir()
+    (live_repo / "BAR" / "__init__.py").write_text("class BAR: pass\n")
     monkeypatch.setattr(services, "head", lambda dest: "new-head")
-    monkeypatch.setattr(services, "LOADED_COMMITS", {"FOO": "old-head"})
+    monkeypatch.setitem(services.LOADED_COMMITS, "FOO", "old-head")
+    changes = ["~BAR"]
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (live_repo, changes))
 
-    write_service(service_dir, 2)
-
-    assert services.refresh_and_reload() == [
-        {
-            "spec": "github.com/owner/repo",
-            "updated": True,
-            "changes": [],
-            "deferred": [],
-            "load_errors": [],
-            "folder_errors": [],
-        }
-    ]
-    assert services.MODULES["FOO"].VERSION == 2
+    for _ in range(2):
+        [result] = services.refresh_and_reload(busy)
+        assert services.MODULES["FOO"] is original
+        assert result["deferred"] == []
+        assert "BAR" in services.MODULES
+        changes.clear()
 
 
-def test_refresh_retries_a_folder_skipped_service_without_a_git_change(service_dir: Path, monkeypatch):
-    (service_dir / ".git").mkdir()
-    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, ["~FOO"]))
-    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: service_dir)
-    monkeypatch.setattr(services, "_clone_spec", lambda path: "owner/repo")
-    monkeypatch.setattr(services, "head", lambda dest: "same-head")
-    monkeypatch.setattr(services, "LOADED_COMMITS", {"FOO": "same-head"})
+@pytest.mark.parametrize("removed", [False, True])
+def test_refresh_retries_skipped_changes_after_folder_inspection_recovers(live_repo, monkeypatch, removed):
+    if removed:
+        shutil.rmtree(live_repo / "FOO")
+    else:
+        write_service(live_repo, 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(services, "refresh_repo", lambda spec: (live_repo, ["-FOO" if removed else "~FOO"]))
+        deny_stat(patch, live_repo)
+        patch.setattr(services, "service_tags", lambda path: path.stat())
+        [failed] = services.refresh_and_reload()
+        assert failed["folder_errors"]
+        assert services.MODULES["FOO"].VERSION == 1
 
-    (service_dir / "FOO" / "__init__.py").write_text("raise PermissionError(13, 'Permission denied', __file__)\n")
-    [failed] = services.refresh_and_reload()
-    assert failed["folder_errors"]
-    assert services.MODULES["FOO"].VERSION == 1
-
-    write_service(service_dir, 2)
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, []))
     [recovered] = services.refresh_and_reload()
-
     assert recovered["changes"] == []
+    if removed:
+        assert "FOO" not in services.MODULES
+    else:
+        assert services.MODULES["FOO"].VERSION == 2
+    assert services.refresh_and_reload(busy={"FOO"})[0]["deferred"] == []
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_refresh_retries_a_folder_skipped_service_without_a_git_change(live_repo, monkeypatch, pending):
+    init = live_repo / "FOO" / "__init__.py"
+    init.write_text("raise PermissionError(13, 'Permission denied', __file__)\n")
+    (live_repo / "BAR").mkdir()
+    (live_repo / "BAR" / "__init__.py").write_text("class BAR: pass\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(services, "refresh_repo", lambda spec: (live_repo, ["~FOO", "+BAR"]))
+        [failed] = services.refresh_and_reload()
+    assert failed["load_errors"] == []
+    assert failed["folder_errors"] and str(init) not in failed["folder_errors"][0]
+    assert "BAR" in services.MODULES and services.MODULES["FOO"].VERSION == 1
+    assert failed["folder_error_tags"] == ["FOO"]
+
+    write_service(live_repo, 2)
+    [recovered] = services.refresh_and_reload(busy={"FOO"} if pending else set())
+    assert recovered["changes"] == []
+    if pending:
+        assert recovered["deferred"] == ["FOO"]
+        assert services.apply_pending() == ["FOO"]
     assert services.MODULES["FOO"].VERSION == 2
-    assert ("owner/repo", "FOO") not in getattr(services, "FOLDER_ERROR_RETRIES", set())
+    assert services.refresh_and_reload(busy={"FOO"})[0]["deferred"] == []
 
 
-def test_refresh_retries_a_removed_folder_skipped_service_without_a_git_change(service_dir: Path, monkeypatch):
-    (service_dir / ".git").mkdir()
-    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, []))
-    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: service_dir)
-    monkeypatch.setattr(services, "_clone_spec", lambda path: "owner/repo")
-    monkeypatch.setattr(services, "head", lambda dest: "same-head")
-    monkeypatch.setattr(services, "LOADED_COMMITS", {"FOO": "same-head"})
-
-    (service_dir / "FOO" / "__init__.py").write_text("raise PermissionError(13, 'Permission denied', __file__)\n")
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, ["-FOO"]))
-    [failed] = services.refresh_and_reload()
-    assert failed["folder_errors"]
-    assert services.MODULES["FOO"].VERSION == 1
-
-    shutil.rmtree(service_dir / "FOO")
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (service_dir, []))
-    [recovered] = services.refresh_and_reload()
-
-    assert recovered["changes"] == []
-    assert "FOO" not in services.MODULES
-    assert ("owner/repo", "FOO") not in getattr(services, "FOLDER_ERROR_RETRIES", set())
-
-
-def test_refresh_keeps_a_missing_plugin_resource_as_a_load_error(tmp_path, monkeypatch):
-    repo = tmp_path / "services_repos" / "github.com__owner__repo"
-    init = repo / "FOO" / "__init__.py"
-    init.parent.mkdir(parents=True)
-    init.write_text("from pathlib import Path\nPath(__file__).with_name('plugin-resource.json').read_text()\n")
-    (repo / ".git").mkdir()
-    monkeypatch.setattr(config.directories, "data", tmp_path)
-    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (repo, ["~FOO"]))
-    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: repo)
-    monkeypatch.setattr(services, "MODULES", {"FOO": object})
-    monkeypatch.setattr(services, "SERVICES", [init])
-
-    [result] = services.refresh_and_reload()
-
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from pathlib import Path\nPath(__file__).with_name('plugin-resource.json').read_text()",
+        "raise PermissionError(13, 'Permission denied', '/etc/plugin-resource.json')",
+        "raise ImportError('plugin failed')",
+    ],
+)
+def test_refresh_does_not_retry_unrelated_import_failures(live_repo, monkeypatch, code):
+    (live_repo / "FOO" / "__init__.py").write_text(code + "\n")
+    monkeypatch.setattr(services, "head", lambda dest: "new-head")
+    monkeypatch.setitem(services.LOADED_COMMITS, "FOO", "old-head")
+    with monkeypatch.context() as patch:
+        patch.setattr(services, "refresh_repo", lambda spec: (live_repo, ["~FOO"]))
+        [result] = services.refresh_and_reload()
     assert result["folder_errors"] == []
-    assert result["load_errors"] and result["load_errors"][0].startswith("FOO: ")
+    assert result["load_errors"][0].startswith("FOO: ")
+    assert services.MODULES["FOO"].VERSION == 1
+    assert services.refresh_and_reload()[0]["load_errors"] == []
 
 
-def test_refresh_reports_a_repo_import_permission_error_as_a_folder_error(tmp_path, monkeypatch):
-    repo = tmp_path / "services_repos" / "github.com__owner__repo"
-    init = repo / "FOO" / "__init__.py"
-    init.parent.mkdir(parents=True)
-    raw_path = str(init)
-    init.write_text(f"raise PermissionError({errno.EACCES}, 'Permission denied', {raw_path!r})\n")
-    (repo / ".git").mkdir()
-    monkeypatch.setattr(config.directories, "data", tmp_path)
-    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (repo, ["~FOO"]))
-    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: repo)
-    monkeypatch.setattr(services, "MODULES", {"FOO": object})
-    monkeypatch.setattr(services, "SERVICES", [init])
+def test_refresh_reports_an_earlier_repo_that_fails_during_later_discovery(live_repo, monkeypatch):
+    other = live_repo.parent / "github.com__owner__other"
+    (other / "BAR").mkdir(parents=True)
+    (other / "BAR" / "__init__.py").write_text("class BAR: pass\n")
+    config.directories.services = ["owner/repo", "owner/other"]
 
-    [result] = services.refresh_and_reload()
+    def refresh(spec):
+        if spec == "owner/repo":
+            return live_repo, []
+        deny_stat(monkeypatch, live_repo)
+        return other, ["+BAR"]
 
-    assert result["load_errors"] == []
-    assert result["folder_errors"] and raw_path not in result["folder_errors"][0]
+    monkeypatch.setattr(services, "refresh_repo", refresh)
+    monkeypatch.setattr(
+        services, "resolve_service_repo", lambda spec, **kw: other if spec == "owner/other" else live_repo
+    )
+    first, second = services.refresh_and_reload()
+    assert first["folder_errors"] and second["folder_errors"] == []
+    assert services.MODULES["FOO"].VERSION == 1 and "BAR" in services.MODULES
 
 
 def test_reload_rechecks_service_folders_after_staging_before_apply(service_dir, reload_with_accounts, monkeypatch):

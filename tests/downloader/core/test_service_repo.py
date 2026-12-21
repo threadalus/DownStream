@@ -42,7 +42,10 @@ def test_is_repo_spec_existing_path_wins(tmp_path):
     assert service_repo.is_repo_spec(str(local)) is False
 
 
-def test_is_repo_spec_treats_an_inaccessible_shorthand_path_as_a_repo(monkeypatch):
+def test_is_repo_spec_keeps_a_configured_repo_when_the_relative_path_probe_fails(monkeypatch):
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
     real_stat = Path.stat
 
     def deny(path, *args, **kwargs):
