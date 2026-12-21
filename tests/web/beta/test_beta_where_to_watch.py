@@ -164,6 +164,22 @@ def test_availability_loads_lists_services_refreshes_and_recovers_from_errors(do
     expect(avail.get_by_role("button", name="Refresh Stan")).to_be_enabled()
 
 
+def test_availability_hides_unmatched_suggestions_and_empty_listings(downstream, tmp_path, screen):
+    server = _seed_fbi_install(downstream, tmp_path)
+    server.downloader.search_results["PMTP"][0]["title"] = "The Long Field Aftershow"
+    server.downloader.titles_by_source[("ATVP", URLS["ATVP"])] = []
+    binge = server.downloader.search_results["BINGE"]
+    binge.append({**binge[0], "url": URLS["BINGE"] + "-remake"})
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/series/900002")
+    available = avail_region(screen)
+    available.get_by_role("button", name="Start Managing").click()
+    expect(series_action(screen, "Stop Managing")).to_be_visible()
+    screen.keyboard.press("Escape")
+    expect(available.get_by_role("region", name="Binge")).to_contain_text("Needs Confirmation")
+    expect(available.get_by_role("heading", level=3)).to_have_text(["Binge", "Stan"])
+
+
 def test_availability_shows_needs_auth_error_and_empty_states(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     server.log_in(screen)
