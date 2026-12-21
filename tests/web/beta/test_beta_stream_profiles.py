@@ -543,6 +543,17 @@ def test_explicit_legacy_review_expires_when_tracks_change_and_cannot_approve_an
     assert [job["service"] for job in jobs_for(server, "S01E01")] == ["DSNP"]
 
 
+def test_unscored_upgrade_scan_skips_the_off_listing(downstream, tmp_path, page):
+    from beta_harness import upgrades
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    server.web.UPGRADE_PAUSE = 0
+    assert server.web.scan_upgrades({900001})
+    result = upgrades(server, page)
+    assert result["scan"]["done"] == 2
+    assert result["items"] == []
+
+
 def test_unscored_hls_review_survives_url_renewal(downstream, tmp_path, page):
     from downstream.downloader.core.manifests.hls import HLS
     from downstream.downloader.core.wire import serialize_tracks
