@@ -226,12 +226,13 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   const missingQuery = useQuery({
     queryKey: ['search', 'missing'],
     queryFn: () => runtime.http.request<{ items: unknown[]; incomplete?: boolean }>('/api/missing'),
+    refetchOnWindowFocus: false,
   });
   const missingData = missingQuery.isFetchedAfterMount ? missingQuery.data : undefined;
   const problems = [
     moviesQuery.error?.message,
     calendarQuery.error?.message,
-    missingQuery.error?.message,
+    missingQuery.isFetchedAfterMount && missingQuery.error?.message,
     missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.',
   ].filter(Boolean);
 
@@ -551,7 +552,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
 
       {problems.length > 0 ? (
         <div className="gs-sec-h" role="status">
-          Results are incomplete. {problems.join(' ')}
+          Results are incomplete. {[...new Set(problems)].join(' ')}
         </div>
       ) : null}
       <div
