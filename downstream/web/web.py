@@ -976,7 +976,8 @@ def sonarr_series(coordinator: JobCoordinator | None = None) -> list[dict]:
         previous, entries = cached
         if len(previous) == len(raw) and all(a is b for a, b in zip(previous, raw)):
             return entries
-    entries = sorted((series_entry(s) for s in raw), key=lambda s: s["title"].lower())
+    entries = [{**series_entry(s), "episodeCoverage": _episode_coverage(s)} for s in raw]
+    entries.sort(key=lambda s: s["title"].lower())
     if series_entry is _SERIES_ENTRY_IMPL:
         coord._series_entries = (raw, entries)
     return entries
@@ -1060,9 +1061,26 @@ def utc_iso(at: datetime) -> str:
 
 def _has_release(show: dict) -> bool:
     try:
-        return sources.managed(show) and bool(sonarr_sync.release_time(show) or sonarr_sync.release_day(show) < 0)
+        return sources.managed(show) and bool(sonarr_sync.release_day(show) < 0 or sonarr_sync.release_time(show))
     except (ValueError, TypeError, AttributeError):
         return False
+
+
+def _episode_coverage(series: dict) -> str | None:
+    if series.get("nextAiring") or not _has_no_missing_episodes(series):
+        return None
+    stats = series["statistics"]
+    total = stats.get("totalEpisodeCount")
+    if total is None:
+        return "aired"
+    return "all" if isinstance(total, int) and total <= stats["episodeFileCount"] else None
+
+
+def _release_inventory_complete(series: dict, show: dict) -> bool:
+    coverage = series["episodeCoverage"] if "episodeCoverage" in series else _episode_coverage(series)
+    if coverage == "aired":
+        return not show.get("broadcast") and sonarr_sync.release_day(show) >= 0
+    return coverage == "all"
 
 
 def _release_settings(config: dict) -> dict:
@@ -1102,12 +1120,16 @@ def broadcast_next(
             show = shows.get(tvdb)
             if not show or not _has_release(show):
                 continue
-            eps = sonarr_sync.series_episodes(entry["id"], target=target)
+            if _release_inventory_complete(entry, show):
+                continue
+            eps = sonarr_sync.series_episodes(
+                entry["id"], target=target, revision=entry.get("episodeVersion") or episode_cache.version(entry)
+            )
             rows = _episode_releases(show, eps)
             if rows is None:
                 continue
             missing = 0
-            upcoming: dict[datetime, int] = {}
+            upcoming: dict[datetime, dict] = {}
             next_airing = next_release = None
             for ep in rows:
                 if not ep.get("monitored", True) or not ep.get("airDateUtc"):
@@ -1117,14 +1139,15 @@ def broadcast_next(
                 if at <= now:
                     missing += needs_file
                     continue
-                upcoming[at] = upcoming.get(at, 0) + needs_file
+                slot = upcoming.setdefault(at, {"episodeId": ep["id"], "newMissing": 0})
+                slot["newMissing"] += needs_file
                 if next_release is None or at < next_release:
                     next_release = at
                     next_airing = utc_iso(sonarr_sync.parse_time(ep["airDateUtc"]))
             out[tvdb] = {
                 "nextAiring": next_airing,
                 "nextRelease": utc_iso(next_release) if next_release else None,
-                "upcomingReleases": [{"at": utc_iso(at), "newMissing": upcoming[at]} for at in sorted(upcoming)],
+                "upcomingReleases": [{"at": utc_iso(at), **upcoming[at]} for at in sorted(upcoming)],
                 "missing": missing,
             }
     return out
@@ -1322,7 +1345,11 @@ def _tv_catalogue(coord):
             {**row, **{field: artwork.local_url(row.get(field), art) for field in ("poster", "fanart", "clearlogo")}}
             for row in series
         ]
-        versions = {str(row["id"]): row.pop("episodeVersion", None) for row in rows if row.get("id") is not None}
+        versions = {}
+        for row in rows:
+            row.pop("episodeCoverage", None)
+            if row.get("id") is not None:
+                versions[str(row["id"])] = row.pop("episodeVersion", None)
         return {
             "series": rows,
             "art": art,
@@ -14147,9 +14174,12 @@ def missing_of_managed(
         if tvdb not in managed or not series.get("monitored", True):
             continue
         show = managed[tvdb]
-        timed = _has_release(show)
-        if timed:
-            eps = sonarr_sync.series_episodes(series["id"], target=target, coordinator=coord)
+        if _has_release(show):
+            if _release_inventory_complete(series, show):
+                continue
+            eps = sonarr_sync.series_episodes(
+                series["id"], target=target, coordinator=coord, revision=episode_cache.version(series)
+            )
             eps = on_coordinator(coord, _episode_releases, show, eps) or eps
         elif _has_no_missing_episodes(series):
             continue

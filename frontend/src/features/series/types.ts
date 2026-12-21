@@ -129,7 +129,7 @@ export interface SeriesItem {
   diskHeights?: number[];
   nextAiring?: string | null;
   nextRelease?: string | null;
-  upcomingReleases?: { at: string; newMissing: number }[];
+  upcomingReleases?: { at: string; episodeId: number; newMissing: number }[];
   missing?: number;
   monitored?: boolean;
   order?: string;

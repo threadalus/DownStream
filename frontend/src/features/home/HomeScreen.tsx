@@ -123,8 +123,22 @@ export function HomeScreen() {
     };
   }, [peekReturnAnchor, consumeReturnAnchor]);
 
+  const catalogueMissingCount = useMemo(() => {
+    if (!state) {
+      return 0;
+    }
+    return state.series.reduce((sum, s) => {
+      const managed = isManaged(state.config.series?.[String(s.tvdbId)]);
+      if (!managed || unmonitored(s)) {
+        return sum;
+      }
+      return sum + (s.missing ?? 0);
+    }, 0);
+  }, [state]);
+
   const missingQuery = useQuery<MissingPayload>({
-    queryKey: ['home', 'missing'],
+    queryKey: ['home', 'missing', catalogueMissingCount],
+    enabled: Boolean(state),
     queryFn: () => runtime.http.request<MissingPayload>('/api/missing'),
     staleTime: 30_000,
     retry: false,
@@ -171,8 +185,17 @@ export function HomeScreen() {
   const nextFeatureTvdb = feature?.kind === 'next' ? feature.series.tvdbId : null;
   const nextFeatureSeries = feature?.kind === 'next' ? feature.series : null;
 
+  const nextEpisodeId = nextFeatureSeries?.upcomingReleases?.find(
+    (slot) => slot.at === nextFeatureSeries.nextRelease,
+  )?.episodeId;
   const nextEpisodeQuery = useQuery<SeriesEpisode | null>({
-    queryKey: ['home', 'next-ep', nextFeatureTvdb, nextFeatureSeries && nextReleaseMs(nextFeatureSeries)],
+    queryKey: [
+      'home',
+      'next-ep',
+      nextFeatureTvdb,
+      nextEpisodeId,
+      nextFeatureSeries && nextReleaseMs(nextFeatureSeries),
+    ],
     queryFn: async () => {
       if (!state || !nextFeatureSeries || nextFeatureTvdb === null) {
         return null;
@@ -188,21 +211,8 @@ export function HomeScreen() {
     retry: false,
   });
 
-  const fallbackMissingSum = useMemo(() => {
-    if (!state) {
-      return 0;
-    }
-    return state.series.reduce((sum, s) => {
-      const managed = isManaged(state.config.series?.[String(s.tvdbId)]);
-      if (!managed || unmonitored(s)) {
-        return sum;
-      }
-      return sum + (s.missing ?? 0);
-    }, 0);
-  }, [state]);
-
   const missingCount =
-    missingQuery.data?.items !== undefined ? missingQuery.data.items.length : fallbackMissingSum;
+    missingQuery.data?.items !== undefined ? missingQuery.data.items.length : catalogueMissingCount;
   const upgradesCount = upgradesQuery.data?.items?.length ?? 0;
   const cdmSummary = useMemo(() => summarizeCdms(cdmQuery.data?.devices), [cdmQuery.data]);
 

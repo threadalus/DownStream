@@ -1481,14 +1481,20 @@ def test_home_catch_up_count_advances_at_a_delayed_release(downstream, tmp_path,
             return now.astimezone(tz)
 
     monkeypatch.setattr(server.web, "datetime", Clock)
-    page.clock.install(time=before)
+    requests = []
+    page.on("request", lambda request: request.url.endswith("/api/missing") and requests.append(request.url))
+    page.clock.install(time=before - timedelta(minutes=1))
     page.goto(server.url)
     count = page.locator('a[href="#/downloads/catchup"] .num')
     expect(count).to_have_text("1")
     expect(page.locator("[data-home-hero]")).to_contain_text("S01E04")
+    page.clock.fast_forward("01:00")
+    expect(count).to_have_text("1")
+    assert len(requests) == 1
     now = before + timedelta(minutes=2, seconds=13)
-    page.clock.fast_forward("02:13")
-    items = page.request.get(f"{server.url}/api/missing").json()["items"]
+    with page.expect_response("**/api/missing") as response:
+        page.clock.fast_forward("02:13")
+    items = response.value.json()["items"]
     assert [ep["episodeId"] for ep in items] == [1003, 1004]
     expect(count).to_have_text("2")
 

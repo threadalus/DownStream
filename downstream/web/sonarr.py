@@ -362,6 +362,7 @@ class _EpisodesCacheEntry:
     turn: int
     fetched_at: float
     episodes: list[dict[str, Any]]
+    revision: str | None
 
 
 class SonarrEpisodesCache:
@@ -391,6 +392,7 @@ class SonarrEpisodesCache:
         *,
         max_age: float,
         target_resolver: Callable[[], SonarrTarget],
+        revision: str | None = None,
     ) -> list[dict[str, Any]]:
         """``target``'s episodes of the series, fetched when none under ``max_age`` seconds old are kept."""
         with self._lock:
@@ -398,6 +400,7 @@ class SonarrEpisodesCache:
             if (
                 entry is not None
                 and entry.connection == target.connection_key
+                and (revision is None or revision == entry.revision)
                 and time.monotonic() - entry.fetched_at < max_age
             ):
                 return entry.episodes
@@ -409,7 +412,11 @@ class SonarrEpisodesCache:
             entry = self._entries.get(series_id)
             if configured and turn > self._cleared and (entry is None or turn > entry.turn):
                 self._entries[series_id] = _EpisodesCacheEntry(
-                    connection=target.connection_key, turn=turn, fetched_at=time.monotonic(), episodes=episodes
+                    connection=target.connection_key,
+                    turn=turn,
+                    fetched_at=time.monotonic(),
+                    episodes=episodes,
+                    revision=revision,
                 )
         return episodes
 

@@ -4976,6 +4976,7 @@ def series_episodes(
     target: SonarrTarget | None = None,
     *,
     coordinator: JobCoordinator | None = None,
+    revision: str | None = None,
 ) -> list[dict]:
     """A Sonarr series' episodes, kept 5 minutes (fresh: asked again), from `target`, else the configured Sonarr."""
     coord = current_coordinator(coordinator)
@@ -4986,6 +4987,7 @@ def series_episodes(
         lambda: _sonarr_client(coord).episodes(asked, series_id=series_id),
         max_age=0 if fresh else BROADCAST_KEEP,
         target_resolver=coord.sonarr_target,
+        revision=revision,
     )
 
 
