@@ -79,6 +79,8 @@ describe('the snapshot for a Settings write', () => {
     ['clear the saved route on the hub', clear, routed, route],
     ['clear the saved route in Connections', clear, routed, route],
     ['clear the route from Maintenance', edit(original, history, clear.routes), routed, route],
+    ['choose a worker after clearing its route', edit(route, history, { ATVP: 'us' }),
+      { sent: edit(route, {}, clear.routes), saved: original }, original],
     ['another tab changed Sync Every', edit(original, sync), concurrent, original],
     ['another tab changed Sync Every with a second Late Warning edit', edit(original, { ...typed, ...sync }), concurrent, original],
     ['another worker was chosen elsewhere', edit(original, {}, { ATVP: 'eu' }),

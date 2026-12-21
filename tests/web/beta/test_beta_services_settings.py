@@ -1247,6 +1247,24 @@ def test_reopened_section_warns_about_a_moved_worker_route(downstream, tmp_path,
     expect(main.get_by_role("region", name="Service Routing")).to_contain_text("Changed elsewhere since you typed this")
 
 
+def test_reopened_section_warns_when_another_client_undoes_a_saved_route(downstream, tmp_path, page: Page):
+    server, route = worker_settings(downstream, tmp_path, page)
+    held = hold_saves(page)
+    route.select_option("west")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    route.select_option("north")
+    open_settings_link(page, "Settings")
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["service_defaults"]["ATVP"]["worker"] == "west"
+    assert save_config(page, server.url, {"service_defaults": {"ATVP": {"worker": "east"}}}).ok
+    open_settings_link(page, "Connections")
+    expect(route).to_have_value("north")
+    routing = page.get_by_role("region", name="Service Routing")
+    expect(on_screen(routing, "Changed elsewhere since you typed this")).to_be_visible()
+
+
 @pytest.mark.parametrize("edit_again", [False, True])
 def test_independent_maintenance_save_preserves_failed_automation(downstream, tmp_path, page: Page, edit_again):
     server = visit(downstream, tmp_path, page, "settings/automation")
