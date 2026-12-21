@@ -9874,7 +9874,7 @@ def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
     """
     if dst.is_symlink() or not dst.is_file():
         return False
-    if entry["had_original"] and not any(p.is_file() for p in backups):
+    if entry["had_original"] and not entry.get("done") and not any(p.is_file() for p in backups):
         return False
     st = dst.stat()
     return (
@@ -9884,13 +9884,19 @@ def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
     )
 
 
-def _settle_publish_journal(staging: Path, coord: JobCoordinator) -> list[str] | None:
-    """Finish or undo a publish that a kill left part done, so the destination never keeps a partial set.
+def _record_published(journal: Path, entries: list[dict]) -> None:
+    _flush_publish(_journal_paths(entries))
+    _write_journal(journal, [dict(entry, done=True) for entry in entries])
+    for entry in entries:
+        for backup in entry["backups"]:
+            with contextlib.suppress(OSError):
+                Path(backup).unlink(missing_ok=True)
 
-    A publish whose every file reached its destination is kept, and its destinations are returned. Any other is
-    moved back into staging, the originals it replaced are restored, and ``[]`` is returned. ``None`` means an
-    entry could not be restored: keep the journal, staging and the backups.
-    """
+
+def _settle_publish_journal(
+    staging: Path, coord: JobCoordinator, *, action: Literal["resume", "probe", "discard"] = "resume"
+) -> list[str] | None:
+    """Return the published paths, [] for an incomplete publish, or None if recovery must wait."""
     staging = staging.resolve()
     journal = _publish_journal_path(staging, coord)
     raw = read_json(journal, [], strict=True, invalid_raises=True)
@@ -9915,14 +9921,31 @@ def _settle_publish_journal(staging: Path, coord: JobCoordinator) -> list[str] |
             stack.enter_context(_publish_lock(lock_dir))
         if read_json(journal, [], strict=True, invalid_raises=True) != raw:
             return None  # settled or rewritten while this waited for the locks: act on nothing stale
-        if all(not src.exists() and _published_by_journal(item, dst, backups) for item, src, dst, backups in entries):
-            _flush_publish(_journal_paths(raw))
-            _drop_journal(journal, raw)
-            for *_, backups in entries:
-                for backup in backups:
-                    with contextlib.suppress(OSError):
-                        backup.unlink(missing_ok=True)
+        done = all(item.get("done") for item in raw)
+        if done or all(
+            not src.exists() and _published_by_journal(item, dst, backups) for item, src, dst, backups in entries
+        ):
+            if action == "discard":
+                if not done:
+                    _flush_publish(_journal_paths(raw))
+                _drop_journal(journal, raw)
+                for *_, backups in entries:
+                    for backup in backups:
+                        with contextlib.suppress(OSError):
+                            backup.unlink(missing_ok=True)
+            elif action == "resume":
+                if not done:
+                    _record_published(journal, raw)
+                else:
+                    for item, _, dst, backups in entries:
+                        if not _published_by_journal(item, dst, backups):
+                            raise JobFailed(
+                                f"DownStream could not find the published copy of {no_credentials(dst.name)}. "
+                                "Check the download folder and try again."
+                            )
             return [str(dst) for _, _, dst, _ in entries]
+        if action == "probe":
+            return []
         restored = True
         for item, src, dst, backups in reversed(entries):
             try:
@@ -9968,40 +9991,107 @@ def _taken_over(run: EpisodeRun) -> bool:
 def _discard_staging(staging: Path, coord: JobCoordinator) -> bool:
     """Delete a run's staging folder, first settling any interrupted publish; keep it, and say so, when that fails."""
     with contextlib.suppress(OSError):
-        if _settle_publish_journal(staging, coord) is not None:
+        if _settle_publish_journal(staging, coord, action="discard") is not None:
             shutil.rmtree(staging, ignore_errors=True)
             return True
     return False
 
 
-def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: JobCoordinator | None = None) -> None:
-    """At startup, settle each interrupted publish whose attempt will not resume (a worker that forgot it, say).
+def completed_publish_staging(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> Path | None:
+    """Find a finished publish for this attempt even if the worker has forgotten it."""
+    if not child.attempt_job_id:
+        return None
+    for journal in (coord.runs_dir() / "publish-journals").glob("*.json"):
+        if journal.stem in coord.active_runs:
+            continue
+        card = read_run_card(journal.stem, coordinator=coord, strict=True)
+        if card and (card.get("batch"), card.get("childId"), card.get("job_id")) == (
+            batch,
+            child.id,
+            child.attempt_job_id,
+        ):
+            staging = _staging_root(coord) / journal.stem
+            if _settle_publish_journal(staging, coord, action="probe"):
+                return staging
+    return None
 
-    A live attempt's resumed run settles its own journal when it publishes again.
-    """
+
+def settle_publish_journals(
+    records: Iterable[jobs.DownstreamJob] | None,
+    coordinator: JobCoordinator | None = None,
+    *,
+    destinations: set[Path] | None = None,
+) -> set[Path]:
+    """Settle abandoned publishes and return the names still held by live attempts."""
     coord = current_coordinator(coordinator)
-    live = {
-        (job.id, child.id)
-        for job in records
-        if job.state in jobs.ACTIVE_JOB_STATES
+    journals = sorted((coord.runs_dir() / "publish-journals").glob("*.json"))
+    reserved: set[Path] = set()
+    if not journals:
+        return reserved
+    children = {
+        (job.id, child.id): child
+        for job in (records if records is not None else coord.job_store().load())
         for child in job.children
-        if child.attempt_job_id
+        if job.state in jobs.ACTIVE_JOB_STATES or child.state == "completed"
     }
-    runs_dir = coord.runs_dir()
-    journals_dir = runs_dir / "publish-journals"
-    if not journals_dir.is_dir():
-        return
-    for journal in sorted(journals_dir.glob("*.json")):
+    live = {key: child.attempt_job_id for key, child in children.items() if child.attempt_job_id}
+    for journal in journals:
+        claimed: dict[Path, Path] = {}
+        if destinations is not None:
+            try:
+                entries = read_json(journal, [], strict=True, invalid_raises=True)
+                claimed = {Path(entry["dst"]): Path(entry["src"]) for entry in entries}
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise JobFailed(
+                    f"DownStream could not read {journal.name}. Check the runs folder and try again."
+                ) from exc
         try:
             card = read_run_card(journal.stem, coordinator=coord, strict=True)
         except OSError:
+            reserved.update(claimed)
             continue
-        if card is None:
-            if live:
+        owner = (card.get("batch"), card.get("childId")) if card else None
+        attempt = live.get(owner)
+        if (
+            (destinations is not None and journal.stem in coord.active_runs)
+            or (card is None and live)
+            or (
+                attempt
+                and card
+                and (card.get("job_id") == attempt or (not card.get("job_id") and not card.get("outcome")))
+            )
+        ):
+            reserved.update(claimed)
+            continue
+        staging = _staging_root(coord) / journal.stem
+        if destinations is not None:
+            for dst, src in claimed.items():
+                if dst in destinations or dst.with_name(src.name) in destinations:
+                    if not _discard_staging(staging, coord) and journal.exists():
+                        raise JobFailed(
+                            f"DownStream could not recover {no_credentials(dst.name)} from an earlier download. "
+                            "Check the download folder and free space, then try again."
+                        )
+                    break
+            continue
+        child = children.get(owner)
+        if (
+            card
+            and not card.get("outcome")
+            and child
+            and child.state == "completed"
+            and child.attempt_history
+            and child.attempt_history[-1] == card.get("job_id")
+        ):
+            try:
+                if published := _settle_publish_journal(staging, coord):
+                    card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
+                    card.pop("staging_dir", None)
+                    write_run_card(journal.stem, card, coordinator=coord)
+            except (JobFailed, OSError):
                 continue
-        elif (card.get("batch"), card.get("childId")) in live:
-            continue
-        _discard_staging(_staging_root(coord) / journal.stem, coord)
+        _discard_staging(staging, coord)
+    return reserved
 
 
 def _publish_staged_direct_outputs(
@@ -10091,6 +10181,7 @@ def _publish_staged_direct_outputs(
     target_dir = jobs.direct_output_path(str(out), downloads_root)
     target_dir.mkdir(parents=True, exist_ok=True)
     target_resolved = target_dir.resolve()
+    reserved = settle_publish_journals(None, coord, destinations={target_resolved / rel for rel in seen_rel})
 
     lock_dirs = sorted(
         {
@@ -10106,7 +10197,7 @@ def _publish_staged_direct_outputs(
         target_dir = jobs.direct_output_path(str(out), downloads_root)
         planned: list[tuple[Path, Path, Path]] = []
         # Destination -> the staged file that will be written there.
-        claimed_dsts: dict[Path, Path] = {}
+        claimed_dsts: dict[Path, Path | None] = dict.fromkeys(reserved)
         skipped_count = 0
         # A sidecar or standalone track named after a video (movie.en.srt) goes with the number keep_both gives it.
         videos = [rel for rel, _, is_video in staged_entries if is_video]
@@ -10132,6 +10223,11 @@ def _publish_staged_direct_outputs(
                 raise JobFailed(f"Destination path is a directory: {dst.name}")
             # Under keep_both a video and its companions are numbered together when any of their names is taken.
             group = [dst, *(dst.with_name(dst.stem + t) for t in tails)] if effective_policy == "keep_both" else [dst]
+            if dst in reserved and effective_policy != "keep_both":
+                raise JobFailed(
+                    f"DownStream is still publishing {no_credentials(dst.name)}. "
+                    "Wait for the other download to finish, then try again."
+                )
             if any(p.exists() or p.is_symlink() or claimed_dsts.get(p, rel_path) != rel_path for p in group):
                 if effective_policy == "skip":
                     skipped_count += 1
@@ -10193,8 +10289,7 @@ def _publish_staged_direct_outputs(
                     backups.append((dst, backup))
                 moved.append((src, dst))  # first: a cross-device copy can land and then fail to remove its source
                 _move_with_exdev_fallback(src, dst, lambda copy, entry=entry: note_copy(entry, copy))
-            _flush_publish(_journal_paths(entries))
-            _drop_journal(journal, entries)
+            _record_published(journal, entries)
         except (OSError, jobs.AttemptConflict) as exc:
             undone = True
             for src, dst in reversed(moved):
@@ -10217,9 +10312,6 @@ def _publish_staged_direct_outputs(
             if isinstance(exc, jobs.AttemptConflict):
                 raise
             raise JobFailed(f"Failed to publish download atomically: {no_credentials(exc)}") from exc
-        for _, backup in backups:
-            with contextlib.suppress(OSError):
-                backup.unlink(missing_ok=True)
     return "downloaded", [str(dst) for _, _, dst in planned]
 
 
@@ -10311,46 +10403,42 @@ def _submit_direct(
         return run_job_retrying(payload, run)
 
     try:
-        try:
-            files = download(dl)
-        except (JobFailed, EngineError) as error:
-            if not _take_listed_fallback(run, error, staging):
-                raise
-            files = download(effective["listed_fallback"])
-        effective_no_mux = no_mux or bool(run.card.get("effective_no_mux"))
-        active_job_id = str(run.card.get("job_id") or "")
-        if files and (_staging_has_files(staging) or is_remote_worker):
-            outcome, _ = _publish_staged_direct_outputs(
-                run,
-                staging,
-                out,
-                files,
-                remote,
-                require_video=require_video,
-                no_mux=effective_no_mux,
-                policy=existing_policy,
-            )
-            return outcome, "", ""
-        out_remote = (
-            seen_by_worker(backend_name, out, coord, allow_cached=True, job_id=active_job_id)
-            if (files or (run.card.get("skipped_files") or []))
-            else remote
+        files = download(dl)
+    except (JobFailed, EngineError) as error:
+        if not _take_listed_fallback(run, error, staging):
+            raise
+        files = download(effective["listed_fallback"])
+    effective_no_mux = no_mux or bool(run.card.get("effective_no_mux"))
+    active_job_id = str(run.card.get("job_id") or "")
+    if files and (_staging_has_files(staging) or is_remote_worker):
+        outcome, run.card["output_files"] = _publish_staged_direct_outputs(
+            run,
+            staging,
+            out,
+            files,
+            remote,
+            require_video=require_video,
+            no_mux=effective_no_mux,
+            policy=existing_policy,
         )
-        with _publish_lock(out):
-            run.verify_ownership()
-            return _direct_output_outcome(
-                files,
-                run.card.get("skipped_files") or [],
-                run.card.get("already_present") or [],
-                out,
-                out_remote,
-                require_video=require_video,
-                no_mux=effective_no_mux,
-                skipped_titles=run.card.get("skipped_titles") or [],
-            )
-    finally:
-        if not _has_unconfirmed_attempt(run) and not _taken_over(run) and _discard_staging(staging, coord):
-            run.card.pop("staging_dir", None)
+        return outcome, "", ""
+    out_remote = (
+        seen_by_worker(backend_name, out, coord, allow_cached=True, job_id=active_job_id)
+        if (files or (run.card.get("skipped_files") or []))
+        else remote
+    )
+    with _publish_lock(out):
+        run.verify_ownership()
+        return _direct_output_outcome(
+            files,
+            run.card.get("skipped_files") or [],
+            run.card.get("already_present") or [],
+            out,
+            out_remote,
+            require_video=require_video,
+            no_mux=effective_no_mux,
+            skipped_titles=run.card.get("skipped_titles") or [],
+        )
 
 
 def run_direct_child(
@@ -10364,6 +10452,19 @@ def run_direct_child(
         service = request.service
         assert service and request.title_id
         run = EpisodeRun({}, {"service": service}, "direct", batch=batch, direct_child=child, coordinator=coord)
+        staging: Path | None = None
+
+        def finish(outcome: str, cause: str = "", detail: str = "", *, auth_failed: bool = False) -> None:
+            folder = staging
+            if folder is None and run.card.get("staging_dir") == str(_staging_root(coord) / run.id):
+                folder = _staging_root(coord) / run.id
+            if outcome in ("downloaded", "kept"):
+                _delivered(coord, child)
+                run.card.pop("staging_dir", None)
+            run.finish(outcome, cause, detail, auth_failed=auth_failed)
+            if folder is not None and not _has_unconfirmed_attempt(run) and not _taken_over(run):
+                _discard_staging(folder, coord)
+
         try:
             dl = request.runtime_options()["options"]
             require_video = not (isinstance(dl, dict) and any(dl.get(flag) for flag in NON_VIDEO_FLAGS))
@@ -10371,6 +10472,19 @@ def run_direct_child(
             existing_backend = child.attempt_backend or (child.submission.backend if child.submission else "")
             run.card["backend"] = existing_backend
             if child.attempt_job_id or child.submission:
+                staging = completed_publish_staging(batch, child, coord)
+                if staging is not None:
+                    run.attempt_generation = child.attempt_generation
+                    run.card.update(job_id=child.attempt_job_id, attempt_generation=child.attempt_generation)
+                    run.verify_ownership()
+                    published = _settle_publish_journal(staging, coord)
+                    if not published:
+                        raise JobFailed(
+                            "DownStream could not recover the download. Check the download folder and try again."
+                        )
+                    run.card["output_files"] = published
+                    finish("downloaded")
+                    return
                 recovered = resume_durable_attempt(run, batch, child, existing_backend)
                 if recovered == "finished":
                     return
@@ -10379,7 +10493,6 @@ def run_direct_child(
                     active_backend = str(run.card.get("backend") or existing_backend)
                     active_job_id = str(run.card.get("job_id") or child.attempt_job_id or "")
                     output_files = run.card.get("output_files") or []
-                    staging: Path | None = None
                     if raw_staging := run.card.get("staging_dir"):
                         candidate = Path(str(raw_staging))
                         with contextlib.suppress(JobFailed):
@@ -10405,71 +10518,57 @@ def run_direct_child(
                         active_backend,
                         coord,
                     )
-                    try:
-                        if (
-                            staging is not None
-                            and output_files
-                            and (
-                                _staging_has_files(staging)
-                                or _publish_journal_path(staging, coord).exists()
-                                or not coord.is_builtin_backend(active_backend)
-                            )
-                        ):
-                            remote_staging = str(
-                                run.card.get("reported_output_dir")
-                                or seen_by_worker(
-                                    active_backend, staging, coord, allow_cached=True, job_id=active_job_id
-                                )
-                            )
-                            outcome, _ = _publish_staged_direct_outputs(
-                                run,
-                                staging,
-                                out,
-                                output_files,
-                                remote_staging,
-                                require_video=require_video,
-                                no_mux=no_mux or bool(run.card.get("effective_no_mux")),
-                                policy=existing_policy,
-                            )
-                            _delivered(coord, child)
-                            run.finish(outcome, "", "")
-                            return
-                        skipped_files = run.card.get("skipped_files") or []
-                        remote = (
-                            seen_by_worker(active_backend, out, coord, allow_cached=True, job_id=active_job_id)
-                            if (output_files or skipped_files)
-                            else str(out)
+                    if (
+                        staging is not None
+                        and output_files
+                        and (
+                            _staging_has_files(staging)
+                            or _publish_journal_path(staging, coord).exists()
+                            or not coord.is_builtin_backend(active_backend)
                         )
-                        with _publish_lock(out):
-                            run.verify_ownership()
-                            outcome, cause, detail = _direct_output_outcome(
-                                output_files,
-                                skipped_files,
-                                run.card.get("already_present") or [],
-                                out,
-                                remote,
-                                require_video=require_video,
-                                no_mux=no_mux or bool(run.card.get("effective_no_mux")),
-                                skipped_titles=run.card.get("skipped_titles") or [],
-                            )
-                        _delivered(coord, child)
-                        run.finish(outcome, cause, detail)
+                    ):
+                        remote_staging = str(
+                            run.card.get("reported_output_dir")
+                            or seen_by_worker(active_backend, staging, coord, allow_cached=True, job_id=active_job_id)
+                        )
+                        outcome, run.card["output_files"] = _publish_staged_direct_outputs(
+                            run,
+                            staging,
+                            out,
+                            output_files,
+                            remote_staging,
+                            require_video=require_video,
+                            no_mux=no_mux or bool(run.card.get("effective_no_mux")),
+                            policy=existing_policy,
+                        )
+                        finish(outcome)
                         return
-                    finally:
-                        if (
-                            staging is not None
-                            and not _has_unconfirmed_attempt(run)
-                            and not _taken_over(run)
-                            and _discard_staging(staging, coord)
-                        ):
-                            run.card.pop("staging_dir", None)
+                    skipped_files = run.card.get("skipped_files") or []
+                    remote = (
+                        seen_by_worker(active_backend, out, coord, allow_cached=True, job_id=active_job_id)
+                        if (output_files or skipped_files)
+                        else str(out)
+                    )
+                    with _publish_lock(out):
+                        run.verify_ownership()
+                        outcome, cause, detail = _direct_output_outcome(
+                            output_files,
+                            skipped_files,
+                            run.card.get("already_present") or [],
+                            out,
+                            remote,
+                            require_video=require_video,
+                            no_mux=no_mux or bool(run.card.get("effective_no_mux")),
+                            skipped_titles=run.card.get("skipped_titles") or [],
+                        )
+                    finish(outcome, cause, detail)
+                    return
             else:
                 out = _prepare_direct_output(run, request)
             outcome, cause, detail = _submit_direct(
                 run, request, child, out, require_video=require_video, no_mux=no_mux
             )
-            _delivered(coord, child)
-            run.finish(outcome, cause, detail)
+            finish(outcome, cause, detail)
         except jobs.AttemptConflict as error:
             run.finish("stale", no_credentials(error))
         except (JobFailed, OSError, EngineError, ValueError) as error:
@@ -10477,7 +10576,7 @@ def run_direct_child(
             run.failure_code = raw_code.value if hasattr(raw_code, "value") else str(raw_code)
             if getattr(error, "proxy_down", False):
                 run.failure_code = "INVALID_PROXY"
-            run.finish(
+            finish(
                 "stopped" if getattr(error, "status", "") == "cancelled" else "failed",
                 getattr(error, "cause", str(error)),
                 auth_failed=run.failure_code == "AUTH_FAILED",
