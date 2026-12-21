@@ -80,11 +80,11 @@ export function HomeScreen() {
   const runtime = useAppRuntime();
   const { state: rawState, svc, hasRadarr } = useAppState();
   const { saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor } = useNavigation();
-  const state = asAppState(rawState);
+  const nowMs = useReleaseClock();
+  const state = useMemo(() => asAppState(rawState, nowMs), [rawState, nowMs]);
   const cards = useLiveMergedRuns();
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const nowMs = useReleaseClock();
   const today = new Date(nowMs);
   const todayKey = localTodayIso(today);
   const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();

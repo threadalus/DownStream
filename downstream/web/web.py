@@ -1065,6 +1065,16 @@ def _has_release(show: dict) -> bool:
         return False
 
 
+def _release_settings(config: dict) -> dict:
+    zone = (config.get("settings") or {}).get("timezone")
+    fields = ("broadcast", "release_time", "release_day", "release_gap", "release_zone")
+    return {
+        tvdb: (zone, *(show.get(key) for key in fields))
+        for tvdb, show in (config.get("series") or {}).items()
+        if _has_release(show)
+    }
+
+
 def _episode_releases(show: dict, episodes: list[dict]) -> list[dict] | None:
     try:
         plan = sonarr_sync.ReleasePlan(show, episodes)
@@ -1097,20 +1107,24 @@ def broadcast_next(
             if rows is None:
                 continue
             missing = 0
+            upcoming: dict[datetime, int] = {}
             next_airing = next_release = None
             for ep in rows:
                 if not ep.get("monitored", True) or not ep.get("airDateUtc"):
                     continue
                 at = sonarr_sync.parse_time(ep["release"] or ep["airDateUtc"]).astimezone(timezone.utc)
+                needs_file = int(ep["seasonNumber"] > 0 and not ep.get("hasFile"))
                 if at <= now:
-                    if ep["seasonNumber"] > 0 and not ep.get("hasFile"):
-                        missing += 1
-                elif next_release is None or at < next_release:
+                    missing += needs_file
+                    continue
+                upcoming[at] = upcoming.get(at, 0) + needs_file
+                if next_release is None or at < next_release:
                     next_release = at
                     next_airing = utc_iso(sonarr_sync.parse_time(ep["airDateUtc"]))
             out[tvdb] = {
                 "nextAiring": next_airing,
                 "nextRelease": utc_iso(next_release) if next_release else None,
+                "upcomingReleases": [{"at": utc_iso(at), "newMissing": upcoming[at]} for at in sorted(upcoming)],
                 "missing": missing,
             }
     return out
@@ -1777,10 +1791,10 @@ async def save_config(request):
         request, coord
     )  # waited on first: a save from another tab meanwhile is read below
 
-    refresh_managed = False
+    refresh_managed = refresh_releases = False
 
     def _apply_save() -> dict:
-        nonlocal refresh_managed
+        nonlocal refresh_managed, refresh_releases
         with (
             coord.config_store.lock
         ):  # read, merged, checked and written at once: nothing saved in between is written over
@@ -1823,6 +1837,7 @@ async def save_config(request):
                     saved.get("release_time") or day < 0
                 ):  # the day after means nothing without a time, as checked
                     saved["release_day"] = day
+            refresh_releases = _release_settings(previous) != _release_settings(config)
             refresh_managed = any(
                 sources.managed(value) and value != previous["series"].get(key)
                 for key, value in config["series"].items()
@@ -1840,6 +1855,11 @@ async def save_config(request):
         saved = await asyncio.to_thread(_apply_save)
     if refresh_managed:
         coord.managed_refresh.set()
+    if refresh_releases and (shelves := getattr(request, "app", {}).get(catalogue.SHELVES)):
+        try:
+            await shelves["tv"].read(refresh=True)
+        except (*sonarr.SONARR_ERRORS, OSError, web.HTTPServiceUnavailable):
+            shelves["tv"].wake.set()
     return web.json_response(saved)
 
 

@@ -176,9 +176,9 @@ export function SeriesScreen() {
   });
   const { state: rawState, svc, hasRadarr, isError: rawIsError, error, refetch } = useAppState();
   const isError = rawIsError && !isLeaving;
-  const state = useMemo(() => asAppState(rawState), [rawState]);
-  const cards = useLiveMergedRuns();
   const now = useReleaseClock();
+  const state = useMemo(() => asAppState(rawState, now), [rawState, now]);
+  const cards = useLiveMergedRuns();
   const { ask, reviewSheet } = useDownloadAsk();
 
   const [pickerTvdb, setPickerTvdb] = useState<number | null>(null);

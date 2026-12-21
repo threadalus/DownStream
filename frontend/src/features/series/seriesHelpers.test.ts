@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cases from '../../../../tests/web/fixtures/release_moments.json';
 import { epAtMs } from '../schedule/scheduleHelpers';
-import { due, nextEp, release } from './seriesHelpers';
+import { asAppState, due, nextEp, nextReleaseMs, release } from './seriesHelpers';
 
 describe('episode releases', () => {
   afterEach(() => {
@@ -29,6 +29,24 @@ describe('episode releases', () => {
     expect(rel?.date).toEqual(new Date(`${date}T00:00`));
     expect(rel?.time).toBe(time);
     expect(rel?.at).toEqual(new Date(slot));
+  });
+
+  it('counts a group once and stops offering an early release before its air date', () => {
+    const first = '2026-07-13T20:00Z';
+    const last = '2026-07-13T20:35Z';
+    const series = {
+      nextAiring: '2026-07-14T20:00Z',
+      nextRelease: first,
+      missing: 1,
+      upcomingReleases: [{ at: first, newMissing: 2 }, { at: last, newMissing: 0 }],
+    };
+    const snapshot = { config: {}, series: [series] };
+    const at = (time: string) => asAppState(snapshot, Date.parse(time))?.series[0];
+    expect(at(first)).toMatchObject({ missing: 3, nextRelease: last });
+    const finished = at(last);
+    expect(finished).toMatchObject({ missing: 3, nextRelease: null });
+    expect(finished && nextReleaseMs(finished)).toBeNaN();
+    expect(series.missing).toBe(1);
   });
 
   it('orders by release and changes from upcoming to due at the release instant', () => {

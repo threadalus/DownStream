@@ -11039,9 +11039,28 @@ def test_series_and_catch_up_count_the_same_missing_episodes_at_release(tmp_path
     assert web.broadcast_next(config, library, now)[2] == {
         "nextAiring": "2026-07-14T09:30:00Z",
         "nextRelease": "2026-07-13T10:35:00Z",
+        "upcomingReleases": [{"at": "2026-07-13T10:35:00Z", "newMissing": 1}],
         "missing": 1,
     }
     assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [1]
+
+
+def test_simultaneous_releases_count_only_monitored_missing_regular_episodes(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = {"series": {2: {"managed": True, "release_time": "20:00", "release_zone": "UTC"}}}
+    episode = {"seasonNumber": 1, "airDateUtc": "2026-07-14T09:30:00Z"}
+    episodes = [
+        {**episode, "id": 1, "episodeNumber": 1},
+        {**episode, "id": 2, "episodeNumber": 2},
+        {**episode, "id": 3, "episodeNumber": 3, "hasFile": True},
+        {**episode, "id": 4, "episodeNumber": 4, "monitored": False},
+        {**episode, "id": 5, "episodeNumber": 1, "seasonNumber": 0},
+    ]
+    monkeypatch.setattr(web.sonarr_sync, "series_episodes", lambda *a, **kw: episodes)
+    now = web.sonarr_sync.parse_time("2026-07-14T19:59:59Z")
+    next_show = web.broadcast_next(config, [{"id": 3, "tvdbId": 2}], now)[2]
+    assert next_show["missing"] == 0
+    assert next_show["upcomingReleases"] == [{"at": "2026-07-14T20:00:00Z", "newMissing": 2}]
 
 
 def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, monkeypatch):

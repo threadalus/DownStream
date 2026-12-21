@@ -490,6 +490,9 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
             released = datetime.fromisoformat(row["nextRelease"]).astimezone(ZONE)
             row["nextAiring"] = age(row["nextAiring"])
             row["nextRelease"] = ((released.date() - aired.date()).days, released.time().isoformat())
+            for entry in row["upcomingReleases"]:
+                at = datetime.fromisoformat(entry["at"]).astimezone(ZONE)
+                entry["at"] = (at - released).total_seconds()
     for run, row in runs.items():
         if row["id"] != run or not run.startswith(datetime.fromisoformat(row["started"]).strftime("%Y%m%d-%H%M%S")):
             raise ValueError("Run identifiers do not match their history")

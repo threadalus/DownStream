@@ -23,7 +23,22 @@ import type {
   SeriesSourceEntry,
 } from './types';
 
-export function asAppState(raw: unknown): AppStateData | undefined {
+function seriesAt(series: SeriesItem, now: number): SeriesItem {
+  const releases = series.upcomingReleases;
+  if (!releases?.[0] || Date.parse(releases[0].at) > now) {
+    return series;
+  }
+  let missing = series.missing ?? 0;
+  for (const slot of releases) {
+    if (Date.parse(slot.at) > now) {
+      return { ...series, missing, nextRelease: slot.at };
+    }
+    missing += slot.newMissing;
+  }
+  return { ...series, missing, nextRelease: null };
+}
+
+export function asAppState(raw: unknown, now?: number): AppStateData | undefined {
   if (!raw || typeof raw !== 'object') {
     return undefined;
   }
@@ -33,7 +48,7 @@ export function asAppState(raw: unknown): AppStateData | undefined {
   }
   return {
     config: data.config,
-    series: data.series,
+    series: now === undefined ? data.series : data.series.map((s) => seriesAt(s, now)),
     services: data.services ?? [],
     service_names: data.service_names ?? {},
     authentication: data.authentication ?? {},
@@ -121,7 +136,8 @@ export function release(atMs: number): ReleaseInfo | null {
 }
 
 export function nextReleaseMs(series: SeriesItem): number {
-  return Date.parse(series.nextRelease ?? series.nextAiring ?? '');
+  const at = series.nextRelease === undefined ? series.nextAiring : series.nextRelease;
+  return Date.parse(at ?? '');
 }
 
 export function soon(r: ReleaseInfo): string {
