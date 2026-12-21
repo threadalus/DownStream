@@ -6950,17 +6950,43 @@ def test_the_page_style_and_scripts_are_served_like_the_page(tmp_path, monkeypat
     assert got["/js/app.js"][0] in (401, 404)
 
 
-def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("files", "advice"),
+    [
+        (
+            ["package.json", "node_modules/.modules.yaml"],
+            "Run: pnpm --dir frontend build",
+        ),
+        (
+            ["package.json", "node_modules/.bin/vite"],
+            "DownStream's frontend dependencies aren't installed. "
+            "Run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend build",
+        ),
+        (
+            [],
+            "This copy of DownStream has no frontend source to build from. Reinstall DownStream or rebuild its image.",
+        ),
+    ],
+    ids=["installed", "not-installed", "no-source"],
+)
+def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch, files, advice):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
     import downstream.web.sync
     import downstream.web.web
 
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
+    assert (web.FRONTEND / "package.json").is_file()
     monkeypatch.setattr(web, "HERE", tmp_path)
+    monkeypatch.setattr(web, "FRONTEND", tmp_path / "frontend")
     monkeypatch.setattr(web, "page_cache", ((), {}, ""))
-    with pytest.raises(web.FrontendBuildMissingError, match=r"pnpm --dir frontend build"):
+    for rel in files:
+        path = tmp_path / "frontend" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    with pytest.raises(web.FrontendBuildMissingError) as caught:
         web.build_app()
+    assert str(caught.value) == f"Built frontend assets are missing at downstream/web/dist. {advice}"
 
 
 def test_the_service_worker_is_served_before_login(tmp_path, monkeypatch):

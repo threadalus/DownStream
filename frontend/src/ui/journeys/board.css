@@ -91,7 +91,7 @@ button.board-button:hover:enabled { filter: brightness(1.04); }
 .board-track {
   display: block;
   appearance: none;
-  width: min(100%, 280px);
+  width: 100%;
   height: 6px;
   margin-top: 10px;
   background: var(--board-border);
@@ -128,6 +128,9 @@ button.board-button:hover:enabled { filter: brightness(1.04); }
 .board-downloads .dl[data-key] { display: block; border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .board-downloads .jobs.board-card { display: flex; gap: 0; }
 .board-downloads .jobs .job { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; padding: 12px 12px 12px 0; }
+.board-downloads .job-progress { display: flex; align-items: center; gap: 12px; min-width: 0; margin-top: 10px; }
+.board-downloads .job-progress :is(.board-track, .bar) { flex: 1 1 auto; min-width: 0; margin-top: 0; }
+.board-downloads .job-progress .icon-btn { flex: none; }
 .board-downloads .job:not(:last-child) { border-bottom: 1px solid var(--sep); }
 .board-downloads .board-card .thumb { width: 40px; border-radius: 7px; }
 .board-downloads .jobs .job .t, .board-downloads .board-card .hrow a.t { font: 550 14px/1.45 BoardInter, sans-serif; }
