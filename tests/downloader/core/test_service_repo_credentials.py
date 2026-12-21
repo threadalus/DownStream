@@ -391,10 +391,10 @@ def test_the_history_warnings_name_the_services_of_the_kept_copy(folders, name, 
 
 
 def test_the_history_warnings_come_out_when_the_disk_cannot_list_the_services(base, monkeypatch, caplog):
-    def fail(self, *args, **kwargs):
-        raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
+    def fail(dest):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(dest))
 
-    monkeypatch.setattr(Path, "glob", fail)
+    monkeypatch.setattr(service_repo, "service_tags", fail)
     said = history_warnings(HIDDEN_SPEC, FakeGit(monkeypatch), base, caplog, ("EXAMPLE",))
     assert said == [line % "the service repo at 0123abc" for line in HISTORY_WARNINGS]
 
