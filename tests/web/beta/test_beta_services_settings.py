@@ -1493,6 +1493,49 @@ def test_independent_maintenance_save_preserves_failed_automation(downstream, tm
     expect(main.get_by_label("Late Warning (hours)")).to_have_value("38" if edit_again else "37")
 
 
+@pytest.mark.parametrize("changed_elsewhere", [False, True])
+@pytest.mark.parametrize("queued", ["24", "39"])
+def test_reopened_section_retries_a_queued_undo_after_leaving(
+    downstream, tmp_path, page: Page, changed_elsewhere, queued
+):
+    config = configured(tmp_path)
+    config["settings"]["late_warning_hours"] = 24
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    first = edit_again_while_saving(page, "Late Warning (hours)", "37", queued)
+    open_settings_link(page, "Settings")
+    open_settings_link(page, "Automation")
+    late = page.get_by_label("Late Warning (hours)")
+    expect(late).to_have_value(queued)
+    held = hold_saves(page)
+    page.get_by_role("button", name="Save", exact=True).click()
+    if queued != "24":
+        late.fill("24")
+    open_settings_link(page, "Settings")
+    assert not held
+    with page.expect_request_finished(lambda r: r == first.request):
+        first.continue_()
+    second = held_one(page, held)
+    version = first.request.response().json()["versions"]["settings"]
+    assert second.request.post_data_json["base"]["settings"] == version
+    assert second.request.post_data_json["settings"]["late_warning_hours"] == int(queued)
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    with page.expect_request_finished(lambda r: r == second.request):
+        second.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    if changed_elsewhere:
+        change_settings_elsewhere(page, server, late_warning_hours=50)
+    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text("DownStream is restarting")
+    with page.expect_response(lambda r: r.request.method == "PUT") as retry:
+        dialog.get_by_role("button", name="Save Changes").click()
+    assert (retry.value.status, server.config()["settings"]["late_warning_hours"]) == (
+        (409, 50) if changed_elsewhere else (200, 24)
+    )
+    assert retry.value.request.post_data_json["base"]["settings"] == version
+    if changed_elsewhere:
+        expect(dialog).to_contain_text("These settings were changed elsewhere")
+
+
 @pytest.mark.parametrize("with_history", [False, True])
 @pytest.mark.parametrize("changed_again", [False, True])
 def test_reopened_section_retries_from_the_failed_requests_version(
