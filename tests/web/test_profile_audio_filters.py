@@ -5,6 +5,7 @@ Each choice goes through apply_ladder_tracks, as a queued download does, and the
 
 from __future__ import annotations
 
+import logging
 import random
 import shlex
 from collections.abc import Callable
@@ -14,10 +15,11 @@ from typing import Any
 import pytest
 from click.core import ParameterSource
 
-from downstream.downloader.commands.dl import apply_priority_lists, dl
+from downstream.downloader.commands.dl import apply_priority_lists, apply_run_config, dl
+from downstream.downloader.core.api.download_manager import plan_keys
 from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.config import config as worker_config
-from downstream.downloader.core.run_plan import cast_plan
+from downstream.downloader.core.run_plan import api_plan, cast_plan
 from downstream.downloader.core.titles import Episode
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.wire import apply_service_track_data, build_tracks
@@ -158,6 +160,66 @@ def test_one_language_keeps_its_exact_bitrate(download: Download) -> None:
     request = queued([listed], {"a_lang": ["en"]})
     assert request["abitrate"] == 384 and request["abitrate_range"] is None
     assert download(request, listed) == [listed["audio"][0]]
+
+
+@pytest.mark.parametrize("source", ["request", "serve", "service"])
+def test_regional_audio_satisfies_a_profile_download(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, source: str
+) -> None:
+    required = {"require_audio": ["fr"]}
+    monkeypatch.setattr(worker_config, "serve", required if source == "serve" else {})
+    monkeypatch.setattr(worker_config, "services", {"NF": {"dl": required}} if source == "service" else {})
+    listed = part(audio("fr-CA", 768))
+    request = queued([listed], {"service": "NF", "title_id": "show", **(required if source == "request" else {})})
+    assert request["a_lang"] == ["fr-CA"]
+    assert request["exact_lang"] is True
+    job = job_spec(request, None, None)
+    ctx = api_plan(job.params, plan_keys(job.params)).context(dl.cli, job.service)
+    apply_run_config(ctx, job.service, logging.getLogger("download"))
+    result = harness.run(monkeypatch, caplog, {}, service=ListedService(listed), **ctx.params)
+    assert isinstance(result, dict), caplog.text
+    assert result["audio"] == ["a0"]
+
+
+def test_a_profile_keeps_unmatched_worker_requirements(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(worker_config, "serve", {"require_audio": ["fr", "de"]})
+    listed = part(audio("fr-CA", 768))
+    request = queued([listed], {"service": "NF", "title_id": "show"})
+    job = job_spec(request, None, None)
+    plan = api_plan(job.params, plan_keys(job.params))
+    assert harness.run(monkeypatch, caplog, {}, service=ListedService(listed), **plan.params) == 1
+    assert "Required audio language(s) not found: de" in caplog.text
+
+
+def test_a_profile_still_rejects_missing_required_audio() -> None:
+    decision = profiles.select(ladder_for(), "NF", [part(ENGLISH)], {"require_audio": ["fr"]})
+    assert decision.reasons == ["Required audio unavailable or unknown"]
+
+
+def test_the_profile_command_requires_the_chosen_regional_tags(download: Download) -> None:
+    listed = part(audio("zh-TW", 768), audio("fr-CA", 768))
+    request = queued([listed], {"service": "NF", "title_id": "show", "require_audio": ["zh", "fra"]})
+    with dl.cli.make_context("dl", shlex.split(options.command_line(request))[2:]) as ctx:
+        assert ctx.params["require_audio"] == ["zh-TW", "fr-CA"]
+    assert download(request, listed) == listed["audio"]
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_cli_required_audio_respects_exact_lang(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, exact: bool
+) -> None:
+    flags = ["--audio-only", "--require-audio", "fr", "--a-lang", "fr-CA"]
+    if exact:
+        flags.append("--exact-lang")
+    with dl.cli.make_context("dl", [*flags, "NF", "show"]) as ctx:
+        result = harness.run(monkeypatch, caplog, {}, service=ListedService(part(audio("fr-CA", 768))), **ctx.params)
+    if exact:
+        assert result == 1
+        assert "Required audio language(s) not found: fr" in caplog.text
+    else:
+        assert result["audio"] == ["a0"]
 
 
 @pytest.mark.parametrize(
