@@ -25,6 +25,7 @@ from beta_harness import (
     configured,
     on_screen,
     save_config,
+    _until_route,
     wait_until,
     with_radarr,
 )
@@ -2239,7 +2240,7 @@ def hold_restore(page: Page, server, tmp_path):
     held = []
     page.route("**/api/restore", lambda route: held.append(route))
     start_restore(page, backup)
-    wait_until(lambda: page.evaluate("true") and held)
+    _until_route(page, lambda: bool(held))
     return held[0]
 
 
@@ -2251,7 +2252,7 @@ def finish_restore_and_hold_reads(page: Page, restore):
     with page.expect_response(lambda r: r.request == restore.request) as response:
         restore.continue_()
     assert response.value.ok
-    wait_until(lambda: page.evaluate("true") and reads)
+    _until_route(page, lambda: bool(reads))
     return reads
 
 
@@ -2266,7 +2267,7 @@ def test_a_restore_reload_does_not_capture_the_old_form_while_it_is_pending(down
         expect(page.get_by_role("main")).to_contain_text("DownStream is restarting")
         expect(page.get_by_label("History Days")).to_have_count(0)
     page.evaluate("location.hash = '#/settings/automation'")
-    wait_until(lambda: page.evaluate("true") and len(reads) == 2)
+    _until_route(page, lambda: len(reads) == 2)
     late = page.get_by_label("Late Warning (hours)")
     expect(page.get_by_role("main")).to_contain_text("Loading settings")
     expect(late).to_have_count(0)
@@ -2322,6 +2323,7 @@ def test_a_restore_disables_direct_save_until_the_fresh_form_draws(downstream, t
     save = page.get_by_role("button", name="Save", exact=True)
     expect(save).to_be_enabled()
     reads = finish_restore_and_hold_reads(page, restore)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
     expect(page.get_by_role("main")).to_contain_text("Loading settings")
     expect(save).to_have_count(0)
     expect(late).to_have_count(0)
