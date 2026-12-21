@@ -4,6 +4,7 @@ A refusal shows in the server's own words, so each test asks the server for them
 """
 
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -589,6 +590,10 @@ def edit_again_while_saving(page: Page, label: str, first: str, second: str):
     page.get_by_role("button", name="Save", exact=True).click()
     sent = held_one(page, held)
     field.fill(second)
+    return sent
+
+
+def finish_save_on_hub(page: Page, sent):
     open_settings_link(page, "Settings")
     with page.expect_request_finished(lambda request: request == sent.request):
         sent.continue_()
@@ -597,13 +602,65 @@ def edit_again_while_saving(page: Page, label: str, first: str, second: str):
     return response.json()
 
 
+def expect_hub_conflict(page: Page, server, key: str, kept):
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert (answer.value.status, server.config()["settings"][key]) == (409, kept)
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
+    return answer.value.request.post_data_json
+
+
 @pytest.mark.parametrize(
-    "section, label, key, first, stored, second, expected",
+    "section, label, key, first, second, other",
     [
-        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "/srv/cache-2", "/srv/cache-2"),
-        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "", ""),
-        ("downloads", "Country", "country", "ca", "CA", "gb", "GB"),
-        ("downloads", "Audio Languages", "movie_audio", "en,fr", "en, fr", "en, de", "en, de"),
+        ("automation", "Late Warning (hours)", "late_warning_hours", "37", "38", 50),
+        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache-2", "/srv/other"),
+    ],
+)
+def test_settings_hub_refuses_a_save_whose_response_includes_another_write(
+    downstream, tmp_path, page: Page, monkeypatch, section, label, key, first, second, other
+):
+    server = visit(downstream, tmp_path, page, f"settings/{section}")
+    sent = edit_again_while_saving(page, label, first, second)
+    open_settings_link(page, "Settings")
+    written, resume = threading.Event(), threading.Event()
+    write, read = server.web.write_config, server.web.read_config
+    writer = None
+
+    def mark_writer(*args, **kwargs):
+        nonlocal writer
+        write(*args, **kwargs)
+        if writer is None:
+            writer = threading.current_thread()
+
+    def pause_before_reply(*args, **kwargs):
+        if threading.current_thread() is writer:
+            written.set()
+            assert resume.wait(10)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(server.web, "write_config", mark_writer)
+    monkeypatch.setattr(server.web, "read_config", pause_before_reply)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+        try:
+            assert written.wait(5)
+            assert str(server.config()["settings"][key]) == first.rstrip("/")
+            change_settings_elsewhere(page, server, **{key: other})
+        finally:
+            resume.set()
+    response = sent.request.response()
+    assert response.ok and response.json()["settings"][key] == other
+    followup = expect_hub_conflict(page, server, key, other)
+    assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
+
+
+@pytest.mark.parametrize(
+    "section, label, key, first, stored, second",
+    [
+        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "/srv/cache-2"),
+        ("downloads", "Country", "country", "ca", "CA", "gb"),
+        ("downloads", "Audio Languages", "movie_audio", "en,fr", "en, fr", "en, de"),
         (
             "connections",
             "Browser Address",
@@ -611,47 +668,91 @@ def edit_again_while_saving(page: Page, label: str, first: str, second: str):
             "https://one.test/",
             "https://one.test",
             "https://two.test",
-            "https://two.test",
         ),
     ],
 )
-def test_settings_hub_uses_the_normalized_save(
-    downstream, tmp_path, page: Page, section, label, key, first, stored, second, expected
+def test_settings_hub_refuses_a_followup_after_a_normalized_save(
+    downstream, tmp_path, page: Page, section, label, key, first, stored, second
 ):
     server = visit(downstream, tmp_path, page, f"settings/{section}")
-    saved = edit_again_while_saving(page, label, first, second)
+    sent = edit_again_while_saving(page, label, first, second)
+    saved = finish_save_on_hub(page, sent)
     assert saved["settings"][key] == stored
-    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
-        save_on_leaving_settings(page)
-    assert answer.value.status == 200
-    assert answer.value.request.post_data_json["base"]["settings"] == saved["versions"]["settings"]
-    assert server.config()["settings"][key] == expected
+    expect_hub_conflict(page, server, key, stored)
+
+
+def test_settings_hub_refuses_an_undo_after_a_normalized_save(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/connections")
+    sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", "")
+    finish_save_on_hub(page, sent)
+    puts = []
+    page.on("request", lambda r: r.method == "PUT" and puts.append(r))
+    save_on_leaving_settings(page)
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
+    assert not puts
+    assert server.config()["settings"]["cache_dir"] == "/srv/cache"
+
+
+@pytest.mark.parametrize("reopen", [True, False])
+def test_settings_hub_refuses_a_followup_while_the_normalized_save_is_pending(downstream, tmp_path, page: Page, reopen):
+    server = visit(downstream, tmp_path, page, "settings/connections")
+    sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", "/srv/cache-2")
+    open_settings_link(page, "Settings")
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.request != sent.request) as answer:
+        if reopen:
+            open_settings_link(page, "Connections")
+            expect(page.get_by_label("Cache Folder")).to_have_value("/srv/cache-2")
+            with page.expect_request_finished(lambda r: r == sent.request):
+                sent.continue_()
+            page.get_by_role("button", name="Save", exact=True).click()
+        else:
+            save_on_leaving_settings(page)
+            sent.continue_()
+    assert answer.value.status == 409
+    expect(on_screen(page, "These settings were changed elsewhere")).to_be_visible()
+    assert server.config()["settings"]["cache_dir"] == "/srv/cache"
 
 
 @pytest.mark.parametrize("service", ["tmdb", "radarr"])
-def test_settings_hub_uses_the_save_that_hid_an_api_key(downstream, tmp_path, page: Page, service):
+def test_settings_hub_refuses_a_followup_after_a_save_that_hid_an_api_key(downstream, tmp_path, page: Page, service):
     if service == "tmdb":
         server = visit(downstream, tmp_path, page, "settings/downloads")
         page.get_by_label("TMDB API Key").fill("a-new-tmdb-key")
-        saved = edit_again_while_saving(page, "Minimum Free Disk (GB)", "10", "20")
+        sent = edit_again_while_saving(page, "Minimum Free Disk (GB)", "10", "20")
     else:
         server = visit(downstream, tmp_path, page, "settings/connections")
         page.get_by_label("Radarr URL").fill(RADARR_URL)
         page.get_by_label("Radarr API Key").fill(RADARR_KEY)
-        saved = edit_again_while_saving(page, "Radarr Downloads Folder", "/srv/first", "/srv/second")
+        sent = edit_again_while_saving(page, "Radarr Downloads Folder", "/srv/first", "/srv/second")
+    saved = finish_save_on_hub(page, sent)
     key = f"{service}_api_key"
     assert key not in saved["settings"] and saved["settings"][f"{key}_set"]
-    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
-        save_on_leaving_settings(page)
-    assert answer.value.status == 200
-    assert key not in answer.value.request.post_data_json["settings"]
-    settings = server.config()["settings"]
-    if service == "tmdb":
-        assert settings["min_free_gb"] == 20
-        assert settings[key] == "a-new-tmdb-key"
+    followup = expect_hub_conflict(page, server, key, "a-new-tmdb-key" if service == "tmdb" else RADARR_KEY)
+    assert key not in followup["settings"]
+    field = "min_free_gb" if service == "tmdb" else "radarr_downloads"
+    assert server.config()["settings"][field] == saved["settings"][field]
+
+
+@pytest.mark.parametrize("service", ["TMDB", "Sonarr", "Radarr"])
+def test_settings_hub_keeps_another_clients_replaced_key(downstream, tmp_path, page: Page, service):
+    section = "downloads" if service == "TMDB" else "connections"
+    server = visit(downstream, tmp_path, page, f"settings/{section}", with_radarr(tmp_path))
+    field = page.get_by_label(f"{service} API Key")
+    key = f"{service.lower()}_api_key"
+    if service != "Sonarr":
+        field.fill("first-key")
+    if service == "TMDB":
+        sent = edit_again_while_saving(page, "Minimum Free Disk (GB)", "10", "20")
     else:
-        assert settings["radarr_downloads"] == "/srv/second"
-        assert settings[key] == RADARR_KEY
+        sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", "/srv/cache-2")
+    field.fill("queued-key")
+    saved = finish_save_on_hub(page, sent)
+    assert key not in saved["settings"] and saved["settings"][f"{key}_set"]
+    other = save_config(page, server.url, {"settings": {**saved["settings"], key: "other-key"}})
+    assert other.ok and other.json()["versions"]["settings"] == saved["versions"]["settings"]
+    assert server.config()["settings"][key] == "other-key"
+    followup = expect_hub_conflict(page, server, key, "other-key")
+    assert followup["settings"][key] == "queued-key"
 
 
 @pytest.mark.parametrize("still_saving", [False, True])
