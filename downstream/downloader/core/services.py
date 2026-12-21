@@ -817,7 +817,7 @@ MODULES: dict[str, type[Service]] = {}
 LOAD_ERRORS: list[str] = []
 ALIASES: dict[str, tuple[str, ...]] = {}
 
-FOLDER_ERROR_RETRIES: set[tuple[str, str]] = set()
+FOLDER_ERROR_RETRIES: set[tuple[str, str | None]] = set()
 PENDING: set[str] = set()
 PENDING_SINCE: dict[str, float] = {}
 LOADED_COMMITS: dict[str, str] = {}
@@ -1017,18 +1017,23 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
                 operation.record_folder_error(spec, exc)
         tags = {line[1:] for line in changes if line[:1] in "+~-!" and not line[1:].startswith("_")}
         operation.skipped_tags.clear()
+        retry_listing = False
         if dest:
             with RELOAD_LOCK:
-                tags.update(tag for repo, tag in FOLDER_ERROR_RETRIES if repo == spec)
+                retry_listing = (spec, None) in FOLDER_ERROR_RETRIES
+                tags.update(tag for repo, tag in FOLDER_ERROR_RETRIES if repo == spec and tag is not None)
             try:
                 repo_tags = set(service_tags(dest))
             except OSError as exc:
                 operation.record_folder_error(spec, exc)
                 operation.skipped_tags.update(tags)
+                if changes:
+                    with RELOAD_LOCK:
+                        FOLDER_ERROR_RETRIES.add((spec, None))
                 dest = None
             else:
                 clear_folder_error(spec)
-                if failure or "cloned (new)" in changes:
+                if failure or retry_listing or "cloned (new)" in changes:
                     tags.update(repo_tags)
                 else:
                     tags.update(repo_tags - set(Services.get_tags()) - failed_tags(LOAD_ERRORS))
@@ -1039,9 +1044,10 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
             PENDING_SINCE.setdefault(tag, now)
         errors = reload_services(tags - busy - operation.skipped_tags, operation=operation)
         skipped = sorted(operation.skipped_tags)
-        if skipped:
-            with RELOAD_LOCK:
-                FOLDER_ERROR_RETRIES.update((spec, tag) for tag in skipped)
+        with RELOAD_LOCK:
+            if dest and retry_listing:
+                FOLDER_ERROR_RETRIES.discard((spec, None))
+            FOLDER_ERROR_RETRIES.update((spec, tag) for tag in skipped)
         repos.append(
             {
                 "spec": shown_address(spec),
