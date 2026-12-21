@@ -1218,7 +1218,7 @@ def test_removed_worker_inflight_stop_and_post_restart_failure(tmp_path, monkeyp
 
 @pytest.mark.parametrize("remote", [False, True], ids=["builtin", "loopback"])
 @pytest.mark.parametrize("movie", [False, True], ids=["episode", "movie"])
-@pytest.mark.parametrize("action", ["retry", "restart", "resume", "resume-all"])
+@pytest.mark.parametrize("action", ["retry", "restart", "retry-during-shutdown", "resume", "resume-all"])
 def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, action):
     from downstream.downloader.core.api import download_manager
     from downstream.downloader.core.engine import EmbeddedEngine
@@ -1273,7 +1273,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             "outcome": None,
         },
     )
-    resuming = action in ("resume", "resume-all")
+    during_shutdown = action in ("retry-during-shutdown", "resume", "resume-all")
     allow_wait = threading.Event()
     finishing = threading.Event()
     permit_exit = threading.Event()
@@ -1319,7 +1319,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             (run_id,) = sync.COORDINATOR.active_runs
             card = sync.read_run_card(run_id)
             sync.write_run_card(run_id, {**card, "job_id": attempt, "backend": backend})
-        if resuming:
+        if during_shutdown:
             finish_durable = sync.EpisodeRun.finish_durable
 
             def finish(run, *args, **kwargs):
@@ -1337,7 +1337,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         )
         assert asyncio.run(post()) == refusal
         allow_wait.set()
-        if resuming:
+        if during_shutdown:
             assert finishing.wait(5)
         else:
             thread.join(5)
@@ -1362,7 +1362,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         else:
             monkeypatch.setattr(download_manager, "get_download_manager", lambda: manager)
 
-        if resuming:
+        if action in ("resume", "resume-all"):
             downloading = threading.Event()
             save = sync.EpisodeRun.save
 
@@ -1386,6 +1386,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert not sync.queued_cards()
 
         code, body = asyncio.run(post())
+        permit_exit.set()
         if not worker:
             download.completed_time = datetime.now(timezone.utc)
         assert code == 200 and json.loads(body) == {"cancelled": 1}
