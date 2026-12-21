@@ -10066,6 +10066,12 @@ def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: 
                     and child.state == "completed"
                     and child.attempt_history
                     and child.attempt_history[-1] == card.get("job_id")
+                    and not any(
+                        saved.get("childId") == child.id
+                        and saved.get("job_id") == card["job_id"]
+                        and saved.get("outcome") == "downloaded"
+                        for saved in runs_for_batches([card["batch"]], coordinator=coord)
+                    )
                     and (published := _settle_publish_journal(staging, coord))
                 ):
                     card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
