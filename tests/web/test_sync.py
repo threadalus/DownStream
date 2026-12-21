@@ -136,6 +136,11 @@ def test_the_downloader_folders_stay_out_of_the_user_folders():
         assert folder.is_relative_to(root)
 
 
+def test_a_downloader_config_dir_a_test_sets_still_counts(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOWNSTREAM_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert Config().directories.user_configs == tmp_path / "cfg"
+
+
 def test_a_sonarr_set_in_the_shell_stays_out_of_the_tests(tmp_path, monkeypatch):
     """A shell with SONARR_URL (or any other setting) exported must not send the suite to that service (#581)."""
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
