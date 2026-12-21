@@ -647,20 +647,14 @@ _READ_INBOX_IMPL = read_inbox
 def inbox_counts(coordinator: JobCoordinator | None = None) -> tuple[int, int]:
     """Return ``(pending_audio_questions, unread_count)`` using indexed SQLite queries."""
     db, inbox_path = _inbox_db(coordinator)
-    try:
-        _ensure_inbox_migrated(db, inbox_path)
-        return db.inbox_counts()
-    except OSError:
-        return (0, 0)
+    _ensure_inbox_migrated(db, inbox_path)
+    return db.inbox_counts()
 
 
 def inbox_audio_question_count(coordinator: JobCoordinator | None = None) -> int:
     db, inbox_path = _inbox_db(coordinator)
-    try:
-        _ensure_inbox_migrated(db, inbox_path)
-        return db.inbox_audio_question_count()
-    except OSError:
-        return 0
+    _ensure_inbox_migrated(db, inbox_path)
+    return db.inbox_audio_question_count()
 
 
 def inbox_unread_count(coordinator: JobCoordinator | None = None) -> int:

@@ -12,10 +12,11 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { ApprovalItem, BusyPayload, LiveRunCard } from '../../api/index';
+import type { ApprovalItem, LiveRunCard } from '../../api/index';
 import {
   useAppRuntime,
   useAppState,
+  useCounts,
   useLiveRuns,
   useSync,
 } from '../../app/index';
@@ -95,7 +96,6 @@ interface InPlaceCarryover {
   rawRuns: DownloadRun[] | null;
   approvals: ApprovalItem[];
   leftovers: LeftoverItem[];
-  questions: number;
   filter: string;
   limit: number;
   answers: Record<string, string>;
@@ -266,7 +266,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   );
   const [approvals, setApprovals] = useState<ApprovalItem[]>(() => carryover?.approvals ?? []);
   const [leftovers, setLeftovers] = useState<LeftoverItem[]>(() => carryover?.leftovers ?? []);
-  const [questions, setQuestions] = useState<number>(() => carryover?.questions ?? 0);
+  const { counts: activity } = useCounts();
+  const questions = activity?.audio_questions ?? 0;
   const [filter, setFilter] = useState<string>(() => carryover?.filter ?? 'all');
   const [limit, setLimit] = useState<number>(() => carryover?.limit ?? PAGE_SIZE);
   const [pausedAll, setPausedAll] = useState(false);
@@ -426,7 +427,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         try {
           const [runsData, busyData, leftoversData] = await Promise.all([
             runtime.http.request(buildRunsUrl(reqLimit, 0, reqFilter, reqRunId)),
-            runtime.http.request<BusyPayload>('/api/busy'),
+            runtime.live.askBusy(),
             runtime.http.request<LeftoversPayload>('/api/leftovers'),
             runtime.sync.isSyncing() ? Promise.resolve() : checkSync(),
           ]);
@@ -449,7 +450,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           }
           setApprovals(busyData.approvals.filter((a) => Boolean(a.run)));
           setLeftovers(asLeftovers(leftoversData.items));
-          setQuestions(Number(busyData.audio_questions) || 0);
           setErrMap((prev) => omitKey(prev, 'load'));
         } catch (caught: unknown) {
           if (
@@ -472,7 +472,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       refreshInFlightRef.current = task;
       return task;
     },
-    [checkSync, runtime.http, runtime.sync],
+    [checkSync, runtime.http, runtime.live, runtime.sync],
   );
 
   const loadMore = useCallback(async () => {
@@ -735,7 +735,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           rawRuns,
           approvals,
           leftovers,
-          questions,
           filter,
           limit,
           answers: capturePromptAnswers(),
@@ -746,7 +745,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         e.currentTarget.focus({ preventScroll: true });
       }
     },
-    [approvals, filter, leftovers, limit, openRun, paginatedRuns, questions, rawRuns],
+    [approvals, filter, leftovers, limit, openRun, paginatedRuns, rawRuns],
   );
 
   const openJobOptions = useCallback(
@@ -1908,11 +1907,13 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       return (
         <>
           {renderHead()}
-          <EmptyState
-            icon="down"
-            title="No Downloads"
-            text="New episodes download here after they air."
-          />
+          {!activity?.inbox_error && (
+            <EmptyState
+              icon="down"
+              title="No Downloads"
+              text="New episodes download here after they air."
+            />
+          )}
           {renderMore()}
         </>
       );

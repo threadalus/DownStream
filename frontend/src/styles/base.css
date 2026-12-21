@@ -96,6 +96,8 @@ body { background: var(--bg); }
   font: 700 11px/18px var(--font); text-align: center; }
 .side { display: none; }
 .top-utils { position: fixed; top: 14px; right: 12px; z-index: 6; display: flex; align-items: center; gap: 8px; }
+.inbox-warning { margin: var(--s4) calc(var(--pad) + 96px) var(--s2) var(--pad-l); }
+.settings-pane .inbox-warning { margin: 0 var(--inset) var(--s3); }
 .util-btn { position: relative; display: inline-grid; place-items: center; width: 39px; height: 39px; border-radius: 50%; background: var(--surface);
   color: var(--label); box-shadow: 0 0 0 0.5px var(--sep), 0 4px 14px oklch(0 0 0 / 0.08); transition: scale var(--d1) var(--ease), background-color var(--d1) var(--ease); }
 .util-btn .ic { width: 19px; height: 19px; stroke-width: 2; }
