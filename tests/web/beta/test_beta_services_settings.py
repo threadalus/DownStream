@@ -681,6 +681,7 @@ def test_settings_hub_refuses_another_tabs_worker_route(downstream, tmp_path, pa
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         save_on_leaving_settings(page)
     assert answer.value.status == 409
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
     assert server.config()["service_defaults"]["ATVP"]["worker"] == "us-worker"
 
 
@@ -699,6 +700,7 @@ def test_settings_hub_refuses_another_tab_edit_from_a_different_section(downstre
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         save_on_leaving_settings(page)
     assert answer.value.status == 409
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
     assert server.config()["settings"]["history_days"] == 77
 
 
@@ -764,6 +766,73 @@ def test_settings_hub_keeps_a_failure_while_loading(downstream, tmp_path, page: 
     dialog.get_by_role("button", name="Save Changes").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     assert server.config()["settings"]["late_warning_hours"] == 38
+
+
+def reopen_saving_automation(downstream, tmp_path, page: Page, with_history):
+    server = visit(downstream, tmp_path, page, "settings/maintenance" if with_history else "settings/automation")
+    if with_history:
+        page.get_by_label("History Days").fill("45")
+        settings_place(page, "Automation")
+    sent = edit_late_warning_during_save(page)
+    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    expect(page.get_by_label("Late Warning (hours)")).to_have_value("38")
+    return server, sent
+
+
+@pytest.mark.parametrize("with_history", [False, True])
+@pytest.mark.parametrize("where", ["section", "leave", "hub"])
+def test_reopened_section_uses_its_own_save(downstream, tmp_path, page: Page, with_history, where):
+    server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    if where == "hub":
+        page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        if where == "section":
+            page.get_by_role("button", name="Save", exact=True).click()
+        else:
+            save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == 38
+    if with_history and where != "section":
+        assert server.config()["settings"]["history_days"] == 45
+
+
+@pytest.mark.parametrize("save_section_first", [False, True])
+def test_reopened_section_can_retry_a_failed_save_with_another_draft(
+    downstream, tmp_path, page: Page, save_section_first
+):
+    server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history=True)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    expect(page.get_by_role("main")).to_contain_text("DownStream is restarting")
+    if save_section_first:
+        with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+            page.get_by_role("button", name="Save", exact=True).click()
+        assert answer.value.status == 200
+    save_on_leaving_settings(page)
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 38
+    assert server.config()["settings"]["history_days"] == 45
+
+
+def test_another_section_can_retry_a_save_that_failed_while_loading(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_late_warning_during_save(page)
+    reads = []
+    page.route("**/api/ui/config", lambda route: reads.append(route))
+    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
+    wait_until(lambda: page.evaluate("true") and reads)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    page.unroute("**/api/ui/config")
+    reads[0].continue_()
+    page.get_by_label("History Days").fill("45")
+    save_on_leaving_settings(page)
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    assert server.config()["settings"]["late_warning_hours"] == 38
+    assert server.config()["settings"]["history_days"] == 45
 
 
 def test_a_draft_typed_over_a_value_changed_elsewhere_says_so(downstream, tmp_path, page: Page):
