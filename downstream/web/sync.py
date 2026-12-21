@@ -112,7 +112,7 @@ from downstream.downloader.core.engine import (
     get_default_loop_bridge,
 )
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
-from downstream.downloader.core.utilities import every_subtitle
+from downstream.downloader.core.utilities import every_subtitle, profile_required_audio
 from downstream.migration import legacy_web_config_path, resolve_env
 from downstream.web import i18n, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
@@ -7868,6 +7868,10 @@ def apply_ladder_tracks(
             audio_quality_priority=[],
         )
         request.update(choice.options)
+        if required := profiles.tokens(request.get("require_audio")):
+            request["require_audio"] = profile_required_audio(required, request["a_lang"])
+        elif any("-" in tag for tag in request["a_lang"]):
+            request["profile_audio_defaults"] = True
         return choice.tier
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = quality.blind_step(ladder, episodes, found)

@@ -20,6 +20,7 @@ from downstream.downloader.core.utilities import (
     inherited_exclusions,
     kind_only_conflict,
     partition_exclusions,
+    profile_required_audio,
 )
 
 if TYPE_CHECKING:
@@ -282,6 +283,11 @@ def cast_plan(params: Mapping[str, Any], sent: Collection[str]) -> RunPlan:
         name: ParameterSource.COMMANDLINE if PLAN_API_NAMES.get(name, name) in sent else ParameterSource.DEFAULT
         for name in cast
     }
+    if params.get("profile_audio_defaults") is True and cast["require_audio"] and cast["a_lang"]:
+        required = profile_required_audio(cast["require_audio"], cast["a_lang"])
+        if required != cast["require_audio"]:
+            cast["require_audio"] = required
+            sources["require_audio"] = ParameterSource.COMMANDLINE
     return RunPlan(cast, sources)
 
 
