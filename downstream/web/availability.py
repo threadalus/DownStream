@@ -143,18 +143,6 @@ def probe_failed(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _series_off_and_unattached(
-    ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, season: str, tag: str
-) -> bool:
-    own = show or {}
-    return bool(
-        not ladder
-        and own.get("ladder") == "off"
-        and str(season) not in {str(key) for key in (own.get("season_ladders") or {})}
-        and all(src["service"] != tag for src in sources.series_sources(own))
-    )
-
-
 def _lacks_samples(
     row: Mapping[str, Any],
     ladder: Mapping[str, Any] | None,
@@ -165,7 +153,6 @@ def _lacks_samples(
 
     A failed check waits for its normal retry, so an outage can't cause a probe on every page view.
     """
-    tag = str(row.get("service") or "")
     seasons = row.get("seasons")
     if row.get("status") != "found" or row.get("probe_failed") or not isinstance(seasons, Mapping):
         return False
@@ -174,7 +161,6 @@ def _lacks_samples(
         and isinstance(season, Mapping)
         and isinstance(season.get("quality"), Mapping)
         and "sample_parts" not in season["quality"]
-        and not _series_off_and_unattached(ladder, show, str(key), tag)
         and _season_estimate(_season_ladder(ladder, show, config, key), show, config, key, row, ())
         for key, season in seasons.items()
     )
@@ -1243,10 +1229,13 @@ def _season_estimate(
     if ladder and "profile" not in ladder:
         return None
     tag = str(row["service"])
-    if _series_off_and_unattached(ladder, show, season, tag):
-        evidence = ()
-    pages = [src for src in sources.series_sources(show) if src["service"] == tag] or [{"service": tag}]
-    page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
+    pages = [src for src in sources.series_sources(show) if src["service"] == tag]
+    if pages:
+        page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
+    else:
+        if not ladder and (show or {}).get("ladder") == "off":
+            return None
+        page = {"service": tag}
     if str(season).isdigit():
         page = sync.season_page(page, int(season))
     ladder = ladder or sync.ladder_of(page, dict(config or {}))
