@@ -1434,8 +1434,20 @@ class ServerRuntime:
                 and (services_dirs_changed or self._services_reload_pending)
             ):
                 deferred.append("directories.services")
+            try:
+                core_config_module.check_service_folders(candidate_config)
+            except (Exception, SystemExit) as exc:
+                err = str(exc).removeprefix("ERROR: ")
+                active_log.error("Config reload rejected, keeping the running config: %s", err)
+                return ConfigReloadOutcome(applied=False, error=err)
             if before_apply is not None:
                 before_apply()
+                try:
+                    core_config_module.check_service_folders(candidate_config)
+                except (Exception, SystemExit) as exc:
+                    err = str(exc).removeprefix("ERROR: ")
+                    active_log.error("Config reload rejected, keeping the running config: %s", err)
+                    return ConfigReloadOutcome(applied=False, error=err)
 
             old_cache_root = Path(core_config_module.config.directories.cache)
             old_devices = _device_stems(core_config_module.config.serve)
@@ -1520,7 +1532,7 @@ class ServerRuntime:
             try:
                 if not path:
                     raise ValueError("no config file found")
-                fresh = core_config_module.Config.from_yaml(path)
+                fresh = core_config_module.read_reload_config(path)
             except (Exception, SystemExit) as exc:
                 err = str(exc).removeprefix("ERROR: ")
                 active_log.error("Config reload rejected, keeping the running config: %s", err)
@@ -1560,6 +1572,12 @@ class ServerRuntime:
             )
             deferred: list[str] = []
             if check_topology:
+                try:
+                    core_config_module.check_service_folders(core_config_module.config)
+                except (Exception, SystemExit) as exc:
+                    err = str(exc).removeprefix("ERROR: ")
+                    active_log.error("Config reload rejected, keeping the running config: %s", err)
+                    return ConfigReloadOutcome(applied=False, error=err)
                 blocking, deferred = self._classify_reload_topology(
                     core_config_module.config, prepared=prepared, deferred_transitions_only=True
                 )

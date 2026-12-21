@@ -458,13 +458,13 @@ def test_8_catch_up_and_stats(downstream, tmp_path, screen):
     screen.locator("main").evaluate("m => Promise.all(m.getAnimations().map(a => a.finished))")
     assert_accessible(screen)
     nav(screen, "Settings").click()
-    screen.get_by_role("navigation", name="Settings sections").get_by_role(
-        "link", name=re.compile(r"^Statistics\b")
-    ).click()
+    rail = screen.get_by_role("navigation", name="Settings sections")
+    rail.get_by_role("link", name=re.compile(r"^Statistics\b")).click()
     expect(heading(screen, "Statistics")).to_be_visible()
     expect(screen.get_by_role("region", name="Last 30 Days")).to_contain_text("75%")
     expect(
         screen.get_by_role("region", name="By Service").get_by_role("row", name=re.compile(r"^Apple TV\+"))
     ).to_be_visible()
     screen.locator("main").evaluate("m => Promise.all(m.getAnimations().map(a => a.finished))")
+    rail.get_by_role("link", name=re.compile(r"^Downloader\b")).hover()
     assert_accessible(screen)

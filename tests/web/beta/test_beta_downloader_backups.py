@@ -457,3 +457,183 @@ def test_a_backups_folder_it_cannot_read_is_said(downstream, tmp_path, page: Pag
     page.goto(f"{server.url}/#/settings/backups")
     expect(page.get_by_role("heading", name="Can’t Load Backups")).to_be_visible()
     expect(on_screen(page, "Can’t read the backups folder /data/backups: Permission denied")).to_be_visible()
+
+
+def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
+    error = "DownStream could not read service repo github.com/owner/alpha: Input/output error"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "refreshed": False,
+                "repos": [{"spec": "github.com/owner/alpha", "updated": False, "load_errors": [error]}],
+            }
+        ),
+    )
+    page.get_by_role("button", name="Refresh Service List").click()
+
+    expect(on_screen(page, error)).to_be_visible()
+    expect(on_screen(page, "Reloaded")).to_have_count(0)
+    page.unroute(endpoint)
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        (
+            "from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()",
+            "FileNotFoundError: absent.json",
+        ),
+        ("raise ValueError('cannot read /srv/private/a.json token=abc/def/SECRET_TAIL')", "ValueError"),
+    ],
+)
+def test_service_refresh_hides_the_path_of_a_failed_import(
+    downstream, tmp_path, page: Page, monkeypatch, code, expected
+):
+    from downstream.downloader.core import service_repo, services
+    from downstream.downloader.core.engine import RefreshResult
+
+    spec = "https://user:madeup@example.com/team/beta.git"
+    repo = tmp_path / "services_repos" / service_repo.parse_spec(spec)[2]
+    init = repo / "BETA" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text(code + "\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(services.config.directories, "services", [spec])
+        patch.setattr(services, "refresh_repo", lambda spec: (repo, ["~BETA"]))
+        patch.setattr(services, "resolve_service_repo", lambda spec, **kwargs: repo)
+        for name in ("SERVICES", "SHADOWED", "LOAD_ERRORS"):
+            patch.setattr(services, name, [])
+        repos = services.refresh_and_reload()
+
+    server = visit(downstream, tmp_path, page, "settings/downloader")
+    result = RefreshResult(refreshed=True, repos=repos)
+    server.downloader.engine.on_call("catalogue.refresh_services", lambda **kwargs: result)
+    with page.expect_response("**/api/downloader/maintenance/refresh-services") as response:
+        page.get_by_role("button", name="Refresh Service List").click()
+    row = page.locator(".cell", has=page.get_by_role("button", name="Refresh Service List"))
+    message = f"BETA: failed to import - {expected}. Check the service files and try again."
+    expect(row).to_contain_text(message)
+    assert response.value.json()["repos"][0]["load_errors"] == [message]
+    for text in (row.inner_text(), response.value.text()):
+        assert "SECRET_TAIL" not in text
+        assert "/srv/private" not in text
+        assert repo.name not in text
+        assert str(tmp_path) not in text
+        assert "madeup" not in text
+
+
+def test_folder_error_from_service_refresh_is_visible(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
+    error = "DownStream could not read service repo github.com/owner/alpha: Permission denied"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "refreshed": False,
+                "repos": [
+                    {"spec": "github.com/owner/alpha", "updated": False, "load_errors": [], "folder_errors": [error]}
+                ],
+            }
+        ),
+    )
+    page.get_by_role("button", name="Refresh Service List").click()
+
+    expect(on_screen(page, error)).to_be_visible()
+    expect(on_screen(page, "Reloaded")).to_have_count(0)
+    page.unroute(endpoint)
+
+
+@pytest.mark.parametrize("advanced", [False, True], ids=["basic", "advanced"])
+def test_settings_save_shows_when_reload_was_refused(downstream, tmp_path, page: Page, advanced):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = "**/api/downloader/config-file/apply" if advanced else "**/api/downloader/settings"
+    error = "DownStream could not read service repo github.com/owner/alpha: Permission denied"
+
+    def refuse_save(route):
+        route.fulfill(
+            json={
+                "exists": True,
+                "read_only": False,
+                "saved": True,
+                "base": "next",
+                "versions": [],
+                "reloaded": False,
+                "restart": True,
+                "reload_error": error,
+                "settings": {"tag": "NEW"},
+                "serve": {},
+            }
+        )
+
+    page.route(endpoint, refuse_save)
+    if advanced:
+        page.get_by_role("button", name="Advanced Settings").click()
+        password(page)
+        page.get_by_label("API Secret", exact=True).fill("y")
+    else:
+        page.get_by_label("Group Tag", exact=True).fill("NEW")
+    page.get_by_role("button", name="Save Settings").click()
+    if advanced:
+        password(page, action="Save")
+
+    expect(on_screen(page, error)).to_be_visible()
+    expect(on_screen(page, "Saved. Restart Downloader")).to_have_count(0)
+    page.unroute(endpoint)
+
+
+def test_settings_save_with_restart_required_is_not_shown_as_refused(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = "**/api/downloader/settings"
+
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "exists": True,
+                "read_only": False,
+                "saved": True,
+                "base": "next",
+                "versions": [],
+                "reloaded": False,
+                "restart": True,
+                "settings": {"tag": "NEW"},
+                "serve": {},
+            }
+        ),
+    )
+    page.get_by_label("Group Tag", exact=True).fill("NEW")
+    page.get_by_role("button", name="Save Settings").click()
+
+    expect(on_screen(page, "Saved. Restart Downloader")).to_be_visible()
+    expect(on_screen(page, "DownStream could not apply the saved settings.")).to_have_count(0)
+    page.unroute(endpoint)
+
+
+def test_mixed_service_refresh_failures_are_visible_as_errors(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
+    error = "DownStream could not read service repo github.com/owner/beta: Permission denied"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "refreshed": True,
+                "repos": [
+                    {"spec": "github.com/owner/alpha", "updated": False, "load_errors": []},
+                    {"spec": "github.com/owner/beta", "updated": True, "load_errors": [error]},
+                ],
+            }
+        ),
+    )
+    page.get_by_role("button", name="Refresh Service List").click()
+
+    row = page.locator(".cell", has=page.get_by_role("button", name="Refresh Service List"))
+    expect(row).to_contain_text("Could not update github.com/owner/alpha")
+    expect(row).to_contain_text(error)
+    expect(row.locator("[data-note]")).to_have_class(re.compile(r"\bbad\b"))
+    expect(on_screen(page, "Reloaded")).to_have_count(0)
+    page.unroute(endpoint)

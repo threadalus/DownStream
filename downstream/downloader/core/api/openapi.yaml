@@ -1756,7 +1756,10 @@ paths:
       description: 'Force-sync (git pull) every service repo configured in directories.services and re-import the services
         that changed, without a restart. `refreshed` is true when all repos synced, or when you configured no repos. The `repos`
         field holds the per-repo results: `deferred` names the services that keep their current code until their running or
-        queued jobs finish, and `load_errors` names the services whose new code failed to import.
+        queued jobs finish, `load_errors` names services whose new code failed to import, and `folder_errors` reports
+        folder access problems. A sync can finish before a service fails to reload. Each affected service keeps its
+        previous code if already running. Other changed services in that repository can still reload. The next refresh
+        retries skipped changes even when Git has no new commits.
 
         '
       responses:
@@ -1790,6 +1793,16 @@ paths:
                         load_errors:
                           type: array
                           description: Services whose new code failed to import
+                          items:
+                            type: string
+                        folder_errors:
+                          type: array
+                          description: Problems reading the repository or its services
+                          items:
+                            type: string
+                        folder_error_tags:
+                          type: array
+                          description: Services skipped during reload because of folder errors
                           items:
                             type: string
         '422':

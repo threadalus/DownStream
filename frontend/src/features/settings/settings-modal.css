@@ -45,7 +45,7 @@ dialog.settings-modal {
 }
 .settings-rail svg { flex: none; color: var(--rail-text); }
 .settings-rail a > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-rail a:hover { background: color-mix(in srgb, var(--rail-hover) 60%, transparent); }
+.settings-rail a:hover { background: color-mix(in srgb, var(--rail-hover) 60%, transparent); color: var(--board-secondary); }
 .settings-rail a[aria-current] { background: var(--rail-hover); color: var(--board-ink); }
 .settings-badge {
   font-size: 11px;

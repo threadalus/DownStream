@@ -374,9 +374,10 @@ async def test_refresh_events_never_report_a_failed_reload_as_applied() -> None:
                 {
                     "spec": "x",
                     "updated": True,
-                    "changes": ["~GOOD", "~BAD", "~BUSY"],
+                    "changes": ["~GOOD", "~BAD", "~SKIPPED", "~BUSY"],
                     "deferred": ["BUSY"],
                     "load_errors": ["BAD: failed to import - ImportError: boom"],
+                    "folder_error_tags": ["SKIPPED"],
                 }
             ]
         )
