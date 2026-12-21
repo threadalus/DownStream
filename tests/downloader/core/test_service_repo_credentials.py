@@ -555,57 +555,101 @@ def test_an_import_error_keeps_its_text_for_an_ordinary_repo(base):
             assert "madeup" not in str(error.value)
 
 
+PRIVATE_IMPORT_MESSAGES = [
+    "cannot read /srv/private data/example.json now",
+    r"C:\Users\First Last\AppData\Roaming\downstream\site.json",
+    "/Users/x/Library/Application Support/downstream/keys/site.json",
+    "cannot read '~/vault dir/keys/config.yaml'",
+    "failed reading /var/lib/downstream/secret.json during init",
+    "failed reading '/var/lib/downstream/secret.json' during init",
+    'failed reading "/srv/my secret dir/config.yaml" after reload',
+    "cannot open (/opt/team vault/keys/cert.pem) for TLS",
+    "missing /home/alice/my keys/token.json and retry later",
+    "ValueError: bad /srv/private data/config.json: invalid JSON",
+    "cannot read /srv/private data/config.json (expected JSON / YAML)",
+    "cannot read /srv/private/config.json (content-type application/json not supported)",
+    "cannot read /srv/private/config.json, got HTTP/1.1 502",
+    "cannot read /srv/private/config.json after 3/3 retries",
+    "cannot read /srv/private data/config.json; see status 401/403",
+    "cannot read /srv/private data/secret dir/ because it is a directory",
+    r"missing C:\Users\alice\AppData\Local\downstream\keys.db during load",
+    r'missing "C:\Users\First Last\My Secrets\keys.db" during load',
+    r"missing 'D:\Team Files\private\key.pem' on startup",
+    r"cannot read C:\Users\First Last\AppData\Roaming\downstream\site.json for service",
+    r"failed to load C:\Users\alice\my config\site.json: permission denied",
+    r"cannot access \\fileserver\private\alice\keys.json on startup",
+    r"cannot access \\fileserver\private share\alice dir\keys.json on startup",
+    r"cannot access '\\fileserver\private share\alice dir\keys.json' on startup",
+    r'cannot access "\\fileserver\private\alice\keys.json" right now',
+    "missing ~/.config/downstream/creds.json on init",
+    "missing ~/My Vault/private keys/creds.json during init",
+    'missing "~/My Vault/private keys/creds.json" during init',
+    r"missing ~\AppData\Roaming\downstream\creds.json on init",
+    "cannot copy '/srv/private data/a.json' to '/srv/other dir/b.json'",
+    "cannot copy /srv/private/a.json to /srv/other/b.json",
+    "cannot copy /srv/private data/a.json to /srv/other dir/b.json",
+    r"cannot read \\corp-nas\secrets share\team\a.json from \\backup-nas\other\b.json",
+    r"cannot link C:\Users\alice\a.json to D:\Users\bob\b.json",
+    r"cannot copy /srv/private/a.json to 'C:\Users\bob\secret\b.json'",
+    "PATH=/srv/private/bin:/var/secret/bin",
+    "cannot read /srv/private data/file.json from https://user:secretpass@example.com/api?token=tok123",
+    "cannot read /srv/private data/file.json using Bearer tok_secret_999",
+    "cannot read /srv/private data/file.json with token=supersecret123",
+    "cannot read /srv/private/file.json with token=abc/def/SECRET_TAIL",
+    "cannot read /srv/private/file.json using Bearer abc/def/SECRET_TAIL",
+    "cannot read /srv/private/file.json with password=p@ss/word123",
+    "cannot read /srv/private data/file.json from //user:secretpass@example.com/v1/items",
+    "a/b ratio",
+    "line 1: cannot read /srv/private data/a.json\nline 2: fallback /var/secret dir/b.json failed",
+    "failed loading /Users/alice/My Docs/a.json\ncaused by: https://bob:pass123@example.com/repo?token=xyz",
+    "cannot read C:\\Users\\First Last\\AppData\\site.json\r\nnext line /opt/private dir/other.json",
+    "cannot read /srv/private/a.json and /srv/other/b.json\nexpected JSON / YAML",
+    "cannot read ~alice/private/creds.json now",
+    "cannot read file:///Users/alice/private dir/site.json now",
+    "config:/srv/backup 12:30/secret.json",
+    "services_repos/github.com__owner__repo/EXAMPLE/config.yaml",
+    r"_repos\github.com__owner__repo\EXAMPLE\config.yaml",
+    "cannot read /srv/a b.json or /etc/c d.json",
+    "cannot read /srv/a.json as configured in /etc/x.conf",
+    "configuration /srv/private/config.json does not match /srv/private/schema.json",
+    "cannot read /srv/private data/file.json from https://user:madeup@example.com",
+    "https://user:madeup@example.com/file?token=hiddenvalue",
+    "token=abc/def/SECRET_TAIL",
+    "password=p@ss/word123",
+    "custom_key=madeup",
+    "Bearer tok_secret_999",
+    "missing C:relative.json",
+    "source file:settings.json",
+    "missing ~alice",
+]
+
+
 @pytest.mark.parametrize(
     "code, expected",
     [
+        *((f"raise ValueError({message!r})", "ValueError") for message in PRIVATE_IMPORT_MESSAGES),
         (
             "from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()",
-            f"FileNotFoundError: [Errno {errno.ENOENT}] {os.strerror(errno.ENOENT)}: 'absent.json'",
+            "FileNotFoundError: absent.json",
         ),
         (
-            "raise ImportError(r'cannot import helper (C:\\private\\example.py)')",
-            "ImportError: cannot import helper (example.py)",
+            r"raise OSError(5, 'cannot copy', b'/srv/private/first.json', None, r'D:\Users\bob\last.json')",
+            "OSError: first.json, last.json",
         ),
         (
-            r"raise ImportError(r'cannot import helper (C:\private data\example.py) or (/srv/private/helper.py)')",
-            "ImportError: cannot import helper (example.py) or (helper.py)",
+            "raise RuntimeError('Bad configuration') from FileNotFoundError(2, 'missing', '/srv/private/inner.json')",
+            "RuntimeError: inner.json. Bad configuration",
         ),
+        ("raise OSError(5, 'cannot open', '/srv/token=abc/def/SECRET_TAIL')", "OSError"),
+        ("raise ImportError(r'cannot import helper (C:\\private\\example.py)')", "ImportError"),
         ("raise ValueError('Expected JSON / YAML configuration')", "ValueError: Expected JSON / YAML configuration"),
+        (
+            """raise ValueError("cannot import name 'X' from 'pathlib'")""",
+            "ValueError: cannot import name 'X' from 'pathlib'",
+        ),
         ("from pathlib import MissingBetaHelper", "ImportError: cannot import name 'MissingBetaHelper' from 'pathlib'"),
-        (
-            """raise ValueError("cannot read '/srv/private data/example.json'")""",
-            "ValueError: cannot read 'example.json'",
-        ),
-        (
-            """raise ValueError('cannot read "/srv/private data/example.json" or "/srv/private/other.json"')""",
-            'ValueError: cannot read "example.json" or "other.json"',
-        ),
-        (
-            "raise ValueError('cannot read /srv/private data/example.json now')",
-            "ValueError: cannot read example.json now",
-        ),
-        (
-            r"raise ValueError(r'C:\Users\First Last\AppData\Roaming\downstream\site.json')",
-            "ValueError: site.json",
-        ),
-        (
-            "raise ValueError('/Users/x/Library/Application Support/downstream/keys/site.json')",
-            "ValueError: site.json",
-        ),
-        (
-            """raise ValueError("cannot read '~/vault dir/keys/config.yaml'")""",
-            "ValueError: cannot read 'config.yaml'",
-        ),
         ("""raise ValueError("expected '/'")""", "ValueError: expected '/'"),
         ("""raise TypeError("for /: 'str' and 'int'")""", "TypeError: for /: 'str' and 'int'"),
-        (
-            "raise ValueError('cannot read /srv/private data/file.json from https://user:madeup@example.com')",
-            "ValueError: cannot read file.json from https://***@example.com",
-        ),
-        (
-            "raise ValueError('https://user:madeup@example.com/file?token=hiddenvalue')",
-            "ValueError: https://***@example.com/file",
-        ),
     ],
 )
 def test_service_load_errors_hide_server_paths_and_credentials(base, code, expected):
@@ -618,10 +662,30 @@ def test_service_load_errors_hide_server_paths_and_credentials(base, code, expec
 
     with pytest.raises(click.ClickException) as failure:
         services.check_load_errors("EXAMPLE")
-    message = failure.value.message
-    assert f"EXAMPLE: failed to import - {expected}" in message
-    for private in ("services_repos", "github.com__owner__repo", "private", "/pathlib/", "madeup", "hiddenvalue"):
-        assert private not in message
+    assert failure.value.message == (
+        f"Failed to load 1 service(s):\n  - EXAMPLE: failed to import - {expected}. Check the service files and try again."
+    )
+
+
+def test_service_import_log_keeps_paths_but_masks_credentials(base, caplog):
+    init = base / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("raise ValueError('cannot read /srv/private/file.json with token=abc/def/SECRET_TAIL')\n")
+    services.SERVICES.append(init)
+    assert services.ensure_loaded("EXAMPLE") is None
+    assert "/srv/private/file.json" in caplog.text
+    assert "SECRET_TAIL" not in caplog.text
+
+
+def test_public_import_error_respects_hidden_repo_address(base, caplog):
+    config.directories.services = [HIDDEN_SPEC]
+    init = base / service_repo.parse_spec(HIDDEN_SPEC)[2] / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("raise ValueError('the value madeup') from OSError(5, 'bad file', '/srv/madeup.json')\n")
+    services.SERVICES.append(init)
+    assert services.ensure_loaded("EXAMPLE") is None
+    assert services.LOAD_ERRORS == ["EXAMPLE: failed to import - ValueError. Check the service files and try again."]
+    assert "madeup" not in caplog.text
 
 
 def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):

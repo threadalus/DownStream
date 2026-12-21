@@ -479,7 +479,19 @@ def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page
     page.unroute(endpoint)
 
 
-def test_service_refresh_hides_the_path_of_a_missing_import(downstream, tmp_path, page: Page, monkeypatch):
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        (
+            "from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()",
+            "FileNotFoundError: absent.json",
+        ),
+        ("raise ValueError('cannot read /srv/private/a.json token=abc/def/SECRET_TAIL')", "ValueError"),
+    ],
+)
+def test_service_refresh_hides_the_path_of_a_failed_import(
+    downstream, tmp_path, page: Page, monkeypatch, code, expected
+):
     from downstream.downloader.core import service_repo, services
     from downstream.downloader.core.engine import RefreshResult
 
@@ -487,7 +499,7 @@ def test_service_refresh_hides_the_path_of_a_missing_import(downstream, tmp_path
     repo = tmp_path / "services_repos" / service_repo.parse_spec(spec)[2]
     init = repo / "BETA" / "__init__.py"
     init.parent.mkdir(parents=True)
-    init.write_text("from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()\n")
+    init.write_text(code + "\n")
     with monkeypatch.context() as patch:
         patch.setattr(services.config.directories, "services", [spec])
         patch.setattr(services, "refresh_repo", lambda spec: (repo, ["~BETA"]))
@@ -502,9 +514,12 @@ def test_service_refresh_hides_the_path_of_a_missing_import(downstream, tmp_path
     with page.expect_response("**/api/downloader/maintenance/refresh-services") as response:
         page.get_by_role("button", name="Refresh Service List").click()
     row = page.locator(".cell", has=page.get_by_role("button", name="Refresh Service List"))
-    expect(row).to_contain_text("BETA: failed to import - FileNotFoundError")
+    message = f"BETA: failed to import - {expected}. Check the service files and try again."
+    expect(row).to_contain_text(message)
+    assert response.value.json()["repos"][0]["load_errors"] == [message]
     for text in (row.inner_text(), response.value.text()):
-        assert "absent.json" in text
+        assert "SECRET_TAIL" not in text
+        assert "/srv/private" not in text
         assert repo.name not in text
         assert str(tmp_path) not in text
         assert "madeup" not in text
