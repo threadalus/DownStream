@@ -49,7 +49,7 @@ from downstream.downloader.core.service_repo import (
 )
 from downstream.downloader.core.utilities import import_module_by_path
 from downstream.downloader.core.utils.collections import ci_get
-from downstream.downloader.core.utils.redact import no_credentials, redact_path
+from downstream.downloader.core.utils.redact import no_credentials, redact_path, redact_text
 
 log = logging.getLogger("services")
 
@@ -761,6 +761,66 @@ def compiled_import_hint(missing: str, path: Path) -> str:
     )
 
 
+def _import_filenames(error: BaseException, source: Path, spec: str | None) -> str:
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, OSError) and cause.filename is not None:
+            names = []
+            for filename in (cause.filename, cause.filename2):
+                if not isinstance(filename, (str, bytes, os.PathLike)):
+                    continue
+                path = os.fsdecode(filename)
+                if re.search(r"[=@?#\r\n]|://", path) or redact_text(path) != path:
+                    continue
+                if spec is not None and may_name_folder(path, source, spec):
+                    continue
+                name = PureWindowsPath(path).name
+                if name != ".." and re.fullmatch(r"[\w. -]+", name):
+                    names.append(name)
+            return ", ".join(names)
+        cause = cause.__cause__
+    return ""
+
+
+def _safe_import_text(message: str) -> str:
+    public = no_credentials(message)
+    if public != message or re.search(r"[\\~=@\r\n]|(?<!/):", public):
+        return ""
+    if any("/" in word and word not in {"/", "'/'", "/:"} for word in public.split()):
+        return ""
+    return public
+
+
+def _import_detail(error: BaseException, source: Path, spec: str | None, hint: str) -> str:
+    message = str(error)
+    if isinstance(error, ImportError) and error.path:
+        message = message.removesuffix(f" ({error.path})")
+    reason = _safe_import_text(message + hint).rstrip(".")
+    filenames = _import_filenames(error, source, spec)
+    return ". ".join(part for part in (filenames, reason) if part)
+
+
+class _ServiceImportError(RuntimeError):
+    def __init__(self, path: Path, error: BaseException):
+        tag = path.parent.stem
+        source = path.parent.parent
+        spec = _clone_spec(source)
+        hint = compiled_import_hint(error.name, path) if isinstance(error, ModuleNotFoundError) and error.name else ""
+        reason = f"{type(error).__name__}: {error}"
+        if spec is not None and may_name_folder(reason, source, spec):
+            reason = f"{type(error).__name__}, with a message that is hidden as it can repeat a password in the repo's address"
+            detail = ""
+        else:
+            detail = _import_detail(error, source, spec, hint)
+        super().__init__(f"{tag}: failed to import - {reason}{hint} ({path.name})")
+        self.public_message = f"{tag}: failed to import - {type(error).__name__}"
+        if detail:
+            self.public_message += f": {detail}"
+        self.public_message += ". Check the service files and try again."
+
+
 def load_service(path: Path) -> type[Service]:
     """Load one Service module, returning its tag-named class.
 
@@ -771,13 +831,7 @@ def load_service(path: Path) -> type[Service]:
     try:
         module = import_module_by_path(path, service=True)
     except (Exception, SystemExit) as e:
-        hint = compiled_import_hint(e.name, path) if isinstance(e, ModuleNotFoundError) and e.name else ""
-        reason, source = f"{type(e).__name__}: {e}", path.parent.parent
-        if (spec := _clone_spec(source)) is not None and may_name_folder(reason, source, spec):
-            reason = (
-                f"{type(e).__name__}, with a message that is hidden as it can repeat a password in the repo's address"
-            )
-        raise RuntimeError(f"{tag}: failed to import - {reason}{hint} ({path.name})") from e
+        raise _ServiceImportError(path, e) from e
     try:
         return getattr(module, tag)
     except AttributeError as e:
@@ -786,15 +840,13 @@ def load_service(path: Path) -> type[Service]:
         ) from e
 
 
-_IMPORT_PATH = re.compile(
-    r"""(?<![\w.:/-])(?=(?:[A-Za-z]:|~|(?:services)?_repos)?[\\/][^\s'":)])"""
-    r"""(?:(?<=')[^'\r\n]+|(?<=")[^"\r\n]+|(?<=\()[^)\r\n]+|(?:[A-Za-z]:)?[^:\r\n]+)"""
-)
-
-
-def _public_load_error(error: Exception) -> str:
-    message = _IMPORT_PATH.sub(lambda match: PureWindowsPath(match[0]).name, str(error))
-    return no_credentials(message)
+def _public_load_error(tag: str, error: Exception) -> str:
+    log.debug("%s", redact_text(str(error)))
+    if isinstance(error, _ServiceImportError):
+        return error.public_message
+    if detail := _safe_import_text(str(error).removeprefix(f"{tag}: ")):
+        return f"{tag}: {detail}"
+    return f"{tag}: failed to import - {type(error).__name__}. Check the service files and try again."
 
 
 def register_service_binaries(modules: dict[str, type[Service]]) -> None:
@@ -844,7 +896,7 @@ def ensure_loaded(tag: str) -> type[Service] | None:
         try:
             service = load_service(path)
         except Exception as e:
-            LOAD_ERRORS.append(_public_load_error(e))
+            LOAD_ERRORS.append(_public_load_error(tag, e))
             return None
         MODULES[tag] = service
         ALIASES[tag] = getattr(service, "ALIASES", ())
@@ -972,7 +1024,7 @@ def reload_services(
                     operation.record_folder_error(spec, cause)
                     operation.skipped_tags.add(tag)
                     continue
-                errors.append(_public_load_error(e))
+                errors.append(_public_load_error(tag, e))
         LOAD_ERRORS.extend(errors)
         register_service_binaries(MODULES)
         completed = wanted - operation.skipped_tags if operation is not None else wanted
