@@ -7549,7 +7549,7 @@ def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]
             )
         videos = {video.get("id"): video for video in part.get("video") or []}
         if any(key not in videos for key in ids):
-            raise ReviewError("The reviewed video changed. Review this download again.")
+            raise ReviewError(REVIEW_UNVERIFIED)
         chosen[str(number)] = {**part, "video": [videos[key] for key in ids]}
     return chosen
 
@@ -7569,6 +7569,8 @@ def _unscored_review(
         ):
             raise ReviewError(REMOTE_TRACKS_UNVERIFIED if remote_worker else REVIEW_UNVERIFIED)
         request = {**request, **{key: options[key] for key in (*lists, "range_fallback")}}
+        if any(not isinstance(video, dict) for part in parts for video in part.get("video") or []):
+            raise ReviewError(REVIEW_UNVERIFIED)
         if not request.get("no_video") and (
             request.get("video_only") or not any(request.get(k) for k in ("audio_only", "subs_only", "chapters_only"))
         ):
