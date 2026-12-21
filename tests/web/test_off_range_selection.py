@@ -35,18 +35,7 @@ class ListedService(harness.FakeService):
 
 def manifest(*videos: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     return {
-        "video": [
-            {
-                "id": video["id"],
-                "height": video["height"],
-                "width": video["width"],
-                "codec": video["codec"],
-                "range": video["range"],
-                "bitrate": video["bitrate"],
-                "language": "en",
-            }
-            for video in videos
-        ],
+        "video": [{"language": "en", **video} for video in videos],
         "audio": [{"id": "a", "language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 640}],
         "subtitles": [],
     }
@@ -54,6 +43,9 @@ def manifest(*videos: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
 HDR10 = {"id": "hdr10", "height": 1080, "width": 1920, "codec": "HEVC", "range": "HDR10", "bitrate": 8000}
 SDR = {"id": "sdr", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 5000}
+
+
+DV = {**HDR10, "id": "dv", "range": "DV"}
 
 
 def downloaded_result(
@@ -71,11 +63,11 @@ def downloaded_result(
 
 
 def off_review(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]], **options: Any
 ) -> tuple[list[dict], list]:
     show = {"ladder": "off", "sources": [{"service": "NF", "title": "show"}]}
     episode = {"seasonNumber": 1, "episodeNumber": 1}
-    request = {"service": "NF", "title_id": "show", "wanted": ["S01E01"]}
+    request = {"service": "NF", "title_id": "show", "wanted": ["S01E01"], **options}
     monkeypatch.setattr(sync, "resolve_worker", lambda *args, **kwargs: (None, None))
     monkeypatch.setattr(sync, "wrong_number", lambda *args, **kwargs: None)
     monkeypatch.setattr(sync, "download_request", lambda *args, **kwargs: dict(request))
@@ -84,19 +76,47 @@ def off_review(
     return ranked, errors
 
 
-def test_off_review_uses_the_same_auto_range_as_the_queued_download(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+@pytest.mark.parametrize(
+    ("video_config", "videos", "options", "expected"),
+    [
+        ({}, [HDR10, SDR], {}, SDR),
+        ({"range_priority": ["SDR", "HDR10"]}, [HDR10, SDR], {}, SDR),
+        ({"range_priority": ["SDR", "HDR10"]}, [DV], {}, DV),
+        ({"range_priority": ["DV+HDR10+", "SDR"]}, [{**DV, "hdr10plus": True}, SDR], {}, DV),
+        ({"range_priority": ["HDR10", "SDR"]}, [HDR10, SDR], {"range": None}, HDR10),
+        ({"codec_priority": ["AVC"]}, [{**SDR, "codec": "HEVC", "bitrate": 8000, "id": "hevc"}, SDR], {}, SDR),
+    ],
+    ids=["default", "sdr-first", "unlisted-fallback", "dv-base", "null-range", "codec-priority"],
+)
+def test_off_review_uses_the_same_video_as_the_queued_download(
+    monkeypatch, caplog, tmp_path, video_config, videos, options, expected
 ) -> None:
-    monkeypatch.setattr(worker_config, "video", {"range_priority": ["SDR", "HDR10"]})
-    listed = manifest(HDR10, SDR)
+    monkeypatch.setattr(worker_config, "video", video_config)
+    listed = manifest(*videos)
 
-    downloaded, params = downloaded_result(monkeypatch, caplog, listed, {})
-    ranked, errors = off_review(monkeypatch, tmp_path, listed)
+    downloaded, _ = downloaded_result(monkeypatch, caplog, listed, options)
+    ranked, errors = off_review(monkeypatch, tmp_path, listed, **options)
 
-    assert downloaded["video"] == ["sdr"]
-    assert params["range_priority"] == ["SDR", "HDR10"]
+    assert downloaded["video"] == [expected["id"]]
     assert not errors
-    assert ranked[0]["review"]["video"]["range"] == "SDR"
+    shown = ranked[0]["review"]["video"]
+    assert (shown["range"], shown["codec"], shown["bitrate"]) == (
+        expected["range"],
+        expected["codec"],
+        expected["bitrate"],
+    )
+
+
+def test_off_review_honours_explicit_range_over_service_and_server_defaults(monkeypatch, caplog, tmp_path):
+    monkeypatch.setattr(worker_config, "serve", {"range": ["HDR10"]})
+    monkeypatch.setattr(worker_config, "services", {"NF": {"dl": {"range": ["SDR"]}}})
+    listed = manifest(HDR10, SDR, DV)
+    downloaded, _ = downloaded_result(monkeypatch, caplog, listed, {"range": ["DV"]})
+    ranked, errors = off_review(monkeypatch, tmp_path, listed, range=["DV"])
+
+    assert downloaded["video"] == ["dv"]
+    assert not errors
+    assert ranked[0]["review"]["video"]["range"] == "DV"
 
 
 def test_off_review_rejects_a_manifest_the_default_download_cannot_select(

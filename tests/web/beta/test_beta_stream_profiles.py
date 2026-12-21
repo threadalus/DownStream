@@ -475,6 +475,36 @@ def test_mixed_review_queues_the_only_eligible_listing(downstream, tmp_path, pag
     assert [job["service"] for job in jobs_for(server, "S01E03")] == ["DSNP"]
 
 
+@pytest.mark.parametrize("priority", [[], ["SDR", "HDR10"], ["HDR10", "SDR"]])
+def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path, page, monkeypatch, caplog, priority):
+    from downstream.downloader.core.config import config
+    from tests.web.test_off_range_selection import HDR10, SDR, downloaded_result, manifest
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    monkeypatch.setattr(config, "video", {"range_priority": priority})
+    listed = manifest(HDR10, SDR)
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = listed
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    preview = f"{server.url}/api/profiles/preview"
+    (choice,) = page.request.post(preview, headers=HEADERS, data=body).json()[0]["matches"]
+    expected = HDR10 if priority == ["HDR10", "SDR"] else SDR
+    assert choice["video"]["range"] == expected["range"]
+    body["profile_stamps"] = {"1003": choice["stamp"]}
+    download = f"{server.url}/api/ui/download"
+    monkeypatch.setattr(config, "video", {"range_priority": ["SDR"]})
+    assert page.request.post(download, headers=HEADERS, data=body).status == 409
+    assert not server.downloader.jobs
+    monkeypatch.setattr(config, "video", {"range_priority": priority})
+    assert page.request.post(download, headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    (job,) = jobs_for(server, "S01E03")
+    options = server.downloader.job_options[job["job_id"]]
+    kept, _ = downloaded_result(
+        monkeypatch, caplog, listed, {**options, "service": job["service"], "title_id": "harbor"}
+    )
+    assert kept["video"] == [expected["id"]]
+
+
 @pytest.mark.parametrize("mode", ["automatic", "manual", "changed fallback", "changed during attempt"])
 def test_mixed_review_limits_fallback_to_reviewed_choices(downstream, tmp_path, page, mode):
     server = mixed_series(downstream, tmp_path, page, "off")
