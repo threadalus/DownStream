@@ -552,7 +552,7 @@ def test_leaving_the_open_section_retries_the_current_form_after_a_failure(downs
 def edit_late_warning_during_save(page: Page):
     sent = save_late_warning(page)
     page.get_by_label("Late Warning (hours)").fill("38")
-    settings_place(page, "Display")
+    open_settings_link(page, "Display")
     expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b"))).to_contain_text("Unsaved")
     return sent
 
@@ -1186,7 +1186,7 @@ def edit_sync_during_save(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/automation", config)
     sent = save_late_warning(page)
     page.get_by_label("Sync Every (hours)").fill("7")
-    settings_place(page, "Display")
+    open_settings_link(page, "Display")
     expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b"))).to_contain_text("Unsaved")
     return server, sent
 
