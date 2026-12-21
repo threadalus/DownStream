@@ -1218,7 +1218,9 @@ def test_removed_worker_inflight_stop_and_post_restart_failure(tmp_path, monkeyp
 
 @pytest.mark.parametrize("remote", [False, True], ids=["builtin", "loopback"])
 @pytest.mark.parametrize("movie", [False, True], ids=["episode", "movie"])
-@pytest.mark.parametrize("action", ["retry", "restart", "retry-during-shutdown", "resume", "resume-all"])
+@pytest.mark.parametrize(
+    "action", ["retry", "restart", "retry-during-shutdown", "resume", "resume-all", "resume-during-stop"]
+)
 def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, action):
     from downstream.downloader.core.api import download_manager
     from downstream.downloader.core.engine import EmbeddedEngine
@@ -1315,10 +1317,19 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
 
     try:
         thread = restart()
-        if action in ("retry", "resume"):
+        if action in ("retry", "resume", "resume-during-stop"):
             (run_id,) = sync.COORDINATOR.active_runs
             card = sync.read_run_card(run_id)
             sync.write_run_card(run_id, {**card, "job_id": attempt, "backend": backend})
+        if action == "resume-during-stop":
+            cancel = web._cancel_stop_attempt_async
+
+            async def resume_then_cancel(*args):
+                assert (await post("resume"))[0] == 200
+                assert not sync.COORDINATOR.is_paused(batch)
+                await cancel(*args)
+
+            monkeypatch.setattr(web, "_cancel_stop_attempt_async", resume_then_cancel)
         if during_shutdown:
             finish_durable = sync.EpisodeRun.finish_durable
 
@@ -1335,6 +1346,8 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             502,
             "Downloader did not confirm the download stopped. Try Stop again when Downloader is available.",
         )
+        assert sync.COORDINATOR.is_paused(batch)
+        assert batch in sync.job_store().pause_state()[1]
         assert asyncio.run(post()) == refusal
         allow_wait.set()
         if during_shutdown:
