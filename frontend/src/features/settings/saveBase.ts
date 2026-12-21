@@ -38,8 +38,13 @@ function sameValue(a: unknown, b: unknown): boolean {
 function onlyOurChanges({ sent, saved }: SettingsSaveResult, unit: Unit): boolean {
   const base = sent.baseConfig;
   if (unit === 'settings') {
-    return Object.keys(sent.fields).length > 0 &&
-      sameValue({ ...base.settings, ...sent.fields }, saved.settings);
+    const expected = { ...base.settings, ...sent.fields };
+    if (expected.workers) {
+      expected.workers = expected.workers.map((worker) => ({
+        downloads: '', enabled: true, max_concurrent: 0, ...worker,
+      }));
+    }
+    return sameValue(expected, saved.settings);
   }
   const routes = computeWorkerRoutes(sent.routes, base);
   const expected = new Map(Object.entries(base.service_defaults ?? {}));
