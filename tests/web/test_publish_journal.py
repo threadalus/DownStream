@@ -426,8 +426,8 @@ def test_complete_set_survives_failure_to_record_completion(adopted, monkeypatch
     assert not marker.exists() and not journal.exists() and not stage.exists()
 
 
-@pytest.mark.parametrize("stat_error", [False, True])
-def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatch, stat_error):
+@pytest.mark.parametrize("replay", ["normal", "stat_error", "superseded"])
+def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatch, replay):
     sync, job, stage, out, _ = adopted
 
     def fail_queue(*args, **kwargs):
@@ -447,8 +447,18 @@ def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatc
             raise OSError(errno.EIO, "Input/output error")
         return stat_path(path, *args, **kwargs)
 
-    if stat_error:
+    if replay == "stat_error":
         monkeypatch.setattr(Path, "stat", fail_once)
+    if replay == "superseded":
+        store = sync.job_store()
+        child = job.children[0]
+        store.clear_child_attempt(job.id, child.id, child.attempt_job_id)
+        store.start_child_attempt(job.id, child.id, "new-job")
+        sync.run_direct_child(job, child)
+        assert store.get_job(job.id).children[0].attempt_job_id == "new-job"
+        assert sync.read_run_card(card["id"]) == card
+        assert stage.exists() and sync._publish_journal_path(stage, sync.COORDINATOR).exists()
+        return
     sync.run_direct_child(job, job.children[0])
 
     assert sync.job_store().get_job(job.id).state == "completed"
@@ -634,6 +644,7 @@ def test_unreadable_output_fails_the_child_and_keeps_its_journal(adopted, monkey
     assert sync.list_run_cards()[0]["cause"] == (
         "DownStream could not access movie (1).mkv. Check the download folder permissions and try again."
     )
+    assert sync.job_store().retry_item(job.id, job.children[0].id).children[0].state == "waiting"
 
 
 def test_resume_names_the_file_blocking_rollback(env, monkeypatch):
