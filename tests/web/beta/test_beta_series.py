@@ -1382,6 +1382,28 @@ def test_missing_and_download_selection_follow_release_on_each_series_page(downs
 
 
 @MELBOURNE
+@pytest.mark.parametrize("days, expected", [(1, [1003, 1004]), (-1, [1003, 1004, 1005])])
+def test_library_download_missing_queues_only_released_episodes(downstream, tmp_path, page, days, expected):
+    release = NOW.astimezone(MEL) + timedelta(hours=12 * days)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(
+        release_day=days,
+        broadcast={
+            "from": "S01E05",
+            "start": (release.date() - timedelta(days=days)).isoformat(),
+            "time": release.strftime("%H:%M"),
+        },
+    )
+    server = signed_in(downstream, tmp_path, page, config)
+    page.goto(f"{server.url}/#/series")
+    page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+    with page.expect_request("**/api/ui/download") as pending:
+        page.get_by_role("button", name=f"Download {len(expected)} missing episodes").click()
+    assert pending.value.post_data_json["episodeIds"] == expected
+
+
+@MELBOURNE
 def test_home_features_the_first_release_and_keeps_yesterdays_later_one(downstream, tmp_path, page):
     today = NOW.astimezone(MEL).date() + timedelta(days=2)
     config = configured(tmp_path)
