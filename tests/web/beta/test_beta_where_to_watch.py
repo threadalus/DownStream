@@ -480,7 +480,8 @@ def test_apple_catalogs_have_separate_numbering_on_one_service(downstream, tmp_p
     assert_accessible(page)
 
 
-def test_refresh_one_service_disables_concurrent_refresh_and_recovers(downstream, tmp_path, screen):
+@pytest.mark.parametrize("retry", ["Refresh Stan", "Try Again"])
+def test_refresh_one_service_disables_concurrent_refresh_and_recovers(downstream, tmp_path, screen, retry):
     server = _seed_fbi_install(downstream, tmp_path)
     server.log_in(screen)
     screen.goto(f"{server.url}/#/series/900002")
@@ -497,7 +498,9 @@ def test_refresh_one_service_disables_concurrent_refresh_and_recovers(downstream
     expect(available.get_by_role("alert")).to_contain_text("Stan unavailable")
     screen.unroute(route)
     server.downloader.titles_by_source["STAN", URLS["STAN"]] = _episodes_for(range(1, 4))
-    button.click()
+    with screen.expect_request("**/api/series/900002/availability*") as retried:
+        available.get_by_role("button", name=retry).click()
+    assert retried.value.url == held[0].request.url
     expect(available.get_by_role("region", name="Stan")).to_contain_text("Seasons 1–3")
     expect(available.get_by_role("alert")).to_have_count(0)
     expect(available.get_by_role("region", name="Binge")).to_contain_text("Seasons 1–9")

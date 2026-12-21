@@ -3108,7 +3108,8 @@ def test_retrying_an_incomplete_quality_check_updates_the_episode_listing(downst
     expect(listing).to_contain_text("4 episodes")
 
 
-def test_managed_series_without_a_match_reads_saved_services_until_refresh(downstream, tmp_path, page):
+@pytest.mark.parametrize("action", ["Refresh", "Check Episodes"])
+def test_managed_series_without_a_match_reads_saved_services_until_refresh(downstream, tmp_path, page, action):
     server = signed_in(downstream, tmp_path, page, managed_without_a_match(tmp_path))
     searchable_services(server)
     sent, before = quality_checks(page), service_calls(server)
@@ -3117,7 +3118,7 @@ def test_managed_series_without_a_match_reads_saved_services_until_refresh(downs
     expect(services).to_contain_text(UNCHECKED)
     expect(page.locator('[data-sq="1"]')).to_have_text(UNCHECKED)
     assert sent == [] and service_calls(server) == before
-    services.get_by_role("button", name="Refresh", exact=True).click()
+    page.get_by_role("button", name=action, exact=True).click()
     apple = services.get_by_role("region", name="Apple TV+")
     expect(apple).to_contain_text("1080p")
     assert sent == ["series/900001/availability?refresh=1"]
