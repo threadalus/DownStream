@@ -489,6 +489,25 @@ def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatc
     assert not stage.exists() and not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
 
 
+@pytest.mark.parametrize("end_attempt", ["stop_child", "cancel_child"])
+def test_startup_recognizes_files_already_delivered_before_the_item_ended(adopted, monkeypatch, end_attempt):
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    getattr(store, end_attempt)(job.id, job.children[0].id)
+
+    sync.settle_publish_journals(store.load(), coord)
+
+    assert store.get_job(job.id).state == "completed"
+    assert sum(c["outcome"] == "downloaded" for c in sync.list_run_cards()) == 1
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not marker.exists() and not stage.exists() and not sync._publish_journal_path(stage, coord).exists()
+
+
 @pytest.mark.parametrize("fault", ["saved_success", "saved_failure", "busy_activity", "new_attempt"])
 def test_retry_rechecks_publish_ownership_and_saved_outcome(adopted, monkeypatch, fault):
     sync, job, stage, out, marker = adopted

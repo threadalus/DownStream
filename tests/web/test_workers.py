@@ -1797,7 +1797,7 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
 @pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("cut", ["_flush_publish", "_delivered"])
 @pytest.mark.parametrize("policy", ["keep_both", "refuse"])
-@pytest.mark.parametrize("recover", ["restart", "retry", "retry_while_denied"])
+@pytest.mark.parametrize("recover", ["restart", "retry", "retry_while_denied", "retry_while_offline"])
 def test_recover_direct_publish_after_library_outage(tmp_path, monkeypatch, remote, cut, policy, recover):
     class Killed(BaseException):
         pass
@@ -1822,6 +1822,8 @@ def test_recover_direct_publish_after_library_outage(tmp_path, monkeypatch, remo
 
         def deny(path, *args, **kwargs):
             if path.parent == out:
+                if recover == "retry_while_offline":
+                    raise OSError(errno.ETIMEDOUT, "Connection timed out", str(path))
                 raise PermissionError(errno.EACCES, "Permission denied", str(path))
             return stat_path(path, *args, **kwargs)
 
@@ -1836,7 +1838,7 @@ def test_recover_direct_publish_after_library_outage(tmp_path, monkeypatch, remo
             sync.run_direct_child(resumed, resumed.children[0])
             assert store.get_job(job.id).state == "failed"
             assert journal.is_file() and stage.is_dir() and marker.is_file()
-            if recover == "retry_while_denied":
+            if recover in ("retry_while_denied", "retry_while_offline"):
                 retry()
                 assert store.get_job(job.id).state == "failed"
                 assert journal.is_file() and stage.is_dir() and marker.is_file()
