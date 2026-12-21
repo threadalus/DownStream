@@ -229,13 +229,13 @@ export function AvailableServices({
       {tracker.refreshing && <p role="status">Checking configured services</p>}
       {(error || availabilityError) && (
         <p className="fnote bad" role="alert">
-          {error || availabilityError}
+          {error || availabilityError?.message}
           {availabilityError && (
             <button
               className="btn sm"
               type="button"
               onClick={() => {
-                tracker.refresh('?refresh=1');
+                tracker.refresh(availabilityError.retryQuery);
               }}
             >
               Try Again

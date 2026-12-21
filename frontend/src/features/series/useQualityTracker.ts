@@ -20,12 +20,17 @@ interface ProbeFailure {
   retry: () => void;
 }
 
+interface AvailabilityFailure {
+  message: string;
+  retryQuery: string;
+}
+
 export interface QualityTrackerHandle {
   listing: SeriesAvailabilityResult;
   availability: AvailabilityResponse | null;
   refresh: (query?: string) => void;
   refreshing: boolean;
-  availabilityError: string;
+  availabilityError: AvailabilityFailure | null;
   probeError: ProbeFailure | null;
   error: string;
   checking: boolean;
@@ -54,7 +59,7 @@ export function useQualityTracker({
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [cached, setCached] = useState<AvailabilityResponse | null>(null);
   const [refreshing, setRefreshing] = useState(true);
-  const [availabilityError, setAvailabilityError] = useState('');
+  const [availabilityError, setAvailabilityError] = useState<AvailabilityFailure | null>(null);
   const [probeError, setProbeError] = useState<ProbeFailure | null>(null);
   const [upgrades, setUpgrades] = useState<UpgradeCandidate[]>([]);
   const [checking, setChecking] = useState(false);
@@ -80,7 +85,7 @@ export function useQualityTracker({
   const loadServices = useCallback(
     (query = '') => {
       const mine = ++lookupRef.current;
-      setAvailabilityError('');
+      setAvailabilityError(null);
       return runtime.http
         .request<AvailabilityResponse>(
           `/api/series/${String(series.tvdbId)}/availability${query}`,
@@ -94,7 +99,10 @@ export function useQualityTracker({
           },
           (cause: unknown) => {
             if (mountedRef.current && mine === lookupRef.current) {
-              setAvailabilityError(cause instanceof Error ? cause.message : 'Check incomplete');
+              setAvailabilityError({
+                message: cause instanceof Error ? cause.message : 'Check incomplete',
+                retryQuery: !query || query === '?cached=1' ? '?refresh=1' : query,
+              });
             }
           },
         ).finally(() => {
@@ -244,7 +252,7 @@ export function useQualityTracker({
     refreshing,
     availabilityError,
     probeError,
-    error: probeError?.message || availabilityError,
+    error: probeError?.message || availabilityError?.message || '',
     checking,
     ready,
     unchecked,
