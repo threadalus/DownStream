@@ -357,6 +357,31 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
     expect(tile.get_by_role("img", name="Disney+")).to_be_visible()
 
 
+def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream, tmp_path, screen):
+    server = shelf(downstream, tmp_path, screen)
+    movie_page(server, screen)
+    found = search_services(screen)
+    expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
+
+    state = screen.request.get(f"{server.url}/api/state").json()
+    state["authentication"]["ATVP"] = {"needs_user_action": True}
+    screen.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
+    screen.reload()
+
+    sign_in = screen.get_by_role("button", name="Sign in to Apple TV+")
+    expect(sign_in).to_be_enabled()
+    offer = found.get_by_role("listitem").filter(has=sign_in)
+    tracks = offer.get_by_text("Audio & subtitles")
+    expect(tracks).to_be_visible()
+    tracks.click()
+    expect(offer.get_by_text("Audio: English, French · Subtitles: English")).to_be_visible()
+    expect(offer.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)
+    expect(found.get_by_role("button", name="Download from Disney+")).to_be_enabled()
+    sign_in.click()
+    expect(screen).to_have_url(re.compile(r"#/services\b"))
+    assert not server.downloader.jobs
+
+
 @pytest.mark.parametrize(("both", "catalog"), [(False, "itunes"), (True, "itunes"), (True, "subscription")])
 def test_itunes_movie_uses_the_apple_adapter_for_downloads(downstream, tmp_path, page, both, catalog):
     server = shelf(downstream, tmp_path, page)
@@ -457,6 +482,7 @@ def test_a_movie_found_nowhere_says_so_with_the_services_that_failed(downstream,
     expect(found).to_contain_text("Disney+")
     expect(found).to_contain_text("Login refused")
     expect(found.get_by_role("button", name="Sign in to Disney+")).to_be_visible()
+    expect(found.get_by_text("Audio & subtitles")).to_have_count(0)
     assert "hunter2" not in screen.content()
     expect(found.get_by_role("button", name="Check Again")).to_be_enabled()
     expect(found.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)

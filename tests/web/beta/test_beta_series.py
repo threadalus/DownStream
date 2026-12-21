@@ -2303,11 +2303,13 @@ def test_library_opens_the_same_available_services_section(downstream, tmp_path,
     services = screen.get_by_role("region", name="Available Services")
     expect(services.get_by_role("heading", name="Available Services")).to_be_in_viewport()
     expect(screen.get_by_role("dialog")).to_have_count(0)
-    if action == "Stop Managing":
-        expect(series_action(screen, action)).to_be_visible()
-    expect(screen.get_by_role("button", name=action, exact=True)).to_have_count(1)
-    expect(services.get_by_role("button", name=action)).to_be_visible()
     expect(on_screen(screen, re.compile("Set up service|Series setup", re.I))).to_have_count(0)
+    if action == "Stop Managing":
+        expect(screen.get_by_role("button", name=action, exact=True)).to_have_count(0)
+        expect(series_action(screen, action)).to_be_visible()
+    else:
+        expect(services.get_by_role("button", name=action, exact=True)).to_be_visible()
+    expect(screen.get_by_role("button", name=action, exact=True)).to_have_count(1)
 
 
 @pytest.mark.parametrize("bad", ["S01E01: bad", "missing-separator", "S01E01: S02E01\nS01E01: S02E02"])
