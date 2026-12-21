@@ -262,6 +262,7 @@ export class SettingsStore {
 
   async dropAllDrafts(): Promise<void> {
     this.draft = null;
+    this.warmCache = null;
     this.notify();
     await this.reader?.drop();
   }
