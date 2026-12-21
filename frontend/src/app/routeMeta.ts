@@ -16,24 +16,24 @@ const ROUTE_RULES: ReadonlyArray<readonly [RegExp, RouteMeta]> = [
   ],
   [/^\/downloads\/catchup$/, { label: 'Catch-Up', screen: 'catchup' }],
   [/^\/downloads\/upgrades$/, { label: 'Upgrades', screen: 'upgrades' }],
-  [/^\/downloads\/stats$/, { label: 'Stats', screen: 'stats' }],
+  [/^\/downloads\/stats$/, { label: 'Statistics', screen: 'stats' }],
   [/^\/downloads\/languages$/, { label: 'Languages', screen: 'languages' }],
   [/^\/services$/, { label: 'Services', screen: 'services' }],
   [/^\/services\/devices$/, { label: 'Devices', screen: 'devices' }],
   [
     /^\/settings(?:\/(?:connections|downloads|automation|availability|maintenance|account|display))?$/,
-    { label: 'Settings', screen: 'settings' },
+    { label: 'Display', screen: 'settings' },
   ],
   [/^\/settings\/quality(?:\/(?:new|\d+))?$/, { label: 'Quality', screen: 'quality' }],
   [
     /^\/settings\/profiles(?:\/\d+|\/new\/[^/]+)?$/,
     { label: 'Download Profiles', screen: 'quality' },
   ],
-  [/^\/settings\/audio$/, { label: 'Audio', screen: 'audio' }],
+  [/^\/settings\/audio$/, { label: 'Audio preferences', screen: 'audio' }],
   [/^\/settings\/options$/, { label: 'Options', screen: 'options' }],
   [/^\/settings\/downloader$/, { label: 'Downloader', screen: 'downloader' }],
   [/^\/settings\/backups$/, { label: 'Backups', screen: 'backups' }],
-  [/^\/settings\/notifications$/, { label: 'Notifications', screen: 'notifications' }],
+  [/^\/settings\/notifications$/, { label: 'Notification delivery', screen: 'notifications' }],
   [/^\/inbox$/, { label: 'Inbox', screen: 'inbox' }],
 ];
 
@@ -48,7 +48,7 @@ const SETTINGS_PART_LABELS: Readonly<Record<string, string>> = {
   '/settings/automation': 'Automation',
   '/settings/availability': 'Availability',
   '/settings/maintenance': 'Maintenance',
-  '/settings/account': 'Account & Security',
+  '/settings/account': 'Account',
   '/settings/display': 'Display',
 };
 

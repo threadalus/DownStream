@@ -11,6 +11,7 @@ import {
 import { HttpError, type SessionPayload } from '../../api/index';
 import {
   getThemePreference,
+  resolveRouteMeta,
   setThemePreference,
   useAppRuntime,
   useSession,
@@ -55,7 +56,6 @@ import {
   MASK,
   MODE_FIELDS,
   NUM_FIELDS,
-  PARTS,
   PART_FIELDS,
   TESTED_FIELDS,
   TEST_URLS,
@@ -314,10 +314,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const store: SettingsStore = useMemo(() => getSettingsStore(runtime), [runtime]);
   const [themePref, setThemePref] = useState<ThemePreference>(() => getThemePreference());
 
-  const partName = useMemo(
-    () => PARTS.find(([key]) => key === part)?.[1] ?? 'Settings',
-    [part],
-  );
+  const partName = resolveRouteMeta(part ? `/settings/${part}` : '/settings').label;
   const needsHealth = !part || part === 'connections';
   const needsSession = !part || part === 'account';
 
@@ -471,13 +468,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     (tag: string) => serviceNames[tag] ?? tag,
     [serviceNames],
   );
-
-  // Set document title for Settings sub-pages
-  useEffect(() => {
-    if (part) {
-      document.title = `${partName} – DownStream`;
-    }
-  }, [part, partName]);
 
   // Clear field errors + form error
   const clearRefusals = useCallback(() => {
@@ -1673,7 +1663,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const header = (
     <div className="titlebar">
       <h1 ref={headingRef} className="large" id="view-h" tabIndex={-1}>
-        {!part ? 'Display' : part === 'account' ? 'Account' : partName}
+        {partName}
       </h1>
     </div>
   );

@@ -135,11 +135,6 @@ export function SettingsModal({ pathname, scrollRef, onClose, children }: Settin
     reveal();
     const observer = new ResizeObserver(reveal);
     observer.observe(rail);
-    const heading = scrollRef.current?.querySelector('h1');
-    if (heading) {
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
-    }
     return () => { observer.disconnect(); };
   }, [pathname, scrollRef]);
 

@@ -190,14 +190,14 @@ def journey_table(run_id, profile_index=1, *, scale=1):
         query="?signin=DSNP&return=%23%2Fseries",
     )
     add("devices", "/services/devices", ".devcols .dev .svc-h", "On This Server")
-    add("settings", "/settings", '.settings a[href="#/settings/account"]', "Account")
+    add("settings", "/settings", '.settings-rail a[aria-current="page"]', "Appearance")
     for part, label in (
         ("connections", "Sonarr"),
         ("downloads", "Minimum Free Disk"),
         ("automation", "Sync Every"),
         ("availability", "Recheck Every"),
         ("maintenance", "History Days"),
-        ("account", "Account & Security"),
+        ("account", "Account"),
         ("display", "Appearance"),
     ):
         add("settings-" + part, "/settings/" + part, ".settings .group", label)

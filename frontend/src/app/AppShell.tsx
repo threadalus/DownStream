@@ -167,11 +167,11 @@ interface AppShellInnerProps {
 
 function AppShellInner({ scrollRef }: AppShellInnerProps) {
   const router = useRouter();
-  const resolvedPathname = useRouterState({
-    select: (s) => (s.resolvedLocation ?? s.location).pathname,
+  const resolvedLocation = useRouterState({
+    select: (s) => s.resolvedLocation ?? s.location,
   });
   const matches = useMatches();
-  const pathname = resolvedPathname || '/';
+  const pathname = resolvedLocation.pathname || '/';
   const match = matches.at(-1);
   const mainKey = match?.id ?? pathname;
   const screenPath = match?.pathname ?? pathname;
@@ -200,11 +200,13 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   const didMountRef = useRef(false);
 
   const settingsReturn = useRef<SettingsReturn | null>(null);
+  const settingsNavigationFocus = useRef<Element | null>(null);
   useLayoutEffect(() => {
-    if (inSettings) return;
+    // Back and Forward move the browser index before the router announces the next page.
     const position = historyPosition();
     return router.subscribe('onBeforeNavigate', ({ fromLocation, toLocation }) => {
-      if (fromLocation && isSettingsPath(toLocation.pathname)) {
+      settingsNavigationFocus.current = inSettings ? document.activeElement : null;
+      if (!inSettings && fromLocation && isSettingsPath(toLocation.pathname)) {
         settingsReturn.current = {
           href: fromLocation.href,
           position,
@@ -214,7 +216,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
         };
       }
     });
-  }, [router, screenPath, inSettings, scrollRef]);
+  }, [router, resolvedLocation, inSettings, scrollRef]);
 
   const closeSettings = () => {
     const origin = settingsReturn.current;
@@ -317,7 +319,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   useEffect(() => {
     if (!didMountRef.current) {
       didMountRef.current = true;
-      return;
+      if (!inSettings) return;
     }
 
     const main = mainRef.current;
@@ -325,9 +327,9 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
       return;
     }
 
-    if (inSettings || screenPath !== pathname) return;
-    const origin = settingsReturn.current;
-    settingsReturn.current = null;
+    if (screenPath !== pathname) return;
+    const origin = inSettings ? null : settingsReturn.current;
+    if (origin) settingsReturn.current = null;
     if (origin && router.state.location.href === origin.href) {
       const restore = () => {
         const trigger = origin.trigger?.isConnected && origin.trigger !== document.body
@@ -342,6 +344,8 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
       return () => { cancelAnimationFrame(frame); };
     }
 
+    const initialFocus = inSettings ? settingsNavigationFocus.current ?? document.activeElement : null;
+    const dialog = main.closest('dialog[open]');
     let focusedHeading: HTMLElement | null = null;
     const focusHeading = () => {
       const heading = main.querySelector<HTMLElement>('h1:not([data-lazy-fallback])');
@@ -352,16 +356,15 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
         return;
       }
       const active = document.activeElement;
-      if (focusedHeading && active !== document.body && active !== null) {
-        return;
-      }
       if (
-        !focusedHeading &&
         active &&
         active !== document.body &&
         active !== heading &&
-        (active.closest('dialog[open]') ||
-          (main.contains(active) && !active.hasAttribute('data-lazy-fallback')))
+        !active.hasAttribute('data-lazy-fallback') &&
+        (focusedHeading ||
+          (inSettings && active !== initialFocus) ||
+          main.contains(active) ||
+          active.closest('dialog[open]') !== dialog)
       ) {
         focusedHeading = heading;
         return;
@@ -380,7 +383,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     };
 
     let raf = 0;
-    if (peekReturnAnchor(pathname)) {
+    if (!inSettings && peekReturnAnchor(pathname)) {
       raf = requestAnimationFrame(() => {
         const anchor = peekReturnAnchor(pathname);
         if (!anchor) {

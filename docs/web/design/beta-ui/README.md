@@ -6,10 +6,18 @@ Where this design and an issue differ, the design wins.
 - Core screens: approved as Shelf v6 on 2026-12-05, recorded in the body of #105.
 - Thirteen brought-back screens: approved on 2026-12-06, recorded in
   [this comment on #105](https://github.com/threadalus/DownStream/issues/105#issuecomment-7512065626).
-- Settings index, secondary navigation and wording: #196 supersedes Shelf v6 where they differ.
-  `#/settings` is an index of five places, each its own screen: Connections, Downloads, Automation, Maintenance and Account & Security.
-  The sidebar and a phone list the same places inside Downloads and Services.
-  The labels in `src/` follow #196; the drawn Settings screen there is still the single form it replaced.
+- The prototype in `src/` keeps the original Settings form and the wording from #196.
+  The current app follows [#810](https://github.com/threadalus/DownStream/issues/810) for Settings.
+
+## Current Settings navigation
+
+`#/settings` opens the BoardUI dialog on Display. The menu stays open as you switch pages.
+On phones it shows icons with the same accessible names. Links to individual pages still open those pages directly.
+
+- **Personal** includes Account, Display and Notification delivery.
+- **Library** includes Audio preferences, Availability, Languages and Services.
+- **Downloads** includes Automation, Download Profiles, Downloader and Statistics.
+- **System** includes Backups, Connections, Devices and Maintenance.
 
 ## Build the prototype
 
