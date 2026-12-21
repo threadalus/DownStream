@@ -2333,6 +2333,23 @@ def test_start_sync_worker_cleanup_does_not_clear_newer_reservation(tmp_path: Pa
     assert batch not in coord.reserved_starts
 
 
+def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path):
+    from downstream.web.coordinator import AudioPass
+
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-promote"
+    worker = {"kind": "direct", "episodes": [], "stubs": {}, "closed": False}
+    audio = AudioPass(lambda: None)
+    coord.register_batch_worker(batch, worker)
+    number = coord.job_order[batch]
+    with coord.jobs_lock:
+        assert coord.register_audio_pass(batch, audio)
+        coord.unregister_direct_worker(batch, worker=worker)
+    assert coord.running_jobs[batch] is audio.marker
+    assert coord.batch_jobs[batch] == [audio.marker]
+    assert coord.job_order[batch] == number
+
+
 def test_thread_constructor_failure_and_audio_handoff_handle_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from downstream.web.coordinator import AudioPass
 
