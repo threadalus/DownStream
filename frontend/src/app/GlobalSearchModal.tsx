@@ -1,19 +1,21 @@
+import { useQuery } from '@tanstack/react-query';
 import { useRouter, useRouterState } from '@tanstack/react-router';
 import {
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent,
 } from 'react';
+import { localDayKey, releaseCalendarPath } from '../features/schedule/scheduleHelpers';
 import { queryKeys } from '../query/index';
 import { Icon, SafeImage, ServiceLogos, qualityName } from '../ui/index';
-import { useAppRuntime, useAppState, type AppRuntime } from './AppRuntimeContext';
+import { useAppRuntime, useAppState } from './AppRuntimeContext';
 import { useMovedOn, useNavigation } from './NavigationContext';
 
 interface SearchResultItem {
   readonly id: string;
+  readonly episodeKey?: string;
   readonly kind: 'movie' | 'series' | 'episode';
   readonly title: string;
   readonly searchText: string;
@@ -148,37 +150,29 @@ function collectSeriesServices(
   return tags;
 }
 
-function extractEpisodeItem(raw: unknown): SearchResultItem | null {
+function extractEpisodeItem(raw: unknown): (SearchResultItem & { episodeKey: string }) | null {
   const rec = asRecord(raw);
   if (!rec) {
     return null;
   }
-  const seriesObj = asRecord(rec['series']);
-  const tvdb =
-    asNumber(rec['tvdbId']) ??
-    asNumber(rec['seriesTvdbId']) ??
-    asNumber(seriesObj?.['tvdbId']);
-  const epId = asNumber(rec['episodeId']) ?? asNumber(rec['id']);
-  const season = asNumber(rec['seasonNumber']) ?? asNumber(rec['season']);
-  const epNum = asNumber(rec['episodeNumber']) ?? asNumber(rec['episode']);
-  const epTitle = asString(rec['title']) || asString(rec['episodeTitle']);
-  const seriesTitle =
-    asString(rec['seriesTitle']) || asString(seriesObj?.['title']) || '';
-  if (!tvdb || (!epTitle && season === null && epNum === null)) {
+  const tvdb = asNumber(rec['tvdbId']);
+  const epId = asNumber(rec['episodeId']);
+  const seriesTitle = asString(rec['series']);
+  const code = asString(rec['sxxeyy']);
+  const epTitle = asString(rec['title']);
+  if (!tvdb || (!epTitle && !code)) {
     return null;
   }
-  const code =
-    season !== null && epNum !== null
-      ? `S${String(season).padStart(2, '0')}E${String(epNum).padStart(2, '0')}`
-      : '';
+  const episodeKey = `ep:${String(tvdb)}:${String(epId ?? code)}`;
   const displayTitle = epTitle || `${seriesTitle} ${code}`.trim();
   const metaParts = [seriesTitle, code].filter(Boolean);
   const service = asString(rec['service']);
   const qualityRaw = asString(rec['quality']);
-  const poster = asString(rec['poster']) || asString(seriesObj?.['poster']);
+  const poster = asString(rec['poster']);
   const to = epId ? `/series/${String(tvdb)}/episodes/${String(epId)}` : `/series/${String(tvdb)}`;
   return {
-    id: `ep:${String(tvdb)}:${String(epId ?? code)}:${displayTitle}`,
+    episodeKey,
+    id: `${episodeKey}:${displayTitle}`,
     kind: 'episode',
     title: displayTitle,
     searchText: [seriesTitle, code, epTitle].filter(Boolean).join(' '),
@@ -188,40 +182,6 @@ function extractEpisodeItem(raw: unknown): SearchResultItem | null {
     services: service ? [service] : [],
     to,
   };
-}
-
-function gatherCachedEpisodes(runtime: AppRuntime): unknown[] {
-  const collected: unknown[] = [];
-  for (const [, data] of runtime.queryClient.getQueriesData({ queryKey: ['calendar'] })) {
-    const rec = asRecord(data);
-    if (rec && Array.isArray(rec['episodes'])) {
-      collected.push(...asUnknownArray(rec['episodes']));
-    } else if (Array.isArray(data)) {
-      collected.push(...asUnknownArray(data));
-    }
-  }
-  for (const [, data] of runtime.queryClient.getQueriesData({ queryKey: ['missing'] })) {
-    const rec = asRecord(data);
-    if (rec && Array.isArray(rec['episodes'])) {
-      collected.push(...asUnknownArray(rec['episodes']));
-    } else if (Array.isArray(data)) {
-      collected.push(...asUnknownArray(data));
-    }
-  }
-  for (const [, data] of runtime.queryClient.getQueriesData({ queryKey: ['series'] })) {
-    const rec = asRecord(data);
-    const seriesTitle = asString(rec?.['title']);
-    const tvdbId = asNumber(rec?.['tvdbId']);
-    if (rec && Array.isArray(rec['episodes']) && tvdbId) {
-      for (const ep of asUnknownArray(rec['episodes'])) {
-        const epRec = asRecord(ep);
-        if (epRec) {
-          collected.push({ ...epRec, tvdbId, seriesTitle });
-        }
-      }
-    }
-  }
-  return collected;
 }
 
 interface GlobalSearchDialogProps {
@@ -251,12 +211,31 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   const [restored] = useState({ scrollTop: savedScrollTop, itemSelector: pendingSearchItemSelector });
   const movedOnRef = useMovedOn();
 
-  const [moviesRaw, setMoviesRaw] = useState<unknown>(() =>
-    runtime.queryClient.getQueryData(queryKeys.movies),
-  );
-  const [extraEpisodes, setExtraEpisodes] = useState<unknown[]>(() =>
-    gatherCachedEpisodes(runtime),
-  );
+  const moviesQuery = useQuery({
+    queryKey: queryKeys.movies,
+    queryFn: () => runtime.fetchMovies(),
+    enabled: hasRadarr,
+    refetchOnMount: false,
+  });
+  const [calendarPath] = useState(() => releaseCalendarPath(localDayKey(Date.now()), 7));
+  const calendarQuery = useQuery({
+    queryKey: ['search', calendarPath],
+    queryFn: () => runtime.http.request<unknown[]>(calendarPath),
+    staleTime: 30_000,
+    refetchOnMount: true,
+  });
+  const missingQuery = useQuery({
+    queryKey: ['search', 'missing'],
+    queryFn: () => runtime.http.request<{ items: unknown[]; incomplete?: boolean }>('/api/missing'),
+    refetchOnWindowFocus: false,
+  });
+  const missingData = missingQuery.isFetchedAfterMount ? missingQuery.data : undefined;
+  const problems = [
+    moviesQuery.error?.message,
+    calendarQuery.error?.message,
+    missingQuery.isFetchedAfterMount && missingQuery.error?.message,
+    missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.',
+  ].filter(Boolean);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -309,50 +288,6 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     updateGlobalSearch({ query: next, scrollTop: 0 });
   };
 
-  // Lazily fetch movies & calendar/missing episodes in the background on open.
-  useEffect(() => {
-    let cancelled = false;
-    if (!runtime.queryClient.getQueryData(queryKeys.movies) && hasRadarr) {
-      void runtime
-        .fetchMovies()
-        .then((res) => {
-          if (!cancelled) {
-            setMoviesRaw(res);
-          }
-        })
-        .catch(() => undefined);
-    }
-
-    void Promise.allSettled([
-      runtime.http.request('/api/calendar'),
-      runtime.http.request('/api/missing'),
-    ]).then(([calRes, missRes]) => {
-      if (cancelled) {
-        return;
-      }
-      const fetched: unknown[] = [...gatherCachedEpisodes(runtime)];
-      for (const res of [calRes, missRes]) {
-        if (res.status !== 'fulfilled') {
-          continue;
-        }
-        const val = res.value;
-        const rec = asRecord(val);
-        if (rec && Array.isArray(rec['episodes'])) {
-          fetched.push(...asUnknownArray(rec['episodes']));
-        } else if (rec && Array.isArray(rec['items'])) {
-          fetched.push(...asUnknownArray(rec['items']));
-        } else if (Array.isArray(val)) {
-          fetched.push(...asUnknownArray(val));
-        }
-      }
-      setExtraEpisodes(fetched);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [hasRadarr, runtime]);
-
   const { seriesItems, movieItems, episodeItems, suggestions } = useMemo(() => {
     const seriesCfg = state?.config?.series;
     const shows: SearchResultItem[] = [];
@@ -387,7 +322,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     }
 
     const movies: SearchResultItem[] = [];
-    const moviesObj = asRecord(moviesRaw);
+    const moviesObj = asRecord(moviesQuery.data);
     if (moviesObj && moviesObj['radarr'] !== false && Array.isArray(moviesObj['movies'])) {
       for (const raw of asUnknownArray(moviesObj['movies'])) {
         const rec = asRecord(raw);
@@ -436,10 +371,16 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     }
 
     const epMap = new Map<string, SearchResultItem>();
-    for (const raw of extraEpisodes) {
+    for (const raw of [...asUnknownArray(missingData?.items), ...asUnknownArray(calendarQuery.data)]) {
       const item = extractEpisodeItem(raw);
-      if (item && !epMap.has(item.id)) {
-        epMap.set(item.id, item);
+      if (!item) {
+        continue;
+      }
+      const existing = epMap.get(item.episodeKey);
+      if (!existing) {
+        epMap.set(item.episodeKey, item);
+      } else if (item.services.length > 0) {
+        epMap.set(item.episodeKey, { ...existing, services: item.services });
       }
     }
 
@@ -456,7 +397,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       episodeItems: [...epMap.values()],
       suggestions: chips,
     };
-  }, [state, moviesRaw, extraEpisodes]);
+  }, [state, moviesQuery.data, calendarQuery.data, missingData]);
 
   const trimmed = query.trim().toLowerCase();
   const tokens = useMemo(() => trimmed.split(/\s+/).filter(Boolean), [trimmed]);
@@ -528,7 +469,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
         <div className="gs-list">
           {items.map((item) => (
             <a
-              key={item.id}
+              key={item.episodeKey ?? item.id}
               className="gs-row"
               href={`#${item.to}`}
               data-gs-item={item.id}
@@ -610,6 +551,11 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
         </button>
       </div>
 
+      {problems.length > 0 ? (
+        <div className="gs-sec-h" role="status">
+          Results are incomplete. {[...new Set(problems)].join(' ')}
+        </div>
+      ) : null}
       <div
         ref={bodyRef}
         className="gs-body"
