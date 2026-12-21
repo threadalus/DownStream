@@ -1274,6 +1274,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
         },
     )
     thread = None
+    allow_wait = threading.Event()
 
     async def stop():
         app = aioweb.Application()
@@ -1296,10 +1297,10 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
         resume = sync.COORDINATOR.await_job_resume
 
         def wait(run_id, *args):
-            with sync.COORDINATOR.slots:
-                if sync.read_run_card(run_id).get("unconfirmed_job", {}).get("job_id") == attempt:
-                    waiting.set()
-                return resume(run_id, *args)
+            if sync.read_run_card(run_id).get("unconfirmed_job", {}).get("job_id") == attempt:
+                waiting.set()
+                assert allow_wait.wait(3)
+            return resume(run_id, *args)
 
         monkeypatch.setattr(sync.COORDINATOR, "await_job_resume", wait)
         assert web.resume_queue() == 1
@@ -1313,6 +1314,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
             card = sync.read_run_card(run_id)
             sync.write_run_card(run_id, {**card, "job_id": attempt, "backend": backend})
         refusal = asyncio.run(stop())
+        allow_wait.set()
         thread.join(2)
         assert not thread.is_alive()
         assert refusal == (
