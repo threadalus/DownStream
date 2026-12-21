@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-22
+
+### Fixed
+
+- Fixed interrupted downloads that created duplicate files or appeared to fail after saving the movie and subtitles. (#814)
+- Fixed a false “changed elsewhere” warning when you changed Late Warning or a worker route a second time during a save and left Settings. (#784)
+
 ## [2.2.0] - 2026-12-22
 
 ### Changed
