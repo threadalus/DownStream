@@ -104,6 +104,7 @@ def test_refresh_without_git_reports_failure(monkeypatch, tmp_path, stub_clone, 
     monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
     assert service_repo.refresh_repo("a/b") == (None, [])
     assert "Install Git and try again" in caplog.text
+    assert not service_repo.stamp_for(stub_clone).exists()
 
 
 def test_fresh_clone_skips_pull(monkeypatch, tmp_path):
