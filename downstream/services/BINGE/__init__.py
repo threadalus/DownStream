@@ -623,8 +623,15 @@ class BINGE(Service):
                 description=item.get("Description") if isinstance(item.get("Description"), str) else None,
             )
         if item_type == "Movie":
+            # A Hero tile's AssetId is the catalogue page, not the playable event:
+            # playback 404s on it, while Article.Id is the event AssetId (as episode tiles carry).
+            article = item.get("Article")
+            article_id = article.get("Id") if isinstance(article, dict) else None
+            playable_id = (
+                article_id if isinstance(article_id, str) and self.TITLE_ID_RE.fullmatch(article_id) else asset_id
+            )
             return Movie(
-                id_=asset_id,
+                id_=playable_id,
                 service=self.__class__,
                 name=require_string(item.get("Title"), "movie title"),
                 year=optional_int(item.get("ReleaseYear"), minimum=1, allow_str=True),

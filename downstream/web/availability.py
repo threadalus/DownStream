@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -1326,6 +1327,76 @@ def sort_service_results(
     return rows
 
 
+def _episode_signature(row: Mapping[str, Any]) -> tuple | None:
+    """The episodes a found row lists, or None when it lists none it can be identified by."""
+    if row.get("status") != "found" or not isinstance(row.get("seasons"), Mapping):
+        return None
+    if "service_options" in row and not isinstance(row["service_options"], Mapping):
+        return None
+    signature = []
+    for key, season in sorted(row["seasons"].items(), key=lambda item: str(item[0])):
+        titles = season.get("episode_titles") if isinstance(season, Mapping) else None
+        episodes = season.get("episodes") if isinstance(season, Mapping) else None
+        if (
+            not isinstance(titles, (list, tuple))
+            or not all(isinstance(t, str) for t in titles)
+            or not isinstance(episodes, int)
+            or isinstance(episodes, bool)
+        ):
+            return None
+        quality = season.get("quality")
+        access = season.get("access")
+        signature.append(
+            (
+                str(key),
+                episodes,
+                tuple(titles),
+                json.dumps(quality, sort_keys=True, default=str) if isinstance(quality, Mapping) else "",
+                tuple(sorted((str(k), str(v)) for k, v in access.items())) if isinstance(access, Mapping) else (),
+            )
+        )
+    return tuple(signature) if any(titles for _, _, titles, _, _ in signature) else None
+
+
+def _row_key(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    """listing_key for a possibly malformed cached row; malformed rows keep their own key."""
+    try:
+        return sources.listing_key(row)
+    except (AttributeError, TypeError):
+        return (str(row.get("service") or ""), "", str(row.get("url") or ""))
+
+
+def _drop_duplicate_listings(rows: list[dict], show: Mapping[str, Any] | None) -> list[dict]:
+    """Collapse rows that list the same episodes on one service under different URLs.
+
+    A saved link and today's search result often spell the same listing differently
+    (Binge show-detail vs title, Paramount+ www vs intl, Stan play vs app). Keep the
+    saved spelling so the user's match and numbering stay attached. Two saved
+    listings are the user's own choice, so they never collapse into each other.
+    """
+    saved = {sources.listing_key(src) for src in sources.series_sources(show)}
+    kept: list[dict] = []
+    by_signature: dict[tuple, int] = {}
+    for row in rows:
+        signature = _episode_signature(row)
+        if signature is None:
+            kept.append(row)
+            continue
+        key = (*_row_key(row)[:2], signature)
+        index = by_signature.get(key)
+        if index is None:
+            by_signature[key] = len(kept)
+            kept.append(row)
+        elif probe_failed(kept[index]) != probe_failed(row):
+            # A failed check and its verified twin stay separate so the winner can use the verified one.
+            kept.append(row)
+        elif _row_key(kept[index]) in saved and _row_key(row) in saved:
+            kept.append(row)
+        elif _row_key(kept[index]) not in saved and _row_key(row) in saved:
+            kept[index] = row
+    return kept
+
+
 def recompute_availability_view(
     service_results: Sequence[Mapping[str, Any]],
     *,
@@ -1336,7 +1407,7 @@ def recompute_availability_view(
 ) -> dict[str, Any]:
     """Recompute sorted service rows, active ladder steps, winners, and configured winners without probing."""
     attached_tags = {str(src["service"]) for src in sources.series_sources(show) if src.get("service")}
-    rows = sort_service_results(service_results, show=show, config=config)
+    rows = _drop_duplicate_listings(sort_service_results(service_results, show=show, config=config), show)
     sorted_rows, winners, configured_winners = _evaluate_rows(rows, ladder, show, config, generate_dv_fn, attached_tags)
     return {
         "services": sorted_rows,
