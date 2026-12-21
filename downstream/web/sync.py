@@ -5071,30 +5071,29 @@ def release_zone(show: dict) -> ZoneInfo:
 
 
 class ReleasePlan:
-    """The broadcast dates and evening order for a single series and release zone."""
-
-    def __init__(self, show: dict, episodes: list[dict]):
-        self.slots = broadcast_slots(show, episodes)
+    def __init__(self, show: dict, episodes: list[dict], *, coordinator: JobCoordinator | None = None):
+        self.local = current_coordinator(coordinator).local_timezone()
+        self.zone = release_zone(show) if show.get("release_time") else self.local
+        self.slots = broadcast_slots(show, episodes) if episodes else {}
         self.episodes = episodes
         self.by_evening: dict[date, list[tuple[int, int]]] = {}
 
-    def rank(self, ep: dict, zone: ZoneInfo, local: ZoneInfo) -> int:
-        if zone is local and ep.get("id") in self.slots:
+    def evening(self, ep: dict) -> date:
+        if slot := self.slots.get(ep.get("id")):
+            return slot[0] if self.zone is self.local else slot[2].astimezone(self.zone).date()
+        return parse_time(ep["airDateUtc"]).astimezone(self.zone).date()
+
+    def rank(self, ep: dict) -> int:
+        if self.zone is self.local and ep.get("id") in self.slots:
             return self.slots[ep["id"]][1]
-
-        def evening(e):
-            if slot := self.slots.get(e["id"]):
-                return slot[0] if zone is local else slot[2].astimezone(zone).date()
-            return e.get("airDateUtc") and parse_time(e["airDateUtc"]).astimezone(zone).date()
-
         if not self.by_evening:
             for e in self.episodes:
-                if e.get("seasonNumber", 0) > 0 and (day := evening(e)):
-                    self.by_evening.setdefault(day, []).append((e["seasonNumber"], e["episodeNumber"]))
+                if e.get("seasonNumber", 0) > 0 and (e.get("airDateUtc") or e["id"] in self.slots):
+                    self.by_evening.setdefault(self.evening(e), []).append((e["seasonNumber"], e["episodeNumber"]))
             for numbers in self.by_evening.values():
                 numbers.sort()
         number = (ep.get("seasonNumber", 0), ep.get("episodeNumber", 0))
-        return bisect.bisect_left(self.by_evening.get(evening(ep), []), number)
+        return bisect.bisect_left(self.by_evening.get(self.evening(ep), []), number)
 
 
 def release_slot(
@@ -5113,24 +5112,17 @@ def release_slot(
         return None
     hour, minute = map(int, (release_time(show) or "00:00").split(":"))
     gap = int(show.get("release_gap") or (show.get("broadcast") or {}).get("gap") or 0)
-    if plan is None and (show.get("broadcast") or gap) and ep.get("seriesId"):
-        target_kw = {"coordinator": coordinator} if coordinator is not None else {}
-        plan = ReleasePlan(show, series_episodes(ep["seriesId"], **target_kw))
-    scheduled = plan.slots.get(ep.get("id")) if plan else None
-    local_tz = current_coordinator(coordinator).local_timezone()
-    # its own time on its zone's clock, the day it (by its broadcast, if it has one) airs there; without its own time,
-    # a broadcast's time and midnight stay local
-    zone = release_zone(show) if show.get("release_time") else local_tz
-    aired = (
-        scheduled[0]  # its broadcast's evening
-        if scheduled and zone is local_tz
-        else (scheduled[2] if scheduled else parse_time(ep["airDateUtc"])).astimezone(zone).date()
-    ) + timedelta(days=day)
-    slot = datetime.combine(aired, datetime.min.time(), zone).replace(hour=hour, minute=minute)
+    if plan is None:
+        episodes = []
+        if (show.get("broadcast") or gap) and ep.get("seriesId"):
+            target_kw = {"coordinator": coordinator} if coordinator is not None else {}
+            episodes = series_episodes(ep["seriesId"], **target_kw)
+        plan = ReleasePlan(show, episodes, coordinator=coordinator)
+    aired = plan.evening(ep) + timedelta(days=day)
+    slot = datetime.combine(aired, datetime.min.time(), plan.zone).replace(hour=hour, minute=minute)
     if gap:  # minutes that pass, also across a clock change: counted in UTC
-        rank = plan.rank(ep, zone, local_tz) if plan else 0
-        slot = slot.astimezone(timezone.utc) + timedelta(minutes=gap * rank)
-    return slot.astimezone(local_tz)
+        slot = slot.astimezone(timezone.utc) + timedelta(minutes=gap * plan.rank(ep))
+    return slot.astimezone(plan.local)
 
 
 def early_episodes(
