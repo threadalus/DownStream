@@ -7492,16 +7492,22 @@ def _episode_rejection(
     return ""
 
 
+REMOTE_TRACKS_UNVERIFIED = "Cannot verify remote tracks. Choose another source or turn off remote downloading."
+
+
 def _unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[dict]) -> str:
+    def track_evidence(track: dict) -> dict:
+        details = profiles.compact(track)
+        details.update(name=track.get("name"), layers=track.get("layers"))
+        if track.get("descriptor") == "HLS":
+            details.update(descriptor="HLS", fps=track.get("fps"), bitrate_bps=track.get("bitrate_bps"))
+        else:
+            details["id"] = track.get("id")
+        return details
+
     filters = {k: request[k] for k in _MANUAL_TRACK_YAML_KEYS | {"generate_dv"} if k in request}
     tracks = [
-        {
-            kind: [
-                {**profiles.compact(t), "id": t.get("id"), "name": t.get("name"), "layers": t.get("layers")}
-                for t in part.get(kind) or []
-            ]
-            for kind in ("video", "audio", "subtitles")
-        }
+        {kind: [track_evidence(t) for t in part.get(kind) or []] for kind in ("video", "audio", "subtitles")}
         for part in parts
     ]
     evidence = [sources.listing_key(page), request["wanted"], ladder, filters, tracks]
@@ -7633,7 +7639,7 @@ def _probe_and_rank_episode_sources(
             continue
 
         if req.get("remote") and (page.get("_selection") or src_ladder and "profile" in src_ladder):
-            probe_errors.append((page, ep_code, ValueError("Cannot verify remote tracks")))
+            probe_errors.append((page, ep_code, ValueError(REMOTE_TRACKS_UNVERIFIED)))
             continue
         if req.get("remote"):
             transient_probe_error = True
@@ -7758,6 +7764,12 @@ def _probe_and_rank_episode_sources(
                         step = None
         else:
             filtered_parts = quality.filter_parts_for_request(parts, req)
+            wants_video = not req.get("no_video") and (
+                req.get("video_only") or not any(req.get(k) for k in ("audio_only", "subs_only", "chapters_only"))
+            )
+            if manual and wants_video and any(not part.get("video") for part in filtered_parts):
+                probe_errors.append((page, ep_code, ValueError("No acceptable video. Choose another source.")))
+                continue
             track = quality.best_video_track(filtered_parts)
             if series_ladder is not None:
                 mapped = quality.map_tracks_to_ladder(series_ladder, filtered_parts, gen_dv)
@@ -11616,21 +11628,22 @@ def _run_episodes_in_context(
                             request["output_dir"] = seen_by_worker(backend_name, out, coord)
                         if profile:  # a fallback profile, its login refused with the series' own
                             request["profile"] = profile
+                        reviewed = ((extra or {}).get("profile_stamps") or {}).get(str(ep["id"]))
+                        if isinstance(reviewed, (list, tuple)):
+                            reviewed = use.get("_profile_stamp") or reviewed[0]
+                        ladder = ladder_of(use, config) if reviewed else None
+                        scored = ladder is not None and "profile" in ladder
                         listing = listed_once(
                             use,
                             config,
                             request,
                             active_engine,
-                            cached=cached_parts if not profile else None,
+                            cached=None if profile or (reviewed and not scored) else cached_parts,
                         )  # one sign-in for both checks
-                        if reviewed := ((extra or {}).get("profile_stamps") or {}).get(str(ep["id"])):
-                            if isinstance(reviewed, (list, tuple)):
-                                reviewed = use.get("_profile_stamp") or reviewed[0]
-                            ladder = ladder_of(use, config)
-                            if ladder and "profile" in ladder:
-                                use = {**use, "_profile_stamp": reviewed}
-                            elif _unscored_stamp(use, request, ladder, listing()) != reviewed:
-                                raise ValueError("Selected tracks changed. Review this download again.")
+                        if scored:
+                            use = {**use, "_profile_stamp": reviewed}
+                        elif reviewed and _unscored_stamp(use, request, ladder, listing()) != reviewed:
+                            raise ValueError("Selected tracks changed. Review this download again.")
                         if any(wanted_langs.values()):
                             tracks = tracks_on_service(use, config, request, active_engine, listing=listing)
                             if ladder_of(use, config) and (tracks is None or missing_language(tracks, wanted_langs)):

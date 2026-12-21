@@ -3148,7 +3148,9 @@ def profile_episode(
     for candidate in ranked:
         choice = candidate.get("review")
         if not choice:
-            errors.append((candidate["show"], candidate["service_sxxeyy"], ValueError("Cannot verify remote tracks")))
+            errors.append(
+                (candidate["show"], candidate["service_sxxeyy"], ValueError(sonarr_sync.REMOTE_TRACKS_UNVERIFIED))
+            )
             continue
         if show.get("_selection"):
             choice["listing_id"] = sources.listing_id(candidate["show"])
@@ -3164,7 +3166,10 @@ def profile_episode(
         "matches": matches,
         "complete": complete,
         "failures": [{"service": page["service"], "reason": no_credentials(error)} for page, _, error in errors]
-        + [{"service": tag, "reason": "Episode unavailable"} for tag in absent],
+        + [
+            {"service": tag, "reason": "Episode unavailable. Choose another source or check the episode numbering."}
+            for tag in absent
+        ],
     }
 
 
@@ -3219,7 +3224,12 @@ def profile_episodes(
                 for choice in report["matches"]:
                     comparison = choice.get("comparison", {})
                     if choice.get("scored") is False:
-                        report["failures"].append({"service": choice["service"], "reason": "Not scored"})
+                        report["failures"].append(
+                            {
+                                "service": choice["service"],
+                                "reason": "Not scored. Choose a source with a streaming profile to check for an upgrade.",
+                            }
+                        )
                     elif comparison.get("upgrade"):
                         eligible.append(choice)
                     else:
