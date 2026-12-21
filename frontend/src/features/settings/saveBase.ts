@@ -1,10 +1,5 @@
 import { replaceEqualDeep } from '@tanstack/react-query';
-import { computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
-
-export interface PreviousSave {
-  sent: SettingsDraft;
-  saved: SettingsConfig;
-}
+import { computeWorkerRoutes, type SettingsConfig, type SettingsDraft, type SettingsSaveResult } from './types';
 
 function edits(draft: SettingsDraft): Map<string, unknown> {
   const fields = new Map(Object.entries(draft.fields));
@@ -34,7 +29,7 @@ function sameValue(a: unknown, b: unknown): boolean {
   return replaceEqualDeep(a, b) === a;
 }
 
-function onlyOurChanges({ sent, saved }: PreviousSave, unit: Unit): boolean {
+function onlyOurChanges({ sent, saved }: SettingsSaveResult, unit: Unit): boolean {
   const base = sent.baseConfig;
   if (unit === 'settings') {
     return Object.keys(sent.fields).length > 0 &&
@@ -43,8 +38,10 @@ function onlyOurChanges({ sent, saved }: PreviousSave, unit: Unit): boolean {
   const routes = computeWorkerRoutes(sent.routes, base);
   const expected = { ...base.service_defaults };
   for (const [tag, route] of Object.entries(routes)) {
-    if (!route.worker && !route.ladder && !Object.keys(route.options ?? {}).length &&
-      !Object.keys(route.service_options ?? {}).length) {
+    if (
+      !route.worker && !route.ladder &&
+      !Object.keys(route.options ?? {}).length && !Object.keys(route.service_options ?? {}).length
+    ) {
       delete expected[tag];
     } else {
       expected[tag] = { options: {}, service_options: {}, ...route };
@@ -83,7 +80,7 @@ export function combineDrafts(older: SettingsDraft | null, local: SettingsDraft)
 
 export function chooseSaveBase(
   draft: SettingsDraft,
-  previous: PreviousSave | null,
+  previous: SettingsSaveResult | null,
 ): SettingsConfig | null {
   const confirmed = new Set<Unit>();
   if (previous && !('workers' in draft.fields)) {
@@ -120,4 +117,17 @@ export function chooseSaveBase(
     sameValue(value(original, key), value(seen, key)) && !sameValue(value(original, key), typed),
   );
   return preservesEdits ? original : null;
+}
+
+export function advanceDraft(
+  draft: SettingsDraft,
+  ...saves: (SettingsSaveResult | null)[]
+): SettingsDraft {
+  let current = draft;
+  for (const save of saves) {
+    if (save && chooseSaveBase(current, save) === save.saved) {
+      current = { ...current, baseConfig: save.saved, observed: undefined };
+    }
+  }
+  return current;
 }

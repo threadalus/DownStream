@@ -1,6 +1,6 @@
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
-import { chooseSaveBase, combineDrafts, needsSaveResult, type PreviousSave } from './saveBase';
+import { chooseSaveBase, combineDrafts, needsSaveResult, sameVersion } from './saveBase';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
@@ -48,7 +48,7 @@ export class SettingsStore {
   private readonly runtime: AppRuntime;
   private readonly listeners = new Set<() => void>();
   private draft: SettingsDraft | null = null;
-  private sectionSave: (PendingSettingsSave & { carried: boolean; saved?: SettingsConfig }) | null = null;
+  private sectionSave: (PendingSettingsSave & { saved?: SettingsConfig }) | null = null;
   private warmCache: SettingsWarmCache | null = null;
   private reader: ActiveDraftReader | null = null;
   private leavingPromise: Promise<void> | null = null;
@@ -145,15 +145,22 @@ export class SettingsStore {
     return this.sectionSave?.sent ?? null;
   }
 
-  completedSave(part?: SettingsPart): PreviousSave | null {
+  completedSave(part?: SettingsPart): SettingsSaveResult | null {
     const pending = this.sectionSave;
-    return pending?.saved && pending.part === part
+    return pending?.saved && (!part || pending.part === part)
       ? { sent: pending.sent, saved: pending.saved }
       : null;
   }
 
-  retireSave(previous: PreviousSave): void {
-    if (this.sectionSave?.sent === previous.sent) {
+  sectionLoaded(part: SettingsPart, config: SettingsConfig, completed?: SettingsSaveResult | null): void {
+    const pending = this.sectionSave;
+    if (!pending || pending.part !== part) {
+      return;
+    }
+    const { sent } = pending;
+    const sameFields = Object.keys(sent.fields).length && sameVersion(sent.baseConfig, config, 'settings');
+    const sameRoutes = Object.keys(sent.routes).length && sameVersion(sent.baseConfig, config, 'service_defaults');
+    if (sent === completed?.sent || (!sameFields && !sameRoutes)) {
       this.sectionSave = null;
     }
   }
@@ -183,14 +190,13 @@ export class SettingsStore {
     } else {
       this.draft = null;
     }
-    const saving = this.reader.saving();
-    if (saving) {
-      const pending = { ...saving, carried: isDraftHeld(this.draft) };
+    const pending = this.reader.saving();
+    if (pending) {
       this.sectionSave = pending;
-      void saving.result.then(
+      void pending.result.then(
         (result) => {
           if (result && this.sectionSave === pending) {
-            this.sectionSave.saved = result.config;
+            this.sectionSave.saved = result.saved;
           }
         },
         () => {
@@ -314,24 +320,16 @@ export class SettingsStore {
   async saveDraft(
     draft: SettingsDraft,
     extra: Record<string, unknown> = {},
-    kept: SettingsDraft | null = null,
   ): Promise<SettingsSaveResult | undefined> {
     const mineEra = this.era;
     const pending = this.sectionSave;
-    const savingWorkers = 'workers' in draft.fields;
-    let previous: PreviousSave | null = null;
-    if (pending?.saved) {
-      previous = { sent: pending.sent, saved: pending.saved };
-    } else if (
-      pending &&
-      !savingWorkers &&
-      (pending.carried || needsSaveResult(draft, pending.sent))
-    ) {
+    let previous = this.completedSave();
+    if (pending && !previous && !('workers' in draft.fields) && needsSaveResult(draft, pending.sent)) {
       const result = await pending.result;
       if (!result || mineEra !== this.era) {
         return;
       }
-      previous = { sent: pending.sent, saved: result.config };
+      previous = { sent: pending.sent, saved: result.saved };
     }
     const base = chooseSaveBase(draft, previous);
     if (!base) {
@@ -344,20 +342,14 @@ export class SettingsStore {
     if (mineEra !== this.era) {
       return;
     }
-    if (this.sectionSave === pending && (previous || !savingWorkers)) {
+    if (this.sectionSave === pending) {
       this.sectionSave = null;
     }
     if (this.draft === draft) {
       this.draft = null;
       this.notify();
     }
-    if (kept && previous) {
-      const advanced = chooseSaveBase(kept, previous);
-      if (advanced === previous.saved) {
-        kept = { ...kept, baseConfig: advanced, observed: undefined };
-      }
-    }
-    return { config, kept };
+    return { saved: config, sent: { ...draft, baseConfig: base, observed: undefined } };
   }
 
   reset(): void {

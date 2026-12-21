@@ -162,8 +162,8 @@ export interface PendingSettingsSave {
 }
 
 export interface SettingsSaveResult {
-  config: SettingsConfig;
-  kept: SettingsDraft | null;
+  saved: SettingsConfig;
+  sent: SettingsDraft;
 }
 
 export interface SettingsDraft {
