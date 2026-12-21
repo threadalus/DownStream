@@ -10066,47 +10066,74 @@ def _publish_is_live(card: dict | None, children: dict[tuple[str, str], jobs.Job
     return not card.get("outcome")
 
 
-def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: JobCoordinator | None = None) -> None:
-    coord = current_coordinator(coordinator)
-    children = {
+def _publish_children(records: Iterable[jobs.DownstreamJob]) -> dict[tuple[str, str], jobs.JobChild]:
+    return {
         (job.id, child.id): child
         for job in records
         for child in job.children
         if job.state in jobs.ACTIVE_JOB_STATES or child.state == "completed"
     }
+
+
+@dataclass
+class _InactivePublish:
+    journal: Path
+    card: dict | None
+    child: jobs.JobChild | None
+
+    def settle(self, coord: JobCoordinator, *, locked: set[Path] | None = None) -> None:
+        staging = _staging_root(coord) / self.journal.stem
+        card, child = self.card, self.child
+        if (
+            card
+            and not card.get("outcome")
+            and child
+            and child.state == "completed"
+            and child.attempt_history
+            and child.attempt_history[-1] == card.get("job_id")
+            and not any(
+                saved.get("childId") == child.id
+                and saved.get("job_id") == card["job_id"]
+                and saved.get("outcome") == "downloaded"
+                for saved in runs_for_batches([card["batch"]], coordinator=coord)
+            )
+            and (published := _settle_publish_journal(staging, coord, locked=locked))
+        ):
+            card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
+            card.pop("staging_dir", None)
+            write_run_card(card["id"], card, coordinator=coord)
+        _settle_publish_journal(staging, coord, action="discard", locked=locked)
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def _inactive_publish(
+    journal: Path, coord: JobCoordinator, entries: list[dict], children: dict[tuple[str, str], jobs.JobChild]
+) -> _InactivePublish | None:
+    card = _publish_card(journal, coord, entries)
+    if (card and card.get("id") in coord.active_runs) or _publish_is_live(card, children):
+        return None
+    child = children.get((card.get("batch"), card.get("childId"))) if card else None
+    return _InactivePublish(journal, card, child)
+
+
+def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: JobCoordinator | None = None) -> None:
+    coord = current_coordinator(coordinator)
+    children = _publish_children(records)
     for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
-        staging = _staging_root(coord) / journal.stem
         try:
             entries = read_json(journal, [], strict=True, invalid_raises=True)
-            card = _publish_card(journal, coord, entries)
-            if _publish_is_live(card, children):
-                continue
-            if card and not card.get("outcome"):
-                child = children.get((card.get("batch"), card.get("childId")))
-                if (
-                    child
-                    and child.state == "completed"
-                    and child.attempt_history
-                    and child.attempt_history[-1] == card.get("job_id")
-                    and not any(
-                        saved.get("childId") == child.id
-                        and saved.get("job_id") == card["job_id"]
-                        and saved.get("outcome") == "downloaded"
-                        for saved in runs_for_batches([card["batch"]], coordinator=coord)
-                    )
-                    and (published := _settle_publish_journal(staging, coord))
-                ):
-                    card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
-                    card.pop("staging_dir", None)
-                    write_run_card(card["id"], card, coordinator=coord)
+            if inactive := _inactive_publish(journal, coord, entries, children):
+                inactive.settle(coord)
         except (JobFailed, OSError):
             continue
-        _discard_staging(staging, coord)
 
 
-def _publish_claims(coord: JobCoordinator, destinations: set[Path]) -> tuple[set[Path], dict[Path, set[Path]]]:
+def _publish_claims(
+    coord: JobCoordinator, destinations: set[Path]
+) -> tuple[set[Path], list[_InactivePublish], set[Path]]:
     reserved: set[Path] = set()
-    pending: dict[Path, set[Path]] = {}
+    pending: list[_InactivePublish] = []
+    required: set[Path] = set()
     folders = {dst.parent for dst in destinations}
     children = None
     for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
@@ -10123,19 +10150,15 @@ def _publish_claims(coord: JobCoordinator, destinations: set[Path]) -> tuple[set
             raise JobFailed(f"DownStream could not read {journal.name}. Check the runs folder and try again.") from exc
         if not any(dst.parent in folders for dst in claimed):
             continue
-        card = _publish_card(journal, coord, entries)
         if children is None:
-            children = {
-                (job.id, child.id): child
-                for job in coord.job_store().load()
-                if job.state in jobs.ACTIVE_JOB_STATES
-                for child in job.children
-            }
-        if (card and card.get("id") in coord.active_runs) or _publish_is_live(card, children):
+            children = _publish_children(coord.job_store().load())
+        inactive = _inactive_publish(journal, coord, entries, children)
+        if inactive is None:
             reserved.update(claimed)
         elif any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
-            pending[journal] = {dst.parent for dst in claimed}
-    return reserved, pending
+            pending.append(inactive)
+            required.update(dst.parent for dst in claimed)
+    return reserved, pending, required
 
 
 @contextlib.contextmanager
@@ -10147,24 +10170,25 @@ def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: 
             for folder in sorted(folders, key=str):
                 stack.enter_context(_publish_lock(folder))
             run.verify_ownership()
-            reserved, pending = _publish_claims(coord, destinations)
-            extra = {folder for paths in pending.values() for folder in paths} - folders
-            if extra:
-                folders.update(extra)
+            try:
+                reserved, pending, required = _publish_claims(coord, destinations)
+            except (OSError, ValueError) as exc:
+                raise JobFailed(
+                    "DownStream could not read the earlier download. Check the runs folder and try again."
+                ) from exc
+            if not required <= folders:
+                folders.update(required)
                 continue
-            for journal in pending:
-                staging = _staging_root(coord) / journal.stem
+            for inactive in pending:
                 try:
-                    _settle_publish_journal(staging, coord, action="discard", locked=folders)
+                    inactive.settle(coord, locked=folders)
                 except OSError as exc:
-                    if journal.exists():
+                    if inactive.journal.exists():
                         blocked = Path(exc.filename).name if exc.filename else str(exc)
                         raise JobFailed(
                             f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
                             "Check the download folder and free space, then try again."
                         ) from exc
-                    continue
-                shutil.rmtree(staging, ignore_errors=True)
             yield reserved
             return
 
