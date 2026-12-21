@@ -261,6 +261,20 @@ def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tm
     assert covered == free
 
 
+def test_first_pointer_press_after_keyboard_input_stays_on_the_settings_link(downstream, tmp_path, screen):
+    open_screen(downstream, tmp_path, screen, path="series")
+    screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").press("Enter")
+    expect(screen.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    account = screen.get_by_role("navigation", name="Settings sections").get_by_role("link", name="Account")
+    box = account.bounding_box()
+    # Press and release over the same point across a paint, without locator.click() retrying a missed click.
+    screen.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    screen.mouse.down()
+    screen.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    screen.mouse.up()
+    expect(screen.get_by_role("heading", name="Account", level=1)).to_be_focused()
+
+
 def test_clicking_discard_keeps_the_keyboard_destination_immediate(downstream, tmp_path, page):
     open_screen(downstream, tmp_path, page, path="schedule")
     opener = page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings")
