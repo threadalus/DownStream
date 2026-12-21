@@ -582,6 +582,78 @@ def test_settings_hub_saves_the_later_edit(downstream, tmp_path, page: Page, sti
     assert server.config()["settings"]["late_warning_hours"] == 38
 
 
+def edit_again_while_saving(page: Page, label: str, first: str, second: str):
+    held = hold_saves(page)
+    field = page.get_by_label(label)
+    field.fill(first)
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    field.fill(second)
+    open_settings_link(page, "Settings")
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    response = sent.request.response()
+    assert response.ok
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    "section, label, key, first, stored, second, expected",
+    [
+        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "/srv/cache-2", "/srv/cache-2"),
+        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "", ""),
+        ("downloads", "Country", "country", "ca", "CA", "gb", "GB"),
+        ("downloads", "Audio Languages", "movie_audio", "en,fr", "en, fr", "en, de", "en, de"),
+        (
+            "connections",
+            "Browser Address",
+            "sonarr_public_url",
+            "https://one.test/",
+            "https://one.test",
+            "https://two.test",
+            "https://two.test",
+        ),
+    ],
+)
+def test_settings_hub_uses_the_normalized_save(
+    downstream, tmp_path, page: Page, section, label, key, first, stored, second, expected
+):
+    server = visit(downstream, tmp_path, page, f"settings/{section}")
+    saved = edit_again_while_saving(page, label, first, second)
+    assert saved["settings"][key] == stored
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert answer.value.request.post_data_json["base"]["settings"] == saved["versions"]["settings"]
+    assert server.config()["settings"][key] == expected
+
+
+@pytest.mark.parametrize("service", ["tmdb", "radarr"])
+def test_settings_hub_uses_the_save_that_hid_an_api_key(downstream, tmp_path, page: Page, service):
+    if service == "tmdb":
+        server = visit(downstream, tmp_path, page, "settings/downloads")
+        page.get_by_label("TMDB API Key").fill("a-new-tmdb-key")
+        saved = edit_again_while_saving(page, "Minimum Free Disk (GB)", "10", "20")
+    else:
+        server = visit(downstream, tmp_path, page, "settings/connections")
+        page.get_by_label("Radarr URL").fill(RADARR_URL)
+        page.get_by_label("Radarr API Key").fill(RADARR_KEY)
+        saved = edit_again_while_saving(page, "Radarr Downloads Folder", "/srv/first", "/srv/second")
+    key = f"{service}_api_key"
+    assert key not in saved["settings"] and saved["settings"][f"{key}_set"]
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert key not in answer.value.request.post_data_json["settings"]
+    settings = server.config()["settings"]
+    if service == "tmdb":
+        assert settings["min_free_gb"] == 20
+        assert settings[key] == "a-new-tmdb-key"
+    else:
+        assert settings["radarr_downloads"] == "/srv/second"
+        assert settings[key] == RADARR_KEY
+
+
 @pytest.mark.parametrize("still_saving", [False, True])
 def test_settings_hub_reports_the_failed_save_before_retry(downstream, tmp_path, page: Page, still_saving):
     server = visit(downstream, tmp_path, page, "settings/automation")

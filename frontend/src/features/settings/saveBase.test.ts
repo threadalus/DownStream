@@ -49,6 +49,33 @@ const later = snapshot(37, 4, 45);
 later.settings.debug = true;
 
 describe('the snapshot for a Settings write', () => {
+  it.each([
+    ['cache path', { cache_dir: '/srv/cache/' }, { cache_dir: '/srv/cache' }, { cache_dir: '/srv/next' }],
+    ['cache undo', { cache_dir: '/srv/cache/' }, { cache_dir: '/srv/cache' }, { cache_dir: '' }],
+    ['country', { country: 'ca' }, { country: 'CA' }, { country: 'gb' }],
+    ['languages', { movie_audio: 'en,fr' }, { movie_audio: 'en, fr' }, { movie_audio: 'en, de' }],
+    ['browser URL', { sonarr_public_url: 'https://one.test/' }, { sonarr_public_url: 'https://one.test' },
+      { sonarr_public_url: 'https://two.test' }],
+    ['TMDB key', { tmdb_api_key: 'test', min_free_gb: 10 }, { tmdb_api_key_set: true, min_free_gb: 10 },
+      { min_free_gb: 20 }],
+    ['Radarr key', { radarr_api_key: 'test', radarr_downloads: '/one' },
+      { radarr_api_key_set: true, radarr_downloads: '/one' }, { radarr_downloads: '/two' }],
+  ] as const)('uses the stored %s only when unrelated settings stayed the same', (_, fields, stored, next) => {
+    const base = snapshot(24);
+    base.settings.cache_dir = '';
+    const saved = snapshot(24);
+    saved.versions['settings'] = 'after-save';
+    saved.settings = { ...base.settings, ...stored };
+    const previous = { sent: edit(base, fields), saved };
+    const draft = edit(base, next);
+    expect(chooseSaveBase(draft, previous)).toBe(saved);
+
+    const concurrent = snapshot(24, 9);
+    concurrent.settings = { ...saved.settings, sync_every_hours: 9 };
+    const undo = 'cache_dir' in next && next.cache_dir === '';
+    expect(chooseSaveBase(draft, { ...previous, saved: concurrent })).toBe(undo ? null : base);
+  });
+
   it('accepts worker defaults added on save but refuses a change to the worker limit', () => {
     const eu = { name: 'eu', url: 'http://eu.test:8788' };
     const base = snapshot(24);
