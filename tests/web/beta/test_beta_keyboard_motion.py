@@ -49,17 +49,20 @@ def expect_visible_focus(target: Locator) -> None:
 @pytest.mark.parametrize("preference", ["no-preference", "reduce"])
 def test_series_settings_skips_keyboard_motion_and_restores_pointer_feedback(downstream, tmp_path, page, preference):
     open_screen(downstream, tmp_path, page, preference)
+    actions = page.get_by_role("button", name="Series actions")
     settings = page.get_by_role("button", name="Series Settings")
     sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
 
+    actions.press("Enter")
     settings.press("Enter")
     expect(sheet.get_by_role("heading", name="Harbor Lights Settings")).to_be_focused()
     assert motion(page) == []
     page.keyboard.press("Escape")
-    expect_visible_focus(settings)
+    expect_visible_focus(actions)
     assert motion(page) == []
 
-    for activate in (settings.click, settings.tap):
+    for open_menu, activate in ((actions.click, settings.click), (actions.tap, settings.tap)):
+        open_menu()
         activate()
         expect(sheet).to_be_visible()
         opening = motion(page)
@@ -68,18 +71,21 @@ def test_series_settings_skips_keyboard_motion_and_restores_pointer_feedback(dow
         if is_webkit(page):  # Safari didn't focus the button it clicked, so open the sheet again from the keyboard
             page.keyboard.press("Escape")
             expect(sheet).to_be_hidden()
+            actions.press("Enter")
             settings.press("Enter")
             expect(sheet).to_be_visible()
         page.keyboard.press("Escape")
-        expect_visible_focus(settings)
+        expect_visible_focus(actions)
         assert motion(page) == []
 
 
 def test_space_changes_a_setting_and_save_announces_it_without_motion(downstream, tmp_path, page):
     open_screen(downstream, tmp_path, page)
+    actions = page.get_by_role("button", name="Series actions")
     settings = page.get_by_role("button", name="Series Settings")
     sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
 
+    actions.press("Space")
     settings.press("Space")
     skip = sheet.get_by_role("switch", name="Skip Quality Upgrades")
     skip.press("Space")
@@ -89,6 +95,7 @@ def test_space_changes_a_setting_and_save_announces_it_without_motion(downstream
     expect(page.get_by_role("status").filter(has_text="Saved")).to_be_visible()
     expect(sheet).to_be_hidden()
     assert motion(page) == []
+    actions.press("Space")
     settings.press("Space")
     expect(skip).to_be_checked()
 

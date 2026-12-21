@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
+    series_action,
     API_KEY,
     HEADERS,
     PASSWORD,
@@ -653,23 +654,25 @@ def test_places_change_after_a_leave_prompt_save_found_the_session_over(downstre
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
 
 
-DRAWN_BEFORE = "document.querySelector('main').dataset.before = ''"  # a mark the screen loses when drawn again
-
-
 def test_series_settings_saved_draws_the_series_again_once_settings_was_visited(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/connections")
     expect(page.get_by_role("region", name="Downloader").get_by_label("Cache Folder")).to_be_visible()
     page.evaluate("location.hash = '#/series/900001'")
-    page.get_by_role("button", name="Series Settings").click()
+    services = page.get_by_role("region", name="Available Services")
+    expect(services).to_contain_text("Not Checked Yet")
+    series_action(page, "Series Settings").click()
     sheet = page.get_by_role("dialog")
-    sheet.get_by_text("Release Schedule", exact=True).click()
-    sheet.get_by_label("Release Time", exact=True).fill("23:30")
-    page.evaluate(DRAWN_BEFORE)
+    schedule = sheet.get_by_text("Release Schedule", exact=True)
+    release_time = sheet.get_by_label("Release Time", exact=True)
+    schedule.click()
+    release_time.fill("23:30")
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).to_have_count(0)
-    expect(page.locator("main[data-before]")).to_have_count(0)
-    expect(page.get_by_role("button", name="Series Settings")).to_be_visible()
+    expect(services).to_contain_text("Season 1 · 1080p")
     assert server.config()["series"][900001]["release_time"] == "23:30"
+    series_action(page, "Series Settings").click()
+    schedule.click()
+    expect(release_time).to_have_value("23:30")
 
 
 def test_back_to_settings_before_the_next_screen_is_drawn_draws_settings_again(downstream, tmp_path, page: Page):
@@ -680,7 +683,7 @@ def test_back_to_settings_before_the_next_screen_is_drawn_draws_settings_again(d
     page.evaluate(
         "() => { document.startViewTransition = update => { if (window.late) window.late = false; else update(); }; }"
     )
-    page.evaluate(f"window.late = true; {DRAWN_BEFORE}")
+    page.evaluate("window.late = true; document.querySelector('main').dataset.before = ''")
     page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
     page.wait_for_function("() => !window.late")
     page.evaluate("history.back()")
@@ -1661,7 +1664,7 @@ def test_download_options_explicit_empty_controls_and_legacy_blank_strings(downs
 
     # Per-series Settings sheet also supports explicit clear and round-trips cleanly.
     page.goto(f"{server.url}/#/series/900001")
-    page.get_by_role("button", name="Settings").click()
+    series_action(page, "Series Settings").click()
     sheet = page.get_by_role("dialog")
     sheet.get_by_text("Download Options", exact=True).click()
     expect(sheet.get_by_label("Audio Codec Priority value")).to_have_attribute(
@@ -1672,7 +1675,7 @@ def test_download_options_explicit_empty_controls_and_legacy_blank_strings(downs
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).to_be_hidden()
     wait_until(lambda: server.config()["series"][900001]["options"].get("--range-priority") == {"clear": True})
-    page.get_by_role("button", name="Settings").click()
+    series_action(page, "Series Settings").click()
     sheet.get_by_text("Download Options", exact=True).click()
     expect(page.get_by_role("dialog").get_by_label("Range Priority", exact=True)).to_have_value("clear")
     expect(page.get_by_role("dialog").get_by_label("Download Options (--flag value)")).to_have_value("")

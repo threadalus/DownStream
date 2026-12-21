@@ -26,6 +26,9 @@ import downstream.web
 import downstream.web.sync as web_sync
 import downstream.web.web as web_mod
 from beta_harness import (
+    series_action,
+    airing,
+    tab_key,
     edit_listing,
     searchable_services,
     FILM,
@@ -308,7 +311,7 @@ def test_hero_banners_full_bleed_no_veil_no_split_slab(downstream, tmp_path, scr
     page.goto(f"{server.url}/#/series/900001")
     expect(page.locator(".detail-head.series-head")).to_be_visible()
     expect(page.locator(".detail-head .veil")).to_have_count(0)
-    _assert_artwork_fits(page, ".detail-head .detail-poster")
+    _assert_artwork_fits(page, ".title-detail > .detail-poster")
     _assert_accessible_settled(page)
 
     page.goto(f"{server.url}/#/downloads/catchup")
@@ -404,7 +407,10 @@ def test_series_detail_desktop_layout_and_collapsed_seasons(downstream, tmp_path
     server.log_in(page)
     page.goto(f"{server.url}/#/series/900001")
     expect(page.get_by_role("heading", name="Harbor Lights", level=1)).to_be_visible()
-    expect(page.get_by_role("button", name="Series Settings", exact=True)).to_be_visible()
+    expect(series_action(page, "Series Settings")).to_be_visible()
+    _assert_accessible_settled(page)
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("button", name="Series actions")).to_be_focused()
     expect(page.get_by_role("region", name="Available Services")).to_be_visible()
     expect(page.get_by_role("button", name="Edit match and numbering")).to_be_visible()
     expect(page.locator("[data-match-banner]")).to_have_count(0)
@@ -536,6 +542,77 @@ SPILLS = """() => {
 
 def pressable(page: Page, locator) -> None:
     wait_until(lambda: locator.evaluate(HIT))  # a view transition or a scroll may still be under way
+
+
+@pytest.mark.parametrize("route", ["series/900001", "movies/700001"])
+@pytest.mark.parametrize("width,height", [(390, 844), (1280, 500), (1920, 1080)])
+def test_title_controls_stay_clear_while_scrolling(downstream, tmp_path, page: Page, route, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    server = downstream(with_radarr(tmp_path))
+    series = route.startswith("series/")
+    if series:
+        for number in range(6, 31):
+            airing(server.sonarr, 1, number, -1)
+        rows = page.locator("[data-ep-link]")
+    else:
+        server.sonarr.radarr = [FILM]
+        services = ["ATVP", "DSNP", "STAN", "NF", "HMAX", "BINGE", "SBS", "AUBC", "7PLUS", "9NOW", "HAYU", "AMZN"]
+        search = {
+            "searched": services,
+            "searched_at": 1,
+            "matches": [
+                {"service": tag, "catalog": "subscription", "title": FILM["title"], "height": 1080, "ladder_fit": True}
+                for tag in services
+            ],
+        }
+        server.web.movies.change_state(server.web.sonarr_sync.COORDINATOR, FILM["tmdbId"], search=search)
+        rows = page.locator("[data-offer-action]")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/{route}")
+    expect(rows).to_have_count(30 if series else len(services))
+    if series:
+        expect(rows.first).to_have_accessible_name("S01E01 Episode 1")
+    page.wait_for_function(SETTLED)
+    page.evaluate("document.fonts.ready")
+    scroll = page.locator(".scroll")
+    back = page.get_by_role("link", name="TV Shows" if series else "Back to Movies", exact=True)
+    monitor = page.get_by_role("button", name="Monitored", exact=True)
+    pinned = [back, monitor]
+    if series:
+        pinned.append(page.get_by_role("button", name="Series actions", exact=True))
+    last_action = pinned[-1]
+    poster = page.locator(".detail-poster")
+    if width >= 960:
+        pinned.append(poster)
+    initial = [item.bounding_box() for item in pinned]
+    distance = scroll.evaluate("el => el.scrollHeight - el.clientHeight")
+    assert distance > 180
+    for top in (distance // 2, distance):
+        scroll.evaluate("(el, top) => el.scrollTop = top", top)
+        expect(scroll).to_have_js_property("scrollTop", top)
+        for item, box in zip(pinned, initial):
+            assert item.bounding_box() == pytest.approx(box, abs=1)
+            expect(item).to_be_in_viewport(ratio=1)
+            pressable(page, item)
+        assert not page.evaluate(SPILLS)
+        assert scroll.evaluate("el => el.scrollWidth === el.clientWidth")
+    if width >= 960:
+        art = poster.bounding_box()
+        assert art["y"] >= initial[1]["y"] + initial[1]["height"]
+        assert art["x"] + art["width"] < rows.first.bounding_box()["x"]
+        if width == 1920:
+            assert art["width"] > 400
+    else:
+        assert poster.bounding_box()["width"] <= 90
+
+    # Tab forward from the pinned controls into the scrolled-away content.
+    last_action.focus()
+    page.keyboard.press(tab_key(page))
+    focused = page.get_by_role("button", name="Refresh" if series else "Check Again", exact=True)
+    expect(focused).to_be_focused()
+    expect(focused).to_be_in_viewport(ratio=1)
+    assert focused.bounding_box()["y"] >= initial[1]["y"] + initial[1]["height"]
+    pressable(page, focused)
 
 
 def test_floating_bars_leave_what_they_reveal_clear_at_375px(downstream, tmp_path, page: Page):

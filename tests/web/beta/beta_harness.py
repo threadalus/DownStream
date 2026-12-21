@@ -926,6 +926,13 @@ def searchable_services(server) -> None:
     server.downloader.services = [{**service, "has_search": True} for service in server.downloader.services]
 
 
+def series_action(page: Page, name: str) -> Locator:
+    page.get_by_role("button", name="Series actions").click()
+    dialog = page.get_by_role("dialog", name="Series actions")
+    expect(dialog).to_be_visible()
+    return dialog.get_by_role("button", name=name, exact=True)
+
+
 def edit_listing(page: Page, service: str = "Apple TV+"):
     region = page.get_by_role("region", name="Available Services")
     row = region.get_by_role("region", name=service, exact=True)
