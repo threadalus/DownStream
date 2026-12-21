@@ -771,7 +771,10 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const previous = store.completedSave();
       const draft = advanceDraft(combineDrafts(also, local), previous);
       const mineEra = store.getEra();
-      const result = store.saveDraft(draft, extra);
+      let requestBase: SettingsConfig | undefined;
+      const result = store.saveDraft(draft, extra, (base) => {
+        requestBase = base;
+      });
       const saving = { part: activePart, sent: draft, result };
       inFlightSaveRef.current = saving;
       let answer: SettingsSaveResult | undefined;
@@ -786,7 +789,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           fieldErrors: [[status === 400 && names.length === 1 ? (names[0] ?? '') : '', err.message]],
         };
         if (!mountedRef.current) {
-          store.takeFailedSave(failedDraft, mineEra);
+          store.takeFailedSave(failedDraft, mineEra, requestBase);
         }
         throw err;
       } finally {
@@ -905,11 +908,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
       },
       saving: () => inFlightSaveRef.current,
-      take: (failed: SettingsDraft) => {
+      take: (failed: SettingsDraft, requestBase?: SettingsConfig) => {
         const activePart = partRef.current;
         const currentConfig = configRef.current;
         if (!activePart || !currentConfig) {
-          const merged = mergeDraftOver(failed, hubDraftRef.current);
+          const merged = mergeDraftOver(failed, hubDraftRef.current, requestBase);
           setHubDraft(merged);
           hubDraftRef.current = merged;
           if (!activePart && currentConfig) {
@@ -956,7 +959,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
 
         if (rest && (isDraftHeld(rest) || rest.fieldErrors.length > 0)) {
-          const mergedRest = mergeDraftOver(rest, restDraftRef.current);
+          const mergedRest = mergeDraftOver(rest, restDraftRef.current, requestBase);
           setRestDraft(mergedRest);
           restDraftRef.current = mergedRest;
         }

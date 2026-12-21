@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
 import { carriedSaveKeys, chooseSaveBase } from './saveBase';
+import { mergeDraftOver } from './settingsStore';
 import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
@@ -187,6 +188,29 @@ describe('the snapshot for a Settings write', () => {
     if (Object.keys(draft.routes).length) {
       expect(body.service_defaults).toEqual({ ...expected.service_defaults, ...routes });
     }
+  });
+});
+
+describe('retrying a failed queued save', () => {
+  it('keeps a later edit on the submitted version only if it came from the same form', () => {
+    const undo = { late_warning_hours: 24 };
+    const sameForm = mergeDraftOver(trial, edit(original, undo), first);
+    expect(chooseSaveBase(sameForm, null)).toBe(first);
+
+    const reopened = mergeDraftOver(trial, edit(returned, typed), first);
+    expect(chooseSaveBase(reopened, null)).toBe(returned);
+  });
+
+  it('keeps an edit to a different field on its original version', () => {
+    const differentField = mergeDraftOver(trial, edit(original, { sync_every_hours: 9 }), confirmed);
+    expect(chooseSaveBase(differentField, null)).toBeNull();
+  });
+
+  it('retries a cleared route against the worker assigned by the first save', () => {
+    const queued = edit(original, {}, { ATVP: 'us' });
+    const restored = mergeDraftOver(queued, clear, route);
+    expect(chooseSaveBase(restored, null)).toBe(route);
+    expect(computeWorkerRoutes(restored.routes, route)).toEqual({ ATVP: { options: {}, service_options: {} } });
   });
 });
 

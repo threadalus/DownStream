@@ -20,7 +20,7 @@ export interface ActiveDraftReader {
   }) | null;
   discard: () => void;
   refuse: (message: string, targetField: string) => void;
-  take: (failed: SettingsDraft) => void;
+  take: (failed: SettingsDraft, requestBase?: SettingsConfig) => void;
   drop: () => Promise<void> | void;
 }
 
@@ -32,14 +32,16 @@ export function isDraftHeld(draft: SettingsDraft | null | undefined): boolean {
 }
 
 export function mergeDraftOver(
-  base: SettingsDraft,
+  failed: SettingsDraft,
   incoming: SettingsDraft | null,
+  requestBase?: SettingsConfig,
 ): SettingsDraft {
+  const base = requestBase ? { ...failed, baseConfig: requestBase, observed: undefined } : failed;
   if (!incoming) {
     return base;
   }
   return {
-    ...combineDrafts(base, incoming),
+    ...combineDrafts(base, incoming, requestBase ? failed : undefined),
     fieldErrors: incoming.fieldErrors.length > 0 ? incoming.fieldErrors : base.fieldErrors,
   };
 }
@@ -246,14 +248,14 @@ export class SettingsStore {
     this.leavingPromise = promise;
   }
 
-  takeFailedSave(failed: SettingsDraft, mineEra: number): void {
+  takeFailedSave(failed: SettingsDraft, mineEra: number, requestBase?: SettingsConfig): void {
     if (mineEra !== this.era) {
       return;
     }
     if (this.reader) {
-      this.reader.take(failed);
+      this.reader.take(failed, requestBase);
     } else {
-      this.draft = mergeDraftOver(failed, this.draft);
+      this.draft = mergeDraftOver(failed, this.draft, requestBase);
       this.notify();
     }
   }
@@ -323,6 +325,7 @@ export class SettingsStore {
   async saveDraft(
     draft: SettingsDraft,
     extra: Record<string, unknown> = {},
+    onSend?: (base: SettingsConfig) => void,
   ): Promise<SettingsSaveResult | undefined> {
     const mineEra = this.era;
     const pending = this.sectionSave;
@@ -341,6 +344,7 @@ export class SettingsStore {
       );
     }
     const units = buildSettingsUnits(draft.fields, computeWorkerRoutes(draft.routes, base));
+    onSend?.(base);
     const config = await this.saveSettings(base, units, extra);
     if (mineEra !== this.era) {
       return;

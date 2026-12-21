@@ -79,13 +79,22 @@ export function carriedSaveKeys(
   ));
 }
 
-export function combineDrafts(older: SettingsDraft | null, local: SettingsDraft): SettingsDraft {
+export function combineDrafts(
+  older: SettingsDraft | null,
+  local: SettingsDraft,
+  retryOf?: SettingsDraft,
+): SettingsDraft {
   if (!older) {
     return local;
   }
   const origins = { ...older.observed };
+  const retried = retryOf && edits(retryOf);
   for (const key of edits(local).keys()) {
-    origins[key] = observed(local, key);
+    const seen = observed(local, key);
+    if (retryOf && retried?.has(key) && seen === observed(retryOf, key)) {
+      continue;
+    }
+    origins[key] = seen;
   }
   return {
     fields: { ...older.fields, ...local.fields },
