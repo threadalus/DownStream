@@ -10087,7 +10087,12 @@ def _publish_is_live(card: dict | None, children: dict[tuple[str, str], jobs.Job
 
 
 def _publish_children(records: Iterable[jobs.DownstreamJob]) -> dict[tuple[str, str], jobs.JobChild]:
-    return {(job.id, child.id): child for job in records for child in job.children if job.state != "removed"}
+    return {
+        (job.id, child.id): child
+        for job in records
+        for child in job.children
+        if job.state != "removed" and (job.request.direct or child.attempt_job_id)
+    }
 
 
 @dataclass
