@@ -1134,7 +1134,9 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
     dialog = screen.get_by_role("dialog", name="Search everything")
     search = dialog.get_by_role("searchbox")
     calendar = []
+    missing = []
     screen.on("response", lambda r: calendar.append(r.status) if "/api/calendar" in r.url else None)
+    screen.on("request", lambda r: missing.append(r) if r.url.endswith("/api/missing") else None)
 
     for _ in range(2):
         screen.get_by_role("button", name="Search everything").click()
@@ -1152,8 +1154,11 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
                 expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
                 expect(overlap).to_have_count(0)
         expect(dialog.get_by_role("status")).to_have_count(0)
+        screen.evaluate("window.dispatchEvent(new Event('visibilitychange'))")
+        redrawn(screen)
         dialog.get_by_role("button", name="Close").click()
     assert calendar == [200]
+    assert len(missing) == 2
 
 
 @pytest.mark.parametrize("source", ["calendar", "missing", "movies", "incomplete"])
@@ -1189,6 +1194,26 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
     expect(dialog.locator('a[href="#/series/900001"]')).to_have_count(0)
 
 
+def test_search_reports_each_failure_once(downstream, tmp_path, page):
+    server = downstream(with_radarr(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads/stats")
+    sonarr = "Sonarr did not answer. Check that it is running, then try again."
+    page.route(
+        re.compile(r"/api/(calendar|missing)(\?.*)?$"),
+        lambda route: route.fulfill(status=502, content_type="text/plain", body=sonarr),
+    )
+    movies = hold(page, "/api/movies")
+    with page.expect_response("**/api/missing"), page.expect_response("**/api/calendar?*"):
+        page.get_by_role("button", name="Search everything").click()
+    warning = page.get_by_role("dialog", name="Search everything").get_by_role("status")
+    expect(warning).to_contain_text(sonarr)
+    until(page, lambda: movies)
+    movies.pop().fulfill(status=502, content_type="text/plain", body="Radarr did not answer.")
+    expect(warning).to_contain_text("Radarr did not answer.")
+    assert warning.inner_text().count(sonarr) == 1
+
+
 def test_reopening_search_keeps_missing_episodes_if_the_refresh_fails(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
     server.log_in(page)
@@ -1207,6 +1232,15 @@ def test_reopening_search_keeps_missing_episodes_if_the_refresh_fails(downstream
     expect(search).to_be_focused()
     search.fill("S01E03")
     expect(dialog.get_by_role("status")).to_contain_text("Results are incomplete")
+    expect(episode).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    pending = hold(page, "/api/missing")
+    opener.click()
+    expect(search).to_be_focused()
+    search.fill("S01E03")
+    until(page, lambda: pending)
+    expect(dialog.get_by_role("status")).to_have_count(0)
+    pending.pop().continue_()
     expect(episode).to_be_visible()
 
 
