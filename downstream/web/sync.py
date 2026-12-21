@@ -2787,6 +2787,8 @@ class EpisodeRun:
         if outcome in ("downloaded", "kept", "import"):
             store.complete_child(batch, child.id, paused=held, **ownership)
         elif outcome == "stopped":
+            if self.id in coord.unconfirmed_stops and (child.attempt_job_id or child.submission):
+                return
             store.stop_child(batch, child.id, paused=held, **ownership)
         elif outcome == "cancelled":
             store.cancel_child(batch, child.id, paused=held, **ownership)
@@ -10991,7 +10993,7 @@ def start_direct_worker(
                 while True:
                     with coord.jobs_lock:
                         job = store.get_job(batch)
-                        if not job or job.state not in jobs.ACTIVE_JOB_STATES:
+                        if worker["closed"] or not job or job.state not in jobs.ACTIVE_JOB_STATES:
                             release()
                             return
                         held = job.state == "paused" or coord.pause_all_active or batch in coord.paused_jobs

@@ -8038,7 +8038,10 @@ async def stop_job(request):
         cards = [
             card
             for card in await asyncio.to_thread(run_cards)
-            if card.get("batch") == batch and card["outcome"] == "running" and not card.get("waiting")
+            if card.get("batch") == batch
+            and card["outcome"] == "running"
+            and not card.get("waiting")
+            and card["id"] not in coord.unconfirmed_stops
         ]
         stoppable = [card for card in cards if not card.get("job_id") or card.get("step") in ("queued", "downloading")]
         active_items = {jobs.episode_item(card["episodeId"]).id for card in stoppable if card.get("episodeId")}
@@ -8058,17 +8061,24 @@ async def stop_job(request):
                         failed_items.add(jobs.episode_item(c["episodeId"]).id)
                 else:
                     cancelled += 1
-        cancelled += await _run_ui_sync(
-            stop_durable_children,
-            batch,
-            active_items,
-            active_attempts,
-            failed_attempts,
-            failed_items,
-            coordinator=coord,
-        )
-        if failed_attempts:
-            raise next(iter(failed_attempts.values()))
+        try:
+            cancelled += await _run_ui_sync(
+                stop_durable_children,
+                batch,
+                active_items,
+                active_attempts,
+                failed_attempts,
+                failed_items,
+                coordinator=coord,
+            )
+            if failed_attempts:
+                raise next(iter(failed_attempts.values()))
+        except web.HTTPBadGateway as error:
+            if await asyncio.to_thread(coord.stop_paused_runs, batch, stoppable):
+                raise web.HTTPBadGateway(
+                    text=f"{STOP_UNCONFIRMED}. Try Stop again when Downloader is available."
+                ) from error
+            raise
         await asyncio.to_thread(sonarr_sync.stop_waiting_runs, [card["id"] for card in stoppable])
         await asyncio.to_thread(sonarr_sync.pause_job, batch, False)
     return web.json_response({"cancelled": cancelled})
