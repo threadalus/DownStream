@@ -143,8 +143,9 @@ def probe_failed(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _turned_off(ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, season: str, tag: str) -> bool:
-    """Whether this season is Off and not attached to ``tag``, so its default profile can't pick a winner."""
+def _series_off_and_unattached(
+    ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, season: str, tag: str
+) -> bool:
     own = show or {}
     return bool(
         not ladder
@@ -173,7 +174,7 @@ def _lacks_samples(
         and isinstance(season, Mapping)
         and isinstance(season.get("quality"), Mapping)
         and "sample_parts" not in season["quality"]
-        and not _turned_off(ladder, show, str(key), tag)
+        and not _series_off_and_unattached(ladder, show, str(key), tag)
         and _season_estimate(_season_ladder(ladder, show, config, key), show, config, key, row, ())
         for key, season in seasons.items()
     )
@@ -1242,7 +1243,7 @@ def _season_estimate(
     if ladder and "profile" not in ladder:
         return None
     tag = str(row["service"])
-    if _turned_off(ladder, show, season, tag):
+    if _series_off_and_unattached(ladder, show, season, tag):
         evidence = ()
     pages = [src for src in sources.series_sources(show) if src["service"] == tag] or [{"service": tag}]
     page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
