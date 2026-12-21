@@ -488,9 +488,9 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
 
     First use clones it. Only a TTL-stale clone touches the network. With ``force=True``
     (``services_repo_force``) the refresh hard-resets the clone to upstream and discards local
-    changes. A failed forced refresh returns None. Without force the refresh fast-forwards,
-    and a dirty clone raises ``DirtyServiceRepo`` so the automated dl/search path can warn
-    and exit instead of clobbering in-progress edits.
+    changes. Discovery keeps using the existing clone if the refresh fails.
+    Without force the refresh fast-forwards, and a dirty clone raises ``DirtyServiceRepo``
+    so the automated dl/search path can warn and exit instead of clobbering in-progress edits.
     Manual ``refresh-services`` uses ``refresh_repo`` and ignores the TTL.
     """
     url, branch, dest_name = parse_spec(spec)
@@ -503,8 +503,9 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
         return clone(url, branch, dest, stamp)
     if is_stale(stamp, ttl):
         if force:
-            return dest if force_sync(dest, stamp, branch) else None
-        pull(dest, stamp)
+            force_sync(dest, stamp, branch, stamp_on_failure=True)
+        else:
+            pull(dest, stamp)
     return dest
 
 
@@ -1155,27 +1156,29 @@ def changed_services(dest: Path, old: str | None, new: str | None) -> list[str]:
     return lines
 
 
-def force_sync(dest: Path, stamp: Path, ref: str | None = None) -> bool:
-    """Reset to the tracked branch or the configured tag and report whether the reset succeeded."""
+def force_sync(dest: Path, stamp: Path, ref: str | None = None, *, stamp_on_failure: bool = False) -> bool:
+    """Reset to the tracked branch or configured tag. Throttle failed automatic attempts while offline."""
     if not binaries.Git:
         log.error("DownStream could not refresh the service repo. Install Git and try again.")
         return False
     git = [str(binaries.Git), "-C", str(dest)]
     with _refresh_lock(dest):
-        tag = None
+        detached = False
         try:
             fetch = [*git, "fetch", "--depth", "1", "origin"]
-            if ref and _run_git([*git, "symbolic-ref", "-q", "HEAD"]).returncode == 1:
-                tag = f"refs/tags/{ref}"
+            detached = _run_git([*git, "symbolic-ref", "-q", "HEAD"]).returncode == 1
+            tag = f"refs/tags/{ref}" if detached and ref else None
+            if tag:
                 _run_git([*git, "check-ref-format", tag], check=True)
                 fetch.append(f"+{tag}:{tag}")
             _run_git(fetch, check=True, timeout=GIT_NETWORK_TIMEOUT)
             _run_git([*git, "reset", "--hard", tag or "@{u}"], check=True)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            if tag:
+            if detached:
                 log.warning(
                     "DownStream could not refresh the service repo. "
-                    "Check the tag in directories.services and access to the repo, then try again."
+                    "Check the tag in directories.services and access to the repo, then try again. "
+                    "If you switched to a branch, move the clone folder aside and refresh again."
                 )
             else:
                 log.warning(
@@ -1183,6 +1186,8 @@ def force_sync(dest: Path, stamp: Path, ref: str | None = None) -> bool:
                     clone_name(dest),
                     stderr_text(e, dest, *clone_addresses(dest)),
                 )
+            if stamp_on_failure:
+                write_stamp(stamp)
             return False
         write_stamp(stamp)
         return True

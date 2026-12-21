@@ -84,11 +84,16 @@ directories:
     even if you chose an older tag or the maintainer moved it. If the tag no longer exists
     upstream, DownStream reports the failure and keeps the previous commit.
 
+    To switch between a tag and a branch, move that repository's clone folder out of
+    `_repos/` or `services_repos/` first. Run `downstream-dl util refresh-services` to
+    clone it again. Keep the old folder until you've saved any local changes you need.
+
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,
-    and discards any local edits in `_repos/`. If a due refresh fails, DownStream skips that
-    repo for the command and retries on the next run. Runs between refreshes do not touch
-    the network. Use it on unattended hosts where nobody edits the clones by hand.
+    discarding local edits. If the fetch or reset fails, DownStream keeps using the existing
+    copy and waits 24 hours before trying automatically again. You can run
+    `downstream-dl util refresh-services` to retry sooner. If Git is missing, the next run
+    tries again. Use this setting on unattended hosts where nobody edits the clones by hand.
 
     ```yaml
     services_repo_force: true
