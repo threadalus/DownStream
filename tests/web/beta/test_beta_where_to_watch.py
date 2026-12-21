@@ -216,7 +216,10 @@ def test_start_without_service_exclude_and_prioritize(downstream, tmp_path, scre
     server.log_in(screen)
     screen.goto(f"{server.url}/#/series/900002")
     avail = avail_region(screen)
-    avail.get_by_role("button", name="Start Managing").click()
+    expect(avail.get_by_role("button", name="Refresh Stan")).to_be_visible()
+    live = re.compile(r"/api/series/900002/availability$")
+    with screen.expect_request(live):
+        avail.get_by_role("button", name="Start Managing").click()
     wait_until(lambda: server.config()["series"].get(900002, {}).get("managed"))
     assert not server.config()["series"][900002].get("service")
     expect(avail.get_by_role("button", name="Refresh Stan")).to_be_visible()
@@ -224,7 +227,8 @@ def test_start_without_service_exclude_and_prioritize(downstream, tmp_path, scre
     settings = screen.get_by_role("dialog", name="The Long Field Settings")
     settings.get_by_role("checkbox", name="Include Stan").uncheck()
     settings.get_by_role("button", name="Move Paramount+ up").click()
-    settings.get_by_role("button", name="Save", exact=True).click()
+    with screen.expect_request(live):
+        settings.get_by_role("button", name="Save", exact=True).click()
     wait_until(lambda: server.config()["series"][900002].get("excluded_services") == ["STAN"])
     assert server.config()["series"][900002]["service_priority"] == ["PMTP", "ATVP", "BINGE", "STAN"]
     screen.reload()

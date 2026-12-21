@@ -915,15 +915,14 @@ describe('Available Services', () => {
             refreshing: false,
             refresh: vi.fn(),
             error: '',
-            checking: new Set(),
+            checking: false,
             ready: true,
             unchecked: new Set(),
             incomplete: false,
             checked: false,
             check: vi.fn(),
-            readListing: vi.fn(),
+            probe: null,
             setUpgrades: vi.fn(),
-            onProbeLoaded: vi.fn(),
             onProbeChecked: vi.fn(),
           }}
           focusServices={focusServices}

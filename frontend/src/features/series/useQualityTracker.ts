@@ -12,7 +12,7 @@ export interface QualityTrackerOptions {
   series: SeriesItem;
   config: SeriesConfigEntry;
   episodes: readonly SeriesEpisode[] | null;
-  discover?: boolean;
+  liveAvailability?: boolean;
 }
 
 export interface QualityTrackerHandle {
@@ -21,7 +21,7 @@ export interface QualityTrackerHandle {
   refresh: (query?: string) => void;
   refreshing: boolean;
   error: string;
-  checking: ReadonlySet<number>;
+  checking: boolean;
   /** Both saved answers have been read, or a check asked for here has stood in for the listing. */
   ready: boolean;
   /** The seasons no saved check settles. */
@@ -31,17 +31,16 @@ export interface QualityTrackerHandle {
   /** A check was asked for here. */
   checked: boolean;
   check: () => void;
-  readListing: () => Promise<ProbeResult | null>;
+  probe: ProbeResult | null;
   setUpgrades: (items: UpgradeCandidate[]) => void;
-  onProbeLoaded: (probe: ProbeResult | null) => void;
-  onProbeChecked: (probe: ProbeResult) => void;
+  onProbeChecked: (probe: ProbeResult | null) => void;
 }
 
 export function useQualityTracker({
   series,
   config,
   episodes,
-  discover = false,
+  liveAvailability = false,
 }: QualityTrackerOptions): QualityTrackerHandle {
   const runtime = useAppRuntime();
   const managed = isManaged(config);
@@ -50,24 +49,18 @@ export function useQualityTracker({
   const [refreshing, setRefreshing] = useState(true);
   const [error, setError] = useState('');
   const [upgrades, setUpgrades] = useState<UpgradeCandidate[]>([]);
-  const [checking, setChecking] = useState<Set<number>>(() => new Set());
+  const [checking, setChecking] = useState(false);
   const [probeLoaded, setProbeLoaded] = useState(false);
   const [checked, setChecked] = useState(false);
 
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
   const lookupRef = useRef(0);
-  const autoDoneRef = useRef(false);
   const probeRef = useRef<ProbeResult | null>(null);
-  const episodesRef = useRef<readonly SeriesEpisode[] | null>(episodes);
 
   useEffect(() => {
     probeRef.current = probe;
   }, [probe]);
-
-  useEffect(() => {
-    episodesRef.current = episodes;
-  }, [episodes]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -103,40 +96,13 @@ export function useQualityTracker({
   );
 
   useEffect(() => {
-    void loadServices(discover ? '' : '?cached=1');
-  }, [discover, loadServices]);
+    void loadServices(liveAvailability ? '' : '?cached=1');
+  }, [liveAvailability, loadServices]);
 
   const fetchQualities = useCallback(
-    async (seasons: number[] = [], refresh = false) => {
-      const p = probeRef.current;
-      const eps = episodesRef.current;
-      if (!config.service && !config.sources?.length) {
-        return;
-      }
-      const avail = p?.available;
-      const targets = seasons.length
-        ? seasons
-        : eps
-          ? [
-              ...new Set(
-                eps
-                  .filter(
-                    (e) =>
-                      e.seasonNumber > 0 &&
-                      (!avail || Object.prototype.hasOwnProperty.call(avail, String(e.id))),
-                  )
-                  .map((e) => e.seasonNumber),
-              ),
-            ]
-          : [
-              ...new Set(
-                (p?.titles ?? [])
-                  .map((t) => t.page ?? Number(t.key?.match(/^S(\d+)/)?.[1]))
-                  .filter((n): n is number => Number.isFinite(n) && n > 0),
-              ),
-            ];
+    async (refresh: boolean) => {
       const mySeq = ++seqRef.current;
-      setChecking(new Set(targets));
+      setChecking(true);
 
       await runtime.http
         .request<Partial<ProbeResult>>('/api/probe/qualities', {
@@ -146,7 +112,6 @@ export function useQualityTracker({
             show: config,
             seriesId: series.id,
             title: series.title,
-            ...(seasons.length ? { seasons } : {}),
             ...(refresh ? { refresh: true } : {}),
           },
         })
@@ -162,42 +127,28 @@ export function useQualityTracker({
             return next;
           });
         })
+        .catch((cause: unknown) => {
+          if (mountedRef.current && mySeq === seqRef.current) {
+            setError(cause instanceof Error ? cause.message : String(cause));
+          }
+        })
         .finally(() => {
           if (mySeq !== seqRef.current || !mountedRef.current) {
             return;
           }
-          setChecking(new Set());
+          setChecking(false);
         });
     },
     [config, runtime, series.id, series.title, series.tvdbId],
   );
 
-  // Only the series page looks up the seasons its listing lacks. Episode pages wait for check().
   useEffect(() => {
-    if (!discover || autoDoneRef.current || !episodes || !probeLoaded) {
-      return;
-    }
-    const p = probeRef.current;
-    const miss = missingQualSeasons(p, episodes, Boolean(p?.available));
-    if (!miss.length) {
-      return;
-    }
-    autoDoneRef.current = true;
-    void fetchQualities(miss, false).catch(() => {});
-  }, [discover, episodes, probeLoaded, fetchQualities]);
-
-  const readListing = useCallback((): Promise<ProbeResult | null> => {
-    return runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`);
-  }, [runtime, series.tvdbId]);
-
-  // The series page reads its listing itself, in turn with its own check.
-  useEffect(() => {
-    if (discover) {
-      return;
-    }
     const before = probeRef.current;
     const asked = lookupRef.current;
-    void (managed ? readListing() : Promise.resolve(null)).then(
+    const listing = managed
+      ? runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`)
+      : Promise.resolve(null);
+    void listing.then(
       (saved) => {
         if (mountedRef.current) {
           // A check asked for since may have answered first: its listing is the newer one.
@@ -211,17 +162,13 @@ export function useQualityTracker({
         }
       },
     );
-  }, [discover, managed, readListing]);
-
-  const onProbeLoaded = useCallback((loadedProbe: ProbeResult | null) => {
-    probeRef.current = loadedProbe;
-    setProbe(loadedProbe);
-    setProbeLoaded(true);
-  }, []);
+  }, [managed, runtime, series.tvdbId]);
 
   const onProbeChecked = useCallback(
-    (checkedProbe: ProbeResult) => {
-      autoDoneRef.current = true;
+    (checkedProbe: ProbeResult | null) => {
+      setChecked(true);
+      if (!checkedProbe) return;
+      setError('');
       const merged: ProbeResult = {
         ...checkedProbe,
         qualities: checkedProbe.qualities ?? probeRef.current?.qualities ?? null,
@@ -229,7 +176,7 @@ export function useQualityTracker({
       probeRef.current = merged;
       setProbe(merged);
       setProbeLoaded(true);
-      void fetchQualities([], true).catch(() => {});
+      void fetchQualities(true);
       void loadServices();
     },
     [fetchQualities, loadServices],
@@ -287,18 +234,13 @@ export function useQualityTracker({
         void refresh('?refresh=1');
         return;
       }
-      void fetchQualities([], !unchecked.size).catch((cause: unknown) => {
-        if (mountedRef.current) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-        }
-      });
+      void fetchQualities(!unchecked.size);
       // That asks for the match's listing alone. A failure saved for a service stands until it is asked again.
       const again = failed.map((row) => row.service).join(',');
       void refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
     },
-    readListing,
+    probe,
     setUpgrades,
-    onProbeLoaded,
     onProbeChecked,
   };
 }

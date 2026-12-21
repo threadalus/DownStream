@@ -116,6 +116,7 @@ export function AvailableServices({
     };
   }, [focusServices, runtime.drafts, series.tvdbId]);
 
+  const checked = tracker.availability?.checked || tracker.availability?.services.length;
   const priority = tracker.availability?.priority ?? [];
   const rank = (tag: string) => (priority.includes(tag) ? priority.indexOf(tag) : priority.length);
   const services = [...new Set(rows.map((r) => r.service))].sort(
@@ -233,7 +234,7 @@ export function AvailableServices({
               className="btn sm"
               type="button"
               onClick={() => {
-                tracker.refresh();
+                tracker.refresh('?refresh=1');
               }}
             >
               Try Again
@@ -241,8 +242,8 @@ export function AvailableServices({
           )}
         </p>
       )}
-      {!tracker.refreshing && !tracker.error && !services.length && (
-        <p>No matching services found</p>
+      {!tracker.refreshing && !tracker.error && (!checked || !services.length) && (
+        <p>{checked ? 'No matching services found' : 'Not Checked Yet'}</p>
       )}
       <div className="group">
         {services.map((tag) => (

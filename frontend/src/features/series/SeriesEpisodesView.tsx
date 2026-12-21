@@ -4,7 +4,6 @@ import {
   AvailabilityLine,
   EmptyState,
   Icon,
-  SeasonPills,
   ServiceLogos,
   day,
   plural,
@@ -13,7 +12,7 @@ import {
   type EpisodeOffer,
   type UpgradeCandidate,
 } from '../../ui/index';
-import { OnDiskMeta, getEpisodeTrailNode } from './SeriesHero';
+import { OnDiskMeta, SeasonQuality, getEpisodeTrailNode } from './SeriesHero';
 import { TrackPickerSheet } from './TrackPickerSheet';
 import {
   aired,
@@ -767,7 +766,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
     });
   };
 
-  const checking = qt.refreshing || qt.checking.size > 0;
+  const checking = qt.refreshing || qt.checking;
 
   return (
     <>
@@ -1025,19 +1024,7 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                           ? String(sec.list.length)
                           : `${String(sec.visibleIds.size)}/${String(sec.list.length)}`}
                       </span>
-                      <span data-sq={sn}>
-                        {qt.unchecked.has(sn) && !checking ? (
-                          <span className="qpill muted">
-                            {qt.incomplete ? 'Check incomplete' : 'Not Checked Yet'}
-                          </span>
-                        ) : (
-                          <SeasonPills
-                            season={seasonAvail}
-                            checking={checking && qt.unchecked.has(sn)}
-                            resolveServiceName={svc}
-                          />
-                        )}
-                      </span>
+                      <SeasonQuality tracker={qt} season={sn} checking={checking} svc={svc} />
                     </div>
                     <div className="ep-services">
                       <span data-logos="">

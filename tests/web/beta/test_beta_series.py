@@ -626,6 +626,7 @@ def test_a_worker_waiting_on_sign_in_leaves_set_up_here_open(downstream, tmp_pat
     }
     page.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
     page.goto(f"{server.url}/#/series/900002")
+    page.get_by_role("button", name="Refresh", exact=True).click()
     dialog = edit_listing(page)
     expect(dialog.locator('[data-match-signin="ATVP"]')).to_have_count(0)  # the worker signs in on its machine
     dialog.get_by_label("Listing URL or ID").fill("The Long Field")
@@ -642,6 +643,7 @@ def test_set_up_guides_each_step_with_one_action_and_signs_in_on_the_way(downstr
     state["authentication"]["ATVP"] = {**state["authentication"].get("ATVP", {}), "needs_user_action": True}
     page.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
     page.goto(f"{server.url}/#/series/900002")
+    page.get_by_role("button", name="Refresh", exact=True).click()
     dialog = edit_listing(page)
     sign_in = dialog.locator('[data-match-signin="ATVP"]')
     expect(sign_in).to_be_visible()
@@ -2333,7 +2335,9 @@ def test_listing_editor_reveals_invalid_episode_mapping(downstream, tmp_path, sc
 
 def test_availability_arriving_during_a_click_opens_the_updated_listing(downstream, tmp_path, screen):
     availability = held(screen, "series/900001/availability")
-    opened(downstream, tmp_path, screen, "/900001/setup")
+    server = signed_in(downstream, tmp_path, screen)
+    screen.request.get(f"{server.url}/api/series/900001/availability")
+    screen.goto(f"{server.url}/#/series/900001/setup")
     apple = screen.get_by_role("region", name="Apple TV+", exact=True)
     until(screen, lambda: availability)
     response = availability[0].fetch()
@@ -2359,7 +2363,9 @@ def test_reordered_listings_keep_focus_on_the_saved_catalog(downstream, tmp_path
         {**apple, "service_options": {"--catalog": "itunes"}, "episode_map": {"S01E01": "S01E03"}},
     ]
     availability = held(page, "series/900001/availability")
-    opened(downstream, tmp_path, page, "/900001", config)
+    server = signed_in(downstream, tmp_path, page, config)
+    page.request.get(f"{server.url}/api/series/900001/availability")
+    page.goto(f"{server.url}/#/series/900001")
     until(page, lambda: availability)
     answer = availability[0].fetch().json()
     edits = page.get_by_role("button", name="Edit match and numbering")
@@ -2999,13 +3005,14 @@ def test_series_checks_quality_on_request(downstream, tmp_path, page):
     replace(page, "probe/qualities", 502, "Apple TV+ didn't answer")
     check.click()
     expect(season).to_have_text("Check incomplete")
-    assert sent.count("probe/qualities") == 1
+    expect(page.get_by_role("alert")).to_contain_text("Apple TV+ didn't answer")
+    assert sent == ["probe/qualities"]
     page.unroute(re.compile(r"/api/probe/qualities$"))
     check.click()
     expect(season).to_contain_text("1080p")
     page.reload()
     expect(season).to_contain_text("1080p")
-    assert sent.count("probe/qualities") == 2
+    assert sent == ["probe/qualities"] * 2
 
 
 def test_managed_series_without_a_match_reads_saved_services_until_refresh(downstream, tmp_path, page):

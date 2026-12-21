@@ -31,7 +31,7 @@ import {
   type UpgradeCandidate,
 } from '../../ui/index';
 import { EpisodeOffers, type EpisodeChoice } from './EpisodeOffers';
-import { getEpisodeTrailNode } from './SeriesHero';
+import { SeasonQuality, getEpisodeTrailNode } from './SeriesHero';
 import { AvailableServices } from './AvailableServices';
 import { SeriesSettingsSheet } from './SeriesSettingsSheet';
 import {
@@ -69,6 +69,7 @@ export interface SeriesOverviewViewProps {
   series: SeriesItem;
   config: SeriesConfigEntry | undefined;
   autoCheck: boolean;
+  afterSave?: boolean;
   focusServices?: boolean;
   onConsumeAutoCheck: () => void;
   onSavedForRecheck: (tvdbId: number) => void;
@@ -122,6 +123,7 @@ export function SeriesOverviewView({
   series,
   config: u,
   autoCheck,
+  afterSave = false,
   focusServices = false,
   onConsumeAutoCheck,
   onSavedForRecheck,
@@ -163,7 +165,6 @@ export function SeriesOverviewView({
   const [quickPicker, setQuickPicker] = useState<QuickPickerState | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState('');
-  const [probeListingText, setProbeListingText] = useState('');
   const [upgradesAll, setUpgradesAll] = useState<UpgradesAllResponse | null>(null);
   const [upgradesSeries, setUpgradesSeries] = useState<UpgradesSeriesResponse | null>(null);
   const [oursCheckingUpgrades, setOursCheckingUpgrades] = useState(false);
@@ -198,9 +199,11 @@ export function SeriesOverviewView({
   const qt = useQualityTracker({
     series,
     config: trackerConfig,
-    discover: true,
+    liveAvailability: !managed || afterSave,
     episodes,
   });
+  const probeListingText = qt.probe ? listed(qt.probe.titles) : '';
+  const checking = busyAction === 'check' || qt.checking || (qt.checked && qt.refreshing);
   const qtRef = useRef(qt);
   useEffect(() => {
     qtRef.current = qt;
@@ -377,7 +380,6 @@ export function SeriesOverviewView({
               setBusyAction((cur) => (cur === 'check' ? null : cur));
             }
             const text = listed(p.titles);
-            setProbeListingText(text || 'No episodes found');
             qtRef.current.onProbeChecked(p);
             say(text || 'No episodes found', rootRef.current);
           },
@@ -385,6 +387,7 @@ export function SeriesOverviewView({
             if (!mountedRef.current || myProbe !== probeSeqRef.current) {
               return;
             }
+            qtRef.current.onProbeChecked(null);
             if (manual) {
               setBusyAction((cur) => (cur === 'check' ? null : cur));
               const msg = caught instanceof Error ? caught.message : String(caught);
@@ -399,35 +402,12 @@ export function SeriesOverviewView({
   );
 
   useEffect(() => {
-    if (!managed || !u?.service) {
-      return;
-    }
-    if (autoCheck && didAutoCheckRef.current !== series.tvdbId) {
+    if (managed && u?.service && autoCheck && didAutoCheckRef.current !== series.tvdbId) {
       didAutoCheckRef.current = series.tvdbId;
       onConsumeAutoCheck();
       executeProbeCheck(false);
-      return;
     }
-    if (didAutoCheckRef.current === series.tvdbId) {
-      return;
-    }
-    const myProbe = ++probeSeqRef.current;
-    void qtRef.current
-      .readListing()
-      .then(
-        (p) => {
-          if (!mountedRef.current || myProbe !== probeSeqRef.current) {
-            return;
-          }
-          if (p) {
-            setProbeListingText(listed(p.titles));
-          }
-          qtRef.current.onProbeLoaded(p);
-        },
-        () => {},
-      );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [series.tvdbId, managed]);
+  }, [autoCheck, executeProbeCheck, managed, onConsumeAutoCheck, series.tvdbId, u?.service]);
 
   // Claim the return before AppShell's next frame can focus a freshly drawn episode.
   useLayoutEffect(() => {
@@ -1063,19 +1043,23 @@ export function SeriesOverviewView({
                 Service listing · {probeListingText}
               </span>
             ) : null}
-            {managed && u?.service ? (
+            {managed && (u?.service || qt.unchecked.size || checking || qt.incomplete || qt.error) ? (
               <button
                 className="btn sm"
                 type="button"
                 data-check=""
-                disabled={busyAction === 'check'}
-                aria-busy={busyAction === 'check' ? 'true' : undefined}
-                aria-label={busyAction === 'check' ? 'Checking' : undefined}
+                disabled={checking}
+                aria-busy={checking ? 'true' : undefined}
+                aria-label={checking ? 'Checking' : undefined}
                 onClick={() => {
-                  executeProbeCheck(true);
+                  if (!u?.service || (qt.probe && qt.unchecked.size)) {
+                    qt.check();
+                  } else {
+                    executeProbeCheck(true);
+                  }
                 }}
               >
-                {busyAction === 'check' ? <span className="spin" /> : 'Check Episodes'}
+                {checking ? <span className="spin" /> : 'Check Episodes'}
               </button>
             ) : null}
             {upgradeControl}
@@ -1212,6 +1196,9 @@ export function SeriesOverviewView({
                   {sn > 0 ? `Season ${String(sn)}` : 'Specials'}
                 </button>
               ))}
+              {managed && activeSeason !== null && (
+                <SeasonQuality tracker={qt} season={activeSeason} checking={checking} svc={svc} />
+              )}
             </div>
 
             {managed ? (

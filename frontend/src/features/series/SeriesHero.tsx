@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Glyph, Icon, SafeImage, day, fullFile, plural } from '../../ui/index';
+import { Glyph, Icon, SafeImage, SeasonPills, day, fullFile, plural, type ServiceNameResolver } from '../../ui/index';
 import { code, mux, pct, progress, queued, running } from './seriesHelpers';
 import type { MergedRunCard, SeriesEpisode, SeriesItem } from './types';
+import type { QualityTrackerHandle } from './useQualityTracker';
 
 export interface SeriesHeroProps {
   series: SeriesItem;
@@ -133,6 +134,30 @@ export function SeriesHero({
         </div>
       </section>
     </>
+  );
+}
+
+export function SeasonQuality({
+  tracker, season, checking, svc,
+}: {
+  tracker: QualityTrackerHandle;
+  season: number;
+  checking: boolean;
+  svc: ServiceNameResolver;
+}) {
+  const unchecked = tracker.unchecked.has(season);
+  return (
+    <span data-sq={season}>
+      {unchecked && !checking ? (
+        <span className="qpill muted">{tracker.incomplete ? 'Check incomplete' : 'Not Checked Yet'}</span>
+      ) : (
+        <SeasonPills
+          season={tracker.listing.seasons.get(season)}
+          checking={checking && unchecked}
+          resolveServiceName={svc}
+        />
+      )}
+    </span>
   );
 }
 
