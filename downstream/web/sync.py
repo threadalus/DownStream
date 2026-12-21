@@ -9910,6 +9910,7 @@ def _settle_publish_journal(
     *,
     action: Literal["resume", "probe", "discard"] = "resume",
     owner: EpisodeRun | None = None,
+    locked: set[Path] | None = None,
 ) -> list[str]:
     staging = staging.resolve()
     journal = _publish_journal_path(staging, coord)
@@ -9931,8 +9932,12 @@ def _settle_publish_journal(
     except (KeyError, TypeError, ValueError) as exc:
         raise OSError(f"Invalid publish journal {journal.name}") from exc
     with contextlib.ExitStack() as stack:
-        for lock_dir in sorted({dst.parent.resolve() for _, _, dst, _ in entries}, key=str):
-            stack.enter_context(_publish_lock(lock_dir))
+        folders = {dst.parent.resolve() for _, _, dst, _ in entries}
+        if locked is None:
+            for folder in sorted(folders, key=str):
+                stack.enter_context(_publish_lock(folder))
+        elif not folders <= locked:
+            raise OSError(f"Publish journal {journal.name} changed during recovery")
         if read_json(journal, [], strict=True, invalid_raises=True) != raw:
             raise OSError(f"Publish journal {journal.name} changed during recovery")
         if owner is not None:
@@ -10092,8 +10097,11 @@ def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: 
         _discard_staging(staging, coord)
 
 
-def _reserved_publish_destinations(coord: JobCoordinator, destinations: set[Path]) -> set[Path]:
+def _publish_claims(coord: JobCoordinator, destinations: set[Path]) -> tuple[set[Path], dict[Path, set[Path]]]:
     reserved: set[Path] = set()
+    pending: dict[Path, set[Path]] = {}
+    folders = {dst.parent for dst in destinations}
+    children = None
     for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
         try:
             entries = read_json(journal, [], strict=True, invalid_raises=True)
@@ -10106,34 +10114,52 @@ def _reserved_publish_destinations(coord: JobCoordinator, destinations: set[Path
                 if all(not dst.is_relative_to(folder) for dst in destinations):
                     continue
             raise JobFailed(f"DownStream could not read {journal.name}. Check the runs folder and try again.") from exc
-        if journal.stem in coord.active_runs:
+        if not any(dst.parent in folders for dst in claimed):
+            continue
+        card = _publish_card(journal, coord, entries)
+        if children is None:
+            children = {
+                (job.id, child.id): child
+                for job in coord.job_store().load()
+                if job.state in jobs.ACTIVE_JOB_STATES
+                for child in job.children
+            }
+        if (card and card.get("id") in coord.active_runs) or _publish_is_live(card, children):
             reserved.update(claimed)
-            continue
-        if not any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
-            continue
-        card = read_run_card(journal.stem, coordinator=coord, strict=True)
-        children = {
-            (job.id, child.id): child
-            for job in coord.job_store().load()
-            if job.state in jobs.ACTIVE_JOB_STATES
-            for child in job.children
-        }
-        if _publish_is_live(card, children):
-            reserved.update(claimed)
-            continue
-        staging = _staging_root(coord) / journal.stem
-        try:
-            _settle_publish_journal(staging, coord, action="discard")
-        except OSError as exc:
-            if journal.exists():
-                blocked = Path(exc.filename).name if exc.filename else str(exc)
-                raise JobFailed(
-                    f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
-                    "Check the download folder and free space, then try again."
-                ) from exc
-            continue
-        shutil.rmtree(staging, ignore_errors=True)
-    return reserved
+        elif any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
+            pending[journal] = {dst.parent for dst in claimed}
+    return reserved, pending
+
+
+@contextlib.contextmanager
+def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: set[Path]) -> Iterator[set[Path]]:
+    coord = run.coordinator
+    folders = {target, *(dst.parent for dst in destinations)}
+    while True:
+        with contextlib.ExitStack() as stack:
+            for folder in sorted(folders, key=str):
+                stack.enter_context(_publish_lock(folder))
+            run.verify_ownership()
+            reserved, pending = _publish_claims(coord, destinations)
+            extra = {folder for paths in pending.values() for folder in paths} - folders
+            if extra:
+                folders.update(extra)
+                continue
+            for journal in pending:
+                staging = _staging_root(coord) / journal.stem
+                try:
+                    _settle_publish_journal(staging, coord, action="discard", locked=folders)
+                except OSError as exc:
+                    if journal.exists():
+                        blocked = Path(exc.filename).name if exc.filename else str(exc)
+                        raise JobFailed(
+                            f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
+                            "Check the download folder and free space, then try again."
+                        ) from exc
+                    continue
+                shutil.rmtree(staging, ignore_errors=True)
+            yield reserved
+            return
 
 
 def _publish_staged_direct_outputs(
@@ -10221,19 +10247,8 @@ def _publish_staged_direct_outputs(
     target_dir = jobs.direct_output_path(str(out), downloads_root)
     target_dir.mkdir(parents=True, exist_ok=True)
     target_resolved = target_dir.resolve()
-    reserved = _reserved_publish_destinations(coord, {target_resolved / rel for rel in seen_rel})
-
-    lock_dirs = sorted(
-        {
-            target_resolved,
-            *((target_resolved / rel_path.parent) for rel_path, *_ in staged_entries),
-        },
-        key=lambda p: str(p),
-    )
-    with contextlib.ExitStack() as stack:
-        for lock_dir in lock_dirs:
-            stack.enter_context(_publish_lock(lock_dir))
-        run.verify_ownership()
+    destinations = {target_resolved / rel for rel in seen_rel}
+    with _reserved_publish_destinations(run, target_resolved, destinations) as reserved:
         target_dir = jobs.direct_output_path(str(out), downloads_root)
         planned: list[tuple[Path, Path, Path]] = []
         # Destination -> the staged file that will be written there.

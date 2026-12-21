@@ -727,8 +727,8 @@ def test_retry_hides_the_path_to_an_unreadable_destination(env, monkeypatch):
         return stat_path(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", unreadable)
-    with pytest.raises(sync.JobFailed) as failure:
-        sync._reserved_publish_destinations(run.coordinator, {movie})
+    with pytest.raises(sync.JobFailed) as failure, sync._reserved_publish_destinations(run, out, {movie}):
+        pytest.fail("planned a publish while the destination was unreadable")
     assert str(failure.value) == (
         "DownStream could not recover movie.mkv from an earlier download. "
         "Check the download folder and free space, then try again."
