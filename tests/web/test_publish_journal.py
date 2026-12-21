@@ -234,6 +234,9 @@ def _startup(sync, monkeypatch, run, status: str) -> None:
     web = importlib.reload(web)
     store = sync.job_store()
     store.start_child_attempt(run.card["batch"], run.card["childId"], "attempt-204", backend="")
+    run.card["job_id"] = "attempt-204"
+    run.save()
+    run.coordinator.active_runs.discard(run.id)
     monkeypatch.setattr(web.sonarr_sync, "probe_attempt", lambda *_a, **_k: jobs.AttemptObservation(status))
     monkeypatch.setattr(web, "launch_durable_records", lambda *_a, **_k: 0)
     web.resume_queue()
@@ -258,11 +261,13 @@ def test_startup_leaves_a_live_attempts_journal_to_its_resumed_run(env, monkeypa
     _kill_on_move(sync, monkeypatch, 2)
     with pytest.raises(Killed):
         _publish(sync, run, stage, out)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    before = _contents(out), _contents(stage), journal.read_bytes()
 
     _startup(sync, monkeypatch, run, "downloading")
 
-    assert sync._publish_journal_path(stage, sync.COORDINATOR).is_file()
-    assert (out / "movie.mkv").read_text() == "new movie.mkv" and stage.is_dir()
+    assert sync.completed_publish_staging(run.card["batch"], run.durable_child(), run.coordinator) is None
+    assert (_contents(out), _contents(stage), journal.read_bytes()) == before
 
 
 def test_occupied_destination_keeps_the_journal_and_the_backup(env, monkeypatch):
