@@ -597,7 +597,7 @@ function MoviesShelfView() {
                         </span>
                       )}
                     </span>
-                    <b className="lib-tile-title">{rec.title}</b>
+                    <b className="lib-tile-title" title={rec.title}>{rec.title}</b>
                     {rec.dateLabel !== '—' ? (
                       <small className="lib-tile-sub">{rec.dateLabel}</small>
                     ) : null}
