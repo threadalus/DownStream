@@ -467,6 +467,7 @@ def test_mixed_review_queues_the_only_eligible_listing(downstream, tmp_path, pag
     assert [failure["service"] for failure in report["failures"]] == ["ATVP"]
     expect(dialog).to_contain_text("Disney+")
     expect(dialog).to_contain_text("Not scored")
+    expect(dialog).to_contain_text("1080p H.264 SDR")
     expect(dialog).not_to_contain_text("Tier ")
     expect(dialog).not_to_contain_text("Score breakdown")
     dialog.get_by_role("button", name="Download", exact=True).click()
@@ -485,7 +486,7 @@ def test_mixed_review_limits_fallback_to_reviewed_choices(downstream, tmp_path, 
     def start(service, title_id, **kwargs):
         attempts.append(service)
         if service == "ATVP" or mode == "manual":
-            raise server.downloader.error(502, "Download failed")
+            raise server.downloader.error(404, "Episode unavailable")
         return server.downloader._start_job(service, title_id, **kwargs)
 
     server.downloader.engine.on_call("jobs.start", start)
@@ -528,10 +529,15 @@ def test_explicit_legacy_review_expires_when_tracks_change_and_cannot_approve_an
     download = f"{server.url}/api/ui/download"
     refused = page.request.post(download, headers=HEADERS, data={**body, "profile_upgrade": True})
     assert refused.status == 409 and "upgrade policy" in refused.text()
-    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"subtitles": [{"language": "fr"}]}
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"subtitles": [{"language": "en", "id": "new"}]}
     stale = page.request.post(download, headers=HEADERS, data=body)
     assert stale.status == 409 and "Review the download again" in stale.text()
     assert not server.downloader.jobs
+    fresh = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    body["profile_stamps"] = {"1001": fresh["matches"][0]["stamp"]}
+    assert page.request.post(download, headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E01"), 10)
+    assert [job["service"] for job in jobs_for(server, "S01E01")] == ["DSNP"]
 
 
 def test_mixed_review_explains_each_rejection(downstream, tmp_path, page):
