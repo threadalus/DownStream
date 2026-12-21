@@ -1228,6 +1228,33 @@ def test_get_titles_maps_all_show_seasons_and_episodes() -> None:
     assert [call[2]["params"]["id"] for call in session.calls] == ["Hero", "Seasons", "Episodes", "Episodes"]
 
 
+def test_get_titles_movie_uses_article_id_as_playable_id() -> None:
+    # Live Hero tile: AssetId is the catalogue page (playback 404s on it); Article.Id is the event asset.
+    session = FakeSession()
+    session.add(
+        "GET",
+        RAIL_URL,
+        FakeResponse(
+            {
+                "Tiles": [
+                    {
+                        "AssetId": "wc893t027h45rabnz6nupjfrbw",
+                        "Type": "Movie",
+                        "Title": "Back To The Future",
+                        "ReleaseYear": "1985",
+                        "Article": {"Id": "4ssmj2vzf8cc3jltoq6rg3foc", "Type": "Movie"},
+                    }
+                ]
+            }
+        ),
+    )
+    titles = make_service("wc893t027h45rabnz6nupjfrbw", session).get_titles()
+
+    assert [(type(title).__name__, title.id, title.name, title.year) for title in titles] == [
+        ("Movie", "4ssmj2vzf8cc3jltoq6rg3foc", "Back To The Future", 1985)
+    ]
+
+
 def show_listing_service(season_tile: dict[str, object], episode_tile: dict[str, object]) -> BINGE:
     session = FakeSession()
     session.add(
