@@ -678,6 +678,17 @@ export function SeriesOverviewView({
   }, []);
 
   useLayoutEffect(() => {
+    const dialog = actionsRef.current;
+    if (!dialog) return;
+    const restoreAnnouncer = () => { unseatFrom(dialog); };
+    dialog.addEventListener('close', restoreAnnouncer);
+    return () => {
+      dialog.removeEventListener('close', restoreAnnouncer);
+      restoreAnnouncer();
+    };
+  }, [managed]);
+
+  useLayoutEffect(() => {
     const dialog = batchDialogRef.current;
     if (!dialog) {
       return undefined;
