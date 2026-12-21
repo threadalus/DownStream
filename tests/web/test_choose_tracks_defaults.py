@@ -296,6 +296,7 @@ def test_a_job_that_takes_its_language_from_metadata_gives_no_choice(choice: Cho
 def test_without_a_list_the_default_stays_as_before(choice: Choice, request_: dict[str, Any]) -> None:
     [part] = choice.parts(**request_)
     assert "selected" not in part
+    assert part["download_video_ids"] == choice.downloader(**request_)["video"]
     assert choice.picker() | {"subtitles": []} == {
         "video": "hevc-dv",
         "audio": ["atmos-51"],
@@ -444,7 +445,10 @@ def test_off_review_uses_the_listing_workers_range_settings(
     assert expected["video"] == ["hevc-hdr10"]
     if legacy:
         assert not ranked, ranked[0]["review"]["video"]
-        assert str(errors[0][2]) == "Cannot verify remote tracks. Choose another source or turn off remote downloading."
+        assert (
+            str(errors[0][2])
+            == "DownStream could not verify the remote video. Update the worker or choose another source."
+        )
     else:
         assert not errors
         assert ranked[0]["review"]["video"]["range"] == "HDR10"

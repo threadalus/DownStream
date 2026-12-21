@@ -824,3 +824,24 @@ def test_movie_upgrade_uses_eligible_improvement_after_search(downstream, tmp_pa
         page.locator("[data-confirm-download]").click()
     wait_until(lambda: bool(server.downloader.jobs))
     assert next(iter(server.downloader.jobs.values()))["service"] == "DSNP"
+
+
+def test_off_queue_keeps_the_reviewed_id_when_equal_videos_change_order(
+    downstream, tmp_path, page, monkeypatch, caplog
+):
+    from downstream.downloader.core.config import config
+    from tests.web.test_off_range_selection import SDR, downloaded_result, manifest
+
+    server = mixed_series(downstream, tmp_path, page, "off")
+    monkeypatch.setattr(config.directories, "downloads", tmp_path / "downloads")
+    first, second = SDR, {**SDR, "id": "second"}
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = manifest(first, second)
+    body = {"episodeIds": [1003], "service": "DSNP"}
+    report = page.request.post(f"{server.url}/api/profiles/preview", headers=HEADERS, data=body).json()[0]
+    body["profile_stamps"] = {"1003": report["matches"][0]["stamp"]}
+    assert page.request.post(f"{server.url}/api/ui/download", headers=HEADERS, data=body).ok
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    (job,) = jobs_for(server, "S01E03")
+    options = server.downloader.job_options[job["job_id"]]
+    request = {**options, "service": "DSNP", "title_id": "harbor"}
+    assert downloaded_result(monkeypatch, caplog, manifest(second, first), request)["video"] == ["sdr"]
