@@ -3933,6 +3933,15 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
             }
             for c in ranked
         ]
+        # Keep the highest-ranked verified offer, including its ID for upgrades. Different tracks stay separate.
+        aliases = {row["listing_id"]: row["alias_of"] for row in rows if row.get("alias_of")}
+        if aliases:
+            distinct = {}
+            for offer in offers:
+                listing = aliases.get(offer["listing_id"], offer["listing_id"])
+                key = (listing, offer["code"], offer["video"], tuple(offer["audio"]), tuple(offer["subtitles"]))
+                distinct.setdefault(key, offer)
+            offers = list(distinct.values())
         failures = [{"service": p["service"], "reason": no_credentials(err)} for p, _, err in errors]
         for row in rows:
             if row.get("excluded") or row["service"] in {c["service"] for c in offers}:

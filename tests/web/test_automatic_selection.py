@@ -79,6 +79,100 @@ def test_ambiguous_editions_require_correction_and_exclusions_apply_to_saved_lin
     assert not sources.selection_show({**show, "excluded_services": ["TV"]}, rows)["sources"]
 
 
+def hayu_listings(episode_first=False):
+    series = {"service": "HAYU", "title": "https://www.hayu.com/show/100"}
+    link = {"service": "HAYU", "title": "https://www.hayu.com/show/episode/200"}
+    show = {"sources": [link, series] if episode_first else [series, link]}
+    titles = [dict(episode(1), name="Pilot"), dict(episode(1, 2, access="granted"), name="Finale")]
+    return show, discover(show, {("HAYU", page["title"]): titles for page in show["sources"]})
+
+
+@pytest.mark.parametrize("episode_first", [True, False])
+def test_hayu_show_and_episode_links_offer_one_replacement(tmp_path, monkeypatch, episode_first):
+    from test_multi_service_sync import _episode, _reload, _stub_sync_runtime, _track_part
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    show, rows = hayu_listings(episode_first)
+    series, link = reversed(show["sources"]) if episode_first else show["sources"]
+    ep = _episode(101, 1, 1, file_info={"id": 42})
+    monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [ep])
+    monkeypatch.setattr(sync, "_listed_episode", lambda *args: [episode(1, access="granted")])
+    monkeypatch.setattr(sync, "list_tracks", lambda *args, **kwargs: [_track_part(season=1, number=1)])
+    tvdb = ep["series"]["tvdbId"]
+    config = {"series": {tvdb: show}, "settings": {}}
+    report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
+    assert [o["listing_id"] for o in report["offers"]] == [sources.listing_id(show["sources"][0])]
+    assert report["offers"][0]["code"] == "S01E01"
+    assert report["failures"] == []
+
+    def different_tracks(page, *args, **kwargs):
+        height = 720 if page["title"] == series["title"] else 1080
+        return [_track_part(season=1, number=1, height=height, width=1280 if height == 720 else 1920)]
+
+    monkeypatch.setattr(sync, "list_tracks", different_tracks)
+    report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
+    assert [o["listing_id"] for o in report["offers"]] == [sources.listing_id(link), sources.listing_id(series)]
+
+    for kind in ("audio", "subtitles"):
+        extra = _track_part(season=1, number=1)
+        extra[kind].append({**extra[kind][0], "language": "fr"})
+
+        def different_languages(page, *args, tracks=extra, **kwargs):
+            return [tracks if page["title"] == series["title"] else _track_part(season=1, number=1)]
+
+        monkeypatch.setattr(sync, "list_tracks", different_languages)
+        report = web._check_episode(sync.current_coordinator(), tvdb, 101, config, rows)
+        assert {o["listing_id"]: o[kind] for o in report["offers"]} == {
+            sources.listing_id(series): ["en", "fr"],
+            sources.listing_id(link): ["en"],
+        }
+
+
+def test_hayu_alias_rechecked_against_saved_numbering_and_cached_access():
+    show, rows = hayu_listings()
+    series, link = show["sources"]
+
+    def visible(config):
+        view = availability.recompute_availability_view(rows, show=config, config={}, ladder=None)
+        return [row["url"] for row in view["services"] if not row.get("alias_of")]
+
+    assert visible(show) == [series["title"]]
+    both = [series["title"], link["title"]]
+    assert visible({"sources": [series, {**link, "season_map": {1: 2}}]}) == both
+    rows[1]["label"] = "Alternate edition"
+    assert visible(show) == both
+    rows[1]["label"] = ""
+    rows[1]["seasons"]["1"]["access"]["S01E01"] = "denied"
+    assert visible(show) == both
+
+
+@pytest.mark.parametrize("checked", [0, 1])
+def test_reopening_hayu_after_one_exact_check_keeps_access_on_its_own_url(tmp_path, monkeypatch, checked):
+    from test_multi_service_sync import _episode, _reload
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    coord = sync.current_coordinator()
+    ep = _episode(101, 1, 1)
+    tvdb = str(ep["series"]["tvdbId"])
+    show, rows = hayu_listings()
+    web._write_availability_entry(coord, tvdb, {"services": rows})
+    candidate = {"show": show["sources"][checked], "service_sxxeyy": "S01E01", "track": {"height": 1080}}
+    sync._keep_verified(coord, ep, [candidate], 1)
+    cached = web._read_availability_entry(coord, tvdb)
+    view = availability.recompute_availability_view(cached["services"], show=show, config={}, ladder=None)
+    [visible] = [row for row in view["services"] if not row.get("alias_of")]
+    assert visible["eligibility"] == "eligible"
+    assert visible["seasons"]["1"]["verified"]["S01E01"].startswith("1080p")
+    by_url = {row["url"]: row["seasons"]["1"] for row in cached["services"]}
+    selected = by_url[show["sources"][checked]["title"]]
+    other = by_url[show["sources"][1 - checked]["title"]]
+    assert selected["access"]["S01E01"] == "eligible"
+    assert selected["verified"]["S01E01"].startswith("1080p")
+    assert other["access"]["S01E01"] == "needs_confirmation"
+    assert "S01E01" not in other.get("verified", {})
+
+
 def test_apple_catalogs_share_url_but_not_numbering_or_identity():
     entries = [
         {"service": "ATVP", "title": "show", "service_options": {"--catalog": catalog}, "episode_offset": offset}
