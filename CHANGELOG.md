@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.0.22] - 2026-12-21
+
+### Fixed
+
+- Fixed Binge failing with a 404 for movies, so films on Binge now show their quality and can be downloaded like shows. (#794)
+- Showed each series once per service in Available Services when a saved link and a search result spelled the same listing differently. (#796)
+
 ## [2.0.21] - 2026-12-21
 
 ### Fixed
