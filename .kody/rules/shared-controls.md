@@ -4,9 +4,11 @@ severity_min: medium
 scope: file
 path:
   - frontend/src/features/**/*.tsx
+  - frontend/src/ui/**/*.tsx
 ---
 
 Check new or replaced controls on redesigned screens.
+For edits to the shared controls themselves, flag a demonstrated loss of existing keyboard, focus, disabled or error behaviour.
 Report a local copy of an existing shared BoardUI control or dialog only when you can name the matching component and show how the new path loses a behaviour such as keyboard dismissal, focus return, disabled state or error announcement.
 Flag a settings screen that makes the user edit raw YAML instead of fields.
 Check Button and SegmentedControl in frontend/src/ui/journeys/Board.tsx and ConfirmDialog in frontend/src/ui/ConfirmDialog.tsx where relevant.
