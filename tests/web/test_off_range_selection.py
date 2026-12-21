@@ -47,6 +47,8 @@ def manifest(*videos: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 HDR10 = {"id": "hdr10", "height": 1080, "width": 1920, "codec": "HEVC", "range": "HDR10", "bitrate": 8000}
 SDR = {"id": "sdr", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 5000}
 DV = {**HDR10, "id": "dv", "range": "DV"}
+COMPATIBLE = {**HDR10, "id": "compatible", "dv_compatible_bitstream": True, "hdr10plus": True}
+LOW = {**SDR, "id": "low", "height": 720, "width": 1280, "bitrate": 2000}
 
 
 def downloaded_result(
@@ -86,8 +88,19 @@ def off_review(
         ({"range_priority": ["DV+HDR10+", "SDR"]}, [{**DV, "hdr10plus": True}, SDR], {}, DV),
         ({"range_priority": ["HDR10", "SDR"]}, [HDR10, SDR], {"range": None}, HDR10),
         ({"codec_priority": ["AVC"]}, [{**SDR, "codec": "HEVC", "bitrate": 8000, "id": "hevc"}, SDR], {}, SDR),
+        ({"range_priority": ["DV+HDR10+", "SDR"]}, [{**SDR, "bitrate": 9000}, COMPATIBLE], {}, COMPATIBLE),
+        ({}, [SDR, LOW], {"worst": True}, LOW),
     ],
-    ids=["default", "sdr-first", "unlisted-fallback", "dv-base", "null-range", "codec-priority"],
+    ids=[
+        "default",
+        "sdr-first",
+        "unlisted-fallback",
+        "dv-base",
+        "null-range",
+        "codec-priority",
+        "compatible-fallback",
+        "worst",
+    ],
 )
 def test_off_review_uses_the_same_video_as_the_queued_download(
     monkeypatch, caplog, tmp_path, video_config, videos, options, expected
@@ -169,3 +182,40 @@ def test_off_review_rejects_a_changed_worker_pick_on_the_same_listing(monkeypatc
     assert first[0]["review"]["video"]["range"] == "SDR"
     assert second[0]["review"]["video"]["range"] == "HDR10"
     assert first[0]["review"]["stamp"] != second[0]["review"]["stamp"]
+
+
+@pytest.mark.parametrize("problem", ["bad priority", "bad selection", "missing second part settings"])
+def test_bad_worker_video_options_do_not_hide_another_listing(monkeypatch, tmp_path, problem):
+    show = {"ladder": "off", "sources": [{"service": tag, "title": "show"} for tag in ("NF", "AMZN")]}
+    episode = {"seasonNumber": 1, "episodeNumber": 1}
+
+    def listed(page, *args, **kwargs):
+        part = manifest(SDR)
+        if page["service"] == "NF":
+            part["video_options"] = {
+                "range": ["SDR"],
+                "range_priority": ["SDR"],
+                "range_fallback": True,
+                "vcodec_priority": [],
+            }
+            if problem == "bad priority":
+                part["video_options"]["range_priority"] = 1
+            elif problem == "bad selection":
+                part["selected"] = {"video": {"first": "sdr"}}
+            else:
+                return [part, manifest(SDR)]
+        return [part]
+
+    def request(page, config, wanted, *args):
+        return {"service": page["service"], "title_id": "show", "wanted": [wanted]}
+
+    monkeypatch.setattr(sync, "resolve_worker", lambda tag, *a, **kw: ("worker" if tag == "NF" else "", None))
+    monkeypatch.setattr(sync, "seen_by_worker", lambda *args: str(tmp_path))
+    monkeypatch.setattr(sync, "wrong_number", lambda *args: None)
+    monkeypatch.setattr(sync, "download_request", request)
+    monkeypatch.setattr(sync, "list_tracks", listed)
+    ranked, errors, *_ = sync._probe_and_rank_episode_sources(show, episode, {}, tmp_path, manual=True)
+    assert [item["service"] for item in ranked] == ["AMZN"]
+    ((source, _, error),) = errors
+    assert source["service"] == "NF"
+    assert str(error) == "Cannot verify remote tracks. Choose another source or turn off remote downloading."

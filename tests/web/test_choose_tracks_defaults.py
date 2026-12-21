@@ -404,23 +404,37 @@ def test_a_worker_that_does_not_send_its_choice_leaves_the_default_as_before(cho
     assert old["video"] == "hevc-dv"
 
 
-@pytest.mark.parametrize("priority", [[], ["HDR10", "SDR"]])
-def test_off_review_uses_the_listing_workers_range_settings(choice, monkeypatch, tmp_path, priority):
+@pytest.fixture
+def remote_worker(
+    server: str,  # noqa: F811
+) -> Iterator[SyncEngine]:
+    engine = RemoteWorkerEngine(server, api_key=KEY, name="worker")
+    try:
+        yield SyncEngine(engine)
+    finally:
+        get_default_loop_bridge().run(engine.close())
+
+
+@pytest.mark.parametrize(("priority", "legacy"), [([], False), (["HDR10", "SDR"], False), (["HDR10", "SDR"], True)])
+def test_off_review_uses_the_listing_workers_range_settings(
+    choice, remote_worker, monkeypatch, tmp_path, priority, legacy
+):
     config.video["range_priority"] = priority
     if not priority:
         config.serve["range"] = ["HDR10"]
-    engine = SyncEngine(EmbeddedEngine())
     wanted = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01"]}
     expected = choice.downloader()
+    if legacy:
+        monkeypatch.setattr(job_preview.JobPreview, "selected", lambda *args: {})
     list_tracks = sync.list_tracks
 
     def listed(*args, **kwargs):
         parts = list_tracks(*args, **kwargs)
         config.serve.clear()
-        config.video.clear()
+        config.video["range_priority"] = ["SDR", "HDR10"]
         return parts
 
-    monkeypatch.setattr(sync, "resolve_worker", lambda *a, **k: ("worker", engine))
+    monkeypatch.setattr(sync, "resolve_worker", lambda *a, **k: ("worker", remote_worker))
     monkeypatch.setattr(sync, "seen_by_worker", lambda *a: str(tmp_path))
     monkeypatch.setattr(sync, "wrong_number", lambda *a: None)
     monkeypatch.setattr(sync, "download_request", lambda *a: dict(wanted))
@@ -428,23 +442,20 @@ def test_off_review_uses_the_listing_workers_range_settings(choice, monkeypatch,
     episode = {"seasonNumber": 1, "episodeNumber": 1}
     ranked, errors, *_ = sync._probe_and_rank_episode_sources({"sources": [SHOW]}, episode, {}, tmp_path, manual=True)
     assert expected["video"] == ["hevc-hdr10"]
-    assert not errors
-    assert ranked[0]["review"]["video"]["range"] == "HDR10"
+    if legacy:
+        assert not ranked, ranked[0]["review"]["video"]
+        assert str(errors[0][2]) == "Cannot verify remote tracks. Choose another source or turn off remote downloading."
+    else:
+        assert not errors
+        assert ranked[0]["review"]["video"]["range"] == "HDR10"
 
 
-def test_a_remote_worker_chooses_by_its_own_lists(
-    choice: Choice,
-    server: str,  # noqa: F811
-) -> None:
+def test_a_remote_worker_chooses_by_its_own_lists(choice: Choice, remote_worker: SyncEngine) -> None:
     config.video["codec_priority"], config.audio["codec_priority"] = ["AVC"], ["AAC"]
-    engine = RemoteWorkerEngine(server, api_key=KEY, name="worker")
-    try:
-        default = choice.picker(SyncEngine(engine))
-        assert (default["video"], default["audio"]) == ("avc-sdr", ["aac-51"])
-        with pytest.raises(EngineError, match="download_params parameter: must be an object"):
-            SyncEngine(engine).catalogue.list_tracks("AMZN", "show", options={"download_params": ["AVC"]})
-    finally:
-        get_default_loop_bridge().run(engine.close())
+    default = choice.picker(remote_worker)
+    assert (default["video"], default["audio"]) == ("avc-sdr", ["aac-51"])
+    with pytest.raises(EngineError, match="download_params parameter: must be an object"):
+        remote_worker.catalogue.list_tracks("AMZN", "show", options={"download_params": ["AVC"]})
 
 
 @pytest.mark.parametrize(
