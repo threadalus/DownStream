@@ -150,7 +150,13 @@ def test_reopening_hayu_after_one_exact_check_keeps_access_on_its_own_url(tmp_pa
     [visible] = [row for row in view["services"] if not row.get("alias_of")]
     assert visible["eligibility"] == "eligible"
     assert visible["seasons"]["1"]["verified"]["S01E01"].startswith("1080p")
-    assert view["services"][1 - checked]["seasons"]["1"]["access"]["S01E01"] == "needs_confirmation"
+    by_url = {row["url"]: row["seasons"]["1"] for row in cached["services"]}
+    selected = by_url[show["sources"][checked]["title"]]
+    other = by_url[show["sources"][1 - checked]["title"]]
+    assert selected["access"]["S01E01"] == "eligible"
+    assert selected["verified"]["S01E01"].startswith("1080p")
+    assert other["access"]["S01E01"] == "needs_confirmation"
+    assert "S01E01" not in other.get("verified", {})
 
 
 def test_apple_catalogs_share_url_but_not_numbering_or_identity():

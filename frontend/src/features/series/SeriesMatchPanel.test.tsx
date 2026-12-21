@@ -943,8 +943,14 @@ describe('Available Services', () => {
     const config = { sources: [episode, show, missing].map((title) => ({ service: 'HAYU', title })) };
     const { render } = servicesView(config, {
       services: [
-        { service: 'HAYU', status: 'found', url: episode, listing_id: 'episode', alias_of: 'show' },
-        { service: 'HAYU', status: 'found', url: show, listing_id: 'show' },
+        {
+          service: 'HAYU', status: 'found', url: episode, listing_id: 'episode', alias_of: 'show',
+          seasons: { 1: { verified: { S01E02: '720p' } } },
+        },
+        {
+          service: 'HAYU', status: 'found', url: show, listing_id: 'show',
+          seasons: { 1: { verified: { S01E01: '1080p' } } },
+        },
       ],
     });
     await act(async () => {
@@ -955,6 +961,9 @@ describe('Available Services', () => {
     expect(listings).toHaveLength(2);
     expect(listings[0]?.textContent).toContain(show);
     expect(listings[0]?.textContent).toContain('Edit match');
+    expect(listings[0]?.textContent).toContain('Mixed Quality');
+    expect(listings[0]?.textContent).toContain('S01E01 · 1080p');
+    expect(listings[0]?.textContent).toContain('S01E02 · 720p');
     expect(listings[1]?.textContent).toContain(missing);
     expect(appEl.textContent).not.toContain(episode);
   });
