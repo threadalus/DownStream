@@ -919,7 +919,8 @@ def test_refresh_reimports_services_missing_from_the_loaded_state(tmp_path, monk
     assert services.MODULES["FOO"].VERSION == 2
 
 
-def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", [None, "cloned (new)", "~BAR"])
+def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, monkeypatch, change):
     alpha = tmp_path / "services_repos" / "github.com__owner__alpha"
     beta = tmp_path / "services_repos" / "github.com__owner__beta"
     alpha.mkdir(parents=True)
@@ -927,19 +928,24 @@ def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, m
     write_service(alpha, 2)
     write_service(beta, 1)
     monkeypatch.setattr(config.directories, "data", tmp_path)
-    monkeypatch.setattr(config.directories, "services", ["owner/alpha", "owner/beta"])
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/alpha", "owner/beta"])
+    monkeypatch.setattr(config.directories, "services", ["owner/beta"])
     monkeypatch.setattr(
         services, "resolve_service_repo", lambda spec, **kwargs: alpha if spec == "owner/alpha" else beta
     )
-    monkeypatch.setattr(services, "refresh_repo", lambda spec: (alpha if spec == "owner/alpha" else beta, []))
-    monkeypatch.setattr(services, "LOADED_COMMITS", {})
-    services.reload_services(["FOO"])
-    assert services.MODULES["FOO"].VERSION == 2
+    assert services.reload_services(["FOO"]) == []
+    fallback = services.MODULES["FOO"]
+    assert fallback.VERSION == 1
+    config.directories.services = ["owner/alpha", "owner/beta"]
+    changes = [change] if change else []
+    monkeypatch.setattr(
+        services, "refresh_repo", lambda spec: (alpha, changes) if spec == "owner/alpha" else (beta, [])
+    )
     services.clear_folder_error("owner/alpha")
-    services.log_folder_error_once("owner/alpha", OSError(errno.EACCES, os.strerror(errno.EACCES)))
-    services.MODULES["FOO"] = type("FOO", (), {"VERSION": 1})
-    services.SERVICES[:] = [beta / "FOO" / "__init__.py"]
+    if change is None:
+        services.log_folder_error_once("owner/alpha", OSError(errno.EACCES, os.strerror(errno.EACCES)))
+    if change == "~BAR":
+        (alpha / "BAR").mkdir()
+        (alpha / "BAR" / "__init__.py").write_text("class BAR: pass\n")
 
     with monkeypatch.context() as patch:
         real_scandir = os.scandir
@@ -950,14 +956,19 @@ def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, m
             return real_scandir(path)
 
         patch.setattr(os, "scandir", deny)
-        assert services.refresh_and_reload()[0]["folder_errors"]
-        assert services.MODULES["FOO"].VERSION == 1
+        for _ in range(2):
+            failed = services.refresh_and_reload()[0]
+            assert not failed["updated"] and failed["folder_errors"]
+            assert services.MODULES["FOO"] is fallback
+            changes.clear()
 
-    result = services.refresh_and_reload()
-
-    assert result[0]["folder_errors"] == []
-    assert services.MODULES["FOO"].VERSION == 2
-    assert services.SERVICES[0] == alpha / "FOO" / "__init__.py"
+    recovered = services.refresh_and_reload()[0]
+    assert recovered["updated"] and recovered["changes"] == [] and recovered["folder_errors"] == []
+    preferred = services.MODULES["FOO"]
+    assert preferred.VERSION == 2
+    assert services.service_source_dir("FOO") == alpha
+    assert services.refresh_and_reload(busy={"FOO"})[0]["deferred"] == []
+    assert services.MODULES["FOO"] is preferred
 
 
 def test_reload_without_config_uses_tolerant_live_path(service_dir, monkeypatch):

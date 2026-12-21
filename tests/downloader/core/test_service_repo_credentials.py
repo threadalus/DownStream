@@ -556,14 +556,17 @@ def test_an_import_error_keeps_its_text_for_an_ordinary_repo(base):
 
 
 @pytest.mark.parametrize(
-    "code, kind",
+    "code, expected",
     [
         ("from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()", "FileNotFoundError"),
         ("raise ImportError(r'cannot import helper (C:\\private\\example.py)')", "ImportError"),
-        ("raise ValueError('https://user:madeup@example.com/file?token=hiddenvalue')", "ValueError"),
+        (
+            "raise ValueError('https://user:madeup@example.com/file?token=hiddenvalue')",
+            "ValueError: https://***@example.com/file",
+        ),
     ],
 )
-def test_service_load_errors_hide_server_paths_and_credentials(base, code, kind):
+def test_service_load_errors_hide_server_paths_and_credentials(base, code, expected):
     config.directories.services = ["owner/repo"]
     init = base / "github.com__owner__repo" / "EXAMPLE" / "__init__.py"
     init.parent.mkdir(parents=True)
@@ -574,7 +577,7 @@ def test_service_load_errors_hide_server_paths_and_credentials(base, code, kind)
     with pytest.raises(click.ClickException) as failure:
         services.check_load_errors("EXAMPLE")
     message = failure.value.message
-    assert f"EXAMPLE: failed to import - {kind}" in message
+    assert f"EXAMPLE: failed to import - {expected}" in message
     for private in ("services_repos", "github.com__owner__repo", "private", "madeup", "hiddenvalue"):
         assert private not in message
 
