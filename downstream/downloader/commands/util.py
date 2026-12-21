@@ -56,7 +56,10 @@ def refresh_services() -> None:
             continue
         name = shown_address(spec)
         if not dest:
-            log.error(f"Failed to update {name} (see log).")
+            log.error(
+                f"DownStream could not update {name}. Check your connection and the repository address, "
+                "branch or tag in directories.services, then try again."
+            )
             continue
         if changes:
             log.info(f"Updated {name} {' '.join(changes)}")
