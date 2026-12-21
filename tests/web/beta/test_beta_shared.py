@@ -343,6 +343,7 @@ def test_session_boundary_clears_held_refresh_downloads_and_setup_drafts(
     page.route(re.compile(r"/api/downloader/authentication/"), lambda route: held_auth_start.append(route))
     phase["stage"] = "needs_signin"
     page.goto(f"{server.url}/#/series/900002")
+    page.get_by_role("region", name="Available Services").get_by_role("button", name="Refresh", exact=True).click()
     panel = edit_listing(page)
     panel.get_by_label("Listing URL or ID").fill("unsaved-listing")
     panel.get_by_label("Season map").fill("1: 3")

@@ -13,9 +13,6 @@ export interface SeriesDetailScreenProps {
   view?: 'episodes' | 'setup';
 }
 
-// Tracks a series with a corrected match so Overview automatically triggers Check Episodes once.
-let pendingRecheckTvdb = 0;
-
 export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
   const runtime = useAppRuntime();
   const isLeaving = useRouterState({
@@ -26,17 +23,12 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
   const isError = rawIsError && !isLeaving;
   const state = asAppState(rawState);
   const [configEpoch, setConfigEpoch] = useState(0);
+  const [autoCheck, setAutoCheck] = useState(false);
   const lastAnnouncedErrAtRef = useRef(0);
   const refreshedSetupKeyRef = useRef('');
   const hadInflightStateOnMountRef = useRef(
     runtime.queryClient.getQueryState(queryKeys.state)?.fetchStatus === 'fetching',
   );
-
-  useEffect(() => {
-    return runtime.registerResetHook(() => {
-      pendingRecheckTvdb = 0;
-    });
-  }, [runtime]);
 
   // Announce background state refresh errors when cached state is already on screen.
   useEffect(() => {
@@ -124,17 +116,16 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
     };
   }, [runtime, hasState, tvdb, view]);
 
-  const handleSavedForRecheck = useCallback((tvdbId: number) => {
-    pendingRecheckTvdb = tvdbId;
+  const handleSavedForRecheck = useCallback(() => {
+    setAutoCheck(true);
   }, []);
 
   const handleConsumeAutoCheck = useCallback(() => {
-    pendingRecheckTvdb = 0;
+    setAutoCheck(false);
   }, []);
 
   const handleConfigUpdated = useCallback(() => {
     setConfigEpoch((n) => n + 1);
-    window.dispatchEvent(new Event('downstream:redraw'));
   }, []);
 
   const numericTvdb = Number(tvdb);
@@ -269,7 +260,8 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
       state={state}
       series={series}
       config={seriesConfig}
-      autoCheck={pendingRecheckTvdb === series.tvdbId}
+      afterSave={configEpoch > 0}
+      autoCheck={autoCheck}
       focusServices={view === 'setup'}
       onConsumeAutoCheck={handleConsumeAutoCheck}
       onSavedForRecheck={handleSavedForRecheck}

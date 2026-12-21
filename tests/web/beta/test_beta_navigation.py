@@ -921,7 +921,7 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
     screen.wait_for_function(SETTLED)
     offset = open_episode(screen, held)
     upgrades = hold(screen, r"/api/upgrades\?tvdb=900001")
-    services = hold(screen, "/api/series/900001/availability")
+    services = hold(screen, r"/api/series/900001/availability\?cached=1")
     back_to_harbor_lights(screen, held)
     route = held.pop()
     answer = route.fetch()
@@ -960,7 +960,7 @@ def test_back_to_a_deleted_early_episode_keeps_the_first_link_in_view(
         }
         for tag in ("STAN", "DSNP", "BINGE", "HAYU", "SBS")
     ]
-    services = hold(screen, "/api/series/900001/availability")
+    services = hold(screen, r"/api/series/900001/availability\?cached=1")
     refresh = screen.get_by_role("button", name="Refresh Stan")
     open_harbor_lights(screen, held)
     until(screen, lambda: services)
@@ -1011,7 +1011,7 @@ def test_late_services_keep_the_returned_episode_in_view_until_you_move_on(
     screen.keyboard.press("Escape")
     screen.wait_for_function(SETTLED)
     open_episode(screen, held)
-    services = hold(screen, "/api/series/900001/availability")
+    services = hold(screen, r"/api/series/900001/availability\?cached=1")
     if arrival == "cached":
         episodes = screen.request.get(f"{screen.url.split('#')[0]}api/series/1/episodes").json()
         screen.route(EPISODES, lambda route: route.fulfill(json=episodes))
