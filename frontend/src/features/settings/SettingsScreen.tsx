@@ -721,7 +721,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const mineEra = store.getEra();
       const result = store.saveDraft(draft, extra);
 
-      inFlightSaveRef.current = { fields: mergedFields, routes: routed, result };
+      const saving = { fields: mergedFields, routes: routed, result };
+      inFlightSaveRef.current = saving;
       let saved: SettingsConfig | undefined;
       try {
         saved = await result;
@@ -738,7 +739,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
         throw err;
       } finally {
-        if (inFlightSaveRef.current?.result === result) {
+        if (inFlightSaveRef.current === saving) {
           inFlightSaveRef.current = null;
         }
       }
