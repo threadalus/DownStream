@@ -1005,6 +1005,23 @@ def test_reopened_section_saves_against_the_value_shown(downstream, tmp_path, pa
     assert settings["sync_every_hours"] == (4 if changed_again else 7)
 
 
+def test_settings_hub_does_not_report_an_undo_that_the_server_would_skip(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, sync_every_hours=4)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = save_late_warning(page)
+    page.get_by_label("Late Warning (hours)").fill("24")
+    page.get_by_label("Sync Every (hours)").fill("7")
+    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    change_settings_elsewhere(page, server, sync_every_hours=7)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    save_on_leaving_settings(page)
+    expect(page.get_by_role("dialog")).to_contain_text("These settings were changed elsewhere")
+    assert server.config()["settings"]["sync_every_hours"] == 7
+
+
 def test_settings_hub_keeps_the_original_base_when_another_tab_saved_the_same_value(downstream, tmp_path, page: Page):
     server, sent = edit_sync_during_save(downstream, tmp_path, page)
     change_settings_elsewhere(page, server, sync_every_hours=7)

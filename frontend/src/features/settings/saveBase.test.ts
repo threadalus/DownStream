@@ -85,6 +85,8 @@ describe('the snapshot for a Settings write', () => {
     ['edit the value just seen', edit(seen, { ...typed, ...sync }), own, seen],
     ['another client returned to 37 after the page showed 50', edit(seen, typed), own, seen],
     ['another client briefly chose the same value', edit(original, sync), { sent, saved: confirmed }, original],
+    ['a pre-save snapshot would lose an undo', edit(original, { late_warning_hours: 24, ...sync }),
+      { sent, saved: confirmed }, null],
     ['undo a separate save', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
     ['undo a separate save on leaving', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
     ['undo a worker change', edit(route, {}, clear.routes), null, route],
