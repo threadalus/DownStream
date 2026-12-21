@@ -15,6 +15,7 @@ import { queryKeys, type StatePayload } from '../../query/index';
 import {
   formatDiskPills,
   offerActionLabel,
+  upgradeChange,
 } from '../../ui/AvailabilityParts';
 import {
   DetailPoster,
@@ -27,7 +28,6 @@ import {
   seat,
   unseatFrom,
   upgradeDescription,
-  type EpisodeOffer,
   type UpgradeCandidate,
 } from '../../ui/index';
 import { EpisodeOffers, type EpisodeChoice } from './EpisodeOffers';
@@ -83,7 +83,6 @@ interface EpisodeRowStatus {
   readonly kind: EpRowKind;
   readonly selectable: boolean;
   readonly upgrade: UpgradeCandidate | null;
-  readonly offers: readonly EpisodeOffer[];
   readonly trail: ReturnType<typeof getEpisodeTrailNode>;
 }
 
@@ -514,9 +513,7 @@ export function SeriesOverviewView({
   const epStatusMap = useMemo(() => {
     const map = new Map<number, EpisodeRowStatus>();
     for (const e of episodes ?? []) {
-      const av = qt.listing.episodes.get(e.id);
-      const offers = av?.services ?? [];
-      const upgrade = av?.upgrade ?? null;
+      const upgrade = qt.listing.episodes.get(e.id)?.upgrade ?? null;
       const baseTrail = getEpisodeTrailNode(e, cardMap, sentIds);
       const trail =
         baseTrail ?? (upgrade?.running ? <span className="status">Downloading</span> : null);
@@ -532,7 +529,7 @@ export function SeriesOverviewView({
               ? 'unaired'
               : 'miss';
       const selectable = managed && (kind === 'miss' || kind === 'up' || kind === 'disk');
-      map.set(e.id, { kind, selectable, upgrade, offers, trail });
+      map.set(e.id, { kind, selectable, upgrade, trail });
     }
     return map;
   }, [episodes, qt.listing, cardMap, sentIds, managed, state, series.tvdbId]);
@@ -1302,13 +1299,7 @@ export function SeriesOverviewView({
                       ) : st?.kind === 'up' && st.upgrade ? (
                         <>
                           <span className="good">Upgrade</span>
-                          <small>
-                            {st.offers.find(
-                              (o) => o.service === (st.upgrade?.service || u?.service),
-                            )?.change ||
-                              qualityName(st.upgrade.better) ||
-                              (u ? upgradeLabel(st.upgrade, u, ep, svc) : '')}
-                          </small>
+                          <small>{upgradeChange(st.upgrade)}</small>
                         </>
                       ) : ep.hasFile ? (
                         <>

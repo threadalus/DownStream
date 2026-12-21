@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
+import { upgradeChange } from '../../ui/AvailabilityParts';
 import {
   AvailabilityLine,
   EmptyState,
@@ -1131,6 +1132,9 @@ export function SeriesEpisodesView({ state, series, config: u }: SeriesEpisodesV
                                 </span>
                               ) : null}
                               <OnDiskMeta episode={ep} hasPill={info?.kind === 'disk'} />
+                              {info?.kind === 'up' && info.upgrade && !info.services.some((offer) => offer.change) && (
+                                <span>{upgradeChange(info.upgrade)}</span>
+                              )}
                               <AvailabilityLine
                                 list={info?.services ?? []}
                                 disk={ep.file?.height ?? null}
