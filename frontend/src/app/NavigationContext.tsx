@@ -283,6 +283,7 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
   const [commandProviderVersion, setCommandProviderVersion] = useState(0);
 
   const anchorsRef = useRef<Map<string, ReturnAnchor>>(new Map());
+  const earlierSearches = useRef<{ routeKey: string; search: GlobalSearchReturnState }[]>([]);
   const providersRef = useRef<Map<string, () => CommandAction[]>>(new Map());
 
   const getScrollContainer = useCallback((): HTMLElement | null => {
@@ -340,6 +341,7 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       // title this one was searched for from keeps its place, as going back returns there.
       const anchors = anchorsRef.current;
       const title = titlePath(nextPath);
+      earlierSearches.current = earlierSearches.current.filter((entry) => titlePath(entry.routeKey) === title);
       const search = anchors.get(savedSearchKey(anchors, title) ?? '')?.fromGlobalSearch;
       const origin = titlePath(search?.originPath ?? '');
       for (const [routeKey, anchor] of anchors) {
@@ -369,6 +371,7 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
   useEffect(() => {
     return runtime.registerResetHook(() => {
       anchorsRef.current.clear();
+      earlierSearches.current = [];
       setOverlay({ kind: 'none' });
       setNextSyncLabel(null);
       setRawTitleLabel(null);
@@ -567,15 +570,19 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
     const anchors = anchorsRef.current;
     const title = titlePath(routeKey);
     const previousKey = title && savedSearchKey(anchors, title);
+    const previous = previousKey ? anchors.get(previousKey) : undefined;
+    const search = previous?.fromGlobalSearch;
+    if (previousKey && search && anchor.fromGlobalSearch && search !== anchor.fromGlobalSearch) {
+      earlierSearches.current.push({ routeKey: previousKey, search });
+    }
     if (previousKey && previousKey !== routeKey) {
-      const previous = anchors.get(previousKey);
       if (previous?.focusSelector) {
         anchors.set(previousKey, { ...previous, fromGlobalSearch: undefined });
       } else {
         anchors.delete(previousKey);
       }
       if (!anchor.fromGlobalSearch) {
-        anchor = { ...anchor, fromGlobalSearch: previous?.fromGlobalSearch };
+        anchor = { ...anchor, fromGlobalSearch: search };
       }
     }
     anchors.set(routeKey, anchor);
@@ -604,6 +611,14 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       const searchState = anchorsRef.current.get(routeKey)?.fromGlobalSearch;
       if (searchState) {
         anchorsRef.current.delete(routeKey);
+        const earlier = earlierSearches.current.pop();
+        if (earlier) {
+          anchorsRef.current.set(earlier.routeKey, {
+            scrollTop: 0,
+            ...anchorsRef.current.get(earlier.routeKey),
+            fromGlobalSearch: earlier.search,
+          });
+        }
         const target = searchState.originPath || fallbackPath;
         if (target && target !== pathname) {
           void router.navigate({ to: target, viewTransition: true });
