@@ -385,6 +385,110 @@ def test_failed_completion_sync_and_failed_pending_write_leave_the_original_safe
     assert not marker.exists() and not journal.exists()
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_complete_set_survives_failure_to_record_completion(adopted, monkeypatch, restart):
+    sync, job, stage, out, marker = adopted
+    coord = sync.COORDINATOR
+    journal = sync._publish_journal_path(stage, coord)
+    monkeypatch.setattr(sync, "_resolve_direct_existing_file_policy", lambda *_: "keep_both")
+    for path in out.iterdir():
+        path.unlink()
+    if restart:
+        with monkeypatch.context() as patch, pytest.raises(Killed):
+            _kill_on_move(sync, patch, len(FILES), after=True)
+            sync.run_direct_child(job, job.children[0])
+        coord.active_runs.clear()
+        coord.active_run_cards.clear()
+    fsync, move = sync.fsync_directory, sync._move_with_exdev_fallback
+
+    def fail_once(folder):
+        if folder == journal.parent and json.loads(journal.read_text())[0].get("done"):
+            monkeypatch.setattr(sync, "fsync_directory", fsync)
+            raise OSError(errno.EIO, "Input/output error")
+        fsync(folder)
+
+    def cannot_undo(src, dst, on_copy=None):
+        if dst.parent == stage:
+            raise OSError(errno.ENOSPC, "No space left")
+        move(src, dst, on_copy)
+
+    monkeypatch.setattr(sync, "fsync_directory", fail_once)
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", cannot_undo)
+    sync.run_direct_child(job, job.children[0])
+
+    assert sync.fsync_directory is fsync
+    assert sync.job_store().get_job(job.id).state == "completed"
+    card = sync.list_run_cards()[0]
+    assert card["outcome"] == "downloaded"
+    assert set(card["output_files"]) == {str(out / name) for name in FILES}
+    sync.settle_publish_journals(sync.job_store().load(), coord)
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not marker.exists() and not journal.exists() and not stage.exists()
+
+
+@pytest.mark.parametrize("stat_error", [False, True])
+def test_replaying_a_saved_download_only_completes_the_queue(adopted, monkeypatch, stat_error):
+    sync, job, stage, out, _ = adopted
+
+    def fail_queue(*args, **kwargs):
+        raise jobs.JobStoreError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs.JobStore, "complete_child", fail_queue)
+        sync.run_direct_child(job, job.children[0])
+    card = sync.list_run_cards()[0]
+    assert card["outcome"] == "downloaded"
+    assert sync.job_store().get_job(job.id).children[0].attempt_job_id
+    stat_path = Path.stat
+
+    def fail_once(path, *args, **kwargs):
+        if path == out / FILES[0]:
+            monkeypatch.setattr(Path, "stat", stat_path)
+            raise OSError(errno.EIO, "Input/output error")
+        return stat_path(path, *args, **kwargs)
+
+    if stat_error:
+        monkeypatch.setattr(Path, "stat", fail_once)
+    sync.run_direct_child(job, job.children[0])
+
+    assert sync.job_store().get_job(job.id).state == "completed"
+    assert sync.read_run_card(card["id"]) == card
+    assert not stage.exists() and not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
+
+
+@pytest.mark.parametrize("policy", ["replace", "keep_both"])
+def test_deleted_subtitle_after_queue_completion_releases_the_names(adopted, monkeypatch, policy):
+    sync, job, stage, out, _ = adopted
+    coord = sync.COORDINATOR
+    save = sync.EpisodeRun.save
+
+    def cut(run):
+        if run.card.get("outcome") == "downloaded":
+            raise Killed
+        save(run)
+
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        patch.setattr(sync.EpisodeRun, "save", cut)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    assert sync.job_store().get_job(job.id).state == "completed"
+    (out / FILES[1]).unlink()
+    sync.settle_publish_journals(sync.job_store().load(), coord)
+    assert not sync._publish_journal_path(stage, coord).exists() and not stage.exists()
+    assert all(card.get("outcome") != "downloaded" for card in sync.list_run_cards())
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=job.children[0])
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    try:
+        expected = out / ("movie.mkv" if policy == "replace" else "movie (1).mkv")
+        assert _publish(sync, other, fresh, out, policy) == ("downloaded", [str(expected)])
+        assert expected.read_text() == "other"
+    finally:
+        other.finish("failed")
+
+
 @pytest.mark.parametrize("restart", [True, False])
 def test_activity_save_error_after_queue_completion_is_repaired(adopted, monkeypatch, restart):
     sync, job, stage, out, marker = adopted
@@ -503,6 +607,47 @@ def test_occupied_destination_keeps_the_journal_and_the_backup(env, monkeypatch)
     assert sync._discard_staging(stage, sync.COORDINATOR) is True
     assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
     assert not journal.exists() and not stage.exists()
+
+
+@pytest.mark.parametrize("moved", [1, len(FILES)])
+def test_unreadable_output_fails_the_child_and_keeps_its_journal(adopted, monkeypatch, moved):
+    sync, job, stage, out, marker = adopted
+    coord = sync.COORDINATOR
+    monkeypatch.setattr(sync, "_resolve_direct_existing_file_policy", lambda *_: "keep_both")
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, moved, after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    stat_path = Path.stat
+
+    def deny(path, *args, **kwargs):
+        if path.parent == out:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return stat_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny)
+    sync.run_direct_child(job, job.children[0])
+
+    assert sync.job_store().get_job(job.id).state == "failed"
+    assert sync._publish_journal_path(stage, coord).exists() and stage.exists() and marker.exists()
+    assert sync.list_run_cards()[0]["cause"] == (
+        "DownStream could not access movie (1).mkv. Check the download folder permissions and try again."
+    )
+
+
+def test_resume_names_the_file_blocking_rollback(env, monkeypatch):
+    sync, run, stage, out = env
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        _publish(sync, run, stage, out)
+    (out / FILES[1]).write_text("occupied")
+    with pytest.raises(sync.JobFailed) as error:
+        _publish(sync, run, stage, out)
+    assert str(error.value) == (
+        "DownStream could not restore movie.en.srt from an interrupted download. "
+        "Check for a conflicting file and free space in the download folder, then try again."
+    )
 
 
 def test_recovery_refuses_paths_through_a_symlinked_folder(env, monkeypatch, tmp_path):
@@ -768,6 +913,52 @@ def test_recovery_checks_the_journal_again_after_waiting_for_the_lock(env, monke
     with pytest.raises(OSError, match="changed during recovery"):
         sync._settle_publish_journal(stage, run.coordinator)
     assert (_contents(out), _contents(stage)) == before
+
+
+def test_root_publish_locks_nested_subtitle_folder_before_restoring(env, monkeypatch):
+    sync, run, stage, out = env
+    for folder in (stage, out):
+        (folder / "subs").mkdir()
+        (folder / FILES[1]).rename(folder / "subs" / FILES[1])
+    (stage / FILES[2]).unlink()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        _publish(sync, run, stage, out)
+    run.finish("failed")
+    held = []
+    lock, replace = sync._publish_lock, os.replace
+    restored = []
+
+    @contextlib.contextmanager
+    def track(folder):
+        with lock(folder):
+            held.append(folder)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def restore(src, dst):
+        if Path(src).name.startswith(".downstream-backup-"):
+            assert held == [out, out / "subs"]
+            restored.append(dst)
+        replace(src, dst)
+
+    monkeypatch.setattr(sync, "_publish_lock", track)
+    monkeypatch.setattr(os, "replace", restore)
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    try:
+        assert _publish(sync, other, fresh, out, "keep_both") == ("downloaded", [str(out / "movie (1).mkv")])
+        assert set(restored) == {out / FILES[0], out / "subs" / FILES[1]}
+        assert (out / FILES[0]).read_text() == "old movie.mkv"
+        assert (out / "subs" / FILES[1]).read_text() == "old movie.en.srt"
+        assert not list(out.rglob(".downstream-backup-*"))
+        assert not sync._publish_journal_path(stage, run.coordinator).exists()
+    finally:
+        other.finish("failed")
 
 
 def test_retry_names_the_file_that_prevents_restoring_the_backup(env, monkeypatch):

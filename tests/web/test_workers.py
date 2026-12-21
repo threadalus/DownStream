@@ -1624,6 +1624,7 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
         "after_outcome",
         "missing_sidecar",
         "forgotten",
+        "busy_activity",
         "resume_before_card",
         "resume_after_card",
     ],
@@ -1718,12 +1719,32 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
             subtitle.unlink()
         if cut == "forgotten":
             monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+        if cut == "busy_activity":
+            from downstream.web.state_db import StateDB, StateDBError
+
+            get_run = StateDB.get_run
+
+            def busy_once(db, run_id):
+                if run_id == starts[0].name:
+                    monkeypatch.setattr(StateDB, "get_run", get_run)
+                    raise StateDBError("busy")
+                return get_run(db, run_id)
+
+            monkeypatch.setattr(StateDB, "get_run", busy_once)
+            if worker:
+                worker.jobs_data.clear()
+            else:
+                monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
         sync.COORDINATOR.active_runs.clear()
         sync.COORDINATOR.active_run_cards.clear()
         monkeypatch.setattr(sync, "_move_with_exdev_fallback", lambda *_: pytest.fail("moved output twice"))
         monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
         web.resume_queue()
         resumed = store.get_job(batch)
+        if cut == "busy_activity":
+            assert StateDB.get_run is get_run
+            assert resumed.children[0].attempt_job_id
+            assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
         if cut in ("resume_before_card", "resume_after_card"):
             with monkeypatch.context() as patch, pytest.raises(Killed):
                 if cut == "resume_before_card":
