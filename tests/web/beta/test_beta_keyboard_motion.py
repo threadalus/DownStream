@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import FILM, configured, is_webkit, with_radarr
+from beta_harness import FILM, configured, is_webkit, tab_key, with_radarr
 
 
 def open_screen(downstream, tmp_path, page: Page, preference="no-preference", path="series/900001") -> None:
@@ -208,6 +208,9 @@ def test_quick_moves_each_land_during_the_fade_before(downstream, tmp_path, scre
         link.click(timeout=2_000)
         expect(link).to_have_attribute("aria-current", "page")
         page.wait_for_function(FADING)
+        if name == "Settings":
+            page.keyboard.press("Escape")
+            expect(link).to_be_focused()
     page.go_back()
     expect(page.get_by_role("heading", name="Home", exact=True)).to_be_focused()
     nav.get_by_role("link", name="Schedule").click(timeout=2_000)
@@ -223,13 +226,16 @@ def test_the_new_screen_scrolls_and_opens_a_sheet_during_the_fade(downstream, tm
     page.set_viewport_size({**page.viewport_size, "height": 400})
     open_library(downstream, tmp_path, page)
     page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
-    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_focused()
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_focused()
     page.wait_for_function(FADING)
-    page.get_by_role("main").hover(timeout=2_000)
+    rail = page.get_by_role("navigation", name="Settings sections")
+    rail.hover(timeout=2_000)
     page.mouse.wheel(0, 120)
-    page.wait_for_function("() => document.querySelector('.scroll').scrollTop > 0")
-    page.get_by_role("button", name="Search everything").click(timeout=2_000)
-    expect(page.get_by_role("dialog").get_by_role("searchbox")).to_be_focused()
+    page.wait_for_function("() => document.querySelector('.settings-rail').scrollTop > 0")
+    rail.get_by_role("link", name="Account").click(timeout=2_000)
+    page.wait_for_function(FADING)
+    page.get_by_role("button", name=re.compile("^Password")).click(timeout=2_000)
+    expect(page.get_by_role("heading", name="Change Password")).to_be_focused()
 
 
 def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tmp_path, screen):
@@ -255,12 +261,51 @@ def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tm
     assert covered == free
 
 
+def test_tab_stops_the_settings_entrance_and_reaches_the_first_control(downstream, tmp_path, screen):
+    open_screen(downstream, tmp_path, screen, path="series")
+    # Hold the entrance partway through so it can't finish on its own before Tab.
+    screen.evaluate("""() => document.addEventListener('animationstart', e => {
+        if (e.animationName !== 'settings-in') return;
+        const entrance = e.target.getAnimations().find(a => a.animationName === e.animationName);
+        entrance.pause();
+        entrance.currentTime = entrance.effect.getComputedTiming().duration / 2;
+    })""")
+    screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
+    dialog = screen.get_by_role("dialog", name="Settings", exact=True)
+    expect(dialog.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    screen.wait_for_function("""() => document.getAnimations().some(a =>
+        a.animationName === 'settings-in' && a.playState === 'paused')""")
+    assert dialog.evaluate("el => Number(getComputedStyle(el).opacity) < 1")
+    screen.keyboard.press(tab_key(screen))
+    assert dialog.evaluate("""el => getComputedStyle(el).opacity === '1' &&
+        !el.getAnimations().some(a => a.animationName === 'settings-in')""")
+    expect_visible_focus(dialog.get_by_role("button", name="Light", exact=True))
+
+
+def test_first_pointer_press_after_keyboard_input_stays_on_the_settings_link(downstream, tmp_path, screen):
+    open_screen(downstream, tmp_path, screen, path="series")
+    screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").press("Enter")
+    expect(screen.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    account = screen.get_by_role("navigation", name="Settings sections").get_by_role("link", name="Account")
+    box = account.bounding_box()
+    # Press and release over the same point across a paint, without locator.click() retrying a missed click.
+    screen.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    screen.mouse.down()
+    screen.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    screen.mouse.up()
+    expect(screen.get_by_role("heading", name="Account", level=1)).to_be_focused()
+
+
 def test_clicking_discard_keeps_the_keyboard_destination_immediate(downstream, tmp_path, page):
-    open_screen(downstream, tmp_path, page, path="settings/connections")
+    open_screen(downstream, tmp_path, page, path="schedule")
+    opener = page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings")
+    opener.press("Enter")
+    page.get_by_role("link", name="Connections").press("Enter")
     page.get_by_role("region", name="Downloader").get_by_label("Cache Folder").fill("/srv/cache-1")
-    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Schedule").press("Enter")
+    page.keyboard.press("Escape")
     page.get_by_role("button", name="Discard Changes").click()
-    expect(page.get_by_role("heading", name="Schedule", exact=True)).to_be_focused()
+    expect(page.get_by_role("heading", name="Schedule", exact=True)).to_be_visible()
+    expect(opener).to_be_focused()
     page.wait_for_function("() => !document.documentElement.matches(':active-view-transition')")
     assert not any(event.startswith("::view-transition") for event in motion(page))
 
@@ -287,3 +332,54 @@ def test_episode_season_collapses_immediately_by_keyboard_and_animates_on_click(
     expand.click()
     expect(collapse).to_be_visible()
     assert "rotate" in motion(page)
+
+
+@pytest.mark.parametrize("move_focus", [None, "module", "data"])
+def test_downloader_keeps_keyboard_focus_as_the_page_loads(downstream, tmp_path, screen, move_focus):
+    from beta_harness import vite_asset
+
+    page = screen
+    open_screen(downstream, tmp_path, page, path="series")
+    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").press("Enter")
+    rail = page.get_by_role("navigation", name="Settings sections")
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    page.evaluate("""() => {
+        window.focusedHeadings = [];
+        document.addEventListener("focusin", e => {
+            if (e.target.matches("h1")) focusedHeadings.push(e.target.textContent);
+        });
+    }""")
+
+    def held_request(requests):
+        for _ in range(100):
+            if requests:
+                return requests[0]
+            page.wait_for_timeout(30)
+        raise AssertionError("Expected the page to request the next part of Downloader")
+
+    chunk, settings = [], []
+    page.route(f"**{vite_asset('downloader.js')}", lambda route: chunk.append(route))
+    page.route("**/api/downloader/settings", lambda route: settings.append(route))
+    rail.get_by_role("link", name="Downloader", exact=True).press("Enter")
+    close = page.get_by_role("button", name="Close settings")
+    module = held_request(chunk)
+    if move_focus == "module":
+        close.focus()
+    module.continue_()
+
+    data = held_request(settings)
+    heading = page.get_by_role("heading", name="Downloader", level=1)
+    expect(heading).to_be_visible()
+    expect(close if move_focus == "module" else heading).to_be_focused()
+    if move_focus == "data":
+        close.focus()
+        expect(close).to_be_focused()
+    data.continue_()
+    restart = page.get_by_role("button", name="Restart", exact=True)
+    expect(restart).to_be_visible()
+    expect(close if move_focus else heading).to_be_focused()
+    expected = set() if move_focus == "module" else {"Downloader"}
+    assert set(page.evaluate("focusedHeadings")) == expected
+    if not move_focus:
+        page.keyboard.press(tab_key(page))
+        expect(restart).to_be_focused()

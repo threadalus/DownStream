@@ -47,7 +47,7 @@ def visit(
 
 def password(page: Page, typed: str = PASSWORD, action: str = "Open") -> None:
     """The password typed in the open sheet and its action pressed; the right one closes the sheet, once it has answered."""
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label("Password").fill(typed)
     sheet.get_by_role("button", name=action).click()
     if typed == PASSWORD:
@@ -56,7 +56,8 @@ def password(page: Page, typed: str = PASSWORD, action: str = "Open") -> None:
 
 def closed(page: Page) -> None:
     """The sheet has gone, not just begun to fade: what is checked next is the page."""
-    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     page.wait_for_function(SETTLED)
 
 
@@ -86,7 +87,7 @@ def test_core_path_downloader_settings_and_backups(downstream, tmp_path, screen:
     expect(page.locator('a[href*="/downloader/yaml"]')).to_have_count(0)
     page.get_by_role("button", name="Advanced Settings").click()
     password(page, "wrong")
-    expect(on_screen(page.get_by_role("dialog"), "Wrong password")).to_be_visible()
+    expect(on_screen(page.locator("dialog.sheet[open]"), "Wrong password")).to_be_visible()
     password(page)
     secret = page.get_by_label("API Secret", exact=True)
     expect(secret).to_have_attribute("type", "password")
@@ -95,7 +96,7 @@ def test_core_path_downloader_settings_and_backups(downstream, tmp_path, screen:
     assert_accessible(page)
     secret.fill("y")
     page.get_by_role("button", name="Add setting to Serve").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label("Name").fill("remote_only")
     expect(sheet.get_by_label("Type")).to_have_value("Switch")
     sheet.get_by_role("button", name="Add", exact=True).click()
@@ -265,7 +266,7 @@ def test_advanced_settings_keeps_unsaved_downloader_changes(downstream, tmp_path
     page.get_by_role("button", name="Advanced Settings").click()
     expect(page.get_by_role("alert")).to_contain_text("Save your changes before opening Advanced Settings.")
     expect(tag).to_have_value("Draft")
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
 
 
 @pytest.mark.parametrize(("initial", "expected"), [("mp4decrypt", "mp4decrypt"), ("null", "shaka")])
@@ -302,7 +303,7 @@ def test_advanced_settings_removes_the_selected_list_item(downstream, tmp_path, 
 def test_cancelling_the_password_keeps_downloader_settings(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/downloader")
     page.get_by_role("button", name="Advanced Settings").click()
-    page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Cancel").click()
     expect(page.get_by_label("Group Tag", exact=True)).to_be_visible()
     expect(page.get_by_label("API Secret", exact=True)).to_have_count(0)
 
@@ -318,6 +319,7 @@ def test_backups_refusals_a_failed_send_and_none_saved(downstream, tmp_path, pag
     password(page, action="Save and Send")
     words = offsite(page, server, backup_passphrase="too short").text()
     expect(page.get_by_role("alert")).to_contain_text(words)
+    expect(page.get_by_role("alert")).to_be_focused()
     expect(page.get_by_label("Folder URL")).to_have_value(DAV_URL)  # what was typed stays to put right
 
     assert offsite(page, server, backup_remote_secret="wrong").ok  # saved, but the folder refuses it: the send failed
@@ -333,9 +335,13 @@ def test_backups_refusals_a_failed_send_and_none_saved(downstream, tmp_path, pag
     settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
     assert save_config(page, server.url, {"settings": {**settings, "backup_keep": 9}}).ok  # changed elsewhere
     page.get_by_label("Keep").fill("5")
-    page.locator("form[data-auto]").get_by_role("button", name="Save").click()
+    save = page.locator("form[data-auto]").get_by_role("button", name="Save")
+    save.click()
     expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
+    expect(page.get_by_role("alert")).to_be_focused()
     expect(page.get_by_role("button", name="Reload")).to_be_visible()
+    save.press("Enter")  # The same refusal must receive focus on a retry too.
+    expect(page.get_by_role("alert")).to_be_focused()
 
 
 def test_an_answer_after_leaving_draws_nothing(downstream, tmp_path, page: Page):
@@ -420,7 +426,7 @@ def test_advanced_settings_preserve_types_comments_and_per_service_options(downs
     page.get_by_role("button", name="Remove Services item 2").click()
     save = page.get_by_role("button", name="Save Settings")
     activate(save)
-    page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Cancel").click()
     closed(page)
     expect(save).to_be_focused()
     assert "concurrency: 2" in path.read_text()
@@ -437,7 +443,7 @@ def test_advanced_settings_preserve_types_comments_and_per_service_options(downs
 
 def test_a_backups_folder_it_cannot_read_is_said(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings", tools=False)
-    expect(page.get_by_role("heading", name="Settings", level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Display", level=1)).to_be_visible()
     words = page.request.get(f"{server.url}/api/ui/config").json()
     page.route(
         re.compile(r"/api/ui/config$"),

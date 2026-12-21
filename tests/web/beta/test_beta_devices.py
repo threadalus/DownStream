@@ -51,7 +51,8 @@ def show(page: Page, which: str) -> None:
 
 def closed(page: Page) -> None:
     """The sheet or question has gone, not just begun to fade: what is checked next is the page."""
-    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
     page.wait_for_function("() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)")
 
 
@@ -163,7 +164,7 @@ def test_a_narrow_screen_switches_between_the_devices_and_what_uses_them(downstr
     expect(devices).to_be_focused()
 
 
-def test_both_columns_show_from_680_px_and_resizing_keeps_the_choice(downstream, tmp_path, page: Page):
+def test_both_columns_show_from_830_px_and_resizing_keeps_the_choice(downstream, tmp_path, page: Page):
     page.set_viewport_size({"width": 1280, "height": 800})
     visit(downstream, tmp_path, page)
     expect(card(page, WIDEVINE)).to_be_visible()  # drawn, not still loading
@@ -173,7 +174,7 @@ def test_both_columns_show_from_680_px_and_resizing_keeps_the_choice(downstream,
     shows(page, switch=True, devices=True, in_use=False)
     for which in ("In Use", "Devices"):
         side(page, which).check()
-        page.set_viewport_size({"width": 830, "height": 800})  # 680 px, beside the sidebar and padding
+        page.set_viewport_size({"width": 830, "height": 800})
         shows(page, switch=False, devices=True, in_use=True)
         page.set_viewport_size({"width": 829, "height": 800})
         shows(page, switch=True, devices=which == "Devices", in_use=which == "In Use")

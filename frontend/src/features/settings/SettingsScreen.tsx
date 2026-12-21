@@ -1,4 +1,3 @@
-import { Link } from '@tanstack/react-router';
 import {
   useCallback,
   useEffect,
@@ -12,10 +11,9 @@ import {
 import { HttpError, type SessionPayload } from '../../api/index';
 import {
   getThemePreference,
+  resolveRouteMeta,
   setThemePreference,
   useAppRuntime,
-  useAppState,
-  useCounts,
   useSession,
   type ThemePreference,
 } from '../../app/index';
@@ -44,7 +42,6 @@ import {
   WorkerSheet,
   type ChangelogData,
 } from './SettingsDialogs';
-import { SettingsLeaveSheet } from './SettingsLeaveSheet';
 import {
   getSettingsStore,
   isDraftHeld,
@@ -59,7 +56,6 @@ import {
   MASK,
   MODE_FIELDS,
   NUM_FIELDS,
-  PARTS,
   PART_FIELDS,
   TESTED_FIELDS,
   TEST_URLS,
@@ -68,7 +64,6 @@ import {
   normField,
   prioOf,
   toStr,
-  type HealthItem,
   type LibrarySpec,
   type RecheckLibraryState,
   type RechecksMap,
@@ -287,28 +282,6 @@ function deriveServices(
   return [...new Set(known)].sort((a, b) => labelOf(a).localeCompare(labelOf(b)));
 }
 
-function partHasDraftEdits(draft: SettingsDraft | null, targetPart: string): boolean {
-  if (!draft) {
-    return false;
-  }
-  if (targetPart === 'profiles') {
-    return false;
-  }
-  const fields: readonly string[] | undefined =
-    targetPart in PART_FIELDS ? PART_FIELDS[targetPart as SettingsPart] : undefined;
-  if (!fields) {
-    return false;
-  }
-  const allowed = new Set<string>(fields);
-  if (Object.keys(draft.fields).some((name) => allowed.has(name))) {
-    return true;
-  }
-  if (targetPart === 'connections' && Object.keys(draft.routes).length > 0) {
-    return true;
-  }
-  return false;
-}
-
 function isWarmCacheUsable(
   warm: SettingsWarmCache | null,
   kept: SettingsDraft | null,
@@ -336,17 +309,12 @@ function isWarmCacheUsable(
 
 export function SettingsScreen({ part }: SettingsScreenProps) {
   const runtime = useAppRuntime();
-  const { state: appState } = useAppState();
-  const { counts } = useCounts();
   const { signOut } = useSession();
   const confirm = useConfirm();
   const store: SettingsStore = useMemo(() => getSettingsStore(runtime), [runtime]);
   const [themePref, setThemePref] = useState<ThemePreference>(() => getThemePreference());
 
-  const partName = useMemo(
-    () => PARTS.find(([key]) => key === part)?.[1] ?? 'Settings',
-    [part],
-  );
+  const partName = resolveRouteMeta(part ? `/settings/${part}` : '/settings').label;
   const needsHealth = !part || part === 'connections';
   const needsSession = !part || part === 'account';
 
@@ -372,9 +340,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   );
   const [sessionData, setSessionData] = useState<SessionPayload | null>(
     () => initialBoot.warm?.me ?? null,
-  );
-  const [health, setHealth] = useState<SettingsHealth>(
-    () => initialBoot.warm?.health ?? {},
   );
   const [serviceNames, setServiceNames] = useState<Record<string, string>>(
     () => initialBoot.warm?.saved.service_names ?? {},
@@ -409,9 +374,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     return readRoutesFromConfig(initialBoot.warm.saved.config, svcs);
   });
   const [restDraft, setRestDraft] = useState<SettingsDraft | null>(null);
-  const [hubDraft, setHubDraft] = useState<SettingsDraft | null>(() =>
-    !part ? initialBoot.kept : null,
-  );
+  const [hubDraft, setHubDraft] = useState(initialBoot.kept);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [savingBtn, setSavingBtn] = useState(false);
@@ -506,13 +469,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [serviceNames],
   );
 
-  // Set document title for Settings sub-pages
-  useEffect(() => {
-    if (part) {
-      document.title = `${partName} – DownStream`;
-    }
-  }, [part, partName]);
-
   // Clear field errors + form error
   const clearRefusals = useCallback(() => {
     setFieldErrors({});
@@ -547,7 +503,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       if (data.me) {
         setSessionData(data.me);
       }
-      setHealth(data.health ?? {});
       setServiceNames(names);
       setServices(svcs);
       servicesRef.current = svcs;
@@ -912,6 +867,25 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
     const myReader = {
       read: readCurrentDraft,
+      discard: () => {
+        discardedRef.current = true;
+        setHubDraft(null);
+        hubDraftRef.current = null;
+        setRestDraft(null);
+        restDraftRef.current = null;
+      },
+      refuse: (message: string, targetField: string) => {
+        if (part) {
+          applyRefusals([[targetField, message]]);
+        } else if (hubDraftRef.current) {
+          const updated: SettingsDraft = {
+            ...hubDraftRef.current,
+            fieldErrors: [[targetField, message]],
+          };
+          setHubDraft(updated);
+          hubDraftRef.current = updated;
+        }
+      },
       take: (failed: SettingsDraft) => {
         const activePart = partRef.current;
         const currentConfig = configRef.current;
@@ -1034,6 +1008,10 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   const isDirty =
     Object.keys(currentEdits).length > 0 || Object.keys(currentRouted).length > 0;
+
+  useEffect(() => {
+    store.notify();
+  }, [store, isDirty, restDraft, hubDraft, savingBtn]);
 
   const sectionEdited = useCallback(
     (names: readonly string[], includesRoutes = false) => {
@@ -1661,80 +1639,36 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     );
   };
 
-  // Back link and titlebar (kept mounted across loading -> loaded so h1 preserves focus)
   const prioAddId = useId();
-  const backLink = part ? (
-    <div className="navrow">
-      <Link className="back" to="/settings" viewTransition>
-        <Icon name="back" />
-        Settings
-      </Link>
-    </div>
-  ) : null;
-
   if (loadError !== null) {
     return (
-      <>
-        {backLink}
-        <FailedScreen
-          label={partName}
-          title={`Can’t Load ${partName}`}
-          message={loadError}
-          showSignOut={!part}
-          signingOut={signingOut}
-          onSignOut={() => {
-            void handleSignOut();
-          }}
-          onRetry={() => {
-            setLoadError(null);
-            setLoading(true);
-            void loadData(null);
-          }}
-        />
-      </>
+      <FailedScreen
+        label={partName}
+        title={`Can’t Load ${partName}`}
+        message={loadError}
+        showSignOut={!part}
+        signingOut={signingOut}
+        onSignOut={() => {
+          void handleSignOut();
+        }}
+        onRetry={() => {
+          setLoadError(null);
+          setLoading(true);
+          void loadData(null);
+        }}
+      />
     );
   }
 
   const header = (
-    <>
-      {backLink}
-      <div className="titlebar">
-        <h1 ref={headingRef} className="large" id="view-h" tabIndex={-1}>
-          {partName}
-        </h1>
-      </div>
-    </>
+    <div className="titlebar">
+      <h1 ref={headingRef} className="large" id="view-h" tabIndex={-1}>
+        {partName}
+      </h1>
+    </div>
   );
 
-  const leaveSheet = (
-    <SettingsLeaveSheet
-      store={store}
-      onDiscard={() => {
-        discardedRef.current = true;
-        setHubDraft(null);
-        hubDraftRef.current = null;
-        setRestDraft(null);
-        restDraftRef.current = null;
-      }}
-      onRefuse={(message, targetField) => {
-        if (!part) {
-          const cur = hubDraftRef.current;
-          if (cur) {
-            const updated: SettingsDraft = {
-              ...cur,
-              fieldErrors: [[targetField, message]],
-            };
-            setHubDraft(updated);
-            hubDraftRef.current = updated;
-          }
-          return;
-        }
-        applyRefusals([[targetField, message]]);
-      }}
-    />
-  );
-
-  if (part === 'display') {
+  if (!part || part === 'display') {
     const themeOptions: ReadonlyArray<{ readonly value: ThemePreference; readonly label: string }> = [
       { value: 'light', label: 'Light' },
       { value: 'dark', label: 'Dark' },
@@ -1743,6 +1677,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     return (
       <>
         {header}
+        {pageError && <p role="alert" className="fnote bad">{pageError}</p>}
         <div className="settings">
           <section aria-labelledby="set-appearance">
             <div className="sec">
@@ -1771,7 +1706,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             </div>
           </section>
         </div>
-        {leaveSheet}
       </>
     );
   }
@@ -1780,216 +1714,17 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     return (
       <>
         {header}
-        {part ? (
-          <div className="two">
-            <div>
-              <Skeleton rows={4} />
-            </div>
-            <div>
-              <Skeleton rows={2} />
-            </div>
+        <div className="two">
+          <div>
+            <Skeleton rows={4} />
           </div>
-        ) : (
-          <Skeleton rows={PARTS.length} />
-        )}
+          <div>
+            <Skeleton rows={2} />
+          </div>
+        </div>
         <span className="sr" role="status">
           Loading settings
         </span>
-        {leaveSheet}
-      </>
-    );
-  }
-
-  // Hub view (`part === undefined`)
-  if (!part) {
-    const C = config.settings;
-    const apiKey = sessionData?.api_key ?? { set: false, created: null };
-    const linkState = (what: 'sonarr' | 'downloader'): string => {
-      const h: HealthItem | undefined = health[what];
-      if (h?.ok) {
-        return 'Connected';
-      }
-      if (h?.ok === false) {
-        return 'Not Connected';
-      }
-      return 'Not Checked';
-    };
-    const syncHours = C.sync_every_hours;
-    const isDown = health.sonarr?.ok === false || health.downloader?.ok === false;
-    const profilesCount = (config.quality_ladders ?? []).filter((l) => Boolean(l.profile)).length;
-    const audioText = audioSummary(C);
-    const themeLabel =
-      themePref === 'light' ? 'Light' : themePref === 'dark' ? 'Dark' : 'System';
-    const servicesAlertCount = Object.values(appState?.authentication ?? {}).filter((info) =>
-      Boolean(info['needs_user_action']),
-    ).length;
-    const languagesPending = counts?.audio_questions ?? 0;
-
-    interface SettingsHubItem {
-      readonly key: string;
-      readonly to: string;
-      readonly label: string;
-      readonly summary?: string;
-      readonly summaryBad?: boolean;
-      readonly draftPart?: string;
-      readonly badgeCount?: number;
-    }
-
-    const hubItems: readonly SettingsHubItem[] = [
-      {
-        key: 'account',
-        to: '/settings/account',
-        label: 'Account',
-        draftPart: 'account',
-        summary: [
-          sessionData?.password_changed ? `Password Changed ${day(sessionData.password_changed)}` : '',
-          apiKey.set && apiKey.created ? `API Key Created ${day(apiKey.created)}` : 'No API Key',
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      },
-      {
-        key: 'audio',
-        to: '/settings/audio',
-        label: 'Audio preferences',
-        summary: audioText || 'Default',
-      },
-      {
-        key: 'automation',
-        to: '/settings/automation',
-        label: 'Automation',
-        draftPart: 'automation',
-        summary: syncHours
-          ? `Sync Every ${String(syncHours)} ${syncHours === 1 ? 'Hour' : 'Hours'}`
-          : '',
-      },
-      {
-        key: 'availability',
-        to: '/settings/availability',
-        label: 'Availability',
-        draftPart: 'availability',
-        summary: LIBRARIES.map((lib) => {
-          const d = C[lib.days];
-          return `${lib.label} ${d ? `every ${String(d)}d` : 'Off'}`;
-        }).join(' · '),
-      },
-      {
-        key: 'backups',
-        to: '/settings/backups',
-        label: 'Backups',
-        summary: `Automatic Backups ${backupsSummary(C)}`,
-      },
-      {
-        key: 'connections',
-        to: '/settings/connections',
-        label: 'Connections',
-        draftPart: 'connections',
-        summary: `Sonarr ${linkState('sonarr')} · Downloader ${linkState('downloader')}`,
-        summaryBad: isDown,
-      },
-      {
-        key: 'devices',
-        to: '/services/devices',
-        label: 'Devices',
-      },
-      {
-        key: 'display',
-        to: '/settings/display',
-        label: 'Display',
-        summary: `Appearance ${themeLabel}`,
-      },
-      {
-        key: 'profiles',
-        to: '/settings/profiles',
-        label: 'Download Profiles',
-        summary: `${String(profilesCount)} Saved · Quality ${qualitySummary(C)}`,
-      },
-      {
-        key: 'downloader',
-        to: '/settings/downloader',
-        label: 'Downloader',
-        summary: linkState('downloader'),
-        summaryBad: health.downloader?.ok === false,
-      },
-      {
-        key: 'languages',
-        to: '/downloads/languages',
-        label: 'Languages',
-        summary:
-          languagesPending > 0
-            ? `${String(languagesPending)} waiting for choice`
-            : 'All resolved',
-        badgeCount: languagesPending,
-      },
-      {
-        key: 'maintenance',
-        to: '/settings/maintenance',
-        label: 'Maintenance',
-        draftPart: 'maintenance',
-        summary: `Automatic Backups ${backupsSummary(C)}`,
-      },
-      {
-        key: 'notifications',
-        to: '/settings/notifications',
-        label: 'Notification delivery',
-      },
-      {
-        key: 'services',
-        to: '/services',
-        label: 'Services',
-        ...(servicesAlertCount > 0
-          ? { summary: `${String(servicesAlertCount)} need sign-in` }
-          : {}),
-        summaryBad: servicesAlertCount > 0,
-        badgeCount: servicesAlertCount,
-      },
-      {
-        key: 'stats',
-        to: '/downloads/stats',
-        label: 'Statistics',
-      },
-    ];
-
-    return (
-      <>
-        {header}
-        <p className="fnote bad" data-err="" role="alert">
-          {pageError ? (
-            <>
-              <Icon name="alert" />
-              {pageError}
-            </>
-          ) : null}
-        </p>
-        <div className="settings">
-          <div className="group">
-            {hubItems.map((item) => {
-              const hasUnsaved = item.draftPart
-                ? partHasDraftEdits(hubDraft, item.draftPart)
-                : false;
-              return (
-                <Link className="cell go" key={item.key} to={item.to}>
-                  <div>
-                    <div className="t">{item.label}</div>
-                    {item.summary ? (
-                      <div className={`s ell${item.summaryBad ? ' bad' : ''}`}>
-                        {item.summary}
-                      </div>
-                    ) : null}
-                  </div>
-                  <span className="trail">
-                    {hasUnsaved ? <span className="status warn">Unsaved</span> : null}
-                    {item.badgeCount && item.badgeCount > 0 ? (
-                      <span className="dot num">{item.badgeCount}</span>
-                    ) : null}
-                    <Icon name="chev" className="chev" />
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-        {leaveSheet}
       </>
     );
   }
@@ -2672,7 +2407,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             className="cell go"
             type="button"
             data-act="password"
-            onClick={() => {
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
               openerActRef.current = 'password';
               setChangePwOpen(true);
             }}
@@ -2693,7 +2429,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             className="cell go"
             type="button"
             data-act="key"
-            onClick={() => {
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
               openerActRef.current = 'key';
               setNewApiKeyOpen(true);
             }}
@@ -2810,8 +2547,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           </button>
         </div>
       </form>
-
-      {leaveSheet}
 
       <WorkerSheet
         open={workerIdx !== null}

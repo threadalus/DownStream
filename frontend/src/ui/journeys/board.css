@@ -5,7 +5,7 @@
   font-weight: 100 900;
   font-display: swap;
 }
-:is(.board-screen, .board-card, .board-button, .board-segments, .board-actions, .board-note, .board-dialog) {
+:is(.board-screen, .board-card, .board-button, .board-segments, .board-actions, .board-note, .board-dialog, .settings-panel) {
   font-family: BoardInter, sans-serif;
   --board-border: light-dark(#ebebeb, #404040);
   --board-card: light-dark(#f7f7f7, #171717);

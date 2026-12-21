@@ -120,10 +120,10 @@ def test_strict_csp_allows_ui_sse_terminal_ws_pwa_and_blocks_injections(downstre
     expect(page.locator(f"#log-{FAILED_RUN}")).to_contain_text("session expired")
 
     for route, heading in (
-        ("downloads/stats", "Stats"),
+        ("downloads/stats", "Statistics"),
         ("settings/quality", "Quality"),
         ("services", "Services"),
-        ("settings", "Settings"),
+        ("settings", "Display"),
     ):
         page.goto(f"{server.url}/#/{route}")
         expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
@@ -137,7 +137,7 @@ def test_strict_csp_allows_ui_sse_terminal_ws_pwa_and_blocks_injections(downstre
 
     # Exercise PushManager registration flow under strict CSP.
     page.goto(f"{server.url}/#/settings/notifications")
-    expect(page.get_by_role("heading", name="Notifications", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Notification delivery", exact=True)).to_be_visible()
     push_switch = page.get_by_role("region", name="This Device").get_by_role("switch", name="Notifications")
     expect(push_switch).not_to_be_checked()
     push_switch.click()

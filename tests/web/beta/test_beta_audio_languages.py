@@ -73,7 +73,7 @@ def test_8_audio_and_languages(downstream, tmp_path, screen):
     screen.goto(f"{server.url}/#/settings/downloads")
     ask_audio(1004, watched=True)
     screen.get_by_role("main").get_by_role("link", name=re.compile(r"^Audio\b")).click()
-    expect(screen.get_by_role("heading", name="Audio", exact=True)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Audio preferences", exact=True)).to_be_visible()
     box(screen, "Accepted").fill("en, fr")
     expect(on_screen(screen, "English, French", exact=True)).to_be_visible()  # the names follow what is typed
     box(screen, "Preferred").fill("fr")

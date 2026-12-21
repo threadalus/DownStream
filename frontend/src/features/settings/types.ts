@@ -251,17 +251,6 @@ export const LIBRARIES: readonly LibrarySpec[] = [
   },
 ];
 
-export const PARTS: ReadonlyArray<readonly [string, string]> = [
-  ['connections', 'Connections'],
-  ['downloads', 'Downloads'],
-  ['profiles', 'Download Profiles'],
-  ['automation', 'Automation'],
-  ['availability', 'Availability'],
-  ['maintenance', 'Maintenance'],
-  ['account', 'Account & Security'],
-  ['display', 'Display'],
-];
-
 export const PART_FIELDS: Record<SettingsPart, readonly string[]> = {
   connections: [
     'sonarr_url',

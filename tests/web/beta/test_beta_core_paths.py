@@ -177,7 +177,9 @@ def test_2_login_logout_and_an_expired_session(downstream, tmp_path, screen):
     expect(heading(screen, "Home")).to_be_visible()
     expect(screen.get_by_role("navigation", name="DownStream").get_by_role("link")).to_have_count(5)
     nav(screen, "Settings").click()
-    screen.get_by_role("main").get_by_role("link", name=re.compile(r"^Account\b")).click()
+    screen.get_by_role("navigation", name="Settings sections").get_by_role(
+        "link", name=re.compile(r"^Account\b")
+    ).click()
     screen.get_by_role("button", name="Sign Out", exact=True).click()
     screen.get_by_role("alertdialog", name="Sign out of this browser?").get_by_role(
         "button", name="Sign out", exact=True
@@ -185,6 +187,7 @@ def test_2_login_logout_and_an_expired_session(downstream, tmp_path, screen):
     expect(sign_in).to_be_visible()
     screen.get_by_label("Password").fill(PASSWORD)
     sign_in.click()
+    screen.get_by_role("button", name="Close settings").click()
     downloads = nav(screen, "Downloads")
     expect(downloads).to_have_attribute("href", "#/downloads")
     # Only Downloads asks for leftovers. Hold other calls so a background 401 cannot sign us out first.
@@ -349,26 +352,28 @@ def test_6_services(downstream, tmp_path, screen):
     server.log_in(screen)
     screen.goto(server.url)
     nav(screen, "Settings").click()
-    screen.get_by_role("main").get_by_role("link", name=re.compile(r"^Services\b")).click()
+    screen.get_by_role("navigation", name="Settings sections").get_by_role(
+        "link", name=re.compile(r"^Services\b")
+    ).click()
     expect(heading(screen, "Services")).to_be_visible()
     apple = screen.get_by_role("region", name=re.compile("ATVP|Apple TV"))
     apple.get_by_role("button", name="Add Cookies").click()
-    screen.get_by_role("dialog").get_by_label("Cookies").fill(
+    screen.locator("dialog.sheet[open]").get_by_label("Cookies").fill(
         ".tv.apple.com\tTRUE\t/\tTRUE\t2000000000\tsession\tbeta\n"
     )
-    screen.get_by_role("dialog").get_by_role("button", name="Save").click()
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Save").click()
     wait_until(lambda: list((tmp_path / "cookies").glob("*.txt")))
     apple.get_by_role("button", name=re.compile("Delete Cookies")).click()
     screen.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
     wait_until(lambda: not list((tmp_path / "cookies").glob("*.txt")))
     apple.get_by_role("button", name="Sign In").click()
-    screen.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT).fill("654321")
-    screen.get_by_role("dialog").get_by_role("button", name="Send").click()
+    screen.locator("dialog.sheet[open]").get_by_label(SIGN_IN_PROMPT).fill("654321")
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Send").click()
     wait_until(lambda: "654321" in server.downloader.answers, 15)
-    expect(screen.get_by_role("dialog")).to_be_hidden()  # signed in: the next Sign In starts a new session
+    expect(screen.locator("dialog.sheet[open]")).to_be_hidden()  # signed in: the next Sign In starts a new session
     apple.get_by_role("button", name="Sign In").click()
-    expect(screen.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
-    screen.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    expect(screen.locator("dialog.sheet[open]").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Cancel").click()
     wait_until(lambda: not server.downloader.sessions, 15)
     screen.get_by_role("button", name="Check All").click()  # POST /api/service-checks checks every service
     expect(apple.get_by_text("Passed")).to_be_visible(timeout=10_000)  # a check takes the server a few seconds
@@ -380,50 +385,52 @@ def test_7_settings(downstream, tmp_path, screen):
     server.log_in(screen)
     screen.goto(server.url)
     nav(screen, "Settings").click()  # from wherever a signed-in visit lands
-    expect(heading(screen, "Settings")).to_be_visible()
-    main = screen.get_by_role("main")
-    main.get_by_role("link", name=re.compile(r"^Connections\b")).click()  # the index's places (#196)
+    expect(heading(screen, "Display")).to_be_visible()
+    main = screen.get_by_role("navigation", name="Settings sections")
+    main.get_by_role("link", name=re.compile(r"^Connections\b")).click()
     sonarr = screen.get_by_role("region", name="Sonarr")
     sonarr.get_by_role("button", name="Test").click()
     expect(sonarr.get_by_text("Connected")).to_be_visible()
     sonarr.get_by_label("Downloads Folder").fill(MOVED_DOWNLOADS)
     screen.get_by_role("button", name="Save").click()
     wait_until(lambda: server.config()["settings"]["sonarr_downloads"] == MOVED_DOWNLOADS)
-    main.get_by_role("link", name="Settings", exact=True).click()
     main.get_by_role("link", name=re.compile(r"^Account\b")).click()
     screen.get_by_role("button", name="Password").click()
-    screen.get_by_role("dialog").get_by_label("Current Password").fill(PASSWORD)
-    screen.get_by_role("dialog").get_by_label("New Password").fill("a-new-beta-password")
-    screen.get_by_role("dialog").get_by_role("button", name="Save").click()
-    expect(screen.get_by_role("dialog")).to_be_hidden()  # saved, and the session renewed, before the next dialog
+    screen.locator("dialog.sheet[open]").get_by_label("Current Password").fill(PASSWORD)
+    screen.locator("dialog.sheet[open]").get_by_label("New Password").fill("a-new-beta-password")
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Save").click()
+    expect(
+        screen.locator("dialog.sheet[open]")
+    ).to_be_hidden()  # saved, and the session renewed, before the next dialog
     screen.get_by_role("button", name="New API Key").click()
-    screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
-    screen.get_by_role("dialog").get_by_role("button", name="Create").click()
-    expect(screen.get_by_role("dialog").get_by_role("textbox")).to_have_value(API_KEY)
-    screen.get_by_role("dialog").get_by_role("button", name="Done").click()
+    screen.locator("dialog.sheet[open]").get_by_label("Password").fill("a-new-beta-password")
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Create").click()
+    expect(screen.locator("dialog.sheet[open]").get_by_role("textbox")).to_have_value(API_KEY)
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Done").click()
     screen.get_by_role("button", name="Delete API Key").click()
     screen.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
     wait_until(lambda: "api_key" not in server.config()["auth"])
-    main.get_by_role("link", name="Settings", exact=True).click()
     main.get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
     screen.get_by_role("button", name="Download Backup").click()  # POST /api/backup asks for the password again
-    screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
+    screen.locator("dialog.sheet[open]").get_by_label("Password").fill("a-new-beta-password")
     with screen.expect_download() as backup:
-        screen.get_by_role("dialog").get_by_role("button", name="Download").click()
+        screen.locator("dialog.sheet[open]").get_by_role("button", name="Download").click()
     assert backup.value.suggested_filename.endswith(".yaml")
     assert save_config(screen, server.url, {"series:900001": None}).ok  # changed since the backup
     screen.get_by_role("button", name="Restore From Backup").click()
     with screen.expect_file_chooser() as chooser:
-        screen.get_by_role("dialog").get_by_role("button", name="Choose File").click()
+        screen.locator("dialog.sheet[open]").get_by_role("button", name="Choose File").click()
     chooser.value.set_files(backup.value.path())
-    screen.get_by_role("dialog").get_by_label("Password").fill("a-new-beta-password")
-    screen.get_by_role("dialog").get_by_role("button", name="Restore").click()
+    screen.locator("dialog.sheet[open]").get_by_label("Password").fill("a-new-beta-password")
+    screen.locator("dialog.sheet[open]").get_by_role("button", name="Restore").click()
     wait_until(lambda: 900001 in server.config()["series"])  # back, as the backup has it
     restored = connections(server)
     assert restored["sonarr_url"] == CONNECTIONS["sonarr_url"]
     assert restored["sonarr_api_key"] == CONNECTIONS["sonarr_api_key"]
     assert restored["sonarr_downloads"] == MOVED_DOWNLOADS
-    expect(screen.get_by_role("dialog")).to_be_hidden()  # closed once the restored settings show: a scan mid-fade fails
+    expect(
+        screen.locator("dialog.sheet[open]")
+    ).to_be_hidden()  # closed once the restored settings show: a scan mid-fade fails
     assert_accessible(screen)
 
 
@@ -451,8 +458,10 @@ def test_8_catch_up_and_stats(downstream, tmp_path, screen):
     screen.locator("main").evaluate("m => Promise.all(m.getAnimations().map(a => a.finished))")
     assert_accessible(screen)
     nav(screen, "Settings").click()
-    screen.get_by_role("main").get_by_role("link", name=re.compile(r"^Statistics\b")).click()
-    expect(heading(screen, "Stats")).to_be_visible()
+    screen.get_by_role("navigation", name="Settings sections").get_by_role(
+        "link", name=re.compile(r"^Statistics\b")
+    ).click()
+    expect(heading(screen, "Statistics")).to_be_visible()
     expect(screen.get_by_role("region", name="Last 30 Days")).to_contain_text("75%")
     expect(
         screen.get_by_role("region", name="By Service").get_by_role("row", name=re.compile(r"^Apple TV\+"))

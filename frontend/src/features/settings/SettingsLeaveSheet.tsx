@@ -6,17 +6,7 @@ import { Field, Sheet } from '../../ui/index';
 import type { SettingsStore } from './settingsStore';
 import type { SettingsDraft } from './types';
 
-export interface SettingsLeaveSheetProps {
-  store: SettingsStore;
-  onDiscard: () => void;
-  onRefuse: (message: string, fieldName: string) => void;
-}
-
-export function SettingsLeaveSheet({
-  store,
-  onDiscard,
-  onRefuse,
-}: SettingsLeaveSheetProps) {
+export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
   const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,16 +17,6 @@ export function SettingsLeaveSheet({
   const savingRef = useRef(false);
   const nextHrefRef = useRef<string | null>(null);
   const blockedByKeyboardRef = useRef(false);
-  const onDiscardRef = useRef(onDiscard);
-  const onRefuseRef = useRef(onRefuse);
-
-  useEffect(() => {
-    onDiscardRef.current = onDiscard;
-  }, [onDiscard]);
-
-  useEffect(() => {
-    onRefuseRef.current = onRefuse;
-  }, [onRefuse]);
 
   const blocker = useBlocker({
     shouldBlockFn: ({ next }) => {
@@ -92,7 +72,7 @@ export function SettingsLeaveSheet({
     setError(null);
     setPassword('');
     store.setDraft(null);
-    onDiscardRef.current();
+    store.getReader()?.discard();
     if (blocker.status === 'blocked') {
       if (blockedByKeyboardRef.current) {
         suppressNextViewTransition();
@@ -162,7 +142,13 @@ export function SettingsLeaveSheet({
       if (!(needsPassword && status === 403) && mineEra === store.getEra()) {
         const names = Object.keys(current.fields);
         const targetField = status === 400 && names.length === 1 ? (names[0] ?? '') : '';
-        onRefuseRef.current(err.message, targetField);
+        const reader = store.getReader();
+        const draft = store.getDraft();
+        if (reader) {
+          reader.refuse(err.message, targetField);
+        } else if (draft) {
+          store.setDraft({ ...draft, fieldErrors: [[targetField, err.message]] });
+        }
       }
 
       setError(err.message);

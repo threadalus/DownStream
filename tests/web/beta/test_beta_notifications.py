@@ -148,7 +148,7 @@ def test_destinations_are_edited_and_tested_while_the_page_sees_them_masked(down
     server.log_in(screen)
     screen.goto(f"{server.url}/#/settings/automation")
     screen.get_by_role("link", name="Notifications").click()
-    expect(screen.get_by_role("heading", name="Notifications", level=1)).to_be_visible()
+    expect(screen.get_by_role("heading", name="Notification delivery", level=1)).to_be_visible()
     destinations = screen.get_by_role("region", name="Destinations")
     expect(on_screen(destinations, "tgram://•••")).to_be_visible()
     assert "secret-token" not in screen.content()
@@ -186,7 +186,7 @@ def test_destinations_are_edited_and_tested_while_the_page_sees_them_masked(down
     screen.get_by_role("alertdialog", name="Remove Destination?").get_by_role("button", name="Remove").click()
     wait_until(lambda: saved()["targets"] == [{"url": TELEGRAM, "levels": ["warning", "error"]}])
     assert "•••" not in (server.data / "config.yaml").read_text()  # never saved masked
-    expect(screen.get_by_role("dialog")).to_be_hidden()
+    expect(sheet).to_be_hidden()
     assert_accessible(screen)
 
 
@@ -257,7 +257,7 @@ def test_omitted_target_levels_and_numeric_quiet_hours_render_without_clearing(d
     target_btn = destinations.get_by_role("button", name=re.compile(r"^tgram:"))
     expect(target_btn).to_contain_text("All")
     target_btn.click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.get_by_role("dialog", name="Destination")
     for label in ("Downloaded", "Warnings", "Failures"):
         expect(sheet.get_by_role("switch", name=label)).to_be_checked()
     sheet.get_by_role("button", name="Cancel").click()

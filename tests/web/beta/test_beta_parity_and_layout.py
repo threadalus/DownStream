@@ -662,7 +662,7 @@ def test_text_at_150_percent_fits_375px_on_every_tab(downstream, tmp_path, page:
     )  # the text size setting, not zoom: the screen stays 375px
     for name in ["Home", "Library", "Schedule", "Downloads", "Settings"]:
         page.get_by_role("navigation", name="DownStream").get_by_role("link", name=re.compile(rf"^{name}\b")).click()
-        expect(page.get_by_role("heading", name=name, level=1)).to_be_visible()
+        expect(page.get_by_role("heading", name="Display" if name == "Settings" else name, level=1)).to_be_visible()
         expect(page.locator("main .sk")).to_have_count(0)
         assert page.evaluate(SPILLS) == [], name
         assert page.locator(".scroll").evaluate("el => el.scrollWidth <= el.clientWidth"), name
@@ -926,6 +926,9 @@ def test_global_sync_and_direct_download_triggers(downstream, tmp_path, screen: 
     # Global Sync now accessible via Notification Bell on Home, Library, Schedule, Services, Settings
     for route_hash in ("#/", "#/series", "#/schedule", "#/services", "#/settings"):
         page.goto(f"{server.url}/{route_hash}")
+        if route_hash in ("#/services", "#/settings"):
+            page.get_by_role("button", name="Close settings").click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_hidden()
         page.locator("[data-bell-trigger]").click()
         bell = page.locator("dialog.bell-panel[open]")
         expect(bell).to_be_visible()

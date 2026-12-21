@@ -13,6 +13,8 @@ export interface ActiveDraftReader {
   read: () => (SettingsDraft & {
     save?: (extra?: Record<string, unknown>) => Promise<void>;
   }) | null;
+  discard: () => void;
+  refuse: (message: string, targetField: string) => void;
   take: (failed: SettingsDraft) => void;
   drop: () => Promise<void> | void;
 }
@@ -128,6 +130,7 @@ export class SettingsStore {
 
   setWarmCache(next: SettingsWarmCache | null): void {
     this.warmCache = next;
+    this.notify();
   }
 
   getDraft(): SettingsDraft | null {

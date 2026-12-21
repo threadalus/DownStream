@@ -665,7 +665,7 @@ export function NotificationsScreen() {
       {backNav}
       <div className="titlebar">
         <h1 className="large" id="view-h" tabIndex={-1}>
-          Notifications
+          Notification delivery
         </h1>
       </div>
     </>

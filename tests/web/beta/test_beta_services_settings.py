@@ -64,14 +64,16 @@ def test_services_without_a_managed_series_can_be_connected(downstream, tmp_path
     assert not checks
     assert_accessible(page)
     available.get_by_role("region", name="Disney+").get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     expect(sheet.get_by_label(SIGN_IN_PROMPT)).to_be_visible()  # no series needed to sign in
     sheet.get_by_role("button", name="Cancel").click()
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
     available.get_by_role("region", name="Apple TV+").get_by_role("button", name="Add Cookies").click()
-    page.get_by_role("dialog").get_by_label("Cookies").fill(".tv.apple.com\tTRUE\t/\tTRUE\t2000000000\tsession\tbeta\n")
-    page.get_by_role("dialog").get_by_role("button", name="Save").click()
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.locator("dialog.sheet[open]").get_by_label("Cookies").fill(
+        ".tv.apple.com\tTRUE\t/\tTRUE\t2000000000\tsession\tbeta\n"
+    )
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save").click()
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
     expect(connected.get_by_role("region", name="Apple TV+")).to_be_visible()  # its cookies saved, it moves
     expect(connected.get_by_role("region", name="Apple TV+")).to_contain_text("Connected")
     expect(connected.get_by_role("region", name="Apple TV+")).not_to_contain_text("Not Checked")
@@ -106,7 +108,7 @@ def test_backend_service_key_and_unconnected_statuses(downstream, tmp_path, page
     expect(available.get_by_role("region", name="Disney+ (alt)")).to_contain_text("Needs Sign-In")
     expect(available.get_by_role("region", name="Apple TV+")).to_contain_text("No sign-in needed")
     available.get_by_role("region", name="Disney+ (alt)").get_by_role("button", name="Sign In").click()
-    expect(page.get_by_role("dialog")).to_contain_text("Sign in to Disney+ on the alt worker")
+    expect(page.locator("dialog.sheet[open]")).to_contain_text("Sign in to Disney+ on the alt worker")
     assert not auth_calls  # the server refuses a backend's sign-in: none is sent
 
 
@@ -129,7 +131,7 @@ def test_a_sign_in_asked_by_address_explains_that_backend_once(downstream, tmp_p
         downstream, tmp_path, page, "services?signin=DSNP&return=%23%2Fseries", {**configured(tmp_path), "series": {}}
     )
     # the backend that needs it, not the first key: a worker's, so said where to sign in, not started here
-    expect(page.get_by_role("dialog")).to_contain_text("Sign in to Disney+ on the alt worker")
+    expect(page.locator("dialog.sheet[open]")).to_contain_text("Sign in to Disney+ on the alt worker")
     assert not starts
     expect(page).to_have_url(re.compile(r"#/services$"))  # asked once: a reload does not ask again
     expect(page.get_by_role("navigation").get_by_role("link", name="Settings").first).to_have_attribute(
@@ -153,11 +155,11 @@ def test_a_refused_cookie_file_keeps_the_sheet_open_with_the_reason(downstream, 
     pasted = "NetflixId=v%3D3%26ct%3DBgjHlOvc"
     visit(downstream, tmp_path, page, "services")
     page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Add Cookies").click()
-    page.get_by_role("dialog").get_by_label("Cookies").fill(pasted)
-    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    page.locator("dialog.sheet[open]").get_by_label("Cookies").fill(pasted)
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save").click()
     expect(
         on_screen(
-            page.get_by_role("dialog"),
+            page.locator("dialog.sheet[open]"),
             said(page, "/api/cookies", {"service": "ATVP", "profile": "", "text": pasted}),
         )
     ).to_be_visible()
@@ -206,7 +208,7 @@ def test_a_sign_in_waiting_on_a_device_shows_its_link_and_code(downstream, tmp_p
     apple = page.get_by_role("region", name="Apple TV+")
     expect(apple.get_by_text("Sign-in waiting for you")).to_be_visible()
     apple.get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     expect(sheet.get_by_role("link", name="www.stan.com.au/activate")).to_have_attribute(
         "href", "https://www.stan.com.au/activate"
     )
@@ -295,7 +297,7 @@ def test_an_encrypted_backup_asks_for_its_passphrase(downstream, tmp_path, page:
     sealed = tmp_path / "downstream.yaml.enc"
     sealed.write_text(offsite.encrypt(backup["text"], "a-beta-passphrase"))
     page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     expect(sheet.get_by_role("button", name="Restore")).to_have_attribute("aria-disabled", "true")  # no file yet
     with page.expect_file_chooser() as chooser:
         sheet.get_by_role("button", name="Choose File").click()
@@ -314,7 +316,7 @@ def test_an_approval_in_downloaders_own_words_shows_every_line(downstream, tmp_p
     waiting_on(page, "Sign in to Stan on your TV\nGo to stan.com.au/activate and enter 7KQ2-X9")
     server = visit(downstream, tmp_path, page, "services")
     page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     expect(on_screen(sheet, "Sign in to Stan on your TV")).to_be_visible()
     expect(on_screen(sheet, "Go to stan.com.au/activate and enter 7KQ2-X9")).to_be_visible()
     expect(sheet.get_by_role("button", name="Copy Code")).to_have_count(0)
@@ -366,14 +368,16 @@ def test_an_edit_made_while_saving_is_still_to_save(downstream, tmp_path, page: 
     expect(save).to_be_disabled()
 
 
+def settings_rail(page: Page):
+    return page.get_by_role("navigation", name="Settings sections")
+
+
 def elsewhere_in_settings(page: Page):
     """Settings left for another of its places, then Connections open again: no leave prompt within Settings."""
-    main = page.get_by_role("main")
-    main.get_by_role("link", name="Settings", exact=True).click()
-    main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b")).click()
     expect(page.get_by_role("heading", name="Automation", exact=True)).to_be_visible()
-    main.get_by_role("link", name="Settings", exact=True).click()
-    main.get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
 
 
 def sign_out_from_account(page: Page):
@@ -406,30 +410,30 @@ def test_a_draft_outlives_a_visit_to_another_settings_screen(downstream, tmp_pat
 
 
 def test_leaving_settings_with_edits_not_yet_saved_asks_first(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/connections")
+    server = visit(downstream, tmp_path, page, "series")
+    settings_place(page, "Connections")
     cache = page.get_by_role("region", name="Downloader").get_by_label("Cache Folder")
     unloading = "() => !dispatchEvent(new Event('beforeunload', { cancelable: true }))"  # true: the browser asks first
     assert not page.evaluate(unloading)
     cache.fill("/srv/cache-1")
     assert page.evaluate(unloading)
-    library = page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b"))
-    sheet = page.get_by_role("dialog")
-    library.click()
+    sheet = page.locator("dialog.sheet[open]")
+    page.get_by_role("button", name="Close settings").click()
     sheet.get_by_role("button", name="Continue Editing").click()
     expect(sheet).to_have_count(0)
     expect(page).to_have_url(re.compile(r"#/settings/connections$"))
     expect(cache).to_have_value("/srv/cache-1")
-    library.click()
+    page.get_by_role("button", name="Close settings").click()
     sheet.get_by_role("button", name="Discard Changes").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     assert not page.evaluate(unloading)
     page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     expect(cache).to_have_value("")
     cache.fill("/srv/cache-2")
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()  # within Settings: nothing asked
-    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
-    library.click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()  # within Settings: nothing asked
+    expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
+    page.get_by_role("button", name="Close settings").click()
     sheet.get_by_role("button", name="Save Changes").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     assert server.config()["settings"]["cache_dir"] == "/srv/cache-2"
@@ -494,7 +498,7 @@ def test_a_save_refused_after_settings_was_left_comes_back_as_a_draft(downstream
     cache.fill("/srv/cache-1")
     page.get_by_role("button", name="Save").click()
     sent = held_one(page, held)
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.evaluate("location.hash = '#/series'")
     expect(
         page.get_by_role("heading", name="Library", exact=True)
     ).to_be_visible()  # left at once: a save on its way is not asked about
@@ -502,8 +506,8 @@ def test_a_save_refused_after_settings_was_left_comes_back_as_a_draft(downstream
     sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
     wait_until(lambda: page.evaluate(UNLOADING))  # refused: still to save
     page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
-    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     expect(cache).to_have_value("/srv/cache-1")
     expect(on_screen(page, "DownStream is restarting")).to_be_visible()
     page.get_by_role("button", name="Save").click()
@@ -518,8 +522,8 @@ def test_an_edit_undone_while_saving_is_asked_about_on_leaving(downstream, tmp_p
     page.get_by_role("button", name="Save").click()
     sent = held_one(page, held)
     cache.fill("")  # back to what is saved, while the save that sets it is on its way
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
-    sheet = page.get_by_role("dialog")
+    page.evaluate("location.hash = '#/series'")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_role("button", name="Save Changes").click()  # waits for the save on its way, then saves over it
     sent.continue_()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
@@ -531,11 +535,11 @@ def test_a_draft_typed_over_a_value_changed_elsewhere_says_so(downstream, tmp_pa
     downloader = page.get_by_role("region", name="Downloader")
     cache = downloader.get_by_label("Cache Folder")
     cache.fill("/srv/cache-1")
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))).to_contain_text("Unsaved")
     settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
     assert save_config(page, server.url, {"settings": {**settings, "cache_dir": "/srv/elsewhere"}}).ok  # another tab
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     expect(cache).to_have_value("/srv/cache-1")
     expect(on_screen(downloader, "Changed elsewhere since you typed this")).to_be_visible()
     expect(cache).to_have_attribute("aria-invalid", "true")
@@ -545,17 +549,17 @@ def test_a_leave_prompt_save_on_its_way_is_answered_before_another_prompt(downst
     held = hold_saves(page)
     server = visit(downstream, tmp_path, page, "settings/connections")
     page.get_by_role("region", name="Downloader").get_by_label("Cache Folder").fill("/srv/cache-1")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
-    page.get_by_role("dialog").get_by_role("button", name="Save Changes").click()
+    page.evaluate("location.hash = '#/series'")
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save Changes").click()
     sent = held_one(page, held)
     page.evaluate(
         "location.hash = '#/downloads'"
     )  # a second place asked for while the first prompt's save is on its way
     page.wait_for_timeout(200)
-    expect(page.get_by_role("dialog")).to_have_count(1)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(1)
     sent.continue_()
     expect(page.get_by_role("heading", name="Downloads", exact=True)).to_be_visible()
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
     assert server.config()["settings"]["cache_dir"] == "/srv/cache-1"
     assert not page.evaluate(UNLOADING)
 
@@ -583,8 +587,8 @@ def test_service_routing_and_worker_saves_keep_the_draft(downstream, tmp_path, p
     expect(route).to_have_value("eu-worker")
     elsewhere_in_settings(page)
     expect(route).to_have_value("eu-worker")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
-    page.get_by_role("dialog").get_by_role("button", name="Save Changes").click()
+    page.evaluate("location.hash = '#/series'")
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save Changes").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     assert server.config()["service_defaults"]["ATVP"]["worker"] == "eu-worker"
     assert server.config()["settings"]["cache_dir"] == "/srv/cache-1"
@@ -616,8 +620,8 @@ def test_a_save_refused_once_settings_is_open_again_comes_back_into_its_form(dow
 def test_a_save_refused_after_signing_out_is_not_kept(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/connections")
     cache, sent = saving_then_back(page)
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Account\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Account\b")).click()
     sign_out_from_account(page)
     expect(page.get_by_role("button", name="Sign In")).to_be_visible()
     sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
@@ -625,8 +629,8 @@ def test_a_save_refused_after_signing_out_is_not_kept(downstream, tmp_path, page
     assert not page.evaluate(UNLOADING)
     page.get_by_label("Password").fill(PASSWORD)
     page.get_by_role("button", name="Sign In").click()
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     expect(cache).to_have_value("")
     expect(page.get_by_role("button", name="Save")).to_be_disabled()
 
@@ -639,40 +643,46 @@ def test_places_change_after_a_leave_prompt_save_found_the_session_over(downstre
         re.compile(r"/api/ui/config$"),
         lambda route: route.fulfill(status=401) if route.request.method == "PUT" else route.fallback(),
     )
-    library = page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b"))
-    library.click()
-    page.get_by_role("dialog").get_by_role("button", name="Save Changes").click()
+    page.evaluate("location.hash = '#/series'")
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save Changes").click()
     expect(page.get_by_role("button", name="Sign In")).to_be_visible()
     page.unroute(re.compile(r"/api/ui/config$"))
     page.get_by_label("Password").fill(PASSWORD)
     page.get_by_role("button", name="Sign In").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     expect(cache).to_have_value("")
-    library.click()
+    page.evaluate("location.hash = '#/series'")
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
 
 
-def test_series_settings_saved_draws_the_series_again_once_settings_was_visited(downstream, tmp_path, page: Page):
+DRAWN_BEFORE = "document.querySelector('main').dataset.before = ''"  # a mark the screen loses when drawn again
+
+
+def test_series_settings_show_the_saved_time_once_settings_was_visited(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/connections")
     expect(page.get_by_role("region", name="Downloader").get_by_label("Cache Folder")).to_be_visible()
     page.evaluate("location.hash = '#/series/900001'")
     services = page.get_by_role("region", name="Available Services")
     expect(services).to_contain_text("Not Checked Yet")
     series_action(page, "Series Settings").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
     schedule = sheet.get_by_text("Release Schedule", exact=True)
     release_time = sheet.get_by_label("Release Time", exact=True)
     schedule.click()
     release_time.fill("23:30")
+    page.evaluate(DRAWN_BEFORE)
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).to_have_count(0)
     expect(services).to_contain_text("Season 1 · 1080p")
+    expect(page.locator("main[data-before]")).to_be_visible()
     assert server.config()["series"][900001]["release_time"] == "23:30"
     series_action(page, "Series Settings").click()
     schedule.click()
     expect(release_time).to_have_value("23:30")
+    page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
 
 
 def test_back_to_settings_before_the_next_screen_is_drawn_draws_settings_again(downstream, tmp_path, page: Page):
@@ -683,15 +693,15 @@ def test_back_to_settings_before_the_next_screen_is_drawn_draws_settings_again(d
     page.evaluate(
         "() => { document.startViewTransition = update => { if (window.late) window.late = false; else update(); }; }"
     )
-    page.evaluate("window.late = true; document.querySelector('main').dataset.before = ''")
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    page.evaluate(f"window.late = true; {DRAWN_BEFORE}")
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
     page.wait_for_function("() => !window.late")
     page.evaluate("history.back()")
     expect(page.locator("main[data-before]")).to_have_count(0)
     expect(cache).to_have_value("/srv/cache-1")
     cache.fill("/srv/cache-2")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
-    page.get_by_role("dialog").get_by_role("button", name="Save Changes").click()
+    page.evaluate("location.hash = '#/series'")
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save Changes").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     assert server.config()["settings"]["cache_dir"] == "/srv/cache-2"
 
@@ -703,7 +713,7 @@ def test_a_worker_renamed_or_removed_takes_its_routing_choice_with_it(downstream
     ]
     server = visit(downstream, tmp_path, page, "settings/connections", config)
     route = page.get_by_role("region", name="Service Routing").get_by_label("Apple TV+")
-    workers, sheet = page.get_by_role("region", name="Workers"), page.get_by_role("dialog")
+    workers, sheet = page.get_by_role("region", name="Workers"), page.locator("dialog.sheet[open]")
     route.select_option("eu-worker")
     workers.get_by_role("button", name=re.compile("eu-worker")).click()
     sheet.get_by_label("Name").fill("de-worker")
@@ -823,7 +833,7 @@ def test_a_test_answered_after_settings_was_left_stays_quiet(downstream, tmp_pat
     page.route(re.compile(r"/api/sonarr/test$"), lambda route: held.append(route))
     visit(downstream, tmp_path, page, "settings/connections")
     page.get_by_role("region", name="Sonarr").get_by_role("button", name="Test Sonarr").click()
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.evaluate("location.hash = '#/series'")
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     held[0].fulfill(status=502, content_type="text/plain", body="Sonarr is restarting")
     page.wait_for_timeout(300)
@@ -852,7 +862,7 @@ def test_a_save_answered_after_settings_was_left_stays_quiet(downstream, tmp_pat
     page.get_by_role("button", name="Save").click()
     while not held:
         page.wait_for_timeout(20)
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.evaluate("location.hash = '#/series'")
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     if answer:
         held[0].fulfill(**answer)
@@ -863,13 +873,13 @@ def test_a_save_answered_after_settings_was_left_stays_quiet(downstream, tmp_pat
 
 
 def test_the_heading_keeps_focus_once_its_screen_has_loaded(downstream, tmp_path, page: Page):
-    visit(downstream, tmp_path, page, "settings")
-    index = page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))
-    expect(index).to_be_visible()
+    visit(downstream, tmp_path, page, "downloads")
+    index = settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))
+    expect(page.get_by_role("heading", name="Downloads", exact=True)).to_be_visible()
     for link, loaded in (("Library", page.locator("article").first), ("Settings", index)):
         page.get_by_role("navigation").get_by_role("link", name=re.compile(rf"^{link}\b")).click()
         expect(loaded).to_be_visible()
-        expect(page.get_by_role("heading", name=link, exact=True)).to_be_focused()
+        expect(page.get_by_role("heading", name="Display" if link == "Settings" else link, exact=True)).to_be_focused()
 
 
 def test_a_key_of_spaces_is_not_shown_as_saved(downstream, tmp_path, page: Page):
@@ -887,7 +897,7 @@ def test_a_key_of_spaces_is_not_shown_as_saved(downstream, tmp_path, page: Page)
 
 def test_a_password_sheet_waits_for_its_password(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/account")
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     for part, row, action, fields in (
         ("account", "^Password", "Save", ("Current Password", "New Password")),
         ("account", "^New API Key", "Create", ("Password",)),
@@ -913,7 +923,7 @@ def test_a_changed_account_shows_before_the_session_is_read_again(downstream, tm
         lambda route: route.fulfill(status=503, content_type="text/plain", body="DownStream is restarting"),
     )
     page.get_by_role("button", name="New API Key").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label("Password").fill(PASSWORD)
     sheet.get_by_role("button", name="Create").click()
     expect(sheet.get_by_role("textbox")).to_have_value(API_KEY)  # the key, shown once, whatever follows
@@ -935,7 +945,7 @@ def test_a_changed_account_shows_before_the_session_is_read_again(downstream, tm
 
 def test_account_changes_are_heard_and_focus_returns(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/account")
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     page.get_by_role("button", name=re.compile("^Password")).click()
     sheet.get_by_label("Current Password").fill(PASSWORD)
     sheet.get_by_label("New Password").fill("a-new-beta-password")
@@ -950,7 +960,7 @@ def test_account_changes_are_heard_and_focus_returns(downstream, tmp_path, page:
     page.get_by_role("button", name="Delete API Key").click()
     page.get_by_role("alertdialog").get_by_role("button", name="Delete").click()
     expect(live(page)).to_have_text("API key deleted")
-    expect(page.get_by_role("heading", name="Account & Security")).to_be_focused()  # its row is gone
+    expect(page.get_by_role("heading", name="Account", level=1)).to_be_focused()  # its row is gone
 
 
 def test_signing_out_other_devices_keeps_this_one(downstream, tmp_path, page: Page, new_context):
@@ -972,28 +982,27 @@ def test_signing_out_other_devices_keeps_this_one(downstream, tmp_path, page: Pa
     other.close()
 
 
-def test_the_index_sums_up_each_place_and_keeps_what_was_typed(downstream, tmp_path, page: Page):
+def test_the_rail_describes_each_place_and_keeps_what_was_typed(downstream, tmp_path, page: Page):
     page.set_viewport_size({"width": 375, "height": 812})
     server = visit(downstream, tmp_path, page, "settings")
-    main = page.get_by_role("main")
-    place = lambda name: main.get_by_role("link", name=re.compile(rf"^{name}\b"))
-    expect(place("Connections")).to_contain_text(
+    place = lambda name: settings_rail(page).get_by_role("link", name=re.compile(rf"^{name}\b"))
+    expect(place("Connections")).to_have_accessible_description(
         re.compile(r"Sonarr (Connected|Not Connected|Not Checked) · Downloader ")
     )
-    expect(place("Automation")).to_contain_text(re.compile(r"Sync Every \d+ Hours?"))
-    expect(place("Maintenance")).to_contain_text("Automatic Backups")
+    expect(place("Automation")).to_have_accessible_description(re.compile(r"Sync Every \d+ Hours?"))
+    expect(place("Maintenance")).to_have_accessible_description(re.compile("Automatic Backups"))
     for hub_item in ("Account", "Devices", "Languages", "Services", "Statistics"):
         expect(place(hub_item)).to_be_visible()
     place("Automation").click()
     page.get_by_label("Late Warning (hours)").fill("37")
-    main.get_by_role("link", name="Settings", exact=True).click()  # left unsaved
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()  # left unsaved
     expect(place("Automation")).to_contain_text("Unsaved")
     expect(place("Connections")).not_to_contain_text("Unsaved")
     place("Automation").click()
     expect(page.get_by_label("Late Warning (hours)")).to_have_value("37")  # put back
     page.get_by_role("button", name="Save").click()
     wait_until(lambda: server.config()["settings"].get("late_warning_hours") == 37)
-    main.get_by_role("link", name="Settings", exact=True).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
     expect(place("Automation")).not_to_contain_text("Unsaved")
     page.wait_for_function(SETTLED)
     assert_accessible(page)
@@ -1003,14 +1012,14 @@ def test_signing_out_forgets_what_was_typed_and_not_saved(downstream, tmp_path, 
     visit(downstream, tmp_path, page, "settings/connections")
     main = page.get_by_role("main")
     main.get_by_label("Sonarr API Key").fill("typed-by-the-last-user")
-    main.get_by_role("link", name="Settings", exact=True).click()
-    connections = main.get_by_role("link", name=re.compile(r"^Connections\b"))
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    connections = settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))
     expect(connections).to_contain_text("Unsaved")
-    main.get_by_role("link", name=re.compile(r"^Account\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Account\b")).click()
     sign_out_from_account(page)
     page.get_by_label("Password").fill(PASSWORD)
     page.get_by_role("button", name="Sign in", exact=True).click()
-    main.get_by_role("link", name="Settings", exact=True).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
     expect(connections).not_to_contain_text("Unsaved")
     connections.click()
     expect(main.get_by_label("Sonarr API Key")).to_have_value("")
@@ -1044,13 +1053,14 @@ def test_a_save_answered_after_leaving_leaves_nothing_unsaved(downstream, tmp_pa
     page.get_by_role("button", name="Save").click()
     while not held:
         page.wait_for_timeout(20)
-    main.get_by_role("link", name="Settings", exact=True).click()  # left while the save is on its way
-    connections = main.get_by_role("link", name=re.compile(r"^Connections\b"))
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()  # left while the save is on its way
+    connections = settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))
     expect(connections).to_be_visible()
     expect(connections).not_to_contain_text("Unsaved")  # a save on its way counts as made (#145)
     held[0].continue_()
     wait_until(lambda: server.config()["settings"].get("cache_dir") == "/srv/cache-1")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.evaluate("location.hash = '#/series'")
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
     expect(connections).not_to_contain_text("Unsaved")
     connections.click()
@@ -1070,11 +1080,11 @@ def test_a_key_saved_after_leaving_downloads_leaves_nothing_unsaved(downstream, 
     page.get_by_role("button", name="Save").click()
     while not held:
         page.wait_for_timeout(20)
-    main.get_by_role("link", name="Settings", exact=True).click()  # left while the key is on its way
-    expect(main.get_by_role("link", name=re.compile(r"^Connections\b"))).to_be_visible()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()  # left while the key is on its way
+    expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))).to_be_visible()
     held[0].continue_()
     wait_until(lambda: server.config()["settings"].get("tmdb_api_key") == "a-new-tmdb-key")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()  # no leave prompt
+    page.evaluate("location.hash = '#/series'")  # no leave prompt
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     page.goto(f"{server.url}/#/settings/downloads")
     expect(main.get_by_label("TMDB API Key")).to_have_value("")  # saved: the key is not typed back in
@@ -1089,10 +1099,10 @@ def test_a_restore_answered_after_going_back_leaves_no_draft(downstream, tmp_pat
     (tmp_path / "plain.yaml").write_text(text)
     main = page.get_by_role("main")
     main.get_by_label("Cache Folder").fill("/srv/cache-before-restore")
-    main.get_by_role("link", name="Settings", exact=True).click()
-    main.get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
     page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     with page.expect_file_chooser() as chooser:
         sheet.get_by_role("button", name="Choose File").click()
     chooser.value.set_files(tmp_path / "plain.yaml")
@@ -1102,7 +1112,7 @@ def test_a_restore_answered_after_going_back_leaves_no_draft(downstream, tmp_pat
     while not held:
         page.wait_for_timeout(20)
     page.go_back()  # Back to the index while the restore is on its way
-    connections = main.get_by_role("link", name=re.compile(r"^Connections\b"))
+    connections = settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))
     expect(connections).to_contain_text("Unsaved")
     held[0].continue_()
     expect(connections).not_to_contain_text("Unsaved")  # typed over the config the backup replaced
@@ -1115,10 +1125,10 @@ def test_a_kept_draft_says_what_was_changed_elsewhere_before_it_is_saved(downstr
     server = visit(downstream, tmp_path, page, "settings/automation")
     main = page.get_by_role("main")
     main.get_by_label("Late Warning (hours)").fill("37")
-    main.get_by_role("link", name="Settings", exact=True).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
     settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
     assert save_config(page, server.url, {"settings": {**settings, "late_warning_hours": 50}}).ok  # another tab
-    main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b")).click()
     late = main.get_by_label("Late Warning (hours)")
     expect(late).to_have_value("37")
     expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible()  # not put over it unseen
@@ -1132,20 +1142,20 @@ def test_a_kept_draft_keeps_what_it_was_typed_over_through_another_place(downstr
     server = visit(downstream, tmp_path, page, "settings/automation")
     main = page.get_by_role("main")
     main.get_by_label("Late Warning (hours)").fill("37")
-    main.get_by_role("link", name="Settings", exact=True).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
     settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
     assert save_config(page, server.url, {"settings": {**settings, "late_warning_hours": 50}}).ok  # another tab
-    main.get_by_role("link", name=re.compile(r"^Maintenance\b")).click()  # loaded after that change
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b")).click()  # loaded after that change
     main.get_by_label("History Days").fill("45")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
-    dialog = page.get_by_role("dialog")
+    page.evaluate("location.hash = '#/series'")
+    dialog = page.locator("dialog.sheet[open]")
     with page.expect_response(lambda r: r.url.endswith("/api/ui/config") and r.request.method == "PUT") as answer:
         dialog.get_by_role("button", name="Save Changes").click()
     assert answer.value.status == 409  # refused, not put over the other tab's change
     assert server.config()["settings"]["late_warning_hours"] == 50
     dialog.get_by_role("button", name="Continue Editing").click()
-    main.get_by_role("link", name="Settings", exact=True).click()
-    main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b")).click()
     expect(main.get_by_label("Late Warning (hours)")).to_have_value("37")
     expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible()
 
@@ -1172,7 +1182,7 @@ def test_restoring_another_file_starts_afresh(downstream, tmp_path, page: Page):
     (tmp_path / "sealed.yaml.enc").write_text(offsite.encrypt(text, "a-beta-passphrase"))
     (tmp_path / "plain.yaml").write_text(text)
     page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     page.wait_for_function(
         "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
     )  # opened
@@ -1210,7 +1220,7 @@ def test_the_same_file_chosen_again_is_read_again(downstream, tmp_path, page: Pa
         page.request.post(f"{server.url}/api/backup", headers=HEADERS, data={"password": PASSWORD}).json()["text"]
     )
     page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     page.evaluate(
         "() => { File.prototype.text = () => Promise.reject(new DOMException('gone', 'NotReadableError')); }"
     )  # on a drive not mounted yet
@@ -1230,7 +1240,7 @@ def test_a_slow_file_does_not_take_the_place_of_the_one_chosen_after_it(downstre
     (tmp_path / "slow.yaml").write_text("an: older backup\n")
     (tmp_path / "plain.yaml").write_text(text)
     page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     page.evaluate("""() => { const read = File.prototype.text; window.slow = [];  // slow.yaml is on a drive that stalls
       File.prototype.text = function () { return this.name === 'slow.yaml' ? new Promise(go => window.slow.push(go)).then(() => read.call(this)) : read.call(this); }; }""")
     for name in ("slow.yaml", "plain.yaml"):
@@ -1280,7 +1290,7 @@ def test_services_show_while_the_cookies_folder_is_unseen(downstream, tmp_path, 
     expect(page.get_by_role("button", name="Check All")).not_to_have_attribute("aria-disabled", "true")
     apple.get_by_role("button", name="Add Cookies").click()
     unseen = page.request.get(f"{server.url}/api/cookies").json()["error"]
-    expect(on_screen(page.get_by_role("dialog"), unseen)).to_be_visible()
+    expect(on_screen(page.locator("dialog.sheet[open]"), unseen)).to_be_visible()
 
 
 def test_a_cookie_file_that_cannot_be_read_is_shown_as_such(downstream, tmp_path, page: Page):
@@ -1369,7 +1379,7 @@ def test_a_sign_in_that_fails_says_why(downstream, tmp_path, page: Page):
     )
     apple = page.get_by_role("region", name="Apple TV+")
     apple.get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("000000")
     sheet.get_by_role("button", name="Send").click()
     expect(sheet.get_by_role("alert")).to_have_text("Authentication rejected", timeout=5_000)  # the server's reason
@@ -1396,7 +1406,7 @@ def test_a_sign_in_that_fails_says_why_on_a_poll_that_crossed_the_answer(downstr
         },
     )
     page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("000000")
     held.append(None)  # the next poll is asked before the answer and answered after it
     for _ in range(50):
@@ -1417,7 +1427,7 @@ def test_a_sign_in_that_goes_on_after_an_answer_can_still_be_cancelled(downstrea
     )  # accepted: now it signs in
     apple = page.get_by_role("region", name="Apple TV+")
     apple.get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("000000")
     sheet.get_by_role("button", name="Send").click()
     expect(on_screen(sheet, "Signing in")).to_be_visible(timeout=5_000)
@@ -1439,7 +1449,7 @@ def test_the_same_question_again_can_be_answered_again_or_cancelled(downstream, 
     )  # a wrong code
     apple = page.get_by_role("region", name="Apple TV+")
     apple.get_by_role("button", name="Sign In").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("000000")
     sheet.get_by_role("button", name="Send").click()
     wait_until(lambda: server.downloader.answers == ["000000"])
@@ -1457,7 +1467,7 @@ def test_one_sign_in_at_a_time(downstream, tmp_path, page: Page):
     expect(disney).not_to_have_attribute("aria-disabled", "true")
     page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
     expect(disney).to_have_attribute("aria-disabled", "true")
-    page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Cancel").click()
     wait_until(lambda: not server.downloader.sessions, 15)
     expect(disney).not_to_have_attribute("aria-disabled", "true")
 
@@ -1490,12 +1500,12 @@ def test_a_redraw_keeps_focus_on_the_screen_and_leaves_it_elsewhere(downstream, 
     )
     visit(downstream, tmp_path, page, "services")
     add = page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Add Cookies")
-    library = page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).first
+    rail_link = settings_rail(page).get_by_role("link", name="Account")
     expect(add).to_be_visible()  # loaded, with no check running
     # a button the redraw takes away leaves focus on the heading; a link outside the screen keeps it
     for focused, kept in (
         (add, page.get_by_role("heading", name="Services", exact=True)),
-        (library, library),
+        (rail_link, rail_link),
     ):
         running.append(True)
         with page.expect_request(
@@ -1513,7 +1523,7 @@ def test_leaving_the_screen_ends_its_sign_in_and_loads_nothing_more(downstream, 
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
     page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
-    expect(page.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    expect(page.locator("dialog.sheet[open]").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
     after = []
     page.evaluate(
         "() => { location.hash = '#/settings/connections'; }"
@@ -1543,7 +1553,7 @@ def test_a_refused_cancel_says_why(downstream, tmp_path, page: Page):
     )
     server = visit(downstream, tmp_path, page, "services")
     page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
-    expect(page.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    expect(page.locator("dialog.sheet[open]").get_by_label(SIGN_IN_PROMPT)).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.get_by_role("main").get_by_role("alert")).to_have_text("Downloader did not answer")
     page.unroute(re.compile(r"/api/downloader/authentication/ATVP$"))
@@ -1555,8 +1565,10 @@ def test_what_services_did_is_heard_and_focus_returns(downstream, tmp_path, page
     page.reload()
     apple = page.get_by_role("region", name="Apple TV+")
     apple.get_by_role("button", name="Add Cookies").click()
-    page.get_by_role("dialog").get_by_label("Cookies").fill(".tv.apple.com\tTRUE\t/\tTRUE\t2000000000\tsession\tbeta\n")
-    page.get_by_role("dialog").get_by_role("button", name="Save").click()
+    page.locator("dialog.sheet[open]").get_by_label("Cookies").fill(
+        ".tv.apple.com\tTRUE\t/\tTRUE\t2000000000\tsession\tbeta\n"
+    )
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save").click()
     expect(live(page)).to_have_text("Cookies saved")
     expect(apple.get_by_role("button", name="Add Cookies")).to_be_focused()
     apple.get_by_role("button", name=re.compile("Delete Cookies")).click()
@@ -1564,8 +1576,8 @@ def test_what_services_did_is_heard_and_focus_returns(downstream, tmp_path, page
     expect(live(page)).to_have_text("Cookies deleted")
     expect(page.get_by_role("heading", name="Services", exact=True)).to_be_focused()  # its row is gone
     apple.get_by_role("button", name="Sign In").click()
-    page.get_by_role("dialog").get_by_label(SIGN_IN_PROMPT).fill("654321")
-    page.get_by_role("dialog").get_by_role("button", name="Send").click()
+    page.locator("dialog.sheet[open]").get_by_label(SIGN_IN_PROMPT).fill("654321")
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Send").click()
     expect(live(page)).to_have_text("Signed in", timeout=5_000)
     expect(apple.get_by_role("button", name="Sign In")).to_be_focused()
 
@@ -1665,7 +1677,7 @@ def test_download_options_explicit_empty_controls_and_legacy_blank_strings(downs
     # Per-series Settings sheet also supports explicit clear and round-trips cleanly.
     page.goto(f"{server.url}/#/series/900001")
     series_action(page, "Series Settings").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
     sheet.get_by_text("Download Options", exact=True).click()
     expect(sheet.get_by_label("Audio Codec Priority value")).to_have_attribute(
         "placeholder", "Atmos, Dolby Digital+, Dolby Digital, AAC"
@@ -1677,8 +1689,8 @@ def test_download_options_explicit_empty_controls_and_legacy_blank_strings(downs
     wait_until(lambda: server.config()["series"][900001]["options"].get("--range-priority") == {"clear": True})
     series_action(page, "Series Settings").click()
     sheet.get_by_text("Download Options", exact=True).click()
-    expect(page.get_by_role("dialog").get_by_label("Range Priority", exact=True)).to_have_value("clear")
-    expect(page.get_by_role("dialog").get_by_label("Download Options (--flag value)")).to_have_value("")
+    expect(sheet.get_by_label("Range Priority", exact=True)).to_have_value("clear")
+    expect(sheet.get_by_label("Download Options (--flag value)")).to_have_value("")
     page.wait_for_function(
         "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
     )  # faded in
@@ -1730,13 +1742,13 @@ def test_job_options_blocks_editing_when_option_metadata_fails(downstream, tmp_p
     page.goto(f"{server.url}/#/downloads")
     page.get_by_role("button", name=re.compile(r"^Options")).first.click()
     expect(on_screen(page, "Can’t load download option definitions. Try again.")).to_be_visible()
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
 
     # Once option metadata recovers, retrying Options clears the stale error, opens with the saved clear,
     # and submits explicit-empty controls through collectOpts.
     page.unroute(re.compile(r"/api/ui/config$"))
     page.get_by_role("button", name=re.compile(r"^Options")).first.click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     expect(sheet.get_by_label("Range Priority", exact=True)).to_have_value("clear")
     sheet.get_by_label("Subtitle Track Template", exact=True).select_option("custom")
     sheet.get_by_label("Subtitle Track Template value").fill("{name}")
@@ -1763,7 +1775,7 @@ def test_sonarr_instant_updates_sends_only_the_downstream_address(downstream, tm
     expect(sonarr.get_by_label("Instance Name")).to_have_count(0)
     expect(screen.get_by_role("button", name="Add Sonarr Instance")).to_have_count(0)
     screen.get_by_role("button", name="Set Up Instant Updates").click()
-    dialog = screen.get_by_role("dialog")
+    dialog = screen.locator("dialog.sheet[open]")
     expect(dialog.get_by_role("combobox")).to_have_count(0)
     dialog.get_by_label("DownStream Address").fill("https://downloads.example.test")
     dialog.evaluate("d => Promise.all(d.getAnimations({ subtree: true }).map(a => a.finished))")
@@ -1780,11 +1792,10 @@ def test_movies_follows_the_last_saved_radarr_url_in_settings(downstream, tmp_pa
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     nav = page.get_by_role("navigation", name="DownStream")
     settings = nav.get_by_role("link", name="Settings")
-    library = nav.get_by_role("link", name="Library")
     movies_tab = page.get_by_role("button", name="Movies", exact=True)
     expect(movies_tab).to_be_hidden()
     settings.click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     radarr = page.get_by_role("region", name="Radarr")
     url = radarr.get_by_label("URL")
     save = page.get_by_role("button", name="Save", exact=True)
@@ -1800,11 +1811,11 @@ def test_movies_follows_the_last_saved_radarr_url_in_settings(downstream, tmp_pa
     expect(settings).to_have_attribute("aria-current", "page")
     expect(settings).to_be_in_viewport(ratio=1)
     assert not visits
-    library.click()
+    page.evaluate("location.hash = '#/series'")
     expect(movies_tab).to_be_visible()
 
     settings.click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     visits.clear()
     url.fill("")
     sonarr = page.get_by_role("region", name="Sonarr").get_by_label("URL")
@@ -1818,7 +1829,7 @@ def test_movies_follows_the_last_saved_radarr_url_in_settings(downstream, tmp_pa
     expect(save).to_be_disabled()
     expect(settings).to_be_in_viewport(ratio=1)
     assert not visits
-    library.click()
+    page.evaluate("location.hash = '#/series'")
     expect(movies_tab).to_be_hidden()
 
 
@@ -1838,22 +1849,23 @@ def test_movies_stays_visible_when_series_answers_after_the_radarr_save(downstre
     route, response = held[0]
     route.fulfill(response=response)
     page.unroute("**/api/state")
-    nav.get_by_role("link", name="Library").click()
+    page.evaluate("location.hash = '#/series'")
     expect(page.get_by_role("button", name="Movies", exact=True)).to_be_visible()
     expect(nav.get_by_role("link", name="Settings")).to_be_in_viewport(ratio=1)
 
 
-def test_saving_a_radarr_draft_from_the_settings_index_shows_movies(downstream, tmp_path, page: Page):
+def test_saving_a_radarr_draft_from_display_shows_movies(downstream, tmp_path, page: Page):
     page.set_viewport_size({"width": 1280, "height": 480})
-    visit(downstream, tmp_path, page, "settings/connections")
-    nav = page.get_by_role("navigation", name="DownStream")
+    visit(downstream, tmp_path, page, "series")
+    settings_place(page, "Connections")
     radarr = page.get_by_role("region", name="Radarr")
     radarr.get_by_label("URL").fill(RADARR_URL)
     radarr.get_by_label("API Key").fill(RADARR_KEY)
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    expect(page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections"))).to_contain_text("Unsaved")
-    nav.get_by_role("link", name="Library").click()
-    page.get_by_role("dialog").get_by_role("button", name="Save Changes").click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    expect(page.get_by_role("heading", name="Display", level=1)).to_be_visible()
+    expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Connections"))).to_contain_text("Unsaved")
+    page.get_by_role("button", name="Close settings").click()
+    page.locator("dialog.sheet[open]").get_by_role("button", name="Save Changes").click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Movies", exact=True)).to_be_visible()
 
@@ -1872,8 +1884,8 @@ def test_a_late_save_does_not_bring_movies_back_after_removing_radarr(downstream
     first = held_one(page, held)
     response = first.fetch()
 
-    main.get_by_role("link", name="Settings", exact=True).click()
-    main.get_by_role("link", name=re.compile(r"^Connections")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections")).click()
     expect(url).to_have_value(RADARR_URL)
     url.fill("")
     save.click()
@@ -1881,7 +1893,7 @@ def test_a_late_save_does_not_bring_movies_back_after_removing_radarr(downstream
     with page.expect_request_finished(lambda request: request == first.request):
         first.fulfill(response=response)
     expect(url).to_have_value("")
-    page.get_by_role("navigation").get_by_role("link", name="Library").click()
+    page.evaluate("location.hash = '#/series'")
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Movies", exact=True)).to_be_hidden()
 
@@ -1902,8 +1914,9 @@ def visit_movies(downstream, tmp_path, page: Page, *, radarr: bool):
 
 def settings_place(page: Page, name: str):
     """Settings, then one of its places, from anywhere in the app."""
-    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(rf"^{name}\b")).click()
+    if "/#/settings" not in page.url:
+        page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
+    settings_rail(page).get_by_role("link", name=re.compile(rf"^{name}\b")).click()
 
 
 def save_radarr(page: Page, *, radarr: bool):
@@ -1921,7 +1934,7 @@ def restore_backup(page: Page, server, backup, *, radarr: bool):
     backup.write_text(server.web.backup_text((with_radarr if radarr else configured)(backup.parent)))
     settings_place(page, "Maintenance")
     page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     with page.expect_file_chooser() as chooser:
         sheet.get_by_role("button", name="Choose File").click()
     chooser.value.set_files(backup)
@@ -1944,13 +1957,17 @@ def answer_late(page: Page, route, response):
     for event in ("requestfinished", "requestfailed"):
         page.on(event, lambda request: ended.append(request))
     route.fulfill(response=response)
-    while not (route.request.failure or route.request in ended):
+    for _ in range(250):
+        if route.request.failure or route.request in ended:
+            break
         page.wait_for_timeout(20)
+    assert route.request.failure or route.request in ended
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
 
 def expect_library(page: Page, library, *, radarr: bool):
     """The Library link, then the Movies tab it leads to, in the document the test started with."""
+    page.get_by_role("button", name="Close settings").click()
     expect(library).to_have_attribute("href", LIBRARY_LINK[radarr])
     library.click()
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
@@ -1975,10 +1992,15 @@ def test_a_state_answer_from_before_a_restore_does_not_undo_it(downstream, tmp_p
     if asked == "before-the-restore":
         save_radarr(page, radarr=not backed_up)
         expect(library).to_have_attribute("href", LIBRARY_LINK[not backed_up])
+        page.evaluate("location.hash = '#/schedule'")
+        expect(page.get_by_role("heading", name="Schedule", level=1)).to_be_visible()
     held = hold_first_state(page)
-    settings_place(page, "Maintenance")  # each screen asks again
-    while not held:
+    settings_place(page, "Maintenance")
+    for _ in range(250):
+        if held:
+            break
         page.wait_for_timeout(20)
+    assert held
     if asked == "before-the-save":
         save_radarr(page, radarr=backed_up)
         expect(library).to_have_attribute("href", LIBRARY_LINK[backed_up])
@@ -1995,7 +2017,7 @@ def test_the_first_state_answer_does_not_undo_a_restore_made_before_it(downstrea
     start = (configured if backed_up else with_radarr)(tmp_path)
     server = visit(downstream, tmp_path, page, "settings", start)
     restore_backup(page, server, tmp_path / "backup.yaml", radarr=backed_up)
-    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Library").click()
+    page.evaluate("location.hash = '#/series'")
     expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()  # its own ask joined the held one
     answer_late(page, *held[0])
     expect(page.get_by_role("button", name="Movies", exact=True)).to_be_visible(visible=backed_up)
@@ -2048,11 +2070,12 @@ def test_radarr_is_tested_and_saved_in_settings_without_its_key_coming_back(down
 
 
 def test_leaving_settings_with_proxy_auth_asks_password_and_error_keeps_anchor(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/account")
+    server = visit(downstream, tmp_path, page, "series")
+    settings_place(page, "Account")
     page.get_by_label("Reverse-Proxy Auth Header").fill("X-Auth-User")
     page.get_by_label("Trusted Proxy CIDRs").fill("127.0.0.1/32")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
-    dialog = page.get_by_role("dialog")
+    page.get_by_role("button", name="Close settings").click()
+    dialog = page.locator("dialog.sheet[open]")
     expect(dialog.get_by_label("Password")).to_be_visible()
     expect(dialog.get_by_role("button", name="Save Changes")).to_be_disabled()
     dialog.get_by_label("Password").fill("wrong-password")
@@ -2062,8 +2085,9 @@ def test_leaving_settings_with_proxy_auth_asks_password_and_error_keeps_anchor(d
     expect(dialog).to_have_count(0)
     expect(page.get_by_role("main").get_by_text("Wrong password")).to_have_count(0)
 
+    expect(page).to_have_url(re.compile(r"#/settings/account$"))
     # A second non-Settings hash change while the leave prompt is open keeps Save Changes/Discard working
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.evaluate("location.hash = '#/series'")
     page.evaluate("location.hash = '#/downloads'")
     expect(dialog.get_by_label("Password")).to_be_visible()
     dialog.get_by_label("Password").fill(PASSWORD)
@@ -2073,10 +2097,10 @@ def test_leaving_settings_with_proxy_auth_asks_password_and_error_keeps_anchor(d
 
     # A 400 validation failure from the leave sheet anchors the refusal on the field when returning to edit
     page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Settings\b")).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     url = page.get_by_role("region", name="Sonarr").get_by_label("URL")
     url.fill("http://sonarr.elsewhere.test:8989")
-    page.get_by_role("navigation").get_by_role("link", name=re.compile(r"^Library\b")).click()
+    page.get_by_role("button", name="Close settings").click()
     dialog.get_by_role("button", name="Save Changes").click()
     expect(on_screen(dialog, "A new Sonarr URL needs its API key too")).to_be_visible()
     dialog.get_by_role("button", name="Continue Editing").click()
@@ -2087,22 +2111,22 @@ def test_leaving_settings_with_proxy_auth_asks_password_and_error_keeps_anchor(d
     ).to_be_visible()
 
     # Signing out clears unsaved drafts and beforeunload so the next login starts clean
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Account\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Account\b")).click()
     sign_out_from_account(page)
     expect(page.get_by_role("button", name="Sign In")).to_be_visible()
     assert page.evaluate("() => dispatchEvent(new Event('beforeunload', { cancelable: true }))")
     page.get_by_label("Password").fill(PASSWORD)
     page.get_by_role("button", name="Sign In").click()
-    page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
-    page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    settings_rail(page).get_by_role("link", name="Display", exact=True).click()
+    settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b")).click()
     expect(page.get_by_role("region", name="Sonarr").get_by_label("URL")).to_have_value(SONARR_URL)
     expect(page.get_by_role("button", name="Save")).to_be_disabled()
 
 
 def test_cached_settings_keep_the_shell_and_edits_during_refresh(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings")
-    connections = page.get_by_role("main").get_by_role("link", name=re.compile(r"^Connections\b"))
+    connections = settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))
     expect(connections).to_be_visible()
     shell = page.evaluate_handle("() => [...document.querySelectorAll('.side, .top-utils, .tabbar, .scroll')]")
     main = page.locator("main").element_handle()
@@ -2122,3 +2146,180 @@ def test_cached_settings_keep_the_shell_and_edits_during_refresh(downstream, tmp
     page.wait_for_timeout(200)
     expect(cache).to_have_value("/srv/mine")
     expect(cache).to_be_focused()
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844), (320, 480), (820, 390)])
+def test_settings_rail_opens_every_real_page_and_returns_to_library(downstream, tmp_path, page: Page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    visit(downstream, tmp_path, page, "series")
+    opener = page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings")
+    expect(page.locator('[data-item-key="900001"]')).to_be_visible()
+    offset = page.locator(".scroll").evaluate("el => { el.scrollTop = 150; return el.scrollTop }")
+    opener.press("Enter")
+    panel = page.get_by_role("dialog", name="Settings", exact=True)
+    rail = panel.get_by_role("navigation", name="Settings sections")
+    expect(panel).to_be_visible()
+    expect(panel.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    expect(panel.get_by_role("group", name="Appearance").get_by_role("button")).to_have_count(3)
+    groups = {
+        "Personal": [
+            ("Account", "settings/account"),
+            ("Display", "settings/display"),
+            ("Notification delivery", "settings/notifications"),
+        ],
+        "Library": [
+            ("Audio preferences", "settings/audio"),
+            ("Availability", "settings/availability"),
+            ("Languages", "downloads/languages"),
+            ("Services", "services"),
+        ],
+        "Downloads": [
+            ("Automation", "settings/automation"),
+            ("Download Profiles", "settings/profiles"),
+            ("Downloader", "settings/downloader"),
+            ("Statistics", "downloads/stats"),
+        ],
+        "System": [
+            ("Backups", "settings/backups"),
+            ("Connections", "settings/connections"),
+            ("Devices", "services/devices"),
+            ("Maintenance", "settings/maintenance"),
+        ],
+    }
+    expect(rail.get_by_role("link")).to_have_count(15)
+    for i, (group, items) in enumerate(groups.items()):
+        section = rail.get_by_role("group").nth(i)
+        expect(section).to_have_accessible_name(group)
+        for j, (label, path) in enumerate(items):
+            link = section.get_by_role("link").nth(j)
+            expect(link).to_have_accessible_name(label)
+            expect(link).to_have_attribute("href", f"#/{path}")
+            link.click()
+            expect(page).to_have_url(re.compile(rf"#/{path}$"))
+            expect(rail.locator('[aria-current="page"]')).to_have_accessible_name(label)
+            expect(rail.locator('[aria-current="true"]')).to_have_accessible_name(group)
+            expect(panel.get_by_role("heading", level=1, name=label, exact=True)).to_be_visible()
+            expect(panel.get_by_role("button", name="Close settings")).to_be_in_viewport(ratio=1)
+            expect(link).to_be_in_viewport(ratio=1)
+            assert panel.evaluate(
+                "el => [...el.querySelectorAll('nav, .scroll')].every(n => n.scrollWidth <= n.clientWidth)"
+            )
+    page.keyboard.press("Escape")
+    expect(panel).to_be_hidden()
+    expect(page).to_have_url(re.compile(r"#/series$"))
+    expect(opener).to_be_focused()
+    expect(page.locator(".scroll")).to_have_js_property("scrollTop", offset)
+
+
+def test_settings_rail_selects_one_downloads_page_for_legacy_and_nested_links(downstream, tmp_path, screen: Page):
+    server = visit(downstream, tmp_path, screen, "settings")
+    rail = screen.get_by_role("navigation", name="Settings sections")
+    for path, title, item in (
+        ("quality", "Quality", "Download Profiles"),
+        ("quality/new", "New Quality Priority", "Download Profiles"),
+        ("downloads", "Downloads", "Downloader"),
+        ("options", "Download Options", "Downloader"),
+    ):
+        screen.goto(f"{server.url}/#/settings/{path}")
+        expect(screen).to_have_url(f"{server.url}/#/settings/{path}")
+        expect(screen.get_by_role("heading", level=1, name=title, exact=True)).to_be_visible()
+        expect(rail.locator('[aria-current="page"]')).to_have_count(1)
+        expect(rail.locator('[aria-current="page"]')).to_have_accessible_name(item)
+        expect(rail.locator('[aria-current="true"]')).to_have_accessible_name("Downloads")
+
+
+def test_settings_close_and_browser_back_protect_edits(downstream, tmp_path, screen: Page):
+    visit(downstream, tmp_path, screen, "downloads")
+    opener = screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings")
+    opener.click()
+    panel = screen.get_by_role("dialog", name="Settings", exact=True)
+    rail = panel.get_by_role("navigation", name="Settings sections")
+    rail.get_by_role("link", name="Connections").click()
+    cache = panel.get_by_label("Cache Folder")
+    cache.fill("/srv/keep")
+    prompt = screen.get_by_role("dialog", name="Save Changes to Settings?")
+    for dismiss in (
+        lambda: panel.get_by_role("button", name="Close settings").click(),
+        lambda: screen.mouse.click(4, 4),
+        lambda: screen.keyboard.press("Escape"),
+    ):
+        dismiss()
+        prompt.get_by_role("button", name="Continue Editing").click()
+        expect(cache).to_have_value("/srv/keep")
+        expect(screen).to_have_url(re.compile(r"#/settings/connections$"))
+    rail.get_by_role("link", name="Services").click()
+    prompt.get_by_role("button", name="Continue Editing").click()
+    expect(cache).to_have_value("/srv/keep")
+    expect(screen).to_have_url(re.compile(r"#/settings/connections$"))
+    rail.get_by_role("link", name="Download Profiles").click()
+    expect(panel.get_by_role("heading", name="Download Profiles", exact=True)).to_be_visible()
+    expect(rail.get_by_role("link", name="Connections")).to_contain_text("Unsaved")
+    screen.keyboard.press("Escape")
+    prompt.get_by_role("button", name="Continue Editing").click()
+    rail.get_by_role("link", name="Connections").click()
+    expect(cache).to_have_value("/srv/keep")
+    screen.go_back()
+    expect(panel.get_by_role("heading", name="Download Profiles", exact=True)).to_be_visible()
+    screen.go_back()
+    expect(cache).to_have_value("/srv/keep")
+    screen.go_back()
+    expect(panel.get_by_role("heading", name="Display", exact=True)).to_be_visible()
+    screen.go_back()
+    prompt.get_by_role("button", name="Continue Editing").click()
+    expect(screen).to_have_url(re.compile(r"#/settings$"))
+    expect(rail.get_by_role("link", name="Connections")).to_contain_text("Unsaved")
+    screen.go_back()
+    prompt.get_by_role("button", name="Discard Changes").click()
+    expect(opener).to_be_focused()
+    expect(screen).to_have_url(re.compile(r"#/downloads$"))
+
+
+def test_settings_scrolls_independently_and_closes_a_direct_link(downstream, tmp_path, screen: Page):
+    screen.set_viewport_size({**screen.viewport_size, "height": 390})
+    screen.emulate_media(reduced_motion="reduce")
+    visit(downstream, tmp_path, screen, "settings/connections")
+    panel = screen.get_by_role("dialog", name="Settings", exact=True)
+    rail = panel.get_by_role("navigation", name="Settings sections")
+    content = panel.locator(".scroll")
+    title = panel.get_by_role("heading", name="Connections", level=1)
+    close = panel.get_by_role("button", name="Close settings")
+    expect(panel.get_by_label("Cache Folder")).to_be_visible()
+    expect(title).to_be_focused()
+    expect(rail.get_by_role("link", name="Connections")).to_be_in_viewport(ratio=1)
+    heading_box, close_box = title.bounding_box(), close.bounding_box()
+    assert heading_box["x"] + heading_box["width"] <= close_box["x"]
+    offset = rail.evaluate("el => el.scrollTop")
+    assert offset > 0
+    content.evaluate("el => el.scrollTop = el.scrollHeight")
+    scrolled = content.evaluate("el => el.scrollTop")
+    assert scrolled > 0
+    assert rail.evaluate("el => el.scrollTop") == offset
+    rail.evaluate("el => el.scrollTop = 0")
+    assert content.evaluate("el => el.scrollTop") == scrolled
+    assert (title.bounding_box(), close.bounding_box()) == (heading_box, close_box)
+    rail.get_by_role("link", name="Account").click()
+    expect(panel.get_by_role("heading", name="Account", level=1)).to_be_focused()
+    expect(content).to_have_js_property("scrollTop", 0)
+    panel.get_by_role("button", name=re.compile("^Password")).click()
+    expect(screen.get_by_label("Current Password")).to_be_visible()
+    screen.keyboard.press("Escape")
+    expect(screen.get_by_label("Current Password")).to_be_hidden()
+    expect(panel.get_by_role("button", name=re.compile("^Password"))).to_be_focused()
+    close.click()
+    expect(panel).to_be_hidden()
+    expect(screen.get_by_role("heading", name="Home", level=1)).to_be_focused()
+
+
+@pytest.mark.parametrize("entry,destination", [("Stats", "Statistics"), ("Languages", "Languages")])
+def test_settings_returns_focus_to_the_downloads_link(downstream, tmp_path, page: Page, entry, destination):
+    page.set_viewport_size({"width": 390, "height": 480})
+    visit(downstream, tmp_path, page, "downloads")
+    link = page.get_by_role("navigation", name="More downloads").get_by_role("link", name=entry)
+    link.press("Enter")
+    rail = page.get_by_role("navigation", name="Settings sections")
+    expect(rail.locator('[aria-current="page"]')).to_have_accessible_name(destination)
+    rail.get_by_role("link", name="Devices").click()
+    expect(page.get_by_role("heading", name="Devices", level=1)).to_be_visible()
+    page.get_by_role("button", name="Close settings").click()
+    expect(page).to_have_url(re.compile(r"#/downloads$"))
+    expect(link).to_be_focused()

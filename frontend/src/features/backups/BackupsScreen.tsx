@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type SyntheticEvent,
@@ -124,7 +125,7 @@ export function BackupsScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [config, setConfig] = useState<BackupConfig | null>(null);
   const [backups, setBackups] = useState<BackupsPayload | null>(null);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{ message: string } | null>(null);
 
   // Automatic form uses uncontrolled inputs with saved-baseline refs so browser
   // :invalid / badInput (e.g. typing "-" or "3.5") works identically to native HTML.
@@ -153,7 +154,7 @@ export function BackupsScreen() {
   const everyInputRef = useRef<HTMLInputElement | null>(null);
   const keepInputRef = useRef<HTMLInputElement | null>(null);
   const refusedRef = useRef<HTMLDivElement | null>(null);
-  const pendingFocusRefusalRef = useRef(false);
+  const focusedRefusal = useRef<typeof refusal>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -162,22 +163,16 @@ export function BackupsScreen() {
     };
   }, []);
 
-  const showRefusal = useCallback((msg: string | null) => {
-    setRefusal(msg);
-    if (!msg) {
-      pendingFocusRefusalRef.current = false;
-      return;
-    }
-    say(msg);
-    const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
-    if (hasOpenDialog) {
-      pendingFocusRefusalRef.current = true;
-    } else {
-      queueMicrotask(() => {
-        refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
-      });
-    }
-  }, []);
+  const showRefusal = (msg: string | null) => {
+    setRefusal(msg ? { message: msg } : null);
+    if (msg) say(msg);
+  };
+
+  useLayoutEffect(() => {
+    if (!refusal || pwPrompt || focusedRefusal.current === refusal) return;
+    focusedRefusal.current = refusal;
+    refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
+  }, [refusal, pwPrompt]);
 
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -395,16 +390,6 @@ export function BackupsScreen() {
     }
   };
 
-  const handlePasswordClose = () => {
-    setPwPrompt(null);
-    if (pendingFocusRefusalRef.current) {
-      pendingFocusRefusalRef.current = false;
-      queueMicrotask(() => {
-        refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
-      });
-    }
-  };
-
   const backNav = (
     <div className="navrow">
       <Link className="back" to="/settings/maintenance">
@@ -484,9 +469,9 @@ export function BackupsScreen() {
             tone="bad"
             icon="x"
             title="Not Saved"
-            text={refusal}
+            text={refusal.message}
             action={
-              refusal === STALE ? (
+              refusal.message === STALE ? (
                 <button
                   type="button"
                   className="btn sm"
@@ -821,7 +806,7 @@ export function BackupsScreen() {
         title={pwPrompt?.kind === 'download' ? 'Download Backup' : (pwPrompt?.title ?? '')}
         action={pwPrompt?.kind === 'download' ? 'Download' : (pwPrompt?.action ?? 'Save')}
         onConfirm={handlePasswordConfirm}
-        onClose={handlePasswordClose}
+        onClose={() => { setPwPrompt(null); }}
       />
     </>
   );

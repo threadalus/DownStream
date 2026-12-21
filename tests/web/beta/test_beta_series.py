@@ -693,7 +693,7 @@ def test_set_up_guides_each_step_with_one_action_and_signs_in_on_the_way(downstr
     expect(dialog.locator("[data-match-search]")).to_be_disabled()
     expect(dialog.locator("[data-match-check]")).to_be_disabled()
     sign_in.click()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("654321")
     state["authentication"]["ATVP"]["needs_user_action"] = False  # signed in, as the server then says
     sheet.get_by_role("button", name="Send").click()
@@ -2346,6 +2346,8 @@ def test_series_settings_repeated_back_still_asks_once_and_restores_the_original
     page.goto(f"{server.url}/{start}")
     first = f"{server.url}/{start.split('?')[0]}"
     expect(page).to_have_url(first)
+    # A direct series URL already matches before the router has registered the initial history entry.
+    expect(heading(page, "Harbor Lights" if start == "#/series/900001" else "Services")).to_be_visible()
     page.evaluate("location.hash = '#/settings/quality/9999'")
     expect(page).to_have_url(re.compile(r"#/settings/quality$"))
     page.evaluate("location.hash = '#/series/900001'")
@@ -2813,7 +2815,7 @@ def test_a_service_waiting_on_a_sign_in_leads_there_and_back(downstream, tmp_pat
     hero.click()
     expect(page).to_have_url(re.compile(r"#/services$"))
     expect(page.get_by_role("heading", name="Services", exact=True)).to_be_visible()
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("654321")  # the sign-in opens by itself
     sheet.get_by_role("button", name="Send").click()
     expect(page).to_have_url(re.compile(r"#/$"), timeout=5_000)
@@ -2910,13 +2912,14 @@ def test_a_worker_waiting_on_a_sign_in_says_where_to_sign_in(downstream, tmp_pat
     page.goto(f"{server.url}/#/")
     page.locator("[data-home-hero]").click()
     expect(page).to_have_url(re.compile(r"#/services$"))
-    sheet = page.get_by_role("dialog")
+    sheet = page.locator("dialog.sheet[open]")
     expect(sheet).to_contain_text("Sign in to Apple TV+ on the alt worker")  # not a Services screen with nothing open
     page.wait_for_function(SETTLED)
     assert_accessible(page)
     assert not starts  # this server cannot sign a worker in, so it does not try
     sheet.get_by_role("button", name="Done").click()
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(sheet).to_have_count(0)
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
 
 
 def test_a_failing_series_is_featured(downstream, tmp_path, page):

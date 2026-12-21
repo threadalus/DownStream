@@ -530,7 +530,7 @@ def test_a_retry_answered_while_the_next_screen_loads_leaves_it_to_load(downstre
     held[0].fulfill(content_type="application/json", body="{}")
     page.wait_for_timeout(300)
     chunk[0].continue_()
-    expect(page.get_by_role("heading", name="Stats", level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Statistics", level=1)).to_be_visible()
     assert page.evaluate("location.hash") == "#/downloads/stats"
 
 
