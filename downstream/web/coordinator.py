@@ -1305,21 +1305,17 @@ class JobCoordinator:
         """Release a direct worker's active registration and queue slot (caller holds ``jobs_lock``)."""
         with self.capacity_lock:
             current = self.running_jobs.get(batch)
-            worker = worker or current
-            workers = [item for item in self.batch_jobs.get(batch, []) if item is not worker]
-            if current is worker:
-                if workers:
-                    self.batch_jobs[batch] = workers
-                    self.running_jobs[batch] = workers[-1]
-                else:
-                    self.running_jobs.pop(batch, None)
-                    self.batch_jobs.pop(batch, None)
-            elif workers:
+            if worker is None:
+                worker = current
+            workers = [item for item in self.batch_jobs.pop(batch, []) if item is not worker]
+            if workers:
                 self.batch_jobs[batch] = workers
+                if current is worker:
+                    self.running_jobs[batch] = workers[-1]
                 return
-            elif current is not None:
+            if current is not worker:
                 return
-            self.batch_jobs.pop(batch, None)
+            self.running_jobs.pop(batch, None)
         keep_number = True  # when the store can't be read, there may be work left
         try:
             job = (store or self.job_store()).get_job(batch)
@@ -1731,7 +1727,7 @@ class JobCoordinator:
             audio = self.audio_passes.get(batch)
             if worker and worker is not self._chains.get(batch) and (audio is None or audio.marker is not worker):
                 worker["closed"] = True
-                if self.running_jobs.get(batch) is worker:
+                if worker.get("kind") != "direct":
                     self.running_jobs.pop(batch)
             for card in waiting:
                 key = f"waiting-{card['id']}"

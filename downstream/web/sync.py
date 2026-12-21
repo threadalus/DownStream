@@ -10993,10 +10993,14 @@ def start_direct_worker(
                 while True:
                     with coord.jobs_lock:
                         job = store.get_job(batch)
-                        if worker["closed"] or not job or job.state not in jobs.ACTIVE_JOB_STATES:
+                        if not job or job.state not in jobs.ACTIVE_JOB_STATES:
                             release()
                             return
                         held = job.state == "paused" or coord.pause_all_active or batch in coord.paused_jobs
+                        if worker["closed"] and held:
+                            release()
+                            return
+                        worker["closed"] = False
                         child = next(
                             (
                                 c
