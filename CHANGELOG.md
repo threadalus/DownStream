@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-22
+
+### Fixed
+
+- Fixed a false local changes warning that stopped downloads and searches after a service repository rewrote its history. (#840)
+
 ## [2.3.0] - 2026-12-22
 
 ### Added
