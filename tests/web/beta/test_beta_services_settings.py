@@ -742,7 +742,8 @@ def test_settings_hub_keeps_the_pending_save_across_sections(
     assert server.config()["settings"]["history_days"] == 45
 
 
-def test_settings_hub_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page):
+@pytest.mark.parametrize("failed", [False, True])
+def test_settings_hub_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page, failed):
     server = visit(downstream, tmp_path, page, "settings/maintenance")
     backup = tmp_path / "backup.yaml"
     restored = configured(tmp_path)
@@ -757,8 +758,17 @@ def test_settings_hub_ignores_a_save_from_before_a_restore(downstream, tmp_path,
     assert server.config()["settings"]["history_days"] == 40
     restore_from_maintenance(page, backup)
     expect(history).to_have_value("10")
-    history.fill("50")
+    if not failed:
+        history.fill("50")
     page.get_by_role("main").get_by_role("link", name="Settings", exact=True).click()
+    if failed:
+        with page.expect_request_finished(lambda request: request == sent.request):
+            sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+        main = page.get_by_role("main")
+        expect(main.get_by_role("link", name=re.compile(r"^Maintenance\b"))).not_to_contain_text("Unsaved")
+        expect(main).not_to_contain_text("DownStream is restarting")
+        assert server.config()["settings"]["history_days"] == 10
+        return
     answer_late(page, sent, response)
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         save_on_leaving_settings(page)
@@ -803,6 +813,7 @@ def reopen_saving_automation(downstream, tmp_path, page: Page, with_history):
 @pytest.mark.parametrize("where", ["section", "leave", "hub"])
 def test_reopened_section_uses_its_own_save(downstream, tmp_path, page: Page, with_history, where):
     server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history)
+    expect(page.get_by_role("main")).not_to_contain_text("Changed elsewhere since you typed this")
     with page.expect_response(lambda r: r.request == sent.request):
         sent.continue_()
     assert server.config()["settings"]["late_warning_hours"] == 37
@@ -1029,6 +1040,42 @@ def test_undo_after_a_followup_save(downstream, tmp_path, page: Page, where):
         assert not server.config().get("service_defaults", {}).get("ATVP", {}).get("worker")
     else:
         assert server.config()["settings"]["sync_every_hours"] == 4
+
+
+def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = save_late_warning(page)
+    settings_place(page, "Automation")
+    late = page.get_by_label("Late Warning (hours)")
+    expect(late).to_have_value("24")
+    late.fill("38")
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert answer.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == 38
+
+
+def test_settings_hub_allows_undoing_a_later_maintenance_save(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"].update(history_days=30, debug=False)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    main = page.get_by_role("main")
+    main.get_by_role("link", name=re.compile(r"^Maintenance\b")).click()
+    for days, debug in [(45, True), (30, False)]:
+        main.get_by_label("History Days").fill(str(days))
+        main.get_by_label("Debug Mode").set_checked(debug)
+        with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+            main.get_by_role("button", name="Save", exact=True).click()
+        assert answer.value.status == 200
+        expect(main.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+        settings = server.config()["settings"]
+        assert settings["history_days"] == days
+        assert settings["debug"] is debug
 
 
 def test_a_draft_typed_over_a_value_changed_elsewhere_says_so(downstream, tmp_path, page: Page):

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
 import { chooseSaveBase } from './saveBase';
-import type { SettingsConfig, SettingsDraft } from './types';
+import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
   return {
@@ -37,6 +37,9 @@ const restored = snapshot(24, 4, 10);
 const concurrent = { sent, saved: snapshot(37, 9) };
 const seen = snapshot(50);
 const maintenance = edit(original, { ...typed, ...history });
+const snapshotWithHistory = snapshot(37, 4, 40);
+const later = snapshot(37, 4, 45);
+later.settings.debug = true;
 
 describe('the snapshot for a Settings write', () => {
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig]> = [
@@ -83,13 +86,29 @@ describe('the snapshot for a Settings write', () => {
     ['undo a separate save', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
     ['undo a separate save on leaving', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
     ['undo a worker change', edit(route, {}, clear.routes), null, route],
+    ['no interim draft before reopening the section', trial, own, first],
+    ['reopen without misattributing a pending save to another tab', maintenance, null, original],
+    ['undo both Maintenance changes', edit(later, { history_days: 30, debug: false }), null, later],
+    ['a rejected save predates a restore', edit(restored, history), null, restored],
+    ['the response has an unseen change in a second section',
+      { ...maintenance, observed: { history_days: changed } },
+      { sent, saved: snapshot(37, 4, 55) }, changed],
+    ['the response agrees with the newer observed history',
+      { ...maintenance, observed: { history_days: changed } },
+      { sent, saved: snapshotWithHistory }, snapshotWithHistory],
   ];
 
   it.each(cases)('%s', (_, draft, earlier, expected) => {
     const base = chooseSaveBase(draft, earlier);
     expect(base).toBe(expected);
-    const body = buildSaveConfigBody(base, { settings: draft.fields });
+    const routes = computeWorkerRoutes(draft.routes, base);
+    const body = buildSaveConfigBody(base, buildSettingsUnits(draft.fields, routes));
     expect(body.base).toBe(expected.versions);
-    expect(body.settings).toEqual({ ...expected.settings, ...draft.fields });
+    if (Object.keys(draft.fields).length) {
+      expect(body.settings).toEqual({ ...expected.settings, ...draft.fields });
+    }
+    if (Object.keys(draft.routes).length) {
+      expect(body.service_defaults).toEqual({ ...expected.service_defaults, ...routes });
+    }
   });
 });
