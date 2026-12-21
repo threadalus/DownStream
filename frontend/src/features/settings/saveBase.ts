@@ -1,4 +1,5 @@
-import type { SettingsConfig, SettingsDraft } from './types';
+import { replaceEqualDeep } from '@tanstack/react-query';
+import { computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
 export interface PreviousSave {
   sent: SettingsDraft;
@@ -19,8 +20,37 @@ function value(config: SettingsConfig, key: string): unknown {
     : config.settings[key];
 }
 
+type Unit = 'settings' | 'service_defaults';
+
+function unitOf(key: string): Unit {
+  return key.startsWith('worker:') ? 'service_defaults' : 'settings';
+}
+
+export function sameVersion(a: SettingsConfig, b: SettingsConfig, unit: Unit): boolean {
+  return a.versions[unit] !== undefined && a.versions[unit] === b.versions[unit];
+}
+
 function sameValue(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return replaceEqualDeep(a, b) === a;
+}
+
+function onlyOurChanges({ sent, saved }: PreviousSave, unit: Unit): boolean {
+  const base = sent.baseConfig;
+  if (unit === 'settings') {
+    return Object.keys(sent.fields).length > 0 &&
+      sameValue({ ...base.settings, ...sent.fields }, saved.settings);
+  }
+  const routes = computeWorkerRoutes(sent.routes, base);
+  const expected = { ...base.service_defaults };
+  for (const [tag, route] of Object.entries(routes)) {
+    if (!route.worker && !route.ladder && !Object.keys(route.options ?? {}).length &&
+      !Object.keys(route.service_options ?? {}).length) {
+      delete expected[tag];
+    } else {
+      expected[tag] = { options: {}, service_options: {}, ...route };
+    }
+  }
+  return Object.keys(routes).length > 0 && sameValue(expected, saved.service_defaults);
 }
 
 function observed(draft: SettingsDraft, key: string): SettingsConfig {
@@ -30,7 +60,7 @@ function observed(draft: SettingsDraft, key: string): SettingsConfig {
 export function needsSaveResult(draft: SettingsDraft, sent: SettingsDraft): boolean {
   const earlier = edits(sent);
   return [...edits(draft).keys()].some(
-    (key) => earlier.has(key) && !sameValue(value(observed(draft, key), key), earlier.get(key)),
+    (key) => earlier.has(key) && sameVersion(observed(draft, key), sent.baseConfig, unitOf(key)),
   );
 }
 
@@ -55,33 +85,39 @@ export function chooseSaveBase(
   draft: SettingsDraft,
   previous: PreviousSave | null,
 ): SettingsConfig | null {
-  const sent = previous && edits(previous.sent);
-  const same = (key: string, a: SettingsConfig, b: SettingsConfig) =>
-    sameValue(value(a, key), value(b, key));
-  const expected = [...edits(draft)].map(([key, typed]) => {
+  const confirmed = new Set<Unit>();
+  if (previous && !('workers' in draft.fields)) {
+    for (const unit of ['settings', 'service_defaults'] as const) {
+      if (onlyOurChanges(previous, unit)) {
+        confirmed.add(unit);
+      }
+    }
+  }
+  const origins = [...edits(draft)].map(([key, typed]) => {
+    const unit = unitOf(key);
     const seen = observed(draft, key);
-    const advanced = previous && sent?.has(key) && same(key, seen, observed(previous.sent, key));
-    return { key, typed, seen, from: advanced ? previous.saved : seen };
+    const follows = previous && sameVersion(seen, previous.sent.baseConfig, unit);
+    const from = follows && confirmed.has(unit) ? previous.saved : seen;
+    return { key, unit, typed, seen, from, follows };
   });
-  if (!expected.length) {
+  if (!origins.length) {
     return draft.baseConfig;
   }
-  for (const candidate of new Set(expected.map(({ from }) => from))) {
-    if (expected.every(({ key, from }) => same(key, candidate, from))) {
-      return candidate;
-    }
-  }
-
-  const originalWouldSkipEdit = expected.some(
-    ({ key, seen, typed }) => sameValue(value(seen, key), typed),
+  const skippedUndo = origins.some(({ key, typed, from, follows }) =>
+    follows && previous && from !== previous.saved &&
+    sameValue(value(from, key), typed) && !sameValue(value(previous.saved, key), typed),
   );
-  if (originalWouldSkipEdit) {
+  if (skippedUndo) {
     return null;
   }
-  for (const candidate of new Set(expected.map(({ seen }) => seen))) {
-    if (expected.every(({ key, seen }) => same(key, candidate, seen))) {
+  for (const candidate of new Set(origins.map(({ from }) => from))) {
+    if (origins.every(({ unit, from }) => sameVersion(candidate, from, unit))) {
       return candidate;
     }
   }
-  return null;
+  const original = draft.baseConfig;
+  const preservesEdits = origins.every(({ key, seen, typed }) =>
+    sameValue(value(original, key), value(seen, key)) && !sameValue(value(original, key), typed),
+  );
+  return preservesEdits ? original : null;
 }

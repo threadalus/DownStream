@@ -6,7 +6,7 @@ import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type Sett
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
   return {
     settings: { late_warning_hours: late, sync_every_hours: sync, history_days: history },
-    service_defaults: { ATVP: { worker } },
+    service_defaults: worker ? { ATVP: { worker, options: {}, service_options: {} } } : {},
     versions: { settings: [late, sync, history].join('-'), service_defaults: worker },
   };
 }
