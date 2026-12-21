@@ -730,7 +730,7 @@ def test_sync_sonarr_series_inflight_fetch_cannot_restore_old_library(tmp_path, 
     assert sync.sonarr_series({100})[100]["id"] == 2
 
 
-def test_missing_of_managed_reuses_the_catalogue_episodes_for_timed_series(tmp_path, monkeypatch):
+def test_missing_of_managed_skips_complete_timed_series_even_with_a_cold_cache(tmp_path, monkeypatch):
     from downstream.web.sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
@@ -754,11 +754,56 @@ def test_missing_of_managed_reuses_the_catalogue_episodes_for_timed_series(tmp_p
     ]
     fake = FakeSonarr(series=library, episodes=episodes)
     web.sonarr_sync.set_sonarr(fake)
-    assert len(web.broadcast_next(config, library, now)) == len(shows)
-    assert sum(op == "episodes" for op, *_ in fake.calls) == len(shows)
-    fake.calls.clear()
-    assert web.missing_of_managed(None, now) == []
-    assert sum(op == "episodes" for op, *_ in fake.calls) == 0
+    clock = 1000.0
+    monkeypatch.setattr(web.sonarr, "time", SimpleNamespace(monotonic=lambda: clock))
+    counts = {}
+    for phase in ("cold", "warm", "cleared", "expired"):
+        if phase == "cleared":
+            web.COORDINATOR.broadcast_episodes_cache.clear()
+        if phase == "expired":
+            clock += web.sonarr_sync.BROADCAST_KEEP + 1
+        fake.calls.clear()
+        assert len(web._tv_catalogue(web.COORDINATOR)["series"]) == len(shows)
+        catalogue_calls = sum(op == "episodes" for op, *_ in fake.calls)
+        fake.calls.clear()
+        assert web.missing_of_managed(None, now) == []
+        counts[phase] = (catalogue_calls, sum(op == "episodes" for op, *_ in fake.calls))
+    assert counts == {"cold": (0, 0), "warm": (0, 0), "cleared": (0, 0), "expired": (0, 0)}
+
+
+def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp_path, monkeypatch):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config({**web.read_config(), "series": {1: {"managed": True, "release_time": "20:00"}}})
+    stats = {"episodeCount": 4, "episodeFileCount": 2}
+    series = {"id": 1, "tvdbId": 1, "title": "Harbor Lights", "statistics": stats}
+    episodes = [
+        {
+            "id": 1000 + n,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": n,
+            "airDateUtc": "2020-01-01T09:00:00Z",
+            "hasFile": n <= 2,
+        }
+        for n in range(1, 5)
+    ]
+    fake = FakeSonarr()
+    fake.on_call("series_list", lambda target: [series])
+    fake.on_call("episodes", lambda target, **kwargs: episodes)
+    web.sonarr_sync.set_sonarr(fake)
+
+    def missing():
+        row = web._tv_catalogue(web.COORDINATOR)["series"][0]
+        return row["missing"], [e["episodeId"] for e in web.missing_of_managed(None)]
+
+    assert missing() == (2, [1003, 1004])
+    stats["episodeFileCount"] += 1
+    episodes[2]["hasFile"] = True
+    fake.invalidate_series_cache()
+    assert missing() == (1, [1004])
+    assert sum(op == "episodes" for op, *_ in fake.calls) == 2
 
 
 def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_complete(tmp_path, monkeypatch):

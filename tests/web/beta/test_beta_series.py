@@ -1442,6 +1442,58 @@ def test_saved_release_time_updates_home_and_library(downstream, tmp_path, page)
 
 
 @MELBOURNE
+def test_home_links_to_the_corrected_episode_at_the_same_release_time(downstream, tmp_path, page):
+    config, before = evening_release(tmp_path)
+    config["series"][900001]["release_time"] = "21:00"
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.set_fixed_time(before - timedelta(hours=2))
+    page.goto(server.url)
+    hero = page.locator("[data-home-hero]")
+    expect(hero).to_contain_text("S01E03")
+    expect(hero).to_have_attribute("href", "#/series/900001/episodes/1003")
+    page.goto(f"{server.url}/#/series/900001")
+    page.get_by_role("button", name="Series Settings").click()
+    sheet = page.get_by_role("dialog")
+    sheet.get_by_text("Broadcast Schedule", exact=True).click()
+    sheet.get_by_label("First Episode Code").fill("S01E04")
+    sheet.get_by_label("Broadcast Time").fill("20:00")
+    sheet.get_by_role("button", name="Save", exact=True).click()
+    expect(sheet).not_to_be_visible()
+    assert server.config()["series"][900001]["broadcast"]["from"] == "S01E04"
+    page.goto(f"{server.url}/#/")
+    expect(hero).to_contain_text("Today 21:00")
+    expect(hero).to_contain_text("S01E04")
+    expect(hero).to_have_attribute("href", "#/series/900001/episodes/1004")
+
+
+@MELBOURNE
+def test_home_catch_up_count_advances_at_a_delayed_release(downstream, tmp_path, page, monkeypatch):
+    config, before = evening_release(tmp_path)
+    show = config["series"][900001]
+    show["release_day"] = 1
+    show["broadcast"].update({"from": "S01E04", "start": (before.date() - timedelta(days=1)).isoformat()})
+    server = signed_in(downstream, tmp_path, page, config)
+    now = before
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(server.web, "datetime", Clock)
+    page.clock.install(time=before)
+    page.goto(server.url)
+    count = page.locator('a[href="#/downloads/catchup"] .num')
+    expect(count).to_have_text("1")
+    expect(page.locator("[data-home-hero]")).to_contain_text("S01E04")
+    now = before + timedelta(minutes=2, seconds=13)
+    page.clock.fast_forward("02:13")
+    items = page.request.get(f"{server.url}/api/missing").json()["items"]
+    assert [ep["episodeId"] for ep in items] == [1003, 1004]
+    expect(count).to_have_text("2")
+
+
+@MELBOURNE
 def test_home_advances_to_the_next_release_of_the_same_series(downstream, tmp_path, page):
     config, before = evening_release(tmp_path)
     config["series"][900002] = {
