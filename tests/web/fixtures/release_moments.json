@@ -21,8 +21,8 @@
 
   { "name": "a morning broadcast, still Sunday in UTC, offset 1", "dated": true, "show": { "release_day": 1, "broadcast": { "start": "2026-07-13", "time": "07:00" } }, "airs": "2026-07-13T07:00+10:00", "out": "2026-07-14T07:00+10:00" },
   { "name": "a release zone without a release time, offset 1", "dated": true, "show": { "release_day": 1, "release_zone": "Europe/Paris", "broadcast": { "start": "2026-07-13", "time": "21:00" } }, "airs": "2026-07-13T21:00+10:00", "out": "2026-07-14T21:00+10:00" },
-  { "name": "an episode before the schedule's first keeps Sonarr's day, offset 1", "show": { "release_day": 1, "broadcast": { "from": "S01E02", "start": "2026-07-20", "time": "21:00" } }, "airs": "2026-07-13T19:30+10:00", "out": "2026-07-14T21:00+10:00", "browserClock": "2026-07-14T19:30+10:00" },
-  { "name": "an episode before the schedule's first keeps Sonarr's day, no offset", "show": { "broadcast": { "from": "S01E02", "start": "2026-07-20", "time": "21:00" } }, "airs": "2026-07-13T19:30+10:00", "out": "2026-07-13T21:00+10:00", "browserClock": "2026-07-13T19:30+10:00" },
+  { "name": "an episode before the schedule's first keeps Sonarr's day, offset 1", "show": { "release_day": 1, "broadcast": { "from": "S01E02", "start": "2026-07-20", "time": "21:00" } }, "airs": "2026-07-13T19:30+10:00", "out": "2026-07-14T21:00+10:00" },
+  { "name": "an episode before the schedule's first keeps Sonarr's day, no offset", "show": { "broadcast": { "from": "S01E02", "start": "2026-07-20", "time": "21:00" } }, "airs": "2026-07-13T19:30+10:00", "out": "2026-07-13T21:00+10:00" },
 
   { "name": "second of the evening, no offset", "dated": true, "episode": 2, "show": { "broadcast": { "start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45 } }, "airs": "2026-07-13T21:45+10:00", "out": "2026-07-13T21:45+10:00" },
   { "name": "second of the evening, offset 1", "dated": true, "episode": 2, "show": { "release_day": 1, "broadcast": { "start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45 } }, "airs": "2026-07-13T21:45+10:00", "out": "2026-07-14T21:45+10:00" },

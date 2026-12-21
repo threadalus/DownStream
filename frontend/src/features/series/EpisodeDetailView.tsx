@@ -31,7 +31,7 @@ import { states } from './AvailableServices';
 import { EpisodeOffers, type EpisodeChoice } from './EpisodeOffers';
 import { getEpisodeTrailNode } from './SeriesHero';
 import {
-  aired,
+  due,
   asAppState,
   code,
   episodesPath,
@@ -48,6 +48,8 @@ import type {
 } from './types';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useReleaseClock } from './useReleaseClock';
+import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
 
 export interface EpisodeDetailViewProps {
@@ -82,7 +84,6 @@ function closeDialog(dialog: HTMLDialogElement): void {
 interface EpisodeDetailLoadedProps {
   readonly tvdb: string;
   readonly numericEpisodeId: number;
-  readonly state: NonNullable<ReturnType<typeof asAppState>>;
   readonly series: SeriesItem;
   readonly config: SeriesConfigEntry | undefined;
 }
@@ -90,7 +91,6 @@ interface EpisodeDetailLoadedProps {
 function EpisodeDetailLoaded({
   tvdb,
   numericEpisodeId,
-  state,
   series,
   config,
 }: EpisodeDetailLoadedProps) {
@@ -102,6 +102,7 @@ function EpisodeDetailLoaded({
 
   const managed = isManaged(config);
 
+  const now = useReleaseClock();
   const [episodes, setEpisodes] = useState<SeriesEpisode[] | null>(null);
   const [episodesError, setEpisodesError] = useState('');
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
@@ -288,8 +289,8 @@ function EpisodeDetailLoaded({
   const outcome = qt.incomplete ? 'Check incomplete' : blocked ? states[blocked] : undefined;
   const epTrail = getEpisodeTrailNode(episode, cardMap, sentIds);
   const isBusy = Boolean(epTrail) || Boolean(epAvail?.upgrade?.running);
-  const isAired = aired(episode);
-  const epRel = episode.airDateUtc ? release(state, series.tvdbId, episode.airDateUtc) : null;
+  const isReleased = due(episode, now);
+  const epRel = release(epAtMs(episode));
   const handleConfirmOffer = async (tracks: Tracks) => {
     if (!pendingOffer) {
       return;
@@ -366,7 +367,7 @@ function EpisodeDetailLoaded({
               </>
             ) : epTrail ? (
               <span className="detail-pill">{epTrail}</span>
-            ) : isAired ? (
+            ) : isReleased ? (
               <span className="detail-pill warn">Missing</span>
             ) : (
               <span className="detail-pill">{epRel ? later(epRel) : 'Upcoming'}</span>
@@ -409,7 +410,7 @@ function EpisodeDetailLoaded({
           </>}
           refreshOnMount={offerRevision > 0} tvdb={series.tvdbId}
           episode={episode} upgrade={epAvail?.upgrade ?? null} onSelect={setPendingOffer}
-          variant="cards" disabled={isBusy || !managed || !isAired} busyTag={busyTag} />
+          variant="cards" disabled={isBusy || !managed || !isReleased} busyTag={busyTag} />
 
         {downloadError ? (
           <p className="fnote bad" role="alert">
@@ -503,7 +504,6 @@ export function EpisodeDetailView({ tvdb, episodeId }: EpisodeDetailViewProps) {
       key={`${tvdb}-${episodeId}`}
       tvdb={tvdb}
       numericEpisodeId={numericEpisodeId}
-      state={state}
       series={series}
       config={state.config.series?.[tvdb]}
     />

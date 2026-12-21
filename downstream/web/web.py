@@ -1058,40 +1058,61 @@ def utc_iso(at: datetime) -> str:
     return at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def broadcast_next(config: dict, now: datetime, coordinator: JobCoordinator | None = None) -> dict[int, str | None]:
-    """Each series with its own schedule: its next monitored episode's airing by that schedule, as Sonarr's
-    nextAiring reads, that is not out yet by its release time: one aired but out later (aired 07:00, out 09:30) is still
-    next, one to air but already out (out 09:00, airs 20:00) is not. The episodes before its first one keep Sonarr's
-    dates, as the sync takes them. A plan typed into config.yaml by hand that nobody can read: Sonarr's date."""
-    out: dict[int, str | None] = {}
-    with sonarr_sync.on_coordinator(coordinator):  # its zone and its config's Sonarr
-        for tvdb, show in (config.get("series") or {}).items():
-            try:  # one series at a time: one unreadable plan never stops the others
-                for serie, episodes, dates in sonarr_sync.broadcast_plans({"series": {tvdb: show}}):
-                    aired = sorted(
-                        (
-                            (at, e)
-                            for e in episodes
-                            if e.get("monitored", True)
-                            and (
-                                at := dates.get(e["id"])
-                                or (e.get("airDateUtc") and sonarr_sync.parse_time(e["airDateUtc"]))
-                            )
-                            # release_day 1 at most: out within days of airing, so older ones need no release slot
-                            and now - at < timedelta(days=3)
-                        ),
-                        key=lambda pair: pair[0],
-                    )
-                    out[serie["tvdbId"]] = next(
-                        (
-                            utc_iso(at)
-                            for at, e in aired
-                            if (sonarr_sync.release_slot(show, {**e, "airDateUtc": utc_iso(at)}) or at) > now
-                        ),
-                        None,
-                    )
-            except (ValueError, TypeError, AttributeError):  # wrong YAML types too
+def _has_release(show: dict) -> bool:
+    try:
+        return sources.managed(show) and bool(sonarr_sync.release_time(show) or sonarr_sync.release_day(show) < 0)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _episode_releases(show: dict, episodes: list[dict]) -> list[dict] | None:
+    try:
+        plan = sonarr_sync.ReleasePlan(show, episodes)
+        rows = []
+        for ep in episodes:
+            if scheduled := plan.slots.get(ep["id"]):
+                ep = {**ep, "airDateUtc": utc_iso(scheduled[2])}
+            slot = sonarr_sync.release_slot(show, ep, plan=plan)
+            rows.append({**ep, "release": slot.isoformat() if slot else None})
+        return rows
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def broadcast_next(
+    config: dict, series: list[dict], now: datetime, coordinator: JobCoordinator | None = None
+) -> dict[int, dict]:
+    """The next monitored airing, its release and the number missing at the time of the catalogue refresh."""
+    shows = config.get("series") or {}
+    out = {}
+    with sonarr_sync.on_coordinator(coordinator) as coord:
+        target = coord.sonarr_target()
+        for entry in series:
+            tvdb = entry["tvdbId"]
+            show = shows.get(tvdb)
+            if not show or not _has_release(show):
                 continue
+            eps = sonarr_sync.series_episodes(entry["id"], target=target)
+            rows = _episode_releases(show, eps)
+            if rows is None:
+                continue
+            missing = 0
+            next_airing = next_release = None
+            for ep in rows:
+                if not ep.get("monitored", True) or not ep.get("airDateUtc"):
+                    continue
+                at = sonarr_sync.parse_time(ep["release"] or ep["airDateUtc"]).astimezone(timezone.utc)
+                if at <= now:
+                    if ep["seasonNumber"] > 0 and not ep.get("hasFile"):
+                        missing += 1
+                elif next_release is None or at < next_release:
+                    next_release = at
+                    next_airing = utc_iso(sonarr_sync.parse_time(ep["airDateUtc"]))
+            out[tvdb] = {
+                "nextAiring": next_airing,
+                "nextRelease": utc_iso(next_release) if next_release else None,
+                "missing": missing,
+            }
     return out
 
 
@@ -1276,12 +1297,12 @@ def _tv_catalogue(coord):
         series = sonarr_series()
         config = series_by_id(_read_config_readonly(coord))
         try:
-            scheduled = broadcast_next(config, datetime.now(timezone.utc), coord)
+            scheduled = broadcast_next(config, series, datetime.now(timezone.utc), coord)
             schedule = {"schedule": {str(k): v for k, v in scheduled.items()}}
         except sonarr.SONARR_ERRORS:
             scheduled = {}
             schedule = {"schedule_failed": True}
-        series = [{**s, "nextAiring": scheduled[s["tvdbId"]]} if s["tvdbId"] in scheduled else s for s in series]
+        series = [{**s, **scheduled.get(s["tvdbId"], {})} for s in series]
         art = {}
         rows = [
             {**row, **{field: artwork.local_url(row.get(field), art) for field in ("poster", "fanart", "clearlogo")}}
@@ -9412,24 +9433,20 @@ async def episodes(request):
         raise web.HTTPBadGateway(text=sonarr_failure(e))
     combined = {}
     config = series_by_id(await asyncio.to_thread(read_config, coord))
-    # a series with its own schedule: its episodes dated by it, as the Schedule and the sync date them
-    scheduled = {t: s for t, s in (config.get("series") or {}).items() if s.get("service") and s.get("broadcast")}
-    dates: dict[int, datetime] = {}
-    if scheduled:
-        try:
-            resolver = coord.sonarr_target
-            library = await asyncio.to_thread(
-                lambda: client.series_by_tvdb(target, set(scheduled), target_resolver=resolver)
-            )
-        except sonarr.SONARR_ERRORS:
-            library = {}  # Sonarr's dates, as before
-        if show := next(
-            (scheduled[t] for t, s in library.items() if t in scheduled and str(s["id"]) == series_id), None
-        ):
-            try:  # its zone
-                dates = await asyncio.to_thread(on_coordinator, coord, sonarr_sync.broadcast_dates, show, eps)
-            except (ValueError, TypeError, AttributeError):
-                dates = {}  # a plan typed into config.yaml by hand that nobody can read: Sonarr's dates
+    timed = {t: s for t, s in (config.get("series") or {}).items() if _has_release(s)}
+    if timed:
+        shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
+        if shelves and shelves["tv"].source():
+            snapshot = await shelves["tv"].read(cached_only=True)
+            library = (snapshot or {}).get("series", [])
+        else:
+            try:
+                library = (await asyncio.to_thread(client.series_by_tvdb, target, set(timed))).values()
+            except sonarr.SONARR_ERRORS:
+                library = []
+        tvdb_id = next((s["tvdbId"] for s in library if str(s.get("id")) == series_id), None)
+        if tvdb_id in timed:
+            eps = await asyncio.to_thread(on_coordinator, coord, _episode_releases, timed[tvdb_id], eps) or eps
     if tvdb := request.query.get("tvdb"):
         if not re.fullmatch(r"[0-9]{1,10}", tvdb):
             raise web.HTTPBadRequest(text="Invalid TVDB ID")
@@ -9442,16 +9459,7 @@ async def episodes(request):
                 combined[e["id"]] = sonarr_sync.multi_sxxeyy(
                     [{"seasonNumber": season, "episodeNumber": n} for n in numbers]
                 )
-    return web.json_response(
-        [
-            {
-                **e,
-                **({"airDateUtc": utc_iso(dates[e["id"]])} if e["id"] in dates else {}),
-                **({"combined": combined[e["id"]]} if e["id"] in combined else {}),
-            }
-            for e in eps
-        ]
-    )
+    return web.json_response([{**e, "combined": combined[e["id"]]} if e["id"] in combined else e for e in eps])
 
 
 # ---- Test a series: what the service lists, set against Sonarr, before a release night ----
@@ -14105,27 +14113,35 @@ def missing_of_managed(
     *,
     coordinator: JobCoordinator | None = None,
 ) -> list[dict]:
-    """The episodes DownStream could catch up on: monitored, aired, without a file, of the series it downloads (not
+    """The episodes DownStream could catch up on: monitored, released, without a file, of the series it downloads (not
     Sonarr's whole wanted list: other series there are for other download clients), none already waiting in the
     downloads folder; aired within `days` when given. Oldest first."""
     coord = sonarr_sync.current_coordinator(coordinator)
     config = sonarr_sync.read_file(coord) if coordinator is not None else sonarr_sync.read_file()
     now = now or datetime.now(timezone.utc)
-    managed = {int(k) for k, v in (config.get("series") or {}).items() if sources.managed(v)}
+    managed = {k: v for k, v in (series_by_id(config).get("series") or {}).items() if sources.managed(v)}
     client = sonarr_sync._sonarr_client(coord)
     target = sonarr_sync.sonarr_target(coordinator=coord)
     out = []
-    for tvdb, series in client.series_by_tvdb(target, managed, max_age=MISSING_SERIES_TTL).items():
-        if tvdb not in managed or not series.get("monitored", True) or _has_no_missing_episodes(series):
+    for tvdb, series in client.series_by_tvdb(target, set(managed), max_age=MISSING_SERIES_TTL).items():
+        if tvdb not in managed or not series.get("monitored", True):
             continue
-        for ep in client.episodes(target, series_id=series["id"]):
+        show = managed[tvdb]
+        timed = _has_release(show)
+        if not timed and _has_no_missing_episodes(series):
+            continue
+        eps = client.episodes(target, series_id=series["id"])
+        if timed:
+            eps = on_coordinator(coord, _episode_releases, show, eps) or eps
+        for ep in eps:
             aired = ep.get("airDateUtc") and sonarr_sync.parse_time(ep["airDateUtc"])
+            released = sonarr_sync.parse_time(ep["release"]) if ep.get("release") else aired
             if (
                 not ep.get("monitored", True)
                 or ep.get("hasFile")
                 or ep.get("seasonNumber", 0) < 1
-                or not aired
-                or aired > now
+                or not released
+                or released > now
                 or (days and now - aired > timedelta(days=days))
                 or sonarr_sync.episode_folder({**ep, "series": series}).exists()
             ):

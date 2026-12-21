@@ -10986,7 +10986,10 @@ def test_an_episode_brings_its_runtime_and_still(tmp_path, monkeypatch):
         ),
         ({"release_time": "20:00", "release_gap": 35}, 2, "2026-07-13T20:35:00+10:00"),
         (
-            {"release_time": "20:00", "broadcast": {"start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45}},
+            {
+                "release_time": "20:00",
+                "broadcast": {"start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45},
+            },
             2,
             "2026-07-13T20:45:00+10:00",
         ),
@@ -11007,11 +11010,38 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
         {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
         for n in (1, 2)
     ]
-    library = [{"id": 3, "tvdbId": 2, "title": "Scheduled"}]
-    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **kw: library if path == "series" else episodes)
-    request = SimpleNamespace(match_info={"series_id": "3"}, query={})
+    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]}))
+    cache = SimpleNamespace(read=AsyncMock(return_value=episodes))
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda *a, **kw: pytest.fail("Contacted Sonarr while browsing"))
     rows = json.loads(asyncio.run(web.episodes(request)).text)
-    assert rows[number - 1].get("release") == expected
+    assert rows[number - 1]["release"] == expected
+    assert "release" not in episodes[number - 1]
+
+
+def test_series_and_catch_up_count_the_same_missing_episodes_at_release(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": -1, "release_gap": 35}}
+    web.write_config(config)
+    library = [{"id": 3, "tvdbId": 2, "title": "Early", "statistics": {"episodeCount": 0, "episodeFileCount": 0}}]
+    eps = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-14T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **kw: library if path == "series" else eps)
+    now = web.sonarr_sync.parse_time("2026-07-13T10:00:00Z")
+    assert web.broadcast_next(config, library, now)[2] == {
+        "nextAiring": "2026-07-14T09:30:00Z",
+        "nextRelease": "2026-07-13T10:35:00Z",
+        "missing": 1,
+    }
+    assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [1]
 
 
 def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, monkeypatch):
@@ -11060,27 +11090,26 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
 
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", sonarr_get)
 
+    def next_airings(settings, now):
+        return {tvdb: row["nextAiring"] for tvdb, row in web.broadcast_next(settings, library, now).items()}
+
     # the tile: the special keeps Sonarr's date, the schedule's evenings the rest; once that passed, the next evening
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {
-        2: "2026-12-16T09:00:00Z"
-    }
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 17, tzinfo=timezone.utc)) == {
+    assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {2: "2026-12-16T09:00:00Z"}
+    assert next_airings(web.read_config(), datetime(2026, 12, 17, tzinfo=timezone.utc)) == {
         2: "2026-12-20T09:30:00Z"
     }  # Sonarr's nextAiring would say Friday 18th
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 28, tzinfo=timezone.utc)) == {2: None}
+    assert next_airings(web.read_config(), datetime(2026, 12, 28, tzinfo=timezone.utc)) == {2: None}
     # aired 20:30 on the 20th but out at 22:00 (11:00Z): still next until it is out, then the next evening
     out_later = {**config, "series": {**config["series"], 2: {**config["series"][2], "release_time": "22:00"}}}
-    assert web.broadcast_next(config, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
-    assert web.broadcast_next(out_later, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-20T09:30:00Z"}
-    assert web.broadcast_next(out_later, datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)) == {
-        2: "2026-12-27T09:30:00Z"
-    }
+    assert next_airings(config, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
+    assert next_airings(out_later, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-20T09:30:00Z"}
+    assert next_airings(out_later, datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
 
     # out at 09:00 but airing at 20:00 daily: at noon on the 20th, S01E01 (airs 09:00Z) is out, so S01E02 is next
     daily = {"start": "2026-12-20", "time": "20:00", "every": "daily"}
     out_first = {**config, "series": {2: {"service": "NINE", "broadcast": daily, "release_time": "09:00"}}}
-    assert web.broadcast_next(out_first, datetime(2026, 12, 20, 1, tzinfo=timezone.utc)) == {2: "2026-12-21T09:00:00Z"}
-    assert web.broadcast_next(out_first, datetime(2026, 12, 19, 21, tzinfo=timezone.utc)) == {2: "2026-12-20T09:00:00Z"}
+    assert next_airings(out_first, datetime(2026, 12, 20, 1, tzinfo=timezone.utc)) == {2: "2026-12-21T09:00:00Z"}
+    assert next_airings(out_first, datetime(2026, 12, 19, 21, tzinfo=timezone.utc)) == {2: "2026-12-20T09:00:00Z"}
 
     def unreadable():  # a plan typed into config.yaml by hand that nobody can read, beside one that reads
         web.write_config(
@@ -11116,9 +11145,7 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
     # the unreadable plan: Sonarr's dates for its series, no 500; the other's schedule still dates it
     assert [e["airDateUtc"] for e in unread] == [e["airDateUtc"] for e in episodes["3"]]
     assert [e["airDateUtc"] for e in read] == ["2026-12-20T09:30:00Z"]
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {
-        4: "2026-12-20T09:30:00Z"
-    }
+    assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {4: "2026-12-20T09:30:00Z"}
 
 
 def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path, monkeypatch):
@@ -11145,9 +11172,12 @@ def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path,
         },
     }
     web.write_config({**web.read_config(), **config, "auth": {"password": web.hash_password("pw"), "secret": "x" * 64}})
-    library = [{"id": 3, "tvdbId": 2, "title": "Str"}, {"id": 7, "tvdbId": 6, "title": "List"}]
-    library.append({"id": 5, "tvdbId": 4, "title": "Healthy"})
     sonarr = "2099-01-01T09:30:00Z"
+    library = [
+        {"id": 3, "tvdbId": 2, "title": "Str", "nextAiring": sonarr},
+        {"id": 7, "tvdbId": 6, "title": "List", "nextAiring": sonarr},
+        {"id": 5, "tvdbId": 4, "title": "Healthy", "nextAiring": sonarr},
+    ]
     episodes = {
         i: [{"id": i * 10, "seriesId": i, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": sonarr}]
         for i in (3, 5, 7)
@@ -11157,11 +11187,6 @@ def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path,
     )
     monkeypatch.setattr(web.sonarr_sync, "all_services", lambda: [])
     web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(cdm={})))
-    monkeypatch.setattr(
-        web,
-        "sonarr_series",
-        lambda: [{"tvdbId": s["tvdbId"], "title": s["title"], "nextAiring": sonarr} for s in library],
-    )
     monkeypatch.setattr(web, "update_info", lambda: None)
     monkeypatch.setattr(web, "dl_options", lambda: [])
     monkeypatch.setattr(web, "backups_info", lambda: {})
@@ -11187,7 +11212,7 @@ def test_a_finished_broadcast_schedule_clears_the_tiles_next_airing(tmp_path, mo
     web = reloaded_web(tmp_path, monkeypatch)
     plan = {"start": "2020-01-05", "time": "20:30", "every": "daily"}
     web.write_config({**web.read_config(), "series": {2: {"service": "NINE", "broadcast": plan}}})
-    library = [{"id": 3, "tvdbId": 2, "title": "Finished"}]
+    library = [{"id": 3, "tvdbId": 2, "title": "Finished", "nextAiring": "2099-01-01T09:30:00Z"}]
     episodes = [
         {"id": 30 + n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2099-01-01T09:30:00Z"}
         for n in (1, 2)
@@ -11195,9 +11220,6 @@ def test_a_finished_broadcast_schedule_clears_the_tiles_next_airing(tmp_path, mo
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **_: library if path == "series" else episodes)
     monkeypatch.setattr(web.sonarr_sync, "all_services", lambda: [])
     web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(cdm={})))
-    monkeypatch.setattr(
-        web, "sonarr_series", lambda: [{"tvdbId": 2, "title": "Finished", "nextAiring": "2099-01-01T09:30:00Z"}]
-    )
     monkeypatch.setattr(web, "update_info", lambda: None)
     monkeypatch.setattr(web, "dl_options", lambda: [])
     monkeypatch.setattr(web, "backups_info", lambda: {})

@@ -34,11 +34,12 @@ import {
   type SeriesStatusFilter,
 } from '../library/index';
 import {
-  aired,
+  due,
   asAppState,
   episodesPath,
   held,
   isManaged,
+  nextReleaseMs,
   pct,
   progress,
   queued,
@@ -46,7 +47,6 @@ import {
   running,
   soon,
   unmonitored,
-  upcoming,
   uses,
 } from './seriesHelpers';
 import type {
@@ -58,6 +58,7 @@ import type {
 } from './types';
 import { useDownloadAsk } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useReleaseClock } from './useReleaseClock';
 
 const VALID_SERIES_STATUSES: readonly string[] = SERIES_STATUS_OPTIONS.map((o) => o.value);
 
@@ -92,11 +93,12 @@ function seriesStatusSummary(
   config: SeriesConfigEntry | undefined,
   mine: readonly MergedRunCard[],
   svc: (tag: string) => string,
+  now: number,
 ): SeriesStatusBadge {
   const managed = isManaged(config);
   const run = mine.find(running);
-  const rel = release(state, s.tvdbId, s.nextAiring);
-  const nextLabel = rel && upcoming(rel) ? soon(rel) : '';
+  const rel = release(nextReleaseMs(s));
+  const nextLabel = rel && rel.at.getTime() > now ? soon(rel) : '';
   const missingCount = managed && !unmonitored(s) ? (s.missing ?? 0) : 0;
 
   if (mine.some((c) => Boolean(c.prompt))) {
@@ -176,6 +178,7 @@ export function SeriesScreen() {
   const isError = rawIsError && !isLeaving;
   const state = useMemo(() => asAppState(rawState), [rawState]);
   const cards = useLiveMergedRuns();
+  const now = useReleaseClock();
   const { ask, reviewSheet } = useDownloadAsk();
 
   const [pickerTvdb, setPickerTvdb] = useState<number | null>(null);
@@ -219,7 +222,7 @@ export function SeriesScreen() {
       const cfg = isManaged(entry) ? entry : undefined;
       const mine = cardsByTvdb.get(s.tvdbId) ?? [];
       const serviceTags = sortServiceTagsAlphabetically(uses(cfg), svc);
-      const badge = seriesStatusSummary(state, s, cfg, mine, svc);
+      const badge = seriesStatusSummary(state, s, cfg, mine, svc, now);
       const releaseYear = parseReleaseYear(s.year);
       const releaseTimestamp = parseReleaseTimestamp([s.firstAired, s.year, s.nextAiring]);
       const premiere = s.firstAired ? Date.parse(s.firstAired.slice(0, 10) + 'T12:00:00') : NaN;
@@ -272,7 +275,7 @@ export function SeriesScreen() {
         quality,
       };
     });
-  }, [state, cardsByTvdb, promptedSet, svc]);
+  }, [state, cardsByTvdb, promptedSet, svc, now]);
 
   const recordByKey = useMemo(
     () => new Map<string, SeriesLibraryRecord>(records.map((r) => [r.key, r])),
@@ -384,7 +387,7 @@ export function SeriesScreen() {
               x.seasonNumber > 0 &&
               x.monitored &&
               !x.hasFile &&
-              aired(x) &&
+              due(x) &&
               !active.has(x.id),
           )
           .map((x) => x.id);
@@ -449,7 +452,7 @@ export function SeriesScreen() {
               x.seasonNumber > 0 &&
               x.monitored &&
               !x.hasFile &&
-              aired(x) &&
+              due(x) &&
               !active.has(x.id),
           )
           .map((x) => x.id);

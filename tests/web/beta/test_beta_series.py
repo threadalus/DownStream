@@ -1283,13 +1283,19 @@ def test_a_series_says_when_sonarr_lists_no_episodes_or_none_has_aired(downstrea
     expect(page.locator('[data-episode-row="5101"]')).not_to_contain_text("Missing")
 
 
+def released_airing(server, when):
+    show = server.config()["series"][900001]
+    slot = server.web.sonarr_sync.release_slot(show, {"airDateUtc": when})
+    return airing(when, nextRelease=iso(slot))
+
+
 @MELBOURNE
 def test_a_release_time_already_gone_is_not_coming_up(downstream, tmp_path, page):
     config = configured(tmp_path)
     config["series"][900001].update(release_day=-2, release_time="21:00")  # out two days before it airs
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(NOW)
-    changed(page, "state", airing(iso(NOW + timedelta(days=1))))  # it airs tomorrow: out yesterday
+    changed(page, "state", released_airing(server, iso(NOW + timedelta(days=1))))
     page.goto(f"{server.url}/#/series")
     tile = page.locator('.lib-tile[data-item-key="900001"]')
     expect(tile).to_contain_text("Apple TV+")
@@ -1304,7 +1310,9 @@ def test_a_release_time_abroad_is_shown_on_this_browser_clock(downstream, tmp_pa
     config["series"][900001].update(release_time="06:00", release_zone="Europe/Paris")
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(datetime(2026, 1, 13, 10, tzinfo=MEL))
-    changed(page, "state", airing("2026-01-13T20:00:00Z"))  # 21:00 in Paris on the 13th, 07:00 the 14th here
+    changed(
+        page, "state", released_airing(server, "2026-01-13T20:00:00Z")
+    )  # 21:00 in Paris on the 13th, 07:00 the 14th here
     page.goto(f"{server.url}/#/series")
     # 06:00 in Paris on the 13th is 16:00 here that day, not 06:00 on the 14th
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Today 16:00")
@@ -1317,7 +1325,7 @@ def test_a_release_zone_this_browser_cannot_read_is_shown_on_local_time(downstre
     config["series"][900001].update(release_time="06:00", release_zone="Factory")  # typed into config.yaml by hand
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(datetime(NOW.year, 12, 31, 10, tzinfo=MEL))
-    changed(page, "state", airing(f"{NOW.year + 1}-01-01T09:00:00Z"))
+    changed(page, "state", released_airing(server, f"{NOW.year + 1}-01-01T09:00:00Z"))
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Tomorrow 06:00")
 
@@ -1390,14 +1398,13 @@ def test_home_features_the_first_release_and_keeps_yesterdays_later_one(downstre
         "broadcast": {"from": "S01E05", "start": today.isoformat(), "time": "19:00"},
     }
     server = signed_in(downstream, tmp_path, page, config)
-    page.clock.set_fixed_time(datetime(today.year, today.month, today.day, 18, tzinfo=MEL))
+    page.clock.install(time=datetime(today.year, today.month, today.day, 18, tzinfo=MEL))
     page.goto(server.url)
     expect(page.locator("[data-home-hero]")).to_contain_text("The Long Field")
     expect(page.locator("[data-home-hero]")).to_contain_text("Today 19:00")
     upcoming = page.locator(".home-upcoming-card").filter(has_text="Harbor Lights")
     expect(upcoming).to_contain_text("21:00")
-    page.clock.set_fixed_time(datetime(today.year, today.month, today.day, 21, tzinfo=MEL))
-    page.reload()
+    page.clock.fast_forward("03:00:00")
     expect(page.locator("[data-home-hero]")).not_to_contain_text("Upcoming")
     expect(upcoming).to_have_count(0)
 
@@ -2206,7 +2213,7 @@ def test_a_learned_release_time_answered_after_its_zone_changed_is_not_applied(d
 def test_tomorrow_is_tomorrow_across_the_new_year(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     page.clock.set_fixed_time(datetime(NOW.year, 12, 31, 10, tzinfo=MEL))
-    changed(page, "state", airing(f"{NOW.year + 1}-01-01T09:00:00Z"))
+    changed(page, "state", released_airing(server, f"{NOW.year + 1}-01-01T09:00:00Z"))
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Tomorrow 20:00")
 
