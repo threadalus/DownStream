@@ -8,6 +8,7 @@ import pytest
 
 from downstream.downloader.core.config import Config, config
 from downstream.downloader.core.utils import user_paths
+from downstream.migration import LEGACY_ENV_ALIASES
 
 
 @pytest.mark.parametrize("xdg", ["unset", "explicit", "config-only", "data-only", "empty", "padded"])
@@ -87,3 +88,26 @@ def test_tests_keep_the_downloader_out_of_the_user_folders() -> None:
         ):
             assert Path(folder).resolve().is_relative_to(root)
             assert not any(Path(folder).resolve().is_relative_to(path) for path in real)
+
+
+def test_folders_exported_in_the_shell_stay_out_of_the_tests(tmp_path: Path) -> None:
+    names = ("DOWNSTREAM_DATA_DIR", "DOWNSTREAM_CONFIG_DIR", "DOWNSTREAM_TEMP_DIR", "DOWNSTREAM_DOWNLOADS")
+    shell = {name: value for name, value in os.environ.items() if name != "PYTEST_ADDOPTS"}
+    shell.update({alias: str(tmp_path / alias) for name in names for alias in (name, *LEGACY_ENV_ALIASES[name])})
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            f"{__file__}::test_tests_keep_the_downloader_out_of_the_user_folders",
+        ],
+        env=shell,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert out.returncode == 0, out.stdout[-2000:]
+    assert not any(tmp_path.iterdir())
