@@ -82,14 +82,14 @@ export function AvailableServices({
   const order = orderName(series, series.order);
   const saved = savedListings(config);
   const { availability, availabilityError } = tracker;
-  const rows = (availability?.services ?? []).filter(
+  const listings = (availability?.services ?? []).filter(
     (row) => row.status !== 'not_found' && row.status !== 'empty',
   );
   // A refresh failure must not make saved corrections impossible to inspect or remove.
   for (const item of saved) {
-    if (!rows.some((row) => sameListing(item, row))) {
+    if (!listings.some((row) => sameListing(item, row))) {
       const catalog = item.service_options?.['--catalog'];
-      rows.push({
+      listings.push({
         service: item.service,
         url: item.title,
         configured: true,
@@ -98,6 +98,9 @@ export function AvailableServices({
       });
     }
   }
+
+  // Check saved links before hiding aliases so the fallback cannot add them back.
+  const rows = listings.filter((row) => !row.alias_of);
 
   useEffect(() => {
     if (!focusServices) return;
@@ -295,6 +298,7 @@ export function AvailableServices({
                 const statesSeen = new Set(
                   Object.values(row.seasons ?? {}).flatMap((s) => Object.values(s?.access ?? {})),
                 );
+                if (row.eligibility === 'eligible') statesSeen.delete('needs_confirmation');
                 return (
                   <div className="series-listing" key={rowKey}>
                     {label && <strong>{label}</strong>}
