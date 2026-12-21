@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import FILM, configured, is_webkit, with_radarr
+from beta_harness import FILM, configured, is_webkit, tab_key, with_radarr
 
 
 def open_screen(downstream, tmp_path, page: Page, preference="no-preference", path="series/900001") -> None:
@@ -292,7 +292,7 @@ def test_episode_season_collapses_immediately_by_keyboard_and_animates_on_click(
     assert "rotate" in motion(page)
 
 
-@pytest.mark.parametrize("move_focus", [False, True])
+@pytest.mark.parametrize("move_focus", [None, "module", "data"])
 def test_downloader_keeps_keyboard_focus_as_the_page_loads(downstream, tmp_path, screen, move_focus):
     from beta_harness import vite_asset
 
@@ -307,29 +307,37 @@ def test_downloader_keeps_keyboard_focus_as_the_page_loads(downstream, tmp_path,
             if (e.target.matches("h1")) focusedHeadings.push(e.target.textContent);
         });
     }""")
+
+    def held_request(requests):
+        for _ in range(100):
+            if requests:
+                return requests[0]
+            page.wait_for_timeout(30)
+        raise AssertionError("Expected the page to request the next part of Downloader")
+
     chunk, settings = [], []
     page.route(f"**{vite_asset('downloader.js')}", lambda route: chunk.append(route))
     page.route("**/api/downloader/settings", lambda route: settings.append(route))
     rail.get_by_role("link", name="Downloader", exact=True).press("Enter")
-    for held in (chunk, settings):
-        for _ in range(100):
-            if held:
-                break
-            page.wait_for_timeout(30)
-        assert len(held) == 1
-        if held is chunk:
-            held[0].continue_()
-    heading = page.get_by_role("heading", name="Downloader", level=1)
-    expect(heading).to_be_focused()
     close = page.get_by_role("button", name="Close settings")
-    if move_focus:
+    module = held_request(chunk)
+    if move_focus == "module":
+        close.focus()
+    module.continue_()
+
+    data = held_request(settings)
+    heading = page.get_by_role("heading", name="Downloader", level=1)
+    expect(heading).to_be_visible()
+    expect(close if move_focus == "module" else heading).to_be_focused()
+    if move_focus == "data":
         close.focus()
         expect(close).to_be_focused()
-    settings[0].continue_()
+    data.continue_()
     restart = page.get_by_role("button", name="Restart", exact=True)
     expect(restart).to_be_visible()
     expect(close if move_focus else heading).to_be_focused()
-    assert set(page.evaluate("focusedHeadings")) == {"Downloader"}
+    expected = set() if move_focus == "module" else {"Downloader"}
+    assert set(page.evaluate("focusedHeadings")) == expected
     if not move_focus:
-        page.keyboard.press("Tab")
+        page.keyboard.press(tab_key(page))
         expect(restart).to_be_focused()
