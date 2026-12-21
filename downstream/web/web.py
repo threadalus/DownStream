@@ -18498,8 +18498,14 @@ def resume_queue(coordinator: JobCoordinator | None = None) -> int:
     active = sonarr_sync.current_coordinator(coordinator)
     backends: dict[str, str] | None = None
 
-    def probe(_job: jobs.DownstreamJob, child: jobs.JobChild) -> jobs.AttemptObservation:
+    def probe(job: jobs.DownstreamJob, child: jobs.JobChild) -> jobs.AttemptObservation:
         nonlocal backends
+        if job.request.direct:
+            try:
+                if sonarr_sync.completed_publish(job.id, child, active) is not None:
+                    return jobs.AttemptObservation("completed")
+            except OSError:
+                return jobs.AttemptObservation("unreachable")
         if backends is None:
             backends = {}
             with sonarr_sync.on_coordinator(active):

@@ -10,6 +10,7 @@ import os
 import threading
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1611,6 +1612,249 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
     (out / f"a{tail}").write_bytes(b"old")
     with pytest.raises(sync.JobFailed, match="already exists"):
         publish("long-3", "a.mkv", f"a{tail}")
+
+
+@contextmanager
+def _film_download(sync, downloads, monkeypatch, remote, policy, *, absolute=False):
+    monkeypatch.setattr(sync, "no_cdm", lambda *a, **kw: "")
+    out = downloads / "films"
+    out.mkdir()
+    store = sync.job_store()
+    req = jobs.DirectDownloadRequest(
+        "RTLP",
+        "film",
+        (jobs.DirectItemRequest("f", None, "Film"),),
+        options={"--existing-file-policy": policy},
+        output_dir=str(out),
+    ).to_normalized_request(downloads)
+    batch = store.admit(req).job_id
+    job = store.get_job(batch)
+    worker = MockWorkerHTTP(downloads) if remote else None
+    result = {"status": "completed", "output_files": ["film.mkv"]}
+    starts = []
+
+    def download(body):
+        staging = worker.to_local(body["output_dir"]) if worker else Path(body["output_dir"])
+        starts.append(staging)
+        (staging / "film.mkv").write_bytes(b"new")
+        (staging / "film.en.srt").write_bytes(b"subtitles")
+        result["parameters"] = body
+        if absolute:
+            result["output_files"] = [f"{body['output_dir']}/film.mkv"]
+        return {"job_id": str(uuid.uuid4()), "status": "queued", "created_time": ""}
+
+    try:
+        if worker:
+            _configure_worker(sync, worker)
+            worker.on_start = download
+            worker.on_get = lambda *_: result
+        else:
+            fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+            fake.on_call("jobs.start", lambda *a, options, **kw: JobStarted(**download(options)))
+            fake.on_call("jobs.get", lambda *a, **kw: result)
+            sync.set_engine(fake.sync())
+
+        yield job, out, starts, worker
+    finally:
+        if worker:
+            sync.COORDINATOR.close_workers()
+            worker.close()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize(
+    "cut",
+    [
+        "last_move",
+        "before_outcome",
+        "queue_error",
+        "before_card",
+        "after_outcome",
+        "missing_sidecar",
+        "forgotten",
+        "busy_activity",
+        "resume_before_card",
+        "resume_after_card",
+    ],
+)
+def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
+    class Killed(BaseException):
+        pass
+
+    sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
+    policy = "replace" if cut == "forgotten" else "keep_both"
+    stem = "film" if policy == "replace" else "film (1)"
+    with _film_download(sync, downloads, monkeypatch, remote, policy, absolute=cut == "before_outcome") as download:
+        job, out, starts, worker = download
+        (out / "film.mkv").write_bytes(b"original")
+        batch, store = job.id, sync.job_store()
+        marker = sync._unpublished_marker(sync.COORDINATOR, job.children[0])
+
+        def kill(*_):
+            raise Killed
+
+        finish = sync.EpisodeRun.finish
+
+        def saved(run, *args, **kwargs):
+            finish(run, *args, **kwargs)
+            assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
+            raise Killed
+
+        save = sync.EpisodeRun.save
+
+        def saving(run):
+            if run.card.get("outcome") == "downloaded":
+                raise Killed
+            save(run)
+
+        def queue_error(*args, **kwargs):
+            raise jobs.JobStoreError("Failed to save queue")
+
+        with monkeypatch.context() as patch, pytest.raises(Killed):
+            if cut in ("last_move", "resume_before_card", "resume_after_card"):
+                patch.setattr(sync, "_flush_publish", kill)
+            elif cut == "queue_error":
+                patch.setattr(jobs.JobStore, "complete_child", queue_error)
+            elif cut == "before_card":
+                patch.setattr(sync.EpisodeRun, "save", saving)
+            elif cut == "after_outcome":
+                patch.setattr(sync.EpisodeRun, "finish", saved)
+            else:
+                patch.setattr(sync, "_delivered", kill)
+            sync.run_direct_child(job, job.children[0])
+            if cut == "queue_error":
+                assert store.get_job(batch).children[0].attempt_job_id
+                assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
+                raise Killed
+
+        video, subtitle = out / f"{stem}.mkv", out / f"{stem}.en.srt"
+        assert video.read_bytes() == b"new" and subtitle.read_bytes() == b"subtitles"
+        if cut == "missing_sidecar":
+            subtitle.unlink()
+        if cut == "forgotten":
+            monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+        if cut == "busy_activity":
+            from downstream.web.state_db import StateDB, StateDBError
+
+            get_run = StateDB.get_run
+
+            def busy_once(db, run_id):
+                if run_id == starts[0].name:
+                    monkeypatch.setattr(StateDB, "get_run", get_run)
+                    raise StateDBError("busy")
+                return get_run(db, run_id)
+
+            monkeypatch.setattr(StateDB, "get_run", busy_once)
+            if worker:
+                worker.jobs_data.clear()
+            else:
+                monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+        sync.COORDINATOR.active_runs.clear()
+        sync.COORDINATOR.active_run_cards.clear()
+        monkeypatch.setattr(sync, "_move_with_exdev_fallback", lambda *_: pytest.fail("moved output twice"))
+        monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+        web.resume_queue()
+        resumed = store.get_job(batch)
+        if cut == "busy_activity":
+            assert StateDB.get_run is get_run
+            assert resumed.children[0].attempt_job_id
+            assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
+        if cut in ("resume_before_card", "resume_after_card"):
+            with monkeypatch.context() as patch, pytest.raises(Killed):
+                if cut == "resume_before_card":
+                    patch.setattr(sync.EpisodeRun, "save", saving)
+                else:
+                    patch.setattr(sync.EpisodeRun, "finish", saved)
+                sync.run_direct_child(resumed, resumed.children[0])
+            sync.COORDINATOR.active_runs.clear()
+            sync.COORDINATOR.active_run_cards.clear()
+            web.resume_queue()
+            page = web._paginated_runs(sync.COORDINATOR, limit=10, offset=0, outcome="all", run_id=None)
+            assert page["counts"]["all"] == page["counts"]["downloaded"] == 1, page["counts"]
+            assert page["items"][0]["id"] == starts[0].name
+        elif cut not in ("before_card", "after_outcome"):
+            sync.run_direct_child(resumed, resumed.children[0])
+        card = sync.list_run_cards()[0]
+        assert len(starts) == 1
+        assert video.read_bytes() == b"new"
+        if cut == "missing_sidecar":
+            assert card["outcome"] == "failed" and store.get_job(batch).state == "failed"
+            assert starts[0].is_dir()
+            journal = sync._publish_journal_path(starts[0], sync.COORDINATOR)
+            assert {entry["dst"] for entry in json.loads(journal.read_text()) if entry["done"]} == {
+                str(video),
+                str(subtitle),
+            }
+            return
+        assert store.get_job(batch).state == "completed", card["cause"]
+        assert card["outcome"] == "downloaded"
+        assert set(card["output_files"]) == {str(video), str(subtitle)}
+        assert not marker.exists() and not starts[0].exists()
+        assert not sync._publish_journal_path(starts[0], sync.COORDINATOR).exists()
+        assert not list(out.glob(".downstream-backup-*"))
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("cut", ["_flush_publish", "_delivered"])
+@pytest.mark.parametrize("policy", ["keep_both", "refuse"])
+@pytest.mark.parametrize("recover", ["restart", "retry", "retry_while_denied", "retry_while_offline"])
+def test_recover_direct_publish_after_library_outage(tmp_path, monkeypatch, remote, cut, policy, recover):
+    class Killed(BaseException):
+        pass
+
+    def kill(*_):
+        raise Killed
+
+    sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
+    coord, store = sync.COORDINATOR, sync.job_store()
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    with _film_download(sync, downloads, monkeypatch, remote, policy) as (job, out, starts, _):
+        child = job.children[0]
+        with monkeypatch.context() as patch, pytest.raises(Killed):
+            patch.setattr(sync, cut, kill)
+            sync.run_direct_child(job, child)
+        coord.active_runs.clear()
+        coord.active_run_cards.clear()
+        (stage,) = starts
+        marker = sync._unpublished_marker(coord, child)
+        journal = sync._publish_journal_path(stage, coord)
+        stat_path = Path.stat
+
+        def deny(path, *args, **kwargs):
+            if path.parent == out:
+                if recover == "retry_while_offline":
+                    raise OSError(errno.ETIMEDOUT, "Connection timed out", str(path))
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return stat_path(path, *args, **kwargs)
+
+        def retry():
+            retried = store.retry_item(job.id, child.id)
+            sync.run_direct_child(retried, retried.children[0])
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", deny)
+            web.resume_queue()
+            resumed = store.get_job(job.id)
+            sync.run_direct_child(resumed, resumed.children[0])
+            assert store.get_job(job.id).state == "failed"
+            assert journal.is_file() and stage.is_dir() and marker.is_file()
+            if recover in ("retry_while_denied", "retry_while_offline"):
+                retry()
+                assert store.get_job(job.id).state == "failed"
+                assert journal.is_file() and stage.is_dir() and marker.is_file()
+                assert starts == [stage]
+
+        if recover == "restart":
+            web.resume_queue()
+        else:
+            retry()
+        assert starts == [stage]
+        assert store.get_job(job.id).state == "completed"
+        assert {p.name: p.read_bytes() for p in out.iterdir()} == {"film.mkv": b"new", "film.en.srt": b"subtitles"}
+        assert not journal.exists() and not stage.exists() and not marker.exists()
+        page = web._paginated_runs(coord, limit=10, offset=0, outcome="all", run_id=None)
+        assert page["counts"]["downloaded"] == page["counts"]["all"] == 1, page["counts"]
+        assert set(page["items"][0]["output_files"]) == {str(out / "film.mkv"), str(out / "film.en.srt")}
 
 
 def test_publication_lost_to_a_full_disk_is_downloaded_again(tmp_path, monkeypatch):
