@@ -6,6 +6,20 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-22
+
+### Changed
+
+- Grouped Settings into four sections and added a compact icon menu on phones. (#818)
+
+### Fixed
+
+- Removed duplicate Hayu listings and Replace buttons, and stopped showing Needs Confirmation on eligible services just because some episodes were unchecked. (#833)
+- Fixed Search everything so you can find scheduled and missing episodes by series, code or title and see when results are incomplete. (#820)
+- Fixed a startup failure that made every service unavailable when DownStream couldn't read one services folder. (#783)
+- Kept Close visible after typing in Search everything on narrow screens. (#834)
+- Made Settings labels easier to read when you hover over them in light mode. (#838)
+
 ## [2.1.0] - 2026-12-22
 
 ### Changed
