@@ -5,12 +5,14 @@ import {
   computeWorkerRoutes,
   normField,
   toStr,
+  type PendingSettingsSave,
   type SettingsConfig,
   type SettingsDraft,
   type SettingsWarmCache,
 } from './types';
 
 export interface ActiveDraftReader {
+  saving: () => PendingSettingsSave | null;
   read: () => (SettingsDraft & {
     save?: (extra?: Record<string, unknown>) => Promise<void>;
   }) | null;
@@ -42,12 +44,12 @@ export function mergeDraftOver(
   };
 }
 
-async function draftBase(draft: SettingsDraft): Promise<SettingsConfig> {
-  const { baseConfig, pendingSave } = draft;
-  if (!pendingSave) {
-    return baseConfig;
-  }
-  const saved = await pendingSave.result;
+function draftBase(
+  draft: SettingsDraft,
+  pendingSave: PendingSettingsSave,
+  saved: SettingsConfig,
+): SettingsConfig {
+  const { baseConfig } = draft;
   for (const [name, value] of Object.entries(draft.fields)) {
     if (name in pendingSave.fields) {
       continue;
@@ -73,6 +75,7 @@ export class SettingsStore {
   private readonly runtime: AppRuntime;
   private readonly listeners = new Set<() => void>();
   private draft: SettingsDraft | null = null;
+  private sectionSave: PendingSettingsSave | null = null;
   private warmCache: SettingsWarmCache | null = null;
   private reader: ActiveDraftReader | null = null;
   private leavingPromise: Promise<void> | null = null;
@@ -165,6 +168,27 @@ export class SettingsStore {
     return this.draft;
   }
 
+  configForDraft(config: SettingsConfig, draft: SettingsDraft | null): SettingsConfig {
+    const sent = this.sectionSave;
+    if (!draft || !sent) {
+      return config;
+    }
+    const settings = { ...config.settings };
+    const routes = { ...config.service_defaults };
+    for (const name of Object.keys(draft.fields)) {
+      if (name in sent.fields) {
+        settings[name] = sent.fields[name];
+      }
+    }
+    for (const tag of Object.keys(draft.routes)) {
+      const route = sent.routes[tag];
+      if (route) {
+        routes[tag] = route;
+      }
+    }
+    return { ...config, settings, service_defaults: routes };
+  }
+
   setDraft(next: SettingsDraft | null): void {
     this.draft = next;
     this.notify();
@@ -185,10 +209,19 @@ export class SettingsStore {
         routes: snapshot.routes,
         fieldErrors: snapshot.fieldErrors,
         baseConfig: snapshot.baseConfig,
-        pendingSave: snapshot.pendingSave,
       };
+      const saving = this.reader.saving();
+      if (saving) {
+        this.sectionSave = saving;
+        void saving.result.catch(() => {
+          if (this.sectionSave === saving) {
+            this.sectionSave = null;
+          }
+        });
+      }
     } else {
       this.draft = null;
+      this.sectionSave = null;
     }
     this.reader = null;
   }
@@ -207,6 +240,9 @@ export class SettingsStore {
 
   setReader(reader: ActiveDraftReader | null): void {
     this.reader = reader;
+    if (!reader) {
+      this.sectionSave = null;
+    }
   }
 
   getPending(): (SettingsDraft & {
@@ -245,6 +281,7 @@ export class SettingsStore {
   /** Once a backup is restored: forgets the saved Radarr address and any save still on its way. */
   settingsRestored(): void {
     this.era += 1;
+    this.sectionSave = null;
     this.lastRadarrSave = ++this.saveOrder;
     this.latestRadarrUrl = undefined;
     this.runtime.configRestored();
@@ -297,21 +334,35 @@ export class SettingsStore {
     return saved;
   }
 
-  async saveDraftDirect(
+  async saveDraft(
     draft: SettingsDraft,
     extra: Record<string, unknown> = {},
-  ): Promise<void> {
-    const mineEra = this.era;
-    const base = await draftBase(draft);
-    if (mineEra !== this.era) {
-      return;
+  ): Promise<SettingsConfig | undefined> {
+    const previous = this.sectionSave;
+    let base = draft.baseConfig;
+    if (previous) {
+      const mineEra = this.era;
+      const saved = await previous.result;
+      if (!saved || mineEra !== this.era) {
+        return;
+      }
+      base = draftBase(draft, previous, saved);
     }
     const units = buildSettingsUnits(draft.fields, computeWorkerRoutes(draft.routes, base));
-    await this.saveSettings(base, units, extra);
+    const saved = await this.saveSettings(base, units, extra);
+    if (
+      previous &&
+      this.sectionSave === previous &&
+      (Object.keys(draft.fields).some((name) => name in previous.fields) ||
+        Object.keys(draft.routes).some((tag) => tag in previous.routes))
+    ) {
+      this.sectionSave = null;
+    }
     if (this.draft === draft) {
       this.draft = null;
       this.notify();
     }
+    return saved;
   }
 
   reset(): void {
@@ -321,6 +372,7 @@ export class SettingsStore {
     this.latestRadarrUrl = undefined;
     this.warmCache = null;
     this.draft = null;
+    this.sectionSave = null;
     this.reader = null;
     this.leavingPromise = null;
     this.notify();

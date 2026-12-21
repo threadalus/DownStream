@@ -59,7 +59,6 @@ import {
   PART_FIELDS,
   TESTED_FIELDS,
   TEST_URLS,
-  buildSettingsUnits,
   computeWorkerRoutes,
   normField,
   prioOf,
@@ -211,10 +210,10 @@ function splitDraftForPart(
     return belongsHere === at;
   });
   return {
-    ...draft,
     fields,
     routes,
     fieldErrors,
+    baseConfig: draft.baseConfig,
   };
 }
 
@@ -329,7 +328,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     return { kept, warm: usableWarm };
   });
 
-  const initialKeptRef = useRef<SettingsDraft | null>(initialBoot.kept);
   const initialWarmRef = useRef<SettingsWarmCache | null>(initialBoot.warm);
 
   const [loading, setLoading] = useState(() => initialBoot.warm === null);
@@ -492,7 +490,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   // Present fresh data into state (merging any kept draft)
   const present = useCallback(
     (data: SettingsWarmCache, keptDraft: SettingsDraft | null) => {
-      const cfg = data.saved.config;
+      const cfg = store.configForDraft(data.saved.config, keptDraft);
       const names = data.saved.service_names ?? {};
       const svcs = deriveServices(data.saved, names);
 
@@ -559,6 +557,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         return;
       }
 
+      setHubDraft(null);
+      hubDraftRef.current = null;
       const here = splitDraftForPart(keptDraft, part, true);
       const rest = splitDraftForPart(keptDraft, part, false);
       const nextFields = readPartFieldsFromSettings(part, cfg.settings, here?.fields);
@@ -577,7 +577,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const allErrors = [...movedErrors, ...(here?.fieldErrors ?? [])];
       applyRefusals(allErrors);
     },
-    [applyRefusals, part],
+    [applyRefusals, part, store],
   );
 
   // Recheck polling for Availability part
@@ -629,7 +629,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const loadData = useCallback(
     async (warm: SettingsWarmCache | null, keptOverride?: SettingsDraft | null) => {
       const mine = ++loadSeqRef.current;
-      const keptToUse = keptOverride !== undefined ? keptOverride : initialKeptRef.current;
       try {
         const [saved, me, statusHealth, runs] = await Promise.all([
           runtime.http.request<SettingsUiConfigResponse>('/api/ui/config'),
@@ -657,7 +656,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           runs: runs ?? prevCache?.runs ?? null,
         };
         store.setWarmCache(fresh);
-        initialKeptRef.current = null;
 
         const formFocused = Boolean(formRef.current?.contains(document.activeElement));
         const isClean = !touchedRef.current && !formFocused;
@@ -671,7 +669,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             !hasPending &&
             JSON.stringify(warm) !== JSON.stringify(fresh))
         ) {
-          present(fresh, part ? keptToUse : hubDraftRef.current);
+          present(fresh, keptOverride === undefined ? hubDraftRef.current : keptOverride);
         }
         if (part === 'availability' && fresh.runs) {
           scheduleRecheckPoll(fresh.runs);
@@ -710,87 +708,84 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const beforeConfig = also && isDraftHeld(also) ? also.baseConfig : currentConfig;
       const localEdits = computePartEdits(activePart, askedFields, currentConfig.settings);
       const mergedFields = { ...(also?.fields ?? {}), ...localEdits };
-      const mergedRoutesInput = { ...(also?.routes ?? {}), ...askedRoutes };
-      const routed = computeWorkerRoutes(mergedRoutesInput, currentConfig);
-      const changes = buildSettingsUnits(mergedFields, routed);
+      const routed = computeWorkerRoutes(askedRoutes, currentConfig);
+      const draft: SettingsDraft = {
+        fields: mergedFields,
+        routes: {
+          ...also?.routes,
+          ...Object.fromEntries(Object.keys(routed).map((tag) => [tag, askedRoutes[tag] ?? ''])),
+        },
+        baseConfig: beforeConfig,
+        fieldErrors: [],
+      };
       const mineEra = store.getEra();
-      const result = store.saveSettings(beforeConfig, changes, extra);
-
-      const promise = (async () => {
-        let saved: SettingsConfig;
-        try {
-          saved = await result;
-        } catch (caught: unknown) {
-          const err = caught instanceof Error ? caught : new Error(String(caught));
-          const status = caught instanceof HttpError ? caught.status : 0;
-          const names = Object.keys(mergedFields);
-          const sentRoutes = Object.fromEntries(
-            Object.entries(routed).map(([tag, val]) => [tag, val.worker ?? '']),
-          );
-          const failedDraft: SettingsDraft = {
-            fields: mergedFields,
-            routes: sentRoutes,
-            baseConfig: beforeConfig,
-            fieldErrors: [[status === 400 && names.length === 1 ? (names[0] ?? '') : '', err.message]],
-          };
-          if (!mountedRef.current) {
-            store.takeFailedSave(failedDraft, mineEra);
-          }
-          throw err;
-        } finally {
-          if (inFlightSaveRef.current?.result === result) {
-            inFlightSaveRef.current = null;
-          }
-        }
-
-        if (!mountedRef.current || mineEra !== store.getEra()) {
-          return;
-        }
-        setConfig(saved);
-        configRef.current = saved;
-        if (also) {
-          setRestDraft(null);
-          restDraftRef.current = null;
-        }
-
-        // Update untouched fields from saved config; keep any edits typed while save was in-flight
-        setFormFields((prev) => {
-          const next: FormFieldMap = { ...prev };
-          for (const name of PART_FIELDS[activePart]) {
-            if (sameFormValue(prev[name], askedFields[name])) {
-              if (BOOL_FIELDS.has(name)) {
-                next[name] = Boolean(saved.settings[name]);
-              } else if (LIST_FIELDS.has(name)) {
-                next[name] = prioOf(saved.settings[name]);
-              } else if (KEY_FIELDS.has(name)) {
-                next[name] = '';
-              } else {
-                next[name] = toStr(saved.settings[name]);
-              }
-            }
-          }
-          formFieldsRef.current = next;
-          return next;
-        });
-
-        if (activePart === 'connections') {
-          setFormRoutes((prev) => {
-            const next: Record<string, string> = { ...prev };
-            for (const tag of servicesRef.current) {
-              if (prev[tag] === askedRoutes[tag]) {
-                next[tag] = saved.service_defaults?.[tag]?.worker ?? '';
-              }
-            }
-            formRoutesRef.current = next;
-            return next;
-          });
-        }
-
-        say('Saved');
-      })();
+      const result = store.saveDraft(draft, extra);
 
       inFlightSaveRef.current = { fields: mergedFields, routes: routed, result };
-      return promise;
+      let saved: SettingsConfig | undefined;
+      try {
+        saved = await result;
+      } catch (caught: unknown) {
+        const err = caught instanceof Error ? caught : new Error(String(caught));
+        const status = caught instanceof HttpError ? caught.status : 0;
+        const names = Object.keys(mergedFields);
+        const failedDraft: SettingsDraft = {
+          ...draft,
+          fieldErrors: [[status === 400 && names.length === 1 ? (names[0] ?? '') : '', err.message]],
+        };
+        if (!mountedRef.current) {
+          store.takeFailedSave(failedDraft, mineEra);
+        }
+        throw err;
+      } finally {
+        if (inFlightSaveRef.current?.result === result) {
+          inFlightSaveRef.current = null;
+        }
+      }
+
+      if (!saved || !mountedRef.current || mineEra !== store.getEra()) {
+        return;
+      }
+      setConfig(saved);
+      configRef.current = saved;
+      if (also) {
+        setRestDraft(null);
+        restDraftRef.current = null;
+      }
+
+      setFormFields((prev) => {
+        const next: FormFieldMap = { ...prev };
+        for (const name of PART_FIELDS[activePart]) {
+          if (sameFormValue(prev[name], askedFields[name])) {
+            if (BOOL_FIELDS.has(name)) {
+              next[name] = Boolean(saved.settings[name]);
+            } else if (LIST_FIELDS.has(name)) {
+              next[name] = prioOf(saved.settings[name]);
+            } else if (KEY_FIELDS.has(name)) {
+              next[name] = '';
+            } else {
+              next[name] = toStr(saved.settings[name]);
+            }
+          }
+        }
+        formFieldsRef.current = next;
+        return next;
+      });
+
+      if (activePart === 'connections') {
+        setFormRoutes((prev) => {
+          const next: Record<string, string> = { ...prev };
+          for (const tag of servicesRef.current) {
+            if (prev[tag] === askedRoutes[tag]) {
+              next[tag] = saved.service_defaults?.[tag]?.worker ?? '';
+            }
+          }
+          formRoutesRef.current = next;
+          return next;
+        });
+      }
+
+      say('Saved');
     },
     [store],
   );
@@ -829,18 +824,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
 
     const rest = restDraftRef.current;
-    const draft: SettingsDraft = {
+    return {
       fields: { ...(rest?.fields ?? {}), ...fields },
       routes: { ...(rest?.routes ?? {}), ...routes },
       fieldErrors: [...(rest?.fieldErrors ?? []), ...errs],
       baseConfig: rest && isDraftHeld(rest) ? rest.baseConfig : afterConfig,
-      pendingSave: sent ?? rest?.pendingSave,
-    };
-    if (!sent && rest?.pendingSave) {
-      return draft;
-    }
-    return {
-      ...draft,
       save: async (extra?: Record<string, unknown>) => {
         await inFlightSaveRef.current?.result.catch(() => undefined);
         await commitSave(extra, restDraftRef.current);
@@ -875,6 +863,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           hubDraftRef.current = updated;
         }
       },
+      saving: () => inFlightSaveRef.current,
       take: (failed: SettingsDraft) => {
         const activePart = partRef.current;
         const currentConfig = configRef.current;
@@ -948,7 +937,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
     const warm = initialWarmRef.current;
     if (warm) {
-      present(warm, initialKeptRef.current);
+      present(warm, hubDraftRef.current);
       if (part === 'availability' && warm.runs) {
         scheduleRecheckPoll(warm.runs);
       }

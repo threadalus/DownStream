@@ -102,7 +102,9 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
     setSaving(true);
     setError(null);
 
-    const work = current.save ? current.save(extra) : store.saveDraftDirect(current, extra);
+    const work = current.save
+      ? current.save(extra)
+      : store.saveDraft(current, extra).then(() => undefined);
 
     const tracked = work.catch(() => undefined);
     store.setLeavingPromise(tracked);
