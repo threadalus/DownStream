@@ -2584,7 +2584,7 @@ class JobStore:
             if (
                 not job.request.direct
                 or job.find_child(child.id) != child
-                or child.state not in ("failed", "waiting")
+                or job.state == "removed"
                 or child.attempt_job_id
                 or child.submission
                 or child.attempt_history[-1:] != (attempt_id,)

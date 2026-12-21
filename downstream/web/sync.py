@@ -10070,9 +10070,8 @@ def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -
                 if _settle_publish_journal(staging, coord, action="probe"):
                     return staging, owner
             except OSError as error:
-                if error.errno not in (errno.EACCES, errno.EPERM, errno.EIO):
-                    raise
-                return staging, owner
+                if error.errno is not None or isinstance(error, PermissionError):
+                    return staging, owner
     return None
 
 
@@ -10088,12 +10087,7 @@ def _publish_is_live(card: dict | None, children: dict[tuple[str, str], jobs.Job
 
 
 def _publish_children(records: Iterable[jobs.DownstreamJob]) -> dict[tuple[str, str], jobs.JobChild]:
-    return {
-        (job.id, child.id): child
-        for job in records
-        for child in job.children
-        if job.state in jobs.ACTIVE_JOB_STATES or child.state in ("completed", "failed")
-    }
+    return {(job.id, child.id): child for job in records for child in job.children if job.state != "removed"}
 
 
 @dataclass
@@ -10109,7 +10103,7 @@ class _InactivePublish:
         if (
             card
             and child
-            and child.state in ("completed", "failed", "waiting")
+            and not child.attempt_job_id
             and not child.submission
             and child.attempt_history
             and child.attempt_history[-1] == card.get("job_id")
@@ -10220,7 +10214,7 @@ def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: 
             for inactive in pending:
                 try:
                     inactive.settle(coord, locked=folders)
-                except (JobFailed, OSError) as exc:
+                except (JobFailed, OSError, jobs.AttemptConflict) as exc:
                     if inactive.journal.exists():
                         blocked = (
                             Path(exc.filename).name
