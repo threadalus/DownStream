@@ -13,7 +13,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import responses
@@ -1222,7 +1222,10 @@ def test_removed_worker_inflight_stop_and_post_restart_failure(tmp_path, monkeyp
 def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, restart_again):
     from downstream.downloader.core.api import download_manager
     from downstream.downloader.core.engine import EmbeddedEngine
+    from downstream.downloader.core.engine.sync_adapter import SyncJobs
 
+    start = Mock(side_effect=AssertionError("Unexpected new download"))
+    monkeypatch.setattr(SyncJobs, "start", start)
     sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
     title = "movie" if movie else "show"
     worker = MockWorkerHTTP(downloads) if remote else None
@@ -1252,7 +1255,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
     store = sync.job_store()
     batch = store.admit(request).job_id
     backend = "eu-worker" if worker else ""
-    store.start_child_attempt(batch, request.items[0].id, attempt, backend=backend)
+    saved = store.start_child_attempt(batch, request.items[0].id, attempt, backend=backend)
     sync.pause_job(batch, True)
     old = "20261222-000000-000001-direct" if movie else "20261222-000000-000001-111-S02E05"
     sync.write_run_card(
@@ -1263,15 +1266,21 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
             "job_id": attempt,
             "backend": backend,
             "step": "downloading",
-            "childId": request.items[0].id,
+            "childId": saved.children[0].id if movie else None,
             "episodeId": None if movie else 101,
             "tvdbId": None if movie else 111,
             "sxxeyy": "" if movie else "S02E05",
             "outcome": None,
         },
     )
-    stop = SimpleNamespace(match_info={"batch": batch})
     thread = None
+
+    async def stop():
+        app = aioweb.Application()
+        app.router.add_post("/api/jobs/{batch}/stop", web.stop_job)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(f"/api/jobs/{batch}/stop")
+            return response.status, await response.text()
 
     def restart():
         nonlocal sync, web, thread
@@ -1287,9 +1296,10 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
         resume = sync.COORDINATOR.await_job_resume
 
         def wait(run_id, *args):
-            if sync.read_run_card(run_id).get("unconfirmed_job", {}).get("job_id") == attempt:
-                waiting.set()
-            return resume(run_id, *args)
+            with sync.COORDINATOR.slots:
+                if sync.read_run_card(run_id).get("unconfirmed_job", {}).get("job_id") == attempt:
+                    waiting.set()
+                return resume(run_id, *args)
 
         monkeypatch.setattr(sync.COORDINATOR, "await_job_resume", wait)
         assert web.resume_queue() == 1
@@ -1298,12 +1308,21 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
 
     try:
         restart()
-        with pytest.raises(aioweb.HTTPBadGateway) as error:
-            asyncio.run(web.stop_job(stop))
+        if not restart_again:
+            (run_id,) = sync.COORDINATOR.active_runs
+            card = sync.read_run_card(run_id)
+            sync.write_run_card(run_id, {**card, "job_id": attempt, "backend": backend})
+        refusal = asyncio.run(stop())
         thread.join(2)
         assert not thread.is_alive()
-        assert "did not confirm" in error.value.text
+        assert refusal == (
+            502,
+            "Downloader did not confirm the download stopped. Try Stop again when Downloader is available.",
+        )
+        assert asyncio.run(stop()) == refusal
         assert not sync.COORDINATOR.active_runs
+        assert not sync.COORDINATOR.has_worker_or_reservation(batch)
+        assert not sync.stop_waiting
         paused = sync.job_store().get_job(batch)
         assert paused.state == "paused"
         assert paused.children[0].attempt_job_id == attempt
@@ -1319,10 +1338,11 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
             _configure_worker(sync, worker)
         else:
             monkeypatch.setattr(download_manager, "get_download_manager", lambda: manager)
-        response = asyncio.run(web.stop_job(stop))
+        code, body = asyncio.run(stop())
         thread.join(2)
         assert not thread.is_alive()
-        assert json.loads(response.text) == {"cancelled": 1}
+        assert code == 200 and json.loads(body) == {"cancelled": 1}
+        start.assert_not_called()
         if worker:
             assert worker.cancelled == [attempt]
             assert worker.start_count() == 0
