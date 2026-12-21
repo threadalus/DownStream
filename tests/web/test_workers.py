@@ -1314,6 +1314,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, resta
             card = sync.read_run_card(run_id)
             sync.write_run_card(run_id, {**card, "job_id": attempt, "backend": backend})
         refusal = asyncio.run(stop())
+        assert asyncio.run(stop()) == refusal
         allow_wait.set()
         thread.join(2)
         assert not thread.is_alive()
@@ -1493,6 +1494,8 @@ def test_resume_restarted_paused_batch_during_shutdown(tmp_path, monkeypatch, re
         assert not thread.is_alive()
         assert sync.job_store().get_job(batch).state == "running"
         assert sync.COORDINATOR.has_worker_or_reservation(batch), "Unpaused job has no worker after resume"
+        if restart_again:
+            assert not any(card.get("batch") == batch for card in sync.queued_cards())
     finally:
         permit.set()
         sync.stop_waiting_runs(list(sync.COORDINATOR.active_runs))
