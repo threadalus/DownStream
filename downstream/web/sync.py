@@ -9904,7 +9904,11 @@ def _record_published(journal: Path, entries: list[dict]) -> None:
 
 
 def _settle_publish_journal(
-    staging: Path, coord: JobCoordinator, *, action: Literal["resume", "probe", "discard"] = "resume"
+    staging: Path,
+    coord: JobCoordinator,
+    *,
+    action: Literal["resume", "probe", "discard"] = "resume",
+    owner: EpisodeRun | None = None,
 ) -> list[str]:
     staging = staging.resolve()
     journal = _publish_journal_path(staging, coord)
@@ -9930,6 +9934,8 @@ def _settle_publish_journal(
             stack.enter_context(_publish_lock(lock_dir))
         if read_json(journal, [], strict=True, invalid_raises=True) != raw:
             raise OSError(f"Publish journal {journal.name} changed during recovery")
+        if owner is not None:
+            owner.verify_ownership()
         done = all(item.get("done") for item in raw)
         if done or all(
             not src.exists() and _published_by_journal(item, dst, backups) for item, src, dst, backups in entries
@@ -10074,20 +10080,26 @@ def _reserved_publish_destinations(coord: JobCoordinator, destinations: set[Path
         try:
             entries = read_json(journal, [], strict=True, invalid_raises=True)
             claimed = {Path(entry["dst"]): Path(entry["src"]) for entry in entries}
-            if journal.stem in coord.active_runs:
-                reserved.update(claimed)
-                continue
-            if not any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
-                continue
-            card = read_run_card(journal.stem, coordinator=coord, strict=True)
-            children = {
-                (job.id, child.id): child
-                for job in coord.job_store().load()
-                if job.state in jobs.ACTIVE_JOB_STATES
-                for child in job.children
-            }
         except (KeyError, TypeError, ValueError, OSError) as exc:
+            card = read_run_card(journal.stem, coordinator=coord, strict=True)
+            job = coord.job_store().get_job(card["batch"]) if card and card.get("batch") else None
+            if job and job.request.direct:
+                folder = jobs.direct_output_path(job.request.effective_options.get("output_dir"), coord.downloads_dir())
+                if all(not dst.is_relative_to(folder) for dst in destinations):
+                    continue
             raise JobFailed(f"DownStream could not read {journal.name}. Check the runs folder and try again.") from exc
+        if journal.stem in coord.active_runs:
+            reserved.update(claimed)
+            continue
+        if not any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
+            continue
+        card = read_run_card(journal.stem, coordinator=coord, strict=True)
+        children = {
+            (job.id, child.id): child
+            for job in coord.job_store().load()
+            if job.state in jobs.ACTIVE_JOB_STATES
+            for child in job.children
+        }
         if _publish_is_live(card, children):
             reserved.update(claimed)
             continue
@@ -10124,7 +10136,7 @@ def _publish_staged_direct_outputs(
     staging_resolved = _validate_staging_dir(staging, coord)
     run.verify_ownership()
     try:
-        kept = _settle_publish_journal(staging_resolved, coord)
+        kept = _settle_publish_journal(staging_resolved, coord, owner=run)
     except OSError as exc:
         raise JobFailed(f"Failed to recover an interrupted publish: {no_credentials(exc)}") from exc
     if kept:
@@ -10497,8 +10509,7 @@ def run_direct_child(
                 if staging is not None:
                     run.attempt_generation = child.attempt_generation
                     run.card.update(job_id=child.attempt_job_id, attempt_generation=child.attempt_generation)
-                    run.verify_ownership()
-                    published = _settle_publish_journal(staging, coord)
+                    published = _settle_publish_journal(staging, coord, owner=run)
                     if not published:
                         raise JobFailed(
                             "DownStream could not recover the download. Check the download folder and try again."
