@@ -182,6 +182,96 @@ def test_a_refused_proxy_shows_in_melbourne_time(downstream, tmp_path, page: Pag
     expect(page.locator(".proxies .s")).to_have_text(shown)
 
 
+REMOTE_ERROR = (
+    "DownStream couldn’t check sign-ins on the remote server. Check that the server is running, then try again."
+)
+NO_SIGN_INS = {"running": 0, "queued": 0, "approvals": [], "authentication": [], "authentication_setups": []}
+
+
+def test_services_keeps_remote_approvals_and_progress_across_failed_reads(downstream, tmp_path, page):
+    busy = {
+        **NO_SIGN_INS,
+        "approvals": [{"service": "ATVP", "message": PAIRING}],
+        "authentication": [{"service": "DSNP", "observation": {"state": "renewing"}}],
+    }
+    page.route(re.compile(r"/api/busy$"), lambda route: route.fulfill(json=busy))
+    visit(downstream, tmp_path, page, "services")
+    apple = page.get_by_role("region", name="Apple TV+")
+    disney = page.get_by_role("region", name="Disney+")
+
+    def revisit():
+        page.evaluate("location.hash = '#/settings'")
+        expect(page.get_by_role("heading", name="Display", exact=True)).to_be_visible()
+        page.evaluate("location.hash = '#/services'")
+        expect(apple).to_be_visible()
+
+    expect(apple.get_by_text("Sign-in waiting for you")).to_be_visible()
+    busy = {**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}
+    revisit()
+    expect(apple.get_by_text("Sign-in waiting for you")).to_be_visible()
+    expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
+    expect(disney.get_by_text("Signing in")).to_be_visible()
+    busy = {
+        **NO_SIGN_INS,
+        "authentication": [{"service": "DSNP", "observation": {"state": "authenticated"}}],
+    }
+    revisit()
+    expect(page.get_by_text(REMOTE_ERROR)).to_have_count(0)
+    expect(apple.get_by_text("Sign-in waiting for you")).to_have_count(0)
+    expect(disney.get_by_text("Signing in")).to_have_count(0)
+
+
+def test_a_failed_sign_in_lookup_keeps_the_open_prompt_and_accepts_the_next_result(downstream, tmp_path, page):
+    starts = []
+    page.on("request", lambda r: r.method == "POST" and r.url.endswith("/authentication/ATVP") and starts.append(r))
+    visit(downstream, tmp_path, page, "services")
+    apple = page.get_by_role("region", name="Apple TV+")
+    apple.get_by_role("button", name="Sign In").click()
+    sheet = page.locator("dialog.sheet[open]")
+    field = sheet.get_by_label(SIGN_IN_PROMPT)
+    field.fill("123456")
+
+    page.route(
+        "**/api/busy",
+        lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}),
+        times=1,
+    )
+    expect(sheet.get_by_text(REMOTE_ERROR)).to_be_visible(timeout=5_000)
+    expect(field).to_have_value("123456")
+    expect(sheet.get_by_text(REMOTE_ERROR)).to_have_count(0, timeout=5_000)
+    expect(field).to_have_value("123456")
+    assert len(starts) == 1
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
+
+
+def test_services_reports_a_failed_first_remote_read(downstream, tmp_path, page):
+    page.route("**/api/busy", lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}))
+    visit(downstream, tmp_path, page, "services")
+    expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
+    expect(page.get_by_role("region", name="Apple TV+")).to_be_visible()
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_remote_approval_cannot_replace_a_local_sign_in_result(downstream, tmp_path, page, ended):
+    visit(downstream, tmp_path, page, "services")
+    apple = page.get_by_role("region", name="Apple TV+")
+    apple.get_by_role("button", name="Sign In").click()
+    sheet = page.locator("dialog.sheet[open]")
+    expect(sheet.get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    reply = {**NO_SIGN_INS, "approvals": [{"service": "ATVP", "message": PAIRING}]}
+    if ended:
+        reply["approvals"] = []
+        reply["remote_sign_in_error"] = REMOTE_ERROR
+        reply["authentication_setups"] = [{"service": "ATVP", "state": "error", "failure": "authentication_rejected"}]
+    page.route("**/api/busy", lambda route: route.fulfill(json=reply), times=1)
+    if ended:
+        expect(sheet.get_by_role("alert")).to_have_text("Authentication rejected")
+    else:
+        expect(sheet).to_be_hidden()
+        expect(apple.get_by_role("button", name="Sign In")).to_be_focused()
+
+
 def waiting_on(page: Page, message: str) -> None:
     """/api/busy as it is while downloader serve waits on a device approval: a service and no run. Answered here, not
     fetched: a poll after the test's server stopped would fail inside Playwright's route."""
@@ -197,6 +287,7 @@ def waiting_on(page: Page, message: str) -> None:
         re.compile(r"/api/busy$"),
         lambda route: route.fulfill(
             json={
+                **NO_SIGN_INS,
                 "authentication_setups": setups,
                 "approvals": [{"service": "ATVP", "message": message}],
             }
@@ -2721,6 +2812,7 @@ def test_an_ended_sign_in_is_not_waiting(downstream, tmp_path, page: Page):
         re.compile(r"/api/busy$"),
         lambda route: route.fulfill(
             json={
+                **NO_SIGN_INS,
                 "authentication_setups": [{"service": "ATVP", "backend": "", "state": "authenticated"}],
                 "approvals": [],
             }
