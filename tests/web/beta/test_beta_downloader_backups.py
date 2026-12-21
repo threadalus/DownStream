@@ -335,10 +335,13 @@ def test_backups_refusals_a_failed_send_and_none_saved(downstream, tmp_path, pag
     settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
     assert save_config(page, server.url, {"settings": {**settings, "backup_keep": 9}}).ok  # changed elsewhere
     page.get_by_label("Keep").fill("5")
-    page.locator("form[data-auto]").get_by_role("button", name="Save").click()
+    save = page.locator("form[data-auto]").get_by_role("button", name="Save")
+    save.click()
     expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
     expect(page.get_by_role("alert")).to_be_focused()
     expect(page.get_by_role("button", name="Reload")).to_be_visible()
+    save.press("Enter")  # The same refusal must receive focus on a retry too.
+    expect(page.get_by_role("alert")).to_be_focused()
 
 
 def test_an_answer_after_leaving_draws_nothing(downstream, tmp_path, page: Page):
