@@ -1221,6 +1221,7 @@ def test_stop_restarted_paused_movie_stops_waiting_worker_when_remote_is_unreach
     _configure_worker(sync, worker, service="RTLP")
     batch = None
     worker_thread = None
+    worker_back = None
     try:
         attempt_id = "99999999-9999-4999-8999-999999999991"
         worker.jobs_data[attempt_id] = {
@@ -1271,6 +1272,24 @@ def test_stop_restarted_paused_movie_stops_waiting_worker_when_remote_is_unreach
 
         assert not worker_thread.is_alive()
         assert worker.start_count() == 0
+        assert store.get_job(batch).children[0].attempt_job_id == attempt_id
+
+        # The downloader comes back at its configured endpoint. Stop must cancel the retained attempt.
+        sync.COORDINATOR.close_workers()
+        worker_back = MockWorkerHTTP(downloads)
+        _configure_worker(sync, worker_back, service="RTLP")
+        worker_back.jobs_data[attempt_id] = {
+            "job_id": attempt_id,
+            "service": "RTLP",
+            "title_id": "movie",
+            "created_time": datetime.now(timezone.utc).isoformat(),
+            "status": "downloading",
+            "parameters": {"output_dir": "/worker-dl/out"},
+        }
+        response = asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+        assert json.loads(response.text) == {"cancelled": 1}
+        assert worker_back.cancelled == [attempt_id]
+        assert store.get_job(batch).children[0].state == "stopped"
     finally:
         if batch:
             sync.COORDINATOR.stop_waiting_runs(list(sync.EpisodeRun.active))
@@ -1280,6 +1299,8 @@ def test_stop_restarted_paused_movie_stops_waiting_worker_when_remote_is_unreach
         sync.COORDINATOR.close_workers()
         if not worker._closed:
             worker.close()
+        if worker_back is not None and not worker_back._closed:
+            worker_back.close()
 
 
 def test_restart_recovery_remote_worker_archive_skip_finishes_kept(tmp_path, monkeypatch):
