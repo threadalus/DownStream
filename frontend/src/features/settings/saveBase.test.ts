@@ -49,6 +49,26 @@ const later = snapshot(37, 4, 45);
 later.settings.debug = true;
 
 describe('the snapshot for a Settings write', () => {
+  it('accepts worker defaults added on save but refuses a change to the worker limit', () => {
+    const eu = { name: 'eu', url: 'http://eu.test:8788' };
+    const base = snapshot(24);
+    base.settings.workers = [eu];
+    const saved = snapshot(24, 4, 30, 'eu');
+    const workerWithDefaults = { ...eu, downloads: '', enabled: true, max_concurrent: 0 };
+    saved.settings.workers = [workerWithDefaults];
+    saved.versions['settings'] = 'with-worker-defaults';
+    const previous = { sent: edit(base, {}, { ATVP: 'eu' }), saved };
+    const draft = edit(base, history, clear.routes);
+    expect(chooseSaveBase(draft, previous)).toBe(saved);
+
+    const changedLimit = {
+      ...saved,
+      settings: { ...saved.settings, workers: [{ ...workerWithDefaults, max_concurrent: 2 }] },
+      versions: { ...saved.versions, settings: 'with-worker-limit' },
+    };
+    expect(chooseSaveBase(draft, { ...previous, saved: changedLimit })).toBeNull();
+  });
+
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
     ['hub after the first answer', trial, own, first],
     ['hub waiting for the answer', trial, own, first],
