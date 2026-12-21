@@ -1720,6 +1720,7 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
         assert not list(out.glob(".downstream-backup-*"))
     finally:
         if worker:
+            sync.COORDINATOR.close_workers()
             worker.close()
 
 

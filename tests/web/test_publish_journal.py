@@ -383,7 +383,8 @@ def test_retry_after_failed_rollback(env, monkeypatch, policy, still_full):
         retry.finish("failed" if still_full else "downloaded")
 
 
-def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch):
+@pytest.mark.parametrize("policy", ["refuse", "replace"])
+def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch, policy):
     sync, run, stage, out = env
     with monkeypatch.context() as patch:
         _kill_on_move(sync, patch, 2)
@@ -396,8 +397,8 @@ def test_another_batch_cannot_undo_a_live_publish(env, monkeypatch):
     fresh.mkdir()
     (fresh / FILES[0]).write_text("other")
     try:
-        with pytest.raises(sync.JobFailed, match="already exists"):
-            _publish(sync, other, fresh, out, "refuse")
+        with pytest.raises(sync.JobFailed, match="movie[.]mkv"):
+            _publish(sync, other, fresh, out, policy)
         assert (_contents(out), _contents(stage), journal.read_bytes()) == before
     finally:
         other.finish("failed")
