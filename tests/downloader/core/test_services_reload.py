@@ -148,6 +148,7 @@ def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pyt
             "changes": ["~FOO"],
             "deferred": ["FOO"],
             "load_errors": [],
+            "folder_errors": [],
         }
     ]
     assert services.MODULES["FOO"].VERSION == 1
@@ -365,10 +366,12 @@ def reload_with_accounts(service_dir: Path, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(config.directories, "services", [str(service_dir), config.directories.builtin_services])
     assert services.reload_services(["FOO"]) == []
 
-    def reload(accounts: dict, *repos: str) -> tuple[str, ...]:
+    def reload(accounts: dict, *repos: str, reload_services: bool = True, drain: bool = True) -> tuple[str, ...]:
         directories = {"services": [str(service_dir), *repos], **folders}
         cfg_file.write_text(yaml.safe_dump({"directories": directories, "serve": {"server_accounts": accounts}}))
-        return asyncio.run(EmbeddedEngine().system.reload()).changed_services
+        result = asyncio.run(EmbeddedEngine().system.reload(reload_services=reload_services, drain=drain))
+        reload.last_result = result
+        return result.changed_services
 
     live_config = dict(vars(config))
     yield reload
@@ -769,7 +772,12 @@ def test_reload_rereads_the_helpers_of_a_service_linked_to_a_folder_with_another
 
 
 @pytest.mark.parametrize("force", [False, True], ids=["keep-edits", "force"])
-def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tmp_path, monkeypatch, force):
+@pytest.mark.parametrize(
+    "repo_order",
+    [("owner/alpha", "owner/beta"), ("owner/beta", "owner/alpha")],
+    ids=["alpha-first", "beta-first"],
+)
+def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tmp_path, monkeypatch, force, repo_order):
     alpha = tmp_path / "services_repos" / "github.com__owner__alpha"
     beta = tmp_path / "services_repos" / "github.com__owner__beta"
     alpha.mkdir(parents=True)
@@ -778,19 +786,17 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
     (beta / "BAR" / "__init__.py").write_text("class BAR: pass\n")
     monkeypatch.setattr(config.directories, "data", tmp_path)
     monkeypatch.setattr(config, "services_repo_force", force)
-    config.directories.services = ["owner/beta", "owner/alpha"]
+    monkeypatch.setattr(config.directories, "services", list(repo_order))
     monkeypatch.setattr(services, "SERVICES", [alpha / "FOO" / "__init__.py"])
     monkeypatch.setattr(services, "MODULES", {"FOO": type("FOO", (), {"VERSION": 42})})
     monkeypatch.setattr(services, "ALIASES", {"FOO": ()})
-    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/alpha", "owner/beta"])
+    monkeypatch.setattr(services, "repo_specs", lambda: list(repo_order))
     refreshed = {"owner/alpha": False}
     alpha_checks = 0
 
     def refresh(spec):
         if spec == "owner/alpha":
-            refreshed["owner/alpha"] = True
-            (alpha / "FOO" / "__init__.py").write_text("class FOO:\n    VERSION = 0\n")
-            return alpha, ["!FOO"]
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
         return beta, ["~BAR"]
 
     def resolve(spec, **kwargs):
@@ -807,10 +813,13 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
 
     repos = services.refresh_and_reload()
 
-    assert repos[0]["updated"] is True
-    assert repos[1]["updated"] is False
+    assert [repo["spec"] for repo in repos] == ["github.com/" + name for name in repo_order]
+    assert [repo["updated"] for repo in repos] == [name != "owner/alpha" for name in repo_order]
+    results = {repo["spec"]: repo for repo in repos}
+    assert results["github.com/owner/alpha"]["folder_errors"]
+    assert results["github.com/owner/beta"]["folder_errors"] == []
     assert not refreshed["owner/alpha"]
-    assert (alpha / "FOO" / "__init__.py").read_text().endswith("VERSION = 42\n")
+    assert "VERSION = 42" in (alpha / "FOO" / "__init__.py").read_text()
     assert alpha / "FOO" / "__init__.py" in services.SERVICES
 
 
@@ -819,8 +828,8 @@ def test_refresh_reimports_services_missing_from_the_loaded_state(tmp_path, monk
     repo = tmp_path / "services_repos" / "github.com__owner__repo"
     repo.mkdir(parents=True)
     write_service(repo, 2)
-    config.directories.data = tmp_path
-    config.directories.services = ["owner/repo"]
+    monkeypatch.setattr(config.directories, "data", tmp_path)
+    monkeypatch.setattr(config.directories, "services", ["owner/repo"])
     monkeypatch.setattr(services, "SERVICES", [])
     monkeypatch.setattr(services, "MODULES", {})
     monkeypatch.setattr(services, "ALIASES", {})
@@ -835,6 +844,7 @@ def test_refresh_reimports_services_missing_from_the_loaded_state(tmp_path, monk
             "changes": [],
             "deferred": [],
             "load_errors": [],
+            "folder_errors": [],
         }
     ]
     assert services.MODULES["FOO"].VERSION == 2
@@ -882,3 +892,43 @@ def test_reload_checks_service_folders_at_the_apply_boundary(service_dir, reload
 
     with pytest.raises(EngineError, match="Input/output error"):
         reload_with_accounts({"foo1": True})
+
+
+def test_check_service_folders_rejects_a_repo_that_cannot_be_listed(tmp_path, monkeypatch):
+    from downstream.downloader.core import config as core_config_mod
+
+    repo = tmp_path / "services_repos" / "github.com__owner__repo"
+    repo.mkdir(parents=True)
+    candidate = core_config_mod.Config(directories={"services": ["owner/repo"], "data": tmp_path})
+    candidate.directories.data = tmp_path
+    real_scandir = os.scandir
+
+    def deny_listing(path):
+        if Path(path) == repo:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(core_config_mod, "clone_stat", lambda dest, spec, **kwargs: os.stat(dest))
+    monkeypatch.setattr(core_config_mod.os, "scandir", deny_listing)
+
+    with pytest.raises(ValueError, match=r"service repo github.com/owner/repo: Permission denied"):
+        core_config_mod.check_service_folders(candidate)
+
+
+def test_light_reload_rechecks_service_folders_at_the_apply_boundary(service_dir, reload_with_accounts, monkeypatch):
+    from downstream.downloader.core import config as core_config_mod
+
+    calls = 0
+
+    def check(candidate):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise ValueError("DownStream could not read services folder: Input/output error")
+
+    monkeypatch.setattr(core_config_mod, "check_service_folders", check, raising=False)
+
+    assert reload_with_accounts({}, reload_services=False, drain=False) == ()
+    assert calls == 2
+    assert reload_with_accounts.last_result.applied is False
+    assert "Input/output error" in reload_with_accounts.last_result.error

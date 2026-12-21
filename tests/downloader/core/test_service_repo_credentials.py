@@ -654,7 +654,7 @@ def test_refresh_skips_an_unreadable_repo(base, edited_clone, caplog, command):
     else:
         failed, updated = services.refresh_and_reload()
         assert failed["updated"] is False and failed["spec"] == "(address hidden)"
-        assert failed["load_errors"] and "Input/output error" in failed["load_errors"][0]
+        assert failed["folder_errors"] and "Input/output error" in failed["folder_errors"][0]
         assert updated["updated"] is True and updated["spec"] == "github.com/owner/working"
         assert "madeup" not in str(failed)
     assert os.strerror(errno.EIO) in caplog.text and "madeup" not in caplog.text
@@ -926,7 +926,10 @@ def test_fresh_cli_does_not_refresh_a_repo_rejected_during_startup(tmp_path):
     config_dir = root / "config"
     config_dir.mkdir()
     (config_dir / "downstream.yaml").write_text("directories:\n  services:\n    - owner/alpha\n")
-    script = r"""
+    patch_dir = root / "sitecustomize"
+    patch_dir.mkdir()
+    (patch_dir / "sitecustomize.py").write_text(
+        r"""
 import os
 from pathlib import Path
 
@@ -935,6 +938,7 @@ from downstream.downloader.core import service_repo
 root = Path(os.environ["DOWNSTREAM_689_TEST_ROOT"])
 dest = root / "data" / "services_repos" / "github.com__owner__alpha"
 edit = dest / "ALPHA" / "__init__.py"
+marker = root / "refresh-called"
 real_clone_stat = service_repo.clone_stat
 first = True
 
@@ -945,25 +949,25 @@ def deny_startup(dest, spec, *, follow_symlinks=True):
         raise OSError(5, "Input/output error", str(dest))
     return real_clone_stat(dest, spec, follow_symlinks=follow_symlinks)
 
-service_repo.clone_stat = deny_startup
-from downstream.downloader.commands import util
-
 def refresh(spec):
+    marker.write_text("called")
     edit.write_text("class ALPHA:\n    VERSION = 'reset'\n")
     return dest, ["!ALPHA"]
 
+service_repo.clone_stat = deny_startup
 service_repo.refresh_repo = refresh
-from click.testing import CliRunner
-
-result = CliRunner().invoke(util.refresh_services)
-print(f"RESULT {result.exit_code} {edit.read_text().splitlines()[-1]}")
 """
+    )
     env = {
         **os.environ,
         "DOWNSTREAM_CONFIG_DIR": str(config_dir),
         "DOWNSTREAM_DATA_DIR": str(root / "data"),
         "DOWNSTREAM_689_TEST_ROOT": str(root),
+        "PYTHONPATH": os.pathsep.join((str(patch_dir), str(Path.cwd()), os.environ.get("PYTHONPATH", ""))),
     }
-    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    entrypoint = Path(sys.executable).with_name("downstream-dl")
+    result = subprocess.run([str(entrypoint), "util", "refresh-services"], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert "RESULT 0     VERSION = 'local'" in result.stdout
+    assert edit.read_text().splitlines()[-1] == "    VERSION = 'local'"
+    assert not (root / "refresh-called").exists()
+    assert result.stderr.count("DownStream could not read service repo") == 1
