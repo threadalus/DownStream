@@ -291,6 +291,136 @@ def test_startup_does_not_repeat_a_success_saved_by_another_run_of_the_attempt(e
     assert not sync._publish_journal_path(stage, coord).exists()
 
 
+@pytest.fixture
+def adopted(env, monkeypatch):
+    sync, run, stage, out = env
+    coord = run.coordinator
+    store = coord.job_store()
+    batch, child_id = run.card["batch"], run.card["childId"]
+    job = store.start_child_attempt(batch, child_id, "worker-job")
+    coord.active_runs.discard(run.id)
+    marker = sync._unpublished_marker(coord, job.children[0])
+    marker.touch()
+
+    def resume(publisher, batch, child, backend):
+        publisher.attempt_generation = child.attempt_generation
+        publisher.card.update(job_id=child.attempt_job_id, staging_dir=str(stage), output_files=[FILES[0]])
+        publisher.save()
+        return "downloaded"
+
+    monkeypatch.setattr(sync, "resume_durable_attempt", resume)
+    monkeypatch.setattr(coord.engine.system, "config", lambda: SimpleNamespace(dl={}))
+    monkeypatch.setattr(sync, "_resolve_direct_existing_file_policy", lambda *_: "replace")
+    return sync, job, stage, out, marker
+
+
+@pytest.mark.parametrize("before_card", [False, True])
+def test_an_adopted_publish_recovers_the_publishing_run_from_the_original_stage(adopted, monkeypatch, before_card):
+    sync, job, stage, out, marker = adopted
+    coord = sync.COORDINATOR
+    save = sync.EpisodeRun.save
+
+    def cut(run):
+        if run.card.get("outcome") == "downloaded":
+            raise Killed
+        save(run)
+
+    def kill(*_):
+        raise Killed
+
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        if before_card:
+            patch.setattr(sync.EpisodeRun, "save", cut)
+        else:
+            patch.setattr(sync, "_delivered", kill)
+        sync.run_direct_child(job, job.children[0])
+    publisher = sync.list_run_cards()[0]["id"]
+    assert publisher != stage.name and not sync.read_run_card(stage.name).get("job_id")
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    import downstream.web.web as web
+
+    web = importlib.reload(web)
+    monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+    monkeypatch.setattr(sync, "resume_durable_attempt", lambda *_: pytest.fail("asked the worker again"))
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    web.resume_queue()
+    resumed = sync.job_store().get_job(job.id)
+    if not before_card:
+        assert resumed.children[0].attempt_job_id == "worker-job"
+        sync.run_direct_child(resumed, resumed.children[0])
+    assert sync.read_run_card(publisher)["outcome"] == "downloaded"
+    assert sync.job_store().get_job(job.id).state == "completed"
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not marker.exists() and not stage.exists() and not sync._publish_journal_path(stage, coord).exists()
+
+
+def test_failed_completion_sync_and_failed_pending_write_leave_the_original_safe(adopted, monkeypatch):
+    sync, job, stage, out, marker = adopted
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+    fsync, write = sync.fsync_directory, sync._write_journal
+
+    def fail_completion(folder):
+        if folder == journal.parent and json.loads(journal.read_text())[0].get("done"):
+            raise OSError(errno.EIO, "Input/output error")
+        fsync(folder)
+
+    def fail_pending(path, entries):
+        if path.exists() and not entries[0].get("done"):
+            raise OSError(errno.ENOSPC, "No space left")
+        write(path, entries)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "fsync_directory", fail_completion)
+        patch.setattr(sync, "_write_journal", fail_pending)
+        sync.run_direct_child(job, job.children[0])
+    assert journal.exists() and stage.exists()
+    assert sorted(p.read_text() for p in out.glob(".downstream-backup-*")) == sorted(
+        f"old {name}" for name in FILES[:2]
+    )
+    assert sync.job_store().get_job(job.id).state != "failed"
+    sync.settle_publish_journals(sync.job_store().load(), sync.COORDINATOR)
+    assert sync.job_store().get_job(job.id).state == "completed"
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not marker.exists() and not journal.exists()
+
+
+def test_activity_save_error_after_queue_completion_is_repaired_on_startup(adopted, monkeypatch):
+    sync, job, stage, out, marker = adopted
+    save = sync.EpisodeRun.save
+
+    def fail_once(publisher):
+        if publisher.card.get("outcome") == "downloaded":
+            monkeypatch.setattr(sync.EpisodeRun, "save", save)
+            raise OSError(errno.EIO, "Input/output error")
+        save(publisher)
+
+    monkeypatch.setattr(sync.EpisodeRun, "save", fail_once)
+    sync.run_direct_child(job, job.children[0])
+    assert sync.job_store().get_job(job.id).state == "completed"
+    assert sync.list_run_cards()[0]["outcome"] != "failed"
+    sync.settle_publish_journals(sync.job_store().load(), sync.COORDINATOR)
+    assert sync.list_run_cards()[0]["outcome"] == "downloaded"
+    assert not stage.exists() and not marker.exists()
+
+
+def test_failed_queue_failure_write_preserves_the_active_attempts_staging(adopted, monkeypatch):
+    sync, job, stage, out, marker = adopted
+
+    def fail_publish(*args, **kwargs):
+        raise sync.JobFailed("Failed to publish")
+
+    def fail_queue(*args, **kwargs):
+        raise jobs.JobStoreError("Failed to save queue")
+
+    monkeypatch.setattr(sync, "_publish_staged_direct_outputs", fail_publish)
+    monkeypatch.setattr(jobs.JobStore, "fail_child", fail_queue)
+    sync.run_direct_child(job, job.children[0])
+    assert sync.job_store().get_job(job.id).children[0].attempt_job_id == "worker-job"
+    assert stage.is_dir() and marker.exists()
+    assert _contents(stage) == {name: f"new {name}" for name in FILES}
+
+
 def test_occupied_destination_keeps_the_journal_and_the_backup(env, monkeypatch):
     sync, run, stage, out = env
     real_move = sync._move_with_exdev_fallback
