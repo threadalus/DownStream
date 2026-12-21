@@ -1366,6 +1366,51 @@ def test_back_from_available_services_restores_the_search(downstream, tmp_path, 
     expect_search_restored(screen, kind, top)
 
 
+@pytest.mark.parametrize(
+    "episodes, origin",
+    [([15], "#/series/900001"), ([15, 14, 15], "#/series/900001/episodes/1014")],
+    ids=["new-episode", "same-episode-again"],
+)
+def test_back_from_available_services_restores_the_latest_search(
+    downstream, tmp_path, screen, monkeypatch, episodes, origin
+):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    open_from_search(screen, "series")
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    for number in episodes:
+        screen.get_by_role("button", name="Search everything").click()
+        expect(search).to_be_focused()
+        search.fill(f"Harbor {number}")
+        dialog.locator(f'a[href="#/series/900001/episodes/{1000 + number}"]').click()
+        expect(screen.get_by_role("heading", name=f"Episode {number}", exact=True)).to_be_visible()
+
+    back(screen, "Available Services")
+    back(screen, "TV Shows")
+    expect(search).to_have_value("Harbor 15")
+    expect(dialog.locator('a[href="#/series/900001/episodes/1015"]')).to_be_focused()
+    expect(screen).to_have_url(re.compile(f"{origin}$"))
+
+
+def test_back_from_an_episode_reopened_on_its_series_returns_there_before_search(
+    downstream, tmp_path, screen, monkeypatch
+):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    top = open_from_search(screen, "ep")
+    back(screen, "Available Services")
+    screen.locator('[data-ep-link="1015"]').click()
+    back(screen, "Back to Harbor Lights")
+    expect(screen).to_have_url(re.compile(r"#/series/900001$"))
+    expect(screen.get_by_role("dialog")).to_have_count(0)
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/$"))
+    expect_search_restored(screen, "ep", top)
+
+
 def test_a_result_that_arrives_late_is_gone_back_to(downstream, tmp_path, screen, monkeypatch):
     harbor(downstream, tmp_path, screen, monkeypatch)
     screen.unroute(EPISODES)
