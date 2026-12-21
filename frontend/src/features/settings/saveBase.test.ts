@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import { buildSaveConfigBody } from '../../api/http';
+import { chooseSaveBase } from './saveBase';
+import type { SettingsConfig, SettingsDraft } from './types';
+
+function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
+  return {
+    settings: { late_warning_hours: late, sync_every_hours: sync, history_days: history },
+    service_defaults: { ATVP: { worker } },
+    versions: { settings: [late, sync, history].join('-'), service_defaults: worker },
+  };
+}
+
+function edit(
+  baseConfig: SettingsConfig,
+  fields: SettingsDraft['fields'],
+  routes: SettingsDraft['routes'] = {},
+): SettingsDraft {
+  return { baseConfig, fields, routes, fieldErrors: [] };
+}
+
+const original = snapshot(24);
+const first = snapshot(37);
+const changed = snapshot(50, 9, 40);
+const sent = edit(original, { late_warning_hours: 37 });
+const own = { sent, saved: first };
+const typed = { late_warning_hours: 38 };
+const sync = { sync_every_hours: 7 };
+const history = { history_days: 45 };
+const trial = edit(original, typed);
+const route = snapshot(24, 4, 30, 'eu');
+const routed = { sent: edit(original, {}, { ATVP: 'eu' }), saved: route };
+const clear = edit(original, {}, { ATVP: '' });
+const worker = edit(original, { workers: [{ name: 'us' }] });
+const confirmed = snapshot(37, 7);
+const restored = snapshot(24, 4, 10);
+const concurrent = { sent, saved: snapshot(37, 9) };
+const seen = snapshot(50);
+const maintenance = edit(original, { ...typed, ...history });
+
+describe('the snapshot for a Settings write', () => {
+  const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig]> = [
+    ['hub after the first answer', trial, own, first],
+    ['hub waiting for the answer', trial, own, first],
+    ['retry after failure before leaving', trial, null, original],
+    ['retry after failure while leaving', trial, null, original],
+    ['retry on the open form', trial, null, original],
+    ['conflict after saving 37', trial, own, first],
+    ['clear the saved route on the hub', clear, routed, route],
+    ['clear the saved route in Connections', clear, routed, route],
+    ['clear the route from Maintenance', edit(original, history, clear.routes), routed, route],
+    ['another tab changed Sync Every', edit(original, sync), concurrent, original],
+    ['another tab changed Sync Every with a second Late Warning edit', edit(original, { ...typed, ...sync }), concurrent, original],
+    ['another worker was chosen elsewhere', edit(original, {}, { ATVP: 'eu' }),
+      { sent, saved: snapshot(37, 4, 30, 'us') }, original],
+    ['earlier Maintenance draft changed elsewhere', maintenance, { sent, saved: snapshot(37, 4, 77) }, original],
+    ['leave from Maintenance', maintenance, own, first],
+    ['visit Maintenance then the hub', maintenance, own, first],
+    ['separate Maintenance save then leave', edit(first, typed), null, first],
+    ['separate Maintenance save then the hub', edit(first, typed), null, first],
+    ['restore retires a save', edit(restored, { history_days: 50 }), null, restored],
+    ['failure when the hub loads', trial, null, original],
+    ['reopen and save', trial, own, first],
+    ['reopen and save with a different draft kept', trial, own, first],
+    ['reopen and leave', trial, own, first],
+    ['reopen and leave with a different draft', maintenance, own, first],
+    ['reopen then return to the hub', trial, own, first],
+    ['reopen then return to both drafts', maintenance, own, first],
+    ['reopen after refusal with another draft', maintenance, null, original],
+    ['save separately after refusal', edit(original, history), null, original],
+    ['failure while another section loads', maintenance, null, original],
+    ['Maintenance after a conflict', edit(seen, history), null, seen],
+    ['Maintenance after a refusal', edit(original, history), null, original],
+    ['Maintenance after another client changed two fields', edit(changed, history), own, changed],
+    ['add worker during another save', worker, null, original],
+    ['add worker after a refusal', worker, null, original],
+    ['add worker after another client saved', edit(seen, worker.fields), own, seen],
+    ['retype the rejected value', sent, null, original],
+    ['save after seeing the moved-value warning', edit(changed, { ...typed, ...sync }), own, changed],
+    ['edit the value just seen', edit(seen, { ...typed, ...sync }), own, seen],
+    ['another client returned to 37 after the page showed 50', edit(seen, typed), own, seen],
+    ['another client briefly chose the same value', edit(original, sync), { sent, saved: confirmed }, original],
+    ['undo a separate save', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
+    ['undo a separate save on leaving', edit(confirmed, { sync_every_hours: 4 }), null, confirmed],
+    ['undo a worker change', edit(route, {}, clear.routes), null, route],
+  ];
+
+  it.each(cases)('%s', (_, draft, earlier, expected) => {
+    const base = chooseSaveBase(draft, earlier);
+    expect(base).toBe(expected);
+    const body = buildSaveConfigBody(base, { settings: draft.fields });
+    expect(body.base).toBe(expected.versions);
+    expect(body.settings).toEqual({ ...expected.settings, ...draft.fields });
+  });
+});
