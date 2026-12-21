@@ -323,6 +323,10 @@ def test_a_series_checks_its_service_and_says_why_a_check_failed(downstream, tmp
     screen.locator("[data-check]").click()
     expect(on_screen(screen, "Check Failed")).to_be_visible()
     expect(on_screen(screen, "Apple TV+ didn't answer")).to_be_visible()
+    screen.unroute(re.compile(r"/api/probe$"))
+    with screen.expect_response(re.compile(r"/api/probe$")):
+        screen.get_by_role("region", name="Harbor Lights").get_by_role("button", name="Try Again").click()
+    expect(on_screen(screen, "Check Failed")).to_have_count(0)
 
 
 def test_a_series_whose_episodes_fail_to_load_tries_again(downstream, tmp_path, screen):
@@ -2991,6 +2995,69 @@ def test_opening_and_reloading_a_managed_series_only_reads(downstream, tmp_path,
             expect(page.locator('[data-sq="1"]')).to_contain_text("720p")
         else:
             expect(page.locator('[data-sq="1"]')).to_have_text(UNCHECKED)
+
+
+@pytest.mark.parametrize("saved_match", [False, True])
+def test_incompatible_saved_services_are_unchecked_on_open(downstream, tmp_path, page, saved_match):
+    server = signed_in(downstream, tmp_path, page, managed_without_a_match(tmp_path))
+    searchable_services(server)
+    url = f"{server.url}/api/series/900001/availability"
+    saved = page.request.get(url).json()
+    assert saved["checked"] and saved["services"]
+    config = server.config()
+    config["service_defaults"] = {"ATVP": {"options": {"--profile": "alt"}}}
+    if saved_match:
+        config["series"][900001] = {"service": "DSNP", "title": "https://www.disneyplus.com/s1"}
+    server.web.write_config(config)
+
+    before = service_calls(server)
+    with page.expect_response(re.compile(r"/availability\?cached=1$")) as cached:
+        page.goto(f"{server.url}/#/series/900001")
+    assert cached.value.json()["services"] == []
+    services = page.get_by_role("region", name="Available Services")
+    expect(services).to_contain_text(UNCHECKED)
+    expect(page.locator('[data-sq="1"]')).to_have_text(UNCHECKED)
+    if saved_match:
+        expect(services.get_by_role("region", name="Disney+")).to_be_visible()
+    assert service_calls(server) == before
+
+
+def test_retrying_a_saved_listing_reads_it_without_asking_services(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    save_listing(server, qualities={"1": {"video": "720p AVC SDR"}})
+    before = service_calls(server)
+    replace(page, "probe/900001", 502, DOWN)
+    page.goto(f"{server.url}/#/series/900001")
+    header = page.get_by_role("region", name="Harbor Lights")
+    expect(header.get_by_role("alert")).to_contain_text(DOWN)
+    page.unroute(re.compile(r"/api/probe/900001$"))
+    header.get_by_role("button", name="Try Again").click()
+    expect(page.locator('[data-sq="1"]')).to_contain_text("720p")
+    expect(header.get_by_role("alert")).to_have_count(0)
+    assert service_calls(server) == before
+
+
+def test_retrying_quality_checks_the_missing_season(downstream, tmp_path, page):
+    config = configured(tmp_path)
+    config["series"][900001]["season_pages"] = {"2": {"url": "harbor-lights-2", "service": "ATVP"}}
+    server = signed_in(downstream, tmp_path, page, config)
+    second_season(server)
+    save_listing(server, (1, 2), {"1": {"video": "720p AVC SDR"}})
+    sent = quality_checks(page)
+    page.goto(f"{server.url}/#/series/900001")
+    page.locator('[data-season-tab="2"]').click()
+    season = page.locator('[data-sq="2"]')
+    expect(season).to_have_text(UNCHECKED)
+    replace(page, "probe/qualities", 502, "Apple TV+ didn't answer")
+    header = page.get_by_role("region", name="Harbor Lights")
+    header.get_by_role("button", name="Check Episodes").click()
+    expect(season).to_have_text("Check incomplete")
+    expect(header.get_by_role("alert")).to_contain_text("Apple TV+ didn't answer")
+    page.unroute(re.compile(r"/api/probe/qualities$"))
+    header.get_by_role("button", name="Try Again").click()
+    expect(season).to_contain_text("1080p")
+    expect(header.get_by_role("alert")).to_have_count(0)
+    assert sent == ["probe/qualities"] * 2
 
 
 def test_series_checks_quality_on_request(downstream, tmp_path, page):
