@@ -2256,6 +2256,18 @@ def finish_restore_and_hold_reads(page: Page, restore):
     return reads
 
 
+def test_the_restore_sheet_stays_closed_when_maintenance_reloads(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/maintenance")
+    restore = hold_restore(page, server, tmp_path)
+    sheet = page.locator("dialog.sheet[open]")
+    expect(sheet).to_be_visible()
+    reads = finish_restore_and_hold_reads(page, restore)
+    expect(sheet).to_have_count(0)
+    reads[0].continue_()
+    expect(page.get_by_label("History Days")).to_have_value("30")
+    expect(sheet).to_have_count(0)
+
+
 @pytest.mark.parametrize("failed", [False, True], ids=["reload", "failed-reload"])
 def test_a_restore_reload_does_not_capture_the_old_form_while_it_is_pending(downstream, tmp_path, page: Page, failed):
     server = visit(downstream, tmp_path, page, "settings/maintenance")
