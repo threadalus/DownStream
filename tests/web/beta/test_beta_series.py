@@ -1285,8 +1285,8 @@ def test_a_series_says_when_sonarr_lists_no_episodes_or_none_has_aired(downstrea
 
 def released_airing(server, when):
     show = server.config()["series"][900001]
-    slot = server.web.sonarr_sync.release_slot(show, {"airDateUtc": when})
-    return airing(when, nextRelease=iso(slot))
+    release = iso(server.web.sonarr_sync.release_slot(show, {"airDateUtc": when}))
+    return airing(when, nextRelease=release, upcomingReleases=[{"at": release, "newMissing": 1}])
 
 
 @MELBOURNE

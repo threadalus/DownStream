@@ -414,6 +414,7 @@ def test_zoneless_release_time_matches_between_series_and_schedule_outside_serve
             if s["tvdbId"] == 900001:
                 s["nextAiring"] = air_iso
                 s["nextRelease"] = rel_iso
+                s["upcomingReleases"] = [{"at": rel_iso, "newMissing": 1}]
         route.fulfill(json=body)
 
     page.route(re.compile(r"/api/state$"), patch_state)
