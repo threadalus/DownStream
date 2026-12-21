@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -1333,12 +1334,28 @@ def _episode_signature(row: Mapping[str, Any]) -> tuple | None:
     if "service_options" in row and not isinstance(row["service_options"], Mapping):
         return None
     signature = []
-    for key, season in sorted(row["seasons"].items()):
-        if not isinstance(season, Mapping) or not isinstance(season.get("episode_titles"), (list, tuple)):
+    for key, season in sorted(row["seasons"].items(), key=lambda item: str(item[0])):
+        titles = season.get("episode_titles") if isinstance(season, Mapping) else None
+        episodes = season.get("episodes") if isinstance(season, Mapping) else None
+        if (
+            not isinstance(titles, (list, tuple))
+            or not all(isinstance(t, str) for t in titles)
+            or not isinstance(episodes, int)
+            or isinstance(episodes, bool)
+        ):
             return None
-        titles = tuple(str(t) for t in season["episode_titles"])
-        signature.append((str(key), _parse_int(season.get("episodes")), titles))
-    return tuple(signature) if any(titles for _, _, titles in signature) else None
+        quality = season.get("quality")
+        access = season.get("access")
+        signature.append(
+            (
+                str(key),
+                episodes,
+                tuple(titles),
+                json.dumps(quality, sort_keys=True, default=str) if isinstance(quality, Mapping) else "",
+                tuple(sorted((str(k), str(v)) for k, v in access.items())) if isinstance(access, Mapping) else (),
+            )
+        )
+    return tuple(signature) if any(titles for _, _, titles, _, _ in signature) else None
 
 
 def _row_key(row: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -1369,6 +1386,9 @@ def _drop_duplicate_listings(rows: list[dict], show: Mapping[str, Any] | None) -
         index = by_signature.get(key)
         if index is None:
             by_signature[key] = len(kept)
+            kept.append(row)
+        elif probe_failed(kept[index]) != probe_failed(row):
+            # A failed check and its verified twin stay separate so the winner can use the verified one.
             kept.append(row)
         elif _row_key(kept[index]) in saved and _row_key(row) in saved:
             kept.append(row)

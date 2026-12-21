@@ -2605,6 +2605,18 @@ def test_recompute_collapses_same_listing_under_two_urls() -> None:
     view = availability.recompute_availability_view(
         [_found_row(saved_url, seasons), _found_row(found_url, seasons)], ladder=None, show=both_saved, config={}
     )
+    assert sorted(row["url"] for row in view["services"]) == sorted([saved_url, found_url])
+    # A failed check and its verified twin stay separate, and malformed titles never group.
+    failed = {**_found_row(saved_url, seasons), "probe_failed": True}
+    view = availability.recompute_availability_view(
+        [failed, _found_row(found_url, seasons)], ladder=None, show=show, config={}
+    )
+    assert len(view["services"]) == 2
+    malformed = _found_row(saved_url, seasons)
+    malformed["seasons"]["1"]["episode_titles"] = [1, 2]
+    mixed_keys = _found_row(found_url, seasons)
+    mixed_keys["seasons"] = {1: mixed_keys["seasons"]["1"], "2": {"episodes": 1, "episode_titles": ["Deck Three"]}}
+    view = availability.recompute_availability_view([malformed, mixed_keys], ladder=None, show=show, config={})
     assert len(view["services"]) == 2
 
 
