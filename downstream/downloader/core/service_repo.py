@@ -652,32 +652,31 @@ def pull(dest: Path, stamp: Path) -> None:
         write_stamp(stamp)
         return
     discard_junk_workdir(dest)
-    # never clobber local edits: refuse to refresh a dirty clone and let the caller exit cleanly
     if is_dirty(dest):
         raise DirtyServiceRepo(dest, clone_name(dest))
     git = [str(binaries.Git), "-C", str(dest)]
     try:
+        live = head(dest)
         tracked = upstream_ref(dest)
-        if tracked and tracked.startswith("refs/remotes/origin/"):
-            branch = tracked.removeprefix("refs/remotes/origin/")
-            # A pull moves the tracking ref even when Git refuses the fast-forward.
-            _run_git(
-                [*git, "fetch", "--refmap=", "origin", f"refs/heads/{branch}"],
-                check=True,
-                timeout=GIT_NETWORK_TIMEOUT,
+        result = _run_git([*git, "pull", "--ff-only"], timeout=GIT_NETWORK_TIMEOUT)
+        # Git updates the tracking ref even when it refuses to move HEAD.
+        if (
+            live
+            and tracked
+            and tracked.startswith("refs/remotes/")
+            and (tip := head_of(dest, tracked))
+            and tip != live
+            and head(dest) == live
+            and _run_git([*git, "merge-base", "--is-ancestor", live, tip]).returncode == 1
+        ):
+            _run_git([*git, "update-ref", tracked, live, tip], check=True)
+            log.warning(
+                "DownStream could not update the service repo, using existing copy. "
+                "The upstream commit does not descend from the one in use. "
+                "DownStream will retry at the next refresh."
             )
-            fetched = head_of(dest, "FETCH_HEAD")
-            if fetched and _run_git([*git, "merge-base", "--is-ancestor", "HEAD", fetched]).returncode == 0:
-                _run_git([*git, "update-ref", tracked, fetched], check=True)
-                _run_git([*git, "merge", "--ff-only", fetched], check=True)
-            else:
-                log.warning(
-                    "DownStream could not update the service repo, using existing copy. "
-                    "Git could not verify that the update includes the current commit. "
-                    "DownStream will retry at the next refresh."
-                )
         else:
-            _run_git([*git, "pull", "--ff-only"], check=True, timeout=GIT_NETWORK_TIMEOUT)
+            result.check_returncode()
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.warning(
             "could not update service repo %s, using existing copy: %s",
