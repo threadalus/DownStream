@@ -1065,6 +1065,31 @@ describe('Available Services', () => {
     expect(lines[1]?.verified).toEqual({ S03E01: '720p · Dolby Digital 5.1' });
   });
 
+  it('keeps saved mixes on their own listing and qualifies multilingual episode summaries', () => {
+    const stereo = { language: 'en', format: 'AAC 2.0' };
+    const surround = { language: 'fr', format: 'EC3 5.1 Atmos' };
+    const rows = [[stereo, surround], [stereo]].map((audio_formats, i) => ({
+      service: 'STAN',
+      status: 'found',
+      listing_id: String(i),
+      seasons: {
+        1: {
+          access: { S01E01: 'eligible' },
+          verified: { S01E01: '1080p' },
+          verified_audio: { S01E01: i ? stereo.format : surround.format },
+          verified_tracks: { S01E01: { audio_formats } },
+        },
+      },
+    }));
+    const result = seriesAvailability(
+      {}, [{ id: 1, seasonNumber: 1, episodeNumber: 1 }], null, { services: rows },
+    );
+    expect(result.episodes.get(1)?.services).toHaveLength(2);
+    expect(seasonLines(rows[0]!)[0]?.verified).toEqual({
+      S01E01: '1080p · AAC 2.0: English · Dolby Digital+ 5.1 Atmos: French',
+    });
+  });
+
   it('keeps legacy episode matches for included services when another is excluded', () => {
     const result = seriesAvailability(
       { service: 'STAN' },

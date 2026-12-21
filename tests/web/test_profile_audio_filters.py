@@ -350,6 +350,18 @@ def test_commentary_alone_cannot_satisfy_a_language(params: dict, show: dict) ->
     assert decision.reasons == ["Required audio unavailable or unknown"]
 
 
+@pytest.mark.parametrize("first", [True, False])
+def test_commentary_labels_do_not_change_profile_identity_or_download(first: bool, download: Download) -> None:
+    named = {**ENGLISH, "name": "Director commentary", "data": {"private": "provider value"}}
+    listed = part(named, ENGLISH) if first else part(ENGLISH, named)
+    original = profiles.select(ladder_for(), "ATVP", [part(ENGLISH, ENGLISH)]).public()
+    sample = profiles.sample_parts([listed])
+    assert sample[0]["audio"][int(not first)] == {**profiles.compact(ENGLISH), "commentary": True}
+    for evidence in ([listed], sample):
+        assert profiles.select(ladder_for(), "ATVP", evidence).public() == original
+    assert download(queued([listed], {"a_lang": ["en"]}), listed) == listed["audio"][:1]
+
+
 def test_a_season_estimate_chooses_main_audio_over_commentary() -> None:
     parts = [part(ENGLISH, COMMENTARY)]
     quality = {"sample_parts": profiles.sample_parts(parts)}

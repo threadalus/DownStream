@@ -455,6 +455,11 @@ def test_refresh_keeps_verified_quality_only_for_still_eligible_episodes_of_that
     base = {"service": "TV", "status": "found", "url": "saved", "probed_at": now}
     old = {**base, "seasons": {"1": {"verified": {"S01E01": "720p", "S01E02": "1080p", "S01E03": "2160p"}}}}
     old["seasons"]["1"]["verified_audio"] = {"S01E01": "AAC 2.0", "S01E02": "DD+ 5.1", "S01E03": "DD+ 5.1 Atmos"}
+    old["seasons"]["1"]["verified_tracks"] = {
+        "S01E01": {"audio": ["en"], "subtitles": ["ja"]},
+        "S01E02": {"audio": ["fr"]},
+        "S01E03": {"audio": ["it"]},
+    }
     current = {**base, "seasons": {"1": {"access": {"S01E01": "eligible", "S01E02": "denied"}}}}
     cache = availability.merge_availability_cache_entry(None, probed_rows=[old], probe_started=1, **common)
     updated = availability.merge_availability_cache_entry(
@@ -463,6 +468,8 @@ def test_refresh_keeps_verified_quality_only_for_still_eligible_episodes_of_that
     saved, other = updated["services"]
     assert saved["seasons"]["1"]["verified"] == {"S01E01": "720p"}
     assert saved["seasons"]["1"]["verified_audio"] == {"S01E01": "AAC 2.0"}
+    assert saved["seasons"]["1"]["verified_tracks"] == {"S01E01": {"audio": ["en"], "subtitles": ["ja"]}}
+    assert "verified_tracks" not in other["seasons"]["1"]
     assert "verified_audio" not in other["seasons"]["1"]
     assert "verified" not in other["seasons"]["1"]
 
@@ -592,14 +599,82 @@ def test_rechecking_without_audio_clears_only_that_episodes_old_mix(tmp_path, mo
     season = {
         "verified": {"S01E01": "720p", "S01E02": "1080p"},
         "verified_audio": {"S01E01": "DD+ 5.1 Atmos", "S01E02": "AAC 2.0"},
+        "verified_tracks": {"S01E01": {"audio": ["fr"], "subtitles": ["de"]}, "S01E02": {"audio": ["en"]}},
     }
     row = {"service": "STAN", "url": "show", "status": "found", "seasons": {"1": season}}
     web._write_availability_entry(coord, "911", {"services": [row]})
     candidate = {"show": {"service": "STAN", "title": "show"}, "service_sxxeyy": "S01E01", "track": {"height": 1080}}
+    candidate["cached_parts"] = [{"subtitles": [{"language": "it", "id": "private"}]}]
     sync._keep_verified(coord, {"series": SERIE}, [candidate], 100)
     current = web._read_availability_entry(coord, "911")["services"][0]["seasons"]["1"]
     assert current["verified_audio"] == {"S01E02": "AAC 2.0"}
+    assert current["verified_tracks"] == {
+        "S01E01": {"audio": [], "audio_formats": [], "subtitles": ["it"]},
+        "S01E02": {"audio": ["en"]},
+    }
     assert current["verified"]["S01E01"].startswith("1080p")
+    candidate.pop("cached_parts")
+    sync._keep_verified(coord, {"series": SERIE}, [candidate], 200)
+    current = web._read_availability_entry(coord, "911")["services"][0]["seasons"]["1"]
+    assert current["verified_tracks"] == {"S01E02": {"audio": ["en"]}}
+
+
+@pytest.mark.parametrize(("access", "signature"), [("denied", "v1"), ("eligible", "v2")])
+def test_refresh_drops_episode_evidence_without_allowing_an_older_check_to_restore_it(
+    tmp_path, monkeypatch, access, signature
+):
+    from test_multi_service_sync import _reload
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    coord = sync.current_coordinator()
+
+    def refresh(started, state, version):
+        season = {"access": {"S01E01": state, "S01E02": "eligible"}}
+        row = {"service": "STAN", "url": "show", "status": "found", "seasons": {"1": season}}
+        web._merge_availability_cache(
+            coord,
+            "911",
+            probed_rows=[row],
+            probe_started=started,
+            current_tags=["STAN"],
+            service_signatures={"STAN": version},
+            full_probe_signature=version,
+            checked="2026-01-01T00:00:00+00:00",
+        )
+
+    def check(started, code):
+        part = {"audio": [{"language": "en", "codec": "AAC", "channels": "2.0"}], "subtitles": [{"language": "fr"}]}
+        candidate = {
+            "show": {"service": "STAN", "title": "show"},
+            "service_sxxeyy": code,
+            "track": {"height": 720 if started == 100 else 1080, "codec": "AVC", "range": "SDR"},
+            "cached_parts": [] if started == 200 else [part],
+        }
+        sync._keep_verified(coord, {"series": SERIE}, [candidate], started)
+
+    def read():
+        saved = web._read_availability_entry(coord, "911")
+        view = availability.recompute_availability_view(saved["services"], ladder=None, show={}, config={})
+        assert "_verified_started" not in str(view)
+        return view["services"][0]["seasons"]["1"]
+
+    refresh(50, "eligible", "v1")
+    check(200, "S01E01")
+    refresh(75, access, signature)
+    assert read() == {"access": {"S01E01": access, "S01E02": "eligible"}}
+    check(100, "S01E01")
+    assert read() == {"access": {"S01E01": access, "S01E02": "eligible"}}
+    check(100, "S01E02")
+    assert read()["verified"] == {"S01E02": "720p AVC SDR"}
+    check(250, "S01E01")
+    current = read()
+    assert current["access"]["S01E01"] == "eligible"
+    assert current["verified"] == {"S01E01": "1080p AVC SDR", "S01E02": "720p AVC SDR"}
+    assert current["verified_tracks"]["S01E01"] == {
+        "audio": ["en"],
+        "audio_formats": [{"language": "en", "format": "AAC 2.0"}],
+        "subtitles": ["fr"],
+    }
 
 
 @pytest.mark.parametrize("order", [(100, 200), (200, 100)])
@@ -626,12 +701,20 @@ def test_latest_episode_check_wins_across_refreshes_per_listing_and_episode(tmp_
         web._write_availability_entry(coord, "911", merged)
 
     def check(started, listing="a", code="S01E01"):
-        audio = {"codec": "DD+", "channels": "5.1"} if started == 200 else {"codec": "AAC", "channels": "2.0"}
+        audio = {"language": "en", "codec": "AAC", "channels": "2.0", "id": "private"}
+        parts = [{"audio": [audio]}]
+        if started == 200:
+            parts.append(
+                {
+                    "audio": [audio, {"language": "fr", "codec": "DD+", "channels": "5.1"}, {"language": "nl"}],
+                    "subtitles": [{"language": "en", "forced": True}, {"language": "de", "data": {"private": True}}],
+                }
+            )
         candidate = {
             "show": {"service": "STAN", "title": listing},
             "service_sxxeyy": code,
             "track": {"height": 1080 if started == 200 else 720, "codec": "AVC", "range": "SDR"},
-            "cached_parts": [] if started == no_audio_at else [{"audio": [audio]}],
+            "cached_parts": [] if started == no_audio_at else parts,
         }
         sync._keep_verified(coord, {"series": SERIE}, [candidate], started)
 
@@ -649,7 +732,17 @@ def test_latest_episode_check_wins_across_refreshes_per_listing_and_episode(tmp_
         {"S01E02": "AAC 2.0"} if no_audio_at == 200 else {"S01E01": "DD+ 5.1", "S01E02": "AAC 2.0"}
     )
     assert seasons["b"]["verified_audio"] == {"S01E01": "AAC 2.0"}
-    assert set(seasons["a"]) == {"access", "verified", "verified_audio"}
+    stereo = {"audio": ["en"], "audio_formats": [{"language": "en", "format": "AAC 2.0"}], "subtitles": []}
+    multilingual = {
+        "audio": ["en", "fr", "nl"],
+        "audio_formats": [*stereo["audio_formats"], {"language": "fr", "format": "DD+ 5.1"}],
+        "subtitles": ["de"],
+    }
+    assert seasons["a"]["verified_tracks"] == (
+        {"S01E02": stereo} if no_audio_at == 200 else {"S01E01": multilingual, "S01E02": stereo}
+    )
+    assert seasons["b"]["verified_tracks"] == {"S01E01": stereo}
+    assert set(seasons["a"]) == {"access", "verified", "verified_audio", "verified_tracks"}
 
     monkeypatch.setattr(sync.time, "time_ns", lambda: 150)
     check(125)

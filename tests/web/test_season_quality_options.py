@@ -191,17 +191,20 @@ WEEK = 24 * 8  # hours from now: every pass made by then is a week old
 
 
 @pytest.mark.parametrize(
-    ("show", "track", "mix"),
+    ("show", "track", "mix", "profile"),
     [
-        (SINGLE, {"name": "Director commentary"}, "commentary"),
-        (MULTI, {"data": {"audio_variant": True}}, "alternate mix"),
-        (SINGLE, {"descriptive": True}, "audio description"),
+        (SINGLE, {"name": "Director commentary"}, "commentary", False),
+        (SINGLE, {"name": "Director commentary"}, "commentary", True),
+        (MULTI, {"name": "Director commentary"}, "commentary", True),
+        (MULTI, {"data": {"audio_variant": True}}, "alternate mix", False),
+        (SINGLE, {"descriptive": True}, "audio description", True),
     ],
 )
-def test_saved_season_estimates_identify_secondary_mixes(install, monkeypatch, show, track, mix):
+def test_saved_season_estimates_identify_secondary_mixes(install, monkeypatch, show, track, mix, profile):
     app = install(show)
-    if track.get("descriptive"):
-        app.save(lambda config: config.update(config_for(), defaults={"--audio-description-only": True}))
+    if profile:
+        defaults = {"--audio-description-only": True} if track.get("descriptive") else {}
+        app.save(lambda config: config.update(config_for(), defaults=defaults))
     listed = {
         "video": [{"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000000}],
         "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000, **track}],
@@ -210,10 +213,11 @@ def test_saved_season_estimates_identify_secondary_mixes(install, monkeypatch, s
     app.hourly_pass()
     summary = app.get()["qualities"]["1"]
     assert summary["audio"] == f"EC3 5.1 ({mix})"
-    if track.get("descriptive"):
+    if profile:
         assert summary["estimate"]
+        assert "Director commentary" not in str(summary)
     if "sources" in show:
-        assert summary["by_service"]["NF"]["audio"] == summary["audio"]
+        assert {row["audio"] for row in summary["by_service"].values()} == {summary["audio"]}
 
 
 # Two sources on one service, and a source whose season 2 has a page on another service. Netflix has both seasons too.
