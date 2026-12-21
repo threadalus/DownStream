@@ -10232,7 +10232,11 @@ def _publish_staged_direct_outputs(
                 raise JobFailed(f"Destination path is a directory: {dst.name}")
             # Under keep_both a video and its companions are numbered together when any of their names is taken.
             group = [dst, *(dst.with_name(dst.stem + t) for t in tails)] if effective_policy == "keep_both" else [dst]
-            if dst in reserved and effective_policy != "keep_both" and not (effective_policy == "skip" and dst.is_file()):
+            if (
+                dst in reserved
+                and effective_policy != "keep_both"
+                and not (effective_policy == "skip" and dst.is_file())
+            ):
                 raise JobFailed(
                     f"DownStream is still publishing {no_credentials(dst.name)}. "
                     "Wait for the other download to finish, then try again."
@@ -10471,8 +10475,16 @@ def run_direct_child(
                 _delivered(coord, child)
                 run.card.pop("staging_dir", None)
             run.finish(outcome, cause, detail, auth_failed=auth_failed)
-            if folder is not None and not _has_unconfirmed_attempt(run) and not _taken_over(run):
-                _discard_staging(folder, coord)
+            if folder is None or _has_unconfirmed_attempt(run) or _taken_over(run):
+                return
+            if outcome == "downloaded":
+                try:
+                    saved = run.durable_child()
+                except OSError:
+                    return
+                if saved is None or saved.state != "completed":
+                    return
+            _discard_staging(folder, coord)
 
         try:
             dl = request.runtime_options()["options"]
