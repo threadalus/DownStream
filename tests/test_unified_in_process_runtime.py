@@ -1042,7 +1042,7 @@ async def test_reload_cancellation_holds_lock_and_drain_until_worker_exits(monke
     entered = threading.Event()
     release = threading.Event()
 
-    def slow_discover():
+    def slow_discover(*, unavailable):
         entered.set()
         release.wait(timeout=5.0)
         return list(services_mod.SERVICES), list(services_mod.SHADOWED)

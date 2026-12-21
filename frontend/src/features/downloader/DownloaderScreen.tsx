@@ -55,6 +55,19 @@ interface DownloaderCap {
   why?: string;
 }
 
+interface RefreshRepoResult {
+  spec?: string;
+  updated?: boolean;
+  load_errors?: string[];
+  folder_errors?: string[];
+}
+
+interface MaintenanceResponse {
+  freed_bytes?: number;
+  refreshed?: boolean;
+  repos?: RefreshRepoResult[];
+}
+
 interface DownloaderStatus {
   ok: boolean;
   error?: string;
@@ -75,6 +88,8 @@ export interface DownloaderSettingsPayload {
   read_only?: boolean;
   base?: string;
   restart?: boolean;
+  reloaded?: boolean;
+  reload_error?: string;
   advanced?: string[];
   settings?: Record<string, unknown>;
   serve?: Record<string, unknown>;
@@ -210,13 +225,14 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
         },
       );
       setSaving(false);
+      const refusal = res.reload_error;
       onSaved(res, {
-        bad: false,
-        text: res.restart
+        bad: Boolean(refusal),
+        text: refusal || (res.restart
           ? 'Saved. Restart Downloader to apply serve changes.'
-          : 'Saved and applied.',
+          : 'Saved and applied.'),
       });
-      say('Downloader settings saved');
+      say(refusal || 'Downloader settings saved');
     } catch (caught: unknown) {
       setSaving(false);
       const msg = caught instanceof Error ? caught.message : String(caught);
@@ -240,9 +256,10 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
         onClose={() => { setAdvanced(false); }}
         onSaved={(next) => {
           setAdvanced(false);
+          const refusal = next.reload_error;
           onSaved(next, {
-            bad: false,
-            text: next.restart ? 'Saved. Restart Downloader to apply changes.' : 'Saved and applied.',
+            bad: Boolean(refusal),
+            text: refusal || (next.restart ? 'Saved. Restart Downloader to apply changes.' : 'Saved and applied.'),
           });
         }}
       />
@@ -687,15 +704,33 @@ export function DownloaderScreen() {
     const setMap = isCache ? setCacheStates : setUpkeepStates;
     setMap((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), busy: true } }));
     try {
-      const ans = await runtime.http.request<{ freed_bytes?: number }>(path, {
+      const ans = await runtime.http.request<MaintenanceResponse>(path, {
         method: 'POST',
         body: {},
       });
       if (!mountedRef.current) {
         return;
       }
-      const text = ans.freed_bytes ? `Freed ${size(ans.freed_bytes)}` : doneWord;
-      setMap((prev) => ({ ...prev, [key]: { busy: false, note: text, bad: false } }));
+      const failedRepos =
+        ans.repos?.filter(
+          (repo) => repo.updated === false || (repo.load_errors?.length ?? 0) > 0 || (repo.folder_errors?.length ?? 0) > 0,
+        ) ?? [];
+      const errors = failedRepos.flatMap((repo) => [
+        ...(repo.load_errors ?? []),
+        ...(repo.folder_errors ?? []),
+        ...(!repo.load_errors?.length && !repo.folder_errors?.length
+          ? [`Could not update ${repo.spec ?? 'the service repo'}.`]
+          : []),
+      ]);
+      const refreshFailed = key === 'refresh-services' && (ans.refreshed === false || errors.length > 0);
+      const failureText = errors.join(' ') || 'DownStream could not refresh service repos. Check access to the folders and try again.';
+      const text =
+        refreshFailed
+          ? failureText
+          : ans.freed_bytes
+            ? `Freed ${size(ans.freed_bytes)}`
+            : doneWord;
+      setMap((prev) => ({ ...prev, [key]: { busy: false, note: text, bad: refreshFailed } }));
       say(text);
     } catch (caught: unknown) {
       if (!mountedRef.current) {

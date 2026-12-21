@@ -12,14 +12,14 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
 
 from downstream.downloader.core import binaries
 from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, lock_fd
-from downstream.downloader.core.utils.redact import redact_text
+from downstream.downloader.core.utils.redact import no_credentials, redact_text
 
 log = logging.getLogger("services")
 
@@ -203,7 +203,18 @@ def is_repo_spec(value: object) -> bool:
         return True
     # owner/repo shorthand, but only if there's no local dir by that name (paths win)
     base = value.split("@", 1)[0]
-    return bool(SHORTHAND_RE.match(base)) and not Path(value).expanduser().exists()
+    if not SHORTHAND_RE.match(base):
+        return False
+    try:
+        Path(value).expanduser().stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        from downstream.downloader.core import config as config_module
+
+        current = getattr(config_module, "config", None)
+        return current is not None and value in current.directories.services
+    return False
 
 
 def parse_spec(spec: str) -> tuple[str, str | None, str]:
@@ -303,6 +314,64 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
         if spec is None or e.filename is None:
             raise
         raise OSError(e.errno, f"could not read service repo {shown_address(spec)}: {e.strerror}") from None
+
+
+def _folder_error_text(repo_or_folder: str | Path, error: OSError) -> str:
+    source = (
+        f"service repo {shown_address(repo_or_folder)}"
+        if isinstance(repo_or_folder, str)
+        else f"services folder {repo_or_folder}"
+    )
+    reason = os.strerror(error.errno) if error.errno else "Disk error"
+    return f"DownStream could not read {source}: {reason}. Check access to the folder and try again."
+
+
+def folder_error(entry: str | Path, error: OSError) -> str:
+    return no_credentials(_folder_error_text(entry, error))
+
+
+_FOLDER_ERROR_LOGS: dict[str, str] = {}
+
+
+def log_folder_error(entry: str | Path, error: OSError) -> str:
+    text = _folder_error_text(entry, error)
+    log.error("%s", redact_text(text))
+    return no_credentials(text)
+
+
+def log_folder_error_once(entry: str | Path, error: OSError) -> str:
+    message = folder_error(entry, error)
+    key = str(entry)
+    if _FOLDER_ERROR_LOGS.get(key) != message:
+        log_folder_error(entry, error)
+        _FOLDER_ERROR_LOGS[key] = message
+    return message
+
+
+def pending_folder_error(entry: str | Path) -> str | None:
+    return _FOLDER_ERROR_LOGS.get(str(entry))
+
+
+def has_pending_folder_errors(entries: Any) -> bool:
+    entries = entries if isinstance(entries, (list, tuple)) else [entries]
+    return any(str(entry) in _FOLDER_ERROR_LOGS for entry in entries)
+
+
+def clear_folder_error(entry: str | Path) -> None:
+    _FOLDER_ERROR_LOGS.pop(str(entry), None)
+
+
+@dataclass
+class ServiceRefreshState:
+    """Folder failures and their results for one service refresh operation."""
+
+    folder_errors: dict[str | Path, str] = field(default_factory=dict)
+    skipped_tags: set[str] = field(default_factory=set)
+
+    def record_folder_error(self, entry: str | Path, error: OSError | str) -> str:
+        if entry not in self.folder_errors:
+            self.folder_errors[entry] = error if isinstance(error, str) else log_folder_error(entry, error)
+        return self.folder_errors[entry]
 
 
 def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:
@@ -985,7 +1054,9 @@ def head_of(dest: Path, ref: str) -> str | None:
 
 def service_tags(dest: Path) -> list[str]:
     """The tag of every service in the clone at ``dest``."""
-    return sorted({p.parent.stem for p in dest.glob("*/__init__.py") if not p.parent.stem.startswith("_")})
+    return sorted(
+        {child.stem for child in dest.iterdir() if not child.stem.startswith("_") and (child / "__init__.py").is_file()}
+    )
 
 
 def local_dirty_services(dest: Path) -> list[str]:
