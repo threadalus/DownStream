@@ -26,6 +26,7 @@ from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import DEFAULT_SAMPLE
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.service_repo import (
+    FOLDER_PATH_RE,
     STAGING_PREFIX,
     ServiceRefreshState,
     DirtyServiceRepo,
@@ -49,7 +50,7 @@ from downstream.downloader.core.service_repo import (
 )
 from downstream.downloader.core.utilities import import_module_by_path
 from downstream.downloader.core.utils.collections import ci_get
-from downstream.downloader.core.utils.redact import redact_path
+from downstream.downloader.core.utils.redact import no_credentials, redact_path
 
 log = logging.getLogger("services")
 
@@ -786,6 +787,14 @@ def load_service(path: Path) -> type[Service]:
         ) from e
 
 
+def _public_load_error(tag: str, error: Exception) -> str:
+    message = str(error)
+    if FOLDER_PATH_RE.search(message):
+        cause = error.__cause__ or error
+        return f"{tag}: failed to import - {type(cause).__name__}. Check the service files and try again."
+    return no_credentials(message)
+
+
 def register_service_binaries(modules: dict[str, type[Service]]) -> None:
     """Register custom binary dependencies declared by services via get_binaries()."""
 
@@ -833,7 +842,7 @@ def ensure_loaded(tag: str) -> type[Service] | None:
         try:
             service = load_service(path)
         except Exception as e:
-            LOAD_ERRORS.append(str(e))
+            LOAD_ERRORS.append(_public_load_error(tag, e))
             return None
         MODULES[tag] = service
         ALIASES[tag] = getattr(service, "ALIASES", ())
@@ -961,7 +970,7 @@ def reload_services(
                     operation.record_folder_error(spec, cause)
                     operation.skipped_tags.add(tag)
                     continue
-                errors.append(str(e))
+                errors.append(_public_load_error(tag, e))
         LOAD_ERRORS.extend(errors)
         register_service_binaries(MODULES)
         completed = wanted - operation.skipped_tags if operation is not None else wanted
