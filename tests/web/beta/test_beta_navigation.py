@@ -1268,6 +1268,26 @@ def missing_arrive(page: Page, held: list[Route], *numbers: int) -> None:
         held.pop().fulfill(json=found_episodes(*numbers))
 
 
+def test_a_late_title_change_keeps_the_episode_result_focused(downstream, tmp_path, screen):
+    server = downstream(configured(tmp_path))
+    airing(server.sonarr, 1, 15, -1)
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/series")
+    late = hold(screen, "/api/missing")
+    screen.get_by_role("button", name="Search everything").click()
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    search.fill("Harbor")
+    episode = dialog.locator('a[href="#/series/900001/episodes/1015"]')
+    expect(episode).to_contain_text("Episode 15")
+    episode.focus()
+    expect(episode).to_be_focused()
+    missing_arrive(screen, late, 15)
+    expect(episode).to_contain_text("Harbor 15")
+    expect(episode).to_be_focused()
+
+
 @pytest.mark.parametrize("kind", ["series", "ep"])
 def test_back_from_available_services_restores_the_search(downstream, tmp_path, screen, monkeypatch, kind):
     """For a series DownStream doesn't manage, an episode's page links to the services on its series page."""
