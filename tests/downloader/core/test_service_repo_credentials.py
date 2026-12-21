@@ -641,6 +641,11 @@ PRIVATE_IMPORT_MESSAGES = [
             "RuntimeError: inner.json. Bad configuration",
         ),
         ("raise OSError(5, 'cannot open', '/srv/token=abc/def/SECRET_TAIL')", "OSError"),
+        (
+            "raise OSError(5, 'cannot open', '/srv/token=abc/def/SECRET_TAIL') "
+            "from FileNotFoundError(2, 'missing', '/srv/private/inner.json')",
+            "OSError: inner.json",
+        ),
         ("raise ImportError(r'cannot import helper (C:\\private\\example.py)')", "ImportError"),
         ("raise ValueError('Expected JSON / YAML configuration')", "ValueError: Expected JSON / YAML configuration"),
         (
@@ -677,15 +682,32 @@ def test_service_import_log_keeps_paths_but_masks_credentials(base, caplog):
     assert "SECRET_TAIL" not in caplog.text
 
 
-def test_public_import_error_respects_hidden_repo_address(base, caplog):
+@pytest.mark.parametrize(
+    "reason, expected",
+    [("the value madeup", "ValueError"), ("Bad configuration", "ValueError: Bad configuration")],
+)
+def test_public_import_error_respects_hidden_repo_address(base, caplog, reason, expected):
     config.directories.services = [HIDDEN_SPEC]
     init = base / service_repo.parse_spec(HIDDEN_SPEC)[2] / "EXAMPLE" / "__init__.py"
     init.parent.mkdir(parents=True)
-    init.write_text("raise ValueError('the value madeup') from OSError(5, 'bad file', '/srv/madeup.json')\n")
+    init.write_text(f"raise ValueError({reason!r}) from OSError(5, 'bad file', '/srv/madeup.json')\n")
     services.SERVICES.append(init)
     assert services.ensure_loaded("EXAMPLE") is None
-    assert services.LOAD_ERRORS == ["EXAMPLE: failed to import - ValueError. Check the service files and try again."]
+    assert services.LOAD_ERRORS == [f"EXAMPLE: failed to import - {expected}. Check the service files and try again."]
     assert "madeup" not in caplog.text
+
+
+def test_public_import_error_keeps_the_compiled_build_hint(base):
+    init = base / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("from .example import EXAMPLE\n")
+    (init.parent / "example.cp999-win_amd64.pyd").touch()
+    services.SERVICES.append(init)
+
+    assert services.ensure_loaded("EXAMPLE") is None
+    [message] = services.LOAD_ERRORS
+    assert "this service ships no build for Python" in message
+    assert f"needs example{services.EXTENSION_SUFFIXES[0]}. Check the service files and try again." in message
 
 
 def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
