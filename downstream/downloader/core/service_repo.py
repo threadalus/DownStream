@@ -501,7 +501,7 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
     if _clone_state(dest, spec) != "present":
         return clone(url, branch, dest, stamp)
     if is_stale(stamp, ttl):
-        force_sync(dest, stamp) if force else pull(dest, stamp)
+        force_sync(dest, stamp, branch) if force else pull(dest, stamp)
     return dest
 
 
@@ -727,7 +727,7 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
 
     Used by the manual ``refresh-services`` command. Each line is one service tag with a status
     prefix: ``+TAG`` added, ``~TAG`` modified, ``-TAG`` removed, ``!TAG`` local changes discarded.
-    An empty list means the clone is already up to date.
+    A missing path means refresh failed. An existing path with no changes means the clone is up to date.
     """
     url, branch, dest_name = parse_spec(spec)
     if not _valid_clone_name(dest_name, spec):
@@ -735,12 +735,12 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
     if _clone_state(dest, spec) != "present":
-        return clone(url, branch, dest, stamp), ["cloned (new)"]
-    if not binaries.Git:
-        return dest, []
+        cloned = clone(url, branch, dest, stamp)
+        return (cloned, ["cloned (new)"]) if cloned else (None, [])
     old = head(dest)
-    discarded = local_dirty_services(dest)
-    force_sync(dest, stamp)
+    discarded = local_dirty_services(dest) if binaries.Git else []
+    if not force_sync(dest, stamp, branch):
+        return None, []
     lines = [f"!{tag}" for tag in discarded]  # ! = local changes discarded
     lines += changed_services(dest, old, head(dest))
     return dest, lines
@@ -1152,23 +1152,40 @@ def changed_services(dest: Path, old: str | None, new: str | None) -> list[str]:
     return lines
 
 
-def force_sync(dest: Path, stamp: Path) -> None:
-    """Hard-reset the clone to its upstream, discarding local changes."""
+def force_sync(dest: Path, stamp: Path, ref: str | None = None) -> bool:
+    """Reset to the tracked branch or the configured tag and report whether the reset succeeded."""
     if not binaries.Git:
+        log.error("DownStream could not refresh the service repo. Install Git and try again.")
         write_stamp(stamp)
-        return
-    git = str(binaries.Git)
+        return False
+    git = [str(binaries.Git), "-C", str(dest)]
     with _refresh_lock(dest):
+        tag = None
         try:
-            _run_git([git, "-C", str(dest), "fetch", "--depth", "1", "origin"], check=True, timeout=GIT_NETWORK_TIMEOUT)
-            _run_git([git, "-C", str(dest), "reset", "--hard", "@{u}"], check=True)
+            fetch = [*git, "fetch", "--depth", "1", "origin"]
+            if ref and _run_git([*git, "symbolic-ref", "-q", "HEAD"]).returncode == 1:
+                tag = f"refs/tags/{ref}"
+                _run_git([*git, "check-ref-format", tag], check=True)
+                fetch.append(f"+{tag}:{tag}")
+            _run_git(fetch, check=True, timeout=GIT_NETWORK_TIMEOUT)
+            _run_git([*git, "reset", "--hard", tag or "@{u}"], check=True)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-            log.warning(
-                "could not force-refresh service repo %s, using existing copy: %s",
-                clone_name(dest),
-                stderr_text(e, dest, *clone_addresses(dest)),
-            )
+            if tag:
+                log.warning(
+                    "DownStream could not refresh the service repo. "
+                    "Check the tag in directories.services and access to the repo, then try again."
+                )
+            else:
+                log.warning(
+                    "could not force-refresh service repo %s, using existing copy: %s",
+                    clone_name(dest),
+                    stderr_text(e, dest, *clone_addresses(dest)),
+                )
+            updated = False
+        else:
+            updated = True
         write_stamp(stamp)
+        return updated
 
 
 def is_dirty(dest: Path) -> bool:
