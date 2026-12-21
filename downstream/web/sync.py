@@ -9867,7 +9867,7 @@ def _journal_paths(entries: list[dict]) -> list[Path]:
     return [Path(p) for entry in entries for p in (entry["src"], entry["dst"], *entry["backups"])]
 
 
-def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
+def _published_by_journal(entry: dict, dst: Path) -> bool:
     """True when ``dst`` is the very file a journal entry moved there, not an original or another file of its size.
 
     The inode tells them apart. The device number is left out: a network share gets a new one each time it is
@@ -9875,7 +9875,7 @@ def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
     """
     if dst.is_symlink() or not dst.is_file():
         return False
-    if entry["had_original"] and not entry.get("done") and not any(p.is_file() for p in backups):
+    if entry["had_original"] and not entry.get("done") and not any(Path(p).is_file() for p in entry["backups"]):
         return False
     st = dst.stat()
     return (
@@ -9883,6 +9883,10 @@ def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
         and st.st_size == entry["size"]
         and abs(st.st_mtime - entry["mtime"]) <= PUBLISH_MTIME_SLACK
     )
+
+
+def _all_files_moved(entries: list[dict]) -> bool:
+    return all(not Path(item["src"]).exists() and _published_by_journal(item, Path(item["dst"])) for item in entries)
 
 
 class _PublishedWithPendingCleanup(JobFailed):
@@ -9950,9 +9954,7 @@ def _settle_publish_journal(
         if owner is not None:
             owner.verify_ownership()
         done = all(item.get("done") for item in raw)
-        if done or all(
-            not src.exists() and _published_by_journal(item, dst, backups) for item, src, dst, backups in entries
-        ):
+        if done or _all_files_moved(raw):
             if action == "discard":
                 if not done:
                     _flush_publish(_journal_paths(raw))
@@ -9968,8 +9970,8 @@ def _settle_publish_journal(
                     except OSError as exc:
                         raise _PublishedWithPendingCleanup(raw, exc) from exc
                 else:
-                    for item, _, dst, backups in entries:
-                        if not _published_by_journal(item, dst, backups):
+                    for item, _, dst, _ in entries:
+                        if not _published_by_journal(item, dst):
                             if action == "repair":
                                 return []
                             raise JobFailed(
@@ -9982,7 +9984,7 @@ def _settle_publish_journal(
         blocked = []
         for item, src, dst, backups in reversed(entries):
             try:
-                if _published_by_journal(item, dst, backups):
+                if _published_by_journal(item, dst):
                     if src.exists():
                         dst.unlink()
                     else:
@@ -10431,14 +10433,7 @@ def _publish_staged_direct_outputs(
                     journal.unlink(missing_ok=True)
             if isinstance(exc, jobs.AttemptConflict):
                 raise
-            if (
-                not undone
-                and len(moved) == len(entries)
-                and all(
-                    not src.exists() and _published_by_journal(entry, dst, [Path(p) for p in entry["backups"]])
-                    for (src, dst), entry in zip(moved, entries, strict=True)
-                )
-            ):
+            if not undone and _all_files_moved(entries):
                 raise _PublishedWithPendingCleanup(entries, exc) from exc
             raise JobFailed(f"Failed to publish download atomically: {no_credentials(exc)}") from exc
     return "downloaded", [str(dst) for _, _, dst in planned]
@@ -10583,13 +10578,16 @@ def run_direct_child(
         staging, owner = completed_publish(batch, child, coord) or (None, None)
         card = _publish_card(owner, coord) if owner else None
         if card and card.get("outcome") == "downloaded":
-            coord.job_store().complete_child(
-                batch,
-                child.id,
-                expected_attempt_id=child.attempt_job_id,
-                expected_backend=child.attempt_backend or "",
-                expected_generation=child.attempt_generation,
-            )
+            try:
+                coord.job_store().complete_child(
+                    batch,
+                    child.id,
+                    expected_attempt_id=child.attempt_job_id,
+                    expected_backend=child.attempt_backend or "",
+                    expected_generation=child.attempt_generation,
+                )
+            except jobs.AttemptConflict:
+                return
             _delivered(coord, child)
             _discard_staging(staging, coord)
             return
