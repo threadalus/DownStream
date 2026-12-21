@@ -920,7 +920,8 @@ def test_refresh_reimports_services_missing_from_the_loaded_state(tmp_path, monk
 
 
 @pytest.mark.parametrize("change", [None, "cloned (new)", "~BAR"])
-def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize("failure", ["listing", "discovery"])
+def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, monkeypatch, change, failure):
     alpha = tmp_path / "services_repos" / "github.com__owner__alpha"
     beta = tmp_path / "services_repos" / "github.com__owner__beta"
     alpha.mkdir(parents=True)
@@ -955,11 +956,19 @@ def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, m
                 raise PermissionError(errno.EACCES, "Permission denied", str(path))
             return real_scandir(path)
 
-        patch.setattr(os, "scandir", deny)
+        if failure == "listing":
+            patch.setattr(os, "scandir", deny)
+        else:
+            deny_stat(patch, alpha)
         for _ in range(2):
             failed = services.refresh_and_reload()[0]
-            assert not failed["updated"] and failed["folder_errors"]
-            assert services.MODULES["FOO"] is fallback
+            assert failed["folder_errors"]
+            if failure == "listing":
+                assert not failed["updated"]
+                assert services.MODULES["FOO"] is fallback
+            else:
+                assert failed["updated"]
+                assert services.MODULES["FOO"].VERSION == 1
             changes.clear()
 
     recovered = services.refresh_and_reload()[0]
