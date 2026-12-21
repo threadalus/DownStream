@@ -903,7 +903,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
         assert "madeup" not in line and "someuser" not in line
 
 
-def test_folder_error_is_logged_once_across_discovery_and_refresh(base, edited_clone, caplog):
+def test_log_folder_error_once_dedups_same_message(base, edited_clone, caplog):
     from downstream.downloader.core.service_repo import log_folder_error_once
 
     error = OSError(errno.EIO, os.strerror(errno.EIO), str(edited_clone.dest))

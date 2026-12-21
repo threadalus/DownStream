@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,19 @@ def test_is_repo_spec_existing_path_wins(tmp_path):
     local = tmp_path / "owner" / "repo"
     local.mkdir(parents=True)
     assert service_repo.is_repo_spec(str(local)) is False
+
+
+def test_is_repo_spec_treats_an_inaccessible_shorthand_path_as_a_repo(monkeypatch):
+    real_stat = Path.stat
+
+    def deny(path, *args, **kwargs):
+        if str(path) == "owner/repo":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny)
+
+    assert service_repo.is_repo_spec("owner/repo") is True
 
 
 @pytest.mark.parametrize(
