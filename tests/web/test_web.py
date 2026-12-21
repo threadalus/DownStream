@@ -10966,6 +10966,229 @@ def test_an_episode_brings_its_runtime_and_still(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    ("settings", "number", "expected"),
+    [
+        (
+            {"release_day": 1, "broadcast": {"from": "S01E02", "start": "2026-07-20", "time": "21:00", "gap": 45}},
+            1,
+            "2026-07-14T21:00:00+10:00",
+        ),
+        (
+            {"broadcast": {"start": "2026-10-03", "time": "23:30", "per_evening": 2, "gap": 240}},
+            2,
+            "2026-10-04T04:30:00+11:00",
+        ),
+        (
+            {"release_day": 1, "broadcast": {"start": "2026-10-02", "time": "23:30", "per_evening": 2, "gap": 240}},
+            2,
+            "2026-10-04T04:30:00+11:00",
+        ),
+        ({"release_time": "20:00", "release_gap": 35}, 2, "2026-07-13T20:35:00+10:00"),
+        (
+            {
+                "release_time": "20:00",
+                "broadcast": {"start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45},
+            },
+            2,
+            "2026-07-13T20:45:00+10:00",
+        ),
+        (
+            {"release_gap": 35, "broadcast": {"start": "2026-07-13", "time": "21:00", "per_evening": 2, "gap": 45}},
+            2,
+            "2026-07-13T21:35:00+10:00",
+        ),
+    ],
+)
+def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, settings, number, expected):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, **settings}}
+    web.write_config(config)
+    episodes = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]}))
+    cache = SimpleNamespace(read=AsyncMock(return_value=episodes))
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda *a, **kw: pytest.fail("Contacted Sonarr while browsing"))
+    rows = json.loads(asyncio.run(web.episodes(request)).text)
+    assert rows[number - 1]["release"] == expected
+    assert "release" not in episodes[number - 1]
+
+
+@pytest.mark.parametrize("shelf_state", ["cold", "locked", "partial", "missing tvdb"])
+async def test_episode_page_uses_only_the_requested_series_release(tmp_path, monkeypatch, shelf_state):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {
+        9003: {"managed": True, "release_time": "20:00", "release_day": 1, "release_gap": 35},
+        9004: {"managed": True, "release_time": "06:00"},
+    }
+    web.write_config(config)
+    fake = FakeSonarr()
+    web.sonarr_sync.set_sonarr(fake)
+    target = web.COORDINATOR.sonarr_target()
+    episodes = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    db = web.COORDINATOR.state_db()
+    cache = web.episode_cache.Episodes(db, Mock(side_effect=AssertionError("Contacted Sonarr while browsing")))
+    cache.save(cache.key(target, 3), episodes, web.episode_cache.version({"id": 3, "tvdbId": 9003}))
+    shelf = web.catalogue.Shelf(db, "tv", lambda: "one", Mock(), Mock())
+    if shelf_state == "locked":
+        await shelf.lock.acquire()
+    elif shelf_state in ("partial", "missing tvdb"):
+        rows = [{"id": 4, "tvdbId": 9004}] if shelf_state == "partial" else [{"id": 3}]
+        shelf.current = {"source": "one", "data": {"series": rows}}
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={"tvdb": "9003"},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    correct = "2026-07-14T20:35:00+10:00"
+    assert json.loads((await web.episodes(request)).text)[1]["release"] == correct
+    request.query = {"tvdb": "9004"}
+    assert json.loads((await web.episodes(request)).text)[1]["release"] == correct
+    request.query = {}
+    assert json.loads((await web.episodes(request)).text)[1]["release"] == correct
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("mapping", ["shelf", "sonarr", "unknown"])
+async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeypatch, mapping):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["series"] = {2: {"managed": True, "release_time": "06:00"}}
+    web.write_config(config)
+    other = {"id": 8, "tvdbId": 2}
+    fake = FakeSonarr(series=[other])
+    web.sonarr_sync.set_sonarr(fake)
+    target = web.COORDINATOR.sonarr_target()
+    if mapping == "sonarr":
+        fake.series_list(target)
+        fake.calls.clear()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    episode = {"id": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-07-13T09:30:00Z"}
+    revision = web.episode_cache.version({"id": 3, "tvdbId": 2}) if mapping != "unknown" else None
+    cache.save(cache.key(target, 3), [episode], revision)
+    snapshot = {"series": [other]} if mapping == "shelf" else None
+    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value=snapshot))
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={"tvdb": "2"},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    assert json.loads((await web.episodes(request)).text) == [episode]
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("episode_only", [True, False])
+def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": -1}}
+    web.write_config(config)
+    series = {
+        "id": 3,
+        "tvdbId": 2,
+        "title": "Early",
+        "monitored": True,
+        "nextAiring": "2026-07-14T09:30:00Z",
+        "statistics": {"episodeCount": 0, "episodeFileCount": 0, "totalEpisodeCount": 1},
+    }
+    episode = {
+        "id": 42,
+        "seriesId": 3,
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "airDateUtc": series["nextAiring"],
+        "monitored": True,
+    }
+    fake = FakeSonarr(series=[series], episodes=[episode])
+    web.sonarr_sync.set_sonarr(fake)
+    now = web.sonarr_sync.parse_time("2026-07-13T10:00:00Z")
+    assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [42]
+    request = SimpleNamespace(
+        match_info={"tvdb": "2", "episode_id": "42"} if episode_only else {"tvdb": "2"},
+        json=AsyncMock(return_value={"id": 3, "expected": True, "monitored": False}),
+        app={},
+    )
+    assert json.loads(asyncio.run(web.monitor_title(request)).text) == {"monitored": False}
+    assert web.missing_of_managed(None, now) == []
+    assert sum(op == "series_list" for op, *_ in fake.calls) == 2
+
+
+@pytest.mark.parametrize("aired", [0, 4])
+def test_series_and_catch_up_count_the_same_missing_episodes_at_release(tmp_path, monkeypatch, aired):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": -1, "release_gap": 35}}
+    web.write_config(config)
+    library = [
+        {
+            "id": 3,
+            "tvdbId": 2,
+            "title": "Early",
+            "statistics": {"episodeCount": aired, "episodeFileCount": aired, "totalEpisodeCount": aired + 2},
+        }
+    ]
+    eps = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-14T09:30:00Z"}
+        for n in (1, 2)
+    ]
+    monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **kw: library if path == "series" else eps)
+    now = web.sonarr_sync.parse_time("2026-07-13T10:00:00Z")
+    assert web.broadcast_next(config, library, now)[2] == {
+        "nextAiring": "2026-07-14T09:30:00Z",
+        "nextRelease": "2026-07-13T10:35:00Z",
+        "upcomingReleases": [{"at": "2026-07-13T10:35:00Z", "episodeId": 2, "newMissing": 1}],
+        "missing": 1,
+    }
+    assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [1]
+
+
+def test_malformed_release_day_does_not_break_a_complete_series(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = {"series": {1: {"managed": True, "release_time": "20:00", "release_day": "unknown"}}}
+    series = [{"id": 3, "tvdbId": 1, "statistics": {"episodeCount": 4, "episodeFileCount": 4}}]
+    assert web.broadcast_next(config, series, web.sonarr_sync.parse_time("2026-07-14T19:59:59Z")) == {}
+
+
+def test_simultaneous_releases_count_only_monitored_missing_regular_episodes(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = {"series": {2: {"managed": True, "release_time": "20:00", "release_zone": "UTC"}}}
+    episode = {"seasonNumber": 1, "airDateUtc": "2026-07-14T09:30:00Z"}
+    episodes = [
+        {**episode, "id": 1, "episodeNumber": 1},
+        {**episode, "id": 2, "episodeNumber": 2},
+        {**episode, "id": 3, "episodeNumber": 3, "hasFile": True},
+        {**episode, "id": 4, "episodeNumber": 4, "monitored": False},
+        {**episode, "id": 5, "episodeNumber": 1, "seasonNumber": 0},
+    ]
+    monkeypatch.setattr(web.sonarr_sync, "series_episodes", lambda *a, **kw: episodes)
+    now = web.sonarr_sync.parse_time("2026-07-14T19:59:59Z")
+    next_show = web.broadcast_next(config, [{"id": 3, "tvdbId": 2}], now)[2]
+    assert next_show["missing"] == 0
+    assert next_show["upcomingReleases"] == [{"at": "2026-07-14T20:00:00Z", "episodeId": 1, "newMissing": 2}]
+
+
 def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, monkeypatch):
     """#250: a series with its own schedule is dated by it on its tile (nextAiring) and its page (airDateUtc), as the
     sync releases it, not by Sonarr's dates; a series without one keeps Sonarr's."""
@@ -10989,7 +11212,15 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
         },
     }
     web.write_config({**web.read_config(), **config, "auth": {"password": web.hash_password("pw"), "secret": "x" * 64}})
-    library = [{"id": 3, "tvdbId": 2, "title": "Scheduled"}, {"id": 5, "tvdbId": 4, "title": "Plain"}]
+    library = [
+        {
+            "id": 3,
+            "tvdbId": 2,
+            "title": "Scheduled",
+            "statistics": {"episodeCount": 0, "episodeFileCount": 0, "totalEpisodeCount": 4},
+        },
+        {"id": 5, "tvdbId": 4, "title": "Plain"},
+    ]
     episodes = {
         "3": [
             {"id": 30, "seriesId": 3, "seasonNumber": 0, "episodeNumber": 1, "airDateUtc": "2026-12-16T09:00:00Z"},
@@ -11012,27 +11243,26 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
 
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", sonarr_get)
 
+    def next_airings(settings, now):
+        return {tvdb: row["nextAiring"] for tvdb, row in web.broadcast_next(settings, library, now).items()}
+
     # the tile: the special keeps Sonarr's date, the schedule's evenings the rest; once that passed, the next evening
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {
-        2: "2026-12-16T09:00:00Z"
-    }
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 17, tzinfo=timezone.utc)) == {
+    assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {2: "2026-12-16T09:00:00Z"}
+    assert next_airings(web.read_config(), datetime(2026, 12, 17, tzinfo=timezone.utc)) == {
         2: "2026-12-20T09:30:00Z"
     }  # Sonarr's nextAiring would say Friday 18th
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 28, tzinfo=timezone.utc)) == {2: None}
+    assert next_airings(web.read_config(), datetime(2026, 12, 28, tzinfo=timezone.utc)) == {2: None}
     # aired 20:30 on the 20th but out at 22:00 (11:00Z): still next until it is out, then the next evening
     out_later = {**config, "series": {**config["series"], 2: {**config["series"][2], "release_time": "22:00"}}}
-    assert web.broadcast_next(config, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
-    assert web.broadcast_next(out_later, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-20T09:30:00Z"}
-    assert web.broadcast_next(out_later, datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)) == {
-        2: "2026-12-27T09:30:00Z"
-    }
+    assert next_airings(config, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
+    assert next_airings(out_later, datetime(2026, 12, 20, 10, tzinfo=timezone.utc)) == {2: "2026-12-20T09:30:00Z"}
+    assert next_airings(out_later, datetime(2026, 12, 20, 11, 30, tzinfo=timezone.utc)) == {2: "2026-12-27T09:30:00Z"}
 
     # out at 09:00 but airing at 20:00 daily: at noon on the 20th, S01E01 (airs 09:00Z) is out, so S01E02 is next
     daily = {"start": "2026-12-20", "time": "20:00", "every": "daily"}
     out_first = {**config, "series": {2: {"service": "NINE", "broadcast": daily, "release_time": "09:00"}}}
-    assert web.broadcast_next(out_first, datetime(2026, 12, 20, 1, tzinfo=timezone.utc)) == {2: "2026-12-21T09:00:00Z"}
-    assert web.broadcast_next(out_first, datetime(2026, 12, 19, 21, tzinfo=timezone.utc)) == {2: "2026-12-20T09:00:00Z"}
+    assert next_airings(out_first, datetime(2026, 12, 20, 1, tzinfo=timezone.utc)) == {2: "2026-12-21T09:00:00Z"}
+    assert next_airings(out_first, datetime(2026, 12, 19, 21, tzinfo=timezone.utc)) == {2: "2026-12-20T09:00:00Z"}
 
     def unreadable():  # a plan typed into config.yaml by hand that nobody can read, beside one that reads
         web.write_config(
@@ -11068,9 +11298,7 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
     # the unreadable plan: Sonarr's dates for its series, no 500; the other's schedule still dates it
     assert [e["airDateUtc"] for e in unread] == [e["airDateUtc"] for e in episodes["3"]]
     assert [e["airDateUtc"] for e in read] == ["2026-12-20T09:30:00Z"]
-    assert web.broadcast_next(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {
-        4: "2026-12-20T09:30:00Z"
-    }
+    assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {4: "2026-12-20T09:30:00Z"}
 
 
 def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path, monkeypatch):
@@ -11097,9 +11325,12 @@ def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path,
         },
     }
     web.write_config({**web.read_config(), **config, "auth": {"password": web.hash_password("pw"), "secret": "x" * 64}})
-    library = [{"id": 3, "tvdbId": 2, "title": "Str"}, {"id": 7, "tvdbId": 6, "title": "List"}]
-    library.append({"id": 5, "tvdbId": 4, "title": "Healthy"})
     sonarr = "2099-01-01T09:30:00Z"
+    library = [
+        {"id": 3, "tvdbId": 2, "title": "Str", "nextAiring": sonarr},
+        {"id": 7, "tvdbId": 6, "title": "List", "nextAiring": sonarr},
+        {"id": 5, "tvdbId": 4, "title": "Healthy", "nextAiring": sonarr},
+    ]
     episodes = {
         i: [{"id": i * 10, "seriesId": i, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": sonarr}]
         for i in (3, 5, 7)
@@ -11109,11 +11340,6 @@ def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path,
     )
     monkeypatch.setattr(web.sonarr_sync, "all_services", lambda: [])
     web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(cdm={})))
-    monkeypatch.setattr(
-        web,
-        "sonarr_series",
-        lambda: [{"tvdbId": s["tvdbId"], "title": s["title"], "nextAiring": sonarr} for s in library],
-    )
     monkeypatch.setattr(web, "update_info", lambda: None)
     monkeypatch.setattr(web, "dl_options", lambda: [])
     monkeypatch.setattr(web, "backups_info", lambda: {})
@@ -11139,7 +11365,7 @@ def test_a_finished_broadcast_schedule_clears_the_tiles_next_airing(tmp_path, mo
     web = reloaded_web(tmp_path, monkeypatch)
     plan = {"start": "2020-01-05", "time": "20:30", "every": "daily"}
     web.write_config({**web.read_config(), "series": {2: {"service": "NINE", "broadcast": plan}}})
-    library = [{"id": 3, "tvdbId": 2, "title": "Finished"}]
+    library = [{"id": 3, "tvdbId": 2, "title": "Finished", "nextAiring": "2099-01-01T09:30:00Z"}]
     episodes = [
         {"id": 30 + n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2099-01-01T09:30:00Z"}
         for n in (1, 2)
@@ -11147,9 +11373,6 @@ def test_a_finished_broadcast_schedule_clears_the_tiles_next_airing(tmp_path, mo
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **_: library if path == "series" else episodes)
     monkeypatch.setattr(web.sonarr_sync, "all_services", lambda: [])
     web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(cdm={})))
-    monkeypatch.setattr(
-        web, "sonarr_series", lambda: [{"tvdbId": 2, "title": "Finished", "nextAiring": "2099-01-01T09:30:00Z"}]
-    )
     monkeypatch.setattr(web, "update_info", lambda: None)
     monkeypatch.setattr(web, "dl_options", lambda: [])
     monkeypatch.setattr(web, "backups_info", lambda: {})

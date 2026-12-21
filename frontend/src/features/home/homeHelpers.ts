@@ -2,9 +2,8 @@ import type { ServiceNameResolver } from '../../ui/index';
 import {
   held,
   isManaged,
-  release,
+  nextReleaseMs,
   running,
-  upcoming,
   uses,
 } from '../series/seriesHelpers';
 import type { AppStateData, MergedRunCard, SeriesItem } from '../series/types';
@@ -122,6 +121,7 @@ export function pickHomeFeature(
   state: AppStateData | undefined,
   cards: readonly MergedRunCard[],
   byTvdb: ReadonlyMap<number, SeriesItem>,
+  now = Date.now(),
 ): HomeFeaturePick | null {
   if (!state) {
     return null;
@@ -168,9 +168,9 @@ export function pickHomeFeature(
     .filter(
       (s) =>
         isManaged(state.config.series?.[String(s.tvdbId)]) &&
-        upcoming(release(state, s.tvdbId, s.nextAiring)),
+        nextReleaseMs(s) > now,
     )
-    .sort((a, b) => (a.nextAiring ?? '').localeCompare(b.nextAiring ?? ''))[0];
+    .sort((a, b) => nextReleaseMs(a) - nextReleaseMs(b))[0];
   if (nextSeries) {
     return { kind: 'next', series: nextSeries };
   }

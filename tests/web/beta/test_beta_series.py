@@ -1283,13 +1283,19 @@ def test_a_series_says_when_sonarr_lists_no_episodes_or_none_has_aired(downstrea
     expect(page.locator('[data-episode-row="5101"]')).not_to_contain_text("Missing")
 
 
+def released_airing(server, when):
+    show = server.config()["series"][900001]
+    release = iso(server.web.sonarr_sync.release_slot(show, {"airDateUtc": when}))
+    return airing(when, nextRelease=release, upcomingReleases=[{"at": release, "newMissing": 1}])
+
+
 @MELBOURNE
 def test_a_release_time_already_gone_is_not_coming_up(downstream, tmp_path, page):
     config = configured(tmp_path)
     config["series"][900001].update(release_day=-2, release_time="21:00")  # out two days before it airs
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(NOW)
-    changed(page, "state", airing(iso(NOW + timedelta(days=1))))  # it airs tomorrow: out yesterday
+    changed(page, "state", released_airing(server, iso(NOW + timedelta(days=1))))
     page.goto(f"{server.url}/#/series")
     tile = page.locator('.lib-tile[data-item-key="900001"]')
     expect(tile).to_contain_text("Apple TV+")
@@ -1304,7 +1310,7 @@ def test_a_release_time_abroad_is_shown_on_this_browser_clock(downstream, tmp_pa
     config["series"][900001].update(release_time="06:00", release_zone="Europe/Paris")
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(datetime(2026, 1, 13, 10, tzinfo=MEL))
-    changed(page, "state", airing("2026-01-13T20:00:00Z"))  # 21:00 in Paris on the 13th, 07:00 the 14th here
+    changed(page, "state", released_airing(server, "2026-01-13T20:00:00Z"))
     page.goto(f"{server.url}/#/series")
     # 06:00 in Paris on the 13th is 16:00 here that day, not 06:00 on the 14th
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Today 16:00")
@@ -1317,7 +1323,7 @@ def test_a_release_zone_this_browser_cannot_read_is_shown_on_local_time(downstre
     config["series"][900001].update(release_time="06:00", release_zone="Factory")  # typed into config.yaml by hand
     server = signed_in(downstream, tmp_path, page, config)
     page.clock.set_fixed_time(datetime(NOW.year, 12, 31, 10, tzinfo=MEL))
-    changed(page, "state", airing(f"{NOW.year + 1}-01-01T09:00:00Z"))
+    changed(page, "state", released_airing(server, f"{NOW.year + 1}-01-01T09:00:00Z"))
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Tomorrow 06:00")
 
@@ -1348,6 +1354,235 @@ def test_a_broadcast_out_on_another_day_shows_one_moment_on_every_screen(downstr
     expect(page.locator('[data-ep="1005"] .ep-pill')).to_have_text(dated)
     page.goto(f"{server.url}/#/series/900001/episodes/1005")
     expect(page.locator(".detail-pill")).to_have_text(dated)
+
+
+@MELBOURNE
+@pytest.mark.parametrize("days", [1, -1])
+def test_missing_and_download_selection_follow_release_on_each_series_page(downstream, tmp_path, page, days):
+    out = NOW.astimezone(MEL).date() + timedelta(days=2)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(
+        release_day=days,
+        broadcast={"from": "S01E05", "start": (out - timedelta(days=days)).isoformat(), "time": "21:00"},
+    )
+    server = signed_in(downstream, tmp_path, page, config)
+    for hour, missing in [(20, False), (21, True)]:
+        page.clock.set_fixed_time(datetime(out.year, out.month, out.day, hour, tzinfo=MEL))
+        page.goto(f"{server.url}/#/series/900001")
+        label = "Missing" if missing else "21:00"
+        expect(page.locator('[data-episode-row="1005"]')).to_contain_text(label)
+        expect(page.locator("[data-batch-missing]")).to_have_text("Missing (3)" if missing else "Missing (2)")
+        page.goto(f"{server.url}/#/series/900001/episodes")
+        expect(page.locator('[data-ep="1005"] .ep-pill')).to_contain_text(label)
+        page.get_by_role("button", name="Select Missing, Season 1").click()
+        expect(page.get_by_role("checkbox", checked=True)).to_have_count(3 if missing else 2)
+        page.goto(f"{server.url}/#/series/900001/episodes/1005")
+        expect(page.locator(".detail-pill")).to_have_text(re.compile(label))
+
+
+@MELBOURNE
+@pytest.mark.parametrize("days, expected", [(1, [1003, 1004]), (-1, [1003, 1004, 1005])])
+def test_library_download_missing_queues_only_released_episodes(downstream, tmp_path, page, days, expected):
+    release = NOW.astimezone(MEL) + timedelta(hours=12 * days)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(
+        release_day=days,
+        broadcast={
+            "from": "S01E05",
+            "start": (release.date() - timedelta(days=days)).isoformat(),
+            "time": release.strftime("%H:%M"),
+        },
+    )
+    server = signed_in(downstream, tmp_path, page, config)
+    page.goto(f"{server.url}/#/series")
+    page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+    with page.expect_request("**/api/ui/download") as pending:
+        page.get_by_role("button", name=f"Download {len(expected)} missing episodes").click()
+    assert pending.value.post_data_json["episodeIds"] == expected
+
+
+def evening_release(tmp_path):
+    today = NOW.astimezone(MEL).date() + timedelta(days=2)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001]["broadcast"] = {
+        "from": "S01E03",
+        "start": today.isoformat(),
+        "time": "21:00",
+        "every": "daily",
+    }
+    return config, datetime(today.year, today.month, today.day, 20, 59, 50, tzinfo=MEL)
+
+
+@MELBOURNE
+def test_episode_page_keeps_a_delayed_release_when_the_tv_catalogue_is_busy(downstream, tmp_path, page, monkeypatch):
+    config, before = evening_release(tmp_path)
+    show = config["series"][900001]
+    show["release_day"] = 1
+    show["broadcast"]["start"] = (before.date() - timedelta(days=1)).isoformat()
+    server = signed_in(downstream, tmp_path, page, config)
+    read = server.web.catalogue.Shelf.read
+
+    async def busy(shelf, **kwargs):
+        if shelf.name == "tv" and kwargs.get("cached_only"):
+            return None
+        return await read(shelf, **kwargs)
+
+    monkeypatch.setattr(server.web.catalogue.Shelf, "read", busy)
+    page.clock.set_fixed_time(before)
+    page.goto(f"{server.url}/#/series/900001/episodes/1003")
+    expect(page.locator(".detail-pill")).to_contain_text("21:00")
+    page.goto(f"{server.url}/#/series/900001/episodes")
+    expect(page.locator('[data-ep="1003"] .ep-pill')).to_contain_text("21:00")
+    page.goto(f"{server.url}/#/series/900001")
+    expect(page.locator('[data-episode-row="1003"]')).to_contain_text("21:00")
+
+
+@MELBOURNE
+def test_saved_release_time_updates_home_and_library(downstream, tmp_path, page):
+    config, before = evening_release(tmp_path)
+    config["series"][900001]["release_time"] = "20:00"
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.set_fixed_time(before - timedelta(hours=2))
+    page.goto(server.url)
+    expect(page.locator("[data-home-hero]")).to_contain_text("Today 20:00")
+    tomorrow = page.locator(".home-upcoming-card").filter(has_text="S01E04")
+    expect(tomorrow).to_contain_text("20:00")
+    page.goto(f"{server.url}/#/series/900001")
+    page.get_by_role("button", name="Series Settings").click()
+    sheet = page.get_by_role("dialog")
+    sheet.get_by_text("Release Schedule", exact=True).click()
+    sheet.get_by_label("Release Time", exact=True).fill("22:00")
+    sheet.get_by_role("button", name="Save", exact=True).click()
+    expect(sheet).not_to_be_visible()
+    assert server.config()["series"][900001]["release_time"] == "22:00"
+    page.goto(f"{server.url}/#/")
+    expect(page.locator("[data-home-hero]")).to_contain_text("Today 22:00")
+    expect(tomorrow).to_contain_text("22:00")
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator('.lib-tile[data-item-key="900001"]')).to_contain_text("Today 22:00")
+
+
+@MELBOURNE
+def test_home_links_to_the_corrected_episode_at_the_same_release_time(downstream, tmp_path, page):
+    config, before = evening_release(tmp_path)
+    config["series"][900001]["release_time"] = "21:00"
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.set_fixed_time(before - timedelta(hours=2))
+    page.goto(server.url)
+    hero = page.locator("[data-home-hero]")
+    expect(hero).to_contain_text("S01E03")
+    expect(hero).to_have_attribute("href", "#/series/900001/episodes/1003")
+    page.goto(f"{server.url}/#/series/900001")
+    page.get_by_role("button", name="Series Settings").click()
+    sheet = page.get_by_role("dialog")
+    sheet.get_by_text("Broadcast Schedule", exact=True).click()
+    sheet.get_by_label("First Episode Code").fill("S01E04")
+    sheet.get_by_label("Broadcast Time").fill("20:00")
+    sheet.get_by_role("button", name="Save", exact=True).click()
+    expect(sheet).not_to_be_visible()
+    assert server.config()["series"][900001]["broadcast"]["from"] == "S01E04"
+    page.goto(f"{server.url}/#/")
+    expect(hero).to_contain_text("Today 21:00")
+    expect(hero).to_contain_text("S01E04")
+    expect(hero).to_have_attribute("href", "#/series/900001/episodes/1004")
+
+
+@MELBOURNE
+def test_home_catch_up_count_advances_at_a_delayed_release(downstream, tmp_path, page, monkeypatch):
+    config, before = evening_release(tmp_path)
+    show = config["series"][900001]
+    show["release_day"] = 1
+    show["broadcast"].update({"from": "S01E04", "start": (before.date() - timedelta(days=1)).isoformat()})
+    server = signed_in(downstream, tmp_path, page, config)
+    now = before
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(server.web, "datetime", Clock)
+    requests = []
+    page.on("request", lambda request: request.url.endswith("/api/missing") and requests.append(request.url))
+    page.clock.install(time=before - timedelta(minutes=1))
+    page.goto(server.url)
+    count = page.locator('a[href="#/downloads/catchup"] .num')
+    expect(count).to_have_text("1")
+    expect(page.locator("[data-home-hero]")).to_contain_text("S01E04")
+    page.clock.fast_forward("01:00")
+    expect(count).to_have_text("1")
+    assert len(requests) == 1
+    now = before + timedelta(minutes=2, seconds=13)
+    with page.expect_response("**/api/missing") as response:
+        page.clock.fast_forward("02:13")
+    items = response.value.json()["items"]
+    assert [ep["episodeId"] for ep in items] == [1003, 1004]
+    expect(count).to_have_text("2")
+
+
+@MELBOURNE
+def test_home_advances_to_the_next_release_of_the_same_series(downstream, tmp_path, page):
+    config, before = evening_release(tmp_path)
+    config["series"][900002] = {
+        "service": "ATVP",
+        "title": SERIES[1][3],
+        "broadcast": {"from": "S01E05", "start": (before.date() + timedelta(days=1)).isoformat(), "time": "22:00"},
+    }
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.install(time=before)
+    page.goto(server.url)
+    hero = page.locator("[data-home-hero]")
+    expect(hero).to_contain_text("Today 21:00")
+    expect(hero).to_contain_text("S01E03")
+    page.clock.fast_forward("02:13")
+    expect(hero).to_contain_text("Tomorrow 21:00")
+    expect(hero).to_contain_text("Harbor Lights")
+    expect(hero).to_contain_text("S01E04")
+
+
+@MELBOURNE
+def test_library_offers_download_missing_when_the_release_passes(downstream, tmp_path, page):
+    config, before = evening_release(tmp_path)
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.install(time=before)
+    page.goto(f"{server.url}/#/series")
+    tile = page.locator('.lib-tile[data-item-key="900001"]')
+    expect(tile).to_contain_text("Today 21:00")
+    page.clock.fast_forward("02:13")
+    expect(tile).to_contain_text("1 missing")
+    page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+    with page.expect_request("**/api/ui/download") as pending:
+        page.get_by_role("button", name="Download 1 missing episode").click()
+    assert pending.value.post_data_json["episodeIds"] == [1003]
+
+
+@MELBOURNE
+def test_home_features_the_first_release_and_keeps_yesterdays_later_one(downstream, tmp_path, page):
+    today = NOW.astimezone(MEL).date() + timedelta(days=2)
+    config = configured(tmp_path)
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"][900001].update(
+        release_day=1,
+        broadcast={"from": "S01E05", "start": (today - timedelta(days=1)).isoformat(), "time": "21:00"},
+    )
+    config["series"][900002] = {
+        "service": "ATVP",
+        "title": SERIES[1][3],
+        "broadcast": {"from": "S01E05", "start": today.isoformat(), "time": "19:00"},
+    }
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.install(time=datetime(today.year, today.month, today.day, 18, tzinfo=MEL))
+    page.goto(server.url)
+    expect(page.locator("[data-home-hero]")).to_contain_text("The Long Field")
+    expect(page.locator("[data-home-hero]")).to_contain_text("Today 19:00")
+    upcoming = page.locator(".home-upcoming-card").filter(has_text="Harbor Lights")
+    expect(upcoming).to_contain_text("21:00")
+    page.clock.fast_forward("03:00:00")
+    expect(page.locator("[data-home-hero]")).not_to_contain_text("Upcoming")
+    expect(upcoming).to_have_count(0)
 
 
 def test_series_settings_actions_stay_in_reach_through_the_last_override(downstream, tmp_path, screen):
