@@ -32,6 +32,14 @@ class DirtyServiceRepo(Exception):
         super().__init__(f"service repo {name} has local changes")
 
 
+class _RefreshLockError(OSError):
+    def __str__(self) -> str:
+        return (
+            "DownStream could not lock the service repo for refresh. "
+            "Check write access to the services folder and try again."
+        )
+
+
 DEFAULT_TTL = 24 * 60 * 60  # refresh at most once a day (mirrors UpdateChecker)
 STAMP_SUFFIX = ".fetch"  # last-fetch unix time, kept beside (not inside) the clone
 GIT_LOCAL_TIMEOUT = 30.0
@@ -317,6 +325,8 @@ def unnamed_folder(spec: str | None) -> Iterator[None]:
 
 
 def _folder_error_text(repo_or_folder: str | Path, error: OSError) -> str:
+    if isinstance(error, _RefreshLockError):
+        return str(error)
     source = (
         f"service repo {shown_address(repo_or_folder)}"
         if isinstance(repo_or_folder, str)
@@ -647,17 +657,63 @@ def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | 
             _publish(target, dest, _clone_address(url, branch))
 
 
+@contextmanager
+def _refresh_lock(dest: Path) -> Iterator[None]:
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(exclusive_file_lock(dest.with_name(f".lock-{dest.name}")))
+        except OSError:
+            raise _RefreshLockError from None
+        yield
+
+
+def _require_clean(dest: Path) -> None:
+    if is_dirty(dest):
+        raise DirtyServiceRepo(dest, clone_name(dest))
+
+
 def pull(dest: Path, stamp: Path) -> None:
     if not binaries.Git:
         write_stamp(stamp)
         return
-    discard_junk_workdir(dest)
-    # never clobber local edits: refuse to refresh a dirty clone and let the caller exit cleanly
-    if is_dirty(dest):
-        raise DirtyServiceRepo(dest, clone_name(dest))
     try:
-        _run_git([str(binaries.Git), "-C", str(dest), "pull", "--ff-only"], check=True, timeout=GIT_NETWORK_TIMEOUT)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        with _refresh_lock(dest):
+            discard_junk_workdir(dest)
+            _require_clean(dest)
+            _pull_fast_forward(dest, stamp)
+    except _RefreshLockError as error:
+        _require_clean(dest)
+        log.warning("%s DownStream will use the existing copy.", error)
+
+
+def _pull_fast_forward(dest: Path, stamp: Path) -> None:
+    git = [str(binaries.Git), "-C", str(dest)]
+    try:
+        live = head(dest)
+        tracked = upstream_ref(dest)
+        result = _run_git([*git, "pull", "--ff-only"], timeout=GIT_NETWORK_TIMEOUT)
+        # Git fetch clears FETCH_HEAD before connecting, then records the fetched tip
+        # even when pull refuses to move HEAD. An older tracking ref alone is not enough.
+        if (
+            live
+            and tracked
+            and tracked.startswith("refs/remotes/")
+            and (tip := head_of(dest, tracked))
+            and tip != live
+            and head(dest) == live
+            and head_of(dest, "FETCH_HEAD") == tip
+            and _run_git([*git, "merge-base", "--is-ancestor", live, tip]).returncode == 1
+        ):
+            _run_git([*git, "update-ref", tracked, live, tip], check=True)
+            log.warning(
+                "DownStream could not update the service repo, using existing copy. "
+                "The upstream commit does not descend from the one in use. "
+                "To move to it and discard local changes, use Maintenance › Service List › Refresh "
+                "or set services_repo_force to true."
+            )
+        else:
+            result.check_returncode()
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.warning(
             "could not update service repo %s, using existing copy: %s",
             clone_name(dest),
@@ -1102,20 +1158,21 @@ def force_sync(dest: Path, stamp: Path) -> None:
         write_stamp(stamp)
         return
     git = str(binaries.Git)
-    try:
-        _run_git([git, "-C", str(dest), "fetch", "--depth", "1", "origin"], check=True, timeout=GIT_NETWORK_TIMEOUT)
-        _run_git([git, "-C", str(dest), "reset", "--hard", "@{u}"], check=True)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning(
-            "could not force-refresh service repo %s, using existing copy: %s",
-            clone_name(dest),
-            stderr_text(e, dest, *clone_addresses(dest)),
-        )
-    write_stamp(stamp)
+    with _refresh_lock(dest):
+        try:
+            _run_git([git, "-C", str(dest), "fetch", "--depth", "1", "origin"], check=True, timeout=GIT_NETWORK_TIMEOUT)
+            _run_git([git, "-C", str(dest), "reset", "--hard", "@{u}"], check=True)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            log.warning(
+                "could not force-refresh service repo %s, using existing copy: %s",
+                clone_name(dest),
+                stderr_text(e, dest, *clone_addresses(dest)),
+            )
+        write_stamp(stamp)
 
 
 def is_dirty(dest: Path) -> bool:
-    """True if the clone has uncommitted edits to tracked files or local commits not on its upstream.
+    """True if the clone has uncommitted edits to tracked files or commits that were never upstream.
 
     This function ignores untracked files, tracked bytecode and ``.DS_Store``: importing a service
     rewrites a committed ``.pyc`` whose source modification time changed on checkout.
@@ -1125,17 +1182,15 @@ def is_dirty(dest: Path) -> bool:
         status = _run_git([git, "-C", str(dest), "status", "--porcelain", "--untracked-files=no", "--", *NOT_JUNK])
         if status.returncode == 0 and status.stdout.strip():
             return True
-        # local commits ahead of upstream (committed but not pushed); no upstream → treat as clean
-        ahead = _run_git([git, "-C", str(dest), "rev-list", "--count", "@{u}..HEAD"])
+        ahead = _run_git([git, "-C", str(dest), "rev-list", "-1", "@{u}..HEAD"])
+        if ahead.returncode or not ahead.stdout.strip():
+            return False
+        # A previous pull may have fetched a rewrite. Only an exact former upstream tip is clean.
+        fork = _run_git([git, "-C", str(dest), "merge-base", "--fork-point", "@{u}", "HEAD"])
+        return fork.returncode != 0 or fork.stdout.strip() != ahead.stdout.strip()
     except subprocess.TimeoutExpired:
         log.warning("timed out checking dirty state of service repo %s; treating as dirty", clone_name(dest))
         return True
-    if ahead.returncode == 0:
-        try:
-            return int(ahead.stdout.strip() or b"0") > 0
-        except ValueError:
-            return False
-    return False
 
 
 def is_stale(stamp: Path, ttl: int) -> bool:

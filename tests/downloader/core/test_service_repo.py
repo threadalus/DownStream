@@ -8,7 +8,9 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 
 import pytest
@@ -117,7 +119,7 @@ def stub_clone(tmp_path):
     return dest
 
 
-def git_stub(porcelain=b"", ahead=b"0"):
+def git_stub(porcelain=b"", ahead=b""):
     """Fake subprocess.run for git: dirty checks return given output, pull succeeds."""
 
     def run(args, **kw):
@@ -139,13 +141,13 @@ def test_is_dirty_uncommitted(monkeypatch, stub_clone):
 
 def test_is_dirty_commits_ahead(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
-    monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"2"))
+    monkeypatch.setattr(service_repo.subprocess, "run", git_stub(ahead=b"a" * 40 + b"\n"))
     assert service_repo.is_dirty(stub_clone) is True
 
 
 def test_is_dirty_clean(monkeypatch, stub_clone):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
-    monkeypatch.setattr(service_repo.subprocess, "run", git_stub(porcelain=b"", ahead=b"0"))
+    monkeypatch.setattr(service_repo.subprocess, "run", git_stub())
     assert service_repo.is_dirty(stub_clone) is False
 
 
@@ -1110,6 +1112,204 @@ def go_back(up) -> None:
 
 
 REWRITES = [rewrite_unrelated, rewrite_last_commit, rewrite_and_forget_the_live_commit, go_back]
+
+
+@pytest.mark.parametrize("already_fetched", [False, True])
+def test_daily_refresh_and_reload_keep_a_rewritten_repo(upstream, handmade, monkeypatch, caplog, already_fetched):
+    from downstream.downloader.core import services
+
+    dest = upstream.dest
+    old = service_repo.head(dest)
+    monkeypatch.setattr(services, "DIRTY_REPOS", [])
+    (upstream.repo / "README").write_text("2\n")
+    upstream.git("commit", "--amend", "-qam", "amended")
+    if already_fetched:
+        git_out(dest, "fetch", "origin")
+        assert service_repo.head_of(dest, "@{u}") == service_repo.head(upstream.repo) != old
+    else:
+        git_out(dest, "config", "core.logAllRefUpdates", "false")
+
+    for _ in range(2):
+        caplog.clear()
+        assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+        [warning] = warnings_in(caplog)
+        assert "using existing copy" in warning
+        assert REFUSED in warning and "services_repo_force" in warning and "discard local changes" in warning
+        assert all(text not in warning for text in (upstream.spec, dest.name, "fatal:"))
+        assert service_repo.head(dest) == old
+        assert service_repo.head_of(dest, "@{u}") == old
+        assert service_repo.is_dirty(dest) is False
+
+    service_repo.stamp_for(dest).unlink()
+    paths, _ = services.discover_services()
+    assert handmade.init in paths
+    services.check_load_errors("HANDMADE")
+    caplog.clear()
+    assert handmade.reload("v1") == ()
+    [warning] = warnings_in(caplog)
+    assert REFUSED in warning
+    assert service_repo.head(dest) == old
+
+
+def test_daily_refresh_reports_an_offline_repo_after_a_rewrite_was_fetched(upstream, caplog):
+    dest = live_clone(upstream)
+    live = service_repo.head(dest)
+    rewrite_last_commit(upstream)
+    git_out(dest, "fetch", "origin")
+    fetched = service_repo.head(upstream.repo)
+    assert service_repo.head_of(dest, "@{u}") == fetched != live
+    upstream.repo.rename(upstream.repo.with_name("offline.git"))
+
+    service_repo.pull(dest, service_repo.stamp_for(dest))
+
+    [warning] = warnings_in(caplog)
+    assert "could not update service repo" in warning and REFUSED not in warning
+    assert service_repo.head_of(dest, "@{u}") == fetched
+    assert service_repo.head(dest) == live
+    assert service_repo.is_dirty(dest) is False
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["edit", "commit"])
+def test_daily_refresh_refuses_local_work_before_and_after_a_rewrite(upstream, monkeypatch, commit):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    upstream.commit("X = 'live'\n")
+    dest = live_clone(upstream)
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("X = 'mine'\n")
+    if commit:
+        upstream.git("-C", str(dest), "commit", "-qam", "mine")
+    mine = service_repo.head(dest)
+
+    for rewritten in (False, True):
+        if rewritten:
+            rewrite_last_commit(upstream)
+            git_out(dest, "fetch", "origin")
+        with pytest.raises(service_repo.DirtyServiceRepo):
+            service_repo.resolve_service_repo(upstream.spec, ttl=0)
+        assert service_repo.head(dest) == mine
+        assert source.read_text() == "X = 'mine'\n"
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_force_refresh_follows_a_rewrite_after_a_refused_pull(upstream, monkeypatch, manual):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    rewrite_last_commit(upstream)
+    service_repo.resolve_service_repo(upstream.spec, ttl=0)
+    assert service_repo.head(dest) == old
+    if manual:
+        service_repo.refresh_repo(upstream.spec)
+    else:
+        service_repo.resolve_service_repo(upstream.spec, force=True, ttl=0)
+    assert service_repo.head(dest) == service_repo.head(upstream.repo)
+
+
+def test_daily_refresh_follows_the_configured_branch(upstream):
+    dest = live_clone(upstream)
+    git_out(dest, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/alias")
+    git_out(dest, "fetch", "origin")
+    expected = upstream.commit("X = 2\n")
+    service_repo.pull(dest, service_repo.stamp_for(dest))
+    assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == expected
+
+
+def test_daily_refresh_still_refuses_edits_when_the_clone_cannot_be_locked(upstream, monkeypatch, caplog):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    upstream.commit("X = 2\n")
+    dest.with_name(f".lock-{dest.name}").mkdir()
+
+    assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+    [warning] = warnings_in(caplog)
+    assert "could not lock" in warning and dest.name not in warning
+    assert service_repo.head(dest) == old
+    assert not service_repo.stamp_for(dest).exists()
+
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("X = 'mine'\n")
+    with pytest.raises(service_repo.DirtyServiceRepo):
+        service_repo.resolve_service_repo(upstream.spec, ttl=0)
+    assert source.read_text() == "X = 'mine'\n"
+
+
+def test_force_refresh_reports_a_lock_failure_and_retries(upstream, handmade, caplog):
+    from downstream.downloader.core import services
+
+    dest = upstream.dest
+    old = service_repo.head(dest)
+    new = upstream.commit("2\n", "README")
+    stamp = service_repo.stamp_for(dest)
+    stamp.unlink(missing_ok=True)
+    lock = dest.with_name(f".lock-{dest.name}")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+
+    [failed] = services.refresh_and_reload()
+    assert failed["updated"] is False and failed["changes"] == []
+    [message] = failed["folder_errors"]
+    assert "DownStream could not lock" in message and "Check write access" in message
+    with pytest.raises(OSError) as exc:
+        service_repo.resolve_service_repo(upstream.spec, force=True, ttl=0)
+    assert str(exc.value) == message
+    assert all(text not in message + caplog.text for text in (upstream.spec, dest.name, str(dest.parent)))
+    assert service_repo.head(dest) == old and not stamp.exists()
+
+    lock.rmdir()
+    [recovered] = services.refresh_and_reload()
+    assert recovered["updated"] and recovered["folder_errors"] == []
+    assert service_repo.head(dest) == new and stamp.exists()
+
+
+@pytest.mark.parametrize("pause_before", ["update-ref", "reset"])
+def test_daily_refresh_and_force_refresh_take_turns_on_the_same_clone(upstream, monkeypatch, pause_before):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = live_clone(upstream)
+    if pause_before == "update-ref":
+        git_out(dest, "config", "core.logAllRefUpdates", "false")
+    rewrite_last_commit(upstream)
+    newer = service_repo.head(upstream.repo)
+    run = service_repo._run_git
+    paused = Barrier(2, timeout=10)
+    finished = Event()
+    counter = Lock()
+    active = peak = 0
+
+    def overlap(args, **kwargs):
+        nonlocal active, peak
+        if args[3] not in ("pull", "update-ref", "fetch", "reset"):
+            return run(args, **kwargs)
+        with counter:
+            active += 1
+            peak = max(peak, active)
+        try:
+            if args[3] == pause_before:
+                paused.wait()
+                finished.wait(timeout=1)
+            return run(args, **kwargs)
+        finally:
+            with counter:
+                active -= 1
+
+    def daily():
+        assert service_repo.resolve_service_repo(upstream.spec, ttl=0) == dest
+
+    def forced():
+        service_repo.refresh_repo(upstream.spec)
+
+    first, second = (daily, forced) if pause_before == "update-ref" else (forced, daily)
+    monkeypatch.setattr(service_repo, "_run_git", overlap)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(first)
+        paused.wait()
+        second()
+        finished.set()
+        pending.result()
+
+    assert service_repo.head_of(dest, "@{u}") == service_repo.head(dest) == newer
+    assert peak == 1
+    daily()
 
 
 @pytest.mark.parametrize("rewrite", REWRITES)
