@@ -1,5 +1,5 @@
 import { useBlocker } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { HttpError, UnauthorizedError } from '../../api/index';
 import { isLastInputKeyboard, suppressNextViewTransition } from '../../router/router';
 import { Field, Sheet } from '../../ui/index';
@@ -48,6 +48,10 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
   }, [blocker]);
 
   const pendingDraft = isBlocked ? capturedDraft : null;
+  const subscribe = useCallback((notify: () => void) => store.subscribe(notify), [store]);
+  const draftError = useSyncExternalStore(subscribe, () =>
+    isBlocked ? store.getPending()?.fieldErrors[0]?.[1] ?? null : null,
+  );
 
   const needsPassword = Boolean(
     pendingDraft &&
@@ -169,7 +173,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       title="Save Changes to Settings?"
       cancel=""
       busy={saving}
-      error={error ?? pendingDraft.fieldErrors[0]?.[1] ?? null}
+      error={error ?? draftError}
       onClose={handleContinueEditing}
       onSubmit={handleSave}
     >
