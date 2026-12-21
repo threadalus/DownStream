@@ -1394,6 +1394,24 @@ def test_back_from_available_services_restores_the_latest_search(
     expect(screen).to_have_url(re.compile(f"{origin}$"))
 
 
+def test_a_new_search_keeps_the_episode_selected_on_the_series_page(downstream, tmp_path, screen, monkeypatch):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    open_from_search(screen, "series")
+    episode = screen.locator('[data-ep-link="1014"]')
+    episode.click()
+    expect(screen.get_by_role("heading", name="Episode 14", exact=True)).to_be_visible()
+    top = open_from_search(screen, "ep")
+    back(screen, "Available Services")
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/series/900001/episodes/1014$"))
+    expect_search_restored(screen, "ep", top)
+    screen.keyboard.press("Escape")
+    back(screen, "Back to Harbor Lights")
+    expect(episode).to_be_focused()
+
+
 def test_back_from_an_episode_reopened_on_its_series_returns_there_before_search(
     downstream, tmp_path, screen, monkeypatch
 ):
