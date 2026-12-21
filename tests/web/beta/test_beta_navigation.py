@@ -32,7 +32,7 @@ FIVE_TITLES = {
     "Library": "Series",
     "Schedule": "Schedule",
     "Downloads": "Downloads",
-    "Settings": "Settings",
+    "Settings": "Display",
 }
 # a route, the primary nav item marked for it, and the tab title
 PLACES = [
@@ -46,13 +46,14 @@ PLACES = [
     ("#/settings/downloader", "Settings", "Downloader"),
     ("#/downloads", "Downloads", "Downloads"),
     ("#/downloads/upgrades", "Downloads", "Upgrades"),
-    ("#/downloads/stats", "Settings", "Stats"),
+    ("#/downloads/stats", "Settings", "Statistics"),
     ("#/services", "Settings", "Services"),
-    ("#/settings", "Settings", "Settings"),
-    ("#/settings/audio", "Settings", "Audio"),
+    ("#/settings", "Settings", "Display"),
+    ("#/settings/audio", "Settings", "Audio preferences"),
+    ("#/settings/notifications", "Settings", "Notification delivery"),
     ("#/settings/backups", "Settings", "Backups"),
     ("#/settings/connections", "Settings", "Connections"),
-    ("#/settings/account", "Settings", "Account & Security"),
+    ("#/settings/account", "Settings", "Account"),
     ("#/settings/display", "Settings", "Display"),
 ]
 
@@ -1322,3 +1323,23 @@ def test_a_search_from_an_episode_keeps_its_place_on_the_series_page(downstream,
     episodes_arrive(screen, held, '[data-ep-link="1015"]')
     expect(screen.locator('[data-ep-link="1015"]')).to_be_focused()
     expect(screen.locator(".scroll")).to_have_js_property("scrollTop", offset)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_close_settings_returns_to_the_latest_entry_on_the_same_path(downstream, tmp_path, page: Page, fallback):
+    if fallback:
+        page.add_init_script("Object.defineProperty(window, 'navigation', {value: undefined})")
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator('[data-item-key="900001"]')).to_be_visible()
+    origin = "#/series?tab=mine#spot"
+    go(page, origin)
+    page.wait_for_function(SETTLED)
+    opener = place(page, "Settings")
+    opener.press("Enter")
+    page.get_by_role("navigation", name="Settings sections").get_by_role("link", name="Account").press("Enter")
+    expect(page.get_by_role("heading", name="Account", level=1)).to_be_visible()
+    page.get_by_role("button", name="Close settings").click()
+    expect(page).to_have_url(f"{server.url}/{origin}")
+    expect(opener).to_be_focused()

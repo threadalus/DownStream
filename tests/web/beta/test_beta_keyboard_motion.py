@@ -290,3 +290,46 @@ def test_episode_season_collapses_immediately_by_keyboard_and_animates_on_click(
     expand.click()
     expect(collapse).to_be_visible()
     assert "rotate" in motion(page)
+
+
+@pytest.mark.parametrize("move_focus", [False, True])
+def test_downloader_keeps_keyboard_focus_as_the_page_loads(downstream, tmp_path, screen, move_focus):
+    from beta_harness import vite_asset
+
+    page = screen
+    open_screen(downstream, tmp_path, page, path="series")
+    page.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").press("Enter")
+    rail = page.get_by_role("navigation", name="Settings sections")
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    page.evaluate("""() => {
+        window.focusedHeadings = [];
+        document.addEventListener("focusin", e => {
+            if (e.target.matches("h1")) focusedHeadings.push(e.target.textContent);
+        });
+    }""")
+    chunk, settings = [], []
+    page.route(f"**{vite_asset('downloader.js')}", lambda route: chunk.append(route))
+    page.route("**/api/downloader/settings", lambda route: settings.append(route))
+    rail.get_by_role("link", name="Downloader", exact=True).press("Enter")
+    for held in (chunk, settings):
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(30)
+        assert len(held) == 1
+        if held is chunk:
+            held[0].continue_()
+    heading = page.get_by_role("heading", name="Downloader", level=1)
+    expect(heading).to_be_focused()
+    close = page.get_by_role("button", name="Close settings")
+    if move_focus:
+        close.focus()
+        expect(close).to_be_focused()
+    settings[0].continue_()
+    restart = page.get_by_role("button", name="Restart", exact=True)
+    expect(restart).to_be_visible()
+    expect(close if move_focus else heading).to_be_focused()
+    assert set(page.evaluate("focusedHeadings")) == {"Downloader"}
+    if not move_focus:
+        page.keyboard.press("Tab")
+        expect(restart).to_be_focused()
