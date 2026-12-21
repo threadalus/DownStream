@@ -113,7 +113,7 @@ def publish_refresh_events(repos: list[dict[str, Any]]) -> None:
     for repo in repos:
         failed = failed_tags(repo["load_errors"])
         changed = {line[1:] for line in repo["changes"] if line and line[0] in "+~-!"}
-        applied = sorted(changed - set(repo["deferred"]) - failed)
+        applied = sorted(changed - set(repo["deferred"]) - failed - set(repo.get("folder_error_tags", ())))
         if applied:
             publish_service_event("applied", applied)
         if repo["deferred"]:

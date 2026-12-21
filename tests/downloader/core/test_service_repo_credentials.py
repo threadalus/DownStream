@@ -15,6 +15,7 @@ import re
 import shutil
 import string
 import subprocess
+import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -128,6 +129,8 @@ def base(tmp_path, monkeypatch, caplog) -> Path:
         monkeypatch.setattr(services, name, [])
     for name in ("MODULES", "ALIASES", "LOADED_COMMITS"):
         monkeypatch.setattr(services, name, {})
+    monkeypatch.setattr(services, "FOLDER_ERROR_RETRIES", set())
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
     return tmp_path / "services_repos"
 
 
@@ -388,10 +391,10 @@ def test_the_history_warnings_name_the_services_of_the_kept_copy(folders, name, 
 
 
 def test_the_history_warnings_come_out_when_the_disk_cannot_list_the_services(base, monkeypatch, caplog):
-    def fail(self, *args, **kwargs):
-        raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
+    def fail(dest):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(dest))
 
-    monkeypatch.setattr(Path, "glob", fail)
+    monkeypatch.setattr(service_repo, "service_tags", fail)
     said = history_warnings(HIDDEN_SPEC, FakeGit(monkeypatch), base, caplog, ("EXAMPLE",))
     assert said == [line % "the service repo at 0123abc" for line in HISTORY_WARNINGS]
 
@@ -552,6 +555,161 @@ def test_an_import_error_keeps_its_text_for_an_ordinary_repo(base):
             assert "madeup" not in str(error.value)
 
 
+PRIVATE_IMPORT_MESSAGES = [
+    "cannot read /srv/private data/example.json now",
+    r"C:\Users\First Last\AppData\Roaming\downstream\site.json",
+    "/Users/x/Library/Application Support/downstream/keys/site.json",
+    "cannot read '~/vault dir/keys/config.yaml'",
+    "failed reading /var/lib/downstream/secret.json during init",
+    "failed reading '/var/lib/downstream/secret.json' during init",
+    'failed reading "/srv/my secret dir/config.yaml" after reload',
+    "cannot open (/opt/team vault/keys/cert.pem) for TLS",
+    "missing /home/alice/my keys/token.json and retry later",
+    "ValueError: bad /srv/private data/config.json: invalid JSON",
+    "cannot read /srv/private data/config.json (expected JSON / YAML)",
+    "cannot read /srv/private/config.json (content-type application/json not supported)",
+    "cannot read /srv/private/config.json, got HTTP/1.1 502",
+    "cannot read /srv/private/config.json after 3/3 retries",
+    "cannot read /srv/private data/config.json; see status 401/403",
+    "cannot read /srv/private data/secret dir/ because it is a directory",
+    r"missing C:\Users\alice\AppData\Local\downstream\keys.db during load",
+    r'missing "C:\Users\First Last\My Secrets\keys.db" during load',
+    r"missing 'D:\Team Files\private\key.pem' on startup",
+    r"cannot read C:\Users\First Last\AppData\Roaming\downstream\site.json for service",
+    r"failed to load C:\Users\alice\my config\site.json: permission denied",
+    r"cannot access \\fileserver\private\alice\keys.json on startup",
+    r"cannot access \\fileserver\private share\alice dir\keys.json on startup",
+    r"cannot access '\\fileserver\private share\alice dir\keys.json' on startup",
+    r'cannot access "\\fileserver\private\alice\keys.json" right now',
+    "missing ~/.config/downstream/creds.json on init",
+    "missing ~/My Vault/private keys/creds.json during init",
+    'missing "~/My Vault/private keys/creds.json" during init',
+    r"missing ~\AppData\Roaming\downstream\creds.json on init",
+    "cannot copy '/srv/private data/a.json' to '/srv/other dir/b.json'",
+    "cannot copy /srv/private/a.json to /srv/other/b.json",
+    "cannot copy /srv/private data/a.json to /srv/other dir/b.json",
+    r"cannot read \\corp-nas\secrets share\team\a.json from \\backup-nas\other\b.json",
+    r"cannot link C:\Users\alice\a.json to D:\Users\bob\b.json",
+    r"cannot copy /srv/private/a.json to 'C:\Users\bob\secret\b.json'",
+    "PATH=/srv/private/bin:/var/secret/bin",
+    "cannot read /srv/private data/file.json from https://user:secretpass@example.com/api?token=tok123",
+    "cannot read /srv/private data/file.json using Bearer tok_secret_999",
+    "cannot read /srv/private data/file.json with token=supersecret123",
+    "cannot read /srv/private/file.json with token=abc/def/SECRET_TAIL",
+    "cannot read /srv/private/file.json using Bearer abc/def/SECRET_TAIL",
+    "cannot read /srv/private/file.json with password=p@ss/word123",
+    "cannot read /srv/private data/file.json from //user:secretpass@example.com/v1/items",
+    "a/b ratio",
+    "line 1: cannot read /srv/private data/a.json\nline 2: fallback /var/secret dir/b.json failed",
+    "failed loading /Users/alice/My Docs/a.json\ncaused by: https://bob:pass123@example.com/repo?token=xyz",
+    "cannot read C:\\Users\\First Last\\AppData\\site.json\r\nnext line /opt/private dir/other.json",
+    "cannot read /srv/private/a.json and /srv/other/b.json\nexpected JSON / YAML",
+    "cannot read ~alice/private/creds.json now",
+    "cannot read file:///Users/alice/private dir/site.json now",
+    "config:/srv/backup 12:30/secret.json",
+    "services_repos/github.com__owner__repo/EXAMPLE/config.yaml",
+    r"_repos\github.com__owner__repo\EXAMPLE\config.yaml",
+    "cannot read /srv/a b.json or /etc/c d.json",
+    "cannot read /srv/a.json as configured in /etc/x.conf",
+    "configuration /srv/private/config.json does not match /srv/private/schema.json",
+    "cannot read /srv/private data/file.json from https://user:madeup@example.com",
+    "https://user:madeup@example.com/file?token=hiddenvalue",
+    "token=abc/def/SECRET_TAIL",
+    "password=p@ss/word123",
+    "custom_key=madeup",
+    "Bearer tok_secret_999",
+    "missing C:relative.json",
+    "source file:settings.json",
+    "missing ~alice",
+]
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        *((f"raise ValueError({message!r})", "ValueError") for message in PRIVATE_IMPORT_MESSAGES),
+        (
+            "from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()",
+            "FileNotFoundError: absent.json",
+        ),
+        (
+            r"raise OSError(5, 'cannot copy', b'/srv/private/first.json', None, r'D:\Users\bob\last.json')",
+            "OSError: first.json, last.json",
+        ),
+        (
+            "raise RuntimeError('Bad configuration') from FileNotFoundError(2, 'missing', '/srv/private/inner.json')",
+            "RuntimeError: inner.json. Bad configuration",
+        ),
+        ("raise OSError(5, 'cannot open', '/srv/token=abc/def/SECRET_TAIL')", "OSError"),
+        (
+            "raise OSError(5, 'cannot open', '/srv/token=abc/def/SECRET_TAIL') "
+            "from FileNotFoundError(2, 'missing', '/srv/private/inner.json')",
+            "OSError: inner.json",
+        ),
+        ("raise ImportError(r'cannot import helper (C:\\private\\example.py)')", "ImportError"),
+        ("raise ValueError('Expected JSON / YAML configuration')", "ValueError: Expected JSON / YAML configuration"),
+        (
+            """raise ValueError("cannot import name 'X' from 'pathlib'")""",
+            "ValueError: cannot import name 'X' from 'pathlib'",
+        ),
+        ("from pathlib import MissingBetaHelper", "ImportError: cannot import name 'MissingBetaHelper' from 'pathlib'"),
+        ("""raise ValueError("expected '/'")""", "ValueError: expected '/'"),
+        ("""raise TypeError("for /: 'str' and 'int'")""", "TypeError: for /: 'str' and 'int'"),
+    ],
+)
+def test_service_load_errors_hide_server_paths_and_credentials(base, code, expected):
+    config.directories.services = ["owner/repo"]
+    init = base / "github.com__owner__repo" / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text(code + "\n")
+    services.SERVICES.append(init)
+    assert services.ensure_loaded("EXAMPLE") is None
+
+    with pytest.raises(click.ClickException) as failure:
+        services.check_load_errors("EXAMPLE")
+    assert failure.value.message == (
+        f"Failed to load 1 service(s):\n  - EXAMPLE: failed to import - {expected}. Check the service files and try again."
+    )
+
+
+def test_service_import_log_keeps_paths_but_masks_credentials(base, caplog):
+    init = base / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("raise ValueError('cannot read /srv/private/file.json with token=abc/def/SECRET_TAIL')\n")
+    services.SERVICES.append(init)
+    assert services.ensure_loaded("EXAMPLE") is None
+    assert "/srv/private/file.json" in caplog.text
+    assert "SECRET_TAIL" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "reason, expected",
+    [("the value madeup", "ValueError"), ("Bad configuration", "ValueError: Bad configuration")],
+)
+def test_public_import_error_respects_hidden_repo_address(base, caplog, reason, expected):
+    config.directories.services = [HIDDEN_SPEC]
+    init = base / service_repo.parse_spec(HIDDEN_SPEC)[2] / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text(f"raise ValueError({reason!r}) from OSError(5, 'bad file', '/srv/madeup.json')\n")
+    services.SERVICES.append(init)
+    assert services.ensure_loaded("EXAMPLE") is None
+    assert services.LOAD_ERRORS == [f"EXAMPLE: failed to import - {expected}. Check the service files and try again."]
+    assert "madeup" not in caplog.text
+
+
+def test_public_import_error_keeps_the_compiled_build_hint(base):
+    init = base / "EXAMPLE" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("from .example import EXAMPLE\n")
+    (init.parent / "example.cp999-win_amd64.pyd").touch()
+    services.SERVICES.append(init)
+
+    assert services.ensure_loaded("EXAMPLE") is None
+    [message] = services.LOAD_ERRORS
+    assert "this service ships no build for Python" in message
+    assert f"needs example{services.EXTENSION_SUFFIXES[0]}. Check the service files and try again." in message
+
+
 def test_a_timeout_says_so_whatever_the_address(base, monkeypatch, caplog):
     monkeypatch.setattr(service_repo.binaries, "Git", "git")
 
@@ -601,12 +759,10 @@ def edited_clone(base, monkeypatch) -> SimpleNamespace:
         lambda base: service_repo.resolve_service_repo(HIDDEN_SPEC),
         lambda base: service_repo.refresh_repo(HIDDEN_SPEC),
         lambda base: service_repo.stage_service_repo(HIDDEN_SPEC, base, base / ".staging-x"),
-        lambda base: services.discover_services(),
-        lambda base: services.refresh_and_reload(),
         lambda base: services.discover_candidate_service_paths([HIDDEN_SPEC]),
         lambda base: services.discover_candidate_service_paths([HIDDEN_SPEC], data_dir=base / "other"),
     ],
-    ids=["resolve", "refresh", "stage", "discover", "reload", "candidate", "candidate-live-fallback"],
+    ids=["resolve", "refresh", "stage", "candidate", "candidate-live-fallback"],
 )
 def test_a_clone_the_disk_cannot_read_is_never_taken_as_missing(read, base, edited_clone, caplog):
     """A brief disk error must not clone over local edits, delete them or drop the services, nor name the folder."""
@@ -620,6 +776,48 @@ def test_a_clone_the_disk_cannot_read_is_never_taken_as_missing(read, base, edit
     assert "madeup" not in caplog.text
     edited_clone.broken.clear()
     assert services.discover_candidate_service_paths([HIDDEN_SPEC]) == [edited_clone.edit]
+
+
+def test_discovery_skips_an_unreadable_repo(base, edited_clone, caplog):
+    builtin = config.directories.builtin_services
+    config.directories.services = [HIDDEN_SPEC, "owner/working", builtin]
+    other = base / "github.com__owner__working" / "OTHER" / "__init__.py"
+    other.parent.mkdir(parents=True)
+    other.touch()
+    service_repo.write_stamp(service_repo.stamp_for(other.parent.parent))
+
+    paths, _ = services.discover_services()
+
+    assert other in paths
+    assert any(path.parent.parent == builtin for path in paths)
+    [error] = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert "service repo (address hidden)" in error and os.strerror(errno.EIO) in error
+    assert "madeup" not in caplog.text
+    assert not edited_clone.git.calls
+    assert edited_clone.edit.read_text() == "X = 'local'\n"
+
+
+@pytest.mark.parametrize("command", [True, False], ids=["cli", "api"])
+def test_refresh_skips_an_unreadable_repo(base, edited_clone, caplog, command):
+    from downstream.downloader.commands import util
+
+    config.directories.services = [HIDDEN_SPEC, "owner/working"]
+    other = base / "github.com__owner__working"
+    (other / ".git").mkdir(parents=True)
+    (other / "README").touch()
+    if command:
+        assert CliRunner().invoke(util.refresh_services).exit_code == 0
+        assert "Up to date: github.com/owner/working" in caplog.messages
+    else:
+        failed, updated = services.refresh_and_reload()
+        assert failed["updated"] is False and failed["spec"] == "(address hidden)"
+        assert failed["folder_errors"] and "Input/output error" in failed["folder_errors"][0]
+        assert updated["updated"] is True and updated["spec"] == "github.com/owner/working"
+        assert "madeup" not in str(failed)
+    assert os.strerror(errno.EIO) in caplog.text and "madeup" not in caplog.text
+    assert any("fetch" in call for call in edited_clone.git.calls)
+    assert all(str(edited_clone.dest) not in call and "clone" not in call for call in edited_clone.git.calls)
+    assert edited_clone.edit.read_text() == "X = 'local'\n"
 
 
 def test_promotion_leaves_a_clone_the_disk_cannot_read(base, edited_clone):
@@ -721,8 +919,10 @@ def test_a_missing_version_is_named(spec, base, monkeypatch, caplog):
     assert caplog.messages == [f"failed to clone service repo github.com/owner/repo: {reason}"]
 
 
-@pytest.mark.parametrize("unreadable", ["is_dir", "glob", "is_file"])
-def test_a_service_folder_the_disk_stops_reading_is_not_named(unreadable, base, edited_clone, monkeypatch):
+@pytest.mark.parametrize("unreadable, check_staged", [("stat", False), ("iterdir", True), ("is_file", True)])
+def test_a_service_folder_the_disk_stops_reading_is_not_named(
+    unreadable, check_staged, base, edited_clone, monkeypatch
+):
     def fail(self, *args, **kwargs):
         raise OSError(errno.EIO, os.strerror(errno.EIO), str(self))
 
@@ -731,8 +931,9 @@ def test_a_service_folder_the_disk_stops_reading_is_not_named(unreadable, base, 
     with pytest.raises(OSError, match=r"could not read service repo \(address hidden\): ") as error:
         services._scan_service_dirs([edited_clone.dest])
     assert "madeup" not in str(error.value)
-    if unreadable != "is_dir":  # candidate discovery reads the live clone's own files beside a staged one
+    if check_staged:
         staged = {edited_clone.dest.name: base / ".staging-x" / edited_clone.dest.name}
+        staged[edited_clone.dest.name].mkdir(parents=True)
         with pytest.raises(OSError, match=r"could not read service repo \(address hidden\): ") as error:
             services.discover_candidate_service_paths([HIDDEN_SPEC], staged=staged)
         assert "madeup" not in str(error.value)
@@ -858,3 +1059,131 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
         assert (line == start + service_repo.HIDDEN_ERROR) is hidden
         assert hidden or "no such host" in line
         assert "madeup" not in line and "someuser" not in line
+
+
+def test_log_folder_error_once_dedups_same_message(base, edited_clone, caplog):
+    from downstream.downloader.core.service_repo import log_folder_error_once
+
+    error = OSError(errno.EIO, os.strerror(errno.EIO), str(edited_clone.dest))
+    log_folder_error_once(HIDDEN_SPEC, error)
+    log_folder_error_once(HIDDEN_SPEC, error)
+
+    assert [record.getMessage() for record in caplog.records].count(
+        "DownStream could not read service repo (address hidden): Input/output error. "
+        "Check access to the folder and try again."
+    ) == 1
+    service_repo.clear_folder_error(HIDDEN_SPEC)
+
+
+def test_refresh_rechecks_a_startup_folder_error_before_skipping(base, edited_clone, monkeypatch):
+    service_repo.log_folder_error_once(
+        HIDDEN_SPEC, OSError(errno.EACCES, os.strerror(errno.EACCES), str(edited_clone.dest))
+    )
+    edited_clone.broken.clear()
+    calls = []
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: calls.append(spec) or (edited_clone.dest, []))
+
+    config.directories.services = [HIDDEN_SPEC]
+    result = services.refresh_and_reload()
+
+    assert calls == [HIDDEN_SPEC]
+    assert result[0]["updated"] is True
+
+
+@pytest.mark.parametrize("clone_succeeds", [False, True])
+def test_refresh_retries_a_clone_deleted_after_a_startup_error(edited_clone, monkeypatch, clone_succeeds):
+    with monkeypatch.context() as patch:
+        patch.setattr(services, "_STARTUP_DISCOVERY", True)
+        services.discover_services()
+    assert service_repo.pending_folder_error(HIDDEN_SPEC)
+    edited_clone.broken.clear()
+    shutil.rmtree(edited_clone.dest)
+    if clone_succeeds:
+        edited_clone.git.fails.clear()
+
+    [result] = services.refresh_and_reload()
+
+    assert any("clone" in call for call in edited_clone.git.calls)
+    assert result["updated"] is clone_succeeds
+    assert result["folder_errors"] == []
+    assert service_repo.pending_folder_error(HIDDEN_SPEC) is None
+
+
+def test_fresh_cli_does_not_refresh_a_repo_rejected_during_startup(tmp_path):
+    root = tmp_path / "cli"
+    dest = root / "data" / "services_repos" / "github.com__owner__alpha"
+    edit = dest / "ALPHA" / "__init__.py"
+    edit.parent.mkdir(parents=True)
+    edit.write_text("class ALPHA:\n    VERSION = 'local'\n")
+    (dest / ".git").mkdir()
+    config_dir = root / "config"
+    config_dir.mkdir()
+    (config_dir / "downstream.yaml").write_text("directories:\n  services:\n    - owner/alpha\n")
+    patch_dir = root / "sitecustomize"
+    patch_dir.mkdir()
+    (patch_dir / "sitecustomize.py").write_text(
+        r"""
+import os
+from pathlib import Path
+
+from downstream.downloader.core import service_repo
+
+root = Path(os.environ["DOWNSTREAM_689_TEST_ROOT"])
+dest = root / "data" / "services_repos" / "github.com__owner__alpha"
+edit = dest / "ALPHA" / "__init__.py"
+marker = root / "refresh-called"
+real_clone_stat = service_repo.clone_stat
+first = True
+
+def deny_startup(dest, spec, *, follow_symlinks=True):
+    global first
+    if first and spec == "owner/alpha":
+        first = False
+        raise OSError(5, "Input/output error", str(dest))
+    return real_clone_stat(dest, spec, follow_symlinks=follow_symlinks)
+
+def refresh(spec):
+    marker.write_text("called")
+    edit.write_text("class ALPHA:\n    VERSION = 'reset'\n")
+    return dest, ["!ALPHA"]
+
+service_repo.clone_stat = deny_startup
+service_repo.refresh_repo = refresh
+"""
+    )
+    env = {
+        **os.environ,
+        "DOWNSTREAM_CONFIG_DIR": str(config_dir),
+        "DOWNSTREAM_DATA_DIR": str(root / "data"),
+        "DOWNSTREAM_689_TEST_ROOT": str(root),
+        "PYTHONPATH": os.pathsep.join((str(patch_dir), str(Path.cwd()), os.environ.get("PYTHONPATH", ""))),
+    }
+    entrypoint = Path(sys.executable).with_name("downstream-dl")
+    result = subprocess.run([str(entrypoint), "util", "refresh-services"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert edit.read_text().splitlines()[-1] == "    VERSION = 'local'"
+    assert not (root / "refresh-called").exists()
+    assert result.stderr.count("DownStream could not read service repo") == 1
+
+
+def test_refresh_does_not_sync_a_still_unreadable_startup_repo(base, edited_clone, monkeypatch, caplog):
+    service_repo.log_folder_error_once(HIDDEN_SPEC, PermissionError(errno.EACCES, "Permission denied"))
+    real_scandir = os.scandir
+
+    def deny(path):
+        if path == edited_clone.dest:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", deny)
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: pytest.fail("unreadable repo refreshed"))
+    [result] = services.refresh_and_reload()
+    assert not result["updated"] and result["folder_errors"]
+    assert caplog.text.count("DownStream could not read service repo") == 1
+
+
+def test_folder_error_keeps_the_local_path_only_in_the_log(caplog):
+    folder = Path(services.__file__).resolve().parent
+    message = service_repo.log_folder_error(folder, PermissionError(errno.EACCES, "Permission denied"))
+    assert str(folder) in caplog.text
+    assert str(folder) not in message

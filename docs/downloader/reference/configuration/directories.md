@@ -99,7 +99,10 @@ directories:
     `POST /api/maintenance/refresh-services` endpoint hard-reset the clones and then re-import
     only the services that changed. A service with a running or queued download job keeps its
     current code until that job finishes, then swaps; `GET /api/services` marks it with
-    `pending_update` in the meantime.
+    `pending_update` in the meantime. If DownStream cannot read a service after the repository
+    syncs, it reports the folder error and keeps that service’s previous code running.
+    Other changed services in the same repository can still reload. The next refresh retries
+    skipped changes even when the repository has no new commits.
 
 !!! warning "Read-only installs and reinstalls"
     If the services directory lives inside the installed package, a reinstall can delete the
