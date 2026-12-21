@@ -926,7 +926,7 @@ def test_fresh_cli_does_not_refresh_a_repo_rejected_during_startup(tmp_path):
     config_dir = root / "config"
     config_dir.mkdir()
     (config_dir / "downstream.yaml").write_text("directories:\n  services:\n    - owner/alpha\n")
-    script = r'''
+    script = r"""
 import os
 from pathlib import Path
 
@@ -957,7 +957,7 @@ from click.testing import CliRunner
 
 result = CliRunner().invoke(util.refresh_services)
 print(f"RESULT {result.exit_code} {edit.read_text().splitlines()[-1]}")
-'''
+"""
     env = {
         **os.environ,
         "DOWNSTREAM_CONFIG_DIR": str(config_dir),
