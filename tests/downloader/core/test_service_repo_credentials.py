@@ -558,8 +558,20 @@ def test_an_import_error_keeps_its_text_for_an_ordinary_repo(base):
 @pytest.mark.parametrize(
     "code, expected",
     [
-        ("from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()", "FileNotFoundError"),
-        ("raise ImportError(r'cannot import helper (C:\\private\\example.py)')", "ImportError"),
+        (
+            "from pathlib import Path\nPath(__file__).with_name('absent.json').read_text()",
+            f"FileNotFoundError: [Errno {errno.ENOENT}] {os.strerror(errno.ENOENT)}: 'absent.json'",
+        ),
+        (
+            "raise ImportError(r'cannot import helper (C:\\private\\example.py)')",
+            "ImportError: cannot import helper (example.py)",
+        ),
+        ("raise ValueError('Expected JSON / YAML configuration')", "ValueError: Expected JSON / YAML configuration"),
+        ("from pathlib import MissingBetaHelper", "ImportError: cannot import name 'MissingBetaHelper' from 'pathlib'"),
+        (
+            """raise ValueError("cannot read '/srv/private data/example.json'")""",
+            "ValueError: cannot read 'example.json'",
+        ),
         (
             "raise ValueError('https://user:madeup@example.com/file?token=hiddenvalue')",
             "ValueError: https://***@example.com/file",
@@ -578,7 +590,7 @@ def test_service_load_errors_hide_server_paths_and_credentials(base, code, expec
         services.check_load_errors("EXAMPLE")
     message = failure.value.message
     assert f"EXAMPLE: failed to import - {expected}" in message
-    for private in ("services_repos", "github.com__owner__repo", "private", "madeup", "hiddenvalue"):
+    for private in ("services_repos", "github.com__owner__repo", "private", "/pathlib/", "madeup", "hiddenvalue"):
         assert private not in message
 
 

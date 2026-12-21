@@ -504,6 +504,7 @@ def test_service_refresh_hides_the_path_of_a_missing_import(downstream, tmp_path
     row = page.locator(".cell", has=page.get_by_role("button", name="Refresh Service List"))
     expect(row).to_contain_text("BETA: failed to import - FileNotFoundError")
     for text in (row.inner_text(), response.value.text()):
+        assert "absent.json" in text
         assert repo.name not in text
         assert str(tmp_path) not in text
         assert "madeup" not in text
