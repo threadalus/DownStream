@@ -759,6 +759,13 @@ paths:
                   default: []
                   description: Audio languages that must exist. When one is missing, the job fails, also with `best_available`,
                     or skips the title with `skip_missing`.
+                profile_original_audio:
+                  type: array
+                  items:
+                    type: string
+                  description: Original audio tags among the tracks a streaming profile selected in `a_lang`.
+                    Send an empty list if none are original. When present, the worker matches required audio languages
+                    to the selected regional tags and uses the original tags for `orig`. Omit for ordinary downloads.
                 require_video:
                   type: array
                   items:
