@@ -9919,7 +9919,7 @@ def _settle_publish_journal(
     staging: Path,
     coord: JobCoordinator,
     *,
-    action: Literal["resume", "probe", "repair", "discard"] = "resume",
+    action: Literal["resume", "probe", "verify", "discard"] = "resume",
     owner: EpisodeRun | None = None,
     locked: set[Path] | None = None,
 ) -> list[str]:
@@ -9963,23 +9963,22 @@ def _settle_publish_journal(
                     for backup in backups:
                         with contextlib.suppress(OSError):
                             backup.unlink(missing_ok=True)
-            elif action in ("resume", "repair"):
-                if not done:
-                    try:
-                        _record_published(journal, raw)
-                    except OSError as exc:
-                        raise _PublishedWithPendingCleanup(raw, exc) from exc
-                else:
-                    for item, _, dst, _ in entries:
-                        if not _published_by_journal(item, dst):
-                            if action == "repair":
-                                return []
-                            raise JobFailed(
-                                f"DownStream could not find the published copy of {no_credentials(dst.name)}. "
-                                "Check the download folder and try again."
-                            )
+            elif done and action in ("resume", "verify"):
+                for item, _, dst, _ in entries:
+                    if not _published_by_journal(item, dst):
+                        if action == "verify":
+                            return []
+                        raise JobFailed(
+                            f"DownStream could not find the published copy of {no_credentials(dst.name)}. "
+                            "Check the download folder and try again."
+                        )
+            elif action == "resume":
+                try:
+                    _record_published(journal, raw)
+                except OSError as exc:
+                    raise _PublishedWithPendingCleanup(raw, exc) from exc
             return [str(dst) for _, _, dst, _ in entries]
-        if action == "probe":
+        if action in ("probe", "verify"):
             return []
         blocked = []
         for item, src, dst, backups in reversed(entries):
@@ -10115,26 +10114,33 @@ class _InactivePublish:
             and child.attempt_history
             and child.attempt_history[-1] == card.get("job_id")
         ):
-            delivered = any(
-                saved.get("childId") == child.id
-                and saved.get("job_id") == card["job_id"]
-                and saved.get("outcome") == "downloaded"
-                for saved in runs_for_batches([card["batch"]], coordinator=coord)
+            saved = any(
+                run.get("childId") == child.id
+                and run.get("job_id") == card["job_id"]
+                and run.get("outcome") == "downloaded"
+                for run in runs_for_batches([card["batch"]], coordinator=coord)
             )
-            if not delivered and (published := _settle_publish_journal(staging, coord, action="repair", locked=locked)):
+            published = [] if saved else _settle_publish_journal(staging, coord, action="verify", locked=locked)
+            if saved or published:
                 if child.state != "completed":
                     coord.job_store().recover_direct_publish(card["batch"], child, card["job_id"])
-                if card.get("outcome") in (None, "interrupted") or card.get("failure_stage") == "publish_verification":
-                    card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published, cause="")
-                    card.pop("failure_stage", None)
-                    card.pop("staging_dir", None)
-                    write_run_card(card["id"], card, coordinator=coord)
-                delivered = True
-            if delivered:
+                if published:
+                    _record_recovered_publish(card, published, coord)
                 _delivered(coord, child)
+                delivered = True
         _settle_publish_journal(staging, coord, action="discard", locked=locked)
         shutil.rmtree(staging, ignore_errors=True)
         return delivered
+
+
+def _record_recovered_publish(card: dict, files: list[str], coord: JobCoordinator) -> None:
+    now = coord.now()
+    if card.get("outcome") not in (None, "interrupted") and card.get("failure_stage") != "publish_verification":
+        card = dict(card, id=f"{now:%Y%m%d-%H%M%S-%f}-direct-{uuid.uuid4().hex}", started=now.isoformat())
+    card.update(outcome="downloaded", ended=now.isoformat(), output_files=files, cause="", detail="")
+    for key in ("staging_dir", "failure_stage", "failure_code", "unconfirmed_job"):
+        card.pop(key, None)
+    write_run_card(card["id"], card, coordinator=coord)
 
 
 def _inactive_publish(
@@ -10602,9 +10608,10 @@ def run_direct_child(
             except jobs.AttemptConflict:
                 return
             except (JobFailed, OSError):
-                coord.job_store().fail_child(
-                    batch, child.id, jobs.classify_failure(), expected_generation=child.attempt_generation
-                )
+                with contextlib.suppress(jobs.AttemptConflict):
+                    coord.job_store().fail_child(
+                        batch, child.id, jobs.classify_failure(), expected_generation=child.attempt_generation
+                    )
                 return
             staging, card = None, None
         if card and card.get("outcome") == "downloaded":
