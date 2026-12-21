@@ -521,6 +521,54 @@ def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path,
     assert kept["video"] == [expected["id"]]
 
 
+@pytest.mark.parametrize("stage", ["preview", "recheck"])
+@pytest.mark.parametrize(
+    "videos",
+    [[None], [5], ["bad"], "bad", [{"id": "another-video"}]],
+    ids=["null", "integer", "string", "string-list", "missing-id"],
+)
+def test_malformed_off_video_is_isolated(downstream, tmp_path, page, stage, videos):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    downloader = server.downloader
+    downloader.tracks_payload_by_source["ATVP", SERIES[0][3]]["video"] = [
+        {"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000}
+    ]
+    attempts = []
+
+    def listed(service, title_id, **kwargs):
+        result = mixed_listing(downloader, service, title_id, **kwargs)
+        if service == "DSNP" and (stage == "preview" or attempts):
+            result.episodes[0]["video"] = videos
+        return result
+
+    def start(service, title_id, **kwargs):
+        attempts.append(service)
+        raise downloader.error(404, "Episode unavailable")
+
+    downloader.engine.on_call("catalogue.list_tracks", listed)
+    downloader.engine.on_call("jobs.start", start)
+    body = {"episodeIds": [1003]}
+    preview = page.request.post(f"{server.url}/api/profiles/preview", headers=HEADERS, data=body)
+    assert preview.ok
+    report = preview.json()[0]
+    matches = [match["service"] for match in report["matches"]]
+    reason = "DownStream could not verify the requested video. Check your download settings or choose another source."
+    if stage == "preview":
+        assert matches == ["ATVP"]
+        assert report["failures"] == [{"service": "DSNP", "reason": reason}]
+        return
+
+    assert matches == ["ATVP", "DSNP"]
+    body["profile_stamps"] = {"1003": [match["stamp"] for match in report["matches"]]}
+    assert page.request.post(f"{server.url}/api/ui/download", headers=HEADERS, data=body).ok
+    sync = server.web.sonarr_sync
+    wait_until(lambda: attempts and not sync.EpisodeRun.active, 10)
+    assert attempts == ["ATVP"]
+    card = next(c for c in sync.list_run_cards() if c["episodeId"] == 1003)
+    assert card["outcome"] == "failed"
+    assert card["cause"] == reason
+
+
 @pytest.mark.parametrize("mode", ["automatic", "manual", "changed fallback", "changed during attempt"])
 def test_mixed_review_limits_fallback_to_reviewed_choices(downstream, tmp_path, page, mode):
     server = mixed_series(downstream, tmp_path, page, "off")
