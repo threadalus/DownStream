@@ -1248,13 +1248,34 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
             ) : null}
           </div>
           <div className="s">{epLine(c.sxxeyy, c.title)}</div>
-          {moving ? (
-            <ProgressTrack percentage={Math.floor(p)} label={runName(c)} />
-          ) : (
-            <div className="bar busy" role="progressbar" aria-label={runName(c)}>
-              <i />
-            </div>
-          )}
+          <div className="job-progress">
+            {moving ? (
+              <ProgressTrack percentage={Math.floor(p)} label={runName(c)} />
+            ) : (
+              <div className="bar busy" role="progressbar" aria-label={runName(c)}>
+                <i />
+              </div>
+            )}
+            {finishing ? null : (
+              <BusyButton
+                busyLabel={busyMap[`s:${c.id}`]}
+                className="icon-btn"
+                ariaLabel={`Stop ${runName(c)}`}
+                cancelTitle={runName(c)}
+                dataAttrs={{ 'data-stop': c.id }}
+                onClick={() => {
+                  void runAction(`s:${c.id}`, 'Stopping', `s:${c.id}`, () =>
+                    runtime.http.request(`/api/runs/${encodeURIComponent(c.id)}/stop`, {
+                      method: 'POST',
+                      body: {},
+                    }),
+                  );
+                }}
+              >
+                <Icon name="stop" className="fill" />
+              </BusyButton>
+            )}
+          </div>
           <div className="stat">
             {stat.map((x, idx) => (
               <span key={idx}>{x}</span>
@@ -1330,27 +1351,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
             </>
           ) : null}
         </div>
-        {finishing ? (
-          <span />
-        ) : (
-          <BusyButton
-            busyLabel={busyMap[`s:${c.id}`]}
-            className="icon-btn"
-            ariaLabel={`Stop ${runName(c)}`}
-            cancelTitle={runName(c)}
-            dataAttrs={{ 'data-stop': c.id }}
-            onClick={() => {
-              void runAction(`s:${c.id}`, 'Stopping', `s:${c.id}`, () =>
-                runtime.http.request(`/api/runs/${encodeURIComponent(c.id)}/stop`, {
-                  method: 'POST',
-                  body: {},
-                }),
-              );
-            }}
-          >
-            <Icon name="stop" className="fill" />
-          </BusyButton>
-        )}
+        {finishing ? <span /> : null}
       </div>
     );
   };
