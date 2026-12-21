@@ -145,6 +145,7 @@ dialog.settings-modal {
 }
 @media (prefers-reduced-motion: no-preference) {
   .settings-modal.entering[open] { animation: settings-in 300ms cubic-bezier(.32,.72,0,1); }
+  .settings-modal.entering[open]:active { animation-play-state: paused; }
   @keyframes settings-in { from { opacity: 0; scale: .85; filter: blur(4px); } }
 }
 @media (forced-colors: active) {
