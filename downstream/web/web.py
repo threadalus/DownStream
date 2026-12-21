@@ -8035,14 +8035,12 @@ async def stop_job(request):
         active_attempts: set[str] = set()
         failed_attempts: dict[str, web.HTTPBadGateway] = {}
         failed_items: set[str] = set()
-        cards = [
+        running = [
             card
             for card in await asyncio.to_thread(run_cards)
-            if card.get("batch") == batch
-            and card["outcome"] == "running"
-            and not card.get("waiting")
-            and card["id"] not in coord.unconfirmed_stops
+            if card.get("batch") == batch and card["outcome"] == "running" and not card.get("waiting")
         ]
+        cards = [card for card in running if card["id"] not in coord.unconfirmed_stops]
         stoppable = [card for card in cards if not card.get("job_id") or card.get("step") in ("queued", "downloading")]
         active_items = {jobs.episode_item(card["episodeId"]).id for card in stoppable if card.get("episodeId")}
         active_items.update(c["childId"] for c in stoppable if c.get("childId"))
@@ -8079,10 +8077,7 @@ async def stop_job(request):
                     text=f"{STOP_UNCONFIRMED}. Try Stop again when Downloader is available."
                 ) from error
             raise
-        if any(
-            card.get("batch") == batch and card.get("id") in coord.unconfirmed_stops
-            for card in await asyncio.to_thread(run_cards)
-        ):
+        if not cancelled and any(card["id"] in coord.unconfirmed_stops for card in running):
             raise web.HTTPBadGateway(text=f"{STOP_UNCONFIRMED}. Try Stop again when Downloader is available.")
         await asyncio.to_thread(sonarr_sync.stop_waiting_runs, [card["id"] for card in stoppable])
         await asyncio.to_thread(sonarr_sync.pause_job, batch, False)
