@@ -1,7 +1,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from beta_harness import SERIES, SETTLED, assert_accessible, configured, jobs_for, on_screen, wait_until
+from beta_harness import HEADERS, SERIES, SETTLED, assert_accessible, configured, jobs_for, on_screen, wait_until
 from downstream.web.profiles import templates
 from downstream.web.sources import listing_id
 
@@ -434,6 +434,116 @@ def test_changed_automatic_selection_requires_new_review(downstream, tmp_path, p
     with page.expect_response("**/api/ui/download") as result:
         dialog.get_by_role("button", name="Download", exact=True).click()
     assert result.value.status == 409 and not server.downloader.jobs
+
+
+def mixed_series(downstream, tmp_path, page, ladder):
+    cfg = {**configured(tmp_path), **templates()}
+    cfg["quality_ladders"].append({"name": "HD", "steps": [{"codec": "", "range": "", "min": 1080, "max": 1080}]})
+    cfg["service_defaults"] = {"ATVP": {"ladder": "1080p Quality HDR"}, "DSNP": {"ladder": ladder}}
+    cfg["series"][900001]["sources"] = [
+        {"service": "ATVP", "title": SERIES[0][3]},
+        {"service": "DSNP", "title": "harbor"},
+    ]
+    server = downstream(cfg)
+    second_listing(server, "DSNP")
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]] = {
+        "audio": [{"language": "en", "is_original": True, "channels": "5.1", "codec": "EC3"}],
+    }
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900001/episodes")
+    return server
+
+
+@pytest.mark.parametrize("ladder", ["HD", "off"])
+def test_mixed_review_queues_the_only_eligible_listing(downstream, tmp_path, page, ladder):
+    server = mixed_series(downstream, tmp_path, page, ladder)
+    page.locator('.tick[value="1003"]').check()
+    with page.expect_response("**/api/profiles/preview") as preview:
+        page.locator("[data-get]").click()
+    dialog = page.get_by_role("dialog", name="Review Download")
+    report = preview.value.json()[0]
+    assert [match["service"] for match in report["matches"]] == ["DSNP"]
+    assert {"tier", "score", "comparison"}.isdisjoint(report["matches"][0])
+    assert [failure["service"] for failure in report["failures"]] == ["ATVP"]
+    expect(dialog).to_contain_text("Disney+")
+    expect(dialog).to_contain_text("Not scored")
+    expect(dialog).not_to_contain_text("Tier ")
+    expect(dialog).not_to_contain_text("Score breakdown")
+    dialog.get_by_role("button", name="Download", exact=True).click()
+    wait_until(lambda: jobs_for(server, "S01E03"), 10)
+    assert [job["service"] for job in jobs_for(server, "S01E03")] == ["DSNP"]
+
+
+@pytest.mark.parametrize("mode", ["automatic", "manual", "changed fallback"])
+def test_mixed_review_limits_fallback_to_reviewed_choices(downstream, tmp_path, page, mode):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]]["video"] = [
+        {"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000}
+    ]
+    attempts = []
+
+    def start(service, title_id, **kwargs):
+        attempts.append(service)
+        if service == "ATVP" or mode == "manual":
+            raise server.downloader.error(502, "Download failed")
+        return server.downloader._start_job(service, title_id, **kwargs)
+
+    server.downloader.engine.on_call("jobs.start", start)
+    page.locator('.tick[value="1003"]').check()
+    with page.expect_response("**/api/profiles/preview") as preview:
+        page.locator("[data-get]").click()
+    matches = preview.value.json()[0]["matches"]
+    assert [match["service"] for match in matches] == ["ATVP", "DSNP"]
+    dialog = page.get_by_role("dialog", name="Review Download")
+    if mode == "manual":
+        dialog.get_by_label("Source").select_option(label="Disney+")
+    if mode == "changed fallback":
+        server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"audio": [{"language": "fr"}]}
+    with page.expect_request("**/api/ui/download") as sent:
+        dialog.get_by_role("button", name="Download", exact=True).click()
+    body = sent.value.post_data_json
+    if mode == "manual":
+        assert body["service"] == "DSNP" and body["listing_id"] == listing_id({"service": "DSNP", "title": "harbor"})
+        assert body["profile_stamps"]["1003"] == matches[1]["stamp"]
+    else:
+        assert body["profile_stamps"]["1003"] == [match["stamp"] for match in matches]
+    if mode == "automatic":
+        wait_until(lambda: jobs_for(server, "S01E03"), 10)
+        assert attempts == ["ATVP", "DSNP"]
+    else:
+        wait_until(lambda: attempts and not server.web.sonarr_sync.EpisodeRun.active, 10)
+        assert attempts == (["DSNP"] if mode == "manual" else ["ATVP"])
+
+
+def test_explicit_legacy_review_expires_when_tracks_change_and_cannot_approve_an_upgrade(downstream, tmp_path, page):
+    server = mixed_series(downstream, tmp_path, page, "HD")
+    body = {"episodeIds": [1001], "service": "DSNP", "replace": True}
+    preview = f"{server.url}/api/profiles/preview"
+    report = page.request.post(preview, headers=HEADERS, data=body).json()[0]
+    (match,) = report["matches"]
+    assert match["service"] == "DSNP" and "comparison" not in match
+    upgrade = page.request.post(preview, headers=HEADERS, data={**body, "profile_upgrade": True}).json()[0]
+    assert not upgrade["matches"] and upgrade["failures"][0]["service"] == "DSNP"
+    body["profile_stamps"] = {"1001": match["stamp"]}
+    download = f"{server.url}/api/ui/download"
+    refused = page.request.post(download, headers=HEADERS, data={**body, "profile_upgrade": True})
+    assert refused.status == 409 and "upgrade policy" in refused.text()
+    server.downloader.tracks_payload_by_source["DSNP", "harbor"] = {"subtitles": [{"language": "fr"}]}
+    stale = page.request.post(download, headers=HEADERS, data=body)
+    assert stale.status == 409 and "Review the download again" in stale.text()
+    assert not server.downloader.jobs
+
+
+def test_mixed_review_explains_each_rejection(downstream, tmp_path, page):
+    server = mixed_series(downstream, tmp_path, page, "HD")
+    server.downloader.tracks_by_source["DSNP", "harbor"] = [{"height": 720, "codec": "AVC", "range": "SDR"}]
+    page.locator('.tick[value="1003"]').check()
+    page.locator("[data-get]").click()
+    dialog = page.get_by_role("dialog", name="Review Download")
+    expect(dialog).to_contain_text("No eligible source")
+    expect(dialog).to_contain_text("Apple TV+ · No verified video")
+    expect(dialog).to_contain_text("Disney+ · 720p · Below minimum")
+    expect(dialog.get_by_role("button", name="Download", exact=True)).to_have_count(0)
 
 
 @pytest.mark.parametrize("mode", ["automatic", "manual", "distinct", "season", "season_default"])
