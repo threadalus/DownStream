@@ -452,7 +452,7 @@ def find_missing_langs(
     return [tok for tok in requested if tok not in skip and not matching_languages(tok, available, exact)]
 
 
-def profile_required_audio(required: Sequence[str], selected: Sequence[str]) -> list[str]:
+def profile_required_audio(required: Sequence[str], selected: Sequence[str], originals: Sequence[str]) -> list[str]:
     """Bind each language requirement to its selected regional track, leaving unmatched requirements in force."""
 
     def tag(code: str) -> str:
@@ -464,6 +464,9 @@ def profile_required_audio(required: Sequence[str], selected: Sequence[str]) -> 
     choices = {tag(code): code for code in selected}
     result = []
     for code in required:
+        if code == "orig":
+            result.append(next((track for track in selected if track in originals), code))
+            continue
         wanted = tag(code)
         exact = choices.get(wanted)
         result.append(exact or next((value for key, value in choices.items() if key.startswith(wanted + "-")), code))

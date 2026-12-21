@@ -7868,10 +7868,12 @@ def apply_ladder_tracks(
             audio_quality_priority=[],
         )
         request.update(choice.options)
+        part = choice.parts[0]
+        originals = [a["language"] for a in [part["audio"], *part["other_audio"]] if profiles.lang(a, "orig")]
         if required := profiles.tokens(request.get("require_audio")):
-            request["require_audio"] = profile_required_audio(required, request["a_lang"])
+            request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
         elif any("-" in tag for tag in request["a_lang"]):
-            request["profile_audio_defaults"] = True
+            request["profile_original_audio"] = originals
         return choice.tier
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = quality.blind_step(ladder, episodes, found)
@@ -10309,6 +10311,8 @@ def _submit_direct(
         if undelivered:
             payload["force"] = True  # an undelivered attempt's completion receipt would skip this download
         run.card["command"] = options.command_line(payload)
+        if "profile_original_audio" in effective:
+            payload["profile_original_audio"] = effective["profile_original_audio"]
         run.save()
         try:
             marker.touch()

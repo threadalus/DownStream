@@ -41,6 +41,7 @@ LANGUAGE_LIST_KEYS = (
     "a_lang",
     "s_lang",
     "forced_s_lang",
+    "profile_original_audio",
     "require_audio",
     "require_video",
     "require_subs",
