@@ -55,7 +55,7 @@ from downstream.downloader.core.manifests import DASH
 from downstream.downloader.core.search_result import SearchResult
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.titles import Episode, Movie, Movies, Series, Title_T, Titles_T
-from downstream.downloader.core.tracks import Chapter, Chapters, Tracks
+from downstream.downloader.core.tracks import Chapter, Chapters, Subtitle, Tracks
 
 from .pairing import DevicePairing, REQUEST_TIMEOUT
 
@@ -973,6 +973,9 @@ class HMAX(Service):
             DASH, manifest_url, session=self.session, service="HBO Max", language=title.language
         )
         for track in tracks:
+            if isinstance(track, Subtitle) and track.codec == Subtitle.Codec.WebVTT:
+                # HBO Max returns 404 when the MPD query is copied onto plain WebVTT segments.
+                track.data["dash"]["inherit_manifest_query_for_media"] = False
             track.data["hmax_license_url"] = license_url
             track.data["hmax_license_urls"] = license_urls
             track.data["hmax_edit_id"] = edit_id

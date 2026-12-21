@@ -1086,6 +1086,7 @@ class DASH:
             end_number = int(segment_template.get("endNumber") or 0) or None
             segment_timeline = segment_template.find("SegmentTimeline")
             segment_timescale = float(segment_template.get("timescale") or 1)
+            inherit_media_query = track.data.get("dash", {}).get("inherit_manifest_query_for_media", True)
 
             for item in ("initialization", "media"):
                 value = segment_template.get(item)
@@ -1095,7 +1096,7 @@ class DASH:
                     if not rep_base_url:
                         raise ValueError("Resolved Segment URL is not absolute, and no Base URL is available.")
                     value = urljoin(rep_base_url, value)
-                if not urlparse(value).query:
+                if (item == "initialization" or inherit_media_query) and not urlparse(value).query:
                     manifest_url_query = urlparse(track_url).query
                     if manifest_url_query:
                         value += f"?{manifest_url_query}"
