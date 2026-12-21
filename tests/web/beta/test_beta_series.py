@@ -2211,7 +2211,7 @@ def test_a_learned_release_time_answered_after_its_zone_changed_is_not_applied(d
 def test_tomorrow_is_tomorrow_across_the_new_year(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     page.clock.set_fixed_time(datetime(NOW.year, 12, 31, 10, tzinfo=MEL))
-    changed(page, "state", released_airing(server, f"{NOW.year + 1}-01-01T09:00:00Z"))
+    changed(page, "state", airing(f"{NOW.year + 1}-01-01T09:00:00Z"))
     page.goto(f"{server.url}/#/series")
     expect(page.get_by_role("link", name=re.compile("^Harbor Lights"))).to_contain_text("Tomorrow 20:00")
 
