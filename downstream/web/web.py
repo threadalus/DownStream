@@ -18502,7 +18502,7 @@ def resume_queue(coordinator: JobCoordinator | None = None) -> int:
         nonlocal backends
         if job.request.direct:
             with suppress(OSError):
-                if sonarr_sync.completed_publish_staging(job.id, child, active) is not None:
+                if sonarr_sync.completed_publish_card(job.id, child, active) is not None:
                     return jobs.AttemptObservation("completed")
         if backends is None:
             backends = {}

@@ -2596,6 +2596,7 @@ class EpisodeRun:
         batch: str | None = None,
         *,
         direct_child: jobs.JobChild | None = None,
+        resume_card: dict | None = None,
         coordinator: JobCoordinator | None = None,
     ):
         self.coordinator = current_coordinator(coordinator)
@@ -2611,8 +2612,8 @@ class EpisodeRun:
             series, tvdb = ep["series"]["title"], ep["series"]["tvdbId"]
             sxxeyy = f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}"
             suffix = f"{tvdb}-{sxxeyy}"
-        self.id = f"{now:%Y%m%d-%H%M%S-%f}-{suffix}"
-        self.card = {
+        self.id = resume_card["id"] if resume_card else f"{now:%Y%m%d-%H%M%S-%f}-{suffix}"
+        self.card = resume_card or {
             "id": self.id,
             "series": series,
             "tvdbId": tvdb,
@@ -10013,7 +10014,7 @@ def _discard_staging(staging: Path, coord: JobCoordinator) -> bool:
     return True
 
 
-def completed_publish_staging(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> Path | None:
+def completed_publish_card(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> dict | None:
     """Find a finished publish for this attempt even if the worker has forgotten it."""
     if not child.attempt_job_id:
         return None
@@ -10021,14 +10022,15 @@ def completed_publish_staging(batch: str, child: jobs.JobChild, coord: JobCoordi
         if journal.stem in coord.active_runs:
             continue
         card = read_run_card(journal.stem, coordinator=coord, strict=True)
-        if card and (card.get("batch"), card.get("childId"), card.get("job_id")) == (
+        if card and (card.get("id"), card.get("batch"), card.get("childId"), card.get("job_id")) == (
+            journal.stem,
             batch,
             child.id,
             child.attempt_job_id,
         ):
             staging = _staging_root(coord) / journal.stem
             if _settle_publish_journal(staging, coord, action="probe"):
-                return staging
+                return card
     return None
 
 
@@ -10108,8 +10110,9 @@ def _reserved_publish_destinations(coord: JobCoordinator, destinations: set[Path
             _settle_publish_journal(staging, coord, action="discard")
         except OSError as exc:
             if journal.exists():
+                blocked = Path(exc.filename).name if exc.filename else str(exc)
                 raise JobFailed(
-                    f"DownStream could not recover {no_credentials(exc)} from an earlier download. "
+                    f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
                     "Check the download folder and free space, then try again."
                 ) from exc
             continue
@@ -10476,8 +10479,11 @@ def run_direct_child(
         request, batch = job.request, job.id
         service = request.service
         assert service and request.title_id
-        run = EpisodeRun({}, {"service": service}, "direct", batch=batch, direct_child=child, coordinator=coord)
-        staging: Path | None = None
+        card = completed_publish_card(batch, child, coord)
+        run = EpisodeRun(
+            {}, {"service": service}, "direct", batch=batch, direct_child=child, resume_card=card, coordinator=coord
+        )
+        staging = _staging_root(coord) / run.id if card else None
 
         def finish(outcome: str, cause: str = "", detail: str = "", *, auth_failed: bool = False) -> None:
             folder = staging
@@ -10505,7 +10511,6 @@ def run_direct_child(
             existing_backend = child.attempt_backend or (child.submission.backend if child.submission else "")
             run.card["backend"] = existing_backend
             if child.attempt_job_id or child.submission:
-                staging = completed_publish_staging(batch, child, coord)
                 if staging is not None:
                     run.attempt_generation = child.attempt_generation
                     run.card.update(job_id=child.attempt_job_id, attempt_generation=child.attempt_generation)
