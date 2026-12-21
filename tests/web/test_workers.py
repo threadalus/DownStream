@@ -8,7 +8,6 @@ import importlib
 import json
 import os
 import threading
-import time
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -23,7 +22,7 @@ from aiohttp import web as aioweb
 from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.downloader.core.api.errors import EngineError
-from downstream.downloader.core.engine import CancelOutcome, EngineConfig, FakeEngine, JobStarted
+from downstream.downloader.core.engine import EngineConfig, FakeEngine, JobStarted
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import jobs
 
@@ -1217,186 +1216,131 @@ def test_removed_worker_inflight_stop_and_post_restart_failure(tmp_path, monkeyp
         worker.close()
 
 
-def test_stop_restarted_paused_movie_stops_waiting_worker_when_remote_is_unreachable(tmp_path, monkeypatch):
+@pytest.mark.parametrize("remote", [False, True], ids=["builtin", "loopback"])
+@pytest.mark.parametrize("movie", [False, True], ids=["episode", "movie"])
+@pytest.mark.parametrize("restart_again", [False, True], ids=["retry", "restart"])
+def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, restart_again):
+    from downstream.downloader.core.api import download_manager
+    from downstream.downloader.core.engine import EmbeddedEngine
+
     sync, web, downloads = _reload_modules(tmp_path, monkeypatch)
-    worker = MockWorkerHTTP(downloads)
-    _configure_worker(sync, worker, service="RTLP")
-    batch = None
-    worker_thread = None
-    worker_back = None
-    try:
-        attempt_id = "99999999-9999-4999-8999-999999999991"
-        worker.jobs_data[attempt_id] = {
-            "job_id": attempt_id,
-            "service": "RTLP",
-            "title_id": "movie",
-            "created_time": datetime.now(timezone.utc).isoformat(),
-            "status": "downloading",
-            "parameters": {"output_dir": "/worker-dl/out"},
-        }
-        request = jobs.DirectDownloadRequest(
-            "RTLP", "movie", (jobs.DirectItemRequest("film", None, "Film"),), output_dir=str(downloads / "out")
-        ).to_normalized_request(downloads)
-        store = sync.job_store()
-        batch = store.admit(request, paused=True).job_id
-        child_id = request.items[0].id
-        store.start_child_attempt(batch, child_id, attempt_id, backend="eu-worker")
-
-        sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-        old_run = "20261222-000000-000001-direct"
-        (sync.RUNS_DIR / f"{old_run}.json").write_text(
-            json.dumps(
-                {
-                    "id": old_run,
-                    "batch": batch,
-                    "childId": child_id,
-                    "job_id": attempt_id,
-                    "backend": "eu-worker",
-                    "outcome": "running",
-                    "step": "queued",
-                    "live": {},
-                }
-            )
-        )
-
-        # A restart restores the durable job and starts a worker that waits for the old attempt to answer.
+    title = "movie" if movie else "show"
+    worker = MockWorkerHTTP(downloads) if remote else None
+    if worker:
+        _configure_worker(sync, worker)
+        attempt = str(uuid.uuid4())
+        worker.jobs_data[attempt] = {"job_id": attempt, "status": "downloading", "service": "RTLP", "title_id": title}
         worker.close()
-        assert web.resume_queue() == 1
-        for _ in range(100):
-            if sync.EpisodeRun.active:
-                break
-            time.sleep(0.01)
-        assert sync.EpisodeRun.active
-        worker_thread = web.sync_threads[-1]
+    else:
+        monkeypatch.setattr(download_manager, "sweep_job_dirs", lambda: None)
+        manager = download_manager.DownloadQueueManager()
+        download = manager.create_job("RTLP", title)
+        download.status = download_manager.JobStatus.DOWNLOADING
+        attempt = download.job_id
 
-        with pytest.raises(web.web.HTTPBadGateway):
-            asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+        def unavailable():
+            raise EngineError(APIErrorCode.NETWORK_ERROR, "Downloader is unreachable", retryable=True)
 
-        assert not worker_thread.is_alive()
-        assert worker.start_count() == 0
-        assert store.get_job(batch).children[0].attempt_job_id == attempt_id
+        monkeypatch.setattr(download_manager, "get_download_manager", unavailable)
 
-        # The downloader comes back at its configured endpoint. Stop must cancel the retained attempt.
-        sync.COORDINATOR.close_workers()
-        worker_back = MockWorkerHTTP(downloads)
-        _configure_worker(sync, worker_back, service="RTLP")
-        worker_back.jobs_data[attempt_id] = {
-            "job_id": attempt_id,
-            "service": "RTLP",
-            "title_id": "movie",
-            "created_time": datetime.now(timezone.utc).isoformat(),
-            "status": "downloading",
-            "parameters": {"output_dir": "/worker-dl/out"},
-        }
-        response = asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
-        assert json.loads(response.text) == {"cancelled": 1}
-        assert worker_back.cancelled == [attempt_id]
-        assert store.get_job(batch).children[0].state == "stopped"
-    finally:
-        if batch:
-            sync.COORDINATOR.stop_waiting_runs(list(sync.EpisodeRun.active))
-            sync.COORDINATOR.pause_job(batch, False)
-        if worker_thread is not None:
-            worker_thread.join(2)
-        sync.COORDINATOR.close_workers()
-        if not worker._closed:
-            worker.close()
-        if worker_back is not None and not worker_back._closed:
-            worker_back.close()
-
-
-@pytest.mark.parametrize("backend", ["builtin", "remote"])
-def test_stop_restarted_paused_episode_keeps_unconfirmed_attempt_for_later_stop(tmp_path, monkeypatch, backend):
-    sync, web, _ = _reload_modules(tmp_path, monkeypatch)
-    worker = MockWorkerHTTP(tmp_path / "dl") if backend == "remote" else None
-    worker_back = None
-    unavailable = True
-    cancelled: list[str] = []
-    attempt_id = "99999999-9999-4999-8999-999999999992"
-    batch = None
+    if movie:
+        request = jobs.DirectDownloadRequest(
+            "RTLP", title, (jobs.DirectItemRequest("film", None, "Film"),), output_dir=str(downloads / "out")
+        ).to_normalized_request(downloads)
+    else:
+        request = web.download_request([101], "manual", False, None)
+    store = sync.job_store()
+    batch = store.admit(request).job_id
+    backend = "eu-worker" if worker else ""
+    store.start_child_attempt(batch, request.items[0].id, attempt, backend=backend)
+    sync.pause_job(batch, True)
+    old = "20261222-000000-000001-direct" if movie else "20261222-000000-000001-111-S02E05"
+    sync.write_run_card(
+        old,
+        {
+            "id": old,
+            "batch": batch,
+            "job_id": attempt,
+            "backend": backend,
+            "step": "downloading",
+            "childId": request.items[0].id,
+            "episodeId": None if movie else 101,
+            "tvdbId": None if movie else 111,
+            "sxxeyy": "" if movie else "S02E05",
+            "outcome": None,
+        },
+    )
+    stop = SimpleNamespace(match_info={"batch": batch})
     thread = None
-    try:
-        if worker is not None:
-            _configure_worker(sync, worker, service="RTLP")
-            worker.close()
+
+    def restart():
+        nonlocal sync, web, thread
+        sync.COORDINATOR.close_workers()
+        sync.COORDINATOR.close_state_db()
+        sync, web, _ = _reload_modules(tmp_path, monkeypatch)
+        if worker:
+            _configure_worker(sync, worker)
         else:
-            fake = FakeEngine(
-                services=SERVICES,
-                config=EngineConfig(dl={}, cdm={"default": "local_wvd"}),
-                jobs={attempt_id: {"job_id": attempt_id, "status": "downloading"}},
-            )
+            sync.set_engine(EmbeddedEngine())
+        monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [_episode()])
+        waiting = threading.Event()
+        resume = sync.COORDINATOR.await_job_resume
 
-            def get_job(job_id, **_):
-                if unavailable:
-                    raise EngineError(APIErrorCode.NETWORK_ERROR, "downloader serve is unreachable", retryable=True)
-                return {"job_id": job_id, "status": "downloading", "parameters": {}}
+        def wait(run_id, *args):
+            if sync.read_run_card(run_id).get("unconfirmed_job", {}).get("job_id") == attempt:
+                waiting.set()
+            return resume(run_id, *args)
 
-            def cancel_job(job_id, **_):
-                if unavailable:
-                    raise EngineError(APIErrorCode.NETWORK_ERROR, "downloader serve is unreachable", retryable=True)
-                cancelled.append(job_id)
-                return CancelOutcome(job_id=job_id, action="cancelled")
+        monkeypatch.setattr(sync.COORDINATOR, "await_job_resume", wait)
+        assert web.resume_queue() == 1
+        thread = web.sync_threads[-1]
+        assert waiting.wait(3), web.run_cards()
 
-            fake.on_call("jobs.get", get_job)
-            fake.on_call("jobs.cancel", cancel_job)
-            sync.set_engine(fake.sync())
-
-        request = jobs.NormalizedJobRequest("RTLP", "show", (jobs.episode_item(101),), {})
-        store = sync.job_store()
-        batch = store.admit(request, paused=True).job_id
-        child_id = request.items[0].id
-        store.start_child_attempt(batch, child_id, attempt_id, backend="eu-worker" if worker else "")
-        run = sync.EpisodeRun(_episode(), {"service": "RTLP"}, "manual", batch=batch)
-        run.card.update(job_id=attempt_id, backend="eu-worker" if worker else "", step="queued")
-        run.save()
-        child = store.get_job(batch).children[0]
-
-        def resume() -> None:
-            with sync.on_coordinator(sync.COORDINATOR):
-                sync.resume_durable_attempt(run, batch, child, run.card["backend"])
-
-        thread = threading.Thread(target=resume, daemon=True)
-        thread.start()
-        for _ in range(100):
-            if run.card.get("unconfirmed_job"):
-                break
-            time.sleep(0.01)
-        assert run.card.get("unconfirmed_job")
-
-        with pytest.raises(web.web.HTTPBadGateway):
-            asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+    try:
+        restart()
+        with pytest.raises(aioweb.HTTPBadGateway) as error:
+            asyncio.run(web.stop_job(stop))
         thread.join(2)
         assert not thread.is_alive()
-        assert store.get_job(batch).children[0].attempt_job_id == attempt_id
-
-        unavailable = False
-        if worker is not None:
+        assert "did not confirm" in error.value.text
+        assert not sync.COORDINATOR.active_runs
+        paused = sync.job_store().get_job(batch)
+        assert paused.state == "paused"
+        assert paused.children[0].attempt_job_id == attempt
+        page = web._paginated_runs(sync.COORDINATOR, limit=10, offset=0, outcome="all", run_id=None)
+        assert any(card["batch"] == batch and card["paused"] for card in page["queued"])
+        if restart_again:
+            restart()
+        if worker:
             sync.COORDINATOR.close_workers()
-            worker_back = MockWorkerHTTP(tmp_path / "dl")
-            _configure_worker(sync, worker_back, service="RTLP")
-            worker_back.jobs_data[attempt_id] = {
-                "job_id": attempt_id,
-                "service": "RTLP",
-                "title_id": "show",
-                "created_time": datetime.now(timezone.utc).isoformat(),
-                "status": "downloading",
-                "parameters": {},
-            }
-        response = asyncio.run(web.stop_job(SimpleNamespace(match_info={"batch": batch})))
+            restored = MockWorkerHTTP(downloads)
+            restored.jobs_data = worker.jobs_data
+            worker = restored
+            _configure_worker(sync, worker)
+        else:
+            monkeypatch.setattr(download_manager, "get_download_manager", lambda: manager)
+        response = asyncio.run(web.stop_job(stop))
+        thread.join(2)
+        assert not thread.is_alive()
         assert json.loads(response.text) == {"cancelled": 1}
-        assert (worker_back.cancelled if worker_back is not None else cancelled) == [attempt_id]
-        assert store.get_job(batch).children[0].state == "stopped"
+        if worker:
+            assert worker.cancelled == [attempt]
+            assert worker.start_count() == 0
+        else:
+            assert manager.list_jobs() == [download]
+            assert download.cancel_event.is_set()
+        stopped = sync.job_store().get_job(batch)
+        assert stopped.state == "cancelled"
+        assert stopped.children[0].state == "stopped"
+        assert stopped.children[0].attempt_job_id is None
+        assert not sync.queued_cards()
     finally:
-        if thread is not None:
+        sync.stop_waiting_runs(list(sync.COORDINATOR.active_runs))
+        if thread:
             thread.join(2)
-        if batch:
-            sync.COORDINATOR.stop_waiting_runs(list(sync.EpisodeRun.active))
-            sync.COORDINATOR.pause_job(batch, False)
         sync.COORDINATOR.close_workers()
-        if worker is not None and not worker._closed:
+        if worker:
             worker.close()
-        if worker_back is not None and not worker_back._closed:
-            worker_back.close()
 
 
 def test_restart_recovery_remote_worker_archive_skip_finishes_kept(tmp_path, monkeypatch):
