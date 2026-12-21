@@ -402,6 +402,46 @@ def test_publish_recovery_reuses_only_an_unfinished_card(adopted, monkeypatch, o
     assert not journal.exists() and not marker.exists() and not stage.exists()
 
 
+def test_rolled_back_publish_after_a_probe_error_is_not_downloaded(adopted, monkeypatch):
+    sync, job, stage, out, marker = adopted
+    coord, child = sync.COORDINATOR, job.children[0]
+    originals = _contents(out)
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        sync.run_direct_child(job, child)
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    stat = Path.stat
+
+    def fail_once(path, *args, **kwargs):
+        if path == out / FILES[0]:
+            monkeypatch.setattr(Path, "stat", stat)
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_once)
+    sync.run_direct_child(job, child)
+
+    assert sync.job_store().get_job(job.id).state == "failed"
+    card = sync.list_run_cards()[0]
+    assert card["outcome"] == "failed"
+    assert card["cause"] == "DownStream could not recover the download. Check the download folder and try again."
+    assert _contents(out) == originals
+    assert marker.exists() and not sync._publish_journal_path(stage, coord).exists()
+
+
+def test_completed_publish_skips_another_childs_unreadable_journal(adopted):
+    sync, job, stage, _, _ = adopted
+    coord = sync.COORDINATOR
+    journal = sync._publish_journal_path(stage.with_name("other-stage"), coord)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_bytes(b"[")
+    sync.write_run_card(journal.stem, {"id": journal.stem, "childId": "other-child", "batch": "other"})
+
+    assert sync.completed_publish(job.id, job.children[0], coord) is None
+    assert journal.read_bytes() == b"["
+
+
 def test_completed_publish_rejects_an_invalid_owner(adopted, monkeypatch):
     sync, job, stage, _, _ = adopted
     coord, child = sync.COORDINATOR, job.children[0]
