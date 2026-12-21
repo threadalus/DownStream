@@ -11,12 +11,15 @@ from downstream.downloader.commands.dl import apply_run_config, dl
 from downstream.downloader.core.api.download_manager import plan_keys
 from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.config import config as worker_config
+from downstream.downloader.core.engine import EmbeddedEngine
+from downstream.downloader.core.engine.sync_adapter import SyncEngine
 from downstream.downloader.core.run_plan import api_plan
 from downstream.downloader.core.titles import Episode, Series
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.wire import apply_service_track_data, build_tracks
 from downstream.web import sync
 from tests.downloader.lang_selection import test_kind_only_selection as harness
+from tests.web.test_refused_filters import StandIn, adapter as adapter
 
 
 class ListedService(harness.FakeService):
@@ -54,7 +57,7 @@ LOW = {**SDR, "id": "low", "height": 720, "width": 1280, "bitrate": 2000}
 def downloaded_result(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    listed: dict[str, list[dict[str, Any]]],
+    listed: dict[str, list[dict[str, Any]]] | None,
     request: dict[str, Any],
 ) -> dict[str, list[str]] | int:
     job = job_spec({"service": "NF", "title_id": "show", "wanted": ["S01E01"], **request}, None, None)
@@ -62,19 +65,22 @@ def downloaded_result(
     ctx = plan.context(dl.cli, job.service)
     apply_run_config(ctx, job.service, logging.getLogger("download"))
     number = int(request.get("wanted", ["S01E01"])[0].split("E")[1])
-    return harness.run(monkeypatch, caplog, {}, service=ListedService(listed, number), **ctx.params)
+    service = ListedService(listed, number) if listed is not None else StandIn(ctx)
+    return harness.run(monkeypatch, caplog, {}, service=service, **ctx.params)
 
 
 def off_review(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]], **options: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]] | None, **options: Any
 ) -> tuple[list[dict], list]:
     show = {"ladder": "off", "sources": [{"service": "NF", "title": "show"}]}
     episode = {"seasonNumber": 1, "episodeNumber": 1}
     request = {"service": "NF", "title_id": "show", "wanted": ["S01E01"], **options}
-    monkeypatch.setattr(sync, "resolve_worker", lambda *args, **kwargs: (None, None))
+    engine = SyncEngine(EmbeddedEngine()) if listed is None else None
+    monkeypatch.setattr(sync, "resolve_worker", lambda *args, **kwargs: ("", engine))
     monkeypatch.setattr(sync, "wrong_number", lambda *args, **kwargs: None)
     monkeypatch.setattr(sync, "download_request", lambda *args, **kwargs: dict(request))
-    monkeypatch.setattr(sync, "list_tracks", lambda *args, **kwargs: copy.deepcopy([listed]))
+    if listed is not None:
+        monkeypatch.setattr(sync, "list_tracks", lambda *args, **kwargs: copy.deepcopy([listed]))
     ranked, errors, *_ = sync._probe_and_rank_episode_sources(show, episode, {}, tmp_path, manual=True)
     return ranked, errors
 
@@ -119,6 +125,34 @@ def test_off_review_uses_the_same_video_as_the_queued_download(
         expected["codec"],
         expected["bitrate"],
     )
+
+
+@pytest.mark.usefixtures("adapter")
+@pytest.mark.parametrize("adapter", ["NF"], indirect=True)
+@pytest.mark.parametrize("setting", ["default", "priority", "serve", "service", "series"])
+def test_off_review_when_the_service_only_lists_requested_ranges(monkeypatch, tmp_path, caplog, setting):
+    def get_titles(self):
+        return Series([Episode(id_="ep-1", service=StandIn, title="Show", season=1, number=1, language="en")])
+
+    def get_tracks(self, title):
+        tracks = build_tracks(manifest(HDR10, SDR))
+        tracks.select_video(lambda video: video.range in self.track_request.ranges)
+        return tracks
+
+    monkeypatch.setattr(StandIn, "get_titles", get_titles)
+    monkeypatch.setattr(StandIn, "get_tracks", get_tracks)
+    monkeypatch.setattr(worker_config, "video", {"range_priority": ["HDR10", "SDR"]} if setting == "priority" else {})
+    monkeypatch.setattr(worker_config, "serve", {"range": ["HDR10"]} if setting == "serve" else {})
+    monkeypatch.setattr(worker_config, "services", {"NF": {"dl": {"range": ["HDR10"]}}} if setting == "service" else {})
+    options = {"range": ["HDR10"]} if setting == "series" else {}
+    expected = SDR if setting == "default" else HDR10
+
+    downloaded = downloaded_result(monkeypatch, caplog, None, options)
+    ranked, errors = off_review(monkeypatch, tmp_path, None, **options)
+
+    assert downloaded["video"] == [expected["id"]]
+    assert not errors
+    assert ranked[0]["review"]["video"]["range"] == expected["range"]
 
 
 def test_off_review_honours_explicit_range_over_service_and_server_defaults(monkeypatch, caplog, tmp_path):

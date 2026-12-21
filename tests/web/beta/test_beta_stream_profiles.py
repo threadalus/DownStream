@@ -485,6 +485,16 @@ def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path,
     monkeypatch.setattr(config, "video", {"range_priority": priority})
     listed = manifest(HDR10, SDR)
     server.downloader.tracks_payload_by_source["DSNP", "harbor"] = listed
+
+    def requested_ranges(service, title_id, **kwargs):
+        tracks = server.downloader._list_tracks(service, title_id, **kwargs)
+        if service == "DSNP":
+            ranges = kwargs["options"].get("range_") or ["SDR"]
+            for part in tracks.episodes:
+                part["video"] = [video for video in part["video"] if video["range"] in ranges]
+        return tracks
+
+    server.downloader.engine.on_call("catalogue.list_tracks", requested_ranges)
     body = {"episodeIds": [1003], "service": "DSNP"}
     preview = f"{server.url}/api/profiles/preview"
     (choice,) = page.request.post(preview, headers=HEADERS, data=body).json()[0]["matches"]
