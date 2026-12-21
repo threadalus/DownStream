@@ -78,7 +78,7 @@ export function AvailableServices({
   const saved = savedListings(config);
   const { availability, availabilityError } = tracker;
   const rows = (availability?.services ?? []).filter(
-    (row) => row.status !== 'not_found' || row.configured || row.candidates?.length,
+    (row) => row.status !== 'not_found' && row.status !== 'empty',
   );
   // A refresh failure must not make saved corrections impossible to inspect or remove.
   for (const item of saved) {
