@@ -378,6 +378,7 @@ def publish(world: World, attempt: Attempt, run: sync.EpisodeRun) -> str:
         with sync._publish_lock(out):
             run.verify_ownership()
             outcome, _, _ = sync._direct_output_outcome([video], [], [], out, str(out), require_video=True)
+    if outcome == "downloaded" and world.moves == 0:
         world.trace.append(f"redeliver {attempt.attempt_id}")
     rescan(world)  # told to import: Sonarr takes the one file for every episode it covers
     return outcome

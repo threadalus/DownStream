@@ -1614,7 +1614,9 @@ def test_keep_both_group_shares_one_stem_at_the_name_limit(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("cut", ["before_outcome", "after_outcome", "missing_sidecar", "forgotten"])
+@pytest.mark.parametrize(
+    "cut", ["last_move", "before_outcome", "before_card", "after_outcome", "missing_sidecar", "forgotten"]
+)
 def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
     class Killed(BaseException):
         pass
@@ -1672,8 +1674,19 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
             assert sync._publish_journal_path(starts[0], sync.COORDINATOR).is_file()
             raise Killed
 
+        save = sync.EpisodeRun.save
+
+        def saving(run):
+            if run.card.get("outcome") == "downloaded":
+                raise Killed
+            save(run)
+
         with monkeypatch.context() as patch, pytest.raises(Killed):
-            if cut == "after_outcome":
+            if cut == "last_move":
+                patch.setattr(sync, "_flush_publish", kill)
+            elif cut == "before_card":
+                patch.setattr(sync.EpisodeRun, "save", saving)
+            elif cut == "after_outcome":
                 patch.setattr(sync.EpisodeRun, "finish", saved)
             else:
                 patch.setattr(sync, "_delivered", kill)
@@ -1691,7 +1704,7 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
         monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
         web.resume_queue()
         resumed = store.get_job(batch)
-        if cut != "after_outcome":
+        if cut not in ("before_card", "after_outcome"):
             sync.run_direct_child(resumed, resumed.children[0])
         card = sync.list_run_cards()[0]
         assert len(starts) == 1
