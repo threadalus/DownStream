@@ -176,12 +176,17 @@ def test_downloads_keeps_the_last_question_count_until_the_inbox_answers(downstr
 
 
 def test_downloads_does_not_look_empty_when_the_first_inbox_read_fails(downstream, tmp_path, page):
+    page.set_viewport_size({"width": 390, "height": 844})
     quiet(page)
+    page.add_init_script("window.EventSource = class { close() {} }")
     error = "DownStream couldn’t read the inbox. Refresh the page to try again."
     answer(page, "(busy|counts)", {"running": 0, "queued": 0, "approvals": [], "inbox_error": error})
     downloads(downstream, tmp_path, page)
     expect(page.get_by_text(error)).to_be_visible()
     expect(page.get_by_role("heading", name="No Downloads")).to_have_count(0)
+    warning = page.get_by_text(error).bounding_box()
+    search = page.get_by_role("button", name="Search everything").bounding_box()
+    assert warning["x"] + warning["width"] <= search["x"] or warning["y"] >= search["y"] + search["height"]
 
 
 @pytest.mark.parametrize("message", [APPROVAL, IN_WORDS], ids=["link-and-code", "in-words"])
@@ -954,7 +959,7 @@ def test_a_phone_puts_what_needs_the_user_and_its_tools_above_history(downstream
     }
     history = [{**FAILED, "id": f"{FAILED_RUN}-{n}", "episodeId": 3000 + n} for n in range(25)]
     streams(page, [ASKING, LIVE[1]])
-    answer(page, "busy", {"running": 2, "queued": 1, "approvals": [], "audio_questions": 2})
+    answer(page, "(busy|counts)", {"running": 2, "queued": 1, "approvals": [], "audio_questions": 2})
     answer(page, "runs", [ASKING, LIVE[1], queued, *history])
     downloads(downstream, tmp_path, page, seed=True)
     main = page.get_by_role("main")
