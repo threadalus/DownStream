@@ -1078,6 +1078,12 @@ def test_undo_after_a_followup_save(downstream, tmp_path, page: Page, where):
         assert server.config()["settings"]["sync_every_hours"] == 4
 
 
+def open_settings_link(page: Page, name: str):
+    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/api/ui/config")) as read:
+        page.get_by_role("main").get_by_role("link", name=re.compile(rf"^{name}\b")).click()
+    return read.value.json()["config"]["versions"]
+
+
 @pytest.mark.parametrize("sent_sync, with_sync", [(4, False), (4, True), (6, True)])
 @pytest.mark.parametrize("other", ["none", "undo", "undo_then_update"])
 def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, page: Page, sent_sync, with_sync, other):
@@ -1094,10 +1100,9 @@ def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, p
         assert reply.ok and server.config()["settings"]["late_warning_hours"] == 37
         change_settings_elsewhere(page, server, late_warning_hours=24, sync_every_hours=4)
     main = page.get_by_role("main")
-    main.get_by_role("link", name="Settings", exact=True).click()
-    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/api/ui/config")) as read:
-        main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
-    assert read.value.json()["config"]["versions"]["settings"] == sent.request.post_data_json["base"]["settings"]
+    open_settings_link(page, "Settings")
+    observed = open_settings_link(page, "Automation")
+    assert observed["settings"] == sent.request.post_data_json["base"]["settings"]
     late = page.get_by_label("Late Warning (hours)")
     expect(late).to_have_value("24")
     expect(sync).to_have_value("7" if with_sync else "4")
@@ -1165,11 +1170,9 @@ def test_delayed_save_uses_the_later_automation_read(downstream, tmp_path, page:
         dialog.get_by_role("button", name="Save", exact=True).click()
         expect(dialog).to_be_hidden()
         assert server.config()["settings"]["workers"][0]["name"] == "new-worker"
-    main.get_by_role("link", name="Settings", exact=True).click()
-    expect(main.get_by_role("link", name=re.compile(r"^Automation\b"))).to_be_visible()
+    open_settings_link(page, "Settings")
     change_settings_elsewhere(page, server, late_warning_hours=24, auto_days=51)
-    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/api/ui/config")) as read:
-        main.get_by_role("link", name=re.compile(r"^Automation\b")).click()
+    observed = open_settings_link(page, "Automation")
     expect(main.get_by_label("Auto-Download Window (days)")).to_have_value("51")
     late = main.get_by_label("Late Warning (hours)")
     expect(late).to_have_value("24")
@@ -1179,9 +1182,7 @@ def test_delayed_save_uses_the_later_automation_read(downstream, tmp_path, page:
     answer_late(page, sent, reply)
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         main.get_by_role("button", name="Save", exact=True).click()
-    assert (
-        answer.value.request.post_data_json["base"]["settings"] == read.value.json()["config"]["versions"]["settings"]
-    )
+    assert answer.value.request.post_data_json["base"]["settings"] == observed["settings"]
     assert answer.value.status == (409 if changed_again else 200)
     if changed_again:
         expect(main).to_contain_text("These settings were changed elsewhere")
@@ -1215,11 +1216,11 @@ def test_delayed_save_uses_the_later_worker_read(downstream, tmp_path, page: Pag
     assert reply.ok and server.config()["service_defaults"]["ATVP"]["worker"] == "west"
     page.get_by_label("Cache Folder").fill("/srv/cache-new")
     main = page.get_by_role("main")
-    main.get_by_role("link", name="Settings", exact=True).click()
+    open_settings_link(page, "Settings")
     routes = {"ATVP": {"worker": "east"}, "DSNP": {"worker": "north"}}
     assert save_config(page, server.url, {"service_defaults": routes}).ok
-    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/api/ui/config")) as read:
-        main.get_by_role("link", name=re.compile(r"^Connections\b")).click()
+    observed = open_settings_link(page, "Connections")
+    assert observed["service_defaults"] != reply.json()["versions"]["service_defaults"]
     expect(route).to_have_value("east")
     route.select_option("north")
     if changed_again:
@@ -1228,8 +1229,7 @@ def test_delayed_save_uses_the_later_worker_read(downstream, tmp_path, page: Pag
     answer_late(page, sent, reply)
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         save.click()
-    observed = read.value.json()["config"]["versions"]["service_defaults"]
-    assert answer.value.request.post_data_json["base"]["service_defaults"] == observed
+    assert answer.value.request.post_data_json["base"]["service_defaults"] == observed["service_defaults"]
     assert answer.value.status == (409 if changed_again else 200)
     if changed_again:
         expect(main).to_contain_text("These settings were changed elsewhere")
