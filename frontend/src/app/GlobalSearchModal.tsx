@@ -15,6 +15,7 @@ import { useMovedOn, useNavigation } from './NavigationContext';
 
 interface SearchResultItem {
   readonly id: string;
+  readonly episodeKey?: string;
   readonly kind: 'movie' | 'series' | 'episode';
   readonly title: string;
   readonly searchText: string;
@@ -468,7 +469,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
         <div className="gs-list">
           {items.map((item) => (
             <a
-              key={item.id}
+              key={item.episodeKey ?? item.id}
               className="gs-row"
               href={`#${item.to}`}
               data-gs-item={item.id}
