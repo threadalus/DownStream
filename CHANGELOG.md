@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-22
+
+### Fixed
+
+- Fixed Back so it reopened your latest search first and kept earlier searches available. Back from an episode opened on a series page returned to that series first. (#839)
+
 ## [2.3.1] - 2026-12-22
 
 ### Fixed
