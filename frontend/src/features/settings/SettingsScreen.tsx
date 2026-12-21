@@ -613,6 +613,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setHubDraft(null);
       hubDraftRef.current = null;
       const here = splitDraftForPart(keptDraft, part, true);
+      const movedErrors = computeMovedErrors(here, cfg, store.getSectionSave(), completed);
       store.sectionLoaded(part, cfg, here, completed);
       const rest = splitDraftForPart(keptDraft, part, false);
       const nextFields = readPartFieldsFromSettings(part, cfg.settings, here?.fields);
@@ -627,7 +628,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       restDraftRef.current =
         isDraftHeld(rest) || (rest?.fieldErrors.length ?? 0) > 0 ? rest : null;
 
-      const movedErrors = computeMovedErrors(here, cfg, store.getSectionSave(), completed);
       const allErrors = [...movedErrors, ...(here?.fieldErrors ?? [])];
       applyRefusals(allErrors);
     },
