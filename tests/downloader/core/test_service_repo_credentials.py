@@ -15,6 +15,7 @@ import re
 import shutil
 import string
 import subprocess
+import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -913,3 +914,56 @@ def test_folder_error_is_logged_once_across_discovery_and_refresh(base, edited_c
         "DownStream could not read service repo (address hidden): Input/output error. "
         "Check access to the folder and try again."
     ) == 1
+
+
+def test_fresh_cli_does_not_refresh_a_repo_rejected_during_startup(tmp_path):
+    root = tmp_path / "cli"
+    dest = root / "data" / "services_repos" / "github.com__owner__alpha"
+    edit = dest / "ALPHA" / "__init__.py"
+    edit.parent.mkdir(parents=True)
+    edit.write_text("class ALPHA:\n    VERSION = 'local'\n")
+    (dest / ".git").mkdir()
+    config_dir = root / "config"
+    config_dir.mkdir()
+    (config_dir / "downstream.yaml").write_text("directories:\n  services:\n    - owner/alpha\n")
+    script = r'''
+import os
+from pathlib import Path
+
+from downstream.downloader.core import service_repo
+
+root = Path(os.environ["DOWNSTREAM_689_TEST_ROOT"])
+dest = root / "data" / "services_repos" / "github.com__owner__alpha"
+edit = dest / "ALPHA" / "__init__.py"
+real_clone_stat = service_repo.clone_stat
+first = True
+
+def deny_startup(dest, spec, *, follow_symlinks=True):
+    global first
+    if first and spec == "owner/alpha":
+        first = False
+        raise OSError(5, "Input/output error", str(dest))
+    return real_clone_stat(dest, spec, follow_symlinks=follow_symlinks)
+
+service_repo.clone_stat = deny_startup
+from downstream.downloader.commands import util
+
+def refresh(spec):
+    edit.write_text("class ALPHA:\n    VERSION = 'reset'\n")
+    return dest, ["!ALPHA"]
+
+service_repo.refresh_repo = refresh
+from click.testing import CliRunner
+
+result = CliRunner().invoke(util.refresh_services)
+print(f"RESULT {result.exit_code} {edit.read_text().splitlines()[-1]}")
+'''
+    env = {
+        **os.environ,
+        "DOWNSTREAM_CONFIG_DIR": str(config_dir),
+        "DOWNSTREAM_DATA_DIR": str(root / "data"),
+        "DOWNSTREAM_689_TEST_ROOT": str(root),
+    }
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "RESULT 0     VERSION = 'local'" in result.stdout

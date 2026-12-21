@@ -297,6 +297,18 @@ def test_boolean_account_for_a_service_that_fails_to_load_is_accepted_at_startup
         auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False)
 
 
+def test_boolean_account_for_an_unreadable_repo_is_deferred_at_startup(monkeypatch):
+    from downstream.downloader.core import service_repo, services as services_mod
+
+    monkeypatch.setattr(services_mod, "SERVICES", [])
+    monkeypatch.setattr(services_mod, "MODULES", {})
+    monkeypatch.setattr(services_mod, "LOAD_ERRORS", [])
+    monkeypatch.setattr(service_repo, "has_pending_folder_errors", lambda: True)
+    cfg = SimpleNamespace(serve={"server_accounts": {"ALPHA": True}}, credentials={})
+
+    assert auth_policy.validate_server_accounts(cfg, resolve_candidate_services=False) == {"ALPHA": True}
+
+
 def test_boolean_account_under_an_alias_a_failed_reload_did_not_bring_in_is_refused(tmp_path, monkeypatch):
     from downstream.downloader.core import services as services_mod
 

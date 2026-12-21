@@ -768,7 +768,8 @@ def test_reload_rereads_the_helpers_of_a_service_linked_to_a_folder_with_another
     assert "downstream.services.checkout" not in sys.modules
 
 
-def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tmp_path, monkeypatch):
+@pytest.mark.parametrize("force", [False, True], ids=["keep-edits", "force"])
+def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tmp_path, monkeypatch, force):
     alpha = tmp_path / "services_repos" / "github.com__owner__alpha"
     beta = tmp_path / "services_repos" / "github.com__owner__beta"
     alpha.mkdir(parents=True)
@@ -776,22 +777,28 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
     (beta / "BAR").mkdir(parents=True)
     (beta / "BAR" / "__init__.py").write_text("class BAR: pass\n")
     monkeypatch.setattr(config.directories, "data", tmp_path)
-    config.directories.services = ["owner/alpha", "owner/beta"]
+    monkeypatch.setattr(config, "services_repo_force", force)
+    config.directories.services = ["owner/beta", "owner/alpha"]
     monkeypatch.setattr(services, "SERVICES", [alpha / "FOO" / "__init__.py"])
     monkeypatch.setattr(services, "MODULES", {"FOO": type("FOO", (), {"VERSION": 42})})
     monkeypatch.setattr(services, "ALIASES", {"FOO": ()})
     monkeypatch.setattr(services, "repo_specs", lambda: ["owner/alpha", "owner/beta"])
     refreshed = {"owner/alpha": False}
+    alpha_checks = 0
 
     def refresh(spec):
         if spec == "owner/alpha":
-            raise OSError(errno.EIO, os.strerror(errno.EIO))
+            refreshed["owner/alpha"] = True
+            (alpha / "FOO" / "__init__.py").write_text("class FOO:\n    VERSION = 0\n")
+            return alpha, ["!FOO"]
         return beta, ["~BAR"]
 
     def resolve(spec, **kwargs):
         if spec == "owner/alpha":
-            refreshed["owner/alpha"] = True
-            (alpha / "FOO" / "__init__.py").unlink()
+            nonlocal alpha_checks
+            alpha_checks += 1
+            if alpha_checks == 1:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
             return alpha
         return beta
 
@@ -800,11 +807,37 @@ def test_refresh_does_not_retry_a_repo_that_failed_before_a_later_repo_reload(tm
 
     repos = services.refresh_and_reload()
 
-    assert repos[0]["updated"] is False
-    assert repos[1]["updated"] is True
+    assert repos[0]["updated"] is True
+    assert repos[1]["updated"] is False
     assert not refreshed["owner/alpha"]
-    assert (alpha / "FOO" / "__init__.py").exists()
+    assert (alpha / "FOO" / "__init__.py").read_text().endswith("VERSION = 42\n")
     assert alpha / "FOO" / "__init__.py" in services.SERVICES
+
+
+@pytest.mark.parametrize("failed_import", [False, True], ids=["missing", "failed-import"])
+def test_refresh_reimports_services_missing_from_the_loaded_state(tmp_path, monkeypatch, failed_import):
+    repo = tmp_path / "services_repos" / "github.com__owner__repo"
+    repo.mkdir(parents=True)
+    write_service(repo, 2)
+    config.directories.data = tmp_path
+    config.directories.services = ["owner/repo"]
+    monkeypatch.setattr(services, "SERVICES", [])
+    monkeypatch.setattr(services, "MODULES", {})
+    monkeypatch.setattr(services, "ALIASES", {})
+    monkeypatch.setattr(services, "LOAD_ERRORS", ["FOO: failed to import - ImportError: boom"] if failed_import else [])
+    monkeypatch.setattr(services, "repo_specs", lambda: ["owner/repo"])
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (repo, []))
+
+    assert services.refresh_and_reload() == [
+        {
+            "spec": "github.com/owner/repo",
+            "updated": True,
+            "changes": [],
+            "deferred": [],
+            "load_errors": [],
+        }
+    ]
+    assert services.MODULES["FOO"].VERSION == 2
 
 
 def test_reload_rechecks_service_folders_after_staging_before_apply(service_dir, reload_with_accounts, monkeypatch):
@@ -825,3 +858,27 @@ def test_reload_rechecks_service_folders_after_staging_before_apply(service_dir,
         reload_with_accounts({"foo1": True})
 
     assert calls == 2
+
+
+def test_reload_checks_service_folders_at_the_apply_boundary(service_dir, reload_with_accounts, monkeypatch):
+    from downstream.downloader.core import config as core_config_mod
+    from downstream.downloader.core import services as services_mod
+    from downstream.downloader.core.engine import EngineError
+
+    discovered = False
+    original_metadata = services_mod.CandidateServiceMetadata.for_server_accounts
+
+    def discover_metadata(*args, **kwargs):
+        nonlocal discovered
+        discovered = True
+        return original_metadata(*args, **kwargs)
+
+    def check(candidate):
+        if discovered:
+            raise ValueError("DownStream could not read services folder: Input/output error")
+
+    monkeypatch.setattr(services_mod.CandidateServiceMetadata, "for_server_accounts", discover_metadata)
+    monkeypatch.setattr(core_config_mod, "check_service_folders", check, raising=False)
+
+    with pytest.raises(EngineError, match="Input/output error"):
+        reload_with_accounts({"foo1": True})

@@ -477,3 +477,29 @@ def test_failed_service_refresh_shows_each_repo_error(downstream, tmp_path, page
     expect(on_screen(page, error)).to_be_visible()
     expect(on_screen(page, "Reloaded")).to_have_count(0)
     page.unroute(endpoint)
+
+
+def test_mixed_service_refresh_failures_are_visible_as_errors(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/downloader")
+    endpoint = re.compile(r"/api/downloader/maintenance/refresh-services$")
+    error = "DownStream could not read service repo github.com/owner/beta: Permission denied"
+    page.route(
+        endpoint,
+        lambda route: route.fulfill(
+            json={
+                "refreshed": True,
+                "repos": [
+                    {"spec": "github.com/owner/alpha", "updated": False, "load_errors": []},
+                    {"spec": "github.com/owner/beta", "updated": True, "load_errors": [error]},
+                ],
+            }
+        ),
+    )
+    page.get_by_role("button", name="Refresh Service List").click()
+
+    row = page.locator(".cell", has=page.get_by_role("button", name="Refresh Service List"))
+    expect(row).to_contain_text("Could not update github.com/owner/alpha")
+    expect(row).to_contain_text(error)
+    expect(row.locator("[data-note]")).to_have_class(re.compile(r"\bbad\b"))
+    expect(on_screen(page, "Reloaded")).to_have_count(0)
+    page.unroute(endpoint)
