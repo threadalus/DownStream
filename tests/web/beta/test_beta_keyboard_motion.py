@@ -261,6 +261,27 @@ def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tm
     assert covered == free
 
 
+def test_tab_stops_the_settings_entrance_and_reaches_the_first_control(downstream, tmp_path, screen):
+    open_screen(downstream, tmp_path, screen, path="series")
+    # Hold the entrance partway through so it can't finish on its own before Tab.
+    screen.evaluate("""() => document.addEventListener('animationstart', e => {
+        if (e.animationName !== 'settings-in') return;
+        const entrance = e.target.getAnimations().find(a => a.animationName === e.animationName);
+        entrance.pause();
+        entrance.currentTime = entrance.effect.getComputedTiming().duration / 2;
+    })""")
+    screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").click()
+    dialog = screen.get_by_role("dialog", name="Settings", exact=True)
+    expect(dialog.get_by_role("heading", name="Display", exact=True)).to_be_focused()
+    screen.wait_for_function("""() => document.getAnimations().some(a =>
+        a.animationName === 'settings-in' && a.playState === 'paused')""")
+    assert dialog.evaluate("el => Number(getComputedStyle(el).opacity) < 1")
+    screen.keyboard.press(tab_key(screen))
+    assert dialog.evaluate("""el => getComputedStyle(el).opacity === '1' &&
+        !el.getAnimations().some(a => a.animationName === 'settings-in')""")
+    expect_visible_focus(dialog.get_by_role("button", name="Light", exact=True))
+
+
 def test_first_pointer_press_after_keyboard_input_stays_on_the_settings_link(downstream, tmp_path, screen):
     open_screen(downstream, tmp_path, screen, path="series")
     screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings").press("Enter")
