@@ -17,7 +17,7 @@ from typing import Any
 
 from aiohttp import web
 
-from downstream.downloader.core import config as config_module
+from downstream.downloader.core import config as config_module, service_repo
 from downstream.downloader.core import login, services
 from downstream.downloader.core.api import api_proxy, http
 from downstream.downloader.core.api.compression import safe_inflate
@@ -293,6 +293,8 @@ def validate_server_accounts(
             broken = set() if candidate_metadata else services.failed_tags(services.LOAD_ERRORS) - set(services.MODULES)
             declared = CandidateServiceMetadata(path for path in services.SERVICES if path.parent.stem in broken)
             if declared.get_tag(canonical_tag) not in registry.get_tags():
+                if not candidate_metadata and service_repo.has_pending_folder_errors():
+                    continue
                 raise ValueError(
                     f"serve.server_accounts.{tag}: DownStream has no service with this tag or alias. Use the service's tag, "
                     "which is the name of its folder. If you just added the service, restart DownStream."

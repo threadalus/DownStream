@@ -12,7 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -341,17 +341,38 @@ def log_folder_error_once(entry: str | Path, error: OSError) -> str:
     return message
 
 
-def consume_folder_error(entry: str | Path, error: OSError) -> bool:
-    message = folder_error(entry, error)
-    key = str(entry)
-    if _FOLDER_ERROR_LOGS.get(key) != message:
-        return False
-    del _FOLDER_ERROR_LOGS[key]
-    return True
+def pending_folder_error(entry: str | Path) -> str | None:
+    return _FOLDER_ERROR_LOGS.pop(str(entry), None)
+
+
+def has_pending_folder_errors() -> bool:
+    from downstream.downloader.core.config import config
+
+    entries = config.directories.services
+    entries = entries if isinstance(entries, (list, tuple)) else [entries]
+    return any(str(entry) in _FOLDER_ERROR_LOGS for entry in entries)
 
 
 def clear_folder_error(entry: str | Path) -> None:
     _FOLDER_ERROR_LOGS.pop(str(entry), None)
+
+
+@dataclass
+class ServiceRefreshState:
+    """Folder failures and their results for one service refresh operation."""
+
+    failed: dict[str | Path, str] = field(default_factory=dict)
+    folder_errors: dict[str | Path, str] = field(default_factory=dict)
+    logged: set[str | Path] = field(default_factory=set)
+
+    def record_folder_error(self, entry: str | Path, error: OSError | str, *, already_logged: bool = False) -> str:
+        message = error if isinstance(error, str) else folder_error(entry, error)
+        self.failed[entry] = message
+        self.folder_errors[entry] = message
+        if not already_logged and entry not in self.logged:
+            log.error("%s", message)
+            self.logged.add(entry)
+        return message
 
 
 def clone_stat(dest: Path, spec: str, *, follow_symlinks: bool = True) -> os.stat_result | None:

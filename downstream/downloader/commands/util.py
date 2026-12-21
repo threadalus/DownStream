@@ -25,10 +25,10 @@ def refresh_services() -> None:
     """Force a refresh (git pull) of all service repos configured in directories.services."""
     from downstream.downloader.core.config import config
     from downstream.downloader.core.service_repo import (
+        ServiceRefreshState,
         clear_folder_error,
-        consume_folder_error,
         is_repo_spec,
-        log_folder_error,
+        pending_folder_error,
         refresh_repo,
         shown_address,
     )
@@ -43,13 +43,16 @@ def refresh_services() -> None:
         log.info("No service repos configured in directories.services.")
         return
     # manual refresh force-overwrites local changes (hard reset to upstream), then reports the diff
+    operation = ServiceRefreshState()
     for spec in specs:
+        if failure := pending_folder_error(spec):
+            operation.record_folder_error(spec, failure, already_logged=True)
+            continue
         try:
             dest, changes = refresh_repo(spec)
             clear_folder_error(spec)
         except OSError as exc:
-            if not consume_folder_error(spec, exc):
-                log_folder_error(spec, exc)
+            operation.record_folder_error(spec, exc)
             continue
         name = shown_address(spec)
         if not dest:

@@ -595,10 +595,15 @@ def check_service_folders(candidate: Config) -> None:
             if isinstance(entry, str) and is_repo_spec(entry):
                 if base is None:
                     base = repos_base(entries, data_dir=candidate.directories.data)
-                clone_stat(base / parse_spec(entry)[2], entry)
+                folder = base / parse_spec(entry)[2]
+                if clone_stat(folder, entry) is not None:
+                    with os.scandir(folder):
+                        pass
             else:
                 entry = Path(entry)
                 entry.stat()
+                with os.scandir(entry):
+                    pass
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError as exc:

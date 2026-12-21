@@ -1756,7 +1756,8 @@ paths:
       description: 'Force-sync (git pull) every service repo configured in directories.services and re-import the services
         that changed, without a restart. `refreshed` is true when all repos synced, or when you configured no repos. The `repos`
         field holds the per-repo results: `deferred` names the services that keep their current code until their running or
-        queued jobs finish, and `load_errors` names the services whose new code failed to import.
+        queued jobs finish, `load_errors` names the services whose new code failed to import, and `folder_errors` names
+        repositories that could not be read and were left untouched for this operation.
 
         '
       responses:
@@ -1790,6 +1791,11 @@ paths:
                         load_errors:
                           type: array
                           description: Services whose new code failed to import
+                          items:
+                            type: string
+                        folder_errors:
+                          type: array
+                          description: Repositories that could not be read and were left untouched
                           items:
                             type: string
         '422':

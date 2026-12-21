@@ -349,13 +349,6 @@ class EmbeddedSystem:
                                     force=bool(reloaded.services_repo_force),
                                 )
                             )
-                            try:
-                                await _finish_off_loop(lambda: core_config_module.check_service_folders(reloaded))
-                            except (Exception, SystemExit) as exc:
-                                raise EngineError(
-                                    APIErrorCode.INVALID_INPUT,
-                                    f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
-                                ) from None
                             candidate_services = await asyncio.to_thread(
                                 services_module.CandidateServiceMetadata.for_server_accounts,
                                 reloaded.directories,

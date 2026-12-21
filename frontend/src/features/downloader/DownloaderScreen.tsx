@@ -59,6 +59,7 @@ interface RefreshRepoResult {
   spec?: string;
   updated?: boolean;
   load_errors?: string[];
+  folder_errors?: string[];
 }
 
 interface MaintenanceResponse {
@@ -706,16 +707,26 @@ export function DownloaderScreen() {
       if (!mountedRef.current) {
         return;
       }
-      const failedRepos = ans.repos?.filter((repo) => repo.updated === false) ?? [];
+      const failedRepos =
+        ans.repos?.filter(
+          (repo) => repo.updated === false || (repo.load_errors?.length ?? 0) > 0 || (repo.folder_errors?.length ?? 0) > 0,
+        ) ?? [];
+      const errors = failedRepos.flatMap((repo) => [
+        ...(repo.load_errors ?? []),
+        ...(repo.folder_errors ?? []),
+        ...(!repo.load_errors?.length && !repo.folder_errors?.length
+          ? [`Could not update ${repo.spec ?? 'the service repo'}.`]
+          : []),
+      ]);
+      const refreshFailed = key === 'refresh-services' && (ans.refreshed === false || errors.length > 0);
+      const failureText = errors.join(' ') || 'DownStream could not refresh service repos. Check access to the folders and try again.';
       const text =
-        key === 'refresh-services' && ans.refreshed === false
-          ? failedRepos
-              .flatMap((repo) => repo.load_errors ?? [`Could not update ${repo.spec ?? 'the service repo'}.`])
-              .join(' ')
+        refreshFailed
+          ? failureText
           : ans.freed_bytes
             ? `Freed ${size(ans.freed_bytes)}`
             : doneWord;
-      setMap((prev) => ({ ...prev, [key]: { busy: false, note: text, bad: false } }));
+      setMap((prev) => ({ ...prev, [key]: { busy: false, note: text, bad: refreshFailed } }));
       say(text);
     } catch (caught: unknown) {
       if (!mountedRef.current) {

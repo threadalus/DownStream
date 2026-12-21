@@ -1434,6 +1434,12 @@ class ServerRuntime:
                 and (services_dirs_changed or self._services_reload_pending)
             ):
                 deferred.append("directories.services")
+            try:
+                core_config_module.check_service_folders(candidate_config)
+            except (Exception, SystemExit) as exc:
+                err = str(exc).removeprefix("ERROR: ")
+                active_log.error("Config reload rejected, keeping the running config: %s", err)
+                return ConfigReloadOutcome(applied=False, error=err)
             if before_apply is not None:
                 before_apply()
 
@@ -1560,6 +1566,12 @@ class ServerRuntime:
             )
             deferred: list[str] = []
             if check_topology:
+                try:
+                    core_config_module.check_service_folders(core_config_module.config)
+                except (Exception, SystemExit) as exc:
+                    err = str(exc).removeprefix("ERROR: ")
+                    active_log.error("Config reload rejected, keeping the running config: %s", err)
+                    return ConfigReloadOutcome(applied=False, error=err)
                 blocking, deferred = self._classify_reload_topology(
                     core_config_module.config, prepared=prepared, deferred_transitions_only=True
                 )
