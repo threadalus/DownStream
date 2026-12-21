@@ -2920,10 +2920,12 @@ def open_episodes(server, page: Page, where: str = "900001/episodes") -> None:
 
 def save_listing(server, seasons=(1,), qualities=None, *, episodes=range(1, 5)) -> None:
     """Harbor Lights as its service listed it at the last check, with a quality for some of its seasons."""
+    show = server.config()["series"][900001]
     server.web.keep_service_list(
         900001,
-        server.config()["series"][900001],
+        show,
         {
+            "pages": {str(n): {**page, "count": len(episodes)} for n, page in show.get("season_pages", {}).items()},
             "available": {
                 str(1000 + (season - 1) * 20 + n): {"service": f"S{season:02}E0{n}"}
                 for season in seasons

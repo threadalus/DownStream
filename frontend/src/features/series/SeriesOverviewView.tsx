@@ -353,7 +353,7 @@ export function SeriesOverviewView({
   }, [seriesCards, fetchEpisodes, loadHealth, loadUpgrades]);
 
   const executeProbeCheck = useCallback(
-    (manual = false) => {
+    function checkEpisodes(manual = false) {
       if (!u?.service) {
         return;
       }
@@ -386,13 +386,17 @@ export function SeriesOverviewView({
             if (!mountedRef.current || myProbe !== probeSeqRef.current) {
               return;
             }
-            qtRef.current.onProbeChecked(null);
             if (manual) {
               setBusyAction((cur) => (cur === 'check' ? null : cur));
               const msg = caught instanceof Error ? caught.message : String(caught);
               const text = `Check Failed: ${msg}`;
-              setInlineError(text);
+              qtRef.current.onProbeChecked({
+                message: text,
+                retry: () => { checkEpisodes(true); },
+              });
               say(text, rootRef.current);
+            } else {
+              qtRef.current.onProbeChecked(null);
             }
           },
         );
@@ -1073,6 +1077,15 @@ export function SeriesOverviewView({
               </button>
             ) : null}
           </div>
+          {qt.probeError && !checking && (
+            <p className="fnote bad" role="alert">
+              <Icon name="alert" />
+              {qt.probeError.message}
+              <button className="btn sm" type="button" onClick={qt.probeError.retry}>
+                Try Again
+              </button>
+            </p>
+          )}
         </div>
       </section>
 

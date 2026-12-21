@@ -914,6 +914,8 @@ describe('Available Services', () => {
             availability: null,
             refreshing: false,
             refresh: vi.fn(),
+            availabilityError: '',
+            probeError: null,
             error: '',
             checking: false,
             ready: true,

@@ -76,7 +76,8 @@ export function AvailableServices({
   const isHeld = held(state, series, config);
   const order = orderName(series, series.order);
   const saved = savedListings(config);
-  const rows = (tracker.availability?.services ?? []).filter(
+  const { availability, availabilityError } = tracker;
+  const rows = (availability?.services ?? []).filter(
     (row) => row.status !== 'not_found' || row.configured || row.candidates?.length,
   );
   // A refresh failure must not make saved corrections impossible to inspect or remove.
@@ -116,8 +117,8 @@ export function AvailableServices({
     };
   }, [focusServices, runtime.drafts, series.tvdbId]);
 
-  const checked = tracker.availability?.checked || tracker.availability?.services.length;
-  const priority = tracker.availability?.priority ?? [];
+  const checked = availability?.services.length || (!availability?.cached && availability?.checked);
+  const priority = availability?.priority ?? [];
   const rank = (tag: string) => (priority.includes(tag) ? priority.indexOf(tag) : priority.length);
   const services = [...new Set(rows.map((r) => r.service))].sort(
     (a, b) => rank(a) - rank(b) || a.localeCompare(b),
@@ -226,10 +227,10 @@ export function AvailableServices({
         </p>
       )}
       {tracker.refreshing && <p role="status">Checking configured services</p>}
-      {(error || tracker.error) && (
+      {(error || availabilityError) && (
         <p className="fnote bad" role="alert">
-          {error || tracker.error}
-          {tracker.error && (
+          {error || availabilityError}
+          {availabilityError && (
             <button
               className="btn sm"
               type="button"
@@ -242,7 +243,7 @@ export function AvailableServices({
           )}
         </p>
       )}
-      {!tracker.refreshing && !tracker.error && (!checked || !services.length) && (
+      {!tracker.refreshing && !availabilityError && (!checked || !services.length) && (
         <p>{checked ? 'No matching services found' : 'Not Checked Yet'}</p>
       )}
       <div className="group">

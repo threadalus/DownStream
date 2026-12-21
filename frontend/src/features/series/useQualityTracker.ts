@@ -15,11 +15,18 @@ export interface QualityTrackerOptions {
   liveAvailability?: boolean;
 }
 
+interface ProbeFailure {
+  message: string;
+  retry: () => void;
+}
+
 export interface QualityTrackerHandle {
   listing: SeriesAvailabilityResult;
   availability: AvailabilityResponse | null;
   refresh: (query?: string) => void;
   refreshing: boolean;
+  availabilityError: string;
+  probeError: ProbeFailure | null;
   error: string;
   checking: boolean;
   /** Both saved answers have been read, or a check asked for here has stood in for the listing. */
@@ -33,7 +40,7 @@ export interface QualityTrackerHandle {
   check: () => void;
   probe: ProbeResult | null;
   setUpgrades: (items: UpgradeCandidate[]) => void;
-  onProbeChecked: (probe: ProbeResult | null) => void;
+  onProbeChecked: (result: ProbeResult | ProbeFailure | null) => void;
 }
 
 export function useQualityTracker({
@@ -47,7 +54,8 @@ export function useQualityTracker({
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [cached, setCached] = useState<AvailabilityResponse | null>(null);
   const [refreshing, setRefreshing] = useState(true);
-  const [error, setError] = useState('');
+  const [availabilityError, setAvailabilityError] = useState('');
+  const [probeError, setProbeError] = useState<ProbeFailure | null>(null);
   const [upgrades, setUpgrades] = useState<UpgradeCandidate[]>([]);
   const [checking, setChecking] = useState(false);
   const [probeLoaded, setProbeLoaded] = useState(false);
@@ -72,6 +80,7 @@ export function useQualityTracker({
   const loadServices = useCallback(
     (query = '') => {
       const mine = ++lookupRef.current;
+      setAvailabilityError('');
       return runtime.http
         .request<AvailabilityResponse>(
           `/api/series/${String(series.tvdbId)}/availability${query}`,
@@ -85,7 +94,7 @@ export function useQualityTracker({
           },
           (cause: unknown) => {
             if (mountedRef.current && mine === lookupRef.current) {
-              setError(cause instanceof Error ? cause.message : 'Check incomplete');
+              setAvailabilityError(cause instanceof Error ? cause.message : 'Check incomplete');
             }
           },
         ).finally(() => {
@@ -100,8 +109,9 @@ export function useQualityTracker({
   }, [liveAvailability, loadServices]);
 
   const fetchQualities = useCallback(
-    async (refresh: boolean) => {
+    async function checkQualities(refresh: boolean) {
       const mySeq = ++seqRef.current;
+      setProbeError(null);
       setChecking(true);
 
       await runtime.http
@@ -129,7 +139,10 @@ export function useQualityTracker({
         })
         .catch((cause: unknown) => {
           if (mountedRef.current && mySeq === seqRef.current) {
-            setError(cause instanceof Error ? cause.message : String(cause));
+            setProbeError({
+              message: cause instanceof Error ? cause.message : String(cause),
+              retry: () => void checkQualities(refresh),
+            });
           }
         })
         .finally(() => {
@@ -142,9 +155,10 @@ export function useQualityTracker({
     [config, runtime, series.id, series.title, series.tvdbId],
   );
 
-  useEffect(() => {
+  const readListing = useCallback(function loadListing() {
     const before = probeRef.current;
-    const asked = lookupRef.current;
+    const asked = seqRef.current;
+    setProbeError(null);
     const listing = managed
       ? runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`)
       : Promise.resolve(null);
@@ -157,18 +171,25 @@ export function useQualityTracker({
         }
       },
       (cause: unknown) => {
-        if (mountedRef.current && asked === lookupRef.current) {
-          setError(cause instanceof Error ? cause.message : String(cause));
+        if (mountedRef.current && asked === seqRef.current) {
+          setProbeError({
+            message: cause instanceof Error ? cause.message : String(cause),
+            retry: loadListing,
+          });
         }
       },
     );
   }, [managed, runtime, series.tvdbId]);
 
+  useEffect(readListing, [readListing]);
+
   const onProbeChecked = useCallback(
-    (checkedProbe: ProbeResult | null) => {
+    (checkedProbe: ProbeResult | ProbeFailure | null) => {
       setChecked(true);
-      if (!checkedProbe) return;
-      setError('');
+      if (!checkedProbe || 'retry' in checkedProbe) {
+        setProbeError(checkedProbe);
+        return;
+      }
       const merged: ProbeResult = {
         ...checkedProbe,
         qualities: checkedProbe.qualities ?? probeRef.current?.qualities ?? null,
@@ -211,7 +232,6 @@ export function useQualityTracker({
 
   const refresh = (query?: string) => {
     setRefreshing(true);
-    setError('');
     return loadServices(query);
   };
 
@@ -222,7 +242,9 @@ export function useQualityTracker({
       void refresh(query);
     },
     refreshing,
-    error,
+    availabilityError,
+    probeError,
+    error: probeError?.message || availabilityError,
     checking,
     ready,
     unchecked,
