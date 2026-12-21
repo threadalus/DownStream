@@ -268,7 +268,7 @@ def test_startup_leaves_a_live_attempts_journal_to_its_resumed_run(env, monkeypa
 
     _startup(sync, monkeypatch, run, "downloading")
 
-    assert sync.completed_publish_card(run.card["batch"], run.durable_child(), run.coordinator) is None
+    assert sync.completed_publish(run.card["batch"], run.durable_child(), run.coordinator) is None
     assert (_contents(out), _contents(stage), journal.read_bytes()) == before
 
 

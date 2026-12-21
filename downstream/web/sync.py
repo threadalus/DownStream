@@ -10014,23 +10014,32 @@ def _discard_staging(staging: Path, coord: JobCoordinator) -> bool:
     return True
 
 
-def completed_publish_card(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> dict | None:
+def _publish_card(journal: Path, coord: JobCoordinator, entries: list[dict]) -> dict | None:
+    owner = entries[0].get("owner") if entries and isinstance(entries[0], dict) else None
+    if not owner:
+        return read_run_card(journal.stem, coordinator=coord, strict=True)
+    if not isinstance(owner, dict) or not isinstance(owner.get("id"), str) or Path(owner["id"]).name != owner["id"]:
+        raise OSError(f"Invalid publish owner in {journal.name}")
+    card = read_run_card(owner["id"], coordinator=coord, strict=True)
+    return {**(card or {}), **owner}
+
+
+def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> tuple[Path, dict] | None:
     """Find a finished publish for this attempt even if the worker has forgotten it."""
     if not child.attempt_job_id:
         return None
     for journal in (coord.runs_dir() / "publish-journals").glob("*.json"):
-        if journal.stem in coord.active_runs:
+        try:
+            entries = read_json(journal, [], strict=True, invalid_raises=True)
+            card = _publish_card(journal, coord, entries)
+        except OSError:
             continue
-        card = read_run_card(journal.stem, coordinator=coord, strict=True)
-        if card and (card.get("id"), card.get("batch"), card.get("childId"), card.get("job_id")) == (
-            journal.stem,
-            batch,
-            child.id,
-            child.attempt_job_id,
-        ):
+        if not card or card.get("id") in coord.active_runs:
+            continue
+        if (card.get("batch"), card.get("childId"), card.get("job_id")) == (batch, child.id, child.attempt_job_id):
             staging = _staging_root(coord) / journal.stem
             if _settle_publish_journal(staging, coord, action="probe"):
-                return card
+                return staging, card
     return None
 
 
@@ -10056,7 +10065,8 @@ def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: 
     for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
         staging = _staging_root(coord) / journal.stem
         try:
-            card = read_run_card(journal.stem, coordinator=coord, strict=True)
+            entries = read_json(journal, [], strict=True, invalid_raises=True)
+            card = _publish_card(journal, coord, entries)
             if _publish_is_live(card, children):
                 continue
             if card and not card.get("outcome"):
@@ -10076,7 +10086,7 @@ def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: 
                 ):
                     card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
                     card.pop("staging_dir", None)
-                    write_run_card(journal.stem, card, coordinator=coord)
+                    write_run_card(card["id"], card, coordinator=coord)
         except (JobFailed, OSError):
             continue
         _discard_staging(staging, coord)
@@ -10308,6 +10318,8 @@ def _publish_staged_direct_outputs(
                         "mtime": stamp.st_mtime,
                     }
                 )
+            if run.card.get("job_id"):
+                entries[0]["owner"] = {key: run.card.get(key) for key in ("id", "batch", "childId", "job_id")}
             _write_journal(journal, entries)
 
             def note_copy(entry: dict, copy: os.stat_result) -> None:
@@ -10485,11 +10497,10 @@ def run_direct_child(
         request, batch = job.request, job.id
         service = request.service
         assert service and request.title_id
-        card = completed_publish_card(batch, child, coord)
+        staging, card = completed_publish(batch, child, coord) or (None, None)
         run = EpisodeRun(
             {}, {"service": service}, "direct", batch=batch, direct_child=child, resume_card=card, coordinator=coord
         )
-        staging = _staging_root(coord) / run.id if card else None
 
         def finish(outcome: str, cause: str = "", detail: str = "", *, auth_failed: bool = False) -> None:
             folder = staging
