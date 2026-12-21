@@ -97,6 +97,10 @@ describe('the snapshot for a Settings write', () => {
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
     ['hub after the first answer', trial, own, first],
     ['hub waiting for the answer', trial, own, first],
+    ['a queued Sonarr key', edit(original, { ...typed, sonarr_api_key: 'test' }), own, original],
+    ['a queued Radarr key', edit(original, { ...typed, radarr_api_key: 'test' }), own, original],
+    ['a queued TMDB key', edit(original, { ...typed, tmdb_api_key: 'test' }), own, original],
+    ['a queued Downloader key', edit(original, { ...typed, downloader_api_key: 'test' }), own, original],
     ['retry after failure before leaving', trial, null, original],
     ['retry after failure while leaving', trial, null, original],
     ['retry on the open form', trial, null, original],

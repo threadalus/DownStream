@@ -610,6 +610,7 @@ def expect_leave_conflict(page: Page, server, key: str, kept):
     return answer.value.request.post_data_json
 
 
+@pytest.mark.parametrize("reopen", [False, True])
 @pytest.mark.parametrize(
     "section, label, key, first, second, other",
     [
@@ -617,8 +618,8 @@ def expect_leave_conflict(page: Page, server, key: str, kept):
         ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache-2", "/srv/other"),
     ],
 )
-def test_settings_dialog_refuses_a_save_whose_response_includes_another_write(
-    downstream, tmp_path, page: Page, monkeypatch, section, label, key, first, second, other
+def test_settings_dialog_detects_a_save_whose_response_includes_another_write(
+    downstream, tmp_path, page: Page, monkeypatch, section, label, key, first, second, other, reopen
 ):
     server = visit(downstream, tmp_path, page, f"settings/{section}")
     sent = edit_again_while_saving(page, label, first, second)
@@ -651,6 +652,12 @@ def test_settings_dialog_refuses_a_save_whose_response_includes_another_write(
             resume.set()
     response = sent.request.response()
     assert response.ok and response.json()["settings"][key] == other
+    if reopen:
+        open_settings_link(page, section.title())
+        expect(page.get_by_label(label)).to_have_value(second)
+        expect(on_screen(page.get_by_role("main"), "Changed elsewhere since you typed this")).to_be_visible()
+        assert server.config()["settings"][key] == other
+        return
     followup = expect_leave_conflict(page, server, key, other)
     assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
 
@@ -735,18 +742,22 @@ def test_settings_dialog_refuses_a_followup_after_a_save_that_hid_an_api_key(dow
     assert server.config()["settings"][field] == saved["settings"][field]
 
 
+@pytest.mark.parametrize("exact", [False, True])
 @pytest.mark.parametrize("service", ["TMDB", "Sonarr", "Radarr"])
-def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path, page: Page, service):
+def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path, page: Page, service, exact):
     section = "downloads" if service == "TMDB" else "connections"
-    server = visit(downstream, tmp_path, page, f"settings/{section}", with_radarr(tmp_path))
+    config = with_radarr(tmp_path)
+    if exact and service == "TMDB":
+        config["settings"]["tmdb_api_key"] = "first-key"
+    server = visit(downstream, tmp_path, page, f"settings/{section}", config)
     field = page.get_by_label(f"{service} API Key")
     key = f"{service.lower()}_api_key"
-    if service != "Sonarr":
+    if not exact and service != "Sonarr":
         field.fill("first-key")
     if service == "TMDB":
         sent = edit_again_while_saving(page, "Minimum Free Disk (GB)", "10", "20")
     else:
-        sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", "/srv/cache-2")
+        sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache-1" if exact else "/srv/cache/", "/srv/cache-2")
     field.fill("queued-key")
     saved = finish_save_on_display(page, sent)
     assert key not in saved["settings"] and saved["settings"][f"{key}_set"]
@@ -755,6 +766,7 @@ def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path
     assert server.config()["settings"][key] == "other-key"
     followup = expect_leave_conflict(page, server, key, "other-key")
     assert followup["settings"][key] == "queued-key"
+    assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
 
 
 @pytest.mark.parametrize("failure", ["before_close", "during_prompt", "during_save"])
