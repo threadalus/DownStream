@@ -1155,7 +1155,22 @@ class FrontendBuildMissingError(RuntimeError):
     """Raised when the Vite frontend build output under downstream/web/dist is missing or incomplete."""
 
 
-_FRONTEND_BUILD_HINT = "Built frontend assets are missing at downstream/web/dist. Run: pnpm --dir frontend build"
+FRONTEND = HERE.parents[1] / "frontend"
+
+
+def _frontend_build_command() -> str:
+    if (FRONTEND / "node_modules" / ".bin" / "vite").exists():
+        return "Run: pnpm --dir frontend build"
+    return (
+        "The frontend dependencies aren't installed. "
+        "Run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend build"
+    )
+
+
+def _frontend_build_hint() -> str:
+    return f"Built frontend assets are missing at downstream/web/dist. {_frontend_build_command()}"
+
+
 _ASSET_TYPES = {
     ".js": "text/javascript",
     ".mjs": "text/javascript",
@@ -1193,7 +1208,7 @@ def _load_dist_bundle() -> tuple[dict[str, tuple[Path, str]], str]:
     index_path = dist_dir / "index.html"
     manifest_path = dist_dir / "manifest.json"
     if not index_path.is_file() or not manifest_path.is_file():
-        raise FrontendBuildMissingError(_FRONTEND_BUILD_HINT)
+        raise FrontendBuildMissingError(_frontend_build_hint())
     stamp = (file_stamp(index_path), file_stamp(manifest_path))
     cached = page_cache
     if stamp != cached[0]:
@@ -1201,10 +1216,10 @@ def _load_dist_bundle() -> tuple[dict[str, tuple[Path, str]], str]:
             manifest = json.loads(manifest_path.read_text(encoding="utf8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise FrontendBuildMissingError(
-                f"Built frontend manifest at {manifest_path} is unreadable ({exc}). Run: pnpm --dir frontend build"
+                f"Built frontend manifest at {manifest_path} is unreadable ({exc}). {_frontend_build_command()}"
             ) from exc
         if not isinstance(manifest, dict) or not manifest:
-            raise FrontendBuildMissingError(_FRONTEND_BUILD_HINT)
+            raise FrontendBuildMissingError(_frontend_build_hint())
         assets_root = (dist_dir / "assets").resolve()
         emitted_rels: set[str] = set()
         for entry in manifest.values():
@@ -1227,13 +1242,13 @@ def _load_dist_bundle() -> tuple[dict[str, tuple[Path, str]], str]:
             resolved = (dist_dir / rel).resolve()
             if resolved.parent != assets_root or not resolved.is_file():
                 raise FrontendBuildMissingError(
-                    f"Built frontend asset {rel} is missing at downstream/web/dist. Run: pnpm --dir frontend build"
+                    f"Built frontend asset {rel} is missing at downstream/web/dist. {_frontend_build_command()}"
                 )
             content_type = _ASSET_TYPES.get(resolved.suffix.lower())
             if content_type:
                 assets[f"/{rel}"] = (resolved, content_type)
         if not assets:
-            raise FrontendBuildMissingError(_FRONTEND_BUILD_HINT)
+            raise FrontendBuildMissingError(_frontend_build_hint())
         html = index_path.read_text(encoding="utf8")
         cached = (stamp, assets, html)
         page_cache = cached

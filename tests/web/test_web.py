@@ -6950,7 +6950,14 @@ def test_the_page_style_and_scripts_are_served_like_the_page(tmp_path, monkeypat
     assert got["/js/app.js"][0] in (401, 404)
 
 
-def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("deps_installed", "command"),
+    [
+        (True, "Run: pnpm --dir frontend build"),
+        (False, "Run: pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend build"),
+    ],
+)
+def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch, deps_installed, command):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
     import downstream.web.sync
     import downstream.web.web
@@ -6958,9 +6965,17 @@ def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypat
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
     monkeypatch.setattr(web, "HERE", tmp_path)
+    monkeypatch.setattr(web, "FRONTEND", tmp_path / "frontend")
     monkeypatch.setattr(web, "page_cache", ((), {}, ""))
-    with pytest.raises(web.FrontendBuildMissingError, match=r"pnpm --dir frontend build"):
+    if deps_installed:
+        vite = tmp_path / "frontend" / "node_modules" / ".bin" / "vite"
+        vite.parent.mkdir(parents=True)
+        vite.touch()
+    with pytest.raises(web.FrontendBuildMissingError) as caught:
         web.build_app()
+    assert str(caught.value).startswith("Built frontend assets are missing at downstream/web/dist.")
+    assert str(caught.value).endswith(command)
+    assert ("aren't installed" in str(caught.value)) is not deps_installed
 
 
 def test_the_service_worker_is_served_before_login(tmp_path, monkeypatch):
