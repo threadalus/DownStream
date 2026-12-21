@@ -431,6 +431,58 @@ def test_failed_queue_failure_write_preserves_the_active_attempts_staging(adopte
     assert _contents(stage) == {name: f"new {name}" for name in FILES}
 
 
+def test_a_failed_repair_cannot_complete_another_download(adopted, monkeypatch):
+    sync, job, stage, out, _ = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    store.complete_child(job.id, job.children[0].id)
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+
+    def submit(run, request, child, target, **kwargs):
+        fresh = stage.with_name(run.id)
+        fresh.mkdir()
+        (fresh / FILES[0]).write_text("other")
+        outcome, run.card["output_files"] = _publish(sync, run, fresh, target)
+        return outcome, "", ""
+
+    other = store.get_job(store.admit(job.request).job_id)
+    monkeypatch.setattr(sync, "_submit_direct", submit)
+    _fail_journal_sync(sync, monkeypatch, stage)
+    sync.run_direct_child(other, other.children[0])
+
+    assert store.get_job(other.id).state == "failed"
+    (card,) = sync.runs_for_batches([other.id], coordinator=coord)
+    assert "could not recover movie.mkv from an earlier download" in card["cause"]
+    assert not card.get("output_files")
+    assert sync._publish_journal_path(stage, coord).exists()
+    assert (out / FILES[0]).read_text() == "new movie.mkv"
+
+
+def test_invalid_journal_fails_the_resumed_child_without_pausing_the_batch(adopted, monkeypatch):
+    sync, job, stage, out, marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    entries = json.loads(journal.read_text())
+    del entries[0]["ino"]
+    journal.write_text(json.dumps(entries))
+    before = _contents(out), _contents(stage), journal.read_bytes()
+
+    sync.run_direct_child(job, job.children[0])
+
+    assert sync.job_store().get_job(job.id).children[0].state == "failed"
+    assert "Invalid publish journal" in sync.list_run_cards()[0]["cause"]
+    assert (_contents(out), _contents(stage), journal.read_bytes()) == before
+    assert marker.exists()
+
+
 def test_occupied_destination_keeps_the_journal_and_the_backup(env, monkeypatch):
     sync, run, stage, out = env
     real_move = sync._move_with_exdev_fallback
@@ -674,6 +726,25 @@ def test_restarted_live_attempt_reserves_its_absent_numbered_destination(env, mo
         assert not (out / numbered).exists()
         assert sync._discard_staging(stage, run.coordinator)
         assert (out / numbered).read_text() == "original"
+    finally:
+        other.finish("failed")
+
+
+def test_an_inactive_numbered_publish_is_settled_before_the_next_keep_both(env):
+    sync, run, stage, out = env
+    _, run.card["output_files"] = _publish(sync, run, stage, out, "keep_both")
+    run.finish("downloaded")
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    assert journal.exists()
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other")
+    try:
+        assert _publish(sync, other, fresh, out, "keep_both") == ("downloaded", [str(out / "movie (2).mkv")])
+        assert (out / "movie (1).mkv").read_text() == "new movie.mkv"
+        assert (out / "movie (2).mkv").read_text() == "other"
+        assert not journal.exists() and not stage.exists()
     finally:
         other.finish("failed")
 

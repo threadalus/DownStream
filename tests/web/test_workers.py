@@ -1744,6 +1744,12 @@ def test_restart_after_direct_publish(tmp_path, monkeypatch, remote, cut):
         assert video.read_bytes() == b"new"
         if cut == "missing_sidecar":
             assert card["outcome"] == "failed" and store.get_job(batch).state == "failed"
+            assert starts[0].is_dir()
+            journal = sync._publish_journal_path(starts[0], sync.COORDINATOR)
+            assert {entry["dst"] for entry in json.loads(journal.read_text()) if entry["done"]} == {
+                str(video),
+                str(subtitle),
+            }
             return
         assert store.get_job(batch).state == "completed", card["cause"]
         assert card["outcome"] == "downloaded"
