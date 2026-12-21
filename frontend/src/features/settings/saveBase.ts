@@ -42,18 +42,18 @@ function onlyOurChanges({ sent, saved }: SettingsSaveResult, unit: Unit): boolea
       sameValue({ ...base.settings, ...sent.fields }, saved.settings);
   }
   const routes = computeWorkerRoutes(sent.routes, base);
-  const expected = { ...base.service_defaults };
+  const expected = new Map(Object.entries(base.service_defaults ?? {}));
   for (const [tag, route] of Object.entries(routes)) {
     if (
       !route.worker && !route.ladder &&
       !Object.keys(route.options ?? {}).length && !Object.keys(route.service_options ?? {}).length
     ) {
-      delete expected[tag];
+      expected.delete(tag);
     } else {
-      expected[tag] = { options: {}, service_options: {}, ...route };
+      expected.set(tag, { options: {}, service_options: {}, ...route });
     }
   }
-  return Object.keys(routes).length > 0 && sameValue(expected, saved.service_defaults);
+  return Object.keys(routes).length > 0 && sameValue(Object.fromEntries(expected), saved.service_defaults);
 }
 
 function observed(draft: SettingsDraft, key: string): SettingsConfig {
