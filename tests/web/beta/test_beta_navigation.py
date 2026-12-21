@@ -12,6 +12,7 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 import downstream.web.sync as web_sync
 from beta_harness import (
+    series_action,
     FILM,
     PASSWORD,
     SETTLED,
@@ -913,15 +914,17 @@ def expect_first_episode_in_view(screen: Page, offset: int) -> None:
     assert focused.evaluate("""el => {
         const links = [...document.querySelectorAll("[data-ep-link]")];
         const above = links[links.indexOf(el) - 1].getBoundingClientRect();
-        return above.top < el.closest(".scroll").getBoundingClientRect().top;
+        const toolbar = document.querySelector('[role="toolbar"][aria-label="Episode selection"]');
+        const edge = toolbar.getBoundingClientRect().bottom;
+        return above.top < edge && el.getBoundingClientRect().top >= edge;
     }""")  # the first one in view
 
 
 def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream, tmp_path, screen, monkeypatch):
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
-    check = screen.get_by_role("button", name="Check for Upgrades")
-    expect(check).to_be_visible()
+    expect(series_action(screen, "Check for Upgrades")).to_be_visible()
+    screen.keyboard.press("Escape")
     # A click during the transition can scroll episode 15 to the bottom, leaving even episode 1 fully visible.
     screen.wait_for_function(SETTLED)
     offset = open_episode(screen, held)
@@ -936,7 +939,7 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
 
     until(screen, lambda: upgrades and services)
     upgrades.pop().continue_()
-    expect(check).to_be_visible()
+    expect(screen.locator("[data-upcheck]")).to_be_attached()
     redrawn(screen)
     expect_first_episode_in_view(screen, offset)
 
@@ -944,6 +947,7 @@ def test_back_to_an_episode_that_is_gone_keeps_the_place_and_a_focus(downstream,
     expect(screen.get_by_role("button", name="Refresh Stan")).to_be_enabled()
     redrawn(screen)
     expect_first_episode_in_view(screen, offset)
+    expect(series_action(screen, "Check for Upgrades")).to_be_visible()
 
 
 @pytest.mark.parametrize("both_visits", [False, True], ids=["new-services", "same-services"])
@@ -971,7 +975,8 @@ def test_back_to_a_deleted_early_episode_keeps_the_first_link_in_view(
     services.pop().fulfill(json={"services": listings if both_visits else []})
     if both_visits:
         expect(refresh).to_be_enabled()
-    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible()
+    expect(series_action(screen, "Check for Upgrades")).to_be_visible()
+    screen.keyboard.press("Escape")
     screen.wait_for_function(SETTLED)
     offset = open_episode(screen, held, 2)
     back_to_harbor_lights(screen, held)
@@ -1010,7 +1015,8 @@ def test_late_services_keep_the_returned_episode_in_view_until_you_move_on(
         screen.add_init_script(WIRE)
     held = harbor(downstream, tmp_path, screen, monkeypatch)
     open_harbor_lights(screen, held)
-    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible()
+    expect(series_action(screen, "Check for Upgrades")).to_be_visible()
+    screen.keyboard.press("Escape")
     screen.wait_for_function(SETTLED)
     open_episode(screen, held)
     services = hold(screen, r"/api/series/900001/availability\?cached=1")

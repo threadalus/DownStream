@@ -193,7 +193,7 @@ def test_increased_contrast_on_navigation_focus_and_sheet(downstream, tmp_path, 
     server = downstream(configured(tmp_path))
     server.log_in(screen)
     screen.goto(f"{server.url}/#/series/900001")
-    settings = screen.get_by_role("button", name="Series Settings")
+    settings = screen.get_by_role("button", name="Series actions")
     expect(settings).to_be_visible()
     display(screen, scheme, more=True, reduce=reduce)
     nav = screen.get_by_role("navigation", name="DownStream")
@@ -213,6 +213,7 @@ def test_increased_contrast_on_navigation_focus_and_sheet(downstream, tmp_path, 
     assert focus["width"] >= 3 and contrast(focus["outline"], bg) >= 3
 
     settings.click()
+    screen.get_by_role("button", name="Series Settings").click()
     sheet = screen.get_by_role("dialog")
     expect(sheet).to_be_visible()
     screen.wait_for_function(SETTLED)

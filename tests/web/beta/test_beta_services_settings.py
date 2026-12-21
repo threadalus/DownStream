@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
+    series_action,
     API_KEY,
     HEADERS,
     PASSWORD,
@@ -663,18 +664,25 @@ def test_series_settings_show_the_saved_time_once_settings_was_visited(downstrea
     server = visit(downstream, tmp_path, page, "settings/connections")
     expect(page.get_by_role("region", name="Downloader").get_by_label("Cache Folder")).to_be_visible()
     page.evaluate("location.hash = '#/series/900001'")
-    page.get_by_role("button", name="Series Settings").click()
-    sheet = page.get_by_role("dialog")
-    sheet.get_by_text("Release Schedule", exact=True).click()
-    sheet.get_by_label("Release Time", exact=True).fill("23:30")
+    services = page.get_by_role("region", name="Available Services")
+    expect(services).to_contain_text("Not Checked Yet")
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
+    schedule = sheet.get_by_text("Release Schedule", exact=True)
+    release_time = sheet.get_by_label("Release Time", exact=True)
+    schedule.click()
+    release_time.fill("23:30")
     page.evaluate(DRAWN_BEFORE)
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).to_have_count(0)
+    expect(services).to_contain_text("Season 1 · 1080p")
     expect(page.locator("main[data-before]")).to_be_visible()
     assert server.config()["series"][900001]["release_time"] == "23:30"
-    page.get_by_role("button", name="Series Settings").click()
-    sheet.get_by_text("Release Schedule", exact=True).click()
-    expect(sheet.get_by_label("Release Time", exact=True)).to_have_value("23:30")
+    series_action(page, "Series Settings").click()
+    schedule.click()
+    expect(release_time).to_have_value("23:30")
+    page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
 
 
 def test_back_to_settings_before_the_next_screen_is_drawn_draws_settings_again(downstream, tmp_path, page: Page):
@@ -1668,7 +1676,7 @@ def test_download_options_explicit_empty_controls_and_legacy_blank_strings(downs
 
     # Per-series Settings sheet also supports explicit clear and round-trips cleanly.
     page.goto(f"{server.url}/#/series/900001")
-    page.get_by_role("button", name="Series Settings", exact=True).click()
+    series_action(page, "Series Settings").click()
     sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
     sheet.get_by_text("Download Options", exact=True).click()
     expect(sheet.get_by_label("Audio Codec Priority value")).to_have_attribute(
@@ -1679,7 +1687,7 @@ def test_download_options_explicit_empty_controls_and_legacy_blank_strings(downs
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).to_be_hidden()
     wait_until(lambda: server.config()["series"][900001]["options"].get("--range-priority") == {"clear": True})
-    page.get_by_role("button", name="Series Settings", exact=True).click()
+    series_action(page, "Series Settings").click()
     sheet.get_by_text("Download Options", exact=True).click()
     expect(sheet.get_by_label("Range Priority", exact=True)).to_have_value("clear")
     expect(sheet.get_by_label("Download Options (--flag value)")).to_have_value("")

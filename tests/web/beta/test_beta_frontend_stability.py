@@ -466,6 +466,7 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
         )[1],
     )
     page.goto(f"{server.url}/#/series/900001")
+    page.get_by_role("button", name="Series actions").click()
     expect(page.get_by_role("button", name="Series Settings")).to_be_visible()
     page.get_by_role("button", name="Series Settings").click()
     _until_route(page, lambda: len(held_rel) == 1)

@@ -306,6 +306,10 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
     for i, (tag, name) in enumerate((("ATVP", "Apple TV+"), ("DSNP", "Disney+"))):
         expect(rows.nth(i).get_by_role("img", name=name)).to_be_visible()
         expect(rows.nth(i).locator(f'img[alt="{name}"]')).to_have_attribute("src", f"/services/{tag}.png")
+    tracks = rows.nth(0).get_by_text("Audio & subtitles")
+    expect(rows.nth(0).get_by_text("Audio: English", exact=False)).to_be_hidden()
+    tracks.click()
+    expect(rows.nth(0).get_by_text("Audio: English", exact=False)).to_be_visible()
     expect(rows.nth(0)).to_contain_text(
         re.compile(r"Apple TV\+.*2160p H\.265 Dolby Vision · 15\.2 Mbps.*Audio: English, French")
     )
@@ -315,8 +319,8 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
     expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
     again = found.get_by_role("button", name="Check Again")
     expect(again).to_be_enabled()
-    expect(again).to_have_text("")
-    expect(again.locator('use[href="#i-search"]')).to_be_visible()
+    expect(again).to_have_text("Check Again")
+    expect(again.locator('use[href="#i-retry"]')).to_be_visible()
 
     held = []
     screen.route(f"**/movies/{FILM['tmdbId']}/search", lambda route: held.append(route), times=1)
@@ -341,16 +345,41 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
         found.locator(".fnote").first.bounding_box()["y"]
         > found.locator(".panel24").bounding_box()["y"] + found.locator(".panel24").bounding_box()["height"]
     )
-    assert (
-        screen.locator("[data-setup] .stack").bounding_box()["y"]
-        > screen.locator("[data-setup] .group").bounding_box()["y"]
-        + screen.locator("[data-setup] .group").bounding_box()["height"]
-    )
+    prefs = screen.get_by_role("group", name="Preferences")
+    quality = prefs.get_by_role("combobox", name="Quality").bounding_box()
+    save = prefs.get_by_role("button", name="Save").bounding_box()
+    assert save["x"] > quality["x"] + quality["width"]
+    assert save["y"] + save["height"] / 2 == pytest.approx(quality["y"] + quality["height"] / 2, abs=1)
 
     screen.goto(f"{server.url}/#/movies")
     tile = screen.get_by_role("main").locator('.lib-tile[data-item-key="700001"]')
     expect(tile.get_by_role("img", name="Apple TV+")).to_be_visible()
     expect(tile.get_by_role("img", name="Disney+")).to_be_visible()
+
+
+def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream, tmp_path, screen):
+    server = shelf(downstream, tmp_path, screen)
+    movie_page(server, screen)
+    found = search_services(screen)
+    expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
+
+    state = screen.request.get(f"{server.url}/api/state").json()
+    state["authentication"]["ATVP"] = {"needs_user_action": True}
+    screen.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
+    screen.reload()
+
+    sign_in = screen.get_by_role("button", name="Sign in to Apple TV+")
+    expect(sign_in).to_be_enabled()
+    offer = found.get_by_role("listitem").filter(has=sign_in)
+    tracks = offer.get_by_text("Audio & subtitles")
+    expect(tracks).to_be_visible()
+    tracks.click()
+    expect(offer.get_by_text("Audio: English, French · Subtitles: English")).to_be_visible()
+    expect(offer.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)
+    expect(found.get_by_role("button", name="Download from Disney+")).to_be_enabled()
+    sign_in.click()
+    expect(screen).to_have_url(re.compile(r"#/services\b"))
+    assert not server.downloader.jobs
 
 
 @pytest.mark.parametrize(("both", "catalog"), [(False, "itunes"), (True, "itunes"), (True, "subscription")])
@@ -453,6 +482,7 @@ def test_a_movie_found_nowhere_says_so_with_the_services_that_failed(downstream,
     expect(found).to_contain_text("Disney+")
     expect(found).to_contain_text("Login refused")
     expect(found.get_by_role("button", name="Sign in to Disney+")).to_be_visible()
+    expect(found.get_by_text("Audio & subtitles")).to_have_count(0)
     assert "hunter2" not in screen.content()
     expect(found.get_by_role("button", name="Check Again")).to_be_enabled()
     expect(found.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)

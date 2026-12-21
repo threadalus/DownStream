@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from beta_harness import (
+    series_action,
     edit_listing,
     searchable_services,
     API_KEY,
@@ -234,7 +235,7 @@ def test_3_series_set_up_and_stop_managing(downstream, tmp_path, screen):
     assert_accessible(screen)
 
     before = managed()
-    screen.get_by_role("button", name="Stop Managing", exact=True).click()
+    series_action(screen, "Stop Managing").click()
     screen.get_by_role("alertdialog").get_by_role("button", name="Stop Managing").click()
     expect(screen.get_by_role("button", name="Start Managing")).to_be_visible()
     assert managed() == {**before, "managed": False}
@@ -244,7 +245,7 @@ def test_3_series_set_up_and_stop_managing(downstream, tmp_path, screen):
     expect(series_link).to_be_visible()
     series_link.click()
     screen.get_by_role("button", name="Start Managing").click()
-    expect(screen.get_by_role("button", name="Stop Managing")).to_be_visible()
+    expect(series_action(screen, "Stop Managing")).to_be_visible()
     assert managed() == before
 
 

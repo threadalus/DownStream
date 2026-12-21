@@ -1,3 +1,6 @@
+import { RiMoreFill, RiDownloadLine } from '@remixicon/react';
+import { Button } from '../../ui/journeys/Board';
+import '../../styles/title-details.css';
 import { MonitorButton } from '../../ui/journeys/MonitorButton';
 import { TrackReview, episodeTrackOptions, type Tracks } from '../../ui/journeys/TrackReview';
 import {
@@ -172,6 +175,7 @@ export function SeriesOverviewView({
 
   const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const actionsRef = useRef<HTMLDialogElement | null>(null);
   const batchDialogRef = useRef<HTMLDialogElement | null>(null);
   const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
   const pickerTriggerRef = useRef<HTMLElement | null>(null);
@@ -435,9 +439,13 @@ export function SeriesOverviewView({
     const restore = () => {
       container.scrollTop = returnAnchor.scrollTop;
       const view = container.getBoundingClientRect();
+      // The pinned controls cover the first rows when returning partway down a season.
+      const nav = root.querySelector('.detail-nav');
+      const batch = root.querySelector('.batch-bar');
+      const top = view.top + (nav?.clientHeight ?? 0) + (batch?.clientHeight ?? 0);
       const distanceToView = (link: HTMLElement) => {
         const box = link.getBoundingClientRect();
-        return Math.max(0, view.top - box.top, box.bottom - view.bottom);
+        return Math.max(0, top - box.top, box.bottom - view.bottom);
       };
       const saved = root.querySelector<HTMLElement>(selector);
       const links = saved ? [saved] : [...root.querySelectorAll<HTMLElement>('[data-ep-link]')];
@@ -649,6 +657,17 @@ export function SeriesOverviewView({
       });
     }
   }, []);
+
+  useLayoutEffect(() => {
+    const dialog = actionsRef.current;
+    if (!dialog) return;
+    const restoreAnnouncer = () => { unseatFrom(dialog); };
+    dialog.addEventListener('close', restoreAnnouncer);
+    return () => {
+      dialog.removeEventListener('close', restoreAnnouncer);
+      restoreAnnouncer();
+    };
+  }, [managed]);
 
   useLayoutEffect(() => {
     const dialog = batchDialogRef.current;
@@ -938,80 +957,25 @@ export function SeriesOverviewView({
     .join(' · ');
 
   const scan = upgradesAll?.scan;
-  const upgradeControl = (() => {
-    if (!managed || !u) {
-      return null;
-    }
-    if (
-      scan?.running &&
-      (scan.series === series.title || (oursCheckingUpgrades && !scan.series))
-    ) {
-      return (
-        <>
-          <span className="status">
-            <span className="spin" aria-hidden="true" />
-            {scan.stopping ? 'Stopping' : 'Checking for Upgrades'}
-          </span>
-          <button
-            className="btn sm"
-            type="button"
-            data-upstop=""
-            disabled={Boolean(scan.stopping)}
-            aria-busy={busyAction === 'upstop' ? 'true' : undefined}
-            aria-label={busyAction === 'upstop' ? 'Stopping' : undefined}
-            onClick={() => {
-              handleUpgradeAction('stop');
-            }}
-          >
-            {busyAction === 'upstop' ? <span className="spin" /> : 'Stop'}
-          </button>
-        </>
-      );
-    }
-    const count = (upgradesSeries?.items ?? []).filter(
-      (i) =>
-        i.episodeId != null &&
-        Boolean(qt.listing.episodes.get(i.episodeId)?.upgrade) &&
-        !i.running &&
-        !sentIds.has(i.episodeId) &&
-        !cardMap.has(i.episodeId),
-    ).length;
-    if (count > 0) {
-      return (
-        <a className="detail-pill good" href={`#/series/${String(series.tvdbId)}/episodes`}>
-          {plural(count, 'Upgrade', 'Upgrades')}
-        </a>
-      );
-    }
-    const neverChecked =
-      Boolean(upgradesSeries) &&
-      !upgradesSeries?.scanned &&
-      (!upgradesAll?.checked || (u.since ?? '') > upgradesAll.checked);
-    if (neverChecked && !u.skip_upgrades) {
-      return (
-        <button
-          className="btn sm"
-          type="button"
-          data-upcheck=""
-          aria-busy={busyAction === 'upcheck' ? 'true' : undefined}
-          aria-label={busyAction === 'upcheck' ? 'Checking' : undefined}
-          onClick={() => {
-            handleUpgradeAction('check');
-          }}
-        >
-          {busyAction === 'upcheck' ? <span className="spin" /> : 'Check for Upgrades'}
-        </button>
-      );
-    }
-    return null;
-  })();
+  const scanning = scan?.running &&
+    (scan.series === series.title || (oursCheckingUpgrades && !scan.series));
+  const upgradeCount = (upgradesSeries?.items ?? []).filter(
+    (i) =>
+      i.episodeId != null &&
+      Boolean(qt.listing.episodes.get(i.episodeId)?.upgrade) &&
+      !i.running &&
+      !sentIds.has(i.episodeId) &&
+      !cardMap.has(i.episodeId),
+  ).length;
+  const canCheckUpgrades = !scanning && !upgradeCount && !u?.skip_upgrades &&
+    upgradesSeries && !upgradesSeries.scanned &&
+    (!upgradesAll?.checked || (u?.since ?? '') > upgradesAll.checked);
 
   const sonarrUrl = sonarrPageUrl(state, series);
   const quickPickerDisk = quickPicker ? formatDiskPills(quickPicker.episode.file) : null;
 
-
   return (
-    <div ref={rootRef} className="detail-page">
+    <div ref={rootRef} className="board-screen title-detail">
       <div className="detail-nav">
         <a className="back" href="#/series" onClick={handleBackClick}>
           <Icon name="back" />
@@ -1019,10 +983,24 @@ export function SeriesOverviewView({
         </a>
         <MonitorButton key={series.tvdbId} url={`/api/series/${String(series.tvdbId)}/monitored`} id={series.id}
           monitored={series.monitored} refresh={() => { void refetch(); }} />
+        {managed && u && (
+          <Button
+            className="series-actions-trigger"
+            variant="ghost"
+            aria-label="Series actions"
+            aria-haspopup="dialog"
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              if (actionsRef.current) openDialog(actionsRef.current);
+            }}
+          >
+            <RiMoreFill size={20} aria-hidden />
+          </Button>
+        )}
       </div>
 
+      <DetailPoster src={series.poster} title={series.title} titleId={series.tvdbId} />
       <section className="detail-head series-head" aria-labelledby="view-h">
-        <DetailPoster src={series.poster} title={series.title} titleId={series.tvdbId} />
         <div className="detail-head-body">
           <h1 id="view-h" tabIndex={-1}>
             {series.title}
@@ -1031,7 +1009,10 @@ export function SeriesOverviewView({
           <div className="detail-pills">
             {episodes ? (
               <>
-                <span className="detail-pill">{`${String(summaryCounts.onDisk)} on disk`}</span>
+                <span className="detail-pill good">
+                  <Icon name="check" />
+                  {`${String(summaryCounts.onDisk)} on disk`}
+                </span>
                 {summaryCounts.missing > 0 ? (
                   <span className="detail-pill warn">
                     {`${String(summaryCounts.missing)} missing`}
@@ -1044,38 +1025,28 @@ export function SeriesOverviewView({
                 Service listing · {probeListingText}
               </span>
             ) : null}
-            {managed && (u?.service || qt.unchecked.size || checking || qt.incomplete || qt.error) ? (
-              <button
-                className="btn sm"
-                type="button"
-                data-check=""
-                disabled={checking}
-                aria-busy={checking ? 'true' : undefined}
-                aria-label={checking ? 'Checking' : undefined}
-                onClick={() => {
-                  if (!u?.service || (!qt.checked && qt.probe && qt.unchecked.size)) {
-                    qt.check();
-                  } else {
-                    executeProbeCheck(true);
-                  }
-                }}
-              >
-                {checking ? <span className="spin" /> : 'Check Episodes'}
-              </button>
-            ) : null}
-            {upgradeControl}
-            {managed && u ? (
-              <button
-                className="btn sm"
-                type="button"
-                data-ser-settings=""
-                onClick={() => {
-                  setSettingsOpen(true);
-                }}
-              >
-                Series Settings
-              </button>
-            ) : null}
+            {managed && u && (scanning ? (
+              <>
+                <span className="status">
+                  <span className="spin" aria-hidden="true" />
+                  {scan.stopping ? 'Stopping' : 'Checking for Upgrades'}
+                </span>
+                <Button
+                  variant="secondary"
+                  data-upstop=""
+                  disabled={Boolean(scan.stopping)}
+                  aria-busy={busyAction === 'upstop' || undefined}
+                  aria-label={busyAction === 'upstop' ? 'Stopping' : undefined}
+                  onClick={() => { handleUpgradeAction('stop'); }}
+                >
+                  {busyAction === 'upstop' ? <span className="spin" /> : 'Stop'}
+                </Button>
+              </>
+            ) : upgradeCount > 0 && (
+              <a className="detail-pill good" href={`#/series/${String(series.tvdbId)}/episodes`}>
+                {plural(upgradeCount, 'Upgrade', 'Upgrades')}
+              </a>
+            ))}
           </div>
           {qt.probeError && !checking && (
             <p className="fnote bad" role="alert">
@@ -1089,264 +1060,304 @@ export function SeriesOverviewView({
         </div>
       </section>
 
-      {health ? (
-        <div className="group d24-mb-14">
-          <div className="banner">
-            <Glyph tone="bad" large icon="bang" />
-            <div>
-              <div className="t">{`Last ${String(health.failing)} Downloads Failed`}</div>
-              <div className="s">{health.cause ?? ''}</div>
-            </div>
-            {managed && allIdleMissingIds.length > 0 ? (
-              <button
-                className="btn sm primary"
-                type="button"
-                data-retry-all=""
-                disabled={busyAction === 'retry'}
-                aria-busy={busyAction === 'retry' ? 'true' : undefined}
-                aria-label={busyAction === 'retry' ? 'Retrying' : undefined}
-                onClick={() => {
-                  void executeDownloadBatches(
-                    [[allIdleMissingIds, { retry: true }]],
-                    'retry',
-                  );
-                }}
-              >
-                {busyAction === 'retry' ? <span className="spin" /> : 'Retry'}
-              </button>
-            ) : (
-              <span />
-            )}
-          </div>
-        </div>
-      ) : null}
-
-      {isUnmonitored ? (
-        <div className="group d24-mb-14">
-          <div className="banner">
-            <Glyph tone="neutral" large icon="pause" />
-            <div>
-              <div className="t">Not Monitored in Sonarr</div>
-              <div className="s">
-                No episode of it downloads by itself until Sonarr monitors it.
+      <div className="detail-content">
+        {health ? (
+          <div className="group d24-mb-14">
+            <div className="banner">
+              <Glyph tone="bad" large icon="bang" />
+              <div>
+                <div className="t">{`Last ${String(health.failing)} Downloads Failed`}</div>
+                <div className="s">{health.cause ?? ''}</div>
               </div>
-            </div>
-            {sonarrUrl ? (
-              <a className="btn sm" href={sonarrUrl} target="_blank" rel="noreferrer">
-                Open in Sonarr
-              </a>
-            ) : (
-              <span />
-            )}
-          </div>
-        </div>
-      ) : null}
-
-      <AvailableServices
-        state={state}
-        series={series}
-        config={u}
-        tracker={qt}
-        focusServices={focusServices}
-        onSaved={onConfigUpdated}
-        onSavedForRecheck={onSavedForRecheck}
-      />
-
-      {inlineError ? (
-        <p className="fnote bad d24-mb-12" role="alert">
-          <Icon name="alert" />
-          {inlineError}
-          <button type="button" className="btn sm" onClick={() => {
-            setInlineError('');
-            fetchEpisodes(true);
-            void loadUpgrades();
-          }}>Review again</button>
-        </p>
-      ) : null}
-
-      <section id="episodes" aria-label="Episodes">
-        {episodesError ? (
-          <div className="group">
-            <div className="inline-err">
-              <Icon name="alert" />
-              <span>{episodesError}</span>
-            </div>
-            <button
-              className="cell go"
-              type="button"
-              onClick={() => {
-                if (returnAnchor && peekReturnAnchor(routeKey) === returnAnchor) {
-                  movedOnRef.current = false;
-                }
-                setEpisodesError('');
-                fetchEpisodes();
-              }}
-            >
-              Try Again
-            </button>
-          </div>
-        ) : !episodes ? (
-          <Skeleton rows={4} />
-        ) : seasonNums.length === 0 ? (
-          <p className="quiet">No Episodes in Sonarr</p>
-        ) : (
-          <>
-            <div className="season-tabs" role="group" aria-label="Seasons">
-              {seasonNums.map((sn) => (
+              {managed && allIdleMissingIds.length > 0 ? (
                 <button
-                  key={sn}
-                  className="season-tab"
+                  className="btn sm primary"
                   type="button"
-                  data-season-tab={sn}
-                  aria-pressed={activeSeason === sn}
+                  data-retry-all=""
+                  disabled={busyAction === 'retry'}
+                  aria-busy={busyAction === 'retry' ? 'true' : undefined}
+                  aria-label={busyAction === 'retry' ? 'Retrying' : undefined}
                   onClick={() => {
-                    setSelectedSeason(sn);
+                    void executeDownloadBatches(
+                      [[allIdleMissingIds, { retry: true }]],
+                      'retry',
+                    );
                   }}
                 >
-                  {sn > 0 ? `Season ${String(sn)}` : 'Specials'}
+                  {busyAction === 'retry' ? <span className="spin" /> : 'Retry'}
                 </button>
-              ))}
-              {managed && activeSeason !== null && (
-                <SeasonQuality tracker={qt} season={activeSeason} checking={checking} svc={svc} />
+              ) : (
+                <span />
               )}
             </div>
+          </div>
+        ) : null}
 
-            {managed ? (
-              <div className="batch-bar" role="toolbar" aria-label="Episode selection">
-                <button
-                  className="batch-btn"
-                  type="button"
-                  data-batch-missing=""
-                  aria-pressed={allSeasonMissingSelected}
-                  disabled={seasonMissingIds.length === 0}
-                  onClick={() => {
-                    toggleGroupSelection(seasonMissingIds);
-                  }}
-                >
-                  {`Missing (${String(seasonMissingIds.length)})`}
-                </button>
-                <button
-                  className="batch-btn"
-                  type="button"
-                  data-batch-upgrades=""
-                  aria-pressed={allSeasonUpgradesSelected}
-                  disabled={seasonUpgradeIds.length === 0}
-                  onClick={() => {
-                    toggleGroupSelection(seasonUpgradeIds);
-                  }}
-                >
-                  {`Upgrades (${String(seasonUpgradeIds.length)})`}
-                </button>
-                <button
-                  className="batch-btn"
-                  type="button"
-                  data-batch-all-seasons=""
-                  onClick={() => {
-                    setBatchModal('all-seasons');
-                  }}
-                >
-                  All seasons
-                </button>
-                <button
-                  className="batch-review"
-                  type="button"
-                  data-batch-review=""
-                  disabled={activeSelected.size === 0 || busyAction === 'batch'}
-                  aria-busy={busyAction === 'batch' ? 'true' : undefined}
-                  onClick={() => {
-                    setBatchModal('review');
-                  }}
-                >
-                  {busyAction === 'batch'
-                    ? 'Starting…'
-                    : `Review (${String(activeSelected.size)})`}
-                </button>
+        {isUnmonitored ? (
+          <div className="group d24-mb-14">
+            <div className="banner">
+              <Glyph tone="neutral" large icon="pause" />
+              <div>
+                <div className="t">Not Monitored in Sonarr</div>
+                <div className="s">
+                  No episode of it downloads by itself until Sonarr monitors it.
+                </div>
               </div>
-            ) : null}
+              {sonarrUrl ? (
+                <a className="btn sm" href={sonarrUrl} target="_blank" rel="noreferrer">
+                  Open in Sonarr
+                </a>
+              ) : (
+                <span />
+              )}
+            </div>
+          </div>
+        ) : null}
 
-            <div className="ep-card" role="list">
-              {activeEpisodes.map((ep) => {
-                const st = epStatusMap.get(ep.id);
-                const checked = activeSelected.has(ep.id);
-                const epDisk = formatDiskPills(ep.file);
-                const epRel = release(epAtMs(ep));
-                const canPick = managed && st?.selectable;
+        <AvailableServices
+          state={state}
+          series={series}
+          config={u}
+          tracker={qt}
+          actionsRef={actionsRef}
+          actions={
+            <>
+              {u?.service || qt.unchecked.size || checking || qt.incomplete || qt.error ? (
+                <Button
+                  variant="ghost"
+                  data-check=""
+                  disabled={checking}
+                  aria-busy={checking || undefined}
+                  aria-label={checking ? 'Checking' : undefined}
+                  onClick={() => {
+                    if (!u?.service || (!qt.checked && qt.probe && qt.unchecked.size)) {
+                      qt.check();
+                    } else {
+                      executeProbeCheck(true);
+                    }
+                  }}
+                >
+                  {checking ? <span className="spin" /> : 'Check Episodes'}
+                </Button>
+              ) : null}
+              {canCheckUpgrades && (
+                <Button
+                  variant="ghost"
+                  data-upcheck=""
+                  aria-busy={busyAction === 'upcheck' || undefined}
+                  aria-label={busyAction === 'upcheck' ? 'Checking' : undefined}
+                  onClick={() => { handleUpgradeAction('check'); }}
+                >
+                  {busyAction === 'upcheck' ? <span className="spin" /> : 'Check for Upgrades'}
+                </Button>
+              )}
+              <Button variant="ghost" data-ser-settings="" onClick={() => { setSettingsOpen(true); }}>
+                Series Settings
+              </Button>
+            </>
+          }
+          focusServices={focusServices}
+          onSaved={onConfigUpdated}
+          onSavedForRecheck={onSavedForRecheck}
+        />
 
-                return (
-                  <div
-                    key={ep.id}
-                    className={`ep-row${checked ? ' checked' : ''}${st?.kind === 'unaired' ? ' unaired' : ''}`}
-                    role="listitem"
-                    data-episode-row={ep.id}
+        {inlineError ? (
+          <p className="fnote bad d24-mb-12" role="alert">
+            <Icon name="alert" />
+            {inlineError}
+            <button type="button" className="btn sm" onClick={() => {
+              setInlineError('');
+              fetchEpisodes(true);
+              void loadUpgrades();
+            }}>Review again</button>
+          </p>
+        ) : null}
+
+        <section id="episodes" aria-label="Episodes">
+          {episodesError ? (
+            <div className="group">
+              <div className="inline-err">
+                <Icon name="alert" />
+                <span>{episodesError}</span>
+              </div>
+              <button
+                className="cell go"
+                type="button"
+                onClick={() => {
+                  if (returnAnchor && peekReturnAnchor(routeKey) === returnAnchor) {
+                    movedOnRef.current = false;
+                  }
+                  setEpisodesError('');
+                  fetchEpisodes();
+                }}
+              >
+                Try Again
+              </button>
+            </div>
+          ) : !episodes ? (
+            <Skeleton rows={4} />
+          ) : seasonNums.length === 0 ? (
+            <p className="quiet">No Episodes in Sonarr</p>
+          ) : (
+            <>
+              <div className="season-tabs" role="group" aria-label="Seasons">
+                {seasonNums.map((sn) => (
+                  <Button
+                    key={sn}
+                    className="season-tab"
+                    variant="secondary"
+                    data-season-tab={sn}
+                    aria-pressed={activeSeason === sn}
+                    onClick={() => {
+                      setSelectedSeason(sn);
+                    }}
                   >
-                    {managed ? (
-                      <span className="ep-mark">
-                        {st?.selectable ? (
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${code(ep)} ${ep.title}`}
-                            checked={checked}
-                            onChange={() => {
-                              toggleEpisodeSelection(ep.id);
-                            }}
-                          />
-                        ) : null}
-                      </span>
-                    ) : null}
+                    {sn > 0 ? `Season ${String(sn)}` : 'Specials'}
+                  </Button>
+                ))}
+                {managed && activeSeason !== null && (
+                  <SeasonQuality tracker={qt} season={activeSeason} checking={checking} svc={svc} />
+                )}
+                <span className="season-count">{plural(activeEpisodes.length, 'episode', 'episodes')}</span>
+              </div>
 
-                    <a
-                      className="ep-name"
-                      href={`#/series/${String(series.tvdbId)}/episodes/${String(ep.id)}`}
-                      data-ep-link={ep.id}
-                      onClick={(event) => {
-                        handleOpenEpisode(event, ep);
-                      }}
+              {managed ? (
+                <div className="batch-bar" role="toolbar" aria-label="Episode selection">
+                  <Button
+                    variant="secondary"
+                    data-batch-missing=""
+                    aria-pressed={allSeasonMissingSelected}
+                    disabled={seasonMissingIds.length === 0}
+                    onClick={() => {
+                      toggleGroupSelection(seasonMissingIds);
+                    }}
+                  >
+                    {`Missing (${String(seasonMissingIds.length)})`}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    data-batch-upgrades=""
+                    aria-pressed={allSeasonUpgradesSelected}
+                    disabled={seasonUpgradeIds.length === 0}
+                    onClick={() => {
+                      toggleGroupSelection(seasonUpgradeIds);
+                    }}
+                  >
+                    {`Upgrades (${String(seasonUpgradeIds.length)})`}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    data-batch-all-seasons=""
+                    onClick={() => {
+                      setBatchModal('all-seasons');
+                    }}
+                  >
+                    All seasons
+                  </Button>
+                  <Button
+                    variant="primary"
+                    data-batch-review=""
+                    disabled={activeSelected.size === 0 || busyAction === 'batch'}
+                    aria-busy={busyAction === 'batch' ? 'true' : undefined}
+                    onClick={() => {
+                      setBatchModal('review');
+                    }}
+                  >
+                    {busyAction === 'batch'
+                      ? 'Starting…'
+                      : `Review (${String(activeSelected.size)})`}
+                  </Button>
+                </div>
+              ) : null}
+
+              <div className="board-card episode-list" role="list">
+                {activeEpisodes.map((ep) => {
+                  const episodeCode = code(ep);
+                  const st = epStatusMap.get(ep.id);
+                  const checked = activeSelected.has(ep.id);
+                  const epDisk = formatDiskPills(ep.file);
+                  const epRel = release(epAtMs(ep));
+                  const canPick = managed && st?.selectable;
+
+                  return (
+                    <div
+                      key={ep.id}
+                      className={`ep-row${checked ? ' checked' : ''}${st?.kind === 'unaired' ? ' unaired' : ''}`}
+                      role="listitem"
+                      data-episode-row={ep.id}
                     >
-                      <span className="ep-num">{code(ep)}</span>
-                      <span className="ep-name-title">{ep.title}</span>
-                    </a>
+                      {managed ? (
+                        <span className="ep-mark">
+                          {st?.selectable ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${episodeCode} ${ep.title}`}
+                              checked={checked}
+                              onChange={() => {
+                                toggleEpisodeSelection(ep.id);
+                              }}
+                            />
+                          ) : null}
+                        </span>
+                      ) : null}
 
-                    <span className="ep-state">
-                      {st?.trail ? (
-                        st.trail
-                      ) : st?.kind === 'up' && st.upgrade ? (
-                        <>
-                          <span className="good">Upgrade</span>
-                          <small>{upgradeChange(st.upgrade)}</small>
-                        </>
-                      ) : ep.hasFile ? (
-                        <>
-                          <span>{epDisk.video || 'On disk'}</span>
-                          {epDisk.audio ? <small>{epDisk.audio}</small> : null}
-                        </>
-                      ) : st?.kind === 'miss' ? (
-                        <span className="warn">Missing</span>
-                      ) : (
-                        <small>{epRel ? later(epRel) : 'TBA'}</small>
-                      )}
-                    </span>
-
-                    {canPick ? (
-                      <button
-                        className="ep-pick"
-                        type="button"
-                        data-ep-pick={ep.id}
-                        aria-label={`Download options for ${code(ep)} ${ep.title}`}
+                      <a
+                        className="ep-name"
+                        href={`#/series/${String(series.tvdbId)}/episodes/${String(ep.id)}`}
+                        data-ep-link={ep.id}
                         onClick={(event) => {
-                          pickerTriggerRef.current = event.currentTarget;
-                          setQuickPicker({ episode: ep, preview: null });
+                          handleOpenEpisode(event, ep);
                         }}
                       >
-                        <Icon name="down" />
-                      </button>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </section>
+                        <span className="ep-num">
+                          <span className="sr">{episodeCode}</span>
+                          <span aria-hidden>{episodeCode.split('E')[1]}</span>
+                        </span>
+                        <span className="ep-name-title">{ep.title}</span>
+                      </a>
+
+                      <span className="ep-state">
+                        {st?.trail ? (
+                          st.trail
+                        ) : st?.kind === 'up' && st.upgrade ? (
+                          <>
+                            <span className="good">Upgrade</span>
+                            <small>{upgradeChange(st.upgrade)}</small>
+                          </>
+                        ) : ep.hasFile ? (
+                          <>
+                            <span>{epDisk.video || 'On disk'}</span>
+                            {epDisk.audio ? <small>{epDisk.audio}</small> : null}
+                          </>
+                        ) : st?.kind === 'miss' ? (
+                          <span className="detail-pill warn">Missing</span>
+                        ) : (
+                          <small>{epRel ? later(epRel) : 'TBA'}</small>
+                        )}
+                      </span>
+
+                      {canPick ? (
+                        <Button
+                          className="ep-pick"
+                          variant="secondary"
+                          data-ep-pick={ep.id}
+                          aria-label={`Download options for ${episodeCode} ${ep.title}`}
+                          onClick={(event) => {
+                            pickerTriggerRef.current = event.currentTarget;
+                            setQuickPicker({ episode: ep, preview: null });
+                          }}
+                        >
+                          <RiDownloadLine size={18} aria-hidden />
+                        </Button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
 
       {/* Batch All-Seasons / Review Dialog */}
       <dialog

@@ -5,7 +5,7 @@ import time
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import activate, configured, on_screen
+from beta_harness import series_action, activate, configured, on_screen
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def mobile(downstream, tmp_path, page: Page):
 @pytest.fixture
 def settings(page: Page, mobile):
     page.goto(f"{mobile}/#/series/900001")
-    activate(page.get_by_role("button", name="Series Settings"))
+    activate(series_action(page, "Series Settings"))
     sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
     expect(sheet.locator(".grab")).to_be_visible()
     settle(sheet)
@@ -50,9 +50,9 @@ def test_drag_outside_handle_dismisses_and_reopens_at_rest(page, settings):
     top = settings.bounding_box()["y"]
     pull(page, settings)
     expect(settings).to_be_hidden()
-    opener = page.get_by_role("button", name="Series Settings")
+    opener = page.get_by_role("button", name="Series actions")
     expect(opener).to_be_focused()
-    opener.click()
+    series_action(page, "Series Settings").click()
     settle(settings)
     assert settings.bounding_box()["y"] == top
 
@@ -250,9 +250,9 @@ def test_desktop_keeps_normal_dialog_controls(page, settings):
     assert settings.bounding_box() == box
     page.mouse.up()
     page.keyboard.press("Escape")
-    opener = page.get_by_role("button", name="Series Settings")
+    opener = page.get_by_role("button", name="Series actions")
     expect(opener).to_be_focused()
-    opener.press("Enter")
+    series_action(page, "Series Settings").press("Enter")
     settings.get_by_role("button", name="Cancel").click()
     expect(settings).to_be_hidden()
 
@@ -265,7 +265,7 @@ def test_the_handle_accepts_a_press_just_below_the_grip(page, settings):
     page.keyboard.press("Escape")
     expect(settings).to_be_hidden()
     page.mouse.up()
-    page.get_by_role("button", name="Series Settings").click()
+    series_action(page, "Series Settings").click()
     settle(settings)
     assert settings.bounding_box()["y"] == top
 

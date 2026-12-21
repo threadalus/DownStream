@@ -679,8 +679,8 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     episodes.mockRejectedValueOnce(new Error('offline'));
     await reveal();
     const retry = appEl.querySelector<HTMLButtonElement>('#episodes button');
-    const chosen = appEl.querySelector<HTMLButtonElement>('[data-ser-settings]');
-    if (!retry || !chosen) throw new Error('Missing retry or settings button');
+    const chosen = appEl.querySelector<HTMLButtonElement>('button[aria-label="Series actions"]');
+    if (!retry || !chosen) throw new Error('Missing retry or series actions button');
     expect(retry.textContent).toBe('Try Again');
     scroll.scrollTop = 15;
     await act(async () => {

@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
+    series_action,
     FAILED_RUN,
     configured,
     on_screen,
@@ -147,7 +148,7 @@ def test_strict_csp_allows_ui_sse_terminal_ws_pwa_and_blocks_injections(downstre
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{server.url}/#/series/900001")
     expect(page.get_by_role("heading", name="Harbor Lights", exact=True)).to_be_visible()
-    page.get_by_role("button", name="Series Settings").click()
+    series_action(page, "Series Settings").click()
     sheet = page.get_by_role("dialog", name="Harbor Lights Settings")
     expect(sheet.locator(".grab")).to_be_visible()
     box = sheet.locator(".grab").bounding_box()

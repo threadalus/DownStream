@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
+    series_action,
     NOW,
     SERIES,
     assert_accessible,
@@ -58,7 +59,9 @@ def opened(
 def test_a_series_checks_for_upgrades_and_opens_them(downstream, tmp_path, screen):
     server = opened(downstream, tmp_path, screen)
     expect(screen.locator("[data-batch-upgrades]")).to_be_disabled()
-    check = screen.get_by_role("button", name="Check for Upgrades")
+    screen.wait_for_function(SETTLED)
+    assert_accessible(screen)
+    check = series_action(screen, "Check for Upgrades")
     expect(check).to_be_visible()  # never checked
     screen.wait_for_function(SETTLED)
     assert_accessible(screen)
@@ -176,9 +179,7 @@ def test_a_running_check_of_the_series_shows_and_stops(downstream, tmp_path, scr
     expect(on_screen(screen, "Stopping")).to_be_visible(timeout=SLOW)
     assert server.web.upgrade_scan["stop"] is True  # asked of the server; the check's own loop is not run here
     server.web.upgrade_scan.update(running=False, series="")
-    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible(
-        timeout=SLOW
-    )  # stopped before it reached it
+    expect(series_action(screen, "Check for Upgrades")).to_be_visible(timeout=SLOW)  # stopped before it reached it
 
 
 def test_checked_with_none_found_shows_nothing(downstream, tmp_path, screen):
@@ -194,7 +195,8 @@ def test_checked_with_none_found_shows_nothing(downstream, tmp_path, screen):
         )
 
     opened(downstream, tmp_path, screen, before=none_found)
-    expect(screen.get_by_role("button", name="Check for Upgrades")).to_have_count(0)
+    expect(series_action(screen, "Check for Upgrades")).to_have_count(0)
+    screen.keyboard.press("Escape")
     expect(screen.locator("main").get_by_role("link", name=re.compile("Upgrade"))).to_have_count(0)
     assert_accessible(screen)
 
@@ -206,7 +208,7 @@ def test_without_a_ladder_higher_resolution_still_needs_approval(downstream, tmp
         config["settings"]["quality_ladder"] = "Archival"
         config["series"][900001]["ladder"] = "off"
     server = opened(downstream, tmp_path, screen, config=config)
-    screen.get_by_role("button", name="Check for Upgrades").click()
+    series_action(screen, "Check for Upgrades").click()
     expect(screen.get_by_role("link", name="2 Upgrades")).to_be_visible(timeout=SLOW)
     expect(screen.locator('[data-episode-row="1001"]')).to_contain_text(BETTER)
     assert not server.downloader.jobs
@@ -218,7 +220,7 @@ def test_a_series_with_upgrades_off_offers_no_check(downstream, tmp_path, screen
     config = upgradable(tmp_path)
     config["series"][900001]["skip_upgrades"] = True
     opened(downstream, tmp_path, screen, config=config)
-    expect(screen.get_by_role("button", name="Check for Upgrades")).to_have_count(0)
+    expect(series_action(screen, "Check for Upgrades")).to_have_count(0)
 
 
 def test_a_check_refused_says_why_under_missing(downstream, tmp_path, screen):
@@ -227,9 +229,9 @@ def test_a_check_refused_says_why_under_missing(downstream, tmp_path, screen):
         re.compile(r"/api/upgrades/check$"),
         lambda route: route.fulfill(status=409, body=BUSY, content_type="text/plain"),
     )
-    screen.get_by_role("button", name="Check for Upgrades").click()
+    series_action(screen, "Check for Upgrades").click()
     expect(on_screen(screen, BUSY)).to_be_visible()
-    expect(screen.get_by_role("button", name="Check for Upgrades")).to_be_visible()  # to try again
+    expect(series_action(screen, "Check for Upgrades")).to_be_visible()  # to try again
 
 
 def test_a_check_of_a_different_series_is_not_shown(downstream, tmp_path, page):
@@ -239,7 +241,8 @@ def test_a_check_of_a_different_series_is_not_shown(downstream, tmp_path, page):
         page,
         before=lambda server: server.web.upgrade_scan.update(running=True, series="The Long Field"),
     )
-    expect(page.get_by_role("button", name="Check for Upgrades")).to_be_visible()
+    expect(series_action(page, "Check for Upgrades")).to_be_visible()
+    page.keyboard.press("Escape")
     expect(page.get_by_role("button", name="Stop", exact=True)).to_have_count(0)
     expect(on_screen(page, "Checking for Upgrades")).to_have_count(0)
     server.web.upgrade_scan.update(running=False, series="")
@@ -252,7 +255,7 @@ def test_a_full_check_with_nothing_to_better_counts_as_checked(downstream, tmp_p
         server.web.UPGRADES_FILE.write_text(json.dumps({"checked": NOW.isoformat(), "items": [], "scanned": []}))
 
     opened(downstream, tmp_path, page, before=full)
-    expect(page.get_by_role("button", name="Check for Upgrades")).to_have_count(0)
+    expect(series_action(page, "Check for Upgrades")).to_have_count(0)
 
 
 def open_with_disney_offer(downstream, tmp_path, page, height):
