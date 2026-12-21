@@ -270,6 +270,25 @@ def test_startup_leaves_a_live_attempts_journal_to_its_resumed_run(env, monkeypa
     assert (_contents(out), _contents(stage), journal.read_bytes()) == before
 
 
+def test_startup_does_not_repeat_a_success_saved_by_another_run_of_the_attempt(env):
+    sync, run, stage, out = env
+    coord, store = run.coordinator, run.coordinator.job_store()
+    batch, child_id = run.card["batch"], run.card["childId"]
+    child = store.start_child_attempt(batch, child_id, "first").children[0]
+    run.card["job_id"] = "first"
+    run.save()
+    _, files = _publish(sync, run, stage, out)
+    coord.active_runs.discard(run.id)
+    resumed = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch=batch, direct_child=child)
+    resumed.card.update(job_id="first", output_files=files)
+    resumed.finish("downloaded")
+
+    sync.settle_publish_journals(store.load(), coord)
+
+    assert [card["id"] for card in sync.list_run_cards() if card["outcome"] == "downloaded"] == [resumed.id]
+    assert not sync._publish_journal_path(stage, coord).exists()
+
+
 def test_occupied_destination_keeps_the_journal_and_the_backup(env, monkeypatch):
     sync, run, stage, out = env
     real_move = sync._move_with_exdev_fallback
