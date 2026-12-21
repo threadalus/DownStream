@@ -1366,6 +1366,130 @@ def test_back_from_available_services_restores_the_search(downstream, tmp_path, 
     expect_search_restored(screen, kind, top)
 
 
+@pytest.mark.parametrize(
+    "episodes, origin",
+    [([15], "#/series/900001"), ([15, 14, 15], "#/series/900001/episodes/1014")],
+    ids=["new-episode", "same-episode-again"],
+)
+def test_back_from_available_services_restores_the_latest_search(
+    downstream, tmp_path, screen, monkeypatch, episodes, origin
+):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    open_from_search(screen, "series")
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    for number in episodes:
+        screen.get_by_role("button", name="Search everything").click()
+        expect(search).to_be_focused()
+        search.fill(f"Harbor {number}")
+        dialog.locator(f'a[href="#/series/900001/episodes/{1000 + number}"]').click()
+        expect(screen.get_by_role("heading", name=f"Episode {number}", exact=True)).to_be_visible()
+
+    back(screen, "Available Services")
+    back(screen, "TV Shows")
+    expect(search).to_have_value("Harbor 15")
+    expect(dialog.locator('a[href="#/series/900001/episodes/1015"]')).to_be_focused()
+    expect(screen).to_have_url(re.compile(f"{origin}$"))
+
+
+def test_a_new_search_keeps_the_episode_selected_on_the_series_page(downstream, tmp_path, screen, monkeypatch):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    open_from_search(screen, "series")
+    episode = screen.locator('[data-ep-link="1014"]')
+    episode.click()
+    expect(screen.get_by_role("heading", name="Episode 14", exact=True)).to_be_visible()
+    top = open_from_search(screen, "ep")
+    back(screen, "Available Services")
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/series/900001/episodes/1014$"))
+    expect_search_restored(screen, "ep", top)
+    screen.keyboard.press("Escape")
+    back(screen, "Back to Harbor Lights")
+    expect(episode).to_be_focused()
+
+
+def test_back_from_the_series_reopens_the_previous_search_after_the_latest_one(
+    downstream, tmp_path, screen, monkeypatch
+):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    first_top = open_from_search(screen, "series")
+
+    screen.get_by_role("button", name="Search everything").click()
+    dialog = screen.get_by_role("dialog", name="Search everything")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    search.fill("Harbor 15")
+    episode = dialog.locator('a[href="#/series/900001/episodes/1015"]')
+    episode.click()
+    expect(screen.get_by_role("heading", name="Episode 15", exact=True)).to_be_visible()
+
+    back(screen, "Back to Harbor Lights")
+    expect(screen).to_have_url(re.compile(r"#/series/900001$"))
+    expect(search).to_have_value("Harbor 15")
+    expect(episode).to_be_focused()
+    screen.keyboard.press("Escape")
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/$"))
+    expect_search_restored(screen, "series", first_top)
+
+
+@pytest.mark.parametrize("change", ["title", "proxy-user"])
+def test_earlier_searches_are_forgotten_when_the_title_or_user_changes(
+    downstream, tmp_path, screen, monkeypatch, change
+):
+    session = {"configured": True, "logged_in": True, "proxy_user": "alice"}
+    if change == "proxy-user":
+        screen.route("**/api/session", lambda route: route.fulfill(json=session))
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    open_from_search(screen, "series")
+    open_from_search(screen, "ep")
+
+    if change == "title":
+        go(screen, "#/movies/700001")
+        expect(screen.get_by_role("heading", name="The Long Harbor", exact=True)).to_be_visible()
+    else:
+        session["proxy_user"] = "bob"
+        screen.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        screen.wait_for_function("() => sessionStorage.getItem('ds:session:id')?.includes('bob')")
+
+    go(screen, "#/series/900001")
+    expect(screen.get_by_role("heading", name="Harbor Lights", exact=True)).to_be_visible()
+    top = open_from_search(screen, "ep")
+    back(screen, "Back to Harbor Lights")
+    expect(screen).to_have_url(re.compile(r"#/series/900001$"))
+    expect_search_restored(screen, "ep", top)
+    screen.keyboard.press("Escape")
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/series$"))
+    expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    expect(screen.get_by_role("dialog")).to_have_count(0)
+
+
+def test_back_from_an_episode_reopened_on_its_series_returns_there_before_search(
+    downstream, tmp_path, screen, monkeypatch
+):
+    harbor(downstream, tmp_path, screen, monkeypatch, managed=False)
+    screen.unroute(EPISODES)
+    answer_missing(screen, *range(6, 16))
+    top = open_from_search(screen, "ep")
+    back(screen, "Available Services")
+    screen.locator('[data-ep-link="1015"]').click()
+    back(screen, "Back to Harbor Lights")
+    expect(screen).to_have_url(re.compile(r"#/series/900001$"))
+    expect(screen.get_by_role("dialog")).to_have_count(0)
+    back(screen, "TV Shows")
+    expect(screen).to_have_url(re.compile(r"#/$"))
+    expect_search_restored(screen, "ep", top)
+
+
 def test_a_result_that_arrives_late_is_gone_back_to(downstream, tmp_path, screen, monkeypatch):
     harbor(downstream, tmp_path, screen, monkeypatch)
     screen.unroute(EPISODES)

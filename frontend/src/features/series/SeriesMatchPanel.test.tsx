@@ -674,6 +674,33 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     expect(peekReturnAnchor(key)).toEqual(newer);
   });
 
+  it('forgets earlier series searches when the session resets in place', async () => {
+    const runtime = makeRuntime(makeState());
+    const key = '/series/900001';
+    let navigation: NavigationContextValue | undefined;
+    function SeriesPage() {
+      const current = useNavigation();
+      useEffect(() => { navigation = current; }, [current]);
+      return null;
+    }
+    await mountInRouter(runtime, key, () => <SeriesPage />);
+    if (!navigation) throw new Error('Missing series navigation');
+    const { saveReturnAnchor, goBackTo, peekReturnAnchor } = navigation;
+    const search = (query: string) => {
+      saveReturnAnchor(key, { scrollTop: 0, fromGlobalSearch: { query, scrollTop: 0, originPath: key } });
+    };
+    search('Severance');
+    search('Pilot');
+    await act(() => runtime.resetSession());
+    search('Mark');
+    await act(async () => {
+      goBackTo('/series');
+      await Promise.resolve();
+    });
+    expect(navigation.overlay).toMatchObject({ kind: 'global-search', query: 'Mark' });
+    expect(peekReturnAnchor(key)).toBeUndefined();
+  });
+
   it('leaves focus and scroll alone when retrying a refresh after a completed return', async () => {
     const { hide, reveal, scroll, episodes, resizes } = await returnToSeries({ query: 'Severance', scrollTop: 60 });
     hide();
