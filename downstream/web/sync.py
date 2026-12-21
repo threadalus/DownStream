@@ -10048,8 +10048,11 @@ def _publish_card(owner: dict, coord: JobCoordinator) -> dict:
 
 
 def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> tuple[Path, dict] | None:
-    """Find a finished publish for this attempt even if the worker has forgotten it."""
-    if not child.attempt_job_id:
+    """Find this child's publish for verification, including a retry after a storage outage."""
+    attempt = child.attempt_job_id
+    if not attempt and child.state == "waiting" and not child.submission and child.attempt_history:
+        attempt = child.attempt_history[-1]
+    if not attempt:
         return None
     for journal in (coord.runs_dir() / "publish-journals").glob("*.json"):
         with contextlib.suppress(OSError):
@@ -10060,11 +10063,16 @@ def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -
             if (owner.get("batch"), owner.get("childId"), owner.get("job_id")) != (
                 batch,
                 child.id,
-                child.attempt_job_id,
+                attempt,
             ):
                 continue
             staging = _staging_root(coord) / journal.stem
-            if _settle_publish_journal(staging, coord, action="probe"):
+            try:
+                if _settle_publish_journal(staging, coord, action="probe"):
+                    return staging, owner
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EPERM, errno.EIO):
+                    raise
                 return staging, owner
     return None
 
@@ -10085,7 +10093,7 @@ def _publish_children(records: Iterable[jobs.DownstreamJob]) -> dict[tuple[str, 
         (job.id, child.id): child
         for job in records
         for child in job.children
-        if job.state in jobs.ACTIVE_JOB_STATES or child.state == "completed"
+        if job.state in jobs.ACTIVE_JOB_STATES or child.state in ("completed", "failed")
     }
 
 
@@ -10095,29 +10103,38 @@ class _InactivePublish:
     card: dict | None
     child: jobs.JobChild | None
 
-    def settle(self, coord: JobCoordinator, *, locked: set[Path] | None = None) -> None:
+    def settle(self, coord: JobCoordinator, *, locked: set[Path] | None = None) -> bool:
         staging = _staging_root(coord) / self.journal.stem
         card, child = self.card, self.child
+        delivered = False
         if (
             card
-            and card.get("outcome") in (None, "interrupted")
             and child
-            and child.state == "completed"
+            and child.state in ("completed", "failed", "waiting")
+            and not child.submission
             and child.attempt_history
             and child.attempt_history[-1] == card.get("job_id")
-            and not any(
+        ):
+            delivered = any(
                 saved.get("childId") == child.id
                 and saved.get("job_id") == card["job_id"]
                 and saved.get("outcome") == "downloaded"
                 for saved in runs_for_batches([card["batch"]], coordinator=coord)
             )
-            and (published := _settle_publish_journal(staging, coord, action="repair", locked=locked))
-        ):
-            card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published)
-            card.pop("staging_dir", None)
-            write_run_card(card["id"], card, coordinator=coord)
+            if not delivered and (published := _settle_publish_journal(staging, coord, action="repair", locked=locked)):
+                if child.state != "completed":
+                    coord.job_store().recover_direct_publish(card["batch"], child, card["job_id"])
+                if card.get("outcome") in (None, "interrupted") or card.get("failure_stage") == "publish_verification":
+                    card.update(outcome="downloaded", ended=coord.now().isoformat(), output_files=published, cause="")
+                    card.pop("failure_stage", None)
+                    card.pop("staging_dir", None)
+                    write_run_card(card["id"], card, coordinator=coord)
+                delivered = True
+            if delivered:
+                _delivered(coord, child)
         _settle_publish_journal(staging, coord, action="discard", locked=locked)
         shutil.rmtree(staging, ignore_errors=True)
+        return delivered
 
 
 def _inactive_publish(
@@ -10139,7 +10156,7 @@ def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: 
             entries = read_json(journal, [], strict=True, invalid_raises=True)
             if inactive := _inactive_publish(journal, coord, entries, children):
                 inactive.settle(coord)
-        except (JobFailed, OSError):
+        except (JobFailed, OSError, jobs.AttemptConflict):
             continue
 
 
@@ -10577,6 +10594,19 @@ def run_direct_child(
         assert service and request.title_id
         staging, owner = completed_publish(batch, child, coord) or (None, None)
         card = _publish_card(owner, coord) if owner else None
+        if card and not child.attempt_job_id:
+            pending = _InactivePublish(_publish_journal_path(staging, coord), card, child)
+            try:
+                if pending.settle(coord):
+                    return
+            except jobs.AttemptConflict:
+                return
+            except (JobFailed, OSError):
+                coord.job_store().fail_child(
+                    batch, child.id, jobs.classify_failure(), expected_generation=child.attempt_generation
+                )
+                return
+            staging, card = None, None
         if card and card.get("outcome") == "downloaded":
             try:
                 coord.job_store().complete_child(
@@ -10642,6 +10672,12 @@ def run_direct_child(
                     try:
                         published = _settle_publish_journal(staging, coord, owner=run)
                     except OSError as exc:
+                        run.failure_stage = "publish_verification"
+                        if isinstance(exc, PermissionError) and exc.filename:
+                            name = no_credentials(Path(exc.filename).name)
+                            raise JobFailed(
+                                f"DownStream could not access {name}. Check the download folder permissions and try again."
+                            ) from exc
                         raise JobFailed(
                             "DownStream could not verify the saved files. Check the download folder and try again."
                         ) from exc

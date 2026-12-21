@@ -2577,6 +2577,25 @@ class JobStore:
             now=now,
         )
 
+    def recover_direct_publish(self, job_id: str, child: JobChild, attempt_id: str) -> DownstreamJob:
+        """Credit files verified after the worker attempt ended, unless a newer attempt took over."""
+
+        def recover(job: DownstreamJob, document: StoreDocument) -> DownstreamJob:
+            if (
+                not job.request.direct
+                or job.find_child(child.id) != child
+                or child.state not in ("failed", "waiting")
+                or child.attempt_job_id
+                or child.submission
+                or child.attempt_history[-1:] != (attempt_id,)
+            ):
+                raise AttemptConflict("Publish no longer belongs to this item")
+            completed = replace(child, state="completed", failure=None)
+            children = tuple(completed if c.id == child.id else c for c in job.children)
+            return replace(job, children=children, state=derive_job_state(children, paused=document.holds(job)))
+
+        return self._change_job(job_id, recover, None)
+
     def complete_child(
         self,
         job_id: str,
