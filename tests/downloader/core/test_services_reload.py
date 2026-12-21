@@ -119,6 +119,22 @@ def test_reload_keeps_an_unreadable_service_ahead_of_its_fallback(service_dir, t
     assert services.Services.load("FOO").VERSION == 2
 
 
+def test_reload_uses_a_new_higher_priority_service_when_the_old_folder_is_unreadable(
+    service_dir, tmp_path, monkeypatch
+):
+    preferred = tmp_path / "preferred"
+    preferred.mkdir()
+    config.directories.services = [preferred, service_dir]
+    write_service(preferred, 2)
+
+    with monkeypatch.context() as patch:
+        deny_stat(patch, service_dir)
+        assert services.reload_services(["FOO"]) == []
+        assert services.Services.get_path("FOO") == preferred / "FOO"
+        assert services.Services.load("FOO").VERSION == 2
+        assert services.Services.get_tag("foo2") == "FOO"
+
+
 def test_busy_service_is_staged_then_applied(service_dir: Path, monkeypatch: pytest.MonkeyPatch):
     write_service(service_dir, 2)
     monkeypatch.setattr(services, "repo_specs", lambda: ["example/repo"])

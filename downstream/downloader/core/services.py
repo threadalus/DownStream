@@ -95,7 +95,6 @@ def _scan_service_dirs(
     *,
     on_error: Callable[[Path | str, OSError], list[Path]] | None = None,
 ) -> tuple[list[Path], list[str]]:
-    """Pick the first path for each tag. Only live discovery passes repo specs and tolerates failed reads."""
     seen: dict[str, Path] = {}
     shadowed: list[str] = []
     for entry in service_dirs:
@@ -683,20 +682,25 @@ class CandidateServiceMetadata:
 def discover_services(*, unavailable: dict[str, str] | None = None) -> tuple[list[Path], list[str]]:
     """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
 
+    failed_folders: dict[Path, str] = {}
+
     def on_error(entry: Path | str, exc: OSError) -> list[Path]:
         message = folder_error(entry, exc)
         if unavailable is None:
             log.error("%s", message)
             return []
         folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else entry
-        previous = [path for path in SERVICES if path.parent.parent == folder]
-        for path in previous:
-            unavailable[path.parent.stem] = message
-        return previous
+        failed_folders[folder] = message
+        return [path for path in SERVICES if path.parent.parent == folder]
 
     raw = config.directories.services
     entries = raw if isinstance(raw, list) else [raw]
-    return _scan_service_dirs((e if is_repo_spec(e) else Path(e) for e in entries), on_error=on_error)
+    paths, shadowed = _scan_service_dirs((e if is_repo_spec(e) else Path(e) for e in entries), on_error=on_error)
+    if unavailable is not None:
+        for path in paths:
+            if message := failed_folders.get(path.parent.parent):
+                unavailable[path.parent.stem] = message
+    return paths, shadowed
 
 
 SERVICES, SHADOWED = discover_services()
