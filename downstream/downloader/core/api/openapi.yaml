@@ -492,7 +492,12 @@ paths:
                   type: object
                   additionalProperties: true
                   description: The parameters of a download job for the same title, as on `/api/download`. The answer then
-                    says in `selected` which of the tracks that job keeps.
+                    gives the job's video IDs per title and its track selections when a priority list applies.
+                use_download_filters:
+                  type: boolean
+                  default: false
+                  description: With a previewable `download_params` job, ask the service for the tracks using that job's
+                    effective filters. Use this to retry a listing when the service refused broader filters.
                 credentials:
                   type: object
                   additionalProperties: true
@@ -571,6 +576,12 @@ paths:
                         type: array
                         items:
                           type: string
+                  download_video_ids:
+                    type: array
+                    items:
+                      type: string
+                    description: The video IDs the job keeps for this part, even without priorities. A hybrid lists its base
+                      first. Empty if the job skips this part or takes no video. Absent when the worker cannot preview it.
                   selected:
                     type: object
                     description: The tracks that the download job of `download_params` keeps under this server's config. Each
@@ -777,6 +788,18 @@ paths:
                   default: []
                   description: Audio languages that must exist. When one is missing, the job fails, also with `best_available`,
                     or skips the title with `skip_missing`.
+                reviewed_video_ids:
+                  type: object
+                  minProperties: 1
+                  additionalProperties:
+                    type: array
+                    minItems: 1
+                    uniqueItems: true
+                    items:
+                      type: string
+                      minLength: 1
+                  description: Map part numbers to reviewed video IDs for one episode. Use "0" for an unsplit episode.
+                    The job stops if the reviewed videos are missing, ambiguous or no longer match the download settings.
                 profile_original_audio:
                   type: array
                   items:

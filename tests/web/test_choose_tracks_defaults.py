@@ -460,6 +460,8 @@ def test_a_remote_worker_chooses_by_its_own_lists(choice: Choice, remote_worker:
     assert (default["video"], default["audio"]) == ("avc-sdr", ["aac-51"])
     with pytest.raises(EngineError, match="download_params parameter: must be an object"):
         remote_worker.catalogue.list_tracks("AMZN", "show", options={"download_params": ["AVC"]})
+    with pytest.raises(EngineError, match="use_download_filters parameter: must be a boolean"):
+        remote_worker.catalogue.list_tracks("AMZN", "show", options={"use_download_filters": "false"})
 
 
 @pytest.mark.parametrize(

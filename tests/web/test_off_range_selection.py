@@ -12,6 +12,7 @@ from downstream.downloader.commands.dl import apply_run_config, dl
 from downstream.downloader.core.api import service_options
 from downstream.downloader.core.api.download_manager import plan_keys
 from downstream.downloader.core.api.job_admission import job_spec
+from downstream.downloader.core.api.job_preview import job_preview
 from downstream.downloader.core.config import config as worker_config
 from downstream.downloader.core.engine import EmbeddedEngine
 from downstream.downloader.core.engine.sync_adapter import SyncEngine
@@ -75,6 +76,19 @@ def downloaded_result(
     return harness.run(monkeypatch, caplog, {}, service=service, **ctx.params)
 
 
+def preview_part(listed, service, title_id, options):
+    part = copy.deepcopy(listed)
+    for kind in ("video", "audio", "subtitles"):
+        for index, track in enumerate(part.get(kind, [])):
+            track.setdefault("id", f"{kind}-{index}")
+            track.setdefault("language", "en")
+    source = ListedService(part, 1)
+    title = source.get_titles()[0]
+    preview = job_preview(options, service, title_id, None)
+    assert preview is not None
+    return {**part, **preview.selected(title, source.get_tracks(title), source)}
+
+
 def off_review(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: dict[str, list[dict[str, Any]]] | None, **options: Any
 ) -> tuple[list[dict], list]:
@@ -86,7 +100,8 @@ def off_review(
     monkeypatch.setattr(sync, "wrong_number", lambda *args, **kwargs: None)
     monkeypatch.setattr(sync, "download_request", lambda page, config, wanted, *args: {**request, "wanted": [wanted]})
     if listed is not None:
-        monkeypatch.setattr(sync, "list_tracks", lambda *args, **kwargs: copy.deepcopy([listed]))
+        part = listed if "video_options" in listed else preview_part(listed, "NF", "show", options)
+        monkeypatch.setattr(sync, "list_tracks", lambda *args, **kwargs: copy.deepcopy([part]))
     ranked, errors, *_ = sync._probe_and_rank_episode_sources(show, episode, {}, tmp_path, manual=True)
     return ranked, errors
 
@@ -272,7 +287,7 @@ def test_off_review_rejects_a_manifest_the_default_download_cannot_select(
     assert "There's no SDR Video Track" in caplog.text
     assert not ranked
     assert str(errors[0][2]) == (
-        "No acceptable video matched your download settings for one or more parts. Choose another source."
+        "DownStream found no acceptable video for one or more parts. Check your download settings or choose another source."
     )
 
 
@@ -299,9 +314,9 @@ def test_off_review_rejects_a_changed_worker_pick_on_the_same_listing(monkeypatc
         "range_fallback": False,
         "vcodec_priority": [],
     }
-    listed["selected"] = {"video": ["sdr"]}
+    listed["download_video_ids"] = ["sdr"]
     first, first_errors = off_review(monkeypatch, tmp_path, listed)
-    listed["selected"] = {"video": ["hdr10"]}
+    listed["download_video_ids"] = ["hdr10"]
     second, second_errors = off_review(monkeypatch, tmp_path, listed)
 
     assert not first_errors and not second_errors
@@ -310,13 +325,15 @@ def test_off_review_rejects_a_changed_worker_pick_on_the_same_listing(monkeypatc
     assert first[0]["review"]["stamp"] != second[0]["review"]["stamp"]
 
 
-@pytest.mark.parametrize("problem", ["bad priority", "bad selection", "missing second part settings"])
+@pytest.mark.parametrize(
+    "problem", ["bad priority", "bad selection", "missing selection", "duplicate part", "missing second part settings"]
+)
 def test_bad_worker_video_options_do_not_hide_another_listing(monkeypatch, tmp_path, problem):
     show = {"ladder": "off", "sources": [{"service": tag, "title": "show"} for tag in ("NF", "AMZN")]}
     episode = {"seasonNumber": 1, "episodeNumber": 1}
 
     def listed(page, *args, **kwargs):
-        part = manifest(SDR)
+        part = preview_part(manifest(SDR), page["service"], "show", {})
         if page["service"] == "NF":
             part["video_options"] = {
                 "range": ["SDR"],
@@ -327,7 +344,12 @@ def test_bad_worker_video_options_do_not_hide_another_listing(monkeypatch, tmp_p
             if problem == "bad priority":
                 part["video_options"]["range_priority"] = 1
             elif problem == "bad selection":
-                part["selected"] = {"video": {"first": "sdr"}}
+                part["download_video_ids"] = {"first": "sdr"}
+            elif problem == "missing selection":
+                part["selected"] = {"video": part.pop("download_video_ids")}
+            elif problem == "duplicate part":
+                part["title"] = {"part": 1}
+                return [part, copy.deepcopy(part)]
             else:
                 return [part, manifest(SDR)]
         return [part]
@@ -422,7 +444,7 @@ def test_off_review_keeps_unexpected_details_in_the_log(monkeypatch, tmp_path, c
     assert "'int' object is not iterable" in caplog.text
 
 
-@pytest.mark.parametrize("failure", [KeyError, TypeError, OSError, requests.RequestException])
+@pytest.mark.parametrize("failure", [KeyError, TypeError, OSError, requests.RequestException, "cancelled"])
 def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypatch, failure):
     from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
 
@@ -447,6 +469,8 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
 
     def recheck(page, request, *args, **kwargs):
         if request["wanted"] == ["S01E01"]:
+            if failure == "cancelled":
+                raise engine.JobFailed("Stopped", "cancelled")
             raise failure("unusable video data")
         return review(page, request, *args, **kwargs)
 
@@ -461,11 +485,32 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
     engine.run_episodes(
         config, {}, episodes, manual=True, replace=False, kind="manual", extra={"profile_stamps": stamps}
     )
-    assert starts == [["S01E02"]]
     failed = next(card for card in engine.list_run_cards() if card["episodeId"] == 1)
+    assert starts == [["S01E02"]]
+    if failure == "cancelled":
+        assert failed["outcome"] == "stopped"
+        return
     assert failed["outcome"] == "failed"
     assert (
         "DownStream could not verify the requested video. Check your download settings or choose another source."
         in str(failed)
     )
     assert "unusable video data" not in str(failed)
+
+
+def test_queued_review_rejects_a_missing_pin_instead_of_picking_another_video(monkeypatch, caplog):
+    request = {"reviewed_video_ids": {"0": ["sdr"]}}
+    assert downloaded_result(monkeypatch, caplog, manifest(LOW), request) == 1
+
+
+def test_queued_review_accepts_only_the_same_hls_rendition_after_renewal(monkeypatch, caplog):
+    from downstream.downloader.core.wire import reviewed_video_id, serialize_video_track
+
+    first = {**SDR, "descriptor": "HLS"}
+    reviewed = serialize_video_track(build_tracks(manifest(first)).videos[0])
+    request = {"reviewed_video_ids": {"0": [reviewed_video_id(reviewed)]}}
+    renewed = {**first, "id": "renewed"}
+    assert downloaded_result(monkeypatch, caplog, manifest(renewed), request)["video"] == ["renewed"]
+    changed = {**renewed, "bitrate": 4800}
+    assert downloaded_result(monkeypatch, caplog, manifest(changed), request) == 1
+    assert downloaded_result(monkeypatch, caplog, manifest(first, renewed), request) == 1

@@ -3924,7 +3924,7 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
             raise web.HTTPNotFound(text="Episode not found in this series")
         show = sources.selection_show(config["series"].get(tvdb) or {}, rows)
         ranked, errors, _, complete = sonarr_sync._probe_and_rank_episode_sources(
-            show, ep, config, coord.downloads_dir(), coordinator=coord, manual=True
+            show, ep, config, coord.downloads_dir(), coordinator=coord, manual=True, include_review=False
         )
         offers = [
             {

@@ -235,8 +235,20 @@ def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
         "client_name",
         "cdm",
         "profile_original_audio",
+        "reviewed_video_ids",
     }
     assert {key: properties[key].get("default") for key in DEFAULT_DOWNLOAD_PARAMS} == DEFAULT_DOWNLOAD_PARAMS
+
+
+@pytest.mark.parametrize(
+    "value", [[], {}, {"part": ["v"]}, {"1": "v"}, {"1": []}, {"0": [""]}, {"1": [2]}, {"2": ["v", "v"]}]
+)
+def test_bad_reviewed_video_ids_are_refused(value):
+    assert "reviewed_video_ids" in (refusal({"reviewed_video_ids": value}) or "")
+
+
+def test_a_review_can_pin_each_part_and_both_hybrid_tracks():
+    assert refusal({"reviewed_video_ids": {"1": ["hdr", "dv"], "2": ["native"]}}) is None
 
 
 def test_profile_original_audio_takes_a_list_of_language_tags():

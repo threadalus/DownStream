@@ -436,6 +436,19 @@ def test_changed_automatic_selection_requires_new_review(downstream, tmp_path, p
     assert result.value.status == 409 and not server.downloader.jobs
 
 
+def mixed_listing(downloader, service, title_id, **kwargs):
+    from tests.web.test_off_range_selection import preview_part
+
+    tracks = downloader._list_tracks(service, title_id, **kwargs)
+    options = kwargs.get("options") or {}
+    if service == "DSNP" and "download_params" in options:
+        for part in tracks.episodes:
+            ranges = options.get("range_") or ["SDR"]
+            part["video"] = [video for video in part["video"] if video["range"] in ranges]
+            part.update(preview_part(part, service, title_id, options["download_params"]))
+    return tracks
+
+
 def mixed_series(downstream, tmp_path, page, ladder):
     cfg = {**configured(tmp_path), **templates()}
     cfg["quality_ladders"].append({"name": "HD", "steps": [{"codec": "", "range": "", "min": 1080, "max": 1080}]})
@@ -446,6 +459,9 @@ def mixed_series(downstream, tmp_path, page, ladder):
     ]
     server = downstream(cfg)
     second_listing(server, "DSNP")
+    server.downloader.engine.on_call(
+        "catalogue.list_tracks", lambda *a, **kw: mixed_listing(server.downloader, *a, **kw)
+    )
     server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3]] = {
         "audio": [{"language": "en", "is_original": True, "channels": "5.1", "codec": "EC3"}],
     }
@@ -486,15 +502,6 @@ def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path,
     listed = manifest(HDR10, SDR)
     server.downloader.tracks_payload_by_source["DSNP", "harbor"] = listed
 
-    def requested_ranges(service, title_id, **kwargs):
-        tracks = server.downloader._list_tracks(service, title_id, **kwargs)
-        if service == "DSNP":
-            ranges = kwargs["options"].get("range_") or ["SDR"]
-            for part in tracks.episodes:
-                part["video"] = [video for video in part["video"] if video["range"] in ranges]
-        return tracks
-
-    server.downloader.engine.on_call("catalogue.list_tracks", requested_ranges)
     body = {"episodeIds": [1003], "service": "DSNP"}
     preview = f"{server.url}/api/profiles/preview"
     (choice,) = page.request.post(preview, headers=HEADERS, data=body).json()[0]["matches"]
@@ -633,11 +640,13 @@ def test_unscored_review_requires_video_on_every_part(downstream, tmp_path, page
     downloader.titles_by_source["DSNP", "harbor"] = [{**episode, "part": n} for n in (1, 2)]
 
     def listed(service, title_id, **kwargs):
-        result = downloader._list_tracks(service, title_id, **kwargs)
+        result = mixed_listing(downloader, service, title_id, **kwargs)
         if service == "DSNP":
             first = result.episodes[0]
             first["title"]["part"] = 1
-            result.raw["episodes"].append({**first, "title": {**first["title"], "part": 2}, "video": []})
+            result.raw["episodes"].append(
+                {**first, "title": {**first["title"], "part": 2}, "video": [], "download_video_ids": []}
+            )
         return result
 
     downloader.engine.on_call("catalogue.list_tracks", listed)
@@ -645,10 +654,10 @@ def test_unscored_review_requires_video_on_every_part(downstream, tmp_path, page
     preview = f"{server.url}/api/profiles/preview"
     report = page.request.post(preview, headers=HEADERS, data=body).json()[0]
     assert not report["matches"]
-    assert "No acceptable video" in report["failures"][0]["reason"]
+    assert "no acceptable video" in report["failures"][0]["reason"]
     body["options"] = {"--audio-only": True}
     audio = page.request.post(preview, headers=HEADERS, data=body).json()[0]
-    assert [choice["service"] for choice in audio["matches"]] == ["DSNP"]
+    assert [choice["service"] for choice in audio["matches"]] == ["DSNP"], audio["failures"]
 
 
 @pytest.mark.parametrize("remote", [True, False])
@@ -663,8 +672,8 @@ def test_unscored_review_explains_unavailable_sources(downstream, tmp_path, page
     report = page.request.post(preview, headers=HEADERS, data=body).json()[0]
     assert not report["matches"]
     reason = report["failures"][0]["reason"]
-    assert ("Cannot verify remote tracks" if remote else "Episode unavailable") in reason
-    assert "Choose another source" in reason
+    assert ("Update the worker" if remote else "Episode unavailable") in reason
+    assert "choose another source" in reason.lower()
 
 
 def test_mixed_review_explains_each_rejection(downstream, tmp_path, page):

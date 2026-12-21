@@ -93,7 +93,10 @@ LANGUAGE_PICKS = frozenset({"lang", "a_lang", "s_lang"})
 NULL_IS_UNSENT = LANGUAGE_PICKS | {"range"}
 
 
-def job_parameters(data: dict[str, Any], server: str | None) -> dict[str, Any]:
+def job_spec(data: dict[str, Any], server: str | None, policy: KeyPolicy | None) -> JobSpec:
+    """The blocking part of :func:`admit_job`, for a request with a resolved service tag; ``server`` names the
+    remote server of a relayed job. The server stamps ``server_proxy``, so a client value cannot grant it."""
+    data = check_parameters(data)
     service = data["service"]
     # A null language selection or range is an unsent one, so it never blocks default_language or an AUTO range.
     sent = {k: v for k, v in data.items() if k not in ENVELOPE_KEYS and (v is not None or k not in NULL_IS_UNSENT)}
@@ -117,15 +120,6 @@ def job_parameters(data: dict[str, Any], server: str | None) -> dict[str, Any]:
     # A relayed job counts every key as typed, so dl cannot tell that no language was chosen.
     if server and params.get("language") and not (LANGUAGE_PICKS & sent.keys()):
         params["lang"] = [params["language"]]
-    return params
-
-
-def job_spec(data: dict[str, Any], server: str | None, policy: KeyPolicy | None) -> JobSpec:
-    """The blocking part of :func:`admit_job`, for a request with a resolved service tag; ``server`` names the
-    remote server of a relayed job. The server stamps ``server_proxy``, so a client value cannot grant it."""
-    data = check_parameters(data)
-    service = data["service"]
-    params = job_parameters(data, server)
     merged = {**params, "service": service, "title_id": data["title_id"]}
     check_plan(merged)
     enforce_download_gates(merged, policy)
@@ -172,6 +166,23 @@ def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
         http.client_profile(data)
     except APIError as e:
         raise invalid(e.message, data) from None
+
+    reviewed = data.get("reviewed_video_ids")
+    if reviewed is not None and (
+        not isinstance(reviewed, dict)
+        or not reviewed
+        or any(
+            not isinstance(part, str)
+            or not part.isascii()
+            or not part.isdigit()
+            or not isinstance(ids, list)
+            or not ids
+            or not all(isinstance(track, str) and track for track in ids)
+            or len(set(ids)) != len(ids)
+            for part, ids in reviewed.items()
+        )
+    ):
+        raise invalid("reviewed_video_ids must map episode part numbers to nonempty lists of unique video IDs", data)
 
     checked = dict(data)
     # The serve user would create and write any directory a client names; keep it under downloads.
