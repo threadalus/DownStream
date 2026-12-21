@@ -9886,7 +9886,17 @@ def _published_by_journal(entry: dict, dst: Path, backups: list[Path]) -> bool:
 
 def _record_published(journal: Path, entries: list[dict]) -> None:
     _flush_publish(_journal_paths(entries))
-    _write_journal(journal, [dict(entry, done=True) for entry in entries])
+    try:
+        _write_journal(journal, [dict(entry, done=True) for entry in entries])
+    except OSError:
+        try:
+            if read_json(journal, [], strict=True, invalid_raises=True) != entries:
+                _write_journal(journal, entries)
+        except OSError as exc:
+            raise JobFailed(
+                f"DownStream could not save the download result. Check the runs folder and try again. {no_credentials(exc)}"
+            ) from exc
+        raise
     for entry in entries:
         for backup in entry["backups"]:
             with contextlib.suppress(OSError):
