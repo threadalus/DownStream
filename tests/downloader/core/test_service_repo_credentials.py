@@ -764,7 +764,7 @@ def test_a_missing_version_is_named(spec, base, monkeypatch, caplog):
     assert caplog.messages == [f"failed to clone service repo github.com/owner/repo: {reason}"]
 
 
-@pytest.mark.parametrize("unreadable, check_staged", [("stat", False), ("glob", True), ("is_file", True)])
+@pytest.mark.parametrize("unreadable, check_staged", [("stat", False), ("iterdir", True), ("is_file", True)])
 def test_a_service_folder_the_disk_stops_reading_is_not_named(
     unreadable, check_staged, base, edited_clone, monkeypatch
 ):
@@ -778,6 +778,7 @@ def test_a_service_folder_the_disk_stops_reading_is_not_named(
     assert "madeup" not in str(error.value)
     if check_staged:
         staged = {edited_clone.dest.name: base / ".staging-x" / edited_clone.dest.name}
+        staged[edited_clone.dest.name].mkdir(parents=True)
         with pytest.raises(OSError, match=r"could not read service repo \(address hidden\): ") as error:
             services.discover_candidate_service_paths([HIDDEN_SPEC], staged=staged)
         assert "madeup" not in str(error.value)

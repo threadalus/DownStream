@@ -941,6 +941,18 @@ def test_refresh_recovers_a_repo_without_git_changes_over_a_fallback(tmp_path, m
     services.MODULES["FOO"] = type("FOO", (), {"VERSION": 1})
     services.SERVICES[:] = [beta / "FOO" / "__init__.py"]
 
+    with monkeypatch.context() as patch:
+        real_scandir = os.scandir
+
+        def deny(path):
+            if path == alpha:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_scandir(path)
+
+        patch.setattr(os, "scandir", deny)
+        assert services.refresh_and_reload()[0]["folder_errors"]
+        assert services.MODULES["FOO"].VERSION == 1
+
     result = services.refresh_and_reload()
 
     assert result[0]["folder_errors"] == []
@@ -1013,8 +1025,14 @@ def test_refresh_retries_skipped_changes_after_folder_inspection_recovers(live_r
         write_service(live_repo, 2)
     with monkeypatch.context() as patch:
         patch.setattr(services, "refresh_repo", lambda spec: (live_repo, ["-FOO" if removed else "~FOO"]))
-        deny_stat(patch, live_repo)
-        patch.setattr(services, "service_tags", lambda path: path.stat())
+        real_scandir = os.scandir
+
+        def deny(path):
+            if path == live_repo:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_scandir(path)
+
+        patch.setattr(os, "scandir", deny)
         [failed] = services.refresh_and_reload()
         assert failed["folder_errors"]
         assert services.MODULES["FOO"].VERSION == 1
