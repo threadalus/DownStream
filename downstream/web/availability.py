@@ -1233,9 +1233,9 @@ def _season_estimate(
     if pages:
         page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
     else:
-        if not ladder and (show or {}).get("ladder") == "off":
-            return None
         page = {"service": tag}
+        if show and not ladder:
+            page.update(ladder=show.get("ladder"), season_ladders=show.get("season_ladders"))
     if str(season).isdigit():
         page = sync.season_page(page, int(season))
     ladder = ladder or sync.ladder_of(page, dict(config or {}))
