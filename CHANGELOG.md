@@ -6,6 +6,18 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-22
+
+### Changed
+
+- Made better use of wide screens on TV show and movie pages and kept Back and Monitor in reach while scrolling. (#808)
+
+### Fixed
+
+- Fixed episode times and Missing counts on series pages. Home now shows upcoming episodes in release order, including episodes that aired yesterday. (#786)
+- Hid unrelated search results and empty listings under Available Services on TV show pages. (#813)
+- Filled the available width for active download progress and aligned the stop icon with the bar. (#819)
+
 ## [2.0.25] - 2026-12-21
 
 ### Fixed
