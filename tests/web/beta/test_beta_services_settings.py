@@ -2203,6 +2203,23 @@ def test_settings_rail_opens_every_real_page_and_returns_to_library(downstream, 
     expect(page.locator(".scroll")).to_have_js_property("scrollTop", offset)
 
 
+def test_settings_rail_selects_one_downloads_page_for_legacy_and_nested_links(downstream, tmp_path, screen: Page):
+    server = visit(downstream, tmp_path, screen, "settings")
+    rail = screen.get_by_role("navigation", name="Settings sections")
+    for path, title, item in (
+        ("quality", "Quality", "Download Profiles"),
+        ("quality/new", "New Quality Priority", "Download Profiles"),
+        ("downloads", "Downloads", "Downloader"),
+        ("options", "Download Options", "Downloader"),
+    ):
+        screen.goto(f"{server.url}/#/settings/{path}")
+        expect(screen).to_have_url(f"{server.url}/#/settings/{path}")
+        expect(screen.get_by_role("heading", level=1, name=title, exact=True)).to_be_visible()
+        expect(rail.locator('[aria-current="page"]')).to_have_count(1)
+        expect(rail.locator('[aria-current="page"]')).to_have_accessible_name(item)
+        expect(rail.locator('[aria-current="true"]')).to_have_accessible_name("Downloads")
+
+
 def test_settings_close_and_browser_back_protect_edits(downstream, tmp_path, screen: Page):
     visit(downstream, tmp_path, screen, "downloads")
     opener = screen.get_by_role("navigation", name="DownStream").get_by_role("link", name="Settings")

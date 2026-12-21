@@ -319,6 +319,7 @@ def test_backups_refusals_a_failed_send_and_none_saved(downstream, tmp_path, pag
     password(page, action="Save and Send")
     words = offsite(page, server, backup_passphrase="too short").text()
     expect(page.get_by_role("alert")).to_contain_text(words)
+    expect(page.get_by_role("alert")).to_be_focused()
     expect(page.get_by_label("Folder URL")).to_have_value(DAV_URL)  # what was typed stays to put right
 
     assert offsite(page, server, backup_remote_secret="wrong").ok  # saved, but the folder refuses it: the send failed
@@ -336,6 +337,7 @@ def test_backups_refusals_a_failed_send_and_none_saved(downstream, tmp_path, pag
     page.get_by_label("Keep").fill("5")
     page.locator("form[data-auto]").get_by_role("button", name="Save").click()
     expect(page.get_by_role("alert")).to_contain_text("changed elsewhere")
+    expect(page.get_by_role("alert")).to_be_focused()
     expect(page.get_by_role("button", name="Reload")).to_be_visible()
 
 
