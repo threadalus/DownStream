@@ -1825,27 +1825,46 @@ def test_renaming_a_ladder_changes_only_the_quoted_movies_using_it(page):
     web, _ = page
     config = web.read_config()
     config["quality_ladders"] = [LADDER]
-    config["movies"] = {"603": {"ladder": LADDER["name"]}, "700": {"ladder": "off"}}
+    config["movies"] = {
+        "603": {"ladder": LADDER["name"]},
+        "700": {"ladder": "off"},
+        900: {"ladder": LADDER["name"], "service": "NF"},
+        "900": {"service": "OTHER", "options": {"--proxy": PROXY}},
+    }
     body = {"quality_ladders": [{**LADDER, "name": "Cinema"}], "rename_ladder": [LADDER["name"], "Cinema"]}
     saved = web.checked_config(body, config, None)
-    assert saved["movies"] == {603: {"ladder": "Cinema"}, "700": {"ladder": "off"}}
+    assert saved["movies"] == {
+        603: {"ladder": "Cinema"},
+        "700": {"ladder": "off"},
+        900: {"ladder": "Cinema", "service": "NF", "options": {"--proxy": PROXY}},
+    }
 
 
-def test_a_plain_movie_wins_in_lookups_settings_and_restores(page):
+@pytest.mark.parametrize("alias", ["603", "000000000603", "12345678901"])
+def test_a_plain_movie_wins_in_lookups_settings_and_restores(page, alias):
     web, _ = page
     config = web.read_config()
     plain = {"ladder": "off"}
-    config["movies"] = {603: plain, "603": {"audio": "fr"}}
-    assert web.movies.movie_entries(config) == {603: plain}
-    assert json.loads(json.dumps(web.public_config(config)))["movies"] == {"603": plain}
-    assert web.backup_data(web.backup_text(config))["movies"] == {603: plain}
+    tmdb = int(alias)
+    config["movies"] = {tmdb: plain, alias: {"audio": "fr"}}
+    assert web.movies.movie_entries(config) == {tmdb: plain}
+    assert web.public_config(config)["movies"] == {str(tmdb): plain}
+    assert web.backup_data(web.backup_text(config))["movies"] == {tmdb: plain}
+
+
+def test_a_boolean_yaml_key_cannot_hide_a_quoted_movie(page):
+    web, _ = page
+    config = web.read_config()
+    config["movies"] = yaml.safe_load("true: {audio: fr}\n'1': {ladder: 'off'}")
+    assert web.movies.movie_entries(config) == {1: {"ladder": "off"}}
+    assert web.public_config(config)["movies"]["1"] == {"ladder": "off"}
 
 
 def test_settings_reads_a_quoted_movie_alongside_a_non_numeric_key(page):
     web, _ = page
     config = web.read_config()
     config["movies"] = {"the-matrix": {"service": "RTLP"}, "603": {"ladder": "off"}}
-    assert json.loads(json.dumps(web.public_config(config)))["movies"] == config["movies"]
+    assert web.public_config(config)["movies"] == config["movies"]
 
 
 @responses.activate

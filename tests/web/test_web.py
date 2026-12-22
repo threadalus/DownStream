@@ -12093,6 +12093,7 @@ async def config_page(tmp_path, monkeypatch, aiohttp_client):
         "series:\n"
         "  123: {service: NF, title: plain}\n"
         "  '123': {service: NF, title: quoted}\n"
+        "  '000000000123': {service: NF, title: padded}\n"
         "  '0456': {service: NF, title: other}\n"
         "  '789': {service: NF, title: proxy, options: {--proxy: 'http://user:canary@proxy.invalid:3128'}}\n"
     )
@@ -12140,6 +12141,19 @@ async def test_settings_keeps_quoted_series_and_their_proxy_until_edited(config_
     assert (series[123]["title"], series[123]["release_time"]) == ("plain", "07:30")
     assert series[789]["options"] == original["789"]["options"]
     assert series[789]["release_time"] == "21:00"
+
+
+async def test_deleting_a_quoted_series_removes_all_spellings(config_page):
+    import yaml
+
+    client, path = config_page
+    original = yaml.safe_load(path.read_text())["series"]
+    page = (await (await client.get("/api/ui/config")).json())["config"]
+    reply = await client.put(
+        "/api/ui/config", json={"series": {}, "changed": ["series:123", "series:456"], "base": page["versions"]}
+    )
+    assert reply.status == 200, await reply.text()
+    assert yaml.safe_load(path.read_text())["series"] == {"789": original["789"]}
 
 
 async def test_a_backup_with_plain_and_quoted_ids_restores_the_plain_entry(config_page):
