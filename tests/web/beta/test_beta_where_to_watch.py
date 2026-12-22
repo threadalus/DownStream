@@ -662,3 +662,66 @@ def test_checked_quality_expands_within_a_single_listing_without_filling_gaps(do
     expect(service.get_by_text("S03E01 · 1080p · AAC 2.0", exact=True)).to_be_visible()
     expect(service.get_by_text("S03E02 · 720p", exact=True)).to_be_visible()
     assert_accessible(screen)
+
+
+def test_picking_season_during_save_keeps_selection_and_updates_settings(downstream, tmp_path, screen):
+    server = _seed_fbi_install(downstream, tmp_path)
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/series/900002")
+    avail = avail_region(screen)
+    expect(screen.locator('[data-season-tab="9"]')).to_have_attribute("aria-pressed", "true")
+
+    held: list[Route] = []
+    screen.route(
+        "**/api/ui/config",
+        lambda route: held.append(route) if route.request.method == "PUT" else route.fallback(),
+    )
+    avail.get_by_role("button", name="Start Managing").click()
+    wait_until(lambda: held, 5)
+
+    screen.locator('[data-season-tab="8"]').click()
+    expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
+
+    live = re.compile(r"/api/series/900002/availability$")
+    with screen.expect_request(live):
+        held[0].continue_()
+    screen.unroute("**/api/ui/config")
+
+    expect(series_action(screen, "Stop Managing")).to_be_visible()
+    screen.keyboard.press("Escape")
+    expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
+    expect(screen.locator('[data-sq="8"]')).to_contain_text("Paramount+")
+
+    checkbox = screen.locator('[data-episode-row="2081"] input[type="checkbox"]')
+    checkbox.check()
+    expect(screen.locator("[data-batch-review]")).to_have_text("Review (1)")
+
+    series_action(screen, "Series Settings").click()
+    settings = screen.get_by_role("dialog", name="The Long Field Settings")
+    settings.get_by_role("checkbox", name="Include Paramount+").uncheck()
+    with screen.expect_request(live):
+        settings.get_by_role("button", name="Save", exact=True).click()
+
+    expect(avail.get_by_role("region", name="Paramount+").get_by_text("Excluded")).to_be_visible()
+    expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
+    expect(checkbox).to_be_checked()
+    expect(screen.locator("[data-batch-review]")).to_have_text("Review (1)")
+    expect(screen.locator('[data-sq="8"]')).to_contain_text("Binge")
+
+    server.sonarr.added.append(
+        {
+            "id": 1201,
+            "seriesId": 1,
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "title": "Season Two Opener",
+            "airDateUtc": (NOW - timedelta(days=5)).isoformat().replace("+00:00", "Z"),
+            "airDate": (NOW - timedelta(days=5)).date().isoformat(),
+            "hasFile": False,
+            "monitored": True,
+            "episodeFileId": 0,
+        }
+    )
+    screen.goto(f"{server.url}/#/series/900001")
+    expect(screen.locator('[data-season-tab="2"]')).to_have_attribute("aria-pressed", "true")
+    expect(screen.locator("[data-batch-review]")).to_have_text("Review (0)")
