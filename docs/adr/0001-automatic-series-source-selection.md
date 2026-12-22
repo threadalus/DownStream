@@ -92,7 +92,7 @@ Streaming profiles score listed tracks and services. They use no release parser 
 ## Episode access in bundled services
 
 A series match, account sign-in, catalogue entry, manifest or list of tracks alone cannot establish access.
-The adapters below use the existing signed-in playback response for the requested episode. They make no extra requests.
+The adapters below use the existing signed-in playback response for the requested episode without extra probe-only endpoints (Paramount+ primes and caches the Irdeto playback session it already uses for licence acquisition).
 The embedded engine serializes the episode after the adapter checks playback. Only `availability.access` and `availability.paid` can cross that boundary.
 
 | Service | Evidence required for automatic selection |

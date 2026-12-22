@@ -2475,6 +2475,12 @@ def _make_stream_sig(claims: dict[str, object]) -> str:
             "needs_confirmation",
             id="dai-disabled",
         ),
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video"}},
+            {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800},
+            "needs_confirmation",
+            id="dai-enabled-missing",
+        ),
     ],
 )
 def test_get_tracks_accepts_active_stream_sig_without_dai_auth(
@@ -2517,3 +2523,51 @@ def test_get_tracks_accepts_active_stream_sig_without_dai_auth(
     )
     service.get_tracks(title)
     assert episode_access(service, title) == expected
+
+
+def test_get_tracks_does_not_grant_live_dai_auth_or_failed_dai_stream() -> None:
+    from service_helpers import episode_access
+
+    assert (
+        TEN._playback_grants_episode_access(
+            {"isLive": True},
+            {"contentSourceId": "source", "videoId": "video", "enabled": True},
+            dai_auth="dai-token",
+            stream_sig=None,
+        )
+        is False
+    )
+    assert (
+        TEN._playback_grants_episode_access(
+            {"isLive": False},
+            {"contentSourceId": "source", "videoId": "video", "enabled": False},
+            dai_auth="dai-token",
+            stream_sig=None,
+        )
+        is False
+    )
+
+    playback_url = "https://10.com.au/api/v2/playback/123"
+    stream_url = "https://dai.google.com/ondemand/v1/hls/content/source/vid/video/stream"
+    session = FakeSession()
+    session.add(
+        "GET",
+        playback_url,
+        FakeResponse(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            headers={
+                "X-STREAM-SIG": _make_stream_sig(
+                    {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800}
+                )
+            },
+        ),
+    )
+    session.add("POST", stream_url, FakeResponse({"error": "denied"}, status_code=403))
+    service = make_service(session=session)
+    service.access_token = "unit-test-access"
+    title = service._episode_from_data(
+        {"id": "episode-1", "tvShow": "Example", "episode": 1, "season": 1, "playbackApiEndpoint": playback_url}
+    )
+    with pytest.raises(HTTPError):
+        service.get_tracks(title)
+    assert episode_access(service, title) == "needs_confirmation"

@@ -1109,29 +1109,34 @@ class AMZN(Service):
 
     _RESTART_LABELS = frozenset({"start over", "watch from beginning", "restart"})
 
+    @staticmethod
+    def _is_preview_action(action: JsonObject) -> bool:
+        metadata = action.get("metadata")
+        if isinstance(metadata, dict) and (metadata.get("isTrailer") is True or metadata.get("isPreview") is True):
+            return True
+        return any(
+            marker in str(action.get(field, "")).casefold()
+            for field in ("type", "label", "title")
+            for marker in ("trailer", "preview")
+        )
+
     @classmethod
     def _is_single_playback_offer(cls, actions: Sequence[JsonObject]) -> bool:
         """Accept a single action, or a Resume/Start Over pair for the exact same playback offer."""
         if len(actions) == 1:
-            return True
+            return not cls._is_preview_action(actions[0])
         if len(actions) != 2:
             return False
         labels: set[str] = set()
         correlation_ids: list[str] = []
         for action in actions:
-            metadata = action.get("metadata")
-            if isinstance(metadata, dict) and metadata.get("isTrailer") is True:
-                return False
-            if any(
-                marker in str(action.get(field, "")).casefold()
-                for field in ("type", "label", "title")
-                for marker in ("trailer", "preview")
-            ):
+            if cls._is_preview_action(action):
                 return False
             label = action.get("label")
             if not isinstance(label, str) or not label.strip():
                 return False
             labels.add(label.strip().casefold())
+            metadata = action.get("metadata")
             experience = (
                 metadata.get("playbackExperienceMetadata")
                 if isinstance(metadata, dict) and isinstance(metadata.get("playbackExperienceMetadata"), dict)
@@ -1145,17 +1150,13 @@ class AMZN(Service):
             return False
         return len(correlation_ids) in (0, 2) and len(set(correlation_ids)) <= 1
 
-    @staticmethod
-    def _record_episode_action(title: Title_T, action: JsonObject, details: JsonObject, *, unique: bool) -> None:
+    @classmethod
+    def _record_episode_action(cls, title: Title_T, action: JsonObject, details: JsonObject, *, unique: bool) -> None:
         if not isinstance(title, Episode):
             return
         cues = details.get("entitlementCues")
         entitlement = cues.get("entitlementType") if isinstance(cues, dict) else None
-        preview = any(
-            marker in str(action.get(field, "")).casefold()
-            for field in ("type", "label", "title")
-            for marker in ("trailer", "preview")
-        )
+        preview = cls._is_preview_action(action)
         record_episode_access(
             title,
             details,

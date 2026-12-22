@@ -1045,6 +1045,7 @@ def _probe_seasons(
         rep_key = f"S{season_num:02d}E{_episode_number(rep_ep):02d}"
         season_key = str(season_num)
         groups = _episodes_by_number(eps)
+        rep_ids = [str(ep["id"]) for ep in groups.get(_episode_number(rep_ep), ()) if ep.get("id")]
         coverage = {
             "episodes": len(eps),
             "episode_titles": episode_titles(eps),
@@ -1052,6 +1053,7 @@ def _probe_seasons(
                 f"S{season_num:02d}E{number:02d}": sources.episode_access(group) for number, group in groups.items()
             },
             "sample_episode": rep_key,
+            **({"sample_episode_ids": rep_ids} if rep_ids else {}),
         }
 
         reused_quality: dict[str, Any] | None = None
@@ -1062,6 +1064,8 @@ def _probe_seasons(
             if isinstance(prev_season, Mapping):
                 prev_eps = prev_season.get("episodes")
                 prev_quality = prev_season.get("quality")
+                prev_rep_ids = prev_season.get("sample_episode_ids")
+                same_rep_identity = not isinstance(prev_rep_ids, list) or prev_rep_ids == rep_ids
                 if (
                     isinstance(prev_quality, Mapping)
                     and "sample_parts" in prev_quality
@@ -1070,6 +1074,7 @@ def _probe_seasons(
                     and not isinstance(prev_eps, bool)
                     and prev_eps == len(eps)
                     and prev_season.get("sample_episode") == rep_key
+                    and same_rep_identity
                 ):
                     q_ts = _effective_timestamp(
                         prev_season.get("quality_probed_at"),

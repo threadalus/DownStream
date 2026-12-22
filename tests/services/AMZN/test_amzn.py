@@ -2565,6 +2565,8 @@ def test_concurrent_living_room_playback_calls_coalesce_actor_token_renewal() ->
         ({"focusMessage": "Rent or buy"}, [{}], "needs_confirmation"),
         (None, [{"label": "Watch trailer"}], "needs_confirmation"),
         (None, [{"type": "PREVIEW"}], "needs_confirmation"),
+        (None, [{"label": "Watch now", "metadata": {"isTrailer": True}}], "needs_confirmation"),
+        (None, [{"label": "Watch now", "metadata": {"isPreview": True}}], "needs_confirmation"),
     ],
 )
 def test_episode_access_uses_the_episode_envelope_and_vod_session(cues, actions, expected):

@@ -496,12 +496,6 @@ class TEN(Service):
 
         dai_auth = response.headers.get("X-DAI-AUTH")
         stream_sig = response.headers.get("X-STREAM-SIG")
-        record_episode_access(
-            title,
-            playback,
-            dai,
-            granted=self._playback_grants_episode_access(playback, dai, dai_auth=dai_auth, stream_sig=stream_sig),
-        )
         payload = {"auth-token": dai_auth} if dai_auth else {}
         stream = self._request(
             "POST",
@@ -525,6 +519,12 @@ class TEN(Service):
         ad_filter = partial(is_dai_ad_segment, exact_host=AD_HOST)
         for track in tracks:
             track.OnSegmentFilter = ad_filter
+        record_episode_access(
+            title,
+            playback,
+            dai,
+            granted=self._playback_grants_episode_access(playback, dai, dai_auth=dai_auth, stream_sig=stream_sig),
+        )
         return tracks
 
     @staticmethod
@@ -536,9 +536,11 @@ class TEN(Service):
         stream_sig: object,
     ) -> bool:
         """Accept either X-DAI-AUTH or an active X-STREAM-SIG entitlement JWT from the signed-in playback endpoint."""
+        if playback.get("isLive") is True or dai.get("enabled") is False:
+            return False
         if isinstance(dai_auth, str) and bool(dai_auth.strip()):
             return True
-        if playback.get("isLive") is True or dai.get("enabled") is False:
+        if dai.get("enabled") is not True:
             return False
         if not isinstance(stream_sig, str) or not stream_sig.strip():
             return False

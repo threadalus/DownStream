@@ -791,12 +791,22 @@ class PMTP(Service):
         if not irdeto_url:
             record_episode_access(title, granted=False)
             return
-        try:
-            ls_session, data = self._fetch_irdeto_session(content_id, require_session=False)
-        except (EnvironmentError, requests.RequestException, ProviderRequestError):
-            record_episode_access(title, granted=False)
-            return
+        lock = self.__dict__.setdefault("_session_cache_lock", threading.Lock())
+        access_cache = self.__dict__.setdefault("_access_cache", {})
+        with lock:
+            cached_access = access_cache.get(content_id)
+            if isinstance(cached_access, tuple) and len(cached_access) == 2:
+                cached_granted, expires_at = cached_access
+                if cached_granted is True and time.time() < expires_at:
+                    record_episode_access(title, granted=True)
+                    return
+        ls_session, data = self._fetch_irdeto_session(content_id, require_session=False)
         granted = self._irdeto_grants_episode_access(content_id, ls_session, data)
+        if granted:
+            with lock:
+                cached = self._session_cache.get(content_id)
+                if isinstance(cached, tuple) and len(cached) == 2:
+                    access_cache[content_id] = (True, cached[1])
         if isinstance(data, dict):
             record_episode_access(title, data, granted=granted)
         else:
@@ -929,6 +939,8 @@ class PMTP(Service):
             )
 
             if response.status_code != 200:
+                if not require_session and response.status_code in (400, 403, 404):
+                    return None, None
                 self._fail(f" - Failed to get irdeto session: {response.status_code}")
 
             data = self._json_object(response, "irdeto session")

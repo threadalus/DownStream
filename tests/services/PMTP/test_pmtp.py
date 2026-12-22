@@ -2393,6 +2393,14 @@ class TestEpisodeAccess:
         assert episode.id in service._session_cache
         assert service._session_cache[episode.id][0] == payload["ls_session"]
 
+        # A second get_tracks for the same episode reuses the cached grant without another Irdeto call.
+        second_episode = self._episode(service)
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            service.get_tracks(second_episode)
+        assert episode_access(service, second_episode) == "eligible"
+        assert len(client.calls) == 1
+
     @pytest.mark.parametrize(
         ("episode_extra", "reply"),
         [
@@ -2468,7 +2476,6 @@ class TestEpisodeAccess:
                 id="missing-streaming-url",
             ),
             pytest.param({}, FakeResponse({"message": "Forbidden"}, status_code=403), id="http-403"),
-            pytest.param({}, requests.ConnectionError("network blip"), id="transport-error"),
         ],
     )
     def test_get_tracks_leaves_unconfirmed_when_irdeto_does_not_grant(
@@ -2492,3 +2499,29 @@ class TestEpisodeAccess:
 
         assert result is tracks
         assert episode_access(service, episode) == "needs_confirmation"
+
+    @pytest.mark.parametrize(
+        ("reply", "expected_error"),
+        [
+            pytest.param(FakeResponse({"message": "Unavailable"}, status_code=503), EnvironmentError, id="http-503"),
+            pytest.param(FakeResponse({"message": "Unauthorized"}, status_code=401), EnvironmentError, id="http-401"),
+            pytest.param(requests.ConnectionError("network blip"), requests.ConnectionError, id="transport-error"),
+        ],
+    )
+    def test_get_tracks_surfaces_irdeto_outages_and_auth_failures(
+        self, reply: FakeResponse | BaseException, expected_error: type[BaseException]
+    ) -> None:
+        client = FakeClient(reply)
+        service = make_service(
+            session=client,
+            config={"device": {"platform": "PP_AndroidApp", "app_version": "17.2.0"}},
+            region_config={"endpoints": {"irdeto_session": "https://example.test/irdeto"}},
+            endpoints={"irdeto_session": "https://example.test/irdeto"},
+            _session_cache={},
+        )
+        episode = self._episode(service)
+        tracks = SimpleNamespace(videos=[SimpleNamespace()], audio=[])
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            with pytest.raises(expected_error):
+                service.get_tracks(episode)

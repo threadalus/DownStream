@@ -2855,3 +2855,52 @@ def test_delta_refresh_preserves_cached_rep_access_when_reusing_quality(
     )
     assert track_calls == []
     assert overridden["services"][0]["seasons"]["1"]["access"]["S01E02"] == "denied"
+
+
+def test_delta_refresh_reprobes_when_representative_episode_identity_changes() -> None:
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    svc = {"tag": "PMTP", "name": "Paramount+"}
+    track_calls: list[str] = []
+    current_id = "ep-original"
+
+    def list_titles(_probe_show: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"type": "episode", "id": "ep-1", "season": 1, "number": 1, "name": "Ep 1"},
+            {"type": "episode", "id": current_id, "season": 1, "number": 2, "name": "Ep 2"},
+        ]
+
+    def list_tracks(_probe_show: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        track_calls.append(key)
+        parts = _parts([{"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV"}])
+        access = {"access": "granted"} if current_id == "ep-original" else {"access": "denied"}
+        parts[0]["title"] = {"id": current_id, "season": 1, "number": 2, "availability": access}
+        return parts
+
+    params: dict[str, Any] = dict(
+        search_fn=lambda _tag, _query: [{"title": "Cupertino", "id": "https://www.paramountplus.com/shows/cupertino/"}],
+        list_titles_fn=list_titles,
+        list_tracks_fn=list_tracks,
+        title_key_fn=_simple_title_key,
+    )
+    first = availability.probe_service_availability_rows(svc, {"title": "Cupertino"}, now=now, **params)
+    assert track_calls == ["S01E02"]
+    assert first[0]["seasons"]["1"]["access"]["S01E02"] == "eligible"
+    assert first[0]["seasons"]["1"]["sample_episode_ids"] == ["ep-original"]
+
+    # Replacement episode with same season, episode number, and season count must re-probe instead of copying stale access.
+    current_id = "ep-replacement"
+    expired = now + timedelta(hours=24)
+    cache = {"services": first, "service_signatures": {"PMTP": "same"}}
+    plan = availability.plan_availability_refresh([svc], {"PMTP": "same"}, cache, now=expired)
+    track_calls.clear()
+    refreshed = availability.probe_series_availability(
+        plan.to_probe,
+        {"title": "Cupertino"},
+        now=expired,
+        cached_rows=plan.cached_rows_for_delta,
+        force_tracks_by_service=plan.force_tracks_by_service,
+        **params,
+    )
+    assert track_calls == ["S01E02"]
+    assert refreshed["services"][0]["seasons"]["1"]["access"]["S01E02"] == "denied"
+    assert refreshed["services"][0]["seasons"]["1"]["sample_episode_ids"] == ["ep-replacement"]
