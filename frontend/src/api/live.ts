@@ -206,7 +206,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
         next.inbox_error = inbox_error;
       } else if (audio_questions !== undefined) {
         next.audio_questions = audio_questions;
-        delete next.inbox_error;
+        if (freshUnread) delete next.inbox_error;
       }
     }
     counts = next;

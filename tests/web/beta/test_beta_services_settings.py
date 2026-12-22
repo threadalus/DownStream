@@ -245,6 +245,36 @@ def test_a_failed_sign_in_lookup_keeps_the_open_prompt_and_accepts_the_next_resu
     expect(sheet).to_be_hidden()
 
 
+def test_a_sign_in_poll_keeps_an_inbox_warning_until_counts_recover(downstream, tmp_path, page):
+    inbox_error = "DownStream couldn’t read the inbox. Refresh the page to try again."
+    page.route(
+        "**/api/counts",
+        lambda route: route.fulfill(json={"running": 0, "queued": 0, "approvals": [], "inbox_error": inbox_error}),
+    )
+    page.route(
+        "**/api/busy",
+        lambda route: route.fulfill(
+            json={
+                **NO_SIGN_INS,
+                "audio_questions": 0,
+                "authentication_setups": [
+                    {"service": "ATVP", "state": "authenticating", "prompt": SIGN_IN_PROMPT}
+                ],
+            }
+        ),
+    )
+    visit(downstream, tmp_path, page, "services")
+    expect(page.get_by_text(inbox_error)).to_be_visible()
+    apple = page.get_by_role("region", name="Apple TV+")
+    apple.get_by_role("button", name="Sign In").click()
+    sheet = page.locator("dialog.sheet[open]")
+    expect(sheet.get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    page.wait_for_timeout(2_500)
+    expect(page.get_by_text(inbox_error)).to_be_visible()
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
+
+
 def test_services_reports_a_failed_first_remote_read(downstream, tmp_path, page):
     page.route("**/api/busy", lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}))
     visit(downstream, tmp_path, page, "services")

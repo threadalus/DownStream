@@ -101,7 +101,7 @@ describe('session-scoped live SSE and counts controller', () => {
     vi.useRealTimers();
   });
 
-  it('keeps only unavailable activity in the current session and clears it on recovery', async () => {
+  it('keeps unavailable inbox activity until counts recover', async () => {
     const remote = { service: 'STAN', message: 'Approve on TV' };
     const progress = { service: 'HMAX', observation: { state: 'renewing' } };
     const setup = { service: 'ATVP', message: 'New local approval', setup: true };
@@ -130,7 +130,7 @@ describe('session-scoped live SSE and counts controller', () => {
     session.enterSignIn();
     session.enterApp();
     expect(await live.askBusy()).toEqual(partial);
-    expect(await live.askBusy()).toEqual(idle);
+    expect(await live.askBusy()).toEqual({ ...idle, inbox_error: 'Inbox unavailable' });
     expect(await live.askBusy()).toEqual({ ...partial, audio_questions: 0 });
     live.dispose();
   });
@@ -195,7 +195,7 @@ describe('session-scoped live SSE and counts controller', () => {
     live.dispose();
   });
 
-  it('clears a failed counts read on busy recovery and ignores a late busy error after counts recover', async () => {
+  it('keeps a failed counts read until unread recovers and ignores a late busy error', async () => {
     const { delayed, finish } = holdResponse();
     const base = { running: 1, queued: 2, approvals: [] };
     const failure = { ...base, inbox_error: 'Unavailable' };
@@ -208,7 +208,7 @@ describe('session-scoped live SSE and counts controller', () => {
     await live.askCounts();
     expect(live.getCounts()).toEqual(failure);
     await live.askBusy();
-    expect(live.getCounts()).toEqual({ ...base, audio_questions: 2 });
+    expect(live.getCounts()).toEqual({ ...failure, audio_questions: 2 });
     const old = live.askBusy();
     await live.askCounts();
     finish(jsonResponse({ ...failure, running: 9, queued: 5 }));
