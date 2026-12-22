@@ -1500,7 +1500,11 @@ def _catalogue_context(coord):
                 return
             target = coord.sonarr_target()
             library = {cache.key(target, sid): (target, sid, revision) for sid, revision in data["versions"].items()}
-            priority = {cache.key(target, sid) for sid in data.get("priority", ())}
+            priority_ids = data.get("priority")
+            if priority_ids is None:
+                shows = series_by_id(_read_config_readonly(coord)).get("series") or {}
+                priority_ids = _missing_candidates(data, shows)
+            priority = {cache.key(target, sid) for sid in priority_ids}
             cache.publish(library, priority=priority)
 
         shelves["tv"].on_refresh = update_episodes
@@ -3097,6 +3101,7 @@ async def monitor_title(request):
     shelves = request.app.get(catalogue.SHELVES)
     shelf = shelves["movies" if movie else "tv"] if shelves else None
     source = shelf.source() if shelf else ""
+    target = None if movie else coord.sonarr_target()
 
     def update_movie():
         url, key = movies.connected_radarr(coord)
@@ -3111,7 +3116,6 @@ async def monitor_title(request):
         return radarr.monitor_movie(url, key, row, desired)
 
     def update_tv():
-        target = coord.sonarr_target()
         client = sonarr_sync._sonarr_client(coord)
         series = client.series(target, identity)
         if series.get("id") != identity or series.get("tvdbId") != external:
@@ -3136,7 +3140,7 @@ async def monitor_title(request):
             result = await _movie_call(update_movie) if movie else await asyncio.to_thread(update_tv)
         except web.HTTPConflict:
             if episode and (cache := request.app.get(episode_cache.CACHE)):
-                await cache.read(coord.sonarr_target(), identity, refresh=True)
+                await cache.read(target, identity, refresh=True)
             elif shelf and shelf.current and shelf.source() == source:
                 await shelf.read(refresh=True)
             raise
@@ -3147,8 +3151,12 @@ async def monitor_title(request):
         ):
             raise web.HTTPBadGateway(text="Monitoring change was not confirmed. Reload and try again.")
         if episode and (cache := request.app.get(episode_cache.CACHE)):
-            await cache.read(coord.sonarr_target(), identity, refresh=True)
+            await cache.read(target, identity, refresh=True)
+            if shelf:
+                await shelf.set_monitored(source, identity)
         elif shelf and not episode:
+            if not movie and desired and (cache := request.app.get(episode_cache.CACHE)):
+                await cache.invalidate(target, identity)
             revision = None if movie else episode_cache.version({**result, "tvdbId": external})
             await shelf.set_monitored(source, identity, desired, episode_version=revision)
     except sonarr.SONARR_ERRORS as exc:
@@ -9625,7 +9633,7 @@ def _episode_rows(client, target, series_id):
             ),
             "file": file_summary(e["episodeFile"]) if e.get("hasFile") and e.get("episodeFile") else None,
         }
-        for e in sorted(eps, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
+        for e in eps
     ]
 
 
@@ -9668,6 +9676,7 @@ async def episodes(request):
             eps = await asyncio.to_thread(_episode_rows, client, target, series_id)
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
+    eps = sorted(eps, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
     combined = {}
     config = series_by_id(await asyncio.to_thread(read_config, coord))
     timed = {t: s for t, s in (config.get("series") or {}).items() if _has_release(s)}
@@ -14002,16 +14011,50 @@ async def _download(request):
     return response
 
 
+def _still_missing(coord, ids):
+    with sonarr_sync.on_coordinator(coord):
+        target = coord.sonarr_target()
+        try:
+            episodes = sonarr_sync.chosen_episodes(ids)
+        except sonarr.SONARR_ERRORS as error:
+            raise web.HTTPBadGateway(text=sonarr_failure(error)) from error
+        if coord.sonarr_target().connection_key != target.connection_key:
+            raise web.HTTPConflict(text="Sonarr connection changed. Reload Catch-Up and try again.")
+        shows = series_by_id(_read_config_readonly(coord)).get("series") or {}
+        eligible = {
+            ep["id"]
+            for ep in episodes
+            if not ep.get("hasFile")
+            and ep.get("monitored", True)
+            and ep["series"].get("monitored", True)
+            and sources.managed(shows.get(ep["series"]["tvdbId"]))
+            and ep["seasonNumber"] > 0
+            and not sonarr_sync.episode_folder(ep).exists()
+        }
+        return [i for i in ids if i in eligible]
+
+
+def _selected_episode_ids(body):
+    ids = body.get("episodeIds")
+    if not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids):
+        raise web.HTTPBadRequest(text="Pick at least one episode")
+    return list(dict.fromkeys(ids))
+
+
+async def check_missing(request):
+    body = await json_object(request)
+    _reject_sonarr_selector(body)
+    valid = await asyncio.to_thread(_still_missing, _coordinator(request), _selected_episode_ids(body))
+    return web.json_response({"episodeIds": valid})
+
+
 async def _submit_download(coord: JobCoordinator, body: dict):
     _reject_sonarr_selector(body)
     if DIRECT_ONLY_KEYS.intersection(body) and SONARR_KEYS.intersection(body):
         raise web.HTTPBadRequest(text="Choose a direct or a Sonarr download")
     if not SONARR_KEYS.intersection(body) and (DIRECT_KEYS.intersection(body) or body.get("retry") is True):
         return await direct_download(body, coordinator=coord)
-    ids = body.get("episodeIds")
-    if not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids):
-        raise web.HTTPBadRequest(text="Pick at least one episode")
-    ids = list(dict.fromkeys(ids))
+    ids = _selected_episode_ids(body)
     raw_numbering = body.get("numbering")
     if raw_numbering is not None and (
         not isinstance(raw_numbering, dict)
@@ -14122,6 +14165,11 @@ async def _submit_download(coord: JobCoordinator, body: dict):
 
     def check_new_job() -> None:
         with sonarr_sync.on_coordinator(coord):
+            if body.get("catchup") is True and _still_missing(coord, ids) != ids:
+                raise web.HTTPConflict(
+                    text="The selection changed in Sonarr. Review the missing episodes again.",
+                    headers={"X-Admission-Code": "selection_changed"},
+                )
             if retry_groups is not None and cdm_refusal is _CDM_REFUSAL_IMPL:
                 for g_ids, _, _, _, _, g_svc in retry_groups:
                     if why := cdm_refusal(g_ids, target_service=g_svc):
@@ -18823,6 +18871,7 @@ UI_ROUTES = [
     web.get(r"/api/series/{series_id:\d+}", series_fresh),
     web.post("/api/ui/download", download),
     web.get("/api/missing", missing),
+    web.post("/api/missing/check", check_missing),
     web.get("/api/upgrades", upgrades),
     web.get("/api/languages", languages),
     web.post(r"/api/series/{tvdb:\d{1,9}}/language", series_language),

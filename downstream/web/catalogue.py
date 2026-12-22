@@ -139,7 +139,8 @@ class Shelf:
                 self.wake.set()
             return data
 
-    async def set_monitored(self, source, identity, monitored, *, episode_version=None):
+    async def set_monitored(self, source, identity, monitored=None, *, episode_version=None):
+        """An episode edit clears coverage but leaves its series' monitoring flag alone."""
         async with self.lock:
             if source != self.source():
                 raise web.HTTPConflict(text="Library connection changed. Reload the page.")
@@ -148,14 +149,17 @@ class Shelf:
                 return
             key = "movies" if self.name == "movies" else "series"
             data = self.current["data"].copy()
-            data[key] = [{**row, "monitored": monitored} if row["id"] == identity else row for row in data[key]]
+            if monitored is not None:
+                data[key] = [{**row, "monitored": monitored} if row["id"] == identity else row for row in data[key]]
             sid = str(identity)
-            if episode_version and sid in data.get("versions", {}):
-                data["versions"] = {**data["versions"], sid: episode_version}
+            if sid in data.get("versions", {}):
+                if episode_version:
+                    data["versions"] = {**data["versions"], sid: episode_version}
                 data["coverage"] = {**data.get("coverage", {}), sid: None}
-                data["priority"] = [item for item in data.get("priority", ()) if item != sid]
-                if monitored:
-                    data["priority"].append(sid)
+                if "priority" in data:
+                    data["priority"] = [item for item in data["priority"] if item != sid]
+                    if any(row["id"] == identity and row.get("monitored") is not False for row in data[key]):
+                        data["priority"].append(sid)
             record = {"source": source, "data": data}
             try:
                 await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)

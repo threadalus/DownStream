@@ -220,14 +220,14 @@ export function CatchUpScreen() {
   }, [fetchMissing]);
 
   useEffect(() => {
-    if (!incomplete || !items) return;
+    if (!incomplete || !items || downloading) return;
     const timer = window.setTimeout(() => {
       load(days, false, true);
     }, askedRef.current === 1 ? 1_000 : 30_000);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [days, incomplete, items, load]);
+  }, [days, downloading, incomplete, items, load]);
 
   // Schedule 2s /api/runs check for sent episodes not yet observed on SSE.
   const scheduleSentCheckRef = useRef<() => void>(() => {});
@@ -417,15 +417,28 @@ export function CatchUpScreen() {
     let invalidCount = 0;
 
     try {
+      const mine = ++askedRef.current;
       const current = await runtime.http.request<MissingResponse>(
         `/api/missing${days ? `?days=${encodeURIComponent(days)}` : ''}`,
       );
       if (!isMounted()) return;
       const missing = new Set(current.items.map((item) => item.episodeId));
-      const valid = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
+      const selectedIds = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
+      const checked = selectedIds.length
+        ? await runtime.http.request<{ episodeIds: number[] }>('/api/missing/check', {
+            method: 'POST',
+            body: { episodeIds: selectedIds },
+          })
+        : { episodeIds: [] };
+      if (!isMounted()) return;
+      const valid = checked.episodeIds;
       invalidCount = episodeIds.length - valid.length;
-      if (days === daysRef.current) {
-        setItems(current.items);
+      if (mine === askedRef.current && days === daysRef.current) {
+        const skippedIds = new Set(selectedIds);
+        for (const id of valid) skippedIds.delete(id);
+        const remaining = current.items.filter((item) => !skippedIds.has(item.episodeId));
+        itemsRef.current = remaining;
+        setItems(remaining);
         setIncomplete(current.incomplete === true);
       }
       const body: DownloadPreviewBody = { episodeIds: valid };
@@ -437,7 +450,7 @@ export function CatchUpScreen() {
         }
         const res = await runtime.http.request<{ job_id?: string } | null>('/api/ui/download', {
           method: 'POST',
-          body: group,
+          body: { ...group, catchup: true },
         });
         for (const id of group.episodeIds) {
           jobById.set(Number(id), res?.job_id);
