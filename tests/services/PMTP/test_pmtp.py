@@ -2325,3 +2325,213 @@ def test_pmtp_payload_edge_cases_do_not_raise_raw_key_or_type_errors() -> None:
         {"contentId": "cid-fallback", "seriesTitle": "Show", "seasonNum": "", "season_number": 3, "episodeNum": 1}
     )
     assert fallback_ep is not None and fallback_ep.season == 3
+
+
+def _make_jwt(claims: dict[str, object]) -> str:
+    import json
+
+    def _b64(data: dict[str, object]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+    return f"{_b64({'alg': 'HS256', 'typ': 'JWT'})}.{_b64(claims)}.sig"
+
+
+class TestEpisodeAccess:
+    def _episode(self, service: PMTP, extra: dict[str, object] | None = None):
+        item = {
+            "contentId": "ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
+            "seriesTitle": "Cupertino",
+            "seasonNum": 1,
+            "episodeNum": 9,
+            "label": "Episode 9",
+            "fullEpisode": True,
+            "expired": False,
+            "streamingUrl": "https://vod.example.test/x/stream.mpd",
+            **(extra or {}),
+        }
+        episode = service._build_episode(item)
+        assert episode is not None
+        return episode
+
+    def _valid_irdeto(self, content_id: str = "ALVE01M8WMMQ1MEE6RVC1DV27GC2N0") -> dict[str, object]:
+        token = _make_jwt(
+            {
+                "iss": "cbs",
+                "ise": True,
+                "ent": [{"bid": "AllAccessMain", "epid": 15}],
+                "exp": int(time.time()) + 3600,
+            }
+        )
+        return {
+            "success": True,
+            "ls_session": token,
+            "url": f"https://cbsi.live.ott.irdeto.com/widevine/getlicense?CrmId=cbsi&ContentId={content_id}",
+            "streamingUrl": "https://bakery.pplus.paramount.tech/x/stream.mpd",
+        }
+
+    def test_get_tracks_grants_access_from_active_irdeto_session_and_caches_token(self) -> None:
+        from service_helpers import episode_access
+
+        payload = self._valid_irdeto()
+        client = FakeClient(FakeResponse(payload))
+        service = make_service(
+            session=client,
+            config={"device": {"platform": "PP_AndroidApp", "app_version": "17.2.0"}},
+            region_config={"endpoints": {"irdeto_session": "https://example.test/irdeto"}},
+            endpoints={"irdeto_session": "https://example.test/irdeto"},
+            _session_cache={},
+        )
+        episode = self._episode(service)
+        assert episode_access(service, episode) == "needs_confirmation"
+
+        tracks = SimpleNamespace(videos=[SimpleNamespace()], audio=[])
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            service.get_tracks(episode)
+
+        assert episode_access(service, episode) == "eligible"
+        assert episode.id in service._session_cache
+        assert service._session_cache[episode.id][0] == payload["ls_session"]
+
+        # A second get_tracks for the same episode reuses the cached grant without another Irdeto call.
+        second_episode = self._episode(service)
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            service.get_tracks(second_episode)
+        assert episode_access(service, second_episode) == "eligible"
+        assert len(client.calls) == 1
+
+        # An expired _access_cache entry must trigger a fresh Irdeto fetch.
+        service.__dict__["_access_cache"] = {episode.id: (True, time.time() - 1)}
+        client.responses.append(FakeResponse(payload))
+        third_episode = self._episode(service)
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            service.get_tracks(third_episode)
+        assert episode_access(service, third_episode) == "eligible"
+        assert len(client.calls) == 2
+
+    @pytest.mark.parametrize(
+        ("episode_extra", "reply"),
+        [
+            pytest.param({"expired": True}, None, id="expired-episode"),
+            pytest.param({"fullEpisode": False, "positionNum": 9}, None, id="clip-not-full-episode"),
+            pytest.param({}, FakeResponse({"success": True}), id="missing-ls-session"),
+            pytest.param({}, FakeResponse({"success": False, "message": "unentitled"}), id="unsuccessful-reply"),
+            pytest.param(
+                {},
+                FakeResponse(
+                    {
+                        "success": True,
+                        "ls_session": _make_jwt(
+                            {"ise": False, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) + 3600}
+                        ),
+                        "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
+                        "streamingUrl": "https://bakery.pplus.paramount.tech/x/stream.mpd",
+                    }
+                ),
+                id="ise-false",
+            ),
+            pytest.param(
+                {},
+                FakeResponse(
+                    {
+                        "success": True,
+                        "ls_session": _make_jwt({"ise": True, "ent": [], "exp": int(time.time()) + 3600}),
+                        "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
+                        "streamingUrl": "https://bakery.pplus.paramount.tech/x/stream.mpd",
+                    }
+                ),
+                id="empty-entitlements",
+            ),
+            pytest.param(
+                {},
+                FakeResponse(
+                    {
+                        "success": True,
+                        "ls_session": _make_jwt(
+                            {"ise": True, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) - 60}
+                        ),
+                        "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
+                        "streamingUrl": "https://bakery.pplus.paramount.tech/x/stream.mpd",
+                    }
+                ),
+                id="expired-jwt",
+            ),
+            pytest.param(
+                {},
+                FakeResponse(
+                    {
+                        "success": True,
+                        "ls_session": _make_jwt(
+                            {"ise": True, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) + 3600}
+                        ),
+                        "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=OTHER_ID",
+                        "streamingUrl": "https://bakery.pplus.paramount.tech/x/stream.mpd",
+                    }
+                ),
+                id="mismatched-content-id",
+            ),
+            pytest.param(
+                {},
+                FakeResponse(
+                    {
+                        "success": True,
+                        "ls_session": _make_jwt(
+                            {"ise": True, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) + 3600}
+                        ),
+                        "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
+                    }
+                ),
+                id="missing-streaming-url",
+            ),
+            pytest.param({}, FakeResponse({"message": "Forbidden"}, status_code=403), id="http-403"),
+        ],
+    )
+    def test_get_tracks_leaves_unconfirmed_when_irdeto_does_not_grant(
+        self, episode_extra: dict[str, object], reply: FakeResponse | BaseException | None
+    ) -> None:
+        from service_helpers import episode_access
+
+        client = FakeClient(*([reply] if reply is not None else []))
+        service = make_service(
+            session=client,
+            config={"device": {"platform": "PP_AndroidApp", "app_version": "17.2.0"}},
+            region_config={"endpoints": {"irdeto_session": "https://example.test/irdeto"}},
+            endpoints={"irdeto_session": "https://example.test/irdeto"},
+            _session_cache={},
+        )
+        episode = self._episode(service, episode_extra)
+        tracks = SimpleNamespace(videos=[SimpleNamespace()], audio=[])
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            result = service.get_tracks(episode)
+
+        assert result is tracks
+        assert episode_access(service, episode) == "needs_confirmation"
+
+    @pytest.mark.parametrize(
+        ("reply", "expected_error"),
+        [
+            pytest.param(FakeResponse({"message": "Unavailable"}, status_code=503), EnvironmentError, id="http-503"),
+            pytest.param(FakeResponse({"message": "Unauthorized"}, status_code=401), EnvironmentError, id="http-401"),
+            pytest.param(requests.ConnectionError("network blip"), requests.ConnectionError, id="transport-error"),
+        ],
+    )
+    def test_get_tracks_surfaces_irdeto_outages_and_auth_failures(
+        self, reply: FakeResponse | BaseException, expected_error: type[BaseException]
+    ) -> None:
+        client = FakeClient(reply)
+        service = make_service(
+            session=client,
+            config={"device": {"platform": "PP_AndroidApp", "app_version": "17.2.0"}},
+            region_config={"endpoints": {"irdeto_session": "https://example.test/irdeto"}},
+            endpoints={"irdeto_session": "https://example.test/irdeto"},
+            _session_cache={},
+        )
+        episode = self._episode(service)
+        tracks = SimpleNamespace(videos=[SimpleNamespace()], audio=[])
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            with pytest.raises(expected_error):
+                service.get_tracks(episode)

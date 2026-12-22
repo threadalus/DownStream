@@ -670,11 +670,240 @@ def test_a_season_that_leaves_another_source_keeps_its_quality(install, listing)
     assert app.winners() == {"2": "STAN 2160"}  # Netflix's options count only where it has the season
 
 
+@pytest.fixture
+def ranked_series(install):
+    app = install(MULTI)
+    app.heights = {"STAN": 1080, "NF": 2160}
+
+    def configure(config):
+        config["settings"].update(quality_ladder="4K first", service_priority=["STAN", "NF"])
+        hd = {"min": 1080, "max": 1080}
+        config["quality_ladders"] = [
+            {"name": "4K first", "steps": [{"min": 2160}, hd]},
+            {"name": "HD only", "steps": [hd]},
+        ]
+
+    app.save(configure)
+    return app
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda cfg: cfg["series"][TVDB].update(ladder="HD only"),
+        lambda cfg: cfg["settings"].update(quality_ladder="HD only"),
+        lambda cfg: cfg["quality_ladders"][0]["steps"].reverse(),
+    ],
+    ids=["series", "inherited default", "changed steps under the same name"],
+)
+def test_a_changed_series_ladder_drops_the_cached_quality_until_the_next_hour(ranked_series, change):
+    app = ranked_series
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "off"}))
+    app.hourly_pass()
+    assert app.winners() == {"1": "NF 2160", "2": "NF 2160"}
+    assert app.choose_tracks(1) == "NF"
+    checked = app.row()["qualities_checked"]
+
+    app.save(change)
+    assert app.winners() == {"2": "NF 2160"}
+    assert app.choose_tracks(1) == "STAN"
+    assert app.hourly_pass(1) == ["NF S01E01", "STAN S01E01"]
+    assert app.winners() == {"1": "STAN 1080", "2": "NF 2160"}
+    assert app.get()["qualities"]["1"]["step"] == 1
+    assert app.row()["qualities_checked"] == checked
+    assert app.hourly_pass(2) == []
+
+
+def test_only_the_changed_season_is_checked_when_switching_to_and_from_off(ranked_series):
+    app = ranked_series
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    app.hourly_pass()
+    for hour, ladder, winner, step in [(1, "off", "NF 2160", None), (2, "HD only", "STAN 1080", 1)]:
+        app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": ladder}))
+        assert app.winners() == {"1": "STAN 1080"}
+        assert app.hourly_pass(hour) == ["NF S02E01", "STAN S02E01"]
+        assert app.winners() == {"1": "STAN 1080", "2": winner}
+        assert app.get()["qualities"]["2"]["step"] == step
+    assert app.hourly_pass(3) == []
+
+
+@pytest.fixture
+def profiled_series(install, monkeypatch):
+    app = install(PAGE_ON_BINGE)
+    app.listed.update({"stan-show": [1], "binge-two": [2]})
+    app.heights = {"STAN": 2160, "BINGE": 2160, "NF": 1080}
+    list_tracks = app.sync.list_tracks
+
+    def with_audio(*args, **kwargs):
+        parts = list_tracks(*args, **kwargs)
+        parts[0]["audio"] = [{"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000}]
+        return parts
+
+    monkeypatch.setattr(app.sync, "list_tracks", with_audio)
+    return app
+
+
+@pytest.mark.parametrize(("shared", "own"), [("", "4K HDR"), ("Maximum Quality", "HD only")])
+def test_a_season_page_inherits_its_own_services_ladder(profiled_series, shared, own):
+    app = profiled_series
+
+    def configure(config):
+        config.update(config_for(shared))
+        config["settings"].update(service_priority=["NF", "STAN"])
+        config["quality_ladders"].append({"name": "HD only", "steps": [{"max": 1080}]})
+
+    app.save(configure)
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+    app.save(lambda cfg: cfg["service_defaults"].update(BINGE={"ladder": own}))
+    assert app.winners() == {"1": "STAN 2160"}
+    assert app.choose_tracks(2) == "NF"
+    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S02E01"]
+    assert app.winners() == {"1": "STAN 2160", "2": "NF 1080"}
+    assert app.hourly_pass(2) == []
+
+
+@pytest.mark.parametrize("edit", ["fill defaults", "rename profile", "rename rule"])
+def test_saving_a_profile_without_changing_its_rules_keeps_the_winners(profiled_series, edit):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+    config = app.web.read_config()
+    body = app.web.public_config(config)
+    if edit == "rename profile":
+        body["rename_ladder"] = ["Maximum Quality", "Best available"]
+        body["quality_ladders"][0]["name"] = "Best available"
+        body["settings"]["quality_ladder"] = "Best available"
+    elif edit == "rename rule":
+        body["scoring_rules"][0]["name"] = "Prefer HEVC"
+    app.web.write_config(app.web.checked_config(body, config, None))
+    assert app.hourly_pass(1) == []
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+
+def test_changing_rule_points_rechecks_the_seasons(profiled_series):
+    app = profiled_series
+    profile = config_for("Maximum Quality")
+    profile["quality_ladders"][0]["profile"].update(order="score", rules=["netflix"])
+    app.save(lambda cfg: cfg.update(profile))
+    app.hourly_pass()
+    assert app.winners() == {"1": "NF 1080", "2": "NF 1080"}
+
+    config = app.web.read_config()
+    body = app.web.public_config(config)
+    netflix = next(rule for rule in body["scoring_rules"] if rule["id"] == "netflix")
+    netflix["points"] = 0
+    app.web.write_config(app.web.checked_config(body, config, None))
+    assert not (app.get() or {}).get("qualities")
+    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+    assert app.hourly_pass(2) == []
+
+
+@pytest.mark.parametrize("level", ["series", "season", "inherited default"])
+def test_renaming_a_ladder_keeps_the_winner(ranked_series, level):
+    app = ranked_series
+
+    def assign(config, name):
+        config["settings"]["quality_ladder"] = name if level == "inherited default" else "HD only"
+        show = config["series"][TVDB]
+        if level == "series":
+            show["ladder"] = name
+        elif level == "season":
+            show["season_ladders"] = {"1": name}
+
+    app.save(lambda cfg: assign(cfg, "4K first"))
+    app.hourly_pass()
+    before = app.winners()
+    assert before["1"] == "NF 2160"
+
+    config = app.web.read_config()
+    body = app.web.public_config(config)
+    body["rename_ladder"] = ["4K first", "Prefer UHD"]
+    body["quality_ladders"][0]["name"] = "Prefer UHD"
+    assign(body, "Prefer UHD")
+    app.web.write_config(app.web.checked_config(body, config, None))
+    assert app.winners() == before
+    assert app.choose_tracks(1) == "NF"
+    assert app.hourly_pass(1) == []
+
+
+def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
+    app = ranked_series
+    app.hourly_pass()
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="4K first"))
+    app.save(lambda cfg: cfg["settings"].update(quality_ladder="HD only"))
+    assert app.winners() == {"1": "NF 2160", "2": "NF 2160"}
+    assert app.hourly_pass(1) == []
+
+
+def test_saving_settings_can_fill_in_empty_step_fields_without_another_check(ranked_series):
+    app = ranked_series
+    app.hourly_pass()
+    config = app.web.read_config()
+    app.web.write_config(app.web.checked_config(app.web.public_config(config), config, None))
+    assert app.hourly_pass(1) == []
+    assert app.winners() == {"1": "NF 2160", "2": "NF 2160"}
+
+
+def test_a_page_loaded_before_the_ladder_changed_cannot_replace_the_new_winner(ranked_series):
+    app = ranked_series
+    old = app.page_show()
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+    assert app.ask_page(show=old, refresh=True)["qualities"]["1"]["service"] == "STAN"
+    assert app.hourly_pass(1) == []
+
+
+@pytest.mark.parametrize("check", ["hourly_pass", "ask_page"])
+def test_a_ladder_change_during_a_check_leaves_the_season_due(ranked_series, check):
+    app = ranked_series
+    app.sync_lists()
+    app.after_answer = lambda: app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    getattr(app, check)()
+    assert app.seasons() == {}
+    assert app.hourly_pass(1) == BOTH_SOURCES
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+
+
+@pytest.mark.parametrize("check", ["hourly_pass", "ask_page"])
+def test_a_ladder_change_mid_check_keeps_the_other_seasons_winner(ranked_series, check):
+    app = ranked_series
+    app.sync_lists()
+    app.after_answer = lambda: app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "HD only"}))
+    getattr(app, check)()
+    assert app.winners() == {"1": "NF 2160"}
+    assert {"NF S02E01", "STAN S02E01"} <= set(app.hourly_pass(1))
+    assert app.winners() == {"1": "NF 2160", "2": "STAN 1080"}
+    assert app.hourly_pass(2) == []
+
+
+def test_older_winners_keep_their_week_until_each_is_checked(ranked_series):
+    app = ranked_series
+    app.hourly_pass()
+    old = app.row()
+    for winner in old["qualities"].values():
+        winner.pop("ladder_stamp", None)
+    app.web._write_service_list_entry(TVDB, old)
+    app.ask_page(seasons=[1], refresh=True)
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    assert app.winners() == {"2": "NF 2160"}
+    assert app.hourly_pass(1) == ["NF S01E01", "STAN S01E01"]
+    assert app.hourly_pass(2) == []
+    assert app.hourly_pass(WEEK) == BOTH_SOURCES
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+
+
 def as_saved_before(row):
     """A row as the version before these checks saved it: no stamps, and not which source a quality is from."""
     old = {k: v for k, v in row.items() if k not in ("qualities_stamps", "qualities_left")}
     old["qualities"] = {
-        s: {k: v for k, v in q.items() if k not in ("source", "listed_on")} for s, q in row["qualities"].items()
+        s: {k: v for k, v in q.items() if k not in ("source", "listed_on", "ladder_stamp")}
+        for s, q in row["qualities"].items()
     }
     return old
 

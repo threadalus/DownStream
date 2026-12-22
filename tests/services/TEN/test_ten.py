@@ -2425,3 +2425,149 @@ def test_show_catalogue_continues_pagination_past_page_with_only_rejected_url_co
     service = make_service(title=title_url, session=session)
 
     assert [e.id for e in service.get_titles()] == ["tpv002"]
+
+
+def _make_stream_sig(claims: dict[str, object]) -> str:
+    import base64
+
+    def _b64(data: dict[str, object]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+    return f"{_b64({'alg': 'HS256', 'typ': 'JWT'})}.{_b64(claims)}.sig"
+
+
+@pytest.mark.parametrize(
+    ("playback_body", "stream_sig_claims", "expected"),
+    [
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800},
+            "eligible",
+            id="active-stream-sig",
+        ),
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 1},
+            "needs_confirmation",
+            id="expired-stream-sig",
+        ),
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            {"iss": "aus10", "ise": False, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800},
+            "needs_confirmation",
+            id="ise-false",
+        ),
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            {"iss": "aus10", "ise": True, "ent": [], "exp": 4_102_444_800},
+            "needs_confirmation",
+            id="empty-entitlements",
+        ),
+        pytest.param(
+            {"isLive": True, "dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800},
+            "needs_confirmation",
+            id="live-stream",
+        ),
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": False}},
+            {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800},
+            "needs_confirmation",
+            id="dai-disabled",
+        ),
+        pytest.param(
+            {"dai": {"contentSourceId": "source", "videoId": "video"}},
+            {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800},
+            "needs_confirmation",
+            id="dai-enabled-missing",
+        ),
+    ],
+)
+def test_get_tracks_accepts_active_stream_sig_without_dai_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    playback_body: dict[str, Any],
+    stream_sig_claims: dict[str, object],
+    expected: str,
+) -> None:
+    from service_helpers import episode_access
+
+    playback_url = "https://10.com.au/api/v2/playback/123"
+    stream_url = "https://dai.google.com/ondemand/v1/hls/content/source/vid/video/stream"
+    manifest_url = "https://cdn.example.invalid/master.m3u8"
+    session = FakeSession()
+    session.add(
+        "GET",
+        playback_url,
+        FakeResponse(playback_body, headers={"X-STREAM-SIG": _make_stream_sig(stream_sig_claims)}),
+    )
+    session.add("POST", stream_url, FakeResponse({"stream_manifest": manifest_url}))
+
+    expected_tracks = Tracks()
+    expected_tracks.add(Video(id_="v1", url=manifest_url, codec=Video.Codec.AVC, language="en"))
+
+    class FakeHLS:
+        @classmethod
+        def from_url(cls, url: str, session: FakeSession) -> FakeHLS:
+            del url, session
+            return cls()
+
+        def to_tracks(self, language: str) -> Tracks:
+            del language
+            return expected_tracks
+
+    monkeypatch.setattr(ten_module, "HLS", FakeHLS)
+    service = make_service(session=session)
+    service.access_token = "unit-test-access"
+    title = service._episode_from_data(
+        {"id": "episode-1", "tvShow": "Example", "episode": 1, "season": 1, "playbackApiEndpoint": playback_url}
+    )
+    service.get_tracks(title)
+    assert episode_access(service, title) == expected
+
+
+def test_get_tracks_does_not_grant_live_dai_auth_or_failed_dai_stream() -> None:
+    from service_helpers import episode_access
+
+    assert (
+        TEN._playback_grants_episode_access(
+            {"isLive": True},
+            {"contentSourceId": "source", "videoId": "video", "enabled": True},
+            dai_auth="dai-token",
+            stream_sig=None,
+        )
+        is False
+    )
+    assert (
+        TEN._playback_grants_episode_access(
+            {"isLive": False},
+            {"contentSourceId": "source", "videoId": "video", "enabled": False},
+            dai_auth="dai-token",
+            stream_sig=None,
+        )
+        is False
+    )
+
+    playback_url = "https://10.com.au/api/v2/playback/123"
+    stream_url = "https://dai.google.com/ondemand/v1/hls/content/source/vid/video/stream"
+    session = FakeSession()
+    session.add(
+        "GET",
+        playback_url,
+        FakeResponse(
+            {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
+            headers={
+                "X-STREAM-SIG": _make_stream_sig(
+                    {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800}
+                )
+            },
+        ),
+    )
+    session.add("POST", stream_url, FakeResponse({"error": "denied"}, status_code=403))
+    service = make_service(session=session)
+    service.access_token = "unit-test-access"
+    title = service._episode_from_data(
+        {"id": "episode-1", "tvShow": "Example", "episode": 1, "season": 1, "playbackApiEndpoint": playback_url}
+    )
+    with pytest.raises(HTTPError):
+        service.get_tracks(title)
+    assert episode_access(service, title) == "needs_confirmation"

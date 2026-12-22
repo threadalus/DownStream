@@ -15,6 +15,8 @@ from requests import HTTPError, RequestException
 from downstream.services._common.availability import record_episode_access
 from downstream.services._common.payloads import (
     PayloadValidator,
+    decode_jwt_claims,
+    jwt_expiry,
     make_search_result,
     optional_https_url,
     optional_int,
@@ -493,7 +495,7 @@ class TEN(Service):
         video_id = _PAYLOAD.path_segment(video_id, "DAI video ID")
 
         dai_auth = response.headers.get("X-DAI-AUTH")
-        record_episode_access(title, playback, dai, granted=isinstance(dai_auth, str) and bool(dai_auth.strip()))
+        stream_sig = response.headers.get("X-STREAM-SIG")
         payload = {"auth-token": dai_auth} if dai_auth else {}
         stream = self._request(
             "POST",
@@ -517,7 +519,41 @@ class TEN(Service):
         ad_filter = partial(is_dai_ad_segment, exact_host=AD_HOST)
         for track in tracks:
             track.OnSegmentFilter = ad_filter
+        record_episode_access(
+            title,
+            playback,
+            dai,
+            granted=self._playback_grants_episode_access(playback, dai, dai_auth=dai_auth, stream_sig=stream_sig),
+        )
         return tracks
+
+    @staticmethod
+    def _playback_grants_episode_access(
+        playback: dict[str, Any],
+        dai: dict[str, Any],
+        *,
+        dai_auth: object,
+        stream_sig: object,
+    ) -> bool:
+        """Accept either X-DAI-AUTH or an active X-STREAM-SIG entitlement JWT from the signed-in playback endpoint."""
+        if playback.get("isLive") is True or dai.get("enabled") is False:
+            return False
+        if isinstance(dai_auth, str) and bool(dai_auth.strip()):
+            return True
+        if dai.get("enabled") is not True:
+            return False
+        if not isinstance(stream_sig, str) or not stream_sig.strip():
+            return False
+        claims = decode_jwt_claims(stream_sig)
+        if not isinstance(claims, dict) or claims.get("ise") is not True:
+            return False
+        entitlements = claims.get("ent")
+        if not isinstance(entitlements, list) or not any(
+            isinstance(item, dict) and isinstance(item.get("bid"), str) and item["bid"].strip() for item in entitlements
+        ):
+            return False
+        exp = jwt_expiry(stream_sig)
+        return exp is not None and exp > time.time()
 
     def get_chapters(self, title: Title_T) -> Chapters:
         return Chapters()

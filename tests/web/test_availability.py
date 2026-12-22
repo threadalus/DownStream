@@ -2836,3 +2836,139 @@ def test_probe_seasons_treats_access_denials_as_completed_not_probe_failed(code:
         partial=True,
     )
     assert plan.is_cache_hit
+
+
+@pytest.mark.parametrize(
+    ("track_access", "expected_preserved"),
+    [
+        ({"access": "granted"}, "eligible"),
+        ({"access": "denied"}, "denied"),
+        ({"paid": True}, "payment_required"),
+    ],
+)
+def test_delta_refresh_preserves_cached_rep_access_when_reusing_quality(
+    track_access: dict[str, Any], expected_preserved: str
+) -> None:
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    svc = {"tag": "PMTP", "name": "Paramount+"}
+    track_calls: list[str] = []
+
+    def list_tracks(_probe_show: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        track_calls.append(key)
+        parts = _parts([{"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV"}])
+        parts[0]["title"] = {"season": 1, "number": 2, "availability": dict(track_access)}
+        return parts
+
+    episodes = _episode_list({1: 2})
+    params: dict[str, Any] = dict(
+        search_fn=lambda _tag, _query: [{"title": "Cupertino", "id": "https://www.paramountplus.com/shows/cupertino/"}],
+        list_titles_fn=lambda _probe_show: list(episodes),
+        list_tracks_fn=list_tracks,
+        title_key_fn=_simple_title_key,
+    )
+    first = availability.probe_service_availability_rows(svc, {"title": "Cupertino"}, now=now, **params)
+    assert track_calls == ["S01E02"]
+    assert first[0]["seasons"]["1"]["access"]["S01E02"] == expected_preserved
+
+    # Daily delta refresh within quality_ttl reuses cached quality without probing tracks
+    # and must keep the cached playback-verified access verdict instead of resetting to needs_confirmation.
+    expired = now + timedelta(hours=24)
+    cache = {"services": first, "service_signatures": {"PMTP": "same"}}
+    plan = availability.plan_availability_refresh([svc], {"PMTP": "same"}, cache, now=expired)
+    track_calls.clear()
+    refreshed = availability.probe_series_availability(
+        plan.to_probe,
+        {"title": "Cupertino"},
+        now=expired,
+        cached_rows=plan.cached_rows_for_delta,
+        force_tracks_by_service=plan.force_tracks_by_service,
+        **params,
+    )
+    assert track_calls == []
+    assert refreshed["services"][0]["seasons"]["1"]["access"]["S01E02"] == expected_preserved
+
+    # Fresh listing-level denial must still override a previously cached eligible verdict.
+    denied_episodes = [{**ep, "availability": {"access": "denied"}} if ep["number"] == 2 else ep for ep in episodes]
+    override_plan = availability.plan_availability_refresh(
+        [svc],
+        {"PMTP": "same"},
+        {"services": refreshed["services"], "service_signatures": {"PMTP": "same"}},
+        now=expired + timedelta(hours=24),
+    )
+    overridden = availability.probe_series_availability(
+        override_plan.to_probe,
+        {"title": "Cupertino"},
+        now=expired + timedelta(hours=24),
+        cached_rows=override_plan.cached_rows_for_delta,
+        force_tracks_by_service=override_plan.force_tracks_by_service,
+        **{**params, "list_titles_fn": lambda _probe_show: list(denied_episodes)},
+    )
+    assert track_calls == []
+    assert overridden["services"][0]["seasons"]["1"]["access"]["S01E02"] == "denied"
+
+
+def test_delta_refresh_reprobes_when_representative_episode_identity_changes() -> None:
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    svc = {"tag": "PMTP", "name": "Paramount+"}
+    track_calls: list[str] = []
+    current_id = "ep-original"
+
+    def list_titles(_probe_show: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"type": "episode", "id": "ep-1", "season": 1, "number": 1, "name": "Ep 1"},
+            {"type": "episode", "id": current_id, "season": 1, "number": 2, "name": "Ep 2"},
+        ]
+
+    def list_tracks(_probe_show: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        track_calls.append(key)
+        parts = _parts([{"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV"}])
+        access = {"access": "granted"} if current_id == "ep-original" else {"access": "denied"}
+        parts[0]["title"] = {"id": current_id, "season": 1, "number": 2, "availability": access}
+        return parts
+
+    params: dict[str, Any] = dict(
+        search_fn=lambda _tag, _query: [{"title": "Cupertino", "id": "https://www.paramountplus.com/shows/cupertino/"}],
+        list_titles_fn=list_titles,
+        list_tracks_fn=list_tracks,
+        title_key_fn=_simple_title_key,
+    )
+    first = availability.probe_service_availability_rows(svc, {"title": "Cupertino"}, now=now, **params)
+    assert track_calls == ["S01E02"]
+    assert first[0]["seasons"]["1"]["access"]["S01E02"] == "eligible"
+    assert first[0]["seasons"]["1"]["sample_episode_ids"] == ["ep-original"]
+
+    # Unchanged representative id reuses cached quality and access without re-probing.
+    same_id_at = now + timedelta(hours=24)
+    same_plan = availability.plan_availability_refresh(
+        [svc], {"PMTP": "same"}, {"services": first, "service_signatures": {"PMTP": "same"}}, now=same_id_at
+    )
+    track_calls.clear()
+    unchanged = availability.probe_series_availability(
+        same_plan.to_probe,
+        {"title": "Cupertino"},
+        now=same_id_at,
+        cached_rows=same_plan.cached_rows_for_delta,
+        force_tracks_by_service=same_plan.force_tracks_by_service,
+        **params,
+    )
+    assert track_calls == []
+    assert unchanged["services"][0]["seasons"]["1"]["access"]["S01E02"] == "eligible"
+    assert unchanged["services"][0]["seasons"]["1"]["sample_episode_ids"] == ["ep-original"]
+
+    # Replacement episode with same season, episode number, and season count must re-probe instead of copying stale access.
+    current_id = "ep-replacement"
+    expired = same_id_at + timedelta(hours=24)
+    cache = {"services": unchanged["services"], "service_signatures": {"PMTP": "same"}}
+    plan = availability.plan_availability_refresh([svc], {"PMTP": "same"}, cache, now=expired)
+    track_calls.clear()
+    refreshed = availability.probe_series_availability(
+        plan.to_probe,
+        {"title": "Cupertino"},
+        now=expired,
+        cached_rows=plan.cached_rows_for_delta,
+        force_tracks_by_service=plan.force_tracks_by_service,
+        **params,
+    )
+    assert track_calls == ["S01E02"]
+    assert refreshed["services"][0]["seasons"]["1"]["access"]["S01E02"] == "denied"
+    assert refreshed["services"][0]["seasons"]["1"]["sample_episode_ids"] == ["ep-replacement"]
