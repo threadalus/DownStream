@@ -13,6 +13,8 @@ export interface QualityTrackerOptions {
   config: SeriesConfigEntry;
   episodes: readonly SeriesEpisode[] | null;
   liveAvailability?: boolean;
+  saveEpoch?: number;
+  deferRefresh?: boolean;
 }
 
 interface ProbeFailure {
@@ -46,6 +48,7 @@ export interface QualityTrackerHandle {
   probe: ProbeResult | null;
   setUpgrades: (items: UpgradeCandidate[]) => void;
   onProbeChecked: (result: ProbeResult | ProbeFailure | null) => void;
+  resetForSave: () => void;
 }
 
 export function useQualityTracker({
@@ -53,6 +56,8 @@ export function useQualityTracker({
   config,
   episodes,
   liveAvailability = false,
+  saveEpoch = 0,
+  deferRefresh = false,
 }: QualityTrackerOptions): QualityTrackerHandle {
   const runtime = useAppRuntime();
   const managed = isManaged(config);
@@ -68,8 +73,16 @@ export function useQualityTracker({
 
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const listingSeqRef = useRef(0);
   const lookupRef = useRef(0);
   const probeRef = useRef<ProbeResult | null>(null);
+  const handledSaveEpochRef = useRef(saveEpoch);
+  const lastLoadedRef = useRef<{
+    loadServices: (query?: string) => Promise<void>;
+    liveAvailability: boolean;
+  } | null>(null);
+  const handledListingEpochRef = useRef(saveEpoch);
+  const lastListingRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     probeRef.current = probe;
@@ -79,6 +92,8 @@ export function useQualityTracker({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      lastLoadedRef.current = null;
+      lastListingRef.current = null;
     };
   }, []);
 
@@ -111,10 +126,6 @@ export function useQualityTracker({
     },
     [runtime, series.tvdbId],
   );
-
-  useEffect(() => {
-    void loadServices(liveAvailability ? '' : '?cached=1');
-  }, [liveAvailability, loadServices]);
 
   const fetchQualities = useCallback(
     async function checkQualities(refresh: boolean) {
@@ -164,22 +175,30 @@ export function useQualityTracker({
   );
 
   const readListing = useCallback(function loadListing() {
+    const mine = ++listingSeqRef.current;
     const before = probeRef.current;
     const asked = seqRef.current;
     setProbeError(null);
+    if (managed) {
+      setProbeLoaded(false);
+    }
     const listing = managed
       ? runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`)
       : Promise.resolve(null);
     void listing.then(
       (saved) => {
-        if (mountedRef.current) {
+        if (mountedRef.current && mine === listingSeqRef.current) {
           // A check asked for since may have answered first: its listing is the newer one.
-          setProbe((now) => (now === before ? saved : now));
+          setProbe((now) => {
+            const next = now === before ? saved : now;
+            probeRef.current = next;
+            return next;
+          });
           setProbeLoaded(true);
         }
       },
       (cause: unknown) => {
-        if (mountedRef.current && asked === seqRef.current) {
+        if (mountedRef.current && mine === listingSeqRef.current && asked === seqRef.current) {
           setProbeError({
             message: cause instanceof Error ? cause.message : String(cause),
             retry: loadListing,
@@ -189,7 +208,50 @@ export function useQualityTracker({
     );
   }, [managed, runtime, series.tvdbId]);
 
-  useEffect(readListing, [readListing]);
+  useEffect(() => {
+    if (deferRefresh) {
+      return;
+    }
+    const isAfterSave = saveEpoch > handledSaveEpochRef.current;
+    const depsChanged =
+      lastLoadedRef.current?.loadServices !== loadServices ||
+      lastLoadedRef.current.liveAvailability !== liveAvailability;
+    if (!isAfterSave && !depsChanged) {
+      return;
+    }
+    handledSaveEpochRef.current = saveEpoch;
+    lastLoadedRef.current = { loadServices, liveAvailability };
+    void loadServices(isAfterSave || liveAvailability ? '' : '?cached=1');
+  }, [saveEpoch, liveAvailability, loadServices, deferRefresh]);
+
+  useEffect(() => {
+    if (deferRefresh) {
+      return;
+    }
+    const isAfterSave = saveEpoch > handledListingEpochRef.current;
+    const listingChanged = lastListingRef.current !== readListing;
+    if (!isAfterSave && !listingChanged) {
+      return;
+    }
+    handledListingEpochRef.current = saveEpoch;
+    lastListingRef.current = readListing;
+    readListing();
+  }, [readListing, saveEpoch, deferRefresh]);
+
+  const resetForSave = useCallback(() => {
+    seqRef.current += 1;
+    listingSeqRef.current += 1;
+    lookupRef.current += 1;
+    probeRef.current = null;
+    setProbe(null);
+    setCached(null);
+    setRefreshing(true);
+    setAvailabilityError(null);
+    setProbeError(null);
+    setChecking(false);
+    setProbeLoaded(false);
+    setChecked(false);
+  }, []);
 
   const onProbeChecked = useCallback(
     (checkedProbe: ProbeResult | ProbeFailure | null) => {
@@ -272,5 +334,6 @@ export function useQualityTracker({
     probe,
     setUpgrades,
     onProbeChecked,
+    resetForSave,
   };
 }
