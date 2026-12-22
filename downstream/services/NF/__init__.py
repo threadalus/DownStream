@@ -36,6 +36,7 @@ from downstream.downloader.core.titles import Episode, Movie, Movies, Series, Ti
 from downstream.downloader.core.tracks import Audio, Chapter, Chapters, Subtitle, Tracks, Video
 
 from downstream.services._common import retry_log_filter  # noqa: F401
+from downstream.services._common.availability import record_episode_access
 from downstream.services._common.payloads import (
     JsonObject,
     PayloadValidator,
@@ -820,7 +821,29 @@ class NF(Service):
         manifest = require_object(self._request_manifest(title), "manifest")
         original_language = self._original_language(manifest)
         title.language = original_language
-        return self._tracks_from_manifest(manifest, original_language)
+        tracks = self._tracks_from_manifest(manifest, original_language)
+        if isinstance(title, Episode):
+            record_episode_access(title, manifest, granted=self._manifest_grants_episode_access(title, manifest))
+        return tracks
+
+    @staticmethod
+    def _manifest_grants_episode_access(title: Episode, manifest: JsonObject) -> bool:
+        """Signed-in MSL playback manifest for the exact episode, not a trailer, supplemental, or ad."""
+        movie_id = manifest.get("movieId")
+        if isinstance(movie_id, bool) or not isinstance(movie_id, (int, str)) or str(movie_id) != str(title.id):
+            return False
+        viewable_type = manifest.get("viewableType")
+        if not isinstance(viewable_type, str) or viewable_type.upper() != "EPISODE":
+            return False
+        if manifest.get("isSupplemental") or manifest.get("isAd"):
+            return False
+        playback_context = manifest.get("playbackContextId")
+        if not isinstance(playback_context, str) or not playback_context.strip():
+            return False
+        video_tracks = manifest.get("video_tracks")
+        return isinstance(video_tracks, list) and any(
+            isinstance(group, dict) and group.get("trackType") == "PRIMARY" for group in video_tracks
+        )
 
     def _request_manifest(self, title: Title_T) -> JsonObject:
         playback = self._playback_client()

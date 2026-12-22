@@ -36,7 +36,7 @@ from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.service import Service, TrackRequest
 from downstream.downloader.core.services import load_service
 from downstream.downloader.core.title_cacher import TitleCacher
-from downstream.downloader.core.titles import Movie, Movies, Series
+from downstream.downloader.core.titles import Episode, Movie, Movies, Series
 from downstream.downloader.core.tracks import Audio, Chapters, Subtitle, Tracks, Video
 
 
@@ -2712,3 +2712,104 @@ def test_manifest_keeps_540p_web_manifest_when_no_widevine_cdm_is_configured() -
     assert result is web_manifest
     authenticate_android.assert_not_called()
     assert service.cdm is playready
+
+
+def _episode_manifest(episode_id: int = 80123456, **overrides: object) -> dict[str, object]:
+    payload = manifest_payload()
+    video_tracks = list(payload["video_tracks"])  # type: ignore[arg-type]
+    video_tracks[0] = {**video_tracks[0], "trackType": "PRIMARY"}
+    payload.update(
+        movieId=episode_id,
+        viewableType="EPISODE",
+        isSupplemental=False,
+        isAd=False,
+        playbackContextId="E3-playback-context",
+        video_tracks=video_tracks,
+    )
+    payload.update(overrides)
+    return payload
+
+
+def _series_service_with_manifest(manifest: dict[str, object]) -> tuple[NF, Episode]:
+    service = make_service(
+        FakeResponse(
+            {
+                "video": {
+                    "id": 80057281,
+                    "type": "show",
+                    "title": "The Show",
+                    "seasons": [
+                        {
+                            "seq": 1,
+                            "year": 2025,
+                            "episodes": [{"episodeId": 80123456, "seq": 2, "title": "Episode Two"}],
+                        }
+                    ],
+                }
+            }
+        ),
+        msl=FakeMsl(manifest),
+    )
+    titles = service.get_titles()
+    assert isinstance(titles, Series)
+    assert isinstance(titles[0], Episode)
+    return service, titles[0]
+
+
+def test_get_tracks_grants_episode_access_from_signed_in_episode_manifest() -> None:
+    from service_helpers import episode_access
+
+    service, episode = _series_service_with_manifest(_episode_manifest())
+    assert episode_access(service, episode) == "needs_confirmation"
+
+    service.get_tracks(episode)
+
+    assert episode_access(service, episode) == "eligible"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"movieId": 99999999},
+        {"movieId": None},
+        {"movieId": True},
+        {"viewableType": "SUPPLEMENTAL"},
+        {"isSupplemental": True},
+        {"isAd": True},
+        {"playbackContextId": ""},
+        {"video_tracks": [{**manifest_payload()["video_tracks"][0], "trackType": "SECONDARY"}]},  # type: ignore[index]
+        {"error": "unavailable"},
+    ],
+    ids=[
+        "wrong-movie-id",
+        "missing-movie-id",
+        "bool-movie-id",
+        "non-episode-viewable",
+        "supplemental-flag",
+        "ad-flag",
+        "blank-playback-context",
+        "non-primary-video",
+        "manifest-error",
+    ],
+)
+def test_get_tracks_keeps_episode_unconfirmed_when_manifest_lacks_exact_episode_grant(
+    overrides: dict[str, object],
+) -> None:
+    from service_helpers import episode_access
+
+    service, episode = _series_service_with_manifest(_episode_manifest(**overrides))
+
+    service.get_tracks(episode)
+
+    assert episode_access(service, episode) == "needs_confirmation"
+
+
+def test_get_tracks_preserves_prior_denial_over_manifest_grant() -> None:
+    from service_helpers import episode_access
+
+    service, episode = _series_service_with_manifest(_episode_manifest())
+    episode.data["availability"] = {"access": "denied"}
+
+    service.get_tracks(episode)
+
+    assert episode_access(service, episode) == "denied"
