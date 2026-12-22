@@ -381,7 +381,11 @@ export function upgradeLabel(
 ): string {
   const seasonPage = u.season_pages?.[String(e.seasonNumber)];
   const fallback =
-    (seasonPage?.service ? displayServiceTag(seasonPage) : '') ||
+    (seasonPage?.service
+      ? seasonPage.service === u.service
+        ? displayServiceTag(u)
+        : displayServiceTag(seasonPage)
+      : '') ||
     displayUses(u)[0] ||
     displayServiceTag(u);
   return upgradeDescription(up, svc, fallback);

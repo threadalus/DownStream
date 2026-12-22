@@ -212,7 +212,8 @@ def test_profile_episode_emits_itunes_display_service_on_matches_and_failures(tm
         },
     ]
     errors = [(itunes_show, "S01E01", ValueError("Payment required"))]
-    monkeypatch.setattr(sync, "_probe_and_rank_episode_sources", lambda *a, **kw: (ranked, errors, [], True))
+    absent = [{"service": "ATVP", "display_service": "ITUNES"}]
+    monkeypatch.setattr(sync, "_probe_and_rank_episode_sources", lambda *a, **kw: (ranked, errors, absent, True))
 
     report = web.profile_episode(
         {"_selection": True, "sources": [itunes_show, apple_show]},
@@ -224,7 +225,35 @@ def test_profile_episode_emits_itunes_display_service_on_matches_and_failures(tm
         ("ATVP", "ITUNES", sources.listing_id(itunes_show)),
         ("ATVP", None, sources.listing_id(apple_show)),
     ]
-    assert report["failures"] == [{"service": "ATVP", "display_service": "ITUNES", "reason": "Payment required"}]
+    assert report["failures"] == [
+        {"service": "ATVP", "display_service": "ITUNES", "reason": "Payment required"},
+        {
+            "service": "ATVP",
+            "display_service": "ITUNES",
+            "reason": "Episode unavailable. Choose another source or check the episode numbering.",
+        },
+    ]
+
+
+def test_probe_absent_episode_preserves_itunes_display_service(tmp_path, monkeypatch):
+    sync, _ = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    itunes_show = {"sources": [{"service": "ATVP", "title": "show-url", "service_options": {"--catalog": "itunes"}}]}
+    ep = {
+        "id": 101,
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "series": {"id": 12, "tvdbId": 900001, "title": "Severance"},
+    }
+    monkeypatch.setattr(sync, "list_tracks", lambda *a, **kw: [])
+
+    ranked, errors, absent, complete = sync._probe_and_rank_episode_sources(
+        itunes_show, ep, {"settings": {}}, tmp_path, manual=True
+    )
+    assert ranked == []
+    assert errors == []
+    assert absent == [{"service": "ATVP", "display_service": "ITUNES"}]
+    assert complete is True
 
 
 def test_upgrade_paths_emit_itunes_display_service_and_catalog(tmp_path, monkeypatch):

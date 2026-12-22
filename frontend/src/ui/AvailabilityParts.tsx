@@ -26,6 +26,9 @@ export interface QualitySample {
   episode?: string | null;
   estimate?: QualityEstimate | null;
   service?: string | null;
+  display_service?: string | null;
+  catalog?: string | null;
+  source?: string | null;
   by_service?: Record<string, QualitySample> | null;
 }
 
@@ -97,6 +100,8 @@ export interface ProbeMatch {
 
 export interface ProbeListing {
   service?: string | null;
+  display_service?: string | null;
+  catalog?: string | null;
   title?: string | null;
   error?: string | null;
   untrusted?: boolean;
@@ -203,12 +208,44 @@ function pageAdapter(source: SeriesSourceConfig, n: string | number): string {
 function pageTag(source: SeriesSourceConfig, n: string | number): string {
   const seasonPage = source.season_pages?.[n];
   if (seasonPage?.service) {
+    if (seasonPage.service === source.service) {
+      return displayServiceTag(source);
+    }
     return displayServiceTag(seasonPage);
   }
   if (source.sources?.length === 1 && source.sources[0]) {
     return pageTag(source.sources[0], n);
   }
   return displayServiceTag(source);
+}
+
+function catalogFromSourceKey(
+  key: string | null | undefined,
+  service: string,
+  ref?: DisplayServiceRef & { title?: string | null },
+): string {
+  if (ref?.catalog || ref?.display_service) {
+    return catalogOf({ ...ref, service });
+  }
+  const rawKey = typeof key === 'string' ? key.trim() : '';
+  if (service && rawKey.startsWith(`${service}:`)) {
+    const rest = rawKey.slice(service.length + 1);
+    const title = typeof ref?.title === 'string' ? ref.title.trim() : '';
+    if (title && rest.endsWith(`:${title}`)) {
+      const maybeCatalog = rest.slice(0, -(title.length + 1)).trim().toLowerCase();
+      if (maybeCatalog && displayServiceTag({ service, catalog: maybeCatalog }) !== service) {
+        return maybeCatalog;
+      }
+    }
+    const colon = rest.indexOf(':');
+    if (colon > 0) {
+      const maybeCatalog = rest.slice(0, colon).trim().toLowerCase();
+      if (maybeCatalog && displayServiceTag({ service, catalog: maybeCatalog }) !== service) {
+        return maybeCatalog;
+      }
+    }
+  }
+  return catalogOf({ ...ref, service });
 }
 
 export function qualityName(text: string | null | undefined = ''): string {
@@ -338,8 +375,8 @@ export function seriesAvailability(
   const catalogs = (tag: string, n: number, epId?: number): string[] => {
     const rows = found.filter((r) => r.service === tag);
     const seasonRows = rows.filter((r) => Boolean(r.seasons?.[n]));
-    const picked = seasonRows.length ? seasonRows : rows.length === 1 ? rows : [];
-    const tags = picked.map((r) => displayServiceTag(r));
+    const picked = seasonRows.length ? seasonRows : rows;
+    const tags = [...new Set(picked.map((r) => displayServiceTag(r)).filter(Boolean))];
     const matched =
       epId !== undefined && seasonRows.length > 1
         ? tags.filter((t) => {
@@ -356,10 +393,15 @@ export function seriesAvailability(
   const configs: SeriesSourceConfig[] = u.sources?.length ? u.sources : [u];
   const sources = Object.entries(probe?.sources ?? {}).map(([key, listing]) => {
     const tag = listing.service || key.split(':')[0] || '';
+    const listingCatalog = catalogFromSourceKey(key, tag, listing);
+    const sameServiceAndTitle = (x: SeriesSourceConfig) =>
+      x.service === tag && (!listing.title || String(x.title ?? '') === listing.title);
     const config =
-      configs.find(
-        (x) => x.service === tag && (!listing.title || String(x.title ?? '') === listing.title),
-      ) ?? { service: tag };
+      configs.find((x) => sameServiceAndTitle(x) && catalogOf(x) === listingCatalog) ??
+      configs.find(sameServiceAndTitle) ?? {
+        service: tag,
+        ...(listingCatalog ? { service_options: { '--catalog': listingCatalog } } : {}),
+      };
     return { config, listing };
   });
 
@@ -515,10 +557,21 @@ export function seriesAvailability(
     return seasonSet.has(n);
   };
 
+  const hasExplicitCatalog = (config: SeriesSourceConfig): boolean =>
+    Boolean(
+      config.service_options?.['--catalog'] ||
+        (config.service && configs.filter((c) => c.service === config.service).length > 1),
+    );
+
   for (const { config, listing } of attached) {
     for (const [key, page] of Object.entries(listing?.pages ?? {})) {
       if ((page?.count ?? 0) > 0 && !failed(listing, config, key)) {
-        addSource(Number(key), pageTag(config, key));
+        const tag = pageTag(config, key);
+        if (hasExplicitCatalog(config)) {
+          addSeason(Number(key), tag);
+        } else {
+          addSource(Number(key), tag);
+        }
       }
     }
   }
@@ -573,25 +626,49 @@ export function seriesAvailability(
     }
   }
 
+  const qualityDisplayTag = (sample: QualitySample | null | undefined): string => {
+    if (!sample) {
+      return '';
+    }
+    const explicit = displayServiceTag(sample);
+    if (explicit && explicit !== sample.service) {
+      return explicit;
+    }
+    if (sample.service && sample.source) {
+      const cat = catalogFromSourceKey(sample.source, sample.service, sample);
+      return displayServiceTag({ service: sample.service, catalog: cat });
+    }
+    return explicit;
+  };
+
   for (const [key, q] of Object.entries(probe?.qualities ?? {})) {
     if (!q) {
       continue;
     }
     const n = Number(key);
-    const winner = q.service || pageTag(u, n);
+    const winner = qualityDisplayTag(q) || pageTag(u, n);
     const samples: Record<string, QualitySample> = qualityText(q)
       ? { [winner]: q, ...(q.by_service ?? {}) }
       : { ...(q.by_service ?? {}) };
     for (const [tag, sample] of Object.entries(samples)) {
-      const matching = sources.filter((x) => x.config.service === tag);
+      const resolvedTag = qualityDisplayTag(sample) || tag;
+      const exactMatches = sources.filter((x) => displayServiceTag(x.config) === resolvedTag);
+      const matching = exactMatches.length
+        ? exactMatches
+        : sources.filter((x) => x.config.service === resolvedTag);
       if (matching.length) {
         for (const { config, listing } of matching) {
           if (listsSeason(listing, config, n)) {
-            addSource(n, pageTag(config, n), sample);
+            const pTag = pageTag(config, n);
+            if (hasExplicitCatalog(config)) {
+              addSeason(n, pTag, sample);
+            } else {
+              addSource(n, pTag, sample);
+            }
           }
         }
       } else if (listsSeason(probe, u, n)) {
-        addSource(n, tag === pageAdapter(u, n) ? pageTag(u, n) : tag, sample);
+        addSource(n, resolvedTag === pageAdapter(u, n) ? pageTag(u, n) : resolvedTag, sample);
       }
     }
   }
@@ -648,7 +725,12 @@ export function seriesAvailability(
       match: ProbeMatch | undefined = listing?.available?.[e.id],
     ): void => {
       if (!failed(listing, config, n) && accepts(listing, config, n, e.id, match)) {
-        add(pageTag(config, n));
+        const tag = pageTag(config, n);
+        if (hasExplicitCatalog(config)) {
+          addOffer(tag);
+        } else {
+          add(tag);
+        }
       }
     };
 
@@ -733,14 +815,18 @@ export function seriesAvailability(
 
   for (const [n, entry] of seasons) {
     const w = cached?.configured_winners?.[n];
-    const probeQualityService = probe?.qualities?.[n]?.service;
+    const cachedWinnerTag = displayServiceTag(w);
+    const probeQuality = probe?.qualities?.[n];
+    const probeTag = qualityDisplayTag(probeQuality);
     const preferredTag =
-      (probeQualityService
-        ? probeQualityService === pageAdapter(u, n)
-          ? pageTag(u, n)
-          : probeQualityService
+      (probeTag
+        ? probeTag === w?.service && cachedWinnerTag && cachedWinnerTag !== probeTag
+          ? cachedWinnerTag
+          : probeTag === pageAdapter(u, n)
+            ? pageTag(u, n)
+            : probeTag
         : '') ||
-      displayServiceTag(w) ||
+      cachedWinnerTag ||
       pageTag(u, n);
     const [winner] = preferredTag ? catalogs(preferredTag, n) : [];
     if (winner && entry.samples.has(winner)) {

@@ -117,7 +117,7 @@ from downstream.downloader.core.engine import (
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
 from downstream.downloader.core.utilities import every_subtitle, profile_required_audio
 from downstream.migration import legacy_web_config_path, resolve_env
-from downstream.web import i18n, jobs, options, profiles, quality, sources, state_db
+from downstream.web import display_services, i18n, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
 from downstream.web.config_store import (
     SETTINGS_DEFAULTS as SETTINGS_DEFAULTS,
@@ -7810,7 +7810,7 @@ def _probe_and_rank_episode_sources(
     base_sxxeyy = f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}"
     candidates: list[dict] = []
     probe_errors: list[tuple[dict, str, Exception]] = []
-    absent_services: list[str] = []
+    absent_services: list[dict[str, str]] = []
     transient_probe_error = False
     for service, reason in show.get("_unchecked", ()):
         if (not target or target == service) and service not in fallback_order:
@@ -7828,7 +7828,7 @@ def _probe_and_rank_episode_sources(
             try:
                 prog_match = programme_for(page, ep, config, manual)
             except Unmatched:
-                absent_services.append(page["service"])
+                absent_services.append({"service": page["service"], **display_services.display_fields(page)})
                 continue
             except (EngineError, JobFailed, ValueError, requests.RequestException) as err:
                 if isinstance(err, JobFailed) and err.status == "cancelled":
@@ -7841,7 +7841,7 @@ def _probe_and_rank_episode_sources(
         else:
             ep_code = service_episode(page, ep["seasonNumber"], ep["episodeNumber"])
         if not ep_code:
-            absent_services.append(page["service"])
+            absent_services.append({"service": page["service"], **display_services.display_fields(page)})
             continue
         orig_ep_code = ep_code
         if (
@@ -7915,7 +7915,7 @@ def _probe_and_rank_episode_sources(
             if page.get("_selection") and not page.get("programmes"):
                 listed = _listed_episode(page, ep_code, config, active_engine)
                 if not listed:
-                    absent_services.append(page["service"])
+                    absent_services.append({"service": page["service"], **display_services.display_fields(page)})
                     continue
                 access = sources.episode_access(listed)
                 if access in ("denied", "payment_required"):
@@ -7952,7 +7952,7 @@ def _probe_and_rank_episode_sources(
                     ep_code, req, title_match = alt_code, alt_req, found_alt
 
         if not parts:
-            absent_services.append(page["service"])
+            absent_services.append({"service": page["service"], **display_services.display_fields(page)})
             continue
 
         if reason := _episode_rejection(page, ep, config, ep_code, listed, parts, confirmed=confirmed):

@@ -2163,4 +2163,51 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     expect([...result.services]).toEqual(['ITUNES']);
     expect(result.episodes.get(1)?.services.map((offer) => offer.service)).toEqual(['ITUNES']);
   });
+
+  it('distinguishes Apple TV+ and iTunes probe sources sharing a URL, preserves iTunes season pages, and respects cached iTunes winner', () => {
+    const sameUrl = 'https://tv.apple.com/show/severance';
+    const result = seriesAvailability(
+      {
+        sources: [
+          { service: 'ATVP', title: sameUrl, service_options: { '--catalog': 'subscription' } },
+          {
+            service: 'ATVP',
+            title: sameUrl,
+            service_options: { '--catalog': 'itunes' },
+            season_pages: { 2: { service: 'ATVP', url: sameUrl + '/s2' } },
+          },
+        ],
+      },
+      [
+        { id: 1, seasonNumber: 1, episodeNumber: 1, hasFile: false },
+        { id: 2, seasonNumber: 2, episodeNumber: 1, hasFile: false },
+      ],
+      {
+        sources: {
+          ['ATVP:' + sameUrl]: { service: 'ATVP', title: sameUrl, available: { 1: { service: 'S01E01' } } },
+          ['ATVP:itunes:' + sameUrl]: {
+            service: 'ATVP',
+            title: sameUrl,
+            pages: { 2: { count: 1 } },
+            available: { 2: { service: 'S02E01' } },
+          },
+        },
+        qualities: {
+          1: { service: 'ATVP', video: '2160p' },
+        },
+      },
+      {
+        services: [
+          { service: 'ATVP', catalog: 'subscription', status: 'found', seasons: { 1: { quality: { video: '1080p' } } } },
+          { service: 'ATVP', catalog: 'itunes', display_service: 'ITUNES', status: 'found', seasons: { 1: { quality: { video: '2160p' } } } },
+        ],
+        configured_winners: {
+          1: { service: 'ATVP', display_service: 'ITUNES' },
+        },
+      },
+    );
+    expect(result.episodes.get(1)?.services.map((offer) => offer.service)).toEqual(['ATVP']);
+    expect(result.episodes.get(2)?.services.map((offer) => offer.service)).toEqual(['ITUNES']);
+    expect(result.seasons.get(1)?.winner).toBe('ITUNES');
+  });
 });

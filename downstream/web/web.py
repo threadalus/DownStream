@@ -3286,8 +3286,15 @@ def profile_episode(
             for page, _, error in errors
         ]
         + [
-            {"service": tag, "reason": "Episode unavailable. Choose another source or check the episode numbering."}
-            for tag in absent
+            {
+                **(
+                    {"service": entry["service"], **display_services.display_fields(entry)}
+                    if isinstance(entry, Mapping)
+                    else {"service": entry}
+                ),
+                "reason": "Episode unavailable. Choose another source or check the episode numbering.",
+            }
+            for entry in absent
         ],
     }
 
@@ -12335,6 +12342,7 @@ def _season_qualities_multi(
             season_candidates.append(
                 {
                     "service": tag,
+                    **display_services.display_fields(page, include_catalog=True),
                     "source": skey,
                     "title": str(src["title"]),
                     "ladder_step": step_num,
@@ -12364,11 +12372,12 @@ def _season_qualities_multi(
         by_service: dict[str, dict] = {}
         for cand in ranked:
             by_service.setdefault(
-                cand["service"],
+                display_services.display_tag(cand),
                 {
                     "video": cand["video"] if cand.get("decision") else cand["available_video"],
                     "audio": cand["audio"],
                     "step": cand["ladder_step"],
+                    **display_services.display_fields(cand, include_catalog=True),
                     **({"estimate": cand["decision"]} if cand.get("decision") else {}),
                 },
             )
@@ -12389,6 +12398,7 @@ def _season_qualities_multi(
             "video": winner["video"],
             "audio": winner["audio"],
             "service": winner["service"],
+            **display_services.display_fields(winner, include_catalog=True),
             "source": winner["source"],
             "step": winner["ladder_step"],
             "ladder_stamp": _season_ladder_stamps(show, config, season, series_ladder),
