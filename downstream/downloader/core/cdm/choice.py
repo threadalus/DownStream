@@ -112,6 +112,50 @@ def _entry_clients(entry: dict[Any, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def _at_quality(entry: Any, quality: int | None) -> Any:
+    if quality and isinstance(entry, dict) and (key := quality_key(entry, quality)):
+        return entry[key]
+    return entry
+
+
+def _device_name(value: Any) -> Any:
+    return None if isinstance(value, dict) else value
+
+
+def _choose_entry(
+    entry: Any,
+    profile: str | None,
+    drm: str | None,
+    view: Literal["load", "licence", "stub"],
+    client: str | None,
+) -> CdmChoice:
+    if not isinstance(entry, dict):
+        return CdmChoice(entry, (), False)
+
+    lower = {str(key).lower(): value for key, value in entry.items()}
+    systems = tuple(key for key in lower if key in SYSTEMS or plugins.get(key))
+    both = set(SYSTEMS) <= {key for key, value in lower.items() if value}
+    clients = _entry_clients(entry)
+    by_client = (
+        lower.get(client.lower()) if isinstance(client, str) and not systems and not is_quality_key(client) else None
+    )
+    if view == "licence":
+        device = (
+            _device_name(lower.get(drm) if drm in systems else None)
+            or _device_name(by_client)
+            or _device_name(lower.get("default"))
+        )
+    elif view == "stub" and systems:
+        device = next(filter(None, (lower[system] for system in systems)), None)
+    elif view == "stub":
+        device = entry.get("default") or next(iter(entry.values()), None)
+    elif systems:
+        device = _device_name(lower.get(drm_system(drm) or systems[0])) or _device_name(lower.get("playready"))
+    else:
+        device = _device_name(entry.get(profile)) or _device_name(by_client) or _device_name(entry.get("default"))
+    return CdmChoice(device, systems, both, clients)
+
+
 def choose_cdm(
     cdm: dict[str, Any],
     service: str,
@@ -121,6 +165,7 @@ def choose_cdm(
     entry: Any = None,
     view: Literal["load", "licence", "stub"] = "load",
     client: str | None = None,
+    quality: int | None = None,
 ) -> CdmChoice:
     """The choice the ``cdm`` mapping makes for ``service`` and the named ``drm`` system, else the first one it lists.
 
@@ -129,28 +174,21 @@ def choose_cdm(
     ``stub`` ignores ``drm``, the profile and ``client``. ``client``, the kind the service reports in ``cdm_client``,
     keys an entry with no DRM system keys after the profile.
     """
+    shared = ci_get(cdm, "default")
     if entry is None:
         entry = ci_get(cdm, service) if service else None
         if not entry and view == "load":
-            entry = ci_get(cdm, "default")
-    if not isinstance(entry, dict):
-        return CdmChoice(entry, (), False)
+            entry = shared
+    from_default = entry is shared
 
-    lower = {key.lower(): value for key, value in entry.items()}
-    systems = tuple(key for key in lower if key in SYSTEMS or plugins.get(key))
-    both = set(SYSTEMS) <= {key.lower() for key, value in entry.items() if value}
-    clients = _entry_clients(entry)
-    by_client = lower.get(client.lower()) if isinstance(client, str) and not systems else None
-    if view == "licence":
-        # an entry that names a system leaves the others to the API key's devices, not to cdm.default
-        fallback = None if systems else ci_get(cdm, "default")
-        device = (lower.get(drm) if drm in systems else None) or by_client or lower.get("default") or fallback
-    elif view == "stub" and systems:
-        device = next(filter(None, (lower[system] for system in systems)), None)
-    elif view == "stub":
-        device = entry.get("default") or next(iter(entry.values()), None)
-    elif systems:
-        device = lower.get(drm_system(drm) or systems[0]) or lower.get("playready")
-    else:
-        device = entry.get(profile) or by_client or entry.get("default") or ci_get(cdm, "default")
-    return CdmChoice(device, systems, both, clients)
+    entry = _at_quality(entry, quality)
+    choice = _choose_entry(entry, profile, drm, view, client)
+    if not isinstance(entry, dict) or view == "stub" or choice.systems or from_default or not shared:
+        return choice
+
+    fallback = _choose_entry(_at_quality(shared, quality), profile, drm, view, client)
+    own_default = _device_name(entry.get("default") if view == "load" else ci_get(entry, "default"))
+    clients = choice.clients if own_default else tuple(dict.fromkeys((*choice.clients, *fallback.clients)))
+    if choice.device:
+        return CdmChoice(choice.device, choice.systems, choice.both, clients)
+    return CdmChoice(fallback.device, fallback.systems, fallback.both, clients)
