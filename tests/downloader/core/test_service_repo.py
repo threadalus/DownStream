@@ -2511,7 +2511,7 @@ def test_second_promotion_failure_keeps_untouched_new_repo_rollback_contract(tmp
     assert warnings_in(caplog) == []
 
 
-@pytest.mark.parametrize("replacement", ["dir", "symlink", "file", "raced-swap"])
+@pytest.mark.parametrize("replacement", ["dir", "rmtree-mkdir", "symlink", "file", "raced-swap"])
 def test_rollback_does_not_take_a_concurrent_replacement(tmp_path, monkeypatch, caplog, replacement):
     if not service_repo.binaries.Git:
         pytest.skip("git not found")
@@ -2532,8 +2532,13 @@ def test_rollback_does_not_take_a_concurrent_replacement(tmp_path, monkeypatch, 
     replacement_stat = None
 
     def swap_in_replacement() -> os.stat_result:
+        if replacement == "rmtree-mkdir":
+            shutil.rmtree(dest1)
+            dest1.mkdir()
+            (dest1 / "concurrent.txt").write_text("from another actor\n")
+            return os.lstat(dest1)
         dest1.rename(moved_aside)
-        if replacement == "dir" or replacement == "raced-swap":
+        if replacement in ("dir", "raced-swap"):
             dest1.mkdir()
             (dest1 / "concurrent.txt").write_text("from another actor\n")
         elif replacement == "symlink":
@@ -2570,7 +2575,7 @@ def test_rollback_does_not_take_a_concurrent_replacement(tmp_path, monkeypatch, 
 
     assert replacement_stat is not None
     assert os.path.samestat(os.lstat(dest1), replacement_stat)
-    if replacement in ("dir", "raced-swap"):
+    if replacement in ("dir", "rmtree-mkdir", "raced-swap"):
         assert (dest1 / "concurrent.txt").read_text() == "from another actor\n"
     elif replacement == "symlink":
         assert dest1.is_symlink() and os.readlink(dest1) == str(symlink_target)
@@ -3066,3 +3071,178 @@ def test_promote_noop_undo_when_identical_clone_already_live(tmp_path, monkeypat
     assert service_repo.head(dest1) == preexisting_head
     assert _recovered_dirs(base) == []
     assert warnings_in(caplog) == []
+
+
+def test_same_dir_stat_detects_linux_statx_birthtime_mismatch_on_reused_inode(tmp_path, monkeypatch):
+    import ctypes
+    import struct
+
+    directory = tmp_path / "reused"
+    directory.mkdir()
+    real_st = os.lstat(directory)
+    # Strip macOS st_birthtime to simulate Linux os.stat_result (which never exposes st_birthtime).
+    linux_st = os.stat_result(tuple(real_st))
+    assert getattr(linux_st, "st_birthtime", None) is None
+    assert getattr(linux_st, "st_birthtime_ns", None) is None
+
+    timestamps = iter([(1_700_000_000, 123), (1_700_000_001, 456)])
+
+    def fake_statx(_dirfd, _path, _flags, _mask, buf):
+        tv_sec, tv_nsec = next(timestamps)
+        raw = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char * 256)).contents
+        struct.pack_into("I", raw, 0, service_repo._LINUX_STATX_BTIME)
+        struct.pack_into("qI", raw, 80, tv_sec, tv_nsec)
+        return 0
+
+    monkeypatch.setattr(service_repo.sys, "platform", "linux")
+    monkeypatch.setattr(service_repo, "_linux_statx_fn", lambda: fake_statx)
+
+    first_birth = service_repo._dir_birthtime(directory, linux_st)
+    second_birth = service_repo._dir_birthtime(directory, linux_st)
+    assert first_birth == 1_700_000_000_000_000_123
+    assert second_birth == 1_700_000_001_000_000_456
+    assert service_repo._same_dir_stat(linux_st, linux_st, first_birth, first_birth) is True
+    assert service_repo._same_dir_stat(linux_st, linux_st, first_birth, second_birth) is False
+
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        ("f_getpath_hit", True),
+        ("lsof_hit", True),
+        ("lsof_clean_exit_1", False),
+        ("lsof_missing", True),
+        ("lsof_stderr_error", True),
+        ("lsof_timeout", True),
+    ],
+)
+def test_has_open_handles_darwin_branches_mocked(tmp_path, monkeypatch, case, expected):
+    saved = tmp_path / ".recovered-mock" / "original"
+    saved.mkdir(parents=True)
+    saved_real = os.path.realpath(saved)
+
+    real_is_dir = Path.is_dir
+    real_listdir = os.listdir
+    real_fstat = os.fstat
+    real_exists = os.path.exists
+    unrelated_stat = SimpleNamespace(st_dev=999_999, st_ino=999_999)
+    lsof_called = False
+
+    def fake_fcntl(_fd, _cmd, _buf):
+        if case == "f_getpath_hit":
+            return os.fsencode(f"{saved_real}/ALPHA/__init__.py") + b"\x00"
+        return b"/unrelated/path\x00"
+
+    def fake_run(cmd, **_kwargs):
+        nonlocal lsof_called
+        lsof_called = True
+        if case == "lsof_hit":
+            return subprocess.CompletedProcess(cmd, 1, stdout="p12345\nf3\n", stderr="")
+        if case == "lsof_clean_exit_1":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        if case == "lsof_stderr_error":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="lsof: status error\n")
+        if case == "lsof_timeout":
+            raise subprocess.TimeoutExpired(cmd, 5.0)
+        raise AssertionError(f"unexpected subprocess.run for {case}")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "is_dir", lambda self: False if str(self) == "/proc/self/fd" else real_is_dir(self))
+        patched.setattr(service_repo.sys, "platform", "darwin")
+        patched.setattr(service_repo.os, "listdir", lambda p: ["777"] if p == "/dev/fd" else real_listdir(p))
+        patched.setattr(service_repo.os, "fstat", lambda fd: unrelated_stat if fd == 777 else real_fstat(fd))
+        patched.setattr(service_repo, "fcntl", SimpleNamespace(F_GETPATH=50, fcntl=fake_fcntl))
+        if case == "lsof_missing":
+            patched.setattr(service_repo.shutil, "which", lambda _name: None)
+            patched.setattr(
+                service_repo.os.path, "exists", lambda p: False if p == "/usr/sbin/lsof" else real_exists(p)
+            )
+        else:
+            patched.setattr(service_repo.shutil, "which", lambda _name: "/usr/sbin/lsof")
+        patched.setattr(service_repo.subprocess, "run", fake_run)
+
+        result = service_repo._has_open_handles(saved, set())
+
+    assert result is expected
+    assert lsof_called is (case in ("lsof_hit", "lsof_clean_exit_1", "lsof_stderr_error", "lsof_timeout"))
+
+
+@pytest.mark.parametrize("mode", ["open-file", "cwd"])
+def test_rollback_preserves_checkout_held_by_child_process(tmp_path, monkeypatch, mode):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+    real_promote = service_repo.promote_staged_repo
+    proc: subprocess.Popen[str] | None = None
+    original = ""
+
+    def spawn_child_and_fail(staged):
+        nonlocal proc, original
+        if staged.dest == dest2:
+            if mode == "open-file":
+                target = dest1 / "ALPHA" / "__init__.py"
+                original = target.read_text()
+                script = (
+                    "import sys; "
+                    "fh = open(sys.argv[1], 'a'); "
+                    "print('ready', flush=True); "
+                    "sys.stdin.readline(); "
+                    "fh.write('# written by child\\n'); "
+                    "fh.flush(); "
+                    "fh.close()"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", script, str(target)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+            else:
+                script = (
+                    "import sys; "
+                    "from pathlib import Path; "
+                    "print('ready', flush=True); "
+                    "sys.stdin.readline(); "
+                    "Path('from_cwd.txt').write_text('written via cwd\\n')"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", script],
+                    cwd=str(dest1 / "ALPHA"),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+            assert proc.stdout is not None and proc.stdout.readline().strip() == "ready"
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", spawn_child_and_fail)
+    try:
+        with pytest.raises(service_repo.PromotionError):
+            staging.promote()
+        staging.cleanup()
+        assert proc is not None and proc.stdin is not None
+        proc.stdin.write("\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0
+        proc = None
+    finally:
+        if proc is not None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    assert not dest1.exists() and not dest2.exists()
+    [recovery] = _recovered_dirs(base)
+    if mode == "open-file":
+        assert (recovery / "original" / "ALPHA" / "__init__.py").read_text() == original + "# written by child\n"
+    else:
+        assert (recovery / "original" / "ALPHA" / "from_cwd.txt").read_text() == "written via cwd\n"

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess  # nosec B404 - git/lsof are resolved via binaries/which, args are composed locally
 import sys
 import tempfile
@@ -623,6 +624,7 @@ def _same_clone(source: Path, dest: Path) -> bool:
 @dataclass(frozen=True)
 class _PublishedDir:
     stat: os.stat_result
+    birthtime: int | float | None
     exact_ctime: bool
 
 
@@ -637,6 +639,7 @@ def _publish(source: Path, dest: Path, spec: str) -> _PublishedDir | None:
                 return None
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
         source_stat = os.lstat(source)
+        source_birthtime = _dir_birthtime(source, source_stat)
         if state == "unborn":
             # Never recursively delete live metadata. Retain the old folder outside the staging
             # sweep, including custom hooks, configuration and writes through open descriptors.
@@ -658,9 +661,15 @@ def _publish(source: Path, dest: Path, spec: str) -> _PublishedDir | None:
                 dest.rmdir()  # fails if a file appeared
             source.rename(dest)
         try:
-            return _PublishedDir(os.lstat(dest), exact_ctime=True)
+            dest_stat = os.lstat(dest)
         except OSError:
-            return _PublishedDir(source_stat, exact_ctime=False)
+            return _PublishedDir(source_stat, source_birthtime, exact_ctime=False)
+        dest_birthtime = _dir_birthtime(dest, dest_stat)
+        return _PublishedDir(
+            dest_stat,
+            dest_birthtime if dest_birthtime is not None else source_birthtime,
+            exact_ctime=True,
+        )
 
 
 def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | None = None) -> None:
@@ -1205,18 +1214,80 @@ def _has_open_handles(root: Path, known_ids: set[tuple[int, int]]) -> bool:
     return False
 
 
-def _same_dir_stat(a: os.stat_result, b: os.stat_result) -> bool:
+_LINUX_AT_FDCWD = -100
+_LINUX_AT_SYMLINK_NOFOLLOW = 0x100
+_LINUX_STATX_BTIME = 0x00000800
+_LINUX_LIBC_STATX: Any = None
+_LINUX_LIBC_STATX_PROBED = False
+
+
+def _linux_statx_fn() -> Any:
+    global _LINUX_LIBC_STATX, _LINUX_LIBC_STATX_PROBED
+    if not _LINUX_LIBC_STATX_PROBED:
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            fn = libc.statx
+            fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+            fn.restype = ctypes.c_int
+            _LINUX_LIBC_STATX = fn
+        except (AttributeError, OSError):
+            _LINUX_LIBC_STATX = None
+        _LINUX_LIBC_STATX_PROBED = True
+    return _LINUX_LIBC_STATX
+
+
+def _dir_birthtime(path: Path, st: os.stat_result) -> int | float | None:
+    birthtime_ns = getattr(st, "st_birthtime_ns", None)
+    if birthtime_ns is not None:
+        return int(birthtime_ns)
+    birthtime = getattr(st, "st_birthtime", None)
+    if birthtime is not None:
+        return float(birthtime)
+    if not sys.platform.startswith("linux"):
+        return None
+    statx = _linux_statx_fn()
+    if statx is None:
+        return None
+    buf = ctypes.create_string_buffer(256)
+    try:
+        if statx(_LINUX_AT_FDCWD, os.fsencode(path), _LINUX_AT_SYMLINK_NOFOLLOW, _LINUX_STATX_BTIME, buf) != 0:
+            return None
+    except OSError:
+        return None
+    stx_mask = struct.unpack_from("I", buf, 0)[0]
+    if not (stx_mask & _LINUX_STATX_BTIME):
+        return None
+    tv_sec, tv_nsec = struct.unpack_from("qI", buf, 80)
+    return int(tv_sec) * 1_000_000_000 + int(tv_nsec)
+
+
+def _same_dir_stat(
+    a: os.stat_result,
+    b: os.stat_result,
+    a_birthtime: int | float | None = None,
+    b_birthtime: int | float | None = None,
+) -> bool:
     if not (stat.S_ISDIR(a.st_mode) and stat.S_ISDIR(b.st_mode) and os.path.samestat(a, b)):
         return False
-    return getattr(a, "st_birthtime", None) == getattr(b, "st_birthtime", None)
+    if a_birthtime is None:
+        a_birthtime = getattr(a, "st_birthtime_ns", None)
+        if a_birthtime is None:
+            a_birthtime = getattr(a, "st_birthtime", None)
+    if b_birthtime is None:
+        b_birthtime = getattr(b, "st_birthtime_ns", None)
+        if b_birthtime is None:
+            b_birthtime = getattr(b, "st_birthtime", None)
+    if a_birthtime is not None and b_birthtime is not None:
+        return a_birthtime == b_birthtime
+    return True
 
 
-def _is_published_checkout(path: Path, published_stat: os.stat_result) -> bool:
+def _is_published_checkout(path: Path, published: _PublishedDir) -> bool:
     try:
         current = os.lstat(path)
     except FileNotFoundError:
         return False
-    return _same_dir_stat(current, published_stat)
+    return _same_dir_stat(current, published.stat, _dir_birthtime(path, current), published.birthtime)
 
 
 def _retain_modified_checkout(name: str, recovery: Path, saved: Path) -> str:
@@ -1252,7 +1323,7 @@ def _rollback_published_checkout(
             current = os.lstat(dest)
         except FileNotFoundError:
             return None
-        if not _same_dir_stat(current, published.stat):
+        if not _same_dir_stat(current, published.stat, _dir_birthtime(dest, current), published.birthtime):
             _log_replaced_checkout(name)
             return None
         with suppress(OSError):
@@ -1269,7 +1340,7 @@ def _rollback_published_checkout(
             with suppress(OSError):
                 recovery.rmdir()
             raise
-        if not _is_published_checkout(saved, published.stat):
+        if not _is_published_checkout(saved, published):
             if not os.path.lexists(dest):
                 with suppress(OSError):
                     saved.rename(dest)
