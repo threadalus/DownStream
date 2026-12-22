@@ -89,7 +89,14 @@ from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import (
     sync as sonarr_sync,
 )  # the schedule shows the very downloads the sync will ask for
-from downstream.web.config_store import ConfigCorruptError, ConfigStore, _freeze_value, series_by_id
+from downstream.web.config_store import (
+    ConfigCorruptError,
+    ConfigStore,
+    _freeze_value,
+    entries_by_id,
+    entry_id,
+    series_by_id,
+)
 from downstream.web.coordinator import DEFAULT_ASKED_AT_ONCE, AudioPass, JobCoordinator, RunSummary, StartReservation
 
 HERE = Path(__file__).parent
@@ -600,8 +607,9 @@ def real_config(body: dict, saved: dict) -> None:
                 (saved["service_defaults"].get(service) or {}).get(level),
                 dl=level == "options",
             )
+    saved_series = series_by_id(saved)["series"]
     for key, show in (body.get("series") or {}).items():
-        real_series(show, saved["series"].get(int(key)) if str(key).isdigit() else None)
+        real_series(show, saved_series.get(entry_id(key)))
     notifications = body.get("notifications") or {}
     urls = [t["url"] for t in sonarr_sync.notification_targets(saved["notifications"])]
     for target in notifications.get("targets") or []:
@@ -700,13 +708,13 @@ def public_config(config: Mapping) -> dict:
                 else {}
             ),
         }
-        for key, show in config["series"].items()
+        for key, show in entries_by_id(config["series"]).items()
     }
     movies = {
         key: {**film, **{level: masked_options(film.get(level)) for level in OPTION_LEVELS if level in film}}
         if isinstance(film, dict)
         else film
-        for key, film in (config.get("movies") or {}).items()
+        for key, film in entries_by_id(config.get("movies") or {}).items()
     }
     public = {
         **{k: v for k, v in config.items() if k not in ("auth", "settings")},
@@ -770,7 +778,7 @@ def merge_unit(base, mine, now):
     return out
 
 
-def merge_page_changes(body: dict, current: dict) -> None:
+def merge_page_changes(body: dict, current: dict) -> set[int]:
     """A page sends its whole config, but only the parts it changed (body["changed"]) are taken from it; the others
     stay as saved, so a tab opened before another change no longer writes old settings back. A part changed both
     here and elsewhere since the page loaded it is merged key by key; the same key changed both ways is a conflict.
@@ -830,13 +838,25 @@ def merge_page_changes(body: dict, current: dict) -> None:
     for section in [k for k in now if not k.startswith("series:")]:
         body[section] = taken[section] if section in taken else current[section]
     series = {str(k): v for k, v in (current.get("series") or {}).items()}
+    edited = set()
     for unit, value in taken.items():
         if unit.startswith("series:"):
+            key = unit.removeprefix("series:")
+            if value != now.get(unit):
+                edited.add(int(key))
             if value is None:
-                series.pop(unit.split(":", 1)[1], None)  # taken out of DownStream on this page
+                series.pop(key, None)
             else:
-                series[unit.split(":", 1)[1]] = value
+                series[key] = value
     body["series"] = series
+    return edited
+
+
+def _updated_entries(entries: dict, changes: dict) -> dict:
+    """Replace or remove all spellings of each edited ID, keeping every other key as written."""
+    kept = {key: value for key, value in entries.items() if entry_id(key) not in changes}
+    kept.update({key: value for key, value in changes.items() if value is not None})
+    return kept
 
 
 def tmdb_error(e: requests.RequestException) -> str:
@@ -1843,8 +1863,9 @@ async def save_config(request):
         with (
             coord.config_store.lock
         ):  # read, merged, checked and written at once: nothing saved in between is written over
-            previous = read_config()
-            merge_page_changes(body, public_config(previous))
+            original = read_config()
+            previous = series_by_id(original)
+            edited = merge_page_changes(body, public_config(previous))
             real_config(body, previous)  # the secrets the browser only saw masked
             sent = {k: (body.get("settings") or {}).get(k) for k in PROXY_AUTH}
             config = checked_config(body, previous, known)
@@ -1887,7 +1908,11 @@ async def save_config(request):
                 sources.managed(value) and value != previous["series"].get(key)
                 for key, value in config["series"].items()
             )
-            write_config(config)
+            to_write = config
+            if previous is not original:
+                changes = {key: config["series"].get(key) for key in edited}
+                to_write = {**config, "series": _updated_entries(original["series"], changes)}
+            write_config(to_write)
             with sonarr_sync.held_lock:  # a release held for its episode order: a save may have fixed its numbering
                 sonarr_sync.held_bursts.clear()
         if config["settings"].get(
@@ -1924,9 +1949,12 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         if old not in {x["name"] for x in sonarr_sync.ladders(previous)} or old in {x["name"] for x in ladders}:
             raise web.HTTPConflict(text="Profile changed. Reload before renaming.")
         check_ladder_name(new, ladders, "Rename")
-        for film in films.values():
-            if isinstance(film, dict) and film.get("ladder") == old:
-                film["ladder"] = new
+        changes = {
+            key: {**film, "ladder": new}
+            for key, film in entries_by_id(films).items()
+            if isinstance(film, dict) and film.get("ladder") == old
+        }
+        films = _updated_entries(films, changes)
     settings = check_settings(body.get("settings") or {}, previous["settings"])
     series = {}
     for key, show in (body.get("series") or {}).items():
@@ -3094,13 +3122,18 @@ async def save_movie(request):
             config = read_config()
             ladder = check_ladder_name(body.get("ladder"), config.get("quality_ladders") or [], f"movie {tmdb}")
             setup = movies.setup_of({"ladder": ladder})
-            films, kept = dict(config.get("movies") or {}), {}  # a key that is no TMDB id stays as it is
-            for same in [k for k in films if str(k) == str(tmdb)]:  # 603 and '603' are one film: merged, none lost
-                if isinstance(old := films.pop(same), dict):
-                    kept.update({k: v for k, v in old.items() if k not in movies.SETUP})
-            if entry := {**kept, **setup}:
-                films[tmdb] = entry
-            config["movies"] = films
+            films = config.get("movies") or {}
+            current = entries_by_id(films).get(tmdb)
+            if isinstance(current, dict) and movies.setup_of(current) == setup:
+                return setup
+            kept = {}
+            for key, old in films.items():
+                if entry_id(key) == tmdb and isinstance(old, dict):
+                    kept.update(old)
+            if isinstance(current, dict):
+                kept.update(current)
+            entry = {**{k: v for k, v in kept.items() if k not in movies.SETUP}, **setup}
+            config["movies"] = _updated_entries(films, {tmdb: entry or None})
             write_config(config)
             return setup
 
@@ -6774,13 +6807,9 @@ def backup_problem(data) -> str | None:
     for key, show in (data.get("series") or {}).items():
         if not re.fullmatch(r"[0-9]+", str(key)) or not isinstance(show, dict):  # not isdigit: it takes "²"
             return f"Its series entry {key!r} is not in the format DownStream writes"
-    if len({int(k) for k in data.get("series") or {}}) != len(data.get("series") or {}):  # 71663 and '71663'
-        return "It lists the same series twice"
     for key, film in (data.get("movies") or {}).items():
         if not re.fullmatch(r"[0-9]+", str(key)) or not isinstance(film, dict):
             return f"Its movies entry {key!r} is not in the format DownStream writes"
-    if len({int(k) for k in data.get("movies") or {}}) != len(data.get("movies") or {}):
-        return "It lists the same movie twice"
     settings = data.get("settings") or {}
     for (
         key,
@@ -6957,9 +6986,9 @@ def _merge_preserved_secrets(restored: dict, existing: dict) -> dict:
     for tag, entry in (merged.get("service_defaults") or {}).items():
         if isinstance(entry, dict) and isinstance(old_sd.get(tag), dict):
             _restore_nested_option_secrets(entry, old_sd[tag])
-    old_series = existing.get("series") or {}
+    old_series = entries_by_id(existing.get("series") or {})
     for tvdb, show in (merged.get("series") or {}).items():
-        prev_show = old_series.get(tvdb) or old_series.get(str(tvdb))
+        prev_show = old_series.get(tvdb)
         if isinstance(show, dict) and isinstance(prev_show, dict):
             _restore_nested_option_secrets(show, prev_show)
             if isinstance(show.get("fallback"), dict) and isinstance(prev_show.get("fallback"), dict):
@@ -6976,9 +7005,9 @@ def _merge_preserved_secrets(restored: dict, existing: dict) -> dict:
                     pair = (str(src.get("service") or "").strip(), str(src.get("title") or "").strip())
                     if prev_src := prev_by_pair.get(pair):
                         _restore_nested_option_secrets(src, prev_src)
-    old_movies = existing.get("movies") or {}
+    old_movies = entries_by_id(existing.get("movies") or {})
     for tmdb, film in (merged.get("movies") or {}).items():
-        prev_film = old_movies.get(tmdb) or old_movies.get(str(tmdb))
+        prev_film = old_movies.get(tmdb)
         if isinstance(film, dict) and isinstance(prev_film, dict):
             _restore_nested_option_secrets(film, prev_film)
     return merged
@@ -7039,10 +7068,9 @@ def backup_data(text: str, passphrase: str = "") -> dict:
         raise web.HTTPBadRequest(text="Not a DownStream backup: cyclic YAML references are not allowed") from None
     data = strip_legacy_web_keys({k: data[k] for k in BACKUP_KEYS if k in data})
     _drop_obsolete_sonarr_fields(data)
-    # series by number, as the sync looks them up: a hand-edited '71663' is the same series (backup_problem checked them)
     for section in ("series", "movies"):
         if data.get(section) is not None:
-            data[section] = {int(k): v for k, v in data[section].items()}
+            data[section] = entries_by_id(data[section])
     # Validate a copy so an omitted offsite passphrase does not change the restored settings.
     validation = {
         "settings": {},
@@ -11378,12 +11406,13 @@ def release_learned(tvdb: int, at: str, day: int, zone: str = "") -> bool:
     coord = sonarr_sync.current_coordinator()
     with coord.config_store.lock:
         config = read_config()
-        show = config["series"].get(tvdb)
+        show = series_by_id(config)["series"].get(tvdb)
         if not show or show.get("release_time") or str(show.get("release_zone") or "") != zone:
             return False  # gone, set meanwhile (never over one by hand), or another zone now: learnt on its clock
-        show["release_time"] = at
+        show = {**show, "release_time": at}
         if day:
             show["release_day"] = day
+        config["series"] = _updated_entries(config["series"], {tvdb: show})
         write_config(config)
     return True
 

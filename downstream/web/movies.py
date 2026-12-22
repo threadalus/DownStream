@@ -48,6 +48,7 @@ from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.downloader.core.utilities import every_subtitle
 from downstream.web import eligibility, jobs, options, profiles, quality, radarr, recheck, sources, state_db
 from downstream.web import sync as sonarr_sync
+from downstream.web.config_store import entries_by_id
 from downstream.web.coordinator import JobCoordinator
 from downstream.web.files import file_stamp, no_credentials
 
@@ -93,7 +94,7 @@ def said(text, key: str) -> str:
 def movie_entries(config: dict) -> dict[int, dict]:
     """config.yaml's movies, by TMDB id; an entry that is not a mapping under a positive id is left out."""
     entries = {}
-    for tmdb, entry in (config.get("movies") or {}).items():
+    for tmdb, entry in entries_by_id(config.get("movies") or {}).items():
         with contextlib.suppress(TypeError, ValueError):
             if isinstance(entry, Mapping) and not isinstance(tmdb, bool) and int(tmdb) > 0:
                 entries[int(tmdb)] = entry

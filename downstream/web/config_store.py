@@ -132,19 +132,25 @@ SETTINGS_FROM_ENV: dict[str, str] = {
 ConfigStamp = tuple[str, tuple[int, int, int]] | tuple[()]
 
 
-def series_by_id(config: Mapping[str, Any]) -> Mapping[str, Any]:
-    """``config`` with its series keyed by number, for looking one up: a hand-edited '71663' is the same series as 71663.
+def entry_id(key: Any) -> Any:
+    return int(key) if isinstance(key, str) and re.fullmatch(r"[0-9]{1,10}", key) else key
 
-    When the file holds both, the plain one counts wherever each stands: a save moves the quoted ones to the end.
-    Never save or back up the result: those need every key as the file has it.
-    """
-    series = config.get("series")
-    if not isinstance(series, Mapping) or not any(isinstance(key, str) for key in series):
-        return config
+
+def entries_by_id(entries: Mapping) -> Mapping:
+    """Look up series and movies by number. Prefer 89, then '89', then '0089', regardless of file order."""
+    if not any(isinstance(key, str) for key in entries):
+        return entries
     by_id: dict[Any, Any] = {}
-    for key in sorted(series, key=lambda k: len(k) if isinstance(k, str) else 0):  # 89, then '89', then '0089'
-        quoted = isinstance(key, str) and re.fullmatch(r"[0-9]{1,10}", key)
-        by_id.setdefault(int(key) if quoted else key, series[key])
+    for key in sorted(entries, key=lambda k: len(k) if isinstance(k, str) else 0):
+        by_id.setdefault(entry_id(key), entries[key])
+    return by_id
+
+
+def series_by_id(config: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Use the numbered view for lookups. Keep the original keys for backups and untouched entries."""
+    series = config.get("series")
+    if not isinstance(series, Mapping) or (by_id := entries_by_id(series)) is series:
+        return config
     return {**config, "series": by_id}
 
 
