@@ -1491,7 +1491,7 @@ def test_catalog_version_only_invalidates_apple_cache(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     args = ([{"tag": "ATVP"}, {"tag": "STAN"}], {"title": "FBI"}, {}, {}, {}, {})
     with monkeypatch.context() as before:
-        before.setattr(web.sources, "display_services_for_adapter", lambda tag: ())
+        before.setattr(web.display_services, "display_services_for_adapter", lambda tag: ())
         _, old, legacy = web._availability_service_signatures(*args)
     _, current, compatible = web._availability_service_signatures(*args)
     assert old["STAN"] == current["STAN"]

@@ -32,6 +32,7 @@ import {
   Icon,
   Skeleton,
   day,
+  displayServiceName,
   qualityName,
   say,
   seat,
@@ -533,7 +534,9 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       actionDisabled: retryCheck ? busyAction !== null : disabled,
       actionLabel: retryCheck ? 'Retry' : offerActionLabel(kind),
       actionBusy: rowBusy,
-      actionAriaLabel: retryCheck ? `Retry ${svc(tag)}` : `${offerActionLabel(kind)} from ${svc(tag)}`,
+      actionAriaLabel: retryCheck
+        ? `Retry ${displayServiceName(tag, svc)}`
+        : `${offerActionLabel(kind)} from ${displayServiceName(tag, svc)}`,
       onAction: retryCheck ? undefined : () => {
         setPendingAction({ key: actionKey, hit: h, kind, fileId: movie.movieFileId ?? null });
       },
@@ -576,7 +579,9 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
           (pendingAction.hit.height ? `${String(pendingAction.hit.height)}p` : ''),
       )
     : '';
-  const previewServiceName = pendingAction ? svc(displayTag(pendingAction.hit)) : '';
+  const previewServiceName = pendingAction
+    ? displayServiceName(displayTag(pendingAction.hit), svc)
+    : '';
   const previewDiffLine = pendingAction
     ? imported
       ? `Replace ${diskPills.summary || 'file on disk'} with ${previewTargetQuality || previewServiceName}`

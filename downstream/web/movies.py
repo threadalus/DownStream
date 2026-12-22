@@ -46,7 +46,18 @@ import requests
 from downstream.downloader.core.engine import EngineError, SyncEngine
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.downloader.core.utilities import every_subtitle
-from downstream.web import eligibility, jobs, options, profiles, quality, radarr, recheck, sources, state_db
+from downstream.web import (
+    display_services,
+    eligibility,
+    jobs,
+    options,
+    profiles,
+    quality,
+    radarr,
+    recheck,
+    sources,
+    state_db,
+)
 from downstream.web import sync as sonarr_sync
 from downstream.web.config_store import entries_by_id
 from downstream.web.coordinator import JobCoordinator
@@ -404,7 +415,7 @@ def _catalog_params(params: dict, catalog: str) -> dict:
 
 def _search_films(
     service: str, movie: dict, engine: SyncEngine, params: dict, *, selected: str | None = None
-) -> list[tuple[sources.DisplayService | None, dict]]:
+) -> list[tuple[display_services.DisplayService | None, dict]]:
     names = names_of(movie)
     if not names:
         raise sonarr_sync.Unmatched(f"Radarr's movie {movie.get('tmdbId')} has no title to look for on {service}")
@@ -414,8 +425,8 @@ def _search_films(
     matches = []
     failure = None
     miss = None
-    for display, bucket in sources.partition_search_results(service, results):
-        catalog = sources.offer_catalog(service, display)
+    for display, bucket in display_services.partition_search_results(service, results):
+        catalog = display_services.offer_catalog(service, display)
         if selected and selected != catalog:
             continue
         try:
@@ -515,6 +526,12 @@ class MovieCandidate:
             "bitrate": self.bitrate,
         }
 
+    @property
+    def display_tag(self) -> str:
+        return display_services.display_tag(
+            {"service": self.service, "display_service": self.display_service, "catalog": self.catalog}
+        )
+
     def rank_for(self, priority: dict[str, int], *, has_ladder: bool) -> tuple[int | str, ...]:
         """Best first: ladder step, then settings.service_priority at the same step, then picture."""
         prio = priority.get(self.service, len(priority)) if priority else 0
@@ -524,7 +541,7 @@ class MovieCandidate:
             track=self._rank_track(),
             priority=prio,
             has_error=bool(self.track_error),
-            tie_breaker=self.display_service or self.service,
+            tie_breaker=self.display_tag,
             priority_before_bitrate=False,
         )
 
@@ -679,7 +696,7 @@ def search_service(
             else params
         )
 
-        def judge(display: sources.DisplayService | None, found: dict) -> MovieCandidate:
+        def judge(display: display_services.DisplayService | None, found: dict) -> MovieCandidate:
             film = MovieCandidate(
                 service,
                 found["title"],
@@ -687,7 +704,7 @@ def search_service(
                 found["year"],
                 found["how"],
                 display_service=display.tag if display else "",
-                catalog=sources.offer_catalog(service, display),
+                catalog=display_services.offer_catalog(service, display),
             )
             if ladder and "profile" in ladder and (why := profiles.access_error(found)):
                 return replace(film, track_error=why)
@@ -736,7 +753,7 @@ def search_service(
                         ladder_fit=not ladder,
                         track_error=str(e) or f"No answer within {SEARCH_TIMEOUT} s",
                         display_service=display.tag if display else "",
-                        catalog=sources.offer_catalog(service, display),
+                        catalog=display_services.offer_catalog(service, display),
                         probe_failed=True,
                     )
                 )
@@ -999,7 +1016,7 @@ def movie_request(
     tmdb = int(movie["tmdbId"])
     show = {**entry, "service": service}
     own = options.config_service_options(config, service, show)
-    own.update(sources.catalog_service_options(service, catalog))
+    own.update(display_services.catalog_service_options(service, catalog))
     show["service_options"] = own
     params = movie_params(show, config, engine)
     if tracks:
@@ -1575,7 +1592,7 @@ def last_search(
     if not isinstance(report, dict) or (report.get("ladder_name") or "") != (ladder["name"] if ladder else ""):
         return None
     if any(
-        not m.get("catalog") and sources.display_services_for_adapter(m.get("service", ""))
+        not m.get("catalog") and display_services.display_services_for_adapter(m.get("service", ""))
         for m in report.get("matches") or []
     ):
         return None
@@ -1778,7 +1795,7 @@ def upgrade_from_report(
             "better": match.get("quality") or quality.track_label({**match, "range": match.get("video_range")}),
             "betterStep": better,
             "service": service,
-            **{k: match[k] for k in ("display_service", "catalog") if match.get(k)},
+            **display_services.display_fields(match, include_catalog=True),
             "title_id": match["title"],
             "upgrade_reason": reason,
             **({"current_service": current} if current else {}),
@@ -1992,7 +2009,7 @@ def best_match(movie: dict, coord) -> MovieCandidate:
     if not report.matches:
         failed = "".join(f". {f.service} could not be searched: {f.reason}" for f in report.failures)
         raise sonarr_sync.Unmatched(f"Not found on any configured service ({', '.join(report.searched)}){failed}")
-    has = ", ".join(f"{m.display_service or m.service} has {m.quality_label or m.track_error}" for m in report.matches)
+    has = ", ".join(f"{m.display_tag} has {m.quality_label or m.track_error}" for m in report.matches)
     raise sonarr_sync.Unmatched(f"Nothing fits the quality ladder {report.ladder_name}: {has}")
 
 
@@ -2055,7 +2072,7 @@ def download_now(
     """The movie downloaded now, asked for by hand: from the service picked, else from the best match on its ladder.
     What waits for it is handed to Radarr instead. `replace=True` allows redownloading a movie already on disk;
     `retry=True` restricts the call to retrying an existing waiting import."""
-    sources.catalog_service_options(service or "", catalog)
+    display_services.catalog_service_options(service or "", catalog)
     with sonarr_sync.on_coordinator(coord) as coord:
         url, key = connected_radarr(coord)
         norm_url = url.rstrip("/")
