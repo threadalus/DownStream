@@ -1321,6 +1321,24 @@ def test_the_session_of_a_service_is_still_a_login_failure():
     assert login_failure("Server error [SERVICE_ERROR]: Your session is no longer valid")
 
 
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
+        "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads (ref 1a2b3c)",
+        "Server error [SERVER_DRAINING]: This server is stopping and opens no remote session",
+        "Server error [SERVER_DRAINING]: This server is stopping and opens no remote session (ref 1a2b3c)",
+        "Server error [SERVER_DRAINING]: This server is stopping and starts no new downloads",
+        "Server error [SERVER_DRAINING]: This server is stopping and starts no new downloads (ref 1a2b3c)",
+        "Server error [SERVER_DRAINING]: Draining before restart; sessions and login closed",
+    ],
+)
+def test_a_draining_remote_server_is_not_a_login_failure(cause):
+    from downstream.web.sync import login_failure
+
+    assert not login_failure(cause)
+
+
 def test_a_run_keeps_every_track_it_saw_and_its_parts(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     ep, show = episode(111, 2, 5), {"service": "RTLP"}
@@ -2139,6 +2157,100 @@ def test_a_login_failure_points_to_the_cookies(tmp_path, monkeypatch):
     assert "Services & Devices" not in message
     [card] = sync.list_run_cards()
     assert "auth_failures" not in card  # free text alone is not retained as classified authentication evidence
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("make_error", "expected_cause"),
+    [
+        (
+            lambda sync: sync.JobFailed(
+                "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
+                "failed",
+                "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
+            ),
+            "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
+        ),
+        (
+            lambda sync: sync.JobFailed(
+                "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads (ref 1a2b3c)",
+                "failed",
+                "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads (ref 1a2b3c)",
+                error_code="SERVER_DRAINING",
+            ),
+            "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads (ref 1a2b3c)",
+        ),
+        (
+            lambda _sync: EngineError(
+                APIErrorCode.SERVER_DRAINING,
+                "This server restarts for an update and starts no new sessions or downloads",
+                retryable=True,
+            ),
+            "This server restarts for an update and starts no new sessions or downloads",
+        ),
+    ],
+)
+def test_a_draining_remote_server_retries_then_reports_maintenance_not_sign_in(
+    tmp_path, monkeypatch, make_error, expected_cause
+):
+    sync = load(tmp_path, monkeypatch, verified=[("RTLP", "https://rtl/show", 2, 5)])
+    config = sync.read_file()
+    config["series"][111]["fallback_profiles"] = "alt, backup"
+    (tmp_path / "config.yaml").write_text(sync.yaml.safe_dump(config))
+    responses.get(f"{SONARR}/api/v5/calendar", json=[episode(111, 2, 5)])
+    responses.post(re.compile(re.escape(WEBHOOK)))
+
+    waits: list[int] = []
+    tried: list[str] = []
+    orig_retrying = sync.retrying
+
+    monkeypatch.setattr(
+        sync,
+        "retrying",
+        lambda payload, run, _sleep, **kwargs: orig_retrying(payload, run, waits.append, **kwargs),
+    )
+
+    def draining(payload, run=None):
+        tried.append(payload.get("profile") or "default")
+        raise make_error(sync)
+
+    monkeypatch.setattr(sync, "run_job", draining)
+    assert sync.main() == 1
+    assert waits == [30, 120]
+    assert tried == ["default", "default", "default"]
+
+    [item] = sync.read_inbox()["items"]
+    assert item["title"] == "Failed: Show S02E05"
+    assert "Sign-in failed" not in item["title"]
+    assert "remote server" in item["message"].lower()
+    assert "restarting for an update" in item["message"]
+    assert "next sync" in item["message"]
+    assert expected_cause in item["message"]
+    assert "cookie" not in item["message"].lower()
+    assert "Services" not in item["message"]
+
+    [message] = discord_messages()
+    assert "Failed: Show S02E05" in message
+    assert "Sign-in failed" not in message
+    assert "remote server" in message.lower()
+    assert "restarting for an update" in message
+    assert "next sync" in message
+    assert "cookie" not in message.lower()
+    assert "Services" not in message
+
+    [card] = sync.list_run_cards()
+    assert card["outcome"] == "failed"
+    assert card["cause"] == expected_cause
+    assert "remote server" in card["detail"].lower()
+    assert "restarting for an update" in card["detail"]
+    assert "next sync" in card["detail"]
+    assert "cookie" not in card["detail"].lower()
+    assert "Services" not in card["detail"]
+    assert "Sign-in" not in card["detail"]
+    assert "auth_failures" not in card
+    assert sync.COORDINATOR.paused_jobs == set()
+    log_text = (sync.RUNS_DIR / f"{card['id']}.log").read_text()
+    assert expected_cause in log_text
 
 
 @responses.activate
