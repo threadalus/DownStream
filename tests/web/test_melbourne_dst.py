@@ -222,3 +222,59 @@ def test_a_broadcast_gap_abroad_ranks_episodes_on_the_release_zone_calendar(monk
         datetime(2026, 1, 13, 6, 0, tzinfo=PARIS),
         datetime(2026, 1, 14, 6, 0, tzinfo=PARIS),
     ]
+
+
+@pytest.mark.parametrize(
+    ("start", "zone", "gap", "release_gap", "episode", "air_utc", "release_utc"),
+    [
+        ("2026-10-03", "Asia/Bangkok", 240, 0, 2, "2026-10-03T17:30Z", "2026-10-04T03:00Z"),
+        ("2026-04-04", "Asia/Bangkok", 240, 0, 2, "2026-04-04T16:30Z", "2026-04-04T07:00Z"),
+        ("2026-10-03", "Asia/Bangkok", 240, 60, 3, "2026-10-03T21:30Z", "2026-10-04T04:00Z"),
+        ("2026-04-04", "Asia/Bangkok", 240, 60, 2, "2026-04-04T16:30Z", "2026-04-04T04:00Z"),
+        ("2026-10-03", "UTC", 315, 60, 3, "2026-10-04T00:00Z", "2026-10-04T10:00Z"),
+        ("2026-04-04", "UTC", 330, 60, 3, "2026-04-04T23:30Z", "2026-04-04T12:00Z"),
+        ("2026-03-28", "Asia/Bangkok", 240, 0, 2, "2026-03-28T16:30Z", "2026-03-28T07:00Z"),
+        ("2026-04-11", "Asia/Bangkok", 240, 0, 2, "2026-04-11T17:30Z", "2026-04-12T03:00Z"),
+        ("2026-09-26", "Asia/Bangkok", 240, 0, 2, "2026-09-26T17:30Z", "2026-09-27T03:00Z"),
+        ("2026-10-10", "Asia/Bangkok", 240, 0, 2, "2026-10-10T16:30Z", "2026-10-10T07:00Z"),
+    ],
+)
+def test_broadcast_gap_groups_releases_by_the_date_abroad(
+    monkeypatch, start, zone, gap, release_gap, episode, air_utc, release_utc
+) -> None:
+    monkeypatch.setattr(sync, "LOCAL", MELBOURNE)
+    eps = [{"id": n, "seriesId": 9, "seasonNumber": 1, "episodeNumber": n} for n in range(1, episode + 1)]
+    monkeypatch.setattr(sync, "series_episodes", lambda *_: eps)
+    show = {
+        "broadcast": {"start": start, "time": "23:30", "per_evening": episode, "gap": gap},
+        "release_time": "10:00",
+        "release_zone": zone,
+        "release_gap": release_gap,
+    }
+    evening, rank, at = sync.broadcast_slots(show, eps)[episode]
+    assert (evening.isoformat(), rank, at.tzinfo) == (start, episode - 1, MELBOURNE)
+    air = datetime.fromisoformat(air_utc)
+    plans = [({"id": 9}, eps, sync.broadcast_dates(show, eps))]
+    [record] = sync.broadcast_episodes({}, air, air + timedelta(minutes=1), plans)
+    assert record["id"] == episode
+    assert datetime.fromisoformat(record["airDateUtc"]) == air
+    assert record["airDate"] == air.astimezone(MELBOURNE).date().isoformat()
+    assert sync.release_slot(show, record).astimezone(timezone.utc) == datetime.fromisoformat(release_utc)
+
+
+@pytest.mark.parametrize(
+    ("start", "first", "second"),
+    [
+        ("2026-10-04", "2026-10-03T16:30Z", "2026-10-03T17:30Z"),
+        ("2026-04-05", "2026-04-04T15:30Z", "2026-04-04T16:30Z"),
+    ],
+)
+def test_broadcast_gap_from_a_skipped_or_repeated_start(monkeypatch, start, first, second) -> None:
+    monkeypatch.setattr(sync, "LOCAL", MELBOURNE)
+    eps = [{"id": n, "seasonNumber": 1, "episodeNumber": n} for n in (1, 2)]
+    show = {"broadcast": {"start": start, "time": "02:30", "per_evening": 2, "gap": 60}}
+    dates = sync.broadcast_dates(show, eps)
+    assert [dates[n].astimezone(timezone.utc) for n in (1, 2)] == [
+        datetime.fromisoformat(first),
+        datetime.fromisoformat(second),
+    ]
