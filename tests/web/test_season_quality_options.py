@@ -670,35 +670,94 @@ def test_a_season_that_leaves_another_source_keeps_its_quality(install, listing)
     assert app.winners() == {"2": "STAN 2160"}  # Netflix's options count only where it has the season
 
 
-def test_a_changed_series_ladder_drops_the_cached_quality_until_the_next_hour(install):
+@pytest.fixture
+def ranked_series(install):
     app = install(MULTI)
     app.heights = {"STAN": 1080, "NF": 2160}
-    app.listed = {"STAN": [1], "NF": [1]}
 
     def configure(config):
-        config["settings"].update(quality_ladder="4K only", service_priority=["STAN", "NF"])
+        config["settings"].update(quality_ladder="4K first", service_priority=["STAN", "NF"])
+        hd = {"min": 1080, "max": 1080}
         config["quality_ladders"] = [
-            {"name": "4K only", "steps": [{"min": 2160}]},
-            {"name": "HD only", "steps": [{"min": 1080}]},
+            {"name": "4K first", "steps": [{"min": 2160}, hd]},
+            {"name": "HD only", "steps": [hd]},
         ]
 
     app.save(configure)
-    app.hourly_pass()
-    assert app.winners() == {"1": "NF 2160"}
+    return app
 
-    app.save(lambda config: config["settings"].update(quality_ladder="HD only"))
-    assert app.winners() == {}
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda cfg: cfg["series"][TVDB].update(ladder="HD only"),
+        lambda cfg: cfg["settings"].update(quality_ladder="HD only"),
+        lambda cfg: cfg["quality_ladders"][0]["steps"].reverse(),
+    ],
+    ids=["series", "inherited default", "changed steps under the same name"],
+)
+def test_a_changed_series_ladder_drops_the_cached_quality_until_the_next_hour(ranked_series, change):
+    app = ranked_series
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "off"}))
+    app.hourly_pass()
+    assert app.winners() == {"1": "NF 2160", "2": "NF 2160"}
+    assert app.choose_tracks(1) == "NF"
+    checked = app.row()["qualities_checked"]
+
+    app.save(change)
+    assert app.winners() == {"2": "NF 2160"}
     assert app.choose_tracks(1) == "STAN"
     assert app.hourly_pass(1) == ["NF S01E01", "STAN S01E01"]
-    assert app.winners() == {"1": "STAN 1080"}
+    assert app.winners() == {"1": "STAN 1080", "2": "NF 2160"}
+    assert app.get()["qualities"]["1"]["step"] == 1
+    assert app.row()["qualities_checked"] == checked
     assert app.hourly_pass(2) == []
+
+
+def test_only_the_changed_season_is_checked_when_switching_to_and_from_off(ranked_series):
+    app = ranked_series
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    app.hourly_pass()
+    for hour, ladder, winner, step in [(1, "off", "NF 2160", None), (2, "HD only", "STAN 1080", 1)]:
+        app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": ladder}))
+        assert app.winners() == {"1": "STAN 1080"}
+        assert app.hourly_pass(hour) == ["NF S02E01", "STAN S02E01"]
+        assert app.winners() == {"1": "STAN 1080", "2": winner}
+        assert app.get()["qualities"]["2"]["step"] == step
+    assert app.hourly_pass(3) == []
+
+
+def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
+    app = ranked_series
+    app.hourly_pass()
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="4K first"))
+    app.save(lambda cfg: cfg["settings"].update(quality_ladder="HD only"))
+    assert app.winners() == {"1": "NF 2160", "2": "NF 2160"}
+    assert app.hourly_pass(1) == []
+
+
+def test_older_winners_keep_their_week_until_each_is_checked(ranked_series):
+    app = ranked_series
+    app.hourly_pass()
+    old = app.row()
+    for winner in old["qualities"].values():
+        winner.pop("ladder_stamp", None)
+    app.web._write_service_list_entry(TVDB, old)
+    app.ask_page(seasons=[1], refresh=True)
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    assert app.winners() == {"2": "NF 2160"}
+    assert app.hourly_pass(1) == ["NF S01E01", "STAN S01E01"]
+    assert app.hourly_pass(2) == []
+    assert app.hourly_pass(WEEK) == BOTH_SOURCES
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
 
 
 def as_saved_before(row):
     """A row as the version before these checks saved it: no stamps, and not which source a quality is from."""
     old = {k: v for k, v in row.items() if k not in ("qualities_stamps", "qualities_left")}
     old["qualities"] = {
-        s: {k: v for k, v in q.items() if k not in ("source", "listed_on")} for s, q in row["qualities"].items()
+        s: {k: v for k, v in q.items() if k not in ("source", "listed_on", "ladder_stamp")}
+        for s, q in row["qualities"].items()
     }
     return old
 
