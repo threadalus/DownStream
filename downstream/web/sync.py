@@ -79,6 +79,7 @@ import queue
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -10096,6 +10097,91 @@ def _all_files_moved(entries: list[dict]) -> bool:
 class _InvalidPublishJournal(OSError): ...
 
 
+class _MissingPublishFolder(FileNotFoundError): ...
+
+
+def _publish_recovery_message(exc: OSError) -> str | None:
+    if isinstance(exc, _MissingPublishFolder):
+        name = no_credentials(Path(exc.filename).name) if exc.filename else ""
+        target = f"folder {name}" if name else "download folder"
+        return (
+            f"DownStream could not recover the download because the {target} is missing. "
+            "Reconnect or restore the folder, then try again."
+        )
+    if not exc.filename:
+        return None
+    name = no_credentials(Path(exc.filename).name)
+    if isinstance(exc, PermissionError):
+        return f"DownStream could not access {name}. Check the download folder permissions and try again."
+    if exc.errno == errno.EBUSY:
+        return (
+            f"DownStream could not restore {name} from an interrupted download. "
+            "Check for a conflicting file and free space in the download folder, then try again."
+        )
+    return None
+
+
+def _parse_publish_entries(
+    raw: list[dict], staging: Path, root: Path, journal_name: str
+) -> list[tuple[dict, Path, Path, list[Path]]]:
+    entries: list[tuple[dict, Path, Path, list[Path]]] = []
+    try:
+        for item in raw:
+            src, dst = Path(item["src"]), Path(item["dst"])
+            backups = [Path(p) for p in item["backups"]]
+            # Checked now, not when written: a worker can swap a staging folder for a symlink after the kill.
+            if not _plain_under(src, staging) or not all(_plain_under(p, root) for p in (dst, *backups)):
+                raise ValueError("path outside the downloads folder")
+            if type(item["ino"]) is not int or type(item["size"]) is not int or type(item["mtime"]) not in (int, float):
+                raise ValueError("bad file stamp")
+            entries.append((item, src, dst, backups))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _InvalidPublishJournal(f"Invalid publish journal {journal_name}") from exc
+    return entries
+
+
+def _publish_base_folder(src: Path, dst: Path, staging: Path, root: Path) -> Path:
+    rel_parent = src.relative_to(staging).parent
+    if rel_parent != Path("."):
+        depth = len(rel_parent.parts)
+        if dst.parent.parts[-depth:] == rel_parent.parts and depth < len(dst.parents):
+            candidate = dst.parents[depth]
+            if candidate.is_relative_to(root):
+                return candidate
+    return dst.parent
+
+
+def _src_matches_journal(src: Path, item: dict) -> bool:
+    try:
+        st = src.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_ino == item["ino"]
+
+
+def _require_publish_folders(
+    entries: list[tuple[dict, Path, Path, list[Path]]],
+    staging: Path,
+    root: Path,
+    *,
+    done: bool,
+) -> None:
+    required: set[Path] = set()
+    for item, src, dst, backups in entries:
+        base = _publish_base_folder(src, dst, staging, root)
+        required.add(base)
+        if done or item.get("had_original") or (dst.parent != base and not _src_matches_journal(src, item)):
+            required.add(dst.parent)
+            required.update(backup.parent for backup in backups)
+    for folder in sorted(required, key=str):
+        try:
+            st = folder.stat()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise _MissingPublishFolder(errno.ENOENT, "Publish folder is missing", str(folder)) from exc
+        if not stat.S_ISDIR(st.st_mode):
+            raise _MissingPublishFolder(errno.ENOENT, "Publish folder is missing", str(folder))
+
+
 class _PublishedWithPendingCleanup(JobFailed):
     def __init__(self, entries: list[dict], error: OSError):
         reason = no_credentials(error.strerror or "Storage error")
@@ -10136,19 +10222,7 @@ def _settle_publish_journal(
     if not raw:
         return []
     root = coord.downloads_dir().resolve()
-    entries: list[tuple[dict, Path, Path, list[Path]]] = []
-    try:
-        for item in raw:
-            src, dst = Path(item["src"]), Path(item["dst"])
-            backups = [Path(p) for p in item["backups"]]
-            # Checked now, not when written: a worker can swap a staging folder for a symlink after the kill.
-            if not _plain_under(src, staging) or not all(_plain_under(p, root) for p in (dst, *backups)):
-                raise ValueError("path outside the downloads folder")
-            if type(item["ino"]) is not int or type(item["size"]) is not int or type(item["mtime"]) not in (int, float):
-                raise ValueError("bad file stamp")
-            entries.append((item, src, dst, backups))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise _InvalidPublishJournal(f"Invalid publish journal {journal.name}") from exc
+    entries = _parse_publish_entries(raw, staging, root, journal.name)
     with contextlib.ExitStack() as stack:
         folders = {dst.parent.resolve() for _, _, dst, _ in entries}
         if locked is None:
@@ -10161,6 +10235,7 @@ def _settle_publish_journal(
         if owner is not None:
             owner.verify_ownership()
         done = all(item.get("done") for item in raw)
+        _require_publish_folders(entries, staging, root, done=done)
         if done or _all_files_moved(raw):
             if action == "discard":
                 if not done:
@@ -10253,7 +10328,13 @@ def _publish_card(owner: dict, coord: JobCoordinator) -> dict:
     return {**(card or {}), **owner}
 
 
-def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -> tuple[Path, dict] | None:
+def completed_publish(
+    batch: str,
+    child: jobs.JobChild,
+    coord: JobCoordinator,
+    *,
+    include_incomplete: bool = False,
+) -> tuple[Path, dict] | None:
     """Find this child's publish for verification, including a retry after a storage outage."""
     attempt = child.attempt_job_id
     if not attempt and child.state == "waiting" and not child.submission and child.attempt_history:
@@ -10277,7 +10358,7 @@ def completed_publish(batch: str, child: jobs.JobChild, coord: JobCoordinator) -
             continue
         staging = _staging_root(coord) / journal.stem
         try:
-            if _settle_publish_journal(staging, coord, action="probe"):
+            if _settle_publish_journal(staging, coord, action="probe") or include_incomplete:
                 return staging, owner
         except _InvalidPublishJournal:
             continue
@@ -10383,6 +10464,8 @@ def _publish_claims(
     pending: list[_InactivePublish] = []
     required: set[Path] = set()
     folders = {dst.parent for dst in destinations}
+    root = coord.downloads_dir().resolve()
+    staging_root = _staging_root(coord)
     children = None
     for journal in sorted((coord.runs_dir() / "publish-journals").glob("*.json")):
         try:
@@ -10398,6 +10481,14 @@ def _publish_claims(
             raise JobFailed(f"DownStream could not read {journal.name}. Check the runs folder and try again.") from exc
         if not any(dst.parent in folders for dst in claimed):
             continue
+        stage = (staging_root / journal.stem).resolve()
+        try:
+            parsed = _parse_publish_entries(entries, stage, root, journal.name)
+            _require_publish_folders(parsed, stage, root, done=all(item.get("done") for item in entries))
+        except _MissingPublishFolder:
+            continue
+        except OSError:
+            pass
         if children is None:
             children = _publish_children(coord.job_store().load())
         inactive = _inactive_publish(journal, coord, entries, children)
@@ -10466,17 +10557,8 @@ def _publish_staged_direct_outputs(
     try:
         kept = _settle_publish_journal(staging_resolved, coord, owner=run)
     except OSError as exc:
-        if exc.filename:
-            name = no_credentials(Path(exc.filename).name)
-            if isinstance(exc, PermissionError):
-                raise JobFailed(
-                    f"DownStream could not access {name}. Check the download folder permissions and try again."
-                ) from exc
-            if exc.errno == errno.EBUSY:
-                raise JobFailed(
-                    f"DownStream could not restore {name} from an interrupted download. "
-                    "Check for a conflicting file and free space in the download folder, then try again."
-                ) from exc
+        if message := _publish_recovery_message(exc):
+            raise JobFailed(message) from exc
         raise JobFailed(f"Failed to recover an interrupted publish: {no_credentials(exc)}") from exc
     if kept:
         return "downloaded", kept
@@ -10650,7 +10732,10 @@ def _publish_staged_direct_outputs(
             for src, dst in reversed(moved):
                 try:
                     if src.exists():
-                        dst.unlink(missing_ok=True)
+                        if not dst.parent.is_dir():
+                            undone = False
+                        else:
+                            dst.unlink(missing_ok=True)
                     else:
                         _move_with_exdev_fallback(dst, src)
                 except OSError:
@@ -10809,7 +10894,10 @@ def run_direct_child(
         service = request.service
         assert service and request.title_id
         try:
-            staging, owner = completed_publish(batch, child, coord) or (None, None)
+            staging, owner = completed_publish(batch, child, coord, include_incomplete=not child.attempt_job_id) or (
+                None,
+                None,
+            )
         except OSError:
             run = EpisodeRun({}, {"service": service}, "direct", batch=batch, direct_child=child, coordinator=coord)
             run.attempt_generation = child.attempt_generation
@@ -10820,11 +10908,52 @@ def run_direct_child(
         if card and not child.attempt_job_id:
             pending = _InactivePublish(_publish_journal_path(staging, coord), card, child)
             try:
+                current_child = coord.job_store().verify_attempt_ownership(
+                    batch, child.id, generation=child.attempt_generation
+                )
+                if current_child.attempt_job_id is not None or current_child.submission is not None:
+                    return
                 if pending.settle(coord):
                     return
-            except jobs.AttemptConflict:
+            except (jobs.AttemptConflict, ValueError):
                 return
-            except (JobFailed, OSError):
+            except (JobFailed, OSError) as exc:
+                if isinstance(exc, OSError) and (cause := _publish_recovery_message(exc)):
+                    try:
+                        coord.job_store().fail_child(
+                            batch,
+                            child.id,
+                            jobs.classify_failure(cause, stage="publish_verification"),
+                            expected_generation=child.attempt_generation,
+                        )
+                    except jobs.AttemptConflict:
+                        return
+                    try:
+                        reusable = (
+                            card
+                            if card.get("outcome") in (None, "interrupted")
+                            or card.get("failure_stage") == "publish_verification"
+                            else None
+                        )
+                        if reusable is not None:
+                            updated = dict(
+                                reusable,
+                                outcome="failed",
+                                ended=coord.now().isoformat(),
+                                cause=no_credentials(cause),
+                                failure_stage="publish_verification",
+                            )
+                            write_run_card(updated["id"], updated, coordinator=coord)
+                        else:
+                            run = EpisodeRun(
+                                {}, {"service": service}, "direct", batch=batch, direct_child=child, coordinator=coord
+                            )
+                            run.attempt_generation = child.attempt_generation
+                            run.failure_stage = "publish_verification"
+                            run.finish("failed", cause)
+                    except OSError:
+                        pass
+                    return
                 with contextlib.suppress(jobs.AttemptConflict):
                     coord.job_store().fail_child(
                         batch, child.id, jobs.classify_failure(), expected_generation=child.attempt_generation
@@ -10897,11 +11026,8 @@ def run_direct_child(
                         published = _settle_publish_journal(staging, coord, owner=run)
                     except OSError as exc:
                         run.failure_stage = "publish_verification"
-                        if isinstance(exc, PermissionError) and exc.filename:
-                            name = no_credentials(Path(exc.filename).name)
-                            raise JobFailed(
-                                f"DownStream could not access {name}. Check the download folder permissions and try again."
-                            ) from exc
+                        if message := _publish_recovery_message(exc):
+                            raise JobFailed(message) from exc
                         raise JobFailed(
                             "DownStream could not verify the saved files. Check the download folder and try again."
                         ) from exc
