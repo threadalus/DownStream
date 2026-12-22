@@ -233,3 +233,62 @@ async def test_backfill_progress_survives_restart_halfway_through_library(db):
 
     assert len(second_calls) == episode_cache.BATCH_SIZE
     assert set(first_calls).isdisjoint(second_calls)
+
+
+async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_changes(db):
+    from datetime import datetime, timedelta, timezone
+
+    assert episode_cache.ROWS == "episodes.v2"
+    assert episode_cache.INDEX == "episode_versions.v2"
+    target = sonarr.SonarrTarget("https://one", "a")
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    air_initial = (now + timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    air_moved = (now + timedelta(days=4)).isoformat().replace("+00:00", "Z")
+    ep_v2 = {
+        "id": 101,
+        "seriesId": 1,
+        "seasonNumber": 1,
+        "episodeNumber": 6,
+        "title": "Episode 6",
+        "airDate": (now + timedelta(days=2)).date().isoformat(),
+        "airDateUtc": air_initial,
+        "hasFile": False,
+        "episodeFileId": 0,
+        "monitored": True,
+        "runtime": 42,
+        "finaleType": "season",
+    }
+    key = episode_cache.Episodes.key(target, 1)
+    # Stale v1 entry missing finaleType/airDate/seriesId must not be read by v2.
+    db.set_cache_entry("episodes.v1", key, [EPISODE])
+    db.set_cache_entry("episode_versions.v1", key, ["9001:v1", 1000.0])
+
+    current_eps = [ep_v2]
+    cal_eps = [ep_v2]
+    fetch = Mock(side_effect=lambda _target, _sid: [dict(e) for e in current_eps])
+    fetch_cal = Mock(side_effect=lambda _target, _start, _end: [dict(e) for e in cal_eps])
+
+    cache = episode_cache.Episodes(db, fetch, fetch_calendar=fetch_cal)
+    assert cache.cached(target, {1: "9001:v1"}) == {}
+    cache.publish({key: (target, 1, "9001:v1")})
+    await cache.refresh()
+    assert fetch.call_count == 1
+    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["finaleType"] == "season"
+
+    # Unchanged series version, but airDateUtc/monitored/hasFile changed in Sonarr's calendar window.
+    updated = {**ep_v2, "airDateUtc": air_moved, "airDate": (now + timedelta(days=4)).date().isoformat(), "hasFile": True}
+    current_eps[:] = [updated]
+    cal_eps[:] = [updated]
+    await cache.refresh()
+    assert fetch.call_count == 2
+    saved_ep = cache.cached(target, {1: "9001:v1"})[1][0][0]
+    assert saved_ep["airDateUtc"] == air_moved
+    assert saved_ep["hasFile"] is True
+
+    # Outage during calendar refresh preserves the last snapshot.
+    fetch_cal.side_effect = OSError("sonarr down")
+    fetch.side_effect = OSError("sonarr down")
+    await cache.refresh()
+    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_moved
+    assert cache.calendar_snapshot(target) is not None
+    assert cache.calendar_snapshot(sonarr.SonarrTarget("https://two", "a")) is None
