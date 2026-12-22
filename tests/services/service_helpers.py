@@ -257,13 +257,17 @@ def _next_redirect_method(method: Any, status: int, call_kwargs: dict[str, Any])
     return method
 
 
+class _OfflineGuardBlockedError(AssertionError):
+    """Raised directly by ``offline_provider`` before any external network call."""
+
+
 @contextmanager
 def offline_provider() -> Iterator[None]:
     """Block and record external network access across sockets, proxied requests, and rnet.
 
     Loopback addresses (127.0.0.0/8, ::1, localhost) and Unix sockets stay allowed.
     Any blocked attempt raises ``AssertionError`` before DNS or transport runs and fails
-    the test on context exit even if application code caught the error.
+    the test on context exit even if application code caught or wrapped the error.
     """
     lock = threading.Lock()
     attempts: list[str] = []
@@ -273,7 +277,7 @@ def offline_provider() -> Iterator[None]:
     def block(message: str) -> None:
         with lock:
             attempts.append(message)
-        raise AssertionError(message)
+        raise _OfflineGuardBlockedError(message)
 
     def check_url(raw_url: object, label: str, *, allowed_schemes: frozenset[str] = _LOCAL_REQUEST_SCHEMES) -> None:
         ok, host = _check_local_url(raw_url, allowed_schemes=allowed_schemes)
@@ -320,7 +324,13 @@ def offline_provider() -> Iterator[None]:
         if parsed.hostname and urllib.request.proxy_bypass(parsed.hostname):
             return
         scheme = parsed.scheme.lower()
-        for key in (f"{scheme}_proxy", "all_proxy"):
+        proxy_keys = [f"{scheme}_proxy"]
+        if scheme == "ws":
+            proxy_keys.append("http_proxy")
+        elif scheme == "wss":
+            proxy_keys.append("https_proxy")
+        proxy_keys.append("all_proxy")
+        for key in proxy_keys:
             candidate = env_proxies.get(key)
             if candidate:
                 ok, host = _check_local_url(candidate, allowed_schemes=_LOCAL_PROXY_SCHEMES)
@@ -346,6 +356,8 @@ def offline_provider() -> Iterator[None]:
     orig_sendto = socket.socket.sendto
     orig_send = socket.socket.send
     orig_sendall = socket.socket.sendall
+    orig_sendmsg = getattr(socket.socket, "sendmsg", None)
+    orig_sendfile = socket.socket.sendfile
     orig_ssl_send = ssl.SSLSocket.send
     orig_ssl_sendall = ssl.SSLSocket.sendall
     orig_ssl_write = ssl.SSLSocket.write
@@ -369,14 +381,16 @@ def offline_provider() -> Iterator[None]:
     def guarded_gethostbyaddr(ip_address: str) -> Any:
         if not _is_loopback_host(ip_address):
             block(f"offline provider test blocked socket.gethostbyaddr for {_safe_host(ip_address)}")
-        return orig_gethostbyaddr(ip_address)
+        return ("localhost", [], [ip_address])
 
     def guarded_getnameinfo(sockaddr: Any, flags: int) -> tuple[str, str]:
-        if not (flags & socket.NI_NUMERICHOST):
-            host = sockaddr[0] if isinstance(sockaddr, tuple) and sockaddr else None
-            if not _is_loopback_host(host):
-                block(f"offline provider test blocked socket.getnameinfo for {_safe_host(host)}")
-        return orig_getnameinfo(sockaddr, flags)
+        if flags & socket.NI_NUMERICHOST:
+            return orig_getnameinfo(sockaddr, flags)
+        host = sockaddr[0] if isinstance(sockaddr, tuple) and sockaddr else None
+        if not _is_loopback_host(host):
+            block(f"offline provider test blocked socket.getnameinfo for {_safe_host(host)}")
+        _, service = orig_getnameinfo(sockaddr, flags | socket.NI_NUMERICHOST)
+        return ("localhost", service)
 
     def check_inet_addr(sock: socket.socket, address: Any, op: str) -> None:
         if sock.family not in (socket.AF_INET, socket.AF_INET6):
@@ -416,6 +430,24 @@ def offline_provider() -> Iterator[None]:
     def guarded_sendall(self: socket.socket, data: Any, *args: Any) -> None:
         check_connected_peer(self, "socket.sendall")
         orig_sendall(self, data, *args)
+
+    def guarded_sendmsg(
+        self: socket.socket,
+        buffers: Any,
+        ancdata: Any = (),
+        flags: int = 0,
+        address: Any = None,
+    ) -> int:
+        if address is not None:
+            check_inet_addr(self, address, "socket.sendmsg")
+        else:
+            check_connected_peer(self, "socket.sendmsg")
+        assert orig_sendmsg is not None
+        return orig_sendmsg(self, buffers, ancdata, flags, address)
+
+    def guarded_sendfile(self: socket.socket, file: Any, offset: int = 0, count: int | None = None) -> int:
+        check_connected_peer(self, "socket.sendfile")
+        return orig_sendfile(self, file, offset, count)
 
     def guarded_ssl_send(self: ssl.SSLSocket, data: Any, *args: Any) -> int:
         check_connected_peer(self, "ssl.send")
@@ -531,12 +563,16 @@ def offline_provider() -> Iterator[None]:
             if location is None:
                 return response
             next_url = urljoin(current_url, location)
+            next_method_name = _rnet_method_name(current_method)
             ok, target_host = _check_local_url(next_url)
             if not ok:
                 response.close()
-                block(
-                    f"offline provider test blocked rnet {_rnet_method_name(current_method)} redirect to {target_host}"
-                )
+                block(f"offline provider test blocked rnet {next_method_name} redirect to {target_host}")
+            try:
+                check_rnet_proxies(next_url, next_method_name, state, kwargs)
+            except BaseException:
+                response.close()
+                raise
             if hops >= max_redirects:
                 response.close()
                 raise rnet.RedirectError("TooManyRedirects")
@@ -566,6 +602,8 @@ def offline_provider() -> Iterator[None]:
         allow_redirects: bool,
         max_redirects: int,
         call_kwargs: dict[str, Any],
+        client_state: Mapping[str, Any],
+        orig_kwargs: Mapping[str, Any],
     ) -> Any:
         current_method = method
         current_url = url
@@ -578,12 +616,16 @@ def offline_provider() -> Iterator[None]:
             if location is None:
                 return response
             next_url = urljoin(current_url, location)
+            next_method_name = _rnet_method_name(current_method)
             ok, target_host = _check_local_url(next_url)
             if not ok:
                 await response.close()
-                block(
-                    f"offline provider test blocked rnet {_rnet_method_name(current_method)} redirect to {target_host}"
-                )
+                block(f"offline provider test blocked rnet {next_method_name} redirect to {target_host}")
+            try:
+                check_rnet_proxies(next_url, next_method_name, client_state, orig_kwargs)
+            except BaseException:
+                await response.close()
+                raise
             if hops >= max_redirects:
                 await response.close()
                 raise rnet.RedirectError("TooManyRedirects")
@@ -610,6 +652,8 @@ def offline_provider() -> Iterator[None]:
             allow_redirects,
             max_redirects,
             call_kwargs,
+            state,
+            kwargs,
         )
 
     def guarded_c_websocket(self: Any, url: str, **kwargs: Any) -> Any:
@@ -639,6 +683,8 @@ def offline_provider() -> Iterator[None]:
             allow_redirects,
             max_redirects,
             call_kwargs,
+            {},
+            kwargs,
         )
 
     def guarded_mod_websocket(url: str, **kwargs: Any) -> Any:
@@ -662,6 +708,9 @@ def offline_provider() -> Iterator[None]:
     socket.socket.sendto = guarded_sendto  # type: ignore[method-assign]
     socket.socket.send = guarded_send  # type: ignore[method-assign]
     socket.socket.sendall = guarded_sendall  # type: ignore[method-assign]
+    if orig_sendmsg is not None:
+        socket.socket.sendmsg = guarded_sendmsg  # type: ignore[method-assign]
+    socket.socket.sendfile = guarded_sendfile  # type: ignore[method-assign]
     ssl.SSLSocket.send = guarded_ssl_send  # type: ignore[method-assign]
     ssl.SSLSocket.sendall = guarded_ssl_sendall  # type: ignore[method-assign]
     ssl.SSLSocket.write = guarded_ssl_write  # type: ignore[method-assign]
@@ -708,6 +757,9 @@ def offline_provider() -> Iterator[None]:
         socket.socket.sendto = orig_sendto  # type: ignore[method-assign]
         socket.socket.send = orig_send  # type: ignore[method-assign]
         socket.socket.sendall = orig_sendall  # type: ignore[method-assign]
+        if orig_sendmsg is not None:
+            socket.socket.sendmsg = orig_sendmsg  # type: ignore[method-assign]
+        socket.socket.sendfile = orig_sendfile  # type: ignore[method-assign]
         ssl.SSLSocket.send = orig_ssl_send  # type: ignore[method-assign]
         ssl.SSLSocket.sendall = orig_ssl_sendall  # type: ignore[method-assign]
         ssl.SSLSocket.write = orig_ssl_write  # type: ignore[method-assign]
@@ -746,5 +798,5 @@ def offline_provider() -> Iterator[None]:
         client_states.clear()
         proxy_urls.clear()
 
-        if body_exc is None and attempts:
+        if attempts and not isinstance(body_exc, _OfflineGuardBlockedError):
             pytest.fail("; ".join(dict.fromkeys(attempts)))

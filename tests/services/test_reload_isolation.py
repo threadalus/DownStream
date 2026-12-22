@@ -228,3 +228,128 @@ class TestRegistryAndOverrideHelperCleanup:
         loaded = services.load_service(init)
         assert loaded.VALUE == 764
         assert sys.modules["shared764.child"].VALUE == 764
+
+
+@pytest.fixture(scope="class")
+def custom_binary_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    from downstream.downloader.core import binaries
+
+    root = tmp_path_factory.mktemp("override_binary")
+    try:
+        yield root
+        assert "CUSTOM764" not in binaries.__dict__["__binaries"]
+        assert "CUSTOM764" not in binaries._registered_binaries
+        assert "CUSTOM764" not in binaries.__dict__
+    finally:
+        binaries.__dict__["__binaries"].pop("CUSTOM764", None)
+        binaries._registered_binaries.pop("CUSTOM764", None)
+        binaries.__dict__.pop("CUSTOM764", None)
+
+
+@pytest.fixture(scope="class")
+def custom_parent_attr_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, object]]:
+    root = tmp_path_factory.mktemp("override_parent_attr")
+    package = ModuleType("parent764")
+    package.__path__ = [str(root / "parent764")]
+    old_child = ModuleType("parent764.child")
+    sentinel = object()
+    package.child = sentinel  # type: ignore[attr-defined]
+    with pytest.MonkeyPatch.context() as patch_ctx:
+        patch_ctx.setitem(sys.modules, "parent764", package)
+        patch_ctx.setitem(sys.modules, "parent764.child", old_child)
+        try:
+            yield root, sentinel
+            assert sys.modules["parent764.child"] is old_child
+            assert package.child is sentinel  # type: ignore[attr-defined]
+        finally:
+            sys.modules.pop("downstream.services.TEMPPARENT764", None)
+            if hasattr(providers, "TEMPPARENT764"):
+                delattr(providers, "TEMPPARENT764")
+
+
+@pytest.fixture(scope="class")
+def symlink_and_delete_roots(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, Path, ModuleType]]:
+    override_root = tmp_path_factory.mktemp("override_symlink")
+    outside_root = tmp_path_factory.mktemp("outside_symlink_target")
+    deleted_mod = ModuleType("deleted_helper764")
+    with pytest.MonkeyPatch.context() as patch_ctx:
+        patch_ctx.setitem(sys.modules, "deleted_helper764", deleted_mod)
+        try:
+            yield override_root, outside_root, deleted_mod
+            assert "symlink_helper764" not in sys.modules
+            assert sys.modules.get("deleted_helper764") is deleted_mod
+        finally:
+            sys.modules.pop("symlink_helper764", None)
+            sys.modules.pop("downstream.services.TEMPSYM764", None)
+            if hasattr(providers, "TEMPSYM764"):
+                delattr(providers, "TEMPSYM764")
+
+
+class TestExtendedReloadIsolation:
+    def test_reload_restores_registered_custom_binaries(
+        self, custom_binary_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from downstream.downloader.core import binaries
+        from downstream.downloader.core.config import config
+
+        init = custom_binary_root / "TEMPBIN764" / "__init__.py"
+        init.parent.mkdir()
+        init.write_text(
+            "class TEMPBIN764:\n"
+            "    @staticmethod\n"
+            "    def get_binaries():\n"
+            "        return [{'name': 'CUSTOM764', 'candidates': ('custom764-bin',), 'desc': 'temp tool'}]\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(config.directories, "services", [custom_binary_root, config.directories.builtin_services])
+
+        assert services.reload_services({"TEMPBIN764"}) == []
+        assert "CUSTOM764" in binaries._registered_binaries
+        assert "CUSTOM764" in binaries.__dict__["__binaries"]
+        assert getattr(binaries, "CUSTOM764", None) is None
+        assert "CUSTOM764" in binaries.__dict__
+
+    def test_override_restores_distinct_preexisting_parent_attribute(
+        self, custom_parent_attr_root: tuple[Path, object]
+    ) -> None:
+        root, sentinel = custom_parent_attr_root
+        helper = root / "parent764"
+        helper.mkdir()
+        (helper / "child.py").write_text("VALUE = 99\n", encoding="utf-8")
+        init = root / "TEMPPARENT764" / "__init__.py"
+        init.parent.mkdir()
+        init.write_text(
+            "import sys\n"
+            "del sys.modules['parent764.child']\n"
+            "import parent764.child\n"
+            "class TEMPPARENT764:\n"
+            "    VALUE = parent764.child.VALUE\n",
+            encoding="utf-8",
+        )
+
+        loaded = services.load_service(init)
+        assert loaded.VALUE == 99
+        assert sys.modules["parent764"].child is not sentinel
+
+    def test_override_cleans_symlinked_helper_and_restores_deleted_module(
+        self, symlink_and_delete_roots: tuple[Path, Path, ModuleType]
+    ) -> None:
+        override_root, outside_root, _deleted_mod = symlink_and_delete_roots
+        target = outside_root / "real_helper.py"
+        target.write_text("VALUE = 42\n", encoding="utf-8")
+        (override_root / "symlink_helper764.py").symlink_to(target)
+        init = override_root / "TEMPSYM764" / "__init__.py"
+        init.parent.mkdir()
+        init.write_text(
+            "import sys\n"
+            "import symlink_helper764\n"
+            "del sys.modules['deleted_helper764']\n"
+            "class TEMPSYM764:\n"
+            "    VALUE = symlink_helper764.VALUE\n",
+            encoding="utf-8",
+        )
+
+        loaded = services.load_service(init)
+        assert loaded.VALUE == 42
+        assert "symlink_helper764" in sys.modules
+        assert "deleted_helper764" not in sys.modules

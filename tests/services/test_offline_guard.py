@@ -61,6 +61,11 @@ class _LoopbackHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "https://provider.invalid/leak?code=SECRET_REDIRECT")
             self.end_headers()
             return
+        if self.path == "/redirect-https-local":
+            self.send_response(302)
+            self.send_header("Location", "https://127.0.0.1:1/secure")
+            self.end_headers()
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -228,6 +233,112 @@ def test_rnet_external_proxies_and_env_proxies_are_blocked(monkeypatch: pytest.M
         assert seen == [("GET", "/ok")]
 
 
+def test_rnet_websocket_env_proxies_map_http_and_https_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.delenv("all_proxy", raising=False)
+    monkeypatch.delenv("WS_PROXY", raising=False)
+    monkeypatch.delenv("ws_proxy", raising=False)
+    monkeypatch.delenv("WSS_PROXY", raising=False)
+    monkeypatch.delenv("wss_proxy", raising=False)
+
+    monkeypatch.setenv("HTTP_PROXY", "http://ws-env-proxy.invalid:8080")
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    for action in (
+        lambda: rnet.BlockingClient().websocket("ws://127.0.0.1:1/ws"),
+        lambda: asyncio.run(rnet.Client().websocket("ws://127.0.0.1:1/ws")),
+        lambda: asyncio.run(rnet.websocket("ws://127.0.0.1:1/ws")),
+    ):
+        with pytest.raises(pytest.fail.Exception) as exc_ws:
+            with offline_provider():
+                try:
+                    action()
+                except Exception:
+                    pass
+        assert "ws-env-proxy.invalid" in str(exc_ws.value)
+
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("http_proxy", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://wss-env-proxy.invalid:8080")
+    for action in (
+        lambda: rnet.BlockingClient().websocket("wss://127.0.0.1:1/ws"),
+        lambda: asyncio.run(rnet.Client().websocket("wss://127.0.0.1:1/ws")),
+        lambda: asyncio.run(rnet.websocket("wss://127.0.0.1:1/ws")),
+    ):
+        with pytest.raises(pytest.fail.Exception) as exc_wss:
+            with offline_provider():
+                try:
+                    action()
+                except Exception:
+                    pass
+        assert "wss-env-proxy.invalid" in str(exc_wss.value)
+
+
+def test_rnet_redirect_revalidates_env_proxy_on_scheme_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("http_proxy", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.delenv("all_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://redir-proxy.invalid:8080")
+
+    with _loopback_http_server() as (base_url, _seen):
+        with pytest.raises(pytest.fail.Exception) as exc_sync:
+            with offline_provider():
+                try:
+                    rnet.BlockingClient(allow_redirects=True).get(f"{base_url}/redirect-https-local")
+                except Exception:
+                    pass
+        assert "redir-proxy.invalid" in str(exc_sync.value)
+
+        with pytest.raises(pytest.fail.Exception) as exc_async:
+            with offline_provider():
+                try:
+                    asyncio.run(rnet.Client(allow_redirects=True).get(f"{base_url}/redirect-https-local"))
+                except Exception:
+                    pass
+        assert "redir-proxy.invalid" in str(exc_async.value)
+
+
+def test_wrapped_exception_still_fails_at_teardown_and_uncaught_guard_raises_once() -> None:
+    class AppError(RuntimeError):
+        pass
+
+    with pytest.raises(pytest.fail.Exception) as exc_wrapped:
+        with pytest.raises(AppError):
+            with offline_provider():
+                try:
+                    socket.getaddrinfo("wrapped.invalid", 443)
+                except AssertionError as exc:
+                    raise AppError("translated failure") from exc
+    assert "wrapped.invalid" in str(exc_wrapped.value)
+
+    with pytest.raises(AssertionError) as exc_uncaught:
+        with offline_provider():
+            socket.getaddrinfo("uncaught.invalid", 443)
+    assert not isinstance(exc_uncaught.value, pytest.fail.Exception)
+    assert "uncaught.invalid" in str(exc_uncaught.value)
+
+
+def test_gethostbyname_and_gethostbyname_ex_are_guarded() -> None:
+    for fn_name in ("gethostbyname", "gethostbyname_ex"):
+        with pytest.raises(pytest.fail.Exception) as exc_info:
+            with offline_provider():
+                try:
+                    getattr(socket, fn_name)("provider.invalid")
+                except Exception:
+                    pass
+        assert "provider.invalid" in str(exc_info.value)
+
+    with offline_provider():
+        assert socket.gethostbyname("127.0.0.1") == "127.0.0.1"
+        _name, _aliases, addrs = socket.gethostbyname_ex("127.0.0.1")
+        assert "127.0.0.1" in addrs
+
+
 def test_reverse_dns_and_connected_socket_writes_are_guarded() -> None:
     with pytest.raises(pytest.fail.Exception) as exc_byaddr:
         with offline_provider():
@@ -248,11 +359,13 @@ def test_reverse_dns_and_connected_socket_writes_are_guarded() -> None:
     with offline_provider():
         host, service = socket.getnameinfo(("93.184.216.34", 443), socket.NI_NUMERICHOST | socket.NI_NUMERICSERV)
         assert (host, service) == ("93.184.216.34", "443")
-        socket.gethostbyaddr("127.0.0.1")
+        assert socket.gethostbyaddr("127.0.0.2") == ("localhost", [], ["127.0.0.2"])
+        assert socket.getnameinfo(("127.0.0.2", 80), 0)[0] == "localhost"
 
     for cls, method_name in (
         (socket.socket, "send"),
         (socket.socket, "sendall"),
+        (socket.socket, "sendfile"),
         (ssl.SSLSocket, "send"),
         (ssl.SSLSocket, "sendall"),
         (ssl.SSLSocket, "write"),
@@ -266,6 +379,26 @@ def test_reverse_dns_and_connected_socket_writes_are_guarded() -> None:
                 except Exception:
                     pass
         assert "93.184.216.34" in str(exc_write.value)
+
+    if hasattr(socket.socket, "sendmsg"):
+        fake_connected = Mock(family=socket.AF_INET)
+        fake_connected.getpeername.return_value = ("93.184.216.34", 443)
+        with pytest.raises(pytest.fail.Exception) as exc_sendmsg_peer:
+            with offline_provider():
+                try:
+                    socket.socket.sendmsg(fake_connected, [b"ping"])
+                except Exception:
+                    pass
+        assert "93.184.216.34" in str(exc_sendmsg_peer.value)
+
+        fake_unconnected = Mock(family=socket.AF_INET)
+        with pytest.raises(pytest.fail.Exception) as exc_sendmsg_addr:
+            with offline_provider():
+                try:
+                    socket.socket.sendmsg(fake_unconnected, [b"ping"], (), 0, ("93.184.216.34", 443))
+                except Exception:
+                    pass
+        assert "93.184.216.34" in str(exc_sendmsg_addr.value)
 
 
 def test_background_thread_network_attempt_fails_test_at_teardown() -> None:
@@ -378,11 +511,46 @@ def test_provider_requests_and_stub_http_adapter_work_with_offline_guard(provide
     assert provider_requests == ["GET"]
 
 
-@pytest.mark.live
-def test_live_marker_is_exempt_from_autouse_offline_guard() -> None:
-    assert socket.getaddrinfo.__module__ == "socket"
+def test_offline_provider_fixture_exempts_live_and_slow_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
 
+    conftest_path = Path(__file__).resolve().parent / "conftest.py"
+    spec = importlib.util.spec_from_file_location("_services_conftest_under_test", conftest_path)
+    assert spec is not None and spec.loader is not None
+    services_conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(services_conftest)
+    fixture_fn = services_conftest._offline_provider.__wrapped__
 
-@pytest.mark.slow
-def test_slow_marker_is_exempt_from_autouse_offline_guard() -> None:
-    assert socket.getaddrinfo.__module__ == "socket"
+    sentinel_calls: list[str] = []
+
+    def fake_getaddrinfo(host: object, port: object, *args: object, **kwargs: object) -> list[object]:
+        del port, args, kwargs
+        sentinel_calls.append(str(host))
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+    def make_request(marker_name: str | None) -> object:
+        return SimpleNamespace(
+            node=SimpleNamespace(get_closest_marker=lambda name: object() if name == marker_name else None)
+        )
+
+    with pytest.raises(pytest.fail.Exception) as exc_default:
+        gen = fixture_fn(make_request(None))
+        next(gen)
+        try:
+            socket.getaddrinfo("provider.invalid", 443)
+        except AssertionError:
+            pass
+        next(gen, None)
+    assert "provider.invalid" in str(exc_default.value)
+    assert sentinel_calls == []
+
+    for exempt_marker in ("live", "slow"):
+        gen = fixture_fn(make_request(exempt_marker))
+        next(gen)
+        assert socket.getaddrinfo("provider.invalid", 443) == []
+        assert next(gen, None) is None
+    assert sentinel_calls == ["provider.invalid", "provider.invalid"]

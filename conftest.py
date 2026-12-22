@@ -60,7 +60,7 @@ def _matches_tag(module_name: str, tag: str) -> bool:
     )
 
 
-def _module_under(module: object, root: Path) -> bool:
+def _module_under(module: object, root_resolved: Path, root_lexical: Path) -> bool:
     paths: list[str] = []
     module_file = getattr(module, "__file__", None)
     if isinstance(module_file, str):
@@ -70,7 +70,10 @@ def _module_under(module: object, root: Path) -> bool:
         paths.extend(str(entry) for entry in module_path)
     for raw in paths:
         try:
-            if Path(raw).resolve().is_relative_to(root):
+            lexical = Path(os.path.abspath(raw))
+            if lexical.is_relative_to(root_lexical) or lexical.is_relative_to(root_resolved):
+                return True
+            if Path(raw).resolve().is_relative_to(root_resolved):
                 return True
         except OSError:
             continue
@@ -81,7 +84,7 @@ def _module_under(module: object, root: Path) -> bool:
 def _isolate_service_reloads() -> Iterator[None]:
     """Restore service modules, override helpers, and loader registries changed during a test."""
     import downstream.services as services_pkg
-    from downstream.downloader.core import services, utilities
+    from downstream.downloader.core import binaries, services, utilities
     from downstream.downloader.core.config import config as downstream_config
 
     saved_lists = {name: list(getattr(services, name)) for name in _LIST_REGISTRIES}
@@ -89,6 +92,10 @@ def _isolate_service_reloads() -> Iterator[None]:
     saved_sets = {name: set(getattr(services, name)) for name in _SET_REGISTRIES}
     saved_summary_logged = services.SUMMARY_LOGGED
     saved_services_dirs = list(downstream_config.directories.services)
+    binaries_map: dict[str, Any] = binaries.__dict__["__binaries"]
+    registered_binaries: dict[str, Any] = binaries._registered_binaries
+    saved_binaries = dict(binaries_map)
+    saved_registered_binaries = dict(registered_binaries)
 
     reloaded_tags: set[str] = set()
     saved_modules: dict[str, Any] = {}
@@ -96,14 +103,17 @@ def _isolate_service_reloads() -> Iterator[None]:
     saved_parent_attrs: dict[tuple[ModuleType, str], Any] = {}
 
     def snapshot_tag(tag: str) -> None:
-        if not tag or tag.startswith("_") or tag in reloaded_tags:
+        if not tag or tag.startswith("_"):
             return
-        reloaded_tags.add(tag)
-        for name, mod in list(sys.modules.items()):
-            if _matches_tag(name, tag):
-                saved_modules.setdefault(name, mod)
-        if tag not in saved_service_attrs:
-            saved_service_attrs[tag] = getattr(services_pkg, tag, _MISSING)
+        with services.RELOAD_LOCK:
+            if tag in reloaded_tags:
+                return
+            reloaded_tags.add(tag)
+            for name, mod in list(sys.modules.items()):
+                if _matches_tag(name, tag):
+                    saved_modules.setdefault(name, mod)
+            if tag not in saved_service_attrs:
+                saved_service_attrs[tag] = getattr(services_pkg, tag, _MISSING)
 
     orig_reload = services.reload_services
     orig_services_import = services.import_module_by_path
@@ -112,36 +122,62 @@ def _isolate_service_reloads() -> Iterator[None]:
 
     def wrapped_reload(tags: Iterable[str], *args: Any, **kwargs: Any) -> list[str]:
         tag_list = list(tags)
-        for tag in tag_list:
-            snapshot_tag(tag)
-        return orig_reload(tag_list, *args, **kwargs)
+        with services.RELOAD_LOCK:
+            for tag in tag_list:
+                snapshot_tag(tag)
+            return orig_reload(tag_list, *args, **kwargs)
 
     def wrap_import(orig: Any) -> Any:
         def wrapped(path: Path, *, service: bool = False) -> ModuleType:
-            override_root: Path | None = None
+            override_root_resolved: Path | None = None
+            override_root_lexical: Path | None = None
             before_modules: dict[str, Any] | None = None
+            before_module_dicts: dict[int, dict[str, Any]] | None = None
             if isinstance(path, Path) and path.exists():
                 resolved = path.resolve()
                 if service and resolved.name == "__init__.py" and not resolved.is_relative_to(package_dir):
                     snapshot_tag(path.parent.stem)
-                    override_root = resolved.parent.parent
+                    override_root_resolved = resolved.parent.parent
+                    override_root_lexical = Path(os.path.abspath(path)).parent.parent
                     before_modules = dict(sys.modules)
+                    before_module_dicts = {
+                        id(mod): dict(mod.__dict__) for mod in before_modules.values() if isinstance(mod, ModuleType)
+                    }
             try:
                 return orig(path, service=service)
             finally:
-                if override_root is not None and before_modules is not None:
+                if (
+                    override_root_resolved is not None
+                    and override_root_lexical is not None
+                    and before_modules is not None
+                    and before_module_dicts is not None
+                ):
+
+                    def record_parent_attr(module_name: str) -> None:
+                        if "." not in module_name:
+                            return
+                        parent_name, attr = module_name.rsplit(".", 1)
+                        parent = before_modules.get(parent_name) or sys.modules.get(parent_name)
+                        if isinstance(parent, ModuleType):
+                            key = (parent, attr)
+                            if key not in saved_parent_attrs:
+                                prior_dict = before_module_dicts.get(id(parent))
+                                saved_parent_attrs[key] = (
+                                    prior_dict.get(attr, _MISSING) if prior_dict is not None else _MISSING
+                                )
+
                     for name, mod in list(sys.modules.items()):
-                        if before_modules.get(name) is mod or not _module_under(mod, override_root):
+                        if before_modules.get(name) is mod:
                             continue
-                        if name not in saved_modules:
-                            saved_modules[name] = before_modules.get(name, _MISSING)
-                        if "." in name:
-                            parent_name, attr = name.rsplit(".", 1)
-                            parent = before_modules.get(parent_name) or sys.modules.get(parent_name)
-                            if isinstance(parent, ModuleType):
-                                key = (parent, attr)
-                                if key not in saved_parent_attrs:
-                                    saved_parent_attrs[key] = before_modules.get(name, _MISSING)
+                        if not _module_under(mod, override_root_resolved, override_root_lexical):
+                            continue
+                        saved_modules.setdefault(name, before_modules.get(name, _MISSING))
+                        record_parent_attr(name)
+
+                    for name, old_mod in before_modules.items():
+                        if name not in sys.modules:
+                            saved_modules.setdefault(name, old_mod)
+                            record_parent_attr(name)
 
         return wrapped
 
@@ -193,5 +229,14 @@ def _isolate_service_reloads() -> Iterator[None]:
             container = getattr(services, name)
             container.clear()
             container.update(values)
+        added_binaries = (set(binaries_map) | set(registered_binaries)) - (
+            set(saved_binaries) | set(saved_registered_binaries)
+        )
+        binaries_map.clear()
+        binaries_map.update(saved_binaries)
+        registered_binaries.clear()
+        registered_binaries.update(saved_registered_binaries)
+        for bin_name in added_binaries:
+            binaries.__dict__.pop(bin_name, None)
         services.SUMMARY_LOGGED = saved_summary_logged
         downstream_config.directories.services = saved_services_dirs
