@@ -4927,7 +4927,10 @@ def broadcast_slots(show: dict, episodes: list[dict]) -> dict[int, tuple[date, i
         count = int(evenings.get(day.isoformat(), plan.get("per_evening") or 1 if regular else 0))
         at = datetime.combine(day, datetime.min.time(), local_tz).replace(hour=hour, minute=minute)
         for rank, ep in enumerate(dated[:count]):  # one after the other with a gap, else all at its time
-            out[ep["id"]] = (day, rank, at + timedelta(minutes=gap * rank))
+            air = at
+            if gap and rank:
+                air = (at.astimezone(timezone.utc) + timedelta(minutes=gap * rank)).astimezone(local_tz)
+            out[ep["id"]] = (day, rank, air)
         dated = dated[count:]
         day += timedelta(days=1)
     return out
