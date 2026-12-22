@@ -828,6 +828,9 @@ async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_pat
             assert stale["incomplete"]
             assert [row["episodeId"] for row in stale["items"]] == [102]
             assert fake.calls == []
+            await app[web.catalogue.SHELVES]["tv"].read(refresh=True)
+            fake.calls.clear()
+            assert json.loads((await web.missing(request)).text)["incomplete"]
             await cache.refresh()
         result = json.loads((await web.missing(request)).text)
         assert [row["episodeId"] for row in result["items"]] == [101]
