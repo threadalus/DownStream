@@ -46,6 +46,7 @@ STAMP_SUFFIX = ".fetch"  # last-fetch unix time, kept beside (not inside) the cl
 GIT_LOCAL_TIMEOUT = 30.0
 GIT_NETWORK_TIMEOUT = 120.0
 STAGING_PREFIX = ".staging-"
+RECOVERY_PREFIX = ".recovered-"
 PUBLISH_LOCK = ".service-clones.lock"
 
 
@@ -613,7 +614,7 @@ def _same_clone(source: Path, dest: Path) -> bool:
     return changes.returncode == 0 and not changes.stdout
 
 
-def _publish(source: Path, dest: Path, spec: str) -> bool:
+def _publish(source: Path, dest: Path, spec: str) -> os.stat_result | None:
     """Recheck under the lock in case another download finished or someone added files during validation."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
@@ -621,12 +622,12 @@ def _publish(source: Path, dest: Path, spec: str) -> bool:
         if state == "present":
             # Another caller can publish the same checkout during our download. Never undo its work.
             if _same_clone(source, dest):
-                return False
+                return None
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
         if state == "unborn":
             # Never recursively delete live metadata. Retain the old folder outside the staging
             # sweep, including custom hooks, configuration and writes through open descriptors.
-            recovery = Path(tempfile.mkdtemp(prefix=".recovered-", dir=dest.parent))
+            recovery = Path(tempfile.mkdtemp(prefix=RECOVERY_PREFIX, dir=dest.parent))
             saved = recovery / "original"
             try:
                 dest.rename(saved)
@@ -643,7 +644,7 @@ def _publish(source: Path, dest: Path, spec: str) -> bool:
             if state == "empty":
                 dest.rmdir()  # fails if a file appeared
             source.rename(dest)
-        return True
+        return os.lstat(dest)
 
 
 def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | None = None) -> None:
@@ -943,7 +944,147 @@ def _descends(
     return live_head in commits
 
 
-def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
+def _file_digest(path: Path, expected_stat: os.stat_result) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or not os.path.samestat(st, expected_stat):
+            raise OSError(errno.EINVAL, "changed while reading")
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, 65536):
+            digest.update(chunk)
+        return digest.digest()
+    finally:
+        os.close(fd)
+
+
+def _snapshot_tree(root: Path) -> dict[str, tuple[Any, ...]]:
+    """Record every entry under ``root``, including ignored files and ``.git`` metadata."""
+    entries: dict[str, tuple[Any, ...]] = {}
+    stack = [(root, "")]
+    while stack:
+        current, prefix = stack.pop()
+        with os.scandir(current) as scanned:
+            for entry in scanned:
+                rel = f"{prefix}/{entry.name}" if prefix else entry.name
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(st.st_mode):
+                    entries[rel] = ("link", st.st_mode, st.st_dev, st.st_ino, os.readlink(entry.path))
+                elif stat.S_ISDIR(st.st_mode):
+                    entries[rel] = ("dir", st.st_mode, st.st_dev, st.st_ino)
+                    stack.append((Path(entry.path), rel))
+                elif stat.S_ISREG(st.st_mode):
+                    entries[rel] = (
+                        "file",
+                        st.st_mode,
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_size,
+                        st.st_mtime_ns,
+                        st.st_ctime_ns,
+                        _file_digest(Path(entry.path), st),
+                    )
+                else:
+                    entries[rel] = ("other", st.st_mode, st.st_dev, st.st_ino)
+    return entries
+
+
+def _same_dir_stat(a: os.stat_result, b: os.stat_result) -> bool:
+    if not (stat.S_ISDIR(a.st_mode) and stat.S_ISDIR(b.st_mode) and os.path.samestat(a, b)):
+        return False
+    return getattr(a, "st_birthtime", None) == getattr(b, "st_birthtime", None)
+
+
+def _is_published_checkout(path: Path, published_stat: os.stat_result, published_top_ids: set[tuple[int, int]]) -> bool:
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not _same_dir_stat(current, published_stat):
+        return False
+    if not published_top_ids:
+        return True
+    try:
+        with os.scandir(path) as scanned:
+            for entry in scanned:
+                st = entry.stat(follow_symlinks=False)
+                if (st.st_dev, st.st_ino) in published_top_ids:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def _retain_modified_checkout(name: str, recovery: Path, saved: Path) -> str:
+    relative = f"{recovery.name}/{saved.name}"
+    log.warning(
+        "DownStream kept modified service repo %s at %s in the service repos folder because the reload failed. "
+        "Review your changes there, then move or delete the folder.",
+        name,
+        relative,
+    )
+    return relative
+
+
+def _log_replaced_checkout(name: str) -> None:
+    log.warning(
+        "DownStream left service repo %s in place after the reload failed "
+        "because it was replaced while the reload ran.",
+        name,
+    )
+
+
+def _rollback_published_checkout(
+    dest: Path,
+    staged_path: Path,
+    name: str,
+    published_stat: os.stat_result,
+    published_top_ids: set[tuple[int, int]],
+    published_snapshot: dict[str, tuple[Any, ...]] | None,
+) -> str | None:
+    with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
+        if not _is_published_checkout(dest, published_stat, published_top_ids):
+            if os.path.lexists(dest):
+                _log_replaced_checkout(name)
+            return None
+        recovery = Path(tempfile.mkdtemp(prefix=RECOVERY_PREFIX, dir=dest.parent))
+        saved = recovery / "original"
+        try:
+            dest.rename(saved)
+        except FileNotFoundError:
+            with suppress(OSError):
+                recovery.rmdir()
+            return None
+        except BaseException:
+            with suppress(OSError):
+                recovery.rmdir()
+            raise
+        if not _is_published_checkout(saved, published_stat, published_top_ids):
+            if not os.path.lexists(dest):
+                with suppress(OSError):
+                    saved.rename(dest)
+                    with suppress(OSError):
+                        recovery.rmdir()
+                    _log_replaced_checkout(name)
+                    return None
+            return _retain_modified_checkout(name, recovery, saved)
+        unchanged = False
+        if published_snapshot is not None:
+            with suppress(OSError):
+                unchanged = _snapshot_tree(saved) == published_snapshot
+        if unchanged:
+            try:
+                saved.rename(staged_path)
+            except OSError:
+                return _retain_modified_checkout(name, recovery, saved)
+            with suppress(OSError):
+                recovery.rmdir()
+            return None
+        return _retain_modified_checkout(name, recovery, saved)
+
+
+def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
     """Make the staged commit live at ``staged.dest`` and return a callable that puts the live clone back.
 
     A missing live clone takes the staged clone by rename. An existing clone fetches the exact staged
@@ -960,13 +1101,17 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
             raise PromotionError(_CHANGED_DURING_RELOAD)
         return lambda: None
     if staged.live_head is None:
-        if not _publish(staged.path, dest, staged.spec):
+        published_snapshot: dict[str, tuple[Any, ...]] | None = None
+        published_top_ids: set[tuple[int, int]] = set()
+        with suppress(OSError):
+            snapshot = _snapshot_tree(staged.path)
+            published_snapshot = snapshot
+            published_top_ids = {(sig[2], sig[3]) for rel, sig in snapshot.items() if "/" not in rel}
+        if not (published_stat := _publish(staged.path, dest, staged.spec)):
             return lambda: None
-
-        def unrename() -> None:
-            dest.rename(staged.path)
-
-        return unrename
+        return lambda: _rollback_published_checkout(
+            dest, staged.path, name, published_stat, published_top_ids, published_snapshot
+        )
     git = [str(binaries.Git), "-C", str(dest)]
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
@@ -1089,11 +1234,13 @@ class StagedServiceRepos:
         self.root: Path | None = None
         self._workspace = ExitStack()
         self.repos: list[StagedServiceRepo] = []
-        self._undo: list[tuple[StagedServiceRepo, Callable[[], None]]] = []
+        self._undo: list[tuple[StagedServiceRepo, Callable[[], str | None]]] = []
+        self.recovered: list[tuple[str, str]] = []
 
     def stage(self, service_entries: Any, *, data_dir: Path | None = None, force: bool = False) -> None:
         """Stage every missing or stale repo spec in ``service_entries`` (blocking: git subprocesses)."""
         self.cleanup()
+        self.recovered = []
         raw = list(service_entries) if isinstance(service_entries, (list, tuple)) else [service_entries]
         specs: dict[str, str] = {}  # clone dir name -> first spec naming it, as discovery resolves them
         for entry in raw:
@@ -1119,6 +1266,22 @@ class StagedServiceRepos:
         """
         return {staged.dest.name: staged.path for staged in self.repos if staged.sha != staged.live_head}
 
+    def recovery_notice(self) -> str:
+        """Safe relative recovery locations for modified new checkouts retained during rollback."""
+        if not self.recovered:
+            return ""
+        if len(self.recovered) == 1:
+            name, location = self.recovered[0]
+            return (
+                f"DownStream kept modified service repo {name} at {location} in the service repos folder. "
+                "Review your changes there, then move or delete the folder."
+            )
+        kept = ", ".join(f"{name} at {location}" for name, location in self.recovered)
+        return (
+            f"DownStream kept modified service repos in the service repos folder ({kept}). "
+            "Review your changes there, then move or delete them."
+        )
+
     def promote(self) -> None:
         """Make every staged revision live, or none: on a failure, put back those before it and raise ``PromotionError``."""
         for staged in self.repos:
@@ -1136,8 +1299,11 @@ class StagedServiceRepos:
                     detail = "it has local changes (set services_repo_force to discard them)"
                 else:
                     detail = stderr_text(e, staged.dest, staged.spec, local=True).partition("\n")[0]
+                message = f"could not update service repo {shown_address(staged.spec)}: {detail}"
+                if note := self.recovery_notice():
+                    message = f"{message.rstrip('.')}. {note}"
                 # from None: the first error holds Git's command line, and so the folder name
-                raise PromotionError(f"could not update service repo {shown_address(staged.spec)}: {detail}") from None
+                raise PromotionError(message) from None
 
     def commit(self) -> None:
         """Keep the promoted revisions once their config applied, stamped so discovery does not refetch them."""
@@ -1146,19 +1312,22 @@ class StagedServiceRepos:
                 write_stamp(stamp_for(staged.dest))
         self.repos = []
         self._undo = []
+        self.recovered = []
 
-    def rollback(self) -> None:
+    def rollback(self) -> list[tuple[str, str]]:
         """Put back every live clone that was promoted but not committed, newest first."""
         while self._undo:
             staged, undo = self._undo.pop()
             try:
-                undo()
+                if recovery := undo():
+                    self.recovered.append((shown_address(staged.spec), recovery))
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
                 log.error(
                     "could not restore service repo %s after the reload failed: %s",
                     shown_address(staged.spec),
                     stderr_text(e, staged.dest, staged.spec, local=True),
                 )
+        return list(self.recovered)
 
     def cleanup(self) -> None:
         """Put back uncommitted promotions, then delete the staging dir and whatever was not promoted out of it."""

@@ -377,6 +377,9 @@ class EmbeddedSystem:
                                 self._runtime.proxy_refused = ""
                                 if reload_services:
                                     changed_tags = _reload_services_off_loop()
+                            elif reload_services:
+                                with services_module.RELOAD_LOCK:
+                                    staging.rollback()
                             return applied_outcome, changed_tags
 
                         try:
@@ -394,9 +397,15 @@ class EmbeddedSystem:
                                     + ", ".join(outcome.restart_required),
                                     details={"restart_required": list(outcome.restart_required)},
                                 )
+                            error_text = (
+                                redact_secrets(outcome.error or "Invalid serve configuration")
+                                or "Invalid serve configuration"
+                            )
+                            if recovery := staging.recovery_notice():
+                                error_text = f"{error_text.rstrip('.')}. {recovery}"
                             raise EngineError(
                                 APIErrorCode.INVALID_INPUT,
-                                f"Could not reload downstream.yaml: {redact_secrets(outcome.error or 'Invalid serve configuration')}",
+                                f"Could not reload downstream.yaml: {error_text}",
                             )
                     else:
                         if resolved_path is None:

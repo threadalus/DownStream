@@ -2376,7 +2376,7 @@ def _make_offline_repo(root: Path, tag: str, *, gitignore: str | None = None) ->
 
 
 def _recovered_dirs(base: Path) -> list[Path]:
-    return sorted(base.glob(".recovered-*"))
+    return sorted(base.glob(f"{service_repo.RECOVERY_PREFIX}*"))
 
 
 def _apply_post_publish_write(dest: Path, kind: str) -> tuple[str, str, object | None]:
@@ -2473,7 +2473,6 @@ def test_second_promotion_failure_preserves_writes_to_newly_published_repo(tmp_p
         assert private not in str(failed.value)
         assert all(private not in msg for msg in warnings_in(caplog))
 
-    # The next workspace sweep must leave the retained recovery directory intact.
     with service_repo._workspace(base):
         pass
     assert (saved / rel_file).read_text() == expected
@@ -2555,7 +2554,7 @@ def test_rollback_does_not_take_a_concurrent_replacement(tmp_path, monkeypatch, 
                 def swap_during_rollback(*args, **kwargs):
                     nonlocal replacement_stat
                     result = real_mkdtemp(*args, **kwargs)
-                    if kwargs.get("prefix") == ".recovered-" and replacement_stat is None:
+                    if kwargs.get("prefix") == service_repo.RECOVERY_PREFIX and replacement_stat is None:
                         replacement_stat = swap_in_replacement()
                     return result
 
@@ -2673,7 +2672,6 @@ def test_config_rejection_after_promotion_preserves_writes_and_cleans_untouched(
     assert "ALPHA" not in discovered_tags and "BETA" not in discovered_tags
     assert list(base.glob(f"{service_repo.STAGING_PREFIX}*")) == []
 
-    # Only modified dest1 is retained; untouched dest2 was removed cleanly.
     [recovery] = _recovered_dirs(base)
     saved = recovery / "original"
     assert (saved / rel_file).read_text() == expected
@@ -2686,7 +2684,6 @@ def test_config_rejection_after_promotion_preserves_writes_and_cleans_untouched(
         assert private not in failed.value.message
         assert all(private not in msg for msg in warnings_in(caplog))
 
-    # Next workspace sweep leaves the retained copy intact.
     with service_repo._workspace(base):
         pass
     assert (saved / rel_file).read_text() == expected
