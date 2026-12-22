@@ -143,17 +143,6 @@ def probe_failed(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _turned_off(ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, tag: str) -> bool:
-    """Whether the series is Off and not attached to ``tag``, so the default profile there can't pick its winner."""
-    own = show or {}
-    return bool(
-        not ladder
-        and own.get("ladder")
-        and not own.get("season_ladders")
-        and all(src["service"] != tag for src in sources.series_sources(own))
-    )
-
-
 def _lacks_samples(
     row: Mapping[str, Any],
     ladder: Mapping[str, Any] | None,
@@ -164,11 +153,10 @@ def _lacks_samples(
 
     A failed check waits for its normal retry, so an outage can't cause a probe on every page view.
     """
-    tag = str(row.get("service") or "")
     seasons = row.get("seasons")
     if row.get("status") != "found" or row.get("probe_failed") or not isinstance(seasons, Mapping):
         return False
-    return not _turned_off(ladder, show, tag) and any(
+    return any(
         _SEASON_NUMBER.fullmatch(str(key))
         and isinstance(season, Mapping)
         and isinstance(season.get("quality"), Mapping)
@@ -1241,10 +1229,13 @@ def _season_estimate(
     if ladder and "profile" not in ladder:
         return None
     tag = str(row["service"])
-    if _turned_off(ladder, show, tag):
-        evidence = ()
-    pages = [src for src in sources.series_sources(show) if src["service"] == tag] or [{"service": tag}]
-    page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
+    pages = [src for src in sources.series_sources(show) if src["service"] == tag]
+    if pages:
+        page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
+    else:
+        page = {"service": tag}
+        if show and not ladder:
+            page.update(ladder=show.get("ladder"), season_ladders=show.get("season_ladders"))
     if str(season).isdigit():
         page = sync.season_page(page, int(season))
     ladder = ladder or sync.ladder_of(page, dict(config or {}))
