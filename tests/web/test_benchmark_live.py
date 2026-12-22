@@ -146,6 +146,14 @@ def test_a_failed_prompt_read_does_not_end_or_replace_a_live_session(server):
     assert [args for args, _ in server.engine.recorded("auth.get_prompt")] == [("session-one",)] * 3
 
 
+def test_a_network_error_with_a_status_is_terminal_not_unavailable(server):
+    server.sign_ins({"RTLP": SESSION}, {})
+    server.engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "bad gateway"))
+    assert server.activity()["authentication_setups"] == [
+        {"service": "RTLP", "backend": "", "state": "error", "failure": "network"}
+    ]
+
+
 @pytest.mark.parametrize("fail", [unreadable_inbox, failed_lookup])
 def test_failed_read_identifies_the_missing_activity_and_keeps_other_counts(server, fail):
     fail(server)

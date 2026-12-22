@@ -351,6 +351,99 @@ describe('session-scoped live SSE and counts controller', () => {
     live.dispose();
   });
 
+  describe('inbox recovery during sign-in polls', () => {
+    const base = { running: 0, queued: 0, approvals: [] };
+    const outage = { ...base, inbox_error: 'Unavailable' };
+    const questions = { ...base, audio_questions: 2 };
+
+    it.each([
+      { late: 'failure', older: outage, newer: questions },
+      { late: 'success', older: questions, newer: outage },
+    ])('ignores a stale busy $late without asking for unread', async ({ older, newer }) => {
+      const { delayed, finish } = holdResponse();
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce(jsonResponse(newer));
+      const { live } = activitySession(fetchMock);
+      const stale = live.askBusy();
+      await live.askBusy();
+      finish(jsonResponse(older));
+      expect(await stale).toEqual({ ...newer, authentication: [] });
+      expect(live.getCounts()).toEqual(newer);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      live.dispose();
+    });
+
+    it('refreshes unread again after a second counts outage', async () => {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 4 }))
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 0 }));
+      const { live } = activitySession(fetchMock);
+      await live.askCounts();
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 4 });
+      });
+      await live.askCounts();
+      expect(live.getCounts()).toEqual({ ...outage, audio_questions: 2, unread: 4 });
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 0 });
+      });
+      live.dispose();
+    });
+
+    it('retries a failed unread refresh after another busy outage ends', async () => {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...base, inbox_error: 'Refresh failed' }))
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 3 }));
+      const { live } = activitySession(fetchMock);
+      await live.askCounts();
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, inbox_error: 'Refresh failed' });
+      });
+      await live.askBusy();
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 3 });
+      });
+      live.dispose();
+    });
+
+    it('refreshes unread in a new session while the previous refresh is outstanding', async () => {
+      const { delayed, finish } = holdResponse();
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 1 }));
+      const { session, live } = activitySession(fetchMock);
+      await live.askCounts();
+      await live.askBusy();
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/counts', expect.anything());
+      session.enterSignIn();
+      session.enterApp();
+      expect(await live.askCounts()).toEqual(outage);
+      finish(jsonResponse({ ...questions, unread: 9 }));
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 1 });
+      });
+      live.dispose();
+    });
+  });
+
   it('maintains one active stream per visible authenticated tab and feeds all subscribers', async () => {
     const streams: FakeEventSource[] = [];
     const doc = new FakeVisibilityDocument();

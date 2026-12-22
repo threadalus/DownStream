@@ -186,6 +186,7 @@ def test_a_refused_proxy_shows_in_melbourne_time(downstream, tmp_path, page: Pag
 REMOTE_ERROR = (
     "DownStream couldn’t check sign-ins on the remote server. Check that the server is running, then try again."
 )
+LOCAL_ERROR = "DownStream couldn’t check this sign-in. Check that Downloader is running, then try again."
 NO_SIGN_INS = {"running": 0, "queued": 0, "approvals": [], "authentication": [], "authentication_setups": []}
 
 
@@ -254,9 +255,7 @@ def test_a_worker_connection_loss_keeps_the_sign_in_and_typed_code(downstream, t
     field.fill("123456")
     engine = server.downloader.engine
     engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "unreachable", http_status=0))
-    warning = sheet.get_by_text(
-        "DownStream couldn’t check this sign-in. Check that Downloader is running, then try again."
-    )
+    warning = sheet.get_by_text(LOCAL_ERROR)
     expect(warning).to_be_visible(timeout=5_000)
     expect(field).to_have_value("123456")
     expect(warning).to_have_count(0, timeout=5_000)
@@ -309,6 +308,33 @@ def test_services_reports_a_failed_first_remote_read(downstream, tmp_path, page)
     visit(downstream, tmp_path, page, "services")
     expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
     expect(page.get_by_role("region", name="Apple TV+")).to_be_visible()
+
+
+def test_services_reports_an_unavailable_setup_without_an_open_sign_in(downstream, tmp_path, page):
+    busy = {**NO_SIGN_INS, "authentication_setups": [{"service": "ATVP", "backend": "", "state": "unavailable"}]}
+    page.route("**/api/busy", lambda route: route.fulfill(json=busy))
+    visit(downstream, tmp_path, page, "services")
+    expect(page.get_by_text(LOCAL_ERROR)).to_be_visible()
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
+
+
+def test_apple_sign_in_ignores_a_disney_lookup_failure(downstream, tmp_path, page):
+    visit(downstream, tmp_path, page, "services")
+    page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
+    sheet = page.locator("dialog.sheet[open]")
+    expect(sheet.get_by_label(SIGN_IN_PROMPT)).to_be_visible()
+    busy = {
+        **NO_SIGN_INS,
+        "authentication_setups": [
+            {"service": "DSNP", "backend": "", "state": "unavailable"},
+            {"service": "ATVP", "backend": "", "state": "authenticating", "prompt": "Enter the new code"},
+        ],
+    }
+    page.route("**/api/busy", lambda route: route.fulfill(json=busy))
+    expect(sheet.get_by_label("Enter the new code")).to_be_visible(timeout=5_000)
+    expect(sheet.get_by_text(LOCAL_ERROR)).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
 
 
 def test_services_reports_a_failed_first_remote_read_without_known_services(downstream, tmp_path, page):
