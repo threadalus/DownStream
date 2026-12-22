@@ -9,7 +9,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -815,16 +815,18 @@ def test_missing_of_managed_skips_complete_timed_series_even_with_a_cold_cache(t
         if phase == "expired":
             clock += web.sonarr_sync.BROADCAST_KEEP + 1
         fake.calls.clear()
-        assert len(web._tv_catalogue(web.COORDINATOR)["series"]) == len(shows)
+        snapshot = web._tv_catalogue(web.COORDINATOR)
+        assert len(snapshot["series"]) == len(shows)
         catalogue_calls = sum(op == "episodes" for op, *_ in fake.calls)
         fake.calls.clear()
-        assert web.missing_of_managed(None, now) == []
+        cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+        result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+        assert result == {"items": [], "incomplete": False}
         counts[phase] = (catalogue_calls, sum(op == "episodes" for op, *_ in fake.calls))
     assert counts == {"cold": (0, 0), "warm": (0, 0), "cleared": (0, 0), "expired": (0, 0)}
 
 
-@pytest.mark.parametrize("catch_up_first", [False, True])
-def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp_path, monkeypatch, catch_up_first):
+async def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp_path, monkeypatch):
     from downstream.web.sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
@@ -847,18 +849,30 @@ def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp
     fake.on_call("episodes", lambda target, **kwargs: episodes)
     web.sonarr_sync.set_sonarr(fake)
 
-    def missing():
-        row = web._tv_catalogue(web.COORDINATOR)["series"][0]
-        return row["missing"], [e["episodeId"] for e in web.missing_of_managed(None)]
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), lambda t, sid: web._episode_rows(fake, t, sid))
 
-    assert missing() == (2, [1003, 1004])
+    def publish():
+        snapshot = web._tv_catalogue(web.COORDINATOR)
+        cache.publish({cache.key(target, 1): (target, 1, snapshot["versions"]["1"])})
+        return snapshot
+
+    def missing():
+        result = web.missing_of_managed(snapshot, cache, target, None)
+        return [e["episodeId"] for e in result["items"]], result["incomplete"]
+
+    snapshot = publish()
+    await cache.refresh()
+    assert snapshot["series"][0]["missing"] == 2
+    assert missing() == ([1003, 1004], False)
     stats["episodeFileCount"] += 1
     episodes[2]["hasFile"] = True
     fake.invalidate_series_cache()
-    if catch_up_first:
-        assert [e["episodeId"] for e in web.missing_of_managed(None)] == [1004]
-    assert missing() == (1, [1004])
-    assert sum(op == "episodes" for op, *_ in fake.calls) == 2
+    snapshot = publish()
+    assert missing() == ([1003, 1004], True)
+    await cache.refresh()
+    assert snapshot["series"][0]["missing"] == 1
+    assert missing() == ([1004], False)
 
 
 def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_complete(tmp_path, monkeypatch):
@@ -876,7 +890,6 @@ def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_com
     )
     clock = [1000.0]
     library_calls = 0
-    episode_queries: list[int] = []
     use_fresh = False
 
     stale_library = [
@@ -954,7 +967,6 @@ def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_com
     def fetch_episodes(_target, *, series_id=None, **_kw):
         assert series_id is not None
         sid = int(series_id)
-        episode_queries.append(sid)
         return [
             {
                 "id": sid * 100 + 1,
@@ -976,10 +988,18 @@ def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_com
     clock[0] += 120.0
     use_fresh = True
 
-    items = web.missing_of_managed(30, now)
-    assert library_calls == 1, "stale 1h library cache must be refreshed before skipping zero-missing series"
-    assert sorted(episode_queries) == [12, 13, 14]
-    assert [i["tvdbId"] for i in items] == [2, 3, 4]
+    snapshot = web._tv_catalogue(web.COORDINATOR)
+    assert library_calls == 1
+    assert set(snapshot["priority"]) == {"12", "13", "14"}
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    for sid in (12, 13, 14):
+        cache.save(cache.key(target, sid), fetch_episodes(target, series_id=sid), snapshot["versions"][str(sid)])
+    fake.calls.clear()
+    result = web.missing_of_managed(snapshot, cache, target, 30, now)
+    assert not result["incomplete"]
+    assert [i["tvdbId"] for i in result["items"]] == [2, 3, 4]
+    assert fake.calls == []
 
 
 def test_json_cache_stat_error_uses_default(tmp_path, monkeypatch):
@@ -1834,55 +1854,73 @@ def test_options_convert_accepts_frozen_tuple_lists():
     assert options.convert(("1080p", "720p"), "int_list") == [1080, 720]
 
 
-def test_missing_of_managed_reads_local_rows_and_reports_unfilled_series(tmp_path, monkeypatch):
+async def test_missing_reads_concurrently_offline_as_series_are_added_filled_and_removed(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    from downstream.web import episode_cache, sonarr
+    web.write_config({"series": {1: {"managed": True}, 2: {"managed": True}}})
+    target = web.COORDINATOR.sonarr_target()
+    fake = web.sonarr.FakeSonarr()
+    web.sonarr_sync.set_sonarr(fake)
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), fake.episodes)
+    shelf = SimpleNamespace(read=AsyncMock(return_value=None))
+    request = SimpleNamespace(query={}, app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache})
 
-    now = web.datetime(2026, 10, 7, tzinfo=web.timezone.utc)
+    async def read():
+        result = json.loads((await web.missing(request)).text)
+        return [item["episodeId"] for item in result["items"]], result["incomplete"]
+
+    assert await read() == ([], True)
+    shelf.read.assert_awaited_once_with(cached_only=True)
+    series = [{"id": 10, "tvdbId": 1, "title": "Winter"}]
+    versions = {"10": "1:a"}
+    shelf.read.return_value = {"series": series, "versions": versions}
+    assert await read() == ([], True)
+    episode = {"id": 101, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-10-01T09:00:00Z"}
+    cache.save(cache.key(target, 10), [episode], "1:a")
+    assert await asyncio.gather(*(read() for _ in range(5))) == [([101], False)] * 5
+
+    series.append({"id": 20, "tvdbId": 2, "title": "Autumn"})
+    versions["20"] = "2:a"
+    assert await read() == ([101], True)
+    cache.save(cache.key(target, 20), [{**episode, "id": 201}], "2:a")
+    assert await read() == ([201, 101], False)
+    versions["10"] = "1:b"
+    assert await read() == ([201, 101], True)
+    series.pop(0)
+    assert await read() == ([201], False)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("changed", [("https://second", "a"), ("https://first", "b")])
+async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_path, monkeypatch, changed):
+    web = _reload_web(tmp_path, monkeypatch)
     web.write_config({"series": {1: {"managed": True}}})
-    target = sonarr.SonarrTarget("https://one", "a")
-    cache = episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
-    revision = episode_cache.version({"tvdbId": 1, "monitored": True})
+    coord = web.COORDINATOR
+    target = web.sonarr.SonarrTarget("https://first", "a")
+    monkeypatch.setattr(coord, "sonarr_target", lambda: target)
+    cache = web.episode_cache.Episodes(coord.state_db(), Mock())
     cache.save(
-        cache.key(target, 10),
-        [
-            {
-                "id": 101,
-                "seasonNumber": 1,
-                "episodeNumber": 1,
-                "airDateUtc": "2026-10-01T09:00:00Z",
-                "monitored": True,
-                "hasFile": False,
-            }
-        ],
-        revision,
+        cache.key(target, 1),
+        [{"id": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-10-01T00:00:00Z"}],
+        "1:a",
     )
-    local_series = [
-        {"id": 10, "tvdbId": 1, "title": "Filled", "monitored": True},
-        {"id": 20, "tvdbId": 2, "title": "Waiting", "monitored": True},
-    ]
-    monkeypatch.setattr(
-        web.sonarr_sync, "_sonarr_client", lambda *_: (_ for _ in ()).throw(AssertionError("live Sonarr read"))
+    shelf = web.catalogue.Shelf(
+        coord.state_db(),
+        "tv",
+        lambda: web.catalogue.fingerprint(target.connection_key),
+        lambda: {"series": [{"id": 1, "tvdbId": 1, "title": "Old"}], "versions": {"1": "1:a"}, "art": {}},
+        web.artwork.Artwork(tmp_path),
     )
+    await shelf.read()
+    request = SimpleNamespace(query={}, app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache})
+    assert len(json.loads((await web.missing(request)).text)["items"]) == 1
+    cached = cache.cached
 
-    result = web.missing_of_managed(
-        None,
-        now,
-        coordinator=web.COORDINATOR,
-        series_rows=local_series,
-        revisions={"10": revision, "20": "2:revision"},
-        cache=cache,
-        target=target,
-    )
+    def switch(*args):
+        nonlocal target
+        result = cached(*args)
+        target = web.sonarr.SonarrTarget(*changed)
+        return result
 
-    assert result == [
-        {
-            "episodeId": 101,
-            "tvdbId": 1,
-            "series": "Filled",
-            "aired": "2026-10-01T09:00:00Z",
-            "sxxeyy": "S01E01",
-            "title": None,
-        }
-    ]
-    assert result.incomplete is True
+    monkeypatch.setattr(cache, "cached", switch)
+    for _ in range(2):
+        assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": True}

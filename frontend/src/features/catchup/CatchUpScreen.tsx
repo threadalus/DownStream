@@ -19,6 +19,8 @@ import {
 import type { MergedRunCard } from '../series/types';
 import { useLiveRunCards } from '../series/useLiveMergedRuns';
 
+const CHECKING = 'DownStream is still checking episodes from Sonarr. This list will update automatically.';
+
 interface MissingEpisode {
   tvdbId: number;
   series: string;
@@ -30,6 +32,7 @@ interface MissingEpisode {
 
 interface MissingResponse {
   items: MissingEpisode[];
+  incomplete?: boolean;
 }
 
 interface RunCardLike {
@@ -74,6 +77,7 @@ export function CatchUpScreen() {
   const { state: appState, svc } = useAppState();
 
   const [items, setItems] = useState<MissingEpisode[] | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const [days, setDays] = useState('');
   const [refusal, setRefusal] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -163,6 +167,8 @@ export function CatchUpScreen() {
           const nextItems = Array.isArray(answer.items) ? answer.items : [];
           itemsRef.current = nextItems;
           setItems(nextItems);
+          const stillChecking = answer.incomplete === true;
+          setIncomplete(stillChecking);
           setLoadError(null);
           if (focused) {
             restoreFilterFocusRef.current = true;
@@ -172,7 +178,7 @@ export function CatchUpScreen() {
             const shownCount =
               computeOffered(nextItems, goingRef.current, new Set(sentRef.current.keys()))
                 ?.length ?? 0;
-            say(plural(shownCount, 'missing episode'));
+            say(stillChecking ? CHECKING : plural(shownCount, 'missing episode'));
           }
         },
         (caught: unknown) => {
@@ -194,6 +200,7 @@ export function CatchUpScreen() {
       if (!quiet) {
         setItems(null);
         itemsRef.current = null;
+        setIncomplete(false);
         setRefusal('');
         setLoadError(null);
         setFilterDisabled(true);
@@ -211,6 +218,16 @@ export function CatchUpScreen() {
   useEffect(() => {
     fetchMissing('', false, false);
   }, [fetchMissing]);
+
+  useEffect(() => {
+    if (!incomplete || !items) return;
+    const timer = window.setTimeout(() => {
+      load(days, false, true);
+    }, askedRef.current === 1 ? 1_000 : 30_000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [days, incomplete, items, load]);
 
   // Schedule 2s /api/runs check for sent episodes not yet observed on SSE.
   const scheduleSentCheckRef = useRef<() => void>(() => {});
@@ -407,7 +424,10 @@ export function CatchUpScreen() {
       const missing = new Set(current.items.map((item) => item.episodeId));
       const valid = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
       invalidCount = episodeIds.length - valid.length;
-      if (invalidCount && days === daysRef.current) setItems(current.items);
+      if (invalidCount && days === daysRef.current) {
+        setItems(current.items);
+        setIncomplete(current.incomplete === true);
+      }
       const body: DownloadPreviewBody = { episodeIds: valid };
       const groups = !valid.length ? [] : hasProfileLadder ? await reviewDownload(body) : [body];
       for (const group of groups) {
@@ -575,6 +595,11 @@ export function CatchUpScreen() {
             </div>
           </div>
         ) : null}
+        {incomplete && offered && offered.length > 0 ? (
+          <div className="board-note" role="status">
+            {CHECKING}
+          </div>
+        ) : null}
       </div>
 
       <div data-k="list">
@@ -732,6 +757,12 @@ export function CatchUpScreen() {
               );
             })}
           </div>
+        ) : incomplete ? (
+          <EmptyState
+            icon="clock"
+            title="Still Checking"
+            text={CHECKING}
+          />
         ) : days ? (
           <EmptyState
             icon="check"

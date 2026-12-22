@@ -7917,19 +7917,20 @@ def test_ladder_languages_networks_and_the_catch_up_list(tmp_path, monkeypatch):
         ep(5, 0, 1, "2026-10-01T20:00:00Z"),
         ep(6, 1, 6, "2026-10-02T20:00:00Z", monitored=False),
     ]
-    monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: series)
-    monkeypatch.setattr(
-        web.sonarr_sync,
-        "sonarr_get",
-        lambda path, **p: episodes if p.get("seriesId") == 7 else [ep(9, 1, 1, "2026-10-01T20:00:00Z")],
-    )
-    assert [e["episodeId"] for e in web.missing_of_managed(None, now)] == [
-        1,
-        2,
-    ]  # aired, monitored, no file, series managed here
-    assert [e["episodeId"] for e in web.missing_of_managed(30, now)] == [2]
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    cache.save(cache.key(target, 7), episodes, "1:rev")
+    snapshot = {"series": list(series.values()), "versions": {"7": "1:rev", "8": "2:rev"}}
+
+    def listed(days):
+        result = web.missing_of_managed(snapshot, cache, target, days, now)
+        assert not result["incomplete"]
+        return [row["episodeId"] for row in result["items"]]
+
+    assert listed(None) == [1, 2]
+    assert listed(30) == [2]
     (web.sonarr_sync.DOWNLOADS / "downloader-1-S01E02").mkdir(parents=True)
-    assert [e["episodeId"] for e in web.missing_of_managed(30, now)] == []  # already waiting in the downloads folder
+    assert listed(30) == []
 
 
 def test_a_successful_upgrade_check_clears_the_previous_error(tmp_path, monkeypatch):
@@ -11118,7 +11119,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("episode_only", [True, False])
-def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
+async def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
     from downstream.web.sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
@@ -11145,15 +11146,30 @@ def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_pat
     fake = FakeSonarr(series=[series], episodes=[episode])
     web.sonarr_sync.set_sonarr(fake)
     now = web.sonarr_sync.parse_time("2026-07-13T10:00:00Z")
-    assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [42]
+    target = web.COORDINATOR.sonarr_target()
+    db = web.COORDINATOR.state_db()
+    shelf = web.catalogue.Shelf(
+        db, "tv", lambda: "source", lambda: web._tv_catalogue(web.COORDINATOR), web.artwork.Artwork(tmp_path)
+    )
+    snapshot = await shelf.read()
+    cache = web.episode_cache.Episodes(db, lambda t, sid: web._episode_rows(fake, t, sid))
+    cache.publish({cache.key(target, 3): (target, 3, snapshot["versions"]["3"])})
+    await cache.refresh()
+
+    async def listed():
+        result = web.missing_of_managed(await shelf.read(cached_only=True), cache, target, None, now)
+        assert not result["incomplete"]
+        return [ep["episodeId"] for ep in result["items"]]
+
+    assert await listed() == [42]
     request = SimpleNamespace(
         match_info={"tvdb": "2", "episode_id": "42"} if episode_only else {"tvdb": "2"},
         json=AsyncMock(return_value={"id": 3, "expected": True, "monitored": False}),
-        app={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
     )
-    assert json.loads(asyncio.run(web.monitor_title(request)).text) == {"monitored": False}
-    assert web.missing_of_managed(None, now) == []
-    assert sum(op == "series_list" for op, *_ in fake.calls) == 2
+    assert json.loads((await web.monitor_title(request)).text) == {"monitored": False}
+    assert await listed() == []
+    assert sum(op == "series_list" for op, *_ in fake.calls) == 1
 
 
 @pytest.mark.parametrize("aired", [0, 4])
@@ -11183,7 +11199,12 @@ def test_series_and_catch_up_count_the_same_missing_episodes_at_release(tmp_path
         "upcomingReleases": [{"at": "2026-07-13T10:35:00Z", "episodeId": 2, "newMissing": 1}],
         "missing": 1,
     }
-    assert [ep["episodeId"] for ep in web.missing_of_managed(None, now)] == [1]
+    snapshot = web._tv_catalogue(web.COORDINATOR)
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    cache.save(cache.key(target, 3), eps, snapshot["versions"]["3"])
+    result = web.missing_of_managed(snapshot, cache, target, None, now)
+    assert [ep["episodeId"] for ep in result["items"]] == [1]
 
 
 def test_malformed_release_day_does_not_break_a_complete_series(tmp_path, monkeypatch):
@@ -16175,7 +16196,6 @@ def test_missing_with_a_superscript_digit_in_days_is_a_400_not_a_500(tmp_path, m
 
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
-    monkeypatch.setattr(web, "missing_of_managed", lambda *a, **k: [])
     with pytest.raises(web.web.HTTPBadRequest):
         asyncio.run(web.missing(SimpleNamespace(query={"days": "²"})))
 
