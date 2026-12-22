@@ -2401,6 +2401,16 @@ class TestEpisodeAccess:
         assert episode_access(service, second_episode) == "eligible"
         assert len(client.calls) == 1
 
+        # An expired _access_cache entry must trigger a fresh Irdeto fetch.
+        service.__dict__["_access_cache"] = {episode.id: (True, time.time() - 1)}
+        client.responses.append(FakeResponse(payload))
+        third_episode = self._episode(service)
+        with patch("downstream.services.PMTP.DASH") as mock_dash:
+            mock_dash.from_url.return_value.to_tracks.return_value = tracks
+            service.get_tracks(third_episode)
+        assert episode_access(service, third_episode) == "eligible"
+        assert len(client.calls) == 2
+
     @pytest.mark.parametrize(
         ("episode_extra", "reply"),
         [

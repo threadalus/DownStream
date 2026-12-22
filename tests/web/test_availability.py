@@ -2887,10 +2887,28 @@ def test_delta_refresh_reprobes_when_representative_episode_identity_changes() -
     assert first[0]["seasons"]["1"]["access"]["S01E02"] == "eligible"
     assert first[0]["seasons"]["1"]["sample_episode_ids"] == ["ep-original"]
 
+    # Unchanged representative id reuses cached quality and access without re-probing.
+    same_id_at = now + timedelta(hours=24)
+    same_plan = availability.plan_availability_refresh(
+        [svc], {"PMTP": "same"}, {"services": first, "service_signatures": {"PMTP": "same"}}, now=same_id_at
+    )
+    track_calls.clear()
+    unchanged = availability.probe_series_availability(
+        same_plan.to_probe,
+        {"title": "Cupertino"},
+        now=same_id_at,
+        cached_rows=same_plan.cached_rows_for_delta,
+        force_tracks_by_service=same_plan.force_tracks_by_service,
+        **params,
+    )
+    assert track_calls == []
+    assert unchanged["services"][0]["seasons"]["1"]["access"]["S01E02"] == "eligible"
+    assert unchanged["services"][0]["seasons"]["1"]["sample_episode_ids"] == ["ep-original"]
+
     # Replacement episode with same season, episode number, and season count must re-probe instead of copying stale access.
     current_id = "ep-replacement"
-    expired = now + timedelta(hours=24)
-    cache = {"services": first, "service_signatures": {"PMTP": "same"}}
+    expired = same_id_at + timedelta(hours=24)
+    cache = {"services": unchanged["services"], "service_signatures": {"PMTP": "same"}}
     plan = availability.plan_availability_refresh([svc], {"PMTP": "same"}, cache, now=expired)
     track_calls.clear()
     refreshed = availability.probe_series_availability(
