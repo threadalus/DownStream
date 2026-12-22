@@ -193,30 +193,29 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     }
   }
 
-  function updateCounts(answer: CountsPayload, request: number): CountsPayload {
+  function updateCounts(answer: CountsPayload, request: number, source: 'counts' | 'busy'): CountsPayload {
     const { running, queued, approvals, audio_questions, inbox_error, unread } = answer;
     const freshInbox = request > inboxRequest && (inbox_error !== undefined || audio_questions !== undefined);
-    const freshUnread = unread !== undefined && request > unreadRequest;
+    const freshUnread = source === 'counts' && request > unreadRequest &&
+      (inbox_error !== undefined || unread !== undefined);
     if (counts && request < queueRequest && !freshInbox && !freshUnread) return counts;
 
     const next: CountsPayload = counts && request < queueRequest
       ? { ...counts }
       : { ...counts, running, queued, approvals };
     queueRequest = Math.max(queueRequest, request);
-    if (freshUnread) {
+    if (freshInbox) {
+      inboxRequest = request;
+      if (!inbox_error && audio_questions !== undefined) next.audio_questions = audio_questions;
+    }
+    if (inbox_error && (freshInbox || freshUnread)) {
+      unreadRequest = request;
+      next.inbox_error = inbox_error;
+    } else if (freshUnread && unread !== undefined) {
       unreadRequest = request;
       next.unread = unread;
       delete next.inbox_error;
       inboxRecoveryAsked = false;
-    }
-    if (freshInbox) {
-      inboxRequest = request;
-      if (inbox_error) {
-        unreadRequest = request;
-        next.inbox_error = inbox_error;
-      } else if (audio_questions !== undefined) {
-        next.audio_questions = audio_questions;
-      }
     }
     counts = next;
     notifyCounts(next);
@@ -242,7 +241,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       .then(
         (answer) => {
           if (asking === requestPromise && session.isCurrent(gen) && isAuthenticated()) {
-            return updateCounts(answer, request);
+            return updateCounts(answer, request, 'counts');
           }
           return null;
         },
@@ -291,7 +290,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     const latest = updateCounts({
       ...answer,
       approvals: answer.approvals.filter((item) => item.run),
-    }, request);
+    }, request, 'busy');
     if (request === inboxRequest && latest.inbox_error) {
       if (answer.inbox_error) {
         inboxRecoveryAsked = false;
