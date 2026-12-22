@@ -172,6 +172,7 @@ def plan_availability_refresh(
     cached_entry: Mapping[str, Any] | None,
     *,
     auth_status: Mapping[str, Mapping[str, Any]] | None = None,
+    auth_clears: Mapping[str, Mapping[str, str]] | None = None,
     config: Mapping[str, Any] | None = None,
     force_refresh: bool = False,
     only_services: Sequence[str] | None = None,
@@ -248,18 +249,28 @@ def plan_availability_refresh(
         force = force_refresh or not rows or _sig_changed(tag)
         expired = False
         failed = False
+        held_off_auth = False
         for row in rows:
             row_ts = _effective_timestamp(row.get("probed_at"), entry_checked)
             if row.get("status") == "needs_auth":
                 info = sync.probe_authentication(tag, auth_map, config)
                 validated = _parse_utc_timestamp(info.get("validated_at"))
-                if validated is not None and (row_ts is None or validated > row_ts):
+                cleared = (
+                    _parse_utc_timestamp(sync.probe_authentication_cleared_at(tag, config, auth_clears))
+                    if auth_clears
+                    else None
+                )
+                changed_at = max((ts for ts in (validated, cleared) if ts is not None), default=None)
+                if changed_at is not None and (row_ts is None or changed_at > row_ts):
                     force = True
+                else:
+                    held_off_auth = True
+                continue
             if row_ts is None or now_utc - row_ts >= service_ttl:
                 expired = True
             if (partial and probe_failed(row)) or _lacks_samples(row, ladder, show, config):
                 failed = True
-        if not ((only_set and not partial) or force or expired or failed):
+        if not ((only_set and not partial) or force or (not held_off_auth and (expired or failed))):
             kept_rows[tag] = rows
             continue
         to_probe.append(svc)
@@ -277,6 +288,82 @@ def plan_availability_refresh(
         force_tracks_by_service=force_tracks_by_service,
         removed_tags=removed_tags,
     )
+
+
+def _merge_auth_refusal_seasons(incoming_seasons: object, previous_seasons: object) -> dict[str, dict[str, Any]]:
+    prev_map = previous_seasons if isinstance(previous_seasons, Mapping) else {}
+    if not isinstance(incoming_seasons, Mapping) or not incoming_seasons:
+        return {k: dict(v) for k, v in prev_map.items() if isinstance(v, Mapping)}
+    merged: dict[str, dict[str, Any]] = {}
+    for key, season in incoming_seasons.items():
+        if not isinstance(season, Mapping):
+            continue
+        out = dict(season)
+        prev = prev_map.get(key)
+        if isinstance(prev, Mapping):
+            if out.get("quality") is None and isinstance(prev.get("quality"), Mapping):
+                out["quality"] = dict(prev["quality"])
+                if prev.get("quality_probed_at"):
+                    out["quality_probed_at"] = prev["quality_probed_at"]
+                out["quality_stale"] = True
+            if not out.get("verified") and isinstance(prev.get("verified"), Mapping):
+                access = out.get("access")
+                kept_verified = (
+                    {code: label for code, label in prev["verified"].items() if code in access}
+                    if isinstance(access, Mapping)
+                    else dict(prev["verified"])
+                )
+                if kept_verified:
+                    out["verified"] = kept_verified
+                    for field in ("verified_audio", "verified_tracks"):
+                        values = prev.get(field)
+                        if isinstance(values, Mapping) and (
+                            kept := {code: values[code] for code in kept_verified if values.get(code)}
+                        ):
+                            out[field] = kept
+        merged[key] = out
+    return merged
+
+
+def _preserve_auth_refusal_rows(incoming: list[dict[str, Any]], previous: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    prev_with_seasons = [row for row in previous if row.get("seasons")]
+    if not prev_with_seasons:
+        return incoming
+    if (
+        len(incoming) == 1
+        and incoming[0].get("status") == "needs_auth"
+        and not incoming[0].get("url")
+        and not incoming[0].get("seasons")
+    ):
+        refusal = incoming[0]
+        return [
+            {
+                **prev,
+                "status": "needs_auth",
+                "error": refusal.get("error") or "",
+                "probed_at": refusal.get("probed_at") or prev.get("probed_at"),
+                "configured": bool(refusal.get("configured")),
+                "source_url": refusal.get("source_url") or "",
+            }
+            for prev in prev_with_seasons
+        ]
+    prev_by_key = {offer_key(row): row for row in prev_with_seasons}
+    preserved: list[dict[str, Any]] = []
+    for row in incoming:
+        prev = prev_by_key.get(offer_key(row)) if row.get("status") == "needs_auth" else None
+        if prev is None:
+            preserved.append(row)
+            continue
+        merged = {
+            **prev,
+            **row,
+            "seasons": _merge_auth_refusal_seasons(row.get("seasons"), prev.get("seasons")),
+        }
+        for field in ("title", "entitlement", "label", "channel", "match", "listing_id", "candidates"):
+            if not merged.get(field) and prev.get(field):
+                merged[field] = prev[field]
+        preserved.append(merged)
+    return preserved
 
 
 def _keep_episode_quality(row: dict, previous: Mapping | None) -> dict:
@@ -433,6 +520,8 @@ def merge_availability_cache_entry(
                 previous is not None and probe_started > 0 and probe_started < prev_started <= effective_now_ns
             )
             kept_previous = False
+            if previous and not is_older_than_existing:
+                incoming = _preserve_auth_refusal_rows(incoming, previous)
             if previous and prev_sig is not None and prev_sig == service_signatures.get(tag):
                 found = {offer_key(row): row for row in previous if row.get("status") == "found"}
                 kept_previous = all(row.get("status") == "error" and offer_key(row) in found for row in incoming)
@@ -864,7 +953,10 @@ def probe_service_availability_rows(
     if service_info.get("_needs_auth"):
         return failed_rows({"status": "needs_auth", "error": "Sign in required"})
 
+    auth_failure: dict[str, Any] | None = None
+
     def probe(url: str, match: Mapping[str, Any], candidates: list, display: sources.DisplayService | None) -> dict:
+        nonlocal auth_failure
         catalog = (
             sources.offer_catalog(tag, display)
             if match
@@ -872,33 +964,45 @@ def probe_service_availability_rows(
         )
         key = (url, catalog)
         if key not in details:
-            probe_show = {**(attached or {}), "service": tag, "title": url}
-            if catalog:
-                probe_show["service_options"] = {
-                    **(probe_show.get("service_options") or {}),
-                    **sources.catalog_service_options(tag, catalog),
-                }
-            previous = next(
-                (r for r in cached if r["url"] == url and r.get("status") == "found" and cached_display(r) == display),
-                None,
-            )
-            try:
-                episodes = _group_episodes_by_season(list_titles_fn(probe_show))
-            except Exception as err:
-                details[key] = failure(err)
+            if auth_failure is not None:
+                details[key] = dict(auth_failure)
             else:
-                details[key] = _probe_seasons(
-                    episodes,
-                    probe_show,
-                    list_tracks_fn,
-                    ladder=ladder,
-                    generate_dv=generate_dv,
-                    sanitize_error_fn=sanitize_error_fn,
-                    cached_row=None if force_tracks else previous,
-                    cached_checked=cached_checked,
-                    now_utc=now_utc,
-                    quality_ttl=quality_ttl,
+                probe_show = {**(attached or {}), "service": tag, "title": url}
+                if catalog:
+                    probe_show["service_options"] = {
+                        **(probe_show.get("service_options") or {}),
+                        **sources.catalog_service_options(tag, catalog),
+                    }
+                previous = next(
+                    (
+                        r
+                        for r in cached
+                        if r["url"] == url and r.get("status") == "found" and cached_display(r) == display
+                    ),
+                    None,
                 )
+                try:
+                    episodes = _group_episodes_by_season(list_titles_fn(probe_show))
+                except Exception as err:
+                    details[key] = failure(err)
+                else:
+                    details[key] = _probe_seasons(
+                        episodes,
+                        probe_show,
+                        list_tracks_fn,
+                        ladder=ladder,
+                        generate_dv=generate_dv,
+                        sanitize_error_fn=sanitize_error_fn,
+                        cached_row=None if force_tracks else previous,
+                        cached_checked=cached_checked,
+                        now_utc=now_utc,
+                        quality_ttl=quality_ttl,
+                    )
+                if details[key].get("status") == "needs_auth":
+                    auth_failure = {
+                        "status": "needs_auth",
+                        "error": details[key].get("error") or "Sign in required",
+                    }
         row = {**base, **details[key], "url": url, "candidates": candidates, "match": "confident"}
         for field in ("title", "entitlement", "label", "channel"):
             row[field] = str(match.get(field) or "")
@@ -935,6 +1039,8 @@ def probe_service_availability_rows(
             try:
                 results = search_fn(tag, query)
             except Exception as err:
+                if _is_auth_error(err):
+                    return failed_rows(failure(err))
                 _log.warning(
                     "Availability catalog discovery failed for %s (%s): %s",
                     tag,
@@ -1110,10 +1216,23 @@ def _probe_seasons(
             }
             continue
 
+        def _fallback_prev_quality() -> tuple[dict[str, Any] | None, str, bool]:
+            prev_s = prev_seasons.get(season_key) if prev_seasons is not None else None
+            if isinstance(prev_s, Mapping) and isinstance(prev_s.get("quality"), Mapping):
+                prev_q_ts = _effective_timestamp(
+                    prev_s.get("quality_probed_at"),
+                    cached_probed_at,
+                    cached_checked,
+                )
+                return dict(prev_s["quality"]), (prev_q_ts.isoformat() if prev_q_ts is not None else ""), True
+            return None, probed_at_iso, False
+
         season_quality: dict[str, Any] | None = None
         quality_ts = probed_at_iso
         quality_stale = False
-        if not auth_error:
+        if auth_error:
+            season_quality, quality_ts, quality_stale = _fallback_prev_quality()
+        else:
             try:
                 parts = list_tracks_fn(probe_show, rep_key)
                 if parts:
@@ -1130,24 +1249,11 @@ def _probe_seasons(
                 if _is_access_denied_error(err):
                     coverage["access"][rep_key] = "denied"
                     season_quality = None
-                elif _is_auth_error(err):
-                    track_failed = True
-                    auth_error = _sanitize_error(err, sanitize_error_fn)
-                    season_quality = None
                 else:
                     track_failed = True
-                    prev_s = prev_seasons.get(season_key) if prev_seasons is not None else None
-                    if isinstance(prev_s, Mapping) and isinstance(prev_s.get("quality"), Mapping):
-                        season_quality = dict(prev_s["quality"])
-                        prev_q_ts = _effective_timestamp(
-                            prev_s.get("quality_probed_at"),
-                            cached_probed_at,
-                            cached_checked,
-                        )
-                        quality_ts = prev_q_ts.isoformat() if prev_q_ts is not None else ""
-                        quality_stale = True
-                    else:
-                        season_quality = None
+                    if _is_auth_error(err):
+                        auth_error = _sanitize_error(err, sanitize_error_fn)
+                    season_quality, quality_ts, quality_stale = _fallback_prev_quality()
         season_entry: dict[str, Any] = {
             **coverage,
             "quality": season_quality,
@@ -1678,9 +1784,10 @@ def probe_series_availability(
             )
             matches = [s for s in saved if s["service"] == tag]
 
-            def probe(attached, known=frozenset()):
+            def probe(attached, known=frozenset(), *, auth_failed: bool = False):
+                target = {**svc, "_needs_auth": True} if auth_failed else svc
                 return probe_service_availability_rows(
-                    svc,
+                    target,
                     serie,
                     show=show,
                     existing_source=attached,
@@ -1701,8 +1808,14 @@ def probe_series_availability(
                     known_listings=known,
                 )
 
-            rows = [row for attached in matches or [None] for row in probe(attached)]
-            if matches and discover and not svc.get("_needs_auth"):
+            rows: list[dict[str, Any]] = []
+            auth_refused = bool(svc.get("_needs_auth"))
+            for attached in matches or [None]:
+                group = probe(attached, auth_failed=auth_refused)
+                rows.extend(group)
+                if any(row.get("status") == "needs_auth" for row in group):
+                    auth_refused = True
+            if matches and discover and not auth_refused:
                 known = frozenset(offer_key(r) for r in rows)
                 for row in probe({}, known):
                     if row["status"] != "not_found" and offer_key(row) not in known:

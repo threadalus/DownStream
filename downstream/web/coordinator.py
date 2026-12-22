@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -290,6 +290,7 @@ class RunSummary:
     auth_key: tuple | None
     authentication: dict
     validated_services: set[str]
+    authentication_clears: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 class JobCoordinator:
