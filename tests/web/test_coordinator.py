@@ -2382,6 +2382,99 @@ def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path, curr
     assert coord.job_order[batch] == number
 
 
+def _batch_worker(episodes: list[dict], *, closed: bool = False) -> dict:
+    return {"kind": "manual", "episodes": episodes, "stubs": {}, "closed": closed}
+
+
+def _yield_batch_episodes(coord: JobCoordinator, batch: str, episodes: list[dict]) -> list[int]:
+    return [episode["id"] for episode in coord.iter_job_episodes(episodes, batch, sleep=lambda _: None)]
+
+
+def test_registering_a_second_worker_keeps_the_first_worker_current(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-multiple-workers"
+    first_episodes = [{"id": 1}, {"id": 2}]
+    second_episodes = [{"id": 3}, {"id": 4}]
+    first = _batch_worker(first_episodes)
+    second = _batch_worker(second_episodes)
+
+    coord.register_batch_worker(batch, first)
+    coord.register_batch_worker(batch, second, extra={"options": True})
+
+    assert _yield_batch_episodes(coord, batch, first_episodes) == [1, 2]
+    assert _yield_batch_episodes(coord, batch, second_episodes) == [3, 4]
+
+
+@pytest.mark.parametrize("exit_index", [0, 1], ids=["first-exits", "second-exits"])
+def test_a_worker_exit_keeps_the_other_worker_current(tmp_path: Path, exit_index: int):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-worker-exit"
+    episodes = [[{"id": 10}, {"id": 11}], [{"id": 20}, {"id": 21}]]
+    workers = [_batch_worker(items) for items in episodes]
+
+    coord.register_batch_worker(batch, workers[0])
+    coord.register_batch_worker(batch, workers[1], extra={"options": True})
+    remaining = 1 - exit_index
+    coord.unregister_batch_worker(batch, workers[exit_index])
+
+    assert _yield_batch_episodes(coord, batch, episodes[remaining]) == [item["id"] for item in episodes[remaining]]
+
+
+def test_releasing_an_audio_pass_keeps_the_episode_worker_current(tmp_path: Path):
+    from downstream.web.coordinator import AudioPass
+
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-audio-peer"
+    episodes = [{"id": 30}, {"id": 31}]
+    worker = _batch_worker(episodes)
+    audio = AudioPass(lambda: None)
+
+    coord.register_batch_worker(batch, worker)
+    with coord.jobs_lock:
+        assert coord.register_audio_pass(batch, audio)
+        coord.release_audio_pass(batch, audio)
+
+    assert _yield_batch_episodes(coord, batch, episodes) == [30, 31]
+
+
+def test_two_closed_workers_can_resume_in_sequence(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-closed-workers"
+    workers = [_batch_worker([]), _batch_worker([])]
+
+    coord.register_batch_worker(batch, workers[0])
+    coord.register_batch_worker(batch, workers[1], extra={"options": True})
+    generation = coord.controls[batch].generation
+    for worker in workers:
+        worker["closed"] = True
+        worker["resume"] = generation
+
+    with coord.jobs_lock:
+        assert coord.resume_worker(batch, workers[0])
+        assert coord.resume_worker(batch, workers[1])
+
+    assert all(not worker["closed"] for worker in workers)
+    assert all(worker["generation"] == coord.controls[batch].generation for worker in workers)
+
+
+def test_stop_pause_all_and_resume_keep_multiple_workers_current(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-stop-pause-all"
+    episodes = [[{"id": 40}], [{"id": 50}]]
+    workers = [_batch_worker(items) for items in episodes]
+
+    coord.register_batch_worker(batch, workers[0])
+    coord.register_batch_worker(batch, workers[1], extra={"options": True})
+    generation, _, _ = coord.begin_stop(batch)
+    coord.pause_all()
+    coord.resume_all()
+    coord.abandon_stop(batch, generation)
+
+    assert all(worker["generation"] == coord.controls[batch].generation for worker in workers)
+    assert _yield_batch_episodes(coord, batch, episodes[0]) == [40]
+    assert _yield_batch_episodes(coord, batch, episodes[1]) == [50]
+
+
 def test_thread_constructor_failure_and_audio_handoff_handle_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from downstream.web.coordinator import AudioPass
 
