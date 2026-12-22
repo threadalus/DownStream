@@ -1840,6 +1840,16 @@ def test_renaming_a_ladder_changes_only_the_quoted_movies_using_it(page):
     }
 
 
+def test_deleting_a_ladder_removes_the_quoted_movie_and_leaves_the_boolean_key(page):
+    web, _ = page
+    config = web.read_config()
+    config["quality_ladders"] = [{**LADDER, "name": "Main"}]
+    config["movies"] = {True: {"audio": "fr"}, "1": {"ladder": "Main"}}
+    saved = web.checked_config({"quality_ladders": [], "rename_ladder": ["Main", ""]}, config, None)
+    assert saved["movies"] == {True: {"audio": "fr"}}
+    assert next(iter(saved["movies"])) is True
+
+
 @pytest.mark.parametrize("alias", ["603", "000000000603", "12345678901"])
 def test_a_plain_movie_wins_in_lookups_settings_and_restores(page, alias):
     web, _ = page

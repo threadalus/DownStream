@@ -12154,6 +12154,49 @@ async def test_settings_keeps_quoted_series_and_their_proxy_until_edited(config_
     assert series[789]["release_time"] == "21:00"
 
 
+@pytest.mark.parametrize("plain_first", [True, False])
+async def test_a_series_edit_keeps_a_space_padded_key_and_its_proxy_separate(config_page, plain_first):
+    import yaml
+
+    client, path = config_page
+    config = yaml.safe_load(path.read_text())
+    plain = {"service": "NF", "title": "plain", "options": {"--proxy": "http://user:plain-canary@proxy.invalid"}}
+    spaced = {"service": "NF", "title": "spaced", "options": {"--proxy": "http://user:spaced-canary@proxy.invalid"}}
+    config["series"] = {1: plain, " 1 ": spaced} if plain_first else {" 1 ": spaced, 1: plain}
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
+    response = await client.get("/api/ui/config")
+    assert "canary" not in await response.text()
+    page = (await response.json())["config"]
+    page["series"]["1"]["release_time"] = "07:30"
+    reply = await client.put("/api/ui/config", json={**page, "changed": ["series:1"], "base": page["versions"]})
+    assert reply.status == 200
+    assert "canary" not in await reply.text()
+    series = yaml.safe_load(path.read_text())["series"]
+    assert series[" 1 "] == spaced
+    assert series[1]["title"] == "plain"
+    assert series[1]["options"] == plain["options"]
+    assert series[1]["release_time"] == "07:30"
+
+
+async def test_unrelated_settings_save_keeps_a_non_numeric_series_key_and_its_proxy(config_page):
+    import yaml
+
+    client, path = config_page
+    config = yaml.safe_load(path.read_text())
+    config["series"] = {"abc": config["series"]["0789"]}
+    path.write_text(yaml.safe_dump(config))
+    response = await client.get("/api/ui/config")
+    assert "canary" not in await response.text()
+    page = (await response.json())["config"]
+    page["settings"]["sync_every_hours"] = 4
+    reply = await client.put("/api/ui/config", json={**page, "changed": ["settings"], "base": page["versions"]})
+    assert reply.status == 200
+    assert "canary" not in await reply.text()
+    saved = yaml.safe_load(path.read_text())
+    assert saved["settings"]["sync_every_hours"] == 4
+    assert saved["series"] == config["series"]
+
+
 async def test_deleting_a_quoted_series_removes_all_spellings(config_page):
     import yaml
 
@@ -14774,6 +14817,17 @@ def test_a_jobs_dialog_starts_from_the_options_its_episodes_have(tmp_path, monke
         "service_options": {"--server-identity": True},
     }
     assert web.job_base_options("20261021-000000-aaaaaa") == {}  # over: nothing to start from
+
+
+def test_remote_unsupported_counts_only_the_plain_series_service(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(dl={}, remote_services=None)))
+    config = {
+        "defaults": {"--remote": True},
+        "service_defaults": {},
+        "series": {123: {"service": "NF", "title": "plain"}, "123": {"service": "MAX", "title": "quoted"}},
+    }
+    assert web.remote_unsupported(config) == ["NF"]
 
 
 def test_series_on_remote_are_told_when_downloader_cannot_run_it(tmp_path, monkeypatch):
