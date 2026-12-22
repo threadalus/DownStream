@@ -257,9 +257,7 @@ def test_a_sign_in_poll_keeps_an_inbox_warning_until_counts_recover(downstream, 
             json={
                 **NO_SIGN_INS,
                 "audio_questions": 0,
-                "authentication_setups": [
-                    {"service": "ATVP", "state": "authenticating", "prompt": SIGN_IN_PROMPT}
-                ],
+                "authentication_setups": [{"service": "ATVP", "state": "authenticating", "prompt": SIGN_IN_PROMPT}],
             }
         ),
     )
