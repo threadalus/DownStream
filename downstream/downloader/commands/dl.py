@@ -3636,7 +3636,9 @@ class dl:
                 self.log.debug(f"Selected CDM for quality {quality}p by its quality key {key}: {cdm_name}")
 
             if isinstance(cdm_name, dict):
-                cdm_name = choose_cdm(config.cdm, service, profile, drm, entry=cdm_name, client=self.cdm_client).device
+                cdm_name = choose_cdm(
+                    config.cdm, service, profile, drm, entry=cdm_name, client=self.cdm_client, quality=quality
+                ).device
                 if not cdm_name:
                     return None
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -28,7 +29,8 @@ class CdmChoice:
     """The device an entry gives, its DRM system config keys in order, and whether it names a device for both.
 
     ``clients`` holds the client kinds of the entry in lower case: its keys that name a device and no DRM system,
-    quality or ``default``. An entry with DRM system keys has none.
+    quality or ``default``, plus any client kinds of ``cdm.default`` when a non-system per-service entry has no
+    ``default`` of its own. An entry with DRM system keys has none.
     """
 
     device: Any
@@ -48,7 +50,8 @@ class CdmChoice:
 
 
 def service_clients(cdm: dict[str, Any], service: str, credentials: dict[str, Any]) -> tuple[str, ...]:
-    """The client kinds of the ``cdm`` entry of ``service``, without the profile names of its ``credentials`` entry."""
+    """The client kinds of the ``cdm`` entry of ``service`` (including ``cdm.default`` fallback kinds when it has no
+    own ``default``), without the profile names of its ``credentials`` entry."""
     profiles = ci_get(credentials, service)
     own = {str(profile).lower() for profile in profiles} if isinstance(profiles, dict) else set()
     return tuple(kind for kind in choose_cdm(cdm, service).clients if kind not in own)
@@ -112,6 +115,50 @@ def _entry_clients(entry: dict[Any, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def _at_quality(entry: Any, quality: int | None) -> Any:
+    if quality and isinstance(entry, dict) and (key := quality_key(entry, quality)):
+        return entry[key]
+    return entry
+
+
+def _device_name(value: Any) -> Any:
+    return None if isinstance(value, dict) else value
+
+
+def _choose_entry(
+    entry: Any,
+    profile: str | None,
+    drm: str | None,
+    view: Literal["load", "licence", "stub"],
+    client: str | None,
+) -> CdmChoice:
+    if not isinstance(entry, dict):
+        return CdmChoice(entry, (), False)
+
+    lower = {str(key).lower(): value for key, value in entry.items()}
+    systems = tuple(key for key in lower if key in SYSTEMS or plugins.get(key))
+    both = set(SYSTEMS) <= {key for key, value in lower.items() if value}
+    clients = _entry_clients(entry)
+    by_client = (
+        lower.get(client.lower()) if isinstance(client, str) and not systems and not is_quality_key(client) else None
+    )
+    if view == "licence":
+        device = (
+            _device_name(lower.get(drm) if drm in systems else None)
+            or _device_name(by_client)
+            or _device_name(lower.get("default"))
+        )
+    elif view == "stub" and systems:
+        device = next(filter(None, (lower[system] for system in systems)), None)
+    elif view == "stub":
+        device = entry.get("default") or next(iter(entry.values()), None)
+    elif systems:
+        device = _device_name(lower.get(drm_system(drm) or systems[0])) or _device_name(lower.get("playready"))
+    else:
+        device = _device_name(entry.get(profile)) or _device_name(by_client) or _device_name(entry.get("default"))
+    return CdmChoice(device, systems, both, clients)
+
+
 def choose_cdm(
     cdm: dict[str, Any],
     service: str,
@@ -121,6 +168,7 @@ def choose_cdm(
     entry: Any = None,
     view: Literal["load", "licence", "stub"] = "load",
     client: str | None = None,
+    quality: int | None = None,
 ) -> CdmChoice:
     """The choice the ``cdm`` mapping makes for ``service`` and the named ``drm`` system, else the first one it lists.
 
@@ -129,28 +177,29 @@ def choose_cdm(
     ``stub`` ignores ``drm``, the profile and ``client``. ``client``, the kind the service reports in ``cdm_client``,
     keys an entry with no DRM system keys after the profile.
     """
+    shared = ci_get(cdm, "default")
     if entry is None:
         entry = ci_get(cdm, service) if service else None
         if not entry and view == "load":
-            entry = ci_get(cdm, "default")
-    if not isinstance(entry, dict):
-        return CdmChoice(entry, (), False)
+            entry = shared
+    from_default = entry is shared
 
-    lower = {key.lower(): value for key, value in entry.items()}
-    systems = tuple(key for key in lower if key in SYSTEMS or plugins.get(key))
-    both = set(SYSTEMS) <= {key.lower() for key, value in entry.items() if value}
-    clients = _entry_clients(entry)
-    by_client = lower.get(client.lower()) if isinstance(client, str) and not systems else None
-    if view == "licence":
-        # an entry that names a system leaves the others to the API key's devices, not to cdm.default
-        fallback = None if systems else ci_get(cdm, "default")
-        device = (lower.get(drm) if drm in systems else None) or by_client or lower.get("default") or fallback
-    elif view == "stub" and systems:
-        device = next(filter(None, (lower[system] for system in systems)), None)
-    elif view == "stub":
-        device = entry.get("default") or next(iter(entry.values()), None)
-    elif systems:
-        device = lower.get(drm_system(drm) or systems[0]) or lower.get("playready")
-    else:
-        device = entry.get(profile) or by_client or entry.get("default") or ci_get(cdm, "default")
-    return CdmChoice(device, systems, both, clients)
+    entry = _at_quality(entry, quality)
+    choice = _choose_entry(entry, profile, drm, view, client)
+    if not isinstance(entry, dict) or view == "stub" or choice.systems or from_default or not shared:
+        return choice
+
+    own_default = _device_name(entry.get("default") if view == "load" else ci_get(entry, "default"))
+    if own_default:
+        return choice
+
+    if choice.device:
+        shared_entry = shared
+        with suppress(ValueError):
+            shared_entry = _at_quality(shared, quality)
+        extra = _entry_clients(shared_entry) if isinstance(shared_entry, dict) else ()
+        return CdmChoice(choice.device, choice.systems, choice.both, tuple(dict.fromkeys((*choice.clients, *extra))))
+
+    fallback = _choose_entry(_at_quality(shared, quality), profile, drm, view, client)
+    clients = tuple(dict.fromkeys((*choice.clients, *fallback.clients)))
+    return CdmChoice(fallback.device, fallback.systems, fallback.both, clients)
