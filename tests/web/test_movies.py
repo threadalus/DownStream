@@ -1837,8 +1837,15 @@ def test_a_plain_movie_wins_in_lookups_settings_and_restores(page):
     plain = {"ladder": "off"}
     config["movies"] = {603: plain, "603": {"audio": "fr"}}
     assert web.movies.movie_entries(config) == {603: plain}
-    assert web.public_config(config)["movies"] == {603: plain}
+    assert json.loads(json.dumps(web.public_config(config)))["movies"] == {"603": plain}
     assert web.backup_data(web.backup_text(config))["movies"] == {603: plain}
+
+
+def test_settings_reads_a_quoted_movie_alongside_a_non_numeric_key(page):
+    web, _ = page
+    config = web.read_config()
+    config["movies"] = {"the-matrix": {"service": "RTLP"}, "603": {"ladder": "off"}}
+    assert json.loads(json.dumps(web.public_config(config)))["movies"] == config["movies"]
 
 
 @responses.activate
