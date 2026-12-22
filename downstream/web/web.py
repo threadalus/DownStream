@@ -33,7 +33,7 @@ import weakref
 import zlib
 import zoneinfo
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -8027,51 +8027,97 @@ async def stop_job(request):
     if not BATCH_ID.fullmatch(batch):
         raise web.HTTPBadRequest(text=UNKNOWN_JOB)
     with sonarr_sync.on_coordinator(coord):
-        await asyncio.to_thread(sonarr_sync.pause_job, batch, True)
-        for card_id, card in list(coord.waiting.items()):
-            if card.get("batch") == batch and (taken := await asyncio.to_thread(sonarr_sync.take_out, card_id)):
-                await asyncio.to_thread(sonarr_sync.cancel_queued, taken)
-        cancelled = 0
-        active_attempts: set[str] = set()
-        failed_attempts: dict[str, web.HTTPBadGateway] = {}
-        failed_items: set[str] = set()
-        cards = [
-            card
-            for card in await asyncio.to_thread(run_cards)
-            if card.get("batch") == batch and card["outcome"] == "running" and not card.get("waiting")
-        ]
-        stoppable = [card for card in cards if not card.get("job_id") or card.get("step") in ("queued", "downloading")]
-        active_items = {jobs.episode_item(card["episodeId"]).id for card in stoppable if card.get("episodeId")}
-        active_items.update(c["childId"] for c in stoppable if c.get("childId"))
-        for c in cards:
-            if c.get("job_id"):
-                active_attempts.add(c["job_id"])
-                if c.get("step") not in ("queued", "downloading"):
-                    continue
-                try:
-                    await _cancel_stop_attempt_async(request, c.get("backend"), c["job_id"])
-                except web.HTTPBadGateway as error:
-                    failed_attempts[c["job_id"]] = error
-                    if c.get("childId"):
-                        failed_items.add(c["childId"])
-                    if c.get("episodeId"):
-                        failed_items.add(jobs.episode_item(c["episodeId"]).id)
-                else:
-                    cancelled += 1
-        cancelled += await _run_ui_sync(
-            stop_durable_children,
-            batch,
-            active_items,
-            active_attempts,
-            failed_attempts,
-            failed_items,
-            coordinator=coord,
-        )
-        if failed_attempts:
-            raise next(iter(failed_attempts.values()))
-        await asyncio.to_thread(sonarr_sync.stop_waiting_runs, [card["id"] for card in stoppable])
-        await asyncio.to_thread(sonarr_sync.pause_job, batch, False)
+        generation, held, job = await asyncio.to_thread(coord.begin_stop, batch)
+        try:
+            cancelled = await _stop_batch(request, coord, batch, generation, held, job)
+        finally:
+            await asyncio.to_thread(coord.abandon_stop, batch, generation)
     return web.json_response({"cancelled": cancelled})
+
+
+def _retained_card(job: jobs.DownstreamJob | None, history: list[dict]) -> dict | None:
+    if not job:
+        return None
+    active = [child for child in job.children if child.attempt_job_id or child.submission]
+    attempts = {child.attempt_job_id for child in active if child.attempt_job_id}
+    for card in history:
+        attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
+        if attempt in attempts:
+            return card
+    for child in active:
+        for card in history:
+            attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
+            if not attempt and card.get("childId") == child.id:
+                return card
+    for child in active:
+        for card in history:
+            attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
+            if not attempt and card.get("episodeId") and card["episodeId"] == child.request.sonarr_episode_id:
+                return card
+    if active:
+        child = active[0]
+        return {"batch": job.id, "childId": child.id, "series": child.request.label}
+    return None
+
+
+async def _stop_batch(
+    request, coord: JobCoordinator, batch: str, generation: int, held: bool, job: jobs.DownstreamJob | None
+) -> int:
+    for card_id, card in list(coord.waiting.items()):
+        if card.get("batch") == batch and (
+            taken := await asyncio.to_thread(coord.take_out, card_id, generation=generation)
+        ):
+            await asyncio.to_thread(sonarr_sync.cancel_queued, taken)
+    cancelled = 0
+    active_attempts: set[str] = set()
+    failed_attempts: dict[str, web.HTTPBadGateway] = {}
+    failed_items: set[str] = set()
+    history = [
+        card for card in await asyncio.to_thread(run_cards) if card.get("batch") == batch and not card.get("waiting")
+    ]
+    running = [card for card in history if card["outcome"] == "running"]
+    saved = _retained_card(job, history)
+    retained = bool(saved and (held or saved.get("unconfirmed_job") or saved.get("outcome") == "stopped"))
+    cards = [card for card in running if card["id"] not in coord.unconfirmed_stops]
+    stoppable = [card for card in cards if not card.get("job_id") or card.get("step") in ("queued", "downloading")]
+    active_items = {jobs.episode_item(card["episodeId"]).id for card in stoppable if card.get("episodeId")}
+    active_items.update(c["childId"] for c in stoppable if c.get("childId"))
+    try:
+        async with asyncio.timeout(STOP_TIMEOUT if retained else None):
+            for c in cards:
+                if c.get("job_id"):
+                    active_attempts.add(c["job_id"])
+                    if c.get("step") not in ("queued", "downloading"):
+                        continue
+                    try:
+                        await _cancel_stop_attempt_async(request, c.get("backend"), c["job_id"])
+                    except web.HTTPBadGateway as error:
+                        failed_attempts[c["job_id"]] = error
+                        if c.get("childId"):
+                            failed_items.add(c["childId"])
+                        if c.get("episodeId"):
+                            failed_items.add(jobs.episode_item(c["episodeId"]).id)
+                    else:
+                        cancelled += 1
+            cancelled += await _run_ui_sync(
+                stop_durable_children,
+                batch,
+                active_items,
+                active_attempts,
+                failed_attempts,
+                failed_items,
+                generation,
+                coordinator=coord,
+            )
+            if failed_attempts:
+                raise next(iter(failed_attempts.values()))
+    except (web.HTTPBadGateway, TimeoutError) as error:
+        await asyncio.to_thread(coord.stop_paused_runs, batch, running, generation, saved if retained else None)
+        if retained:
+            raise web.HTTPBadGateway(text=STOP_RETRY) from error
+        raise
+    await asyncio.to_thread(coord.finish_stop, batch, generation, [card["id"] for card in stoppable])
+    return cancelled
 
 
 def cancel_stop_attempt(
@@ -8137,7 +8183,9 @@ async def _cancel_stop_attempt_async(
         raise web.HTTPBadGateway(text=no_credentials(error) or STOP_UNCONFIRMED) from error
 
 
+STOP_TIMEOUT = 2.0
 STOP_UNCONFIRMED = "Downloader did not confirm the download stopped"
+STOP_RETRY = f"{STOP_UNCONFIRMED}. Try Stop again when Downloader is available."
 
 
 def finish_stopped_child(
@@ -8146,17 +8194,20 @@ def finish_stopped_child(
     child: jobs.JobChild,
     *,
     stopped: bool,
+    generation: int,
     coordinator: JobCoordinator | None = None,
 ) -> None:
     active = sonarr_sync.current_coordinator(coordinator)
     finish = store.stop_child if stopped else store.cancel_child
     episode_id = child.request.sonarr_episode_id
-    if episode_id is None or record.request.effective_options.get("kind") != "audio_add":
-        finish(record.id, child.id)
-        return
-    upgrades_path = active.upgrades_file()
-    with active.upgrades_lock, active.jobs_lock:
+    audio = episode_id is not None and record.request.effective_options.get("kind") == "audio_add"
+    with active.upgrades_lock if audio else nullcontext(), active.jobs_lock:
+        if active.controls[record.id].generation != generation:
+            return
         updated = finish(record.id, child.id)
+        if not audio:
+            return
+        upgrades_path = active.upgrades_file()
         watched = read_json(upgrades_path, {})
         if durable_audio_question(updated, child, watched, episode_id):
             dismiss_audio_question(watched, episode_id, coordinator=active)
@@ -8168,6 +8219,7 @@ def stop_durable_children(
     active_attempts: set[str],
     failed_attempts: dict[str, web.HTTPBadGateway],
     failed_items: set[str],
+    generation: int,
     *,
     coordinator: JobCoordinator | None = None,
 ) -> int:
@@ -8181,6 +8233,9 @@ def stop_durable_children(
         for child in record.children:
             if child.state not in jobs.ACTIVE_CHILD_STATES:
                 continue
+            with active.jobs_lock:
+                if active.controls[batch].generation != generation:
+                    break
             if attempt := child.attempt_job_id:
                 if attempt in active_attempts:
                     continue
@@ -8195,7 +8250,7 @@ def stop_durable_children(
                             None,
                         )
                 cancel_stop_attempt(name, attempt)
-                finish_stopped_child(store, record, child, stopped=True, coordinator=active)
+                finish_stopped_child(store, record, child, stopped=True, generation=generation, coordinator=active)
                 cancelled += 1
             elif submission := child.submission:
                 observed = sonarr_sync.recover_submission(submission, child)
@@ -8203,7 +8258,10 @@ def stop_durable_children(
                     raise web.HTTPBadGateway(text=STOP_UNCONFIRMED)
                 if attempt := observed.attempt_id:
                     try:
-                        store.start_child_attempt(batch, child.id, attempt, backend=submission.backend)
+                        with active.jobs_lock:
+                            if active.controls[batch].generation != generation:
+                                break
+                            store.start_child_attempt(batch, child.id, attempt, backend=submission.backend)
                     except jobs.AttemptConflict as error:
                         raise web.HTTPBadGateway(text=STOP_UNCONFIRMED) from error
                     if attempt in failed_attempts:
@@ -8213,13 +8271,14 @@ def stop_durable_children(
                         cancelled += 1
                 if child.request.id in failed_items or child.id in failed_items:
                     continue
-                finish_stopped_child(store, record, child, stopped=True, coordinator=active)
+                finish_stopped_child(store, record, child, stopped=True, generation=generation, coordinator=active)
             else:
                 finish_stopped_child(
                     store,
                     record,
                     child,
                     stopped=child.request.id in active_items or child.id in active_items,
+                    generation=generation,
                     coordinator=active,
                 )
     return cancelled
@@ -8362,9 +8421,10 @@ async def pause_job(request):
                         raise admission_refusal(jobs.ADMISSION_CAPACITY_REFUSAL)
                     if slot is not None:
                         stack.enter_context(slot)
-                sonarr_sync.pause_job(batch, False)
+                updated = sonarr_sync.pause_job(batch, False)
+                if slot is not None and updated is not None:
+                    slot.generation = updated.batch_generation
                 if not coord.pause_all_active:
-                    updated = coord.job_store().get_job(batch)
                     if (
                         updated is not None
                         and updated.state in ("waiting", "running")
@@ -8393,11 +8453,11 @@ async def pause_all_jobs(request):
             if paused:
                 sonarr_sync.pause_all()
                 return
-            sonarr_sync.resume_all()
+            resumed = coord.resume_all()
             if not coord.pause_all_active:
                 pending = [
                     record
-                    for record in coord.job_store().load()
+                    for record in resumed
                     if record.state in ("waiting", "running") and not coord.has_worker_or_reservation(record.id)
                 ]
                 if pending:
@@ -16776,7 +16836,8 @@ def _paginated_runs(
             run_cards(), limit=limit, offset=offset, outcome=outcome, run_id=run_id, at=at
         )
     active = frozenset(coord.active_runs)
-    queued = _with_retries(copy.deepcopy(coord.queued_cards()), at)
+    cards, pending_totals = coord.queued_cards_with_totals()
+    queued = _with_retries(copy.deepcopy(cards), at)
     db, runs_dir = coord.runs_state_db()
     db.ensure_store_migrated(state_db.RUNS_STORE, lambda target: target.migrate_runs_dir(runs_dir))
     page = db.query_runs_paginated(
@@ -16787,6 +16848,8 @@ def _paginated_runs(
         active_runs=active,
         queued_cards=queued,
     )
+    for batch, total in pending_totals.items():
+        page["batch_progress"][batch]["total"] = total
     items = _with_retries(page["items"], at)
     selected = _run_for_api(page["selected"], at) if page["selected"] is not None else None
     return {
@@ -18476,6 +18539,8 @@ def launch_durable_records(
     for record in records:
         if record.state not in jobs.ACTIVE_JOB_STATES:
             continue
+        if record.stop_pending:
+            continue
         if mark_paused and (record.state == "paused" or active.pause_all_active):
             active.paused_jobs.add(record.id)
         record_slot = reserved_slot if reserved_slot is not None and reserved_slot.batch == record.id else None
@@ -18485,7 +18550,7 @@ def launch_durable_records(
             with ExitStack() as direct_stack:
                 direct_slot = record_slot
                 if direct_slot is None:
-                    direct_slot = active.claim_launch_slot(record.id)
+                    direct_slot = active.claim_launch_slot(record.id, record.batch_generation)
                     if direct_slot is None:
                         continue
                     direct_stack.enter_context(direct_slot)
@@ -18500,7 +18565,7 @@ def launch_durable_records(
             first_kind = groups[0][0].get("kind")
             if first_kind != "audio_add":
                 active.number_job(record.id, retry=first_kind == "retry")
-            grouped_jobs.append((record.id, groups))
+            grouped_jobs.append((record.id, record.batch_generation, groups))
     if answered_audio:
         with active.upgrades_lock:
             watched = read_json(upgrades_path, {})
@@ -18510,7 +18575,7 @@ def launch_durable_records(
         with sonarr_sync.on_coordinator(active):
             for episode_id in answered_audio:
                 sonarr_sync.close_question(f"audio:{episode_id}")
-    for batch, groups in grouped_jobs:
+    for batch, generation, groups in grouped_jobs:
         with ExitStack() as batch_stack:
             slot = reserved_slot if reserved_slot is not None and reserved_slot.batch == batch else None
             if slot is not None:
@@ -18562,7 +18627,7 @@ def launch_durable_records(
                 if group.get("kind") == "audio_add":
                     continue
                 if previous is None and slot is None:
-                    slot = active.claim_launch_slot(batch)
+                    slot = active.claim_launch_slot(batch, generation)
                     if slot is None:
                         break
                     batch_stack.enter_context(slot)
@@ -18649,6 +18714,17 @@ def resume_queue(coordinator: JobCoordinator | None = None) -> int:
 
     # Before relaunching: a publish killed part way whose worker forgot the attempt has no run left to settle it.
     sonarr_sync.settle_publish_journals(records, active)
+    pending = {job.id: job for job in records if job.stop_pending}
+    if pending:
+        with sonarr_sync.on_coordinator(active):
+            history = cards_on_disk()
+        with active.jobs_lock:
+            for batch, job in pending.items():
+                if active.controls[batch].generation != job.batch_generation:
+                    continue
+                card = _retained_card(job, [card for card in history if card.get("batch") == batch])
+                if card:
+                    active.show_pending_stop(batch, card)
     return launch_durable_records(records, mark_paused=True, coordinator=active)
 
 

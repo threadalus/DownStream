@@ -19279,9 +19279,10 @@ def test_unconfirmed_attempt_resumes_in_place_and_when_workerless(tmp_path, monk
     pause = sync.pause_job
 
     def observe_pause(target_batch, held):
-        pause(target_batch, held)
+        updated = pause(target_batch, held)
         if target_batch == batch and held and "unconfirmed_job" in run.card:
             paused_with_unconfirmed.set()
+        return updated
 
     monkeypatch.setattr(sync, "pause_job", observe_pause)
 
@@ -19941,6 +19942,84 @@ def test_launch_durable_records_ignores_stale_reservation_handle(tmp_path, monke
         assert batch in coord.reserved_starts
         fresh.release()
         assert batch not in coord.reserved_starts
+
+
+def test_resume_slot_generation_rejects_a_late_launch(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    web = review_download_setup(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    coord = sync.COORDINATOR
+    store = sync.job_store()
+    batch = store.admit(
+        jobs.NormalizedJobRequest(None, None, (jobs.episode_item(5),), {"kind": "manual"}),
+        job_id="20261021-121246-abcdef",
+    ).job_id
+    sync.pause_job(batch, True)
+    captured = []
+
+    def late_launch(records, *, reserved_slot=None, coordinator=None, **_kwargs):
+        assert reserved_slot is not None
+        captured.append(reserved_slot)
+        with coord.jobs_lock:
+            assert reserved_slot.generation == coord.controls[batch].generation
+            coord._pause_job(batch, True)
+            assert not coord._matches_reservation_locked(batch, reserved_slot)
+        return 0
+
+    monkeypatch.setattr(web, "launch_durable_records", late_launch)
+    request = SimpleNamespace(
+        app={"_coordinator": coord},
+        match_info={"batch": batch, "action": "resume"},
+    )
+    response = asyncio.run(web.pause_job(request))
+
+    assert response.status == 200
+    assert len(captured) == 1
+
+
+def test_retained_card_fallbacks_prefer_an_exact_attempt(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    web = review_download_setup(tmp_path, monkeypatch)
+    store = web.sonarr_sync.job_store()
+    batch = "20261021-121247-retained"
+    item = jobs.episode_item(5)
+    store.admit(jobs.NormalizedJobRequest(None, None, (item,), {}), job_id=batch)
+    job = store.start_child_attempt(batch, item.id, "attempt")
+    child = job.children[0]
+    by_episode = {"batch": batch, "episodeId": child.request.sonarr_episode_id, "outcome": "running"}
+    by_child = {"batch": batch, "childId": child.id, "outcome": "running"}
+    exact = {"batch": batch, "job_id": "attempt", "outcome": "running"}
+
+    assert web._retained_card(job, [by_episode]) is by_episode
+    assert web._retained_card(job, [by_child]) is by_child
+    assert web._retained_card(job, [by_episode, exact]) is exact
+
+
+def test_retained_card_does_not_match_another_movie_without_episode_id(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    web = review_download_setup(tmp_path, monkeypatch)
+    store = web.sonarr_sync.job_store()
+    batch = "20261021-121247-movies"
+    request = jobs.NormalizedJobRequest(
+        "RTLP",
+        "movie",
+        (
+            jobs.JobItemRequest("direct:film-1", "Film 1"),
+            jobs.JobItemRequest("direct:film-2", "Film 2"),
+        ),
+        {"mode": "direct", "output_dir": str(tmp_path)},
+    )
+    store.admit(request, job_id=batch)
+    job = store.start_child_attempt(batch, request.items[0].id, "attempt")
+    other_movie_card = {"batch": batch, "childId": job.children[1].id, "outcome": "running"}
+
+    retained = web._retained_card(job, [other_movie_card])
+
+    assert retained is not other_movie_card
+    assert retained["childId"] == job.children[0].id
 
 
 def test_launch_durable_records_mixed_audio_handoff_and_handleless_direct_claim(tmp_path, monkeypatch):

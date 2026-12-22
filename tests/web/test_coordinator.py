@@ -2333,6 +2333,251 @@ def test_start_sync_worker_cleanup_does_not_clear_newer_reservation(tmp_path: Pa
     assert batch not in coord.reserved_starts
 
 
+@pytest.mark.parametrize("owner", ["chain", "audio"])
+def test_stop_paused_runs_keeps_batch_owner_registered(tmp_path: Path, owner: str):
+    from downstream.web.coordinator import AudioPass
+
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-paused"
+    if owner == "chain":
+        with coord.jobs_lock:
+            coord.open_chain(batch)
+        group = {"episodes": [], "stubs": {}, "closed": False}
+        coord.register_batch_worker(batch, group)
+        coord.unregister_batch_worker(batch, group)
+    else:
+        with coord.jobs_lock:
+            assert coord.register_audio_pass(batch, AudioPass(lambda: None))
+    marker = coord.running_jobs[batch]
+    coord.pause_job(batch, True)
+    card = {"id": "run", "batch": batch, "unconfirmed_job": {"job_id": "attempt"}}
+
+    generation, _, _ = coord.begin_stop(batch)
+    coord.stop_paused_runs(batch, [card], generation, card)
+    coord.pause_job(batch, False)
+    assert "resume" not in marker
+    assert coord.running_jobs.get(batch) is marker
+    assert coord.claim_resume_slot(batch) == ("already_active", None)
+
+
+@pytest.mark.parametrize("current", [True, False], ids=["promote", "keep-current"])
+def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path, current: bool):
+    from downstream.web.coordinator import AudioPass
+
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-promote"
+    worker = {"kind": "direct", "episodes": [], "stubs": {}, "closed": False}
+    audio = AudioPass(lambda: None)
+    if current:
+        coord.register_batch_worker(batch, worker)
+    with coord.jobs_lock:
+        assert coord.register_audio_pass(batch, audio)
+    if not current:
+        coord.register_batch_worker(batch, worker, extra={})
+    number = coord.job_order[batch]
+    with coord.jobs_lock:
+        coord.unregister_direct_worker(batch, worker=worker)
+    assert coord.running_jobs[batch] is audio.marker
+    assert coord.batch_jobs[batch] == [audio.marker]
+    assert coord.job_order[batch] == number
+
+
+def test_unpaused_direct_worker_exit_does_not_restore_a_paused_card(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-unpaused"
+    worker = {"kind": "direct", "episodes": [], "stubs": {}, "closed": False}
+    coord.register_batch_worker(batch, worker)
+    worker["resume_card"] = {"id": f"waiting-{batch}", "batch": batch, "paused": True, "stop_pending": True}
+
+    with coord.jobs_lock:
+        assert not coord.is_paused(batch)
+        coord.unregister_direct_worker(batch, worker=worker)
+
+    assert not coord.has_worker_or_reservation(batch)
+    assert not coord.queued_cards()
+
+
+def _batch_worker(episodes: list[dict], *, closed: bool = False) -> dict:
+    return {"kind": "manual", "episodes": episodes, "stubs": {}, "closed": closed}
+
+
+def _yield_batch_episodes(coord: JobCoordinator, batch: str, episodes: list[dict]) -> list[int]:
+    return [episode["id"] for episode in coord.iter_job_episodes(episodes, batch, sleep=lambda _: None)]
+
+
+def test_registering_a_second_worker_keeps_the_first_worker_current(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-multiple-workers"
+    first_episodes = [{"id": 1}, {"id": 2}]
+    second_episodes = [{"id": 3}, {"id": 4}]
+    first = _batch_worker(first_episodes)
+    second = _batch_worker(second_episodes)
+
+    coord.register_batch_worker(batch, first)
+    coord.register_batch_worker(batch, second, extra={"options": True})
+
+    assert coord.running_jobs[batch] is first
+    assert coord.batch_jobs[batch] == [first, second]
+    assert _yield_batch_episodes(coord, batch, first_episodes) == [1, 2]
+    assert _yield_batch_episodes(coord, batch, second_episodes) == [3, 4]
+
+
+@pytest.mark.parametrize("exit_index", [0, 1], ids=["first-exits", "second-exits"])
+def test_a_worker_exit_keeps_the_other_worker_current(tmp_path: Path, exit_index: int):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-worker-exit"
+    episodes = [[{"id": 10}, {"id": 11}], [{"id": 20}, {"id": 21}]]
+    workers = [_batch_worker(items) for items in episodes]
+
+    coord.register_batch_worker(batch, workers[0])
+    coord.register_batch_worker(batch, workers[1], extra={"options": True})
+    remaining = 1 - exit_index
+    coord.unregister_batch_worker(batch, workers[exit_index])
+
+    assert coord.running_jobs[batch] is workers[remaining]
+    assert coord.batch_jobs[batch] == [workers[remaining]]
+    assert _yield_batch_episodes(coord, batch, episodes[remaining]) == [item["id"] for item in episodes[remaining]]
+
+
+def test_releasing_an_audio_pass_keeps_the_episode_worker_current(tmp_path: Path):
+    from downstream.web.coordinator import AudioPass
+
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-audio-peer"
+    episodes = [{"id": 30}, {"id": 31}]
+    worker = _batch_worker(episodes)
+    audio = AudioPass(lambda: None)
+
+    coord.register_batch_worker(batch, worker)
+    with coord.jobs_lock:
+        assert coord.register_audio_pass(batch, audio)
+        coord.release_audio_pass(batch, audio)
+
+    assert _yield_batch_episodes(coord, batch, episodes) == [30, 31]
+
+
+def test_resume_all_gives_the_pending_card_only_to_the_resumable_worker(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    request = jobs.NormalizedJobRequest(None, None, (jobs.episode_item(21),), {"kind": "manual"})
+    batch = coord.job_store().admit(request).job_id
+    live = _batch_worker([])
+    finished = _batch_worker([], closed=True)
+    resumable = _batch_worker([], closed=True)
+    coord.register_batch_worker(batch, live)
+    coord.register_batch_worker(batch, finished, extra={})
+    coord.register_batch_worker(batch, resumable, extra={})
+    coord.pause_job(batch, True)
+    resumable["resume"] = None
+    coord.show_pending_stop(batch, {"id": "run"})
+    (card,) = coord.queued_cards()
+
+    coord.resume_all()
+
+    assert not coord.queued_cards()
+    assert "resume_card" not in live
+    assert "resume_card" not in finished
+    assert resumable["resume_card"] == card
+
+
+@pytest.mark.parametrize(
+    ("exit_first", "keep_active"),
+    [(True, False), (False, False), (True, True)],
+    ids=["before-stop", "after-stop", "before-stop-with-active-child"],
+)
+def test_confirmed_stop_drops_the_paused_card_even_under_pause_all(tmp_path: Path, exit_first: bool, keep_active: bool):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    store = coord.job_store()
+    item = jobs.episode_item(21)
+    items = (item, jobs.episode_item(22)) if keep_active else (item,)
+    request = jobs.NormalizedJobRequest(None, None, items, {"kind": "manual"})
+    batch = store.admit(request).job_id
+    store.start_child_attempt(batch, item.id, "attempt")
+    worker = _batch_worker([])
+    coord.register_batch_worker(batch, worker)
+    coord.pause_job(batch, True)
+    generation, _, _ = coord.begin_stop(batch)
+    coord.stop_paused_runs(batch, [], generation, {"id": "run", "job_id": "attempt"})
+    coord.pause_job(batch, False)
+    coord.pause_all()
+
+    if exit_first:
+        coord.unregister_batch_worker(batch, worker)
+        assert coord.queued_cards()
+    generation, _, _ = coord.begin_stop(batch)
+    job = store.stop_child(batch, item.id)
+    if keep_active:
+        assert coord.pause_all_active
+        assert job.state in jobs.ACTIVE_JOB_STATES
+        assert job.children[1].state == "waiting"
+    coord.finish_stop(batch, generation, [])
+    if not exit_first:
+        coord.unregister_batch_worker(batch, worker)
+
+    assert not coord.queued_cards()
+
+
+def test_two_closed_workers_can_resume_in_sequence(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-closed-workers"
+    workers = [_batch_worker([]), _batch_worker([])]
+
+    coord.register_batch_worker(batch, workers[0])
+    coord.register_batch_worker(batch, workers[1], extra={"options": True})
+    generation = coord.controls[batch].generation
+    for worker in workers:
+        worker["closed"] = True
+        worker["resume"] = generation
+        worker["resume_card"] = {"id": "waiting-card", "batch": batch}
+
+    with coord.jobs_lock:
+        assert coord.resume_worker(batch, workers[0])
+        assert coord.resume_worker(batch, workers[1])
+
+    assert all(not worker["closed"] for worker in workers)
+    assert all(worker["generation"] == coord.controls[batch].generation for worker in workers)
+    assert all("resume_card" not in worker for worker in workers)
+
+
+def test_resume_worker_rejects_pause_all_without_generation_change(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-pause-all-guard"
+    worker = _batch_worker([])
+    coord.register_batch_worker(batch, worker)
+    generation = coord.controls[batch].generation
+    worker.update(
+        closed=True,
+        resume=generation,
+        resume_card={"id": "waiting-card", "batch": batch},
+    )
+    coord.pause_all_active = True
+
+    with coord.jobs_lock:
+        assert not coord.resume_worker(batch, worker)
+
+    assert worker["closed"]
+    assert worker["resume"] == generation
+    assert worker["resume_card"]["id"] == "waiting-card"
+
+
+def test_stop_pause_all_and_resume_keep_multiple_workers_current(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    batch = "batch-stop-pause-all"
+    episodes = [[{"id": 40}], [{"id": 50}]]
+    workers = [_batch_worker(items) for items in episodes]
+
+    coord.register_batch_worker(batch, workers[0])
+    coord.register_batch_worker(batch, workers[1], extra={"options": True})
+    generation, _, _ = coord.begin_stop(batch)
+    coord.pause_all()
+    coord.resume_all()
+    coord.abandon_stop(batch, generation)
+
+    assert all(worker["generation"] == coord.controls[batch].generation for worker in workers)
+    coord.resume_all()
+    assert _yield_batch_episodes(coord, batch, episodes[0]) == [40]
+    assert _yield_batch_episodes(coord, batch, episodes[1]) == [50]
+
+
 def test_thread_constructor_failure_and_audio_handoff_handle_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from downstream.web.coordinator import AudioPass
 
