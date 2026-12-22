@@ -11619,11 +11619,32 @@ def _season_ladder_stamp(ladder: Mapping | None) -> str:
     return hashlib.sha256(json.dumps(_plain_json(effective), sort_keys=True).encode()).hexdigest()
 
 
+def _season_ladder_stamps(show: Mapping, config: Mapping, season: int, shared: Mapping | None) -> dict[str, str]:
+    stamps = {"": _season_ladder_stamp(shared)}
+    if shared and "profile" not in shared:
+        return stamps
+    attached = sources.series_sources(show)
+    unique = sources.unique_service_tags(attached)
+    for src in attached:
+        page = sonarr_sync.season_page(src, season)
+        if shared:
+            own = sonarr_sync.profile_page(page, shared, config).get("_source_ladder")
+        else:
+            own = sonarr_sync.ladder_of(page, config)
+            if own and "profile" not in own:
+                continue
+        if own:
+            stamps[_source_key(src, unique)] = _season_ladder_stamp(own)
+    return stamps
+
+
 def _same_season_ladder(season: str, winner: Mapping | None, show: Mapping, config: Mapping) -> bool:
     if not winner or "ladder_stamp" not in winner:
         return True
-    ladder = sonarr_sync.series_ladder_of(show, config, int(season))
-    return winner["ladder_stamp"] == _season_ladder_stamp(ladder)
+    shared = sonarr_sync.series_ladder_of(show, config, int(season))
+    then = winner["ladder_stamp"]
+    now = _season_ladder_stamps(show, config, int(season), shared)
+    return all(then.get(key) == now.get(key) for key in ("", *winner["listed_on"]))
 
 
 def _same_track_options(season: str, found: Mapping | None, then: Mapping, now: Mapping) -> bool:
@@ -11907,7 +11928,7 @@ def _season_qualities_multi(
             "service": winner["service"],
             "source": winner["source"],
             "step": winner["ladder_step"],
-            "ladder_stamp": _season_ladder_stamp(series_ladder),
+            "ladder_stamp": _season_ladder_stamps(show, config, season, series_ladder),
             "reason": "Season estimate" if winner.get("decision") else reason,
             **({"estimate": winner["decision"]} if winner.get("decision") else {}),
             "by_service": by_service,
