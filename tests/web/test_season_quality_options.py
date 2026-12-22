@@ -670,6 +670,30 @@ def test_a_season_that_leaves_another_source_keeps_its_quality(install, listing)
     assert app.winners() == {"2": "STAN 2160"}  # Netflix's options count only where it has the season
 
 
+def test_a_changed_series_ladder_drops_the_cached_quality_until_the_next_hour(install):
+    app = install(MULTI)
+    app.heights = {"STAN": 1080, "NF": 2160}
+    app.listed = {"STAN": [1], "NF": [1]}
+
+    def configure(config):
+        config["settings"].update(quality_ladder="4K only", service_priority=["STAN", "NF"])
+        config["quality_ladders"] = [
+            {"name": "4K only", "steps": [{"min": 2160}]},
+            {"name": "HD only", "steps": [{"min": 1080}]},
+        ]
+
+    app.save(configure)
+    app.hourly_pass()
+    assert app.winners() == {"1": "NF 2160"}
+
+    app.save(lambda config: config["settings"].update(quality_ladder="HD only"))
+    assert app.winners() == {}
+    assert app.choose_tracks(1) == "STAN"
+    assert app.hourly_pass(1) == ["NF S01E01", "STAN S01E01"]
+    assert app.winners() == {"1": "STAN 1080"}
+    assert app.hourly_pass(2) == []
+
+
 def as_saved_before(row):
     """A row as the version before these checks saved it: no stamps, and not which source a quality is from."""
     old = {k: v for k, v in row.items() if k not in ("qualities_stamps", "qualities_left")}
