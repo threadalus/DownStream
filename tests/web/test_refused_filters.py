@@ -734,3 +734,314 @@ def test_a_download_that_fails_for_another_reason_never_takes_the_listed_step(
 ) -> None:
     adapter.failing = {1: lambda: failure}
     assert downloads({"codec": "HEVC", "range": "SDR", "min": 1080, "max": 1080}) == [["HEVC"]]
+
+
+def test_partial_batch_refused_episode_is_retried_unfiltered_and_joined() -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {
+        "service": "AMZN",
+        "title_id": "show",
+        "wanted": ["S01E01", "S01E02", "S01E03", "S01E04"],
+        "profile": "default",
+        "service_params": {"region": "au"},
+    }
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        opts = dict(options or {})
+        calls.append((wanted, opts))
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1)],
+                    "unavailable_episodes": ["S1E02", "S1E03", "S1E04"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                        {"episode": "S1E03", "error_code": "AUTH_FAILED", "message": SIGNED_OUT},
+                        {"episode": "S1E04", "error_code": "NO_CONTENT", "message": "no DASH manifest"},
+                    ],
+                }
+            )
+        return TrackList(raw=part(2))
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+
+    assert len(calls) == 2
+    assert calls[0][0] == ["S01E01", "S01E02", "S01E03", "S01E04"]
+    assert calls[0][1]["vcodec"] == ["HEVC"]
+    assert calls[0][1]["range_"] == ["HDR10"]
+    assert calls[1][0] == ["S01E02"]
+    assert calls[1][1] == {"profile": "default", "service_params": {"region": "au"}}
+    assert numbers(listed) == [1, 2]
+    assert isinstance(listed, sync.Listing)
+    assert listed.unchecked == {"S01E03": SIGNED_OUT}
+
+
+@pytest.mark.parametrize(
+    "second_error",
+    [
+        EngineError(APIErrorCode.NETWORK_ERROR, "connection reset"),
+        EngineError(APIErrorCode.AUTH_FAILED, SIGNED_OUT),
+        EngineError(APIErrorCode.FILTERS_REJECTED, "still refused"),
+        TimeoutError("timed out"),
+    ],
+    ids=["network", "auth", "refused-again", "timeout"],
+)
+def test_partial_batch_keeps_listed_episodes_when_unfiltered_retry_fails(second_error: Exception) -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02", "S01E03"]}
+    calls: list[Any] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append(wanted)
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1)],
+                    "unavailable_episodes": ["S1E02", "S1E03"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                        {"episode": "S1E03", "error_code": "AUTH_FAILED", "message": SIGNED_OUT},
+                    ],
+                }
+            )
+        raise second_error
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+
+    assert calls == [["S01E01", "S01E02", "S01E03"], ["S01E02"]]
+    assert numbers(listed) == [1]
+    assert isinstance(listed, sync.Listing)
+    assert set(listed.unchecked) == {"S01E02", "S01E03"}
+
+
+def test_partial_batch_retries_at_most_once_when_second_request_still_refuses() -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02", "S01E03"]}
+    calls: list[Any] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append(wanted)
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1)],
+                    "unavailable_episodes": ["S1E02", "S1E03"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                        {"episode": "S1E03", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        return TrackList(
+            raw={
+                "episodes": [part(2)],
+                "unavailable_episodes": ["S1E03"],
+                "unavailable_reasons": [
+                    {"episode": "S1E03", "error_code": "FILTERS_REJECTED", "message": "still refused"},
+                ],
+            }
+        )
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+
+    assert calls == [["S01E01", "S01E02", "S01E03"], ["S01E02", "S01E03"]]
+    assert numbers(listed) == [1, 2]
+    assert isinstance(listed, sync.Listing)
+    assert listed.unchecked == {"S01E03": "still refused"}
+
+
+def test_partial_batch_retry_respects_caller_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02"]}
+    now = [100.0]
+    monkeypatch.setattr(sync.time, "monotonic", lambda: now[0])
+
+    timeouts: list[float | None] = []
+
+    def runner(coro: Any, timeout: float | None) -> Any:
+        timeouts.append(timeout)
+        return asyncio.run(coro)
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        if options and "range_" in options:
+            now[0] += 6.0
+            return TrackList(
+                raw={
+                    "episodes": [part(1)],
+                    "unavailable_episodes": ["S1E02"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        return TrackList(raw=part(2))
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    eng = SyncEngine(fake, runner=runner, default_timeout=10.0)
+
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, eng, deadline=110.0)
+    assert numbers(listed) == [1, 2]
+    assert isinstance(listed, sync.Listing) and listed.unchecked == {}
+    assert timeouts == [10.0, 4.0]
+
+    # When the first call spends the whole deadline, do not start the extra request at all.
+    timeouts.clear()
+    now[0] = 200.0
+
+    def slow_first(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        now[0] = 212.0
+        return TrackList(
+            raw={
+                "episodes": [part(1)],
+                "unavailable_episodes": ["S1E02"],
+                "unavailable_reasons": [
+                    {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                ],
+            }
+        )
+
+    fake.on_call("catalogue.list_tracks", slow_first)
+    expired = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, eng, deadline=210.0)
+    assert timeouts == [10.0]
+    assert numbers(expired) == [1]
+    assert isinstance(expired, sync.Listing)
+    assert expired.unchecked == {"S01E02": "SDR video only"}
+
+
+def test_partial_batch_worker_without_reasons_or_unfiltered_call_makes_no_extra_request() -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02"]}
+    calls: list[Any] = []
+
+    def no_reasons(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append(wanted)
+        return TrackList(raw={"episodes": [part(1)], "unavailable_episodes": ["S1E02"]})
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", no_reasons)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+    assert len(calls) == 1
+    assert numbers(listed) == [1]
+    assert isinstance(listed, sync.Listing) and listed.unchecked == {}
+
+    # Unfiltered call (ladder=None) never retries even if a reason says FILTERS_REJECTED.
+    calls.clear()
+
+    def refused_without_ladder(
+        service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any
+    ) -> TrackList:
+        calls.append(wanted)
+        return TrackList(
+            raw={
+                "episodes": [part(1)],
+                "unavailable_episodes": ["S1E02"],
+                "unavailable_reasons": [
+                    {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                ],
+            }
+        )
+
+    fake.on_call("catalogue.list_tracks", refused_without_ladder)
+    unfiltered = sync.list_tracks({"service": "AMZN"}, {}, req, None, fake.sync())
+    assert len(calls) == 1
+    assert numbers(unfiltered) == [1]
+    assert isinstance(unfiltered, sync.Listing)
+    assert unfiltered.unchecked == {"S01E02": "SDR video only"}
+
+
+def test_partial_batch_part_refusal_keeps_other_part_failure_and_clears_no_content_retry() -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02"]}
+    calls: list[Any] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append(wanted)
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1, part=1)],
+                    "unavailable_episodes": ["S1E01.2", "S1E01.3", "S1E02"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E01.3", "error_code": "AUTH_FAILED", "message": SIGNED_OUT},
+                        {"episode": "S1E01.2", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        return TrackList(
+            raw={
+                "episodes": [part(1, part=2)],
+                "unavailable_episodes": ["S1E02"],
+                "unavailable_reasons": [
+                    {"episode": "S1E02", "error_code": "NO_CONTENT", "message": "no DASH manifest"},
+                ],
+            }
+        )
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+
+    assert calls == [["S01E01", "S01E02"], ["S01E01.2", "S01E02"]]
+    assert [ep["title"].get("part") for ep in listed] == [1, 2]
+    assert isinstance(listed, sync.Listing)
+    assert listed.unchecked == {"S01E01": SIGNED_OUT}
+
+
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+def test_partial_batch_refused_episode_retries_across_all_routes(
+    route: SimpleNamespace, adapter: type[StandIn], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter.episodes = 4
+    real_content = StandIn.content
+    seen_episodes: list[tuple[int, bool]] = []
+
+    def mixed_content(self: StandIn, title: Episode) -> Tracks:
+        seen_episodes.append((title.number, self.track_request.range_fallback))
+        if title.number == 2 and self.track_request.range_fallback:
+            raise amazon_refusal()
+        if title.number == 3:
+            raise signed_out()
+        if title.number == 4:
+            raise no_manifest()
+        return real_content(self, title)
+
+    monkeypatch.setattr(StandIn, "content", mixed_content)
+    ladder = {"name": "SDR", "steps": [{"codec": "AVC", "range": "SDR", "min": 1080, "max": 1080}]}
+    listed = ask(route, ["S01E01", "S01E02", "S01E03", "S01E04"], ladder, adapter)
+
+    assert numbers(listed) == [1, 2]
+    assert isinstance(listed, sync.Listing)
+    assert set(listed.unchecked) == {"S01E03"}
+    assert [plan["range_fallback"] for plan in adapter.asked] == [True, False]
+    assert seen_episodes == [(1, True), (2, True), (3, True), (4, True), (2, False)]
+
+
+@WEB_ROUTES
+@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
+def test_an_upgrade_check_lists_a_partly_refused_episode_without_filters(
+    route: SimpleNamespace, adapter: type[StandIn], library: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_content = StandIn.content
+
+    def mixed_content(self: StandIn, title: Episode) -> Tracks:
+        if title.number == 2:
+            raise no_manifest()
+        if title.number == 3 and self.track_request.range_fallback:
+            raise amazon_refusal()
+        if title.number == 4:
+            raise signed_out()
+        return real_content(self, title)
+
+    monkeypatch.setattr(StandIn, "content", mixed_content)
+    after = library.check(route.engine)
+    assert (after.complete, after.errors) == (False, 1)
+    assert (after.found, after.absent) == ([1, 3], [2])
