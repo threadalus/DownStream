@@ -843,7 +843,11 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
         if unit.startswith("series:"):
             key = unit.removeprefix("series:")
             if value != now.get(unit):
-                edited.add(int(key))
+                if type(tvdb := entry_id(key)) is not int:
+                    raise web.HTTPBadRequest(
+                        text="DownStream could not save this series. Use a numeric TVDB ID and try again."
+                    )
+                edited.add(tvdb)
             if value is None:
                 series.pop(key, None)
             else:
