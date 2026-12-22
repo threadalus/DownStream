@@ -764,16 +764,52 @@ def test_a_season_page_inherits_its_own_services_ladder(profiled_series, shared,
     assert app.hourly_pass(2) == []
 
 
-def test_saving_a_profile_with_default_bitrates_and_languages_keeps_the_winners(profiled_series):
+@pytest.mark.parametrize("edit", ["fill defaults", "rename profile", "rename rule"])
+def test_saving_a_profile_without_changing_its_rules_keeps_the_winners(profiled_series, edit):
     app = profiled_series
     app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
     app.hourly_pass()
     assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
 
     config = app.web.read_config()
-    app.web.write_config(app.web.checked_config(app.web.public_config(config), config, None))
+    body = app.web.public_config(config)
+    if edit == "rename profile":
+        body["rename_ladder"] = ["Maximum Quality", "Best available"]
+        body["quality_ladders"][0]["name"] = "Best available"
+        body["settings"]["quality_ladder"] = "Best available"
+    elif edit == "rename rule":
+        body["scoring_rules"][0]["name"] = "Prefer HEVC"
+    app.web.write_config(app.web.checked_config(body, config, None))
     assert app.hourly_pass(1) == []
     assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+
+@pytest.mark.parametrize("level", ["series", "season", "inherited default"])
+def test_renaming_a_ladder_keeps_the_winner(ranked_series, level):
+    app = ranked_series
+
+    def assign(config, name):
+        config["settings"]["quality_ladder"] = name if level == "inherited default" else "HD only"
+        show = config["series"][TVDB]
+        if level == "series":
+            show["ladder"] = name
+        elif level == "season":
+            show["season_ladders"] = {"1": name}
+
+    app.save(lambda cfg: assign(cfg, "4K first"))
+    app.hourly_pass()
+    before = app.winners()
+    assert before["1"] == "NF 2160"
+
+    config = app.web.read_config()
+    body = app.web.public_config(config)
+    body["rename_ladder"] = ["4K first", "Prefer UHD"]
+    body["quality_ladders"][0]["name"] = "Prefer UHD"
+    assign(body, "Prefer UHD")
+    app.web.write_config(app.web.checked_config(body, config, None))
+    assert app.winners() == before
+    assert app.choose_tracks(1) == "NF"
+    assert app.hourly_pass(1) == []
 
 
 def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
