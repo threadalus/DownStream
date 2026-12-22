@@ -2441,6 +2441,57 @@ def test_releasing_an_audio_pass_keeps_the_episode_worker_current(tmp_path: Path
     assert _yield_batch_episodes(coord, batch, episodes) == [30, 31]
 
 
+def test_resume_all_gives_the_pending_card_only_to_the_resumable_worker(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
+    request = jobs.NormalizedJobRequest(None, None, (jobs.episode_item(21),), {"kind": "manual"})
+    batch = coord.job_store().admit(request).job_id
+    live = _batch_worker([])
+    finished = _batch_worker([], closed=True)
+    resumable = _batch_worker([], closed=True)
+    coord.register_batch_worker(batch, live)
+    coord.register_batch_worker(batch, finished, extra={})
+    coord.register_batch_worker(batch, resumable, extra={})
+    coord.pause_job(batch, True)
+    resumable["resume"] = None
+    coord.show_pending_stop(batch, {"id": "run"})
+    (card,) = coord.queued_cards()
+
+    coord.resume_all()
+
+    assert not coord.queued_cards()
+    assert "resume_card" not in live
+    assert "resume_card" not in finished
+    assert resumable["resume_card"] == card
+
+
+@pytest.mark.parametrize("exit_first", [True, False], ids=["before-stop", "after-stop"])
+def test_confirmed_stop_drops_the_paused_card_even_under_pause_all(tmp_path: Path, exit_first: bool):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    store = coord.job_store()
+    item = jobs.episode_item(21)
+    request = jobs.NormalizedJobRequest(None, None, (item,), {"kind": "manual"})
+    batch = store.admit(request).job_id
+    store.start_child_attempt(batch, item.id, "attempt")
+    worker = _batch_worker([])
+    coord.register_batch_worker(batch, worker)
+    coord.pause_job(batch, True)
+    generation, _, _ = coord.begin_stop(batch)
+    coord.stop_paused_runs(batch, [], generation, {"id": "run", "job_id": "attempt"})
+    coord.pause_job(batch, False)
+    coord.pause_all()
+
+    if exit_first:
+        coord.unregister_batch_worker(batch, worker)
+        assert coord.queued_cards()
+    generation, _, _ = coord.begin_stop(batch)
+    store.stop_child(batch, item.id)
+    coord.finish_stop(batch, generation, [])
+    if not exit_first:
+        coord.unregister_batch_worker(batch, worker)
+
+    assert not coord.queued_cards()
+
+
 def test_two_closed_workers_can_resume_in_sequence(tmp_path: Path):
     coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=3)
     batch = "batch-closed-workers"
