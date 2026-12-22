@@ -7021,13 +7021,37 @@ class Listing(list[dict]):
     def __init__(self, found: TrackList) -> None:
         super().__init__(found.episodes)
         self.unchecked: dict[str, str] = {}
+        self._other_unchecked: dict[str, str] = {}
+        self._refused: list[str] = []
         raw = found.raw if isinstance(found.raw, dict) else {}  # a malformed reply is left to the caller, as before
         reasons = raw.get("unavailable_reasons")
+        seen_refused: set[str] = set()
         for row in reasons if isinstance(reasons, list) else []:
             with contextlib.suppress(KeyError, TypeError, ValueError):  # a malformed row counts as no reason
-                if row["error_code"] != APIErrorCode.NO_CONTENT:
-                    season, number = re.findall(r"\d+", row["episode"])[:2]  # S1E02, or S1E02.1 for a part
-                    self.unchecked[f"S{int(season):02}E{int(number):02}"] = no_credentials(row["message"])
+                code = row["error_code"]
+                if code == APIErrorCode.NO_CONTENT:
+                    continue
+                season, number = re.findall(r"\d+", row["episode"])[:2]  # S1E02, or S1E02.1 for a part
+                ep_key = f"S{int(season):02}E{int(number):02}"
+                reason = no_credentials(row["message"])
+                if code == APIErrorCode.FILTERS_REJECTED:
+                    part = re.search(r"\.(\d+)$", row["episode"])
+                    wanted_key = f"{ep_key}.{int(part.group(1))}" if part else ep_key
+                    if wanted_key not in seen_refused:
+                        seen_refused.add(wanted_key)
+                        self._refused.append(wanted_key)
+                    self.unchecked.setdefault(ep_key, reason)
+                else:
+                    self._other_unchecked[ep_key] = reason
+                    self.unchecked[ep_key] = reason
+
+    def joined(self, extra: list[dict]) -> "Listing":
+        merged = Listing.__new__(Listing)
+        list.__init__(merged, [*self, *extra])
+        merged.unchecked = {**self._other_unchecked, **getattr(extra, "unchecked", {})}
+        merged._other_unchecked = dict(merged.unchecked)
+        merged._refused = []
+        return merged
 
 
 def list_tracks(
@@ -7065,12 +7089,12 @@ def list_tracks(
         if "" not in codecs:
             asked["vcodec"] = sorted(codecs)
 
-    def _fetch(opts: dict, call_engine: SyncEngine) -> list[dict]:
+    def _fetch(opts: dict, call_engine: SyncEngine, wanted: Sequence[str] | str | None = None) -> list[dict]:
         try:
             found = call_engine.catalogue.list_tracks(
                 str(request["service"]),
                 str(request["title_id"]),
-                wanted=request["wanted"],
+                wanted=request["wanted"] if wanted is None else wanted,
                 options=opts,
             )
         except EngineError as e:
@@ -7079,20 +7103,35 @@ def list_tracks(
             raise
         return Listing(found)
 
+    def _retry_engine() -> SyncEngine | None:
+        if deadline is None:
+            return eng
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        return eng.with_timeout(remaining) if hasattr(eng, "with_timeout") else eng
+
+    retry_opts = {**base, "use_download_filters": True} if off_review else base
+
     try:
-        return _fetch(asked, eng)
+        result = _fetch(asked, eng)
     except EngineError as e:
         if ladder and _is_filter_rejection(e):
-            retry_eng = eng
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("No answer within search deadline") from None
-                retry_eng = eng.with_timeout(remaining) if hasattr(eng, "with_timeout") else eng
-            if off_review:
-                base["use_download_filters"] = True
-            return _fetch(base, retry_eng)
+            retry_eng = _retry_engine()
+            if retry_eng is None:
+                raise TimeoutError("No answer within search deadline") from None
+            return _fetch(retry_opts, retry_eng)
         raise
+    if ladder and isinstance(result, Listing) and result._refused:
+        retry_eng = _retry_engine()
+        if retry_eng is None:
+            return result
+        try:
+            extra = _fetch(retry_opts, retry_eng, result._refused)
+        except (EngineError, TimeoutError):
+            return result
+        return result.joined(extra)
+    return result
 
 
 def listed_once(
