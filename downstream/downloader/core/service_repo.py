@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import errno
 import hashlib
 import logging
@@ -7,7 +8,7 @@ import os
 import re
 import shutil
 import stat
-import subprocess  # nosec B404 - git is resolved via binaries.find, args are composed locally
+import subprocess  # nosec B404 - git/lsof are resolved via binaries/which, args are composed locally
 import sys
 import tempfile
 import time
@@ -17,6 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 from downstream.downloader.core import binaries
 from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, lock_fd
@@ -614,7 +620,13 @@ def _same_clone(source: Path, dest: Path) -> bool:
     return changes.returncode == 0 and not changes.stdout
 
 
-def _publish(source: Path, dest: Path, spec: str) -> os.stat_result | None:
+@dataclass(frozen=True)
+class _PublishedDir:
+    stat: os.stat_result
+    exact_ctime: bool
+
+
+def _publish(source: Path, dest: Path, spec: str) -> _PublishedDir | None:
     """Recheck under the lock in case another download finished or someone added files during validation."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
@@ -624,6 +636,7 @@ def _publish(source: Path, dest: Path, spec: str) -> os.stat_result | None:
             if _same_clone(source, dest):
                 return None
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+        source_stat = os.lstat(source)
         if state == "unborn":
             # Never recursively delete live metadata. Retain the old folder outside the staging
             # sweep, including custom hooks, configuration and writes through open descriptors.
@@ -644,7 +657,10 @@ def _publish(source: Path, dest: Path, spec: str) -> os.stat_result | None:
             if state == "empty":
                 dest.rmdir()  # fails if a file appeared
             source.rename(dest)
-        return os.lstat(dest)
+        try:
+            return _PublishedDir(os.lstat(dest), exact_ctime=True)
+        except OSError:
+            return _PublishedDir(source_stat, exact_ctime=False)
 
 
 def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | None = None) -> None:
@@ -944,6 +960,84 @@ def _descends(
     return live_head in commits
 
 
+_XATTR_UNSUPPORTED = frozenset({errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.ENOSYS})
+_DARWIN_LIBC: ctypes.CDLL | None = None
+_DARWIN_XATTR_NOFOLLOW = 0x0001
+
+
+def _darwin_libc() -> ctypes.CDLL:
+    global _DARWIN_LIBC
+    if _DARWIN_LIBC is None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.listxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+        libc.listxattr.restype = ctypes.c_ssize_t
+        libc.getxattr.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        ]
+        libc.getxattr.restype = ctypes.c_ssize_t
+        _DARWIN_LIBC = libc
+    return _DARWIN_LIBC
+
+
+def _xattrs(path: Path | str) -> tuple[tuple[bytes, bytes], ...]:
+    listxattr = getattr(os, "listxattr", None)
+    getxattr = getattr(os, "getxattr", None)
+    if listxattr is not None and getxattr is not None:
+        try:
+            names = sorted(listxattr(path, follow_symlinks=False))
+            return tuple((os.fsencode(name), bytes(getxattr(path, name, follow_symlinks=False))) for name in names)
+        except OSError as error:
+            if error.errno in _XATTR_UNSUPPORTED:
+                return ()
+            raise
+    if sys.platform != "darwin":
+        return ()
+    libc = _darwin_libc()
+    raw_path = os.fsencode(path)
+    size = libc.listxattr(raw_path, None, 0, _DARWIN_XATTR_NOFOLLOW)
+    if size < 0:
+        err = ctypes.get_errno()
+        if err in _XATTR_UNSUPPORTED:
+            return ()
+        raise OSError(err, os.strerror(err), str(path))
+    if size == 0:
+        return ()
+    buf = ctypes.create_string_buffer(size)
+    read_size = libc.listxattr(raw_path, buf, size, _DARWIN_XATTR_NOFOLLOW)
+    if read_size < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(path))
+    attrs: list[tuple[bytes, bytes]] = []
+    for name in sorted(part for part in buf.raw[:read_size].split(b"\x00") if part):
+        val_size = libc.getxattr(raw_path, name, None, 0, 0, _DARWIN_XATTR_NOFOLLOW)
+        if val_size < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err), str(path))
+        if val_size == 0:
+            attrs.append((name, b""))
+            continue
+        val_buf = ctypes.create_string_buffer(val_size)
+        got = libc.getxattr(raw_path, name, val_buf, val_size, 0, _DARWIN_XATTR_NOFOLLOW)
+        if got < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err), str(path))
+        attrs.append((name, val_buf.raw[:got]))
+    return tuple(attrs)
+
+
+def _root_meta_from(st: os.stat_result, xattrs: tuple[tuple[bytes, bytes], ...]) -> tuple[Any, ...]:
+    return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, st.st_ctime_ns, xattrs)
+
+
+def _root_meta_without_ctime(path: Path, st: os.stat_result) -> tuple[Any, ...]:
+    return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns, _xattrs(path))
+
+
 def _file_digest(path: Path, expected_stat: os.stat_result) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags)
@@ -969,10 +1063,32 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[Any, ...]]:
             for entry in scanned:
                 rel = f"{prefix}/{entry.name}" if prefix else entry.name
                 st = entry.stat(follow_symlinks=False)
+                xattrs = _xattrs(entry.path)
                 if stat.S_ISLNK(st.st_mode):
-                    entries[rel] = ("link", st.st_mode, st.st_dev, st.st_ino, os.readlink(entry.path))
+                    entries[rel] = (
+                        "link",
+                        st.st_mode,
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_uid,
+                        st.st_gid,
+                        st.st_mtime_ns,
+                        st.st_ctime_ns,
+                        os.readlink(entry.path),
+                        xattrs,
+                    )
                 elif stat.S_ISDIR(st.st_mode):
-                    entries[rel] = ("dir", st.st_mode, st.st_dev, st.st_ino)
+                    entries[rel] = (
+                        "dir",
+                        st.st_mode,
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_uid,
+                        st.st_gid,
+                        st.st_mtime_ns,
+                        st.st_ctime_ns,
+                        xattrs,
+                    )
                     stack.append((Path(entry.path), rel))
                 elif stat.S_ISREG(st.st_mode):
                     entries[rel] = (
@@ -980,14 +1096,113 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[Any, ...]]:
                         st.st_mode,
                         st.st_dev,
                         st.st_ino,
+                        st.st_uid,
+                        st.st_gid,
                         st.st_size,
                         st.st_mtime_ns,
                         st.st_ctime_ns,
+                        xattrs,
                         _file_digest(Path(entry.path), st),
                     )
                 else:
-                    entries[rel] = ("other", st.st_mode, st.st_dev, st.st_ino)
+                    entries[rel] = (
+                        "other",
+                        st.st_mode,
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_uid,
+                        st.st_gid,
+                        st.st_mtime_ns,
+                        st.st_ctime_ns,
+                        xattrs,
+                    )
     return entries
+
+
+def _has_open_handles(root: Path, known_ids: set[tuple[int, int]]) -> bool:
+    """Return True if any process holds an open handle inside ``root``, or if inspection fails."""
+    saved_real = os.path.realpath(root)
+    saved_prefix = saved_real + os.sep
+
+    def path_inside(target: str) -> bool:
+        clean = target.removesuffix(" (deleted)")
+        return clean == saved_real or clean.startswith(saved_prefix)
+
+    if Path("/proc/self/fd").is_dir():
+
+        def scan_proc(fd_dir: str, cwd_path: str, *, required: bool) -> bool:
+            with suppress(OSError):
+                if path_inside(os.readlink(cwd_path)):
+                    return True
+            with suppress(OSError):
+                st = os.stat(cwd_path)
+                if (st.st_dev, st.st_ino) in known_ids:
+                    return True
+            try:
+                with os.scandir(fd_dir) as entries:
+                    for entry in entries:
+                        with suppress(OSError):
+                            if path_inside(os.readlink(entry.path)):
+                                return True
+                        with suppress(OSError):
+                            st = os.stat(entry.path)
+                            if (st.st_dev, st.st_ino) in known_ids:
+                                return True
+            except OSError:
+                return required
+            return False
+
+        if scan_proc("/proc/self/fd", "/proc/self/cwd", required=True):
+            return True
+        self_pid = str(os.getpid())
+        try:
+            with os.scandir("/proc") as procs:
+                for proc in procs:
+                    if proc.name == self_pid or not proc.name.isdigit():
+                        continue
+                    if scan_proc(f"/proc/{proc.name}/fd", f"/proc/{proc.name}/cwd", required=False):
+                        return True
+        except OSError:
+            return True
+        return False
+
+    if sys.platform == "darwin":
+        try:
+            names = os.listdir("/dev/fd")
+        except OSError:
+            return True
+        f_getpath = getattr(fcntl, "F_GETPATH", None) if fcntl is not None else None
+        for name in names:
+            if not name.isdigit():
+                continue
+            fd = int(name)
+            with suppress(OSError):
+                st = os.fstat(fd)
+                if (st.st_dev, st.st_ino) in known_ids:
+                    return True
+            if f_getpath is not None and fcntl is not None:
+                with suppress(OSError):
+                    raw = fcntl.fcntl(fd, f_getpath, b"\x00" * 1024)
+                    if path_inside(os.fsdecode(raw.split(b"\x00", 1)[0])):
+                        return True
+        lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else None)
+        if not lsof:
+            return True
+        try:
+            result = subprocess.run(  # nosec B603
+                [lsof, "-nP", "-w", "-F", "pf", "+D", saved_real],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        if result.stdout.strip():
+            return True
+        return result.returncode not in (0, 1) or bool(result.stderr.strip())
+
+    return False
 
 
 def _same_dir_stat(a: os.stat_result, b: os.stat_result) -> bool:
@@ -996,24 +1211,12 @@ def _same_dir_stat(a: os.stat_result, b: os.stat_result) -> bool:
     return getattr(a, "st_birthtime", None) == getattr(b, "st_birthtime", None)
 
 
-def _is_published_checkout(path: Path, published_stat: os.stat_result, published_top_ids: set[tuple[int, int]]) -> bool:
+def _is_published_checkout(path: Path, published_stat: os.stat_result) -> bool:
     try:
         current = os.lstat(path)
     except FileNotFoundError:
         return False
-    if not _same_dir_stat(current, published_stat):
-        return False
-    if not published_top_ids:
-        return True
-    try:
-        with os.scandir(path) as scanned:
-            for entry in scanned:
-                st = entry.stat(follow_symlinks=False)
-                if (st.st_dev, st.st_ino) in published_top_ids:
-                    return True
-    except OSError:
-        return True
-    return False
+    return _same_dir_stat(current, published_stat)
 
 
 def _retain_modified_checkout(name: str, recovery: Path, saved: Path) -> str:
@@ -1039,15 +1242,21 @@ def _rollback_published_checkout(
     dest: Path,
     staged_path: Path,
     name: str,
-    published_stat: os.stat_result,
-    published_top_ids: set[tuple[int, int]],
+    published: _PublishedDir,
+    published_root_meta: tuple[Any, ...] | None,
     published_snapshot: dict[str, tuple[Any, ...]] | None,
 ) -> str | None:
+    pre_rename_root_meta: tuple[Any, ...] | None = None
     with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
-        if not _is_published_checkout(dest, published_stat, published_top_ids):
-            if os.path.lexists(dest):
-                _log_replaced_checkout(name)
+        try:
+            current = os.lstat(dest)
+        except FileNotFoundError:
             return None
+        if not _same_dir_stat(current, published.stat):
+            _log_replaced_checkout(name)
+            return None
+        with suppress(OSError):
+            pre_rename_root_meta = _root_meta_from(current, _xattrs(dest))
         recovery = Path(tempfile.mkdtemp(prefix=RECOVERY_PREFIX, dir=dest.parent))
         saved = recovery / "original"
         try:
@@ -1060,7 +1269,7 @@ def _rollback_published_checkout(
             with suppress(OSError):
                 recovery.rmdir()
             raise
-        if not _is_published_checkout(saved, published_stat, published_top_ids):
+        if not _is_published_checkout(saved, published.stat):
             if not os.path.lexists(dest):
                 with suppress(OSError):
                     saved.rename(dest)
@@ -1069,19 +1278,28 @@ def _rollback_published_checkout(
                     _log_replaced_checkout(name)
                     return None
             return _retain_modified_checkout(name, recovery, saved)
-        unchanged = False
-        if published_snapshot is not None:
-            with suppress(OSError):
-                unchanged = _snapshot_tree(saved) == published_snapshot
-        if unchanged:
-            try:
-                saved.rename(staged_path)
-            except OSError:
-                return _retain_modified_checkout(name, recovery, saved)
-            with suppress(OSError):
-                recovery.rmdir()
-            return None
-        return _retain_modified_checkout(name, recovery, saved)
+
+    unchanged = False
+    if published.exact_ctime and published_root_meta is not None and published_snapshot is not None:
+        with suppress(OSError):
+            saved_stat = os.lstat(saved)
+            post_rename_meta = _root_meta_without_ctime(saved, saved_stat)
+            expected_post_meta = (*published_root_meta[:4], published_root_meta[5])
+            if pre_rename_root_meta == published_root_meta and post_rename_meta == expected_post_meta:
+                published_ids = {(published.stat.st_dev, published.stat.st_ino)} | {
+                    (sig[2], sig[3]) for sig in published_snapshot.values()
+                }
+                if not _has_open_handles(saved, published_ids) and _snapshot_tree(saved) == published_snapshot:
+                    unchanged = True
+    if unchanged:
+        try:
+            saved.rename(staged_path)
+        except OSError:
+            return _retain_modified_checkout(name, recovery, saved)
+        with suppress(OSError):
+            recovery.rmdir()
+        return None
+    return _retain_modified_checkout(name, recovery, saved)
 
 
 def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
@@ -1102,15 +1320,19 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
         return lambda: None
     if staged.live_head is None:
         published_snapshot: dict[str, tuple[Any, ...]] | None = None
-        published_top_ids: set[tuple[int, int]] = set()
+        published_root_xattrs: tuple[tuple[bytes, bytes], ...] | None = None
         with suppress(OSError):
-            snapshot = _snapshot_tree(staged.path)
-            published_snapshot = snapshot
-            published_top_ids = {(sig[2], sig[3]) for rel, sig in snapshot.items() if "/" not in rel}
-        if not (published_stat := _publish(staged.path, dest, staged.spec)):
+            published_root_xattrs = _xattrs(staged.path)
+            published_snapshot = _snapshot_tree(staged.path)
+        if not (published := _publish(staged.path, dest, staged.spec)):
             return lambda: None
+        published_root_meta = (
+            _root_meta_from(published.stat, published_root_xattrs)
+            if published.exact_ctime and published_root_xattrs is not None
+            else None
+        )
         return lambda: _rollback_published_checkout(
-            dest, staged.path, name, published_stat, published_top_ids, published_snapshot
+            dest, staged.path, name, published, published_root_meta, published_snapshot
         )
     git = [str(binaries.Git), "-C", str(dest)]
     discard_junk_workdir(dest)

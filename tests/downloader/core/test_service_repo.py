@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -2731,3 +2732,337 @@ def test_recovery_notice_hides_credentials_and_folder_names(tmp_path, monkeypatc
     assert any(expected_name in msg and relative_name in msg for msg in warnings_in(caplog))
     for secret in ("someuser", "madeup", str(base), str(dest1), dest1.name, str(repo1)):
         assert secret not in combined
+
+
+def _set_test_xattr(path: Path, name: str, value: bytes) -> None:
+    setxattr = getattr(os, "setxattr", None)
+    if setxattr is not None:
+        try:
+            setxattr(path, name, value, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in service_repo._XATTR_UNSUPPORTED:
+                pytest.skip(f"filesystem does not support xattrs: {error}")
+            raise
+        return
+    if sys.platform == "darwin":
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.setxattr.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        ]
+        libc.setxattr.restype = ctypes.c_int
+        rc = libc.setxattr(os.fsencode(path), name.encode(), value, len(value), 0, 0x0001)
+        if rc != 0:
+            err = ctypes.get_errno()
+            if err in service_repo._XATTR_UNSUPPORTED:
+                pytest.skip(f"filesystem does not support xattrs: errno={err}")
+            raise OSError(err, os.strerror(err), str(path))
+        return
+    pytest.skip("platform does not support xattr testing")
+
+
+@pytest.mark.parametrize("kind", ["root-chmod", "subdir-utime", "root-xattr", "subdir-xattr"])
+def test_rollback_preserves_directory_metadata_and_xattr_changes(tmp_path, monkeypatch, kind):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+    real_promote = service_repo.promote_staged_repo
+    expected_mtime_ns = 0
+
+    def mutate_and_fail(staged):
+        nonlocal expected_mtime_ns
+        if staged.dest == dest2:
+            if kind == "root-chmod":
+                os.chmod(dest1, 0o700)
+            elif kind == "subdir-utime":
+                sub = dest1 / "ALPHA"
+                st = os.lstat(sub)
+                target_ns = st.st_mtime_ns + 60_000_000_000
+                os.utime(sub, ns=(st.st_atime_ns, target_ns))
+                expected_mtime_ns = os.lstat(sub).st_mtime_ns
+            elif kind == "root-xattr":
+                _set_test_xattr(dest1, "user.downstream_test", b"root-val")
+            else:
+                _set_test_xattr(dest1 / "ALPHA", "user.downstream_test", b"sub-val")
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", mutate_and_fail)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert not dest1.exists() and not dest2.exists()
+    [recovery] = _recovered_dirs(base)
+    saved = recovery / "original"
+    if kind == "root-chmod":
+        assert stat.S_IMODE(os.lstat(saved).st_mode) == 0o700
+    elif kind == "subdir-utime":
+        assert os.lstat(saved / "ALPHA").st_mtime_ns == expected_mtime_ns
+    elif kind == "root-xattr":
+        assert (b"user.downstream_test", b"root-val") in service_repo._xattrs(saved)
+    else:
+        assert (b"user.downstream_test", b"sub-val") in service_repo._xattrs(saved / "ALPHA")
+
+
+def test_rollback_removes_and_preserves_published_dir_when_all_top_level_entries_replaced(tmp_path, monkeypatch):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+    real_promote = service_repo.promote_staged_repo
+
+    def replace_all_entries_and_fail(staged):
+        if staged.dest == dest2:
+            for child in list(dest1.iterdir()):
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            (dest1 / "replacement.txt").write_text("replaced all contents\n")
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", replace_all_entries_and_fail)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert not dest1.exists() and not dest2.exists()
+    [recovery] = _recovered_dirs(base)
+    assert (recovery / "original" / "replacement.txt").read_text() == "replaced all contents\n"
+
+
+@pytest.mark.parametrize("mode", ["buffered-flush-after", "post-rollback-only"])
+def test_rollback_preserves_open_handle_with_buffered_or_post_rollback_writes(tmp_path, monkeypatch, mode):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+    real_promote = service_repo.promote_staged_repo
+    open_handle = None
+    original = ""
+
+    def open_and_fail(staged):
+        nonlocal open_handle, original
+        if staged.dest == dest2:
+            target = dest1 / "ALPHA" / "__init__.py"
+            original = target.read_text()
+            open_handle = target.open("a")
+            if mode == "buffered-flush-after":
+                open_handle.write("# buffered before rollback\n")
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", open_and_fail)
+    try:
+        with pytest.raises(service_repo.PromotionError):
+            staging.promote()
+        staging.cleanup()
+        assert open_handle is not None
+        open_handle.write("# written after rollback\n")
+        open_handle.flush()
+        open_handle.close()
+        open_handle = None
+    finally:
+        if open_handle is not None:
+            open_handle.close()
+
+    assert not dest1.exists() and not dest2.exists()
+    [recovery] = _recovered_dirs(base)
+    saved_file = recovery / "original" / "ALPHA" / "__init__.py"
+    expected_tail = (
+        "# buffered before rollback\n# written after rollback\n"
+        if mode == "buffered-flush-after"
+        else "# written after rollback\n"
+    )
+    assert saved_file.read_text() == original + expected_tail
+
+
+def test_post_rename_lstat_failure_preserves_undo_and_rolls_back(tmp_path, monkeypatch):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+
+    real_lstat = service_repo.os.lstat
+    failed_once = False
+
+    def flaky_lstat(path, *args, **kwargs):
+        nonlocal failed_once
+        result = real_lstat(path, *args, **kwargs)
+        if not failed_once and Path(path) == dest1 and stat.S_ISDIR(result.st_mode):
+            failed_once = True
+            raise OSError(errno.EACCES, "denied", str(path))
+        return result
+
+    real_promote = service_repo.promote_staged_repo
+
+    def promote_and_fail(staged):
+        if staged.dest == dest2:
+            (dest1 / "after_lstat_error.txt").write_text("saved\n")
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo.os, "lstat", flaky_lstat)
+    monkeypatch.setattr(service_repo, "promote_staged_repo", promote_and_fail)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert failed_once
+    assert not dest1.exists() and not dest2.exists()
+    [recovery] = _recovered_dirs(base)
+    assert (recovery / "original" / "after_lstat_error.txt").read_text() == "saved\n"
+
+
+def test_rollback_releases_publish_lock_before_snapshotting_saved_checkout(tmp_path, monkeypatch):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+
+    real_snapshot = service_repo._snapshot_tree
+    lock_free_during_rollback_snapshot = False
+
+    def check_lock_on_rollback_snapshot(root):
+        nonlocal lock_free_during_rollback_snapshot
+        if root.parent.name.startswith(service_repo.RECOVERY_PREFIX):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+
+                def try_lock() -> bool:
+                    with service_repo.exclusive_file_lock(base / service_repo.PUBLISH_LOCK):
+                        return True
+
+                lock_free_during_rollback_snapshot = pool.submit(try_lock).result(timeout=5)
+        return real_snapshot(root)
+
+    real_promote = service_repo.promote_staged_repo
+
+    def fail_second(staged):
+        if staged.dest == dest2:
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "_snapshot_tree", check_lock_on_rollback_snapshot)
+    monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert lock_free_during_rollback_snapshot
+    assert not dest1.exists() and _recovered_dirs(base) == []
+
+
+def test_snapshot_failure_during_promote_fails_safe_to_recovery(tmp_path, monkeypatch):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+
+    def fail_snapshot(_root):
+        raise OSError(errno.EIO, "snapshot failed")
+
+    real_promote = service_repo.promote_staged_repo
+
+    def fail_second(staged):
+        if staged.dest == dest2:
+            (dest1 / "kept.txt").write_text("must survive\n")
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "_snapshot_tree", fail_snapshot)
+    monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert not dest1.exists() and not dest2.exists()
+    [recovery] = _recovered_dirs(base)
+    assert (recovery / "original" / "kept.txt").read_text() == "must survive\n"
+
+
+def test_promote_noop_undo_when_identical_clone_already_live(tmp_path, monkeypatch, caplog):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    caplog.set_level("WARNING")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+
+    service_repo.shallow_clone(spec1, None, dest1)
+    preexisting_stat = os.lstat(dest1)
+    preexisting_head = service_repo.head(dest1)
+
+    real_promote = service_repo.promote_staged_repo
+
+    def fail_second(staged):
+        if staged.dest == dest2:
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert dest1.is_dir()
+    assert os.path.samestat(os.lstat(dest1), preexisting_stat)
+    assert service_repo.head(dest1) == preexisting_head
+    assert _recovered_dirs(base) == []
+    assert warnings_in(caplog) == []
