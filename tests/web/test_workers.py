@@ -1272,6 +1272,8 @@ async def _post_batch_action(web, batch, action):
         "resume-stop-during-shutdown",
         "resume-then-pause-during-shutdown",
         "resume-then-pause-all-during-shutdown",
+        "resume-all-then-pause-during-shutdown",
+        "resume-all-then-pause-all-during-shutdown",
         "stop-before-first-query-returns",
         "frozen-downloader",
         "consumed-stop-signal",
@@ -1339,6 +1341,8 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         "resume-stop-during-shutdown",
         "resume-then-pause-during-shutdown",
         "resume-then-pause-all-during-shutdown",
+        "resume-all-then-pause-during-shutdown",
+        "resume-all-then-pause-all-during-shutdown",
     )
     querying = action in ("stop-before-first-query-returns", "frozen-downloader")
     release_query = threading.Event()
@@ -1501,9 +1505,15 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert coord.is_paused(batch)
             assert not coord.has_worker_or_reservation(batch)
             assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
-        if action in ("resume-then-pause-during-shutdown", "resume-then-pause-all-during-shutdown"):
-            assert asyncio.run(post("resume"))[0] == 200
-            pause_action = "pause-all" if action == "resume-then-pause-all-during-shutdown" else "pause"
+        if action in (
+            "resume-then-pause-during-shutdown",
+            "resume-then-pause-all-during-shutdown",
+            "resume-all-then-pause-during-shutdown",
+            "resume-all-then-pause-all-during-shutdown",
+        ):
+            resume_action = "resume-all" if action.startswith("resume-all") else "resume"
+            assert asyncio.run(post(resume_action))[0] == 200
+            pause_action = "pause-all" if action.endswith("pause-all-during-shutdown") else "pause"
             assert asyncio.run(post(pause_action))[0] == 200
             permit_exit.set()
             thread.join(5)
