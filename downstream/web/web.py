@@ -11618,9 +11618,10 @@ def _saved_quality_show(tvdb: int | str, show: Mapping, config: Mapping) -> Mapp
 def _season_ladder_stamp(ladder: Mapping | None) -> str:
     if not ladder:
         return ""
-    steps = [{k: v for k, v in step.items() if v} for step in ladder["steps"]]
-    effective = {k: v for k, v in ladder.items() if v}
-    effective["steps"] = steps
+    effective = {k: v for k, v in ladder.items() if k != "name" and v}
+    effective["steps"] = [{k: v for k, v in step.items() if v} for step in ladder["steps"]]
+    if rules := ladder.get("_rules"):
+        effective["_rules"] = [{k: v for k, v in rule.items() if k != "name"} for rule in rules]
     return hashlib.sha256(json.dumps(_plain_json(effective), sort_keys=True).encode()).hexdigest()
 
 
