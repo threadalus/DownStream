@@ -100,7 +100,7 @@ def _run_git(
 ) -> subprocess.CompletedProcess[bytes]:
     env = _git_env()
     if "--no-overwrite-ignore" in args:
-        env["LC_ALL"] = "C"  # promotion reads Git's untracked-file diagnostics
+        env["LC_ALL"] = "C"  # promotion reads Git's checkout diagnostics
     if "-C" in args[1:3]:
         dest = Path(args[args.index("-C", 1) + 1])
         try:
@@ -963,6 +963,16 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
                 raise PromotionError(
                     f"DownStream would overwrite {no_credentials(conflict[1])!r}. "
                     "Move or rename it and reload the configuration."
+                ) from None
+            if conflict := re.search(
+                r"^error: Your local changes to the following files would be overwritten by checkout:\n\t(.+)",
+                detail,
+                re.MULTILINE,
+            ):
+                raise PromotionError(
+                    f"DownStream would overwrite local changes to {no_credentials(conflict[1])!r}. "
+                    "Back up your edits and revert the file, or set services_repo_force to true to discard local "
+                    "changes. Then reload the configuration."
                 ) from None
         try:
             restore_head()
