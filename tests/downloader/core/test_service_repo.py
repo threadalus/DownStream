@@ -734,22 +734,16 @@ def test_staged_discovery_leaves_out_live_services_when_git_cannot_list_them(ups
     staging.cleanup()
 
 
-@pytest.mark.parametrize(
-    ("force", "ignored", "refused"),
-    [
-        (False, False, True),
-        (True, False, False),
-        (False, True, False),
-        (True, True, False),
-    ],  # git replaces ignored files
-)
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("ignored", [False, True])
 @pytest.mark.parametrize("replacement", ["package", "file", "link", "init_directory"])
-def test_staged_commit_that_tracks_an_untracked_service_wins(upstream, force, ignored, refused, replacement):
+def test_staged_reload_replaces_an_untracked_service_only_with_force(upstream, force, ignored, replacement):
     from downstream.downloader.core import services
 
     if ignored:
         upstream.commit("BOTH\n", ".gitignore")
     dest = live_clone(upstream)
+    old = service_repo.head(dest)
     init = dest / "BOTH" / "__init__.py"
     init.parent.mkdir()
     init.write_text("class BOTH:\n    ALIASES = ('local',)\n")
@@ -775,10 +769,16 @@ def test_staged_commit_that_tracks_an_untracked_service_wins(upstream, force, ig
     staging.stage([upstream.spec], data_dir=upstream.data, force=force)
     theirs = ["BOTH", "BOTH", "local"] if replacement == "package" else ["both", "upstream", "local"]
     assert resolved(staging.overrides) == theirs
-    if refused:
-        with pytest.raises(service_repo.PromotionError):
+    if not force:
+        with pytest.raises(service_repo.PromotionError) as refused:
             staging.promote()
+        if ignored:
+            assert ("BOTH/__init__.py" if replacement == "package" else "BOTH") in str(refused.value)
+            assert "move or rename" in str(refused.value).lower()
+        assert init.read_text() == "class BOTH:\n    ALIASES = ('local',)\n"
         staging.cleanup()
+        assert service_repo.head(dest) == old
+        assert service_repo.head_of(dest, "refs/remotes/origin/main") == old
         assert resolved() == ["BOTH", "upstream", "BOTH"]  # the live clone is as it was
     else:
         staging.promote()
