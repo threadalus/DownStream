@@ -11238,7 +11238,7 @@ def keep_service_list(
 
     started = found.get("_probe_started", 0)
     multi = sonarr_sync.is_multi_source(show)
-    profile_stamp = profile_fingerprint(show, cfg)
+    profile_stamp = profile_fingerprint(show, cfg, for_listing=True)
     if multi:
         ordered = sources.ordered_sources(show, cfg)
         primary_service = show.get("service") or (ordered[0]["service"] if ordered else "")
@@ -11485,7 +11485,7 @@ def listing_numbering(show: Mapping) -> str:
     )  # season numbers as text, as read back from the file
 
 
-def profile_fingerprint(show: Mapping, config: Mapping) -> str:
+def profile_fingerprint(show: Mapping, config: Mapping, *, for_listing: bool = False) -> str:
     if not any("profile" in lad for lad in config.get("quality_ladders") or ()):
         return ""
     pages = [dict(show), *sources.series_sources(show)]
@@ -11496,7 +11496,10 @@ def profile_fingerprint(show: Mapping, config: Mapping) -> str:
             ladder = sonarr_sync.series_ladder_of(current, dict(config))
             if ladder and "profile" in ladder:
                 source = sonarr_sync.profile_source(current, dict(config))
-                configs[f"{season}/{i}"] = [ladder, source["audio_accept"], source["subs_accept"]]
+                audio, subs = source["audio_accept"], source["subs_accept"]
+                configs[f"{season}/{i}"] = (
+                    [_season_ladder_stamp(ladder), audio or "", subs or ""] if for_listing else [ladder, audio, subs]
+                )
     if not configs:
         return ""
     return hashlib.sha256(json.dumps(_plain_json(configs), sort_keys=True).encode()).hexdigest()
@@ -11506,10 +11509,12 @@ def same_listing(hit: dict | None, show: dict, config: Mapping | None = None) ->
     """A kept listing that is of the service, URL and numbering the series has now."""
     if not hit:
         return False
-    if hit.get("profile_stamp", "") != profile_fingerprint(show, config if config is not None else _read_config_raw()):
+    cfg = config if config is not None else _read_config_raw()
+    stamp = hit.get("profile_stamp", "")
+    if stamp != profile_fingerprint(show, cfg, for_listing=True) and stamp != profile_fingerprint(show, cfg):
         return False
     if sonarr_sync.is_multi_source(show):
-        return hit.get("sources_signature") == _sources_signature(show, config)
+        return hit.get("sources_signature") == _sources_signature(show, cfg)
     if hit.get("sources_signature"):
         return False
     eff_show = sources.materialize_single_source(show)
