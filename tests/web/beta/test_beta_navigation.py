@@ -330,6 +330,23 @@ def test_an_inbox_failure_keeps_settings_and_navigation_counts_until_recovery(do
     expect(languages).to_have_accessible_name("Languages")
 
 
+def test_settings_reports_a_failed_first_inbox_read(downstream, tmp_path, screen):
+    server = downstream(configured(tmp_path))
+    server.log_in(screen)
+    error = "DownStream couldn’t read the inbox. Refresh the page to try again."
+    screen.route(
+        re.compile(r"/api/counts$"),
+        lambda route: route.fulfill(json={"running": 0, "queued": 0, "approvals": [], "inbox_error": error}),
+    )
+    screen.goto(f"{server.url}/#/settings")
+    expect(screen.get_by_text(error)).to_be_visible()
+    languages = screen.get_by_role("navigation", name="Settings sections").get_by_role(
+        "link", name=re.compile("^Languages")
+    )
+    expect(languages).to_have_accessible_name("Languages")
+    expect(screen.locator("[data-bell-trigger]")).to_have_accessible_name("Notifications")
+
+
 def test_the_downloads_waiting_on_a_question_or_an_approval_count(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     server.log_in(screen)

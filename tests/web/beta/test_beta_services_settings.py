@@ -252,6 +252,22 @@ def test_services_reports_a_failed_first_remote_read(downstream, tmp_path, page)
     expect(page.get_by_role("region", name="Apple TV+")).to_be_visible()
 
 
+def test_services_reports_a_failed_first_remote_read_without_known_services(downstream, tmp_path, page):
+    page.route(
+        re.compile(r"/api/status\?auth=1$"),
+        lambda route: route.fulfill(
+            json={"downloader": {"ok": True}, "authentication": {}, "authentication_methods": {}}
+        ),
+    )
+    page.route("**/api/cookies", lambda route: route.fulfill(json={"used": [], "files": {}}))
+    page.route("**/api/service-checks", lambda route: route.fulfill(json={"running": False, "services": {}}))
+    page.route("**/api/busy", lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}))
+    visit(downstream, tmp_path, page, "services")
+    expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
+    expect(page.get_by_role("heading", name="Services", exact=True)).to_be_visible()
+    expect(page.get_by_text("No Services", exact=True)).to_have_count(0)
+
+
 @pytest.mark.parametrize("ended", [False, True])
 def test_a_remote_approval_cannot_replace_a_local_sign_in_result(downstream, tmp_path, page, ended):
     visit(downstream, tmp_path, page, "services")
