@@ -6,6 +6,16 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-23
+
+### Added
+
+- Manual single-episode downloads from the track picker now download the exact video, audio, and subtitle tracks selected instead of matching only by language or profile. (#893)
+
+### Fixed
+
+- Stopped repeating automatic availability checks twice an hour after a service refuses sign-in, while keeping known episodes and qualities and checking again immediately after signing in, clearing cache, or clicking refresh. (#894)
+
 ## [2.3.12] - 2026-12-23
 
 ### Changed
