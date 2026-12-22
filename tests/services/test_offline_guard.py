@@ -662,7 +662,7 @@ def test_offline_provider_fixture_exempts_live_and_slow_markers(monkeypatch: pyt
         )
 
     with pytest.raises(pytest.fail.Exception) as exc_default:
-        gen = fixture_fn(make_request(None))
+        gen = fixture_fn(make_request(None), monkeypatch)
         next(gen)
         try:
             socket.getaddrinfo("provider.invalid", 443)
@@ -673,8 +673,73 @@ def test_offline_provider_fixture_exempts_live_and_slow_markers(monkeypatch: pyt
     assert sentinel_calls == []
 
     for exempt_marker in ("live", "slow"):
-        gen = fixture_fn(make_request(exempt_marker))
+        gen = fixture_fn(make_request(exempt_marker), monkeypatch)
         next(gen)
         assert socket.getaddrinfo("provider.invalid", 443) == []
         assert next(gen, None) is None
     assert sentinel_calls == ["provider.invalid", "provider.invalid"]
+
+
+def test_offline_provider_does_not_leak_guarded_http_send_with_parent_monkeypatch_fixture(tmp_path: Path) -> None:
+    services_dir = Path(__file__).resolve().parent
+    repo_root = services_dir.parents[1]
+    services_conftest = services_dir / "conftest.py"
+
+    # Parent conftest mimics tests/conftest.py::no_update_check instantiating monkeypatch
+    # before child tests/services/conftest.py::_offline_provider sets up.
+    (tmp_path / "conftest.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def parent_uses_monkeypatch(monkeypatch: pytest.MonkeyPatch) -> None:\n"
+        "    monkeypatch.setenv('PARENT_MONKEYPATCH_FIXTURE', '1')\n",
+        encoding="utf-8",
+    )
+    svc_dir = tmp_path / "services"
+    svc_dir.mkdir()
+    (svc_dir / "conftest.py").write_text(
+        "import importlib.util\n"
+        "from pathlib import Path\n"
+        f"_spec = importlib.util.spec_from_file_location('_svc_conftest', Path({str(services_conftest)!r}))\n"
+        "_mod = importlib.util.module_from_spec(_spec)\n"
+        "_spec.loader.exec_module(_mod)\n"
+        "_offline_provider = _mod._offline_provider\n"
+        "provider_requests = _mod.provider_requests\n"
+        "pytest_runtest_makereport = _mod.pytest_runtest_makereport\n",
+        encoding="utf-8",
+    )
+    (svc_dir / "test_a_uses_provider_requests.py").write_text(
+        "def test_uses_provider_requests(provider_requests: list[str]) -> None:\n    assert provider_requests == []\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_b_after_services.py").write_text(
+        "from requests.adapters import HTTPAdapter\n\n"
+        "def test_http_adapter_send_is_unpatched() -> None:\n"
+        "    assert HTTPAdapter.send.__name__ == 'send'\n"
+        "    assert HTTPAdapter.send.__qualname__ == 'HTTPAdapter.send'\n",
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(repo_root), str(services_dir)])
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-o",
+            "addopts=",
+            f"--confcutdir={tmp_path}",
+            "-p",
+            "no:cacheprovider",
+            str(svc_dir / "test_a_uses_provider_requests.py"),
+            str(tmp_path / "test_b_after_services.py"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "2 passed" in run.stdout

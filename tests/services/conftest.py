@@ -51,13 +51,16 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[object]) 
 
 
 @pytest.fixture(autouse=True)
-def _offline_provider(request: pytest.FixtureRequest) -> Iterator[None]:
+def _offline_provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Fail any provider unit test that attempts external network access, even if caught."""
     if request.node.get_closest_marker("live") or request.node.get_closest_marker("slow"):
         yield
         return
     request.node._offline_guard_failed = False
-    with offline_provider(already_failed=lambda: bool(getattr(request.node, "_offline_guard_failed", False))):
+    with offline_provider(
+        already_failed=lambda: bool(getattr(request.node, "_offline_guard_failed", False)),
+        monkeypatch=monkeypatch,
+    ):
         yield
 
 

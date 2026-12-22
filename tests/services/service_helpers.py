@@ -262,13 +262,18 @@ class _OfflineGuardBlockedError(AssertionError):
 
 
 @contextmanager
-def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Iterator[None]:
+def offline_provider(
+    *,
+    already_failed: Callable[[], bool] | None = None,
+    monkeypatch: pytest.MonkeyPatch | None = None,
+) -> Iterator[None]:
     """Block and record external network access across sockets, proxied requests, and rnet.
 
     Loopback addresses (127.0.0.0/8, ::1, localhost) and Unix sockets stay allowed.
     Any blocked attempt raises ``AssertionError`` before DNS or transport runs and fails
     the test on context exit even if application code caught or wrapped the error.
     """
+    active = True
     lock = threading.Lock()
     attempts: list[str] = []
     client_states: dict[int, tuple[object, dict[str, Any]]] = {}
@@ -375,26 +380,36 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
     orig_http_send = HTTPAdapter.send
 
     def guarded_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if not active:
+            return orig_getaddrinfo(host, port, *args, **kwargs)
         if host is not None and host != "" and not _is_loopback_host(host):
             block(f"offline provider test blocked socket.getaddrinfo for {_safe_host(host)}")
         return orig_getaddrinfo(host, port, *args, **kwargs)
 
     def guarded_gethostbyname(hostname: str) -> str:
+        if not active:
+            return orig_gethostbyname(hostname)
         if not _is_loopback_host(hostname):
             block(f"offline provider test blocked socket.gethostbyname for {_safe_host(hostname)}")
         return orig_gethostbyname(hostname)
 
     def guarded_gethostbyname_ex(hostname: str) -> Any:
+        if not active:
+            return orig_gethostbyname_ex(hostname)
         if not _is_loopback_host(hostname):
             block(f"offline provider test blocked socket.gethostbyname_ex for {_safe_host(hostname)}")
         return orig_gethostbyname_ex(hostname)
 
     def guarded_gethostbyaddr(ip_address: str) -> Any:
+        if not active:
+            return orig_gethostbyaddr(ip_address)
         if not _is_loopback_host(ip_address):
             block(f"offline provider test blocked socket.gethostbyaddr for {_safe_host(ip_address)}")
         return ("localhost", [], [ip_address])
 
     def guarded_getnameinfo(sockaddr: Any, flags: int) -> tuple[str, str]:
+        if not active:
+            return orig_getnameinfo(sockaddr, flags)
         if flags & socket.NI_NUMERICHOST:
             return orig_getnameinfo(sockaddr, flags)
         host = sockaddr[0] if isinstance(sockaddr, tuple) and sockaddr else None
@@ -422,23 +437,34 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
             block(f"offline provider test blocked {op} to {_safe_host(host)}")
 
     def guarded_connect(self: socket.socket, address: Any) -> Any:
+        if not active:
+            return orig_connect(self, address)
         check_inet_addr(self, address, "socket.connect")
         return orig_connect(self, address)
 
     def guarded_connect_ex(self: socket.socket, address: Any) -> int:
+        if not active:
+            return orig_connect_ex(self, address)
         check_inet_addr(self, address, "socket.connect_ex")
         return orig_connect_ex(self, address)
 
     def guarded_sendto(self: socket.socket, data: Any, *args: Any) -> int:
+        if not active:
+            return orig_sendto(self, data, *args)
         if args:
             check_inet_addr(self, args[-1], "socket.sendto")
         return orig_sendto(self, data, *args)
 
     def guarded_send(self: socket.socket, data: Any, *args: Any) -> int:
+        if not active:
+            return orig_send(self, data, *args)
         check_connected_peer(self, "socket.send")
         return orig_send(self, data, *args)
 
     def guarded_sendall(self: socket.socket, data: Any, *args: Any) -> None:
+        if not active:
+            orig_sendall(self, data, *args)
+            return
         check_connected_peer(self, "socket.sendall")
         orig_sendall(self, data, *args)
 
@@ -449,26 +475,37 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
         flags: int = 0,
         address: Any = None,
     ) -> int:
+        assert orig_sendmsg is not None
+        if not active:
+            return orig_sendmsg(self, buffers, ancdata, flags, address)
         if address is not None:
             check_inet_addr(self, address, "socket.sendmsg")
         else:
             check_connected_peer(self, "socket.sendmsg")
-        assert orig_sendmsg is not None
         return orig_sendmsg(self, buffers, ancdata, flags, address)
 
     def guarded_sendfile(self: socket.socket, file: Any, offset: int = 0, count: int | None = None) -> int:
+        if not active:
+            return orig_sendfile(self, file, offset, count)
         check_connected_peer(self, "socket.sendfile")
         return orig_sendfile(self, file, offset, count)
 
     def guarded_ssl_send(self: ssl.SSLSocket, data: Any, *args: Any) -> int:
+        if not active:
+            return orig_ssl_send(self, data, *args)
         check_connected_peer(self, "ssl.send")
         return orig_ssl_send(self, data, *args)
 
     def guarded_ssl_sendall(self: ssl.SSLSocket, data: Any, *args: Any) -> None:
+        if not active:
+            orig_ssl_sendall(self, data, *args)
+            return
         check_connected_peer(self, "ssl.sendall")
         orig_ssl_sendall(self, data, *args)
 
     def guarded_ssl_write(self: ssl.SSLSocket, data: Any) -> int:
+        if not active:
+            return orig_ssl_write(self, data)
         check_connected_peer(self, "ssl.write")
         return orig_ssl_write(self, data)
 
@@ -481,6 +518,10 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
         cert: Any = None,
         proxies: Any = None,
     ) -> requests.Response:
+        if not active:
+            return orig_http_send(
+                self, request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies
+            )
         if proxies:
             proxy_url = select_proxy(request.url or "", proxies)
             if proxy_url:
@@ -498,8 +539,9 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
     def wrap_proxy(orig: Any) -> Any:
         def wrapped(url: str, *args: Any, **kwargs: Any) -> Any:
             proxy = orig(url, *args, **kwargs)
-            with lock:
-                proxy_urls[id(proxy)] = (proxy, url)
+            if active:
+                with lock:
+                    proxy_urls[id(proxy)] = (proxy, url)
             return proxy
 
         return staticmethod(wrapped)
@@ -519,14 +561,12 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
             state.update(tracked)
             client_states[id(client)] = (client, state)
 
-    orig_bc_had_init = "__init__" in rnet.BlockingClient.__dict__
     orig_bc_init = rnet.BlockingClient.__init__
     orig_bc_update = rnet.BlockingClient.update
     orig_bc_request = rnet.BlockingClient.request
     orig_bc_websocket = rnet.BlockingClient.websocket
     orig_bc_verbs = {name: getattr(rnet.BlockingClient, name) for name in _RNET_METHODS}
 
-    orig_c_had_init = "__init__" in rnet.Client.__dict__
     orig_c_init = rnet.Client.__init__
     orig_c_update = rnet.Client.update
     orig_c_request = rnet.Client.request
@@ -539,7 +579,8 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
 
     def make_client_init(orig_init: Any) -> Any:
         def wrapped(self: Any, *args: Any, **kwargs: Any) -> None:
-            record_client_state(self, kwargs)
+            if active:
+                record_client_state(self, kwargs)
             if orig_init is object.__init__:
                 orig_init(self)
             else:
@@ -549,12 +590,15 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
 
     def make_client_update(orig_update: Any) -> Any:
         def wrapped(self: Any, **kwargs: Any) -> Any:
-            record_client_state(self, kwargs)
+            if active:
+                record_client_state(self, kwargs)
             return orig_update(self, **kwargs)
 
         return wrapped
 
     def guarded_bc_request(self: Any, method: Any, url: str, **kwargs: Any) -> Any:
+        if not active:
+            return orig_bc_request(self, method, url, **kwargs)
         method_name = _rnet_method_name(method)
         state = get_client_state(self)
         check_rnet_proxies(url, method_name, state, kwargs)
@@ -595,13 +639,19 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
             hops += 1
 
     def guarded_bc_websocket(self: Any, url: str, **kwargs: Any) -> Any:
+        if not active:
+            return orig_bc_websocket(self, url, **kwargs)
         state = get_client_state(self)
         check_rnet_proxies(url, "WEBSOCKET", state, kwargs)
         check_url(url, "rnet WEBSOCKET")
         return orig_bc_websocket(self, url, **kwargs)
 
-    def make_bc_verb(method_enum: Any) -> Any:
+    def make_bc_verb(name: str, method_enum: Any) -> Any:
+        orig_verb = orig_bc_verbs[name]
+
         def wrapped(self: Any, url: str, **kwargs: Any) -> Any:
+            if not active:
+                return orig_verb(self, url, **kwargs)
             return guarded_bc_request(self, method_enum, url, **kwargs)
 
         return wrapped
@@ -648,6 +698,8 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
             hops += 1
 
     def guarded_c_request(self: Any, method: Any, url: str, **kwargs: Any) -> Any:
+        if not active:
+            return orig_c_request(self, method, url, **kwargs)
         method_name = _rnet_method_name(method)
         state = get_client_state(self)
         check_rnet_proxies(url, method_name, state, kwargs)
@@ -668,18 +720,26 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
         )
 
     def guarded_c_websocket(self: Any, url: str, **kwargs: Any) -> Any:
+        if not active:
+            return orig_c_websocket(self, url, **kwargs)
         state = get_client_state(self)
         check_rnet_proxies(url, "WEBSOCKET", state, kwargs)
         check_url(url, "rnet WEBSOCKET")
         return orig_c_websocket(self, url, **kwargs)
 
-    def make_c_verb(method_enum: Any) -> Any:
+    def make_c_verb(name: str, method_enum: Any) -> Any:
+        orig_verb = orig_c_verbs[name]
+
         def wrapped(self: Any, url: str, **kwargs: Any) -> Any:
+            if not active:
+                return orig_verb(self, url, **kwargs)
             return guarded_c_request(self, method_enum, url, **kwargs)
 
         return wrapped
 
     def guarded_mod_request(method: Any, url: str, **kwargs: Any) -> Any:
+        if not active:
+            return orig_mod_request(method, url, **kwargs)
         method_name = _rnet_method_name(method)
         check_rnet_proxies(url, method_name, {}, kwargs)
         check_url(url, f"rnet {method_name}")
@@ -699,112 +759,75 @@ def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Ite
         )
 
     def guarded_mod_websocket(url: str, **kwargs: Any) -> Any:
+        if not active:
+            return orig_mod_websocket(url, **kwargs)
         check_rnet_proxies(url, "WEBSOCKET", {}, kwargs)
         check_url(url, "rnet WEBSOCKET")
         return orig_mod_websocket(url, **kwargs)
 
-    def make_mod_verb(method_enum: Any) -> Any:
+    def make_mod_verb(name: str, method_enum: Any) -> Any:
+        orig_verb = orig_mod_verbs[name]
+
         def wrapped(url: str, **kwargs: Any) -> Any:
+            if not active:
+                return orig_verb(url, **kwargs)
             return guarded_mod_request(method_enum, url, **kwargs)
 
         return wrapped
 
-    socket.getaddrinfo = guarded_getaddrinfo  # type: ignore[assignment]
-    socket.gethostbyname = guarded_gethostbyname
-    socket.gethostbyname_ex = guarded_gethostbyname_ex
-    socket.gethostbyaddr = guarded_gethostbyaddr
-    socket.getnameinfo = guarded_getnameinfo
-    socket.socket.connect = guarded_connect  # type: ignore[method-assign]
-    socket.socket.connect_ex = guarded_connect_ex  # type: ignore[method-assign]
-    socket.socket.sendto = guarded_sendto  # type: ignore[method-assign]
-    socket.socket.send = guarded_send  # type: ignore[method-assign]
-    socket.socket.sendall = guarded_sendall  # type: ignore[method-assign]
-    if orig_sendmsg is not None:
-        socket.socket.sendmsg = guarded_sendmsg  # type: ignore[method-assign]
-    socket.socket.sendfile = guarded_sendfile  # type: ignore[method-assign]
-    ssl.SSLSocket.send = guarded_ssl_send  # type: ignore[method-assign]
-    ssl.SSLSocket.sendall = guarded_ssl_sendall  # type: ignore[method-assign]
-    ssl.SSLSocket.write = guarded_ssl_write  # type: ignore[method-assign]
-    HTTPAdapter.send = guarded_http_send  # type: ignore[method-assign]
-
-    rnet.Proxy.all = wrap_proxy(orig_proxy_all)
-    rnet.Proxy.http = wrap_proxy(orig_proxy_http)
-    rnet.Proxy.https = wrap_proxy(orig_proxy_https)
-
-    rnet.BlockingClient.__init__ = make_client_init(orig_bc_init)  # type: ignore[method-assign]
-    rnet.BlockingClient.update = make_client_update(orig_bc_update)  # type: ignore[method-assign]
-    rnet.BlockingClient.request = guarded_bc_request  # type: ignore[method-assign]
-    rnet.BlockingClient.websocket = guarded_bc_websocket  # type: ignore[method-assign]
-    for name, method_enum in _RNET_METHODS.items():
-        setattr(rnet.BlockingClient, name, make_bc_verb(method_enum))
-
-    rnet.Client.__init__ = make_client_init(orig_c_init)  # type: ignore[method-assign]
-    rnet.Client.update = make_client_update(orig_c_update)  # type: ignore[method-assign]
-    rnet.Client.request = guarded_c_request  # type: ignore[method-assign]
-    rnet.Client.websocket = guarded_c_websocket  # type: ignore[method-assign]
-    for name, method_enum in _RNET_METHODS.items():
-        setattr(rnet.Client, name, make_c_verb(method_enum))
-
-    for mod in (rnet, rnet.rnet):
-        mod.request = guarded_mod_request
-        mod.websocket = guarded_mod_websocket
-        for name, method_enum in _RNET_METHODS.items():
-            setattr(mod, name, make_mod_verb(method_enum))
-
+    mp = monkeypatch if monkeypatch is not None else pytest.MonkeyPatch()
     body_exc: BaseException | None = None
     try:
+        mp.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+        mp.setattr(socket, "gethostbyname", guarded_gethostbyname)
+        mp.setattr(socket, "gethostbyname_ex", guarded_gethostbyname_ex)
+        mp.setattr(socket, "gethostbyaddr", guarded_gethostbyaddr)
+        mp.setattr(socket, "getnameinfo", guarded_getnameinfo)
+        mp.setattr(socket.socket, "connect", guarded_connect)
+        mp.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+        mp.setattr(socket.socket, "sendto", guarded_sendto)
+        mp.setattr(socket.socket, "send", guarded_send)
+        mp.setattr(socket.socket, "sendall", guarded_sendall)
+        if orig_sendmsg is not None:
+            mp.setattr(socket.socket, "sendmsg", guarded_sendmsg)
+        mp.setattr(socket.socket, "sendfile", guarded_sendfile)
+        mp.setattr(ssl.SSLSocket, "send", guarded_ssl_send)
+        mp.setattr(ssl.SSLSocket, "sendall", guarded_ssl_sendall)
+        mp.setattr(ssl.SSLSocket, "write", guarded_ssl_write)
+        mp.setattr(HTTPAdapter, "send", guarded_http_send)
+
+        mp.setattr(rnet.Proxy, "all", wrap_proxy(orig_proxy_all))
+        mp.setattr(rnet.Proxy, "http", wrap_proxy(orig_proxy_http))
+        mp.setattr(rnet.Proxy, "https", wrap_proxy(orig_proxy_https))
+
+        mp.setattr(rnet.BlockingClient, "__init__", make_client_init(orig_bc_init))
+        mp.setattr(rnet.BlockingClient, "update", make_client_update(orig_bc_update))
+        mp.setattr(rnet.BlockingClient, "request", guarded_bc_request)
+        mp.setattr(rnet.BlockingClient, "websocket", guarded_bc_websocket)
+        for name, method_enum in _RNET_METHODS.items():
+            mp.setattr(rnet.BlockingClient, name, make_bc_verb(name, method_enum))
+
+        mp.setattr(rnet.Client, "__init__", make_client_init(orig_c_init))
+        mp.setattr(rnet.Client, "update", make_client_update(orig_c_update))
+        mp.setattr(rnet.Client, "request", guarded_c_request)
+        mp.setattr(rnet.Client, "websocket", guarded_c_websocket)
+        for name, method_enum in _RNET_METHODS.items():
+            mp.setattr(rnet.Client, name, make_c_verb(name, method_enum))
+
+        for mod in (rnet, rnet.rnet):
+            mp.setattr(mod, "request", guarded_mod_request)
+            mp.setattr(mod, "websocket", guarded_mod_websocket)
+            for name, method_enum in _RNET_METHODS.items():
+                mp.setattr(mod, name, make_mod_verb(name, method_enum))
+
         yield
     except BaseException as exc:
         body_exc = exc
         raise
     finally:
-        socket.getaddrinfo = orig_getaddrinfo
-        socket.gethostbyname = orig_gethostbyname
-        socket.gethostbyname_ex = orig_gethostbyname_ex
-        socket.gethostbyaddr = orig_gethostbyaddr
-        socket.getnameinfo = orig_getnameinfo
-        socket.socket.connect = orig_connect  # type: ignore[method-assign]
-        socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
-        socket.socket.sendto = orig_sendto  # type: ignore[method-assign]
-        socket.socket.send = orig_send  # type: ignore[method-assign]
-        socket.socket.sendall = orig_sendall  # type: ignore[method-assign]
-        if orig_sendmsg is not None:
-            socket.socket.sendmsg = orig_sendmsg  # type: ignore[method-assign]
-        socket.socket.sendfile = orig_sendfile  # type: ignore[method-assign]
-        ssl.SSLSocket.send = orig_ssl_send  # type: ignore[method-assign]
-        ssl.SSLSocket.sendall = orig_ssl_sendall  # type: ignore[method-assign]
-        ssl.SSLSocket.write = orig_ssl_write  # type: ignore[method-assign]
-        HTTPAdapter.send = orig_http_send  # type: ignore[method-assign]
-
-        rnet.Proxy.all = orig_proxy_all
-        rnet.Proxy.http = orig_proxy_http
-        rnet.Proxy.https = orig_proxy_https
-
-        if orig_bc_had_init:
-            rnet.BlockingClient.__init__ = orig_bc_init  # type: ignore[method-assign]
-        else:
-            delattr(rnet.BlockingClient, "__init__")
-        rnet.BlockingClient.update = orig_bc_update  # type: ignore[method-assign]
-        rnet.BlockingClient.request = orig_bc_request  # type: ignore[method-assign]
-        rnet.BlockingClient.websocket = orig_bc_websocket  # type: ignore[method-assign]
-        for name, orig_fn in orig_bc_verbs.items():
-            setattr(rnet.BlockingClient, name, orig_fn)
-
-        if orig_c_had_init:
-            rnet.Client.__init__ = orig_c_init  # type: ignore[method-assign]
-        else:
-            delattr(rnet.Client, "__init__")
-        rnet.Client.update = orig_c_update  # type: ignore[method-assign]
-        rnet.Client.request = orig_c_request  # type: ignore[method-assign]
-        rnet.Client.websocket = orig_c_websocket  # type: ignore[method-assign]
-        for name, orig_fn in orig_c_verbs.items():
-            setattr(rnet.Client, name, orig_fn)
-
-        for mod in (rnet, rnet.rnet):
-            mod.request = orig_mod_request
-            mod.websocket = orig_mod_websocket
-            for name, orig_fn in orig_mod_verbs.items():
-                setattr(mod, name, orig_fn)
+        active = False
+        if monkeypatch is None:
+            mp.undo()
 
         client_states.clear()
         proxy_urls.clear()
