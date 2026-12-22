@@ -746,6 +746,17 @@ def test_a_page_loaded_before_the_ladder_changed_cannot_replace_the_new_winner(r
     assert app.hourly_pass(1) == []
 
 
+@pytest.mark.parametrize("check", ["hourly_pass", "ask_page"])
+def test_a_ladder_change_during_a_check_leaves_the_season_due(ranked_series, check):
+    app = ranked_series
+    app.sync_lists()
+    app.after_answer = lambda: app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    getattr(app, check)()
+    assert app.seasons() == {}
+    assert app.hourly_pass(1) == BOTH_SOURCES
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+
+
 def test_older_winners_keep_their_week_until_each_is_checked(ranked_series):
     app = ranked_series
     app.hourly_pass()
