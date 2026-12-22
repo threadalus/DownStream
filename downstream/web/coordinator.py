@@ -1618,6 +1618,10 @@ class JobCoordinator:
                     continue
                 if card.get("stop_pending"):
                     self.waiting.pop(card["id"])
+                    for worker in self.batch_jobs.get(card.get("batch"), ()):
+                        if worker.get("closed") and "resume" in worker:
+                            worker["resume_card"] = card
+                            break
                     continue
                 card["paused"] = False
                 card.pop("pause_all", None)
