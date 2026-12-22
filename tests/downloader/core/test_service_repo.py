@@ -743,10 +743,11 @@ def test_staged_reload_replaces_an_untracked_service_only_with_force(upstream, f
     if ignored:
         upstream.commit("BOTH\n", ".gitignore")
     dest = live_clone(upstream)
-    old = service_repo.head(dest)
     init = dest / "BOTH" / "__init__.py"
     init.parent.mkdir()
-    init.write_text("class BOTH:\n    ALIASES = ('local',)\n")
+    local = "class BOTH:\n    ALIASES = ('local',)\n"
+    init.write_text(local)
+    before = clone_state(dest)
     (upstream.repo / ".gitignore").unlink(missing_ok=True)
     if replacement == "package":
         (upstream.repo / "BOTH").mkdir()
@@ -773,18 +774,45 @@ def test_staged_reload_replaces_an_untracked_service_only_with_force(upstream, f
         with pytest.raises(service_repo.PromotionError) as refused:
             staging.promote()
         if ignored:
-            assert ("BOTH/__init__.py" if replacement == "package" else "BOTH") in str(refused.value)
+            assert "BOTH/__init__.py" in str(refused.value)
             assert "move or rename" in str(refused.value).lower()
-        assert init.read_text() == "class BOTH:\n    ALIASES = ('local',)\n"
+            assert clone_state(dest) == before
+        assert init.read_text() == local
         staging.cleanup()
-        assert service_repo.head(dest) == old
-        assert service_repo.head_of(dest, "refs/remotes/origin/main") == old
+        assert init.read_text() == local
         assert resolved() == ["BOTH", "upstream", "BOTH"]  # the live clone is as it was
     else:
         staging.promote()
         staging.commit()
         staging.cleanup()
         assert resolved() == theirs
+
+
+@pytest.mark.parametrize("name", ["local.py", "LOCAL.py"])
+def test_promotion_checks_ignored_files_against_the_validated_commit(upstream, name):
+    upstream.commit("*.py\n*.pyc\n", ".gitignore")
+    dest = live_clone(upstream)
+    staging = service_repo.StagedServiceRepos()
+    (upstream.repo / ".gitignore").unlink()
+    upstream.commit("upstream\n", "EXAMPLE/local.py")
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    [staged] = staging.repos
+    git_out(staged.path, "rm", "EXAMPLE/local.py")
+    local = dest / "EXAMPLE" / name
+    local.write_text("mine\n")
+    if not (dest / "EXAMPLE" / "local.py").exists():
+        staging.cleanup()
+        pytest.skip("on this disk the two names are different files")
+    with pytest.raises(service_repo.PromotionError, match=f"EXAMPLE/{name}"):
+        staging.promote()
+    staging.cleanup()
+    assert local.read_text() == "mine\n"
+
+    local.rename(local.with_suffix(".pyc"))
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    finish_reload(staging)
+    assert local.read_text() == "upstream\n"
+    assert local.with_suffix(".pyc").read_text() == "mine\n"
 
 
 def test_stage_new_spec_then_promote_pins_the_staged_commit(upstream, monkeypatch):
