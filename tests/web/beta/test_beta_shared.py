@@ -163,6 +163,19 @@ def test_saving_a_unit_keeps_every_other_key_and_sends_no_secret(downstream, tmp
     ]
 
 
+def test_settings_lists_only_the_plain_series_service_for_a_quoted_duplicate(downstream, tmp_path, screen):
+    config = configured(tmp_path)
+    config["series"][900001]["service"] = "PLAIN"
+    config["series"]["900001"] = {"service": "QUOTED", "title": "other"}
+    server = downstream(config)
+    server.log_in(screen)
+    screen.goto(f"{server.url}/#/settings/downloads")
+    services = screen.get_by_role("region", name="Service Priority").get_by_label("Add Service")
+    expect(services).to_be_visible()
+    expect(services.locator("option[value=PLAIN]")).to_have_count(1)
+    expect(services.locator("option[value=QUOTED]")).to_have_count(0)
+
+
 def test_a_stale_save_is_refused(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     server.log_in(screen)

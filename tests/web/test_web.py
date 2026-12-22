@@ -12131,7 +12131,7 @@ async def test_settings_keeps_quoted_series_and_their_proxy_until_edited(config_
     page["series"]["123"]["release_time"] = "07:30"
     page["series"]["789"]["release_time"] = "21:00"
     reply = await client.put(
-        "/api/ui/config", json={**page, "changed": ["series:123", "series:789"], "base": page["versions"]}
+        "/api/ui/config", json={**page, "changed": ["series:123", "series:456", "series:789"], "base": page["versions"]}
     )
     assert reply.status == 200, await reply.text()
     assert "canary" not in await reply.text()

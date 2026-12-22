@@ -1821,6 +1821,16 @@ def test_movie_language_settings_accept_ordered_codes_and_exclusions_only(page):
         assert web.check_settings({name: "  "}, {name: "fr"})[name] == ""
 
 
+def test_renaming_a_ladder_changes_only_the_quoted_movies_using_it(page):
+    web, _ = page
+    config = web.read_config()
+    config["quality_ladders"] = [LADDER]
+    config["movies"] = {"603": {"ladder": LADDER["name"]}, "700": {"ladder": "off"}}
+    body = {"quality_ladders": [{**LADDER, "name": "Cinema"}], "rename_ladder": [LADDER["name"], "Cinema"]}
+    saved = web.checked_config(body, config, None)
+    assert saved["movies"] == {603: {"ladder": "Cinema"}, "700": {"ladder": "off"}}
+
+
 def test_a_plain_movie_wins_in_lookups_settings_and_restores(page):
     web, _ = page
     config = web.read_config()
