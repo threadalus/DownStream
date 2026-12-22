@@ -1821,6 +1821,16 @@ def test_movie_language_settings_accept_ordered_codes_and_exclusions_only(page):
         assert web.check_settings({name: "  "}, {name: "fr"})[name] == ""
 
 
+def test_a_plain_movie_wins_in_lookups_settings_and_restores(page):
+    web, _ = page
+    config = web.read_config()
+    plain = {"ladder": "off"}
+    config["movies"] = {603: plain, "603": {"audio": "fr"}}
+    assert web.movies.movie_entries(config) == {603: plain}
+    assert web.public_config(config)["movies"] == {603: plain}
+    assert web.backup_data(web.backup_text(config))["movies"] == {603: plain}
+
+
 @responses.activate
 def test_a_movies_setup_keeps_keys_that_are_no_id_and_merges_the_same_id_written_twice(page):
     web, run = page
@@ -1830,7 +1840,7 @@ def test_a_movies_setup_keeps_keys_that_are_no_id_and_merges_the_same_id_written
     films = f"""movies:
   the-matrix: {{service: RTLP}}
   603: {{service: RTLP, options: {{"--proxy": {json.dumps(PROXY)}}}}}
-  '603': {{service_options: {{profile: kids}}}}
+  '603': {{service: OTHER, service_options: {{profile: kids}}}}
 """  # 603 and '603': one film written twice, by hand
     sync.CONFIG_FILE.write_text(yaml.safe_dump(config, sort_keys=False) + films, encoding="utf-8")
 
