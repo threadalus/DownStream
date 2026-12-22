@@ -815,6 +815,18 @@ def test_a_ladder_change_during_a_check_leaves_the_season_due(ranked_series, che
     assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
 
 
+@pytest.mark.parametrize("check", ["hourly_pass", "ask_page"])
+def test_a_ladder_change_mid_check_keeps_the_other_seasons_winner(ranked_series, check):
+    app = ranked_series
+    app.sync_lists()
+    app.after_answer = lambda: app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "HD only"}))
+    getattr(app, check)()
+    assert app.winners() == {"1": "NF 2160"}
+    assert {"NF S02E01", "STAN S02E01"} <= set(app.hourly_pass(1))
+    assert app.winners() == {"1": "NF 2160", "2": "STAN 1080"}
+    assert app.hourly_pass(2) == []
+
+
 def test_older_winners_keep_their_week_until_each_is_checked(ranked_series):
     app = ranked_series
     app.hourly_pass()
