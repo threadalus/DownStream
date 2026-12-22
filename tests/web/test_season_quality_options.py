@@ -736,6 +736,15 @@ def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
     assert app.hourly_pass(1) == []
 
 
+def test_saving_settings_can_fill_in_empty_step_fields_without_another_check(ranked_series):
+    app = ranked_series
+    app.hourly_pass()
+    config = app.web.read_config()
+    app.web.write_config(app.web.checked_config(app.web.public_config(config), config, None))
+    assert app.hourly_pass(1) == []
+    assert app.winners() == {"1": "NF 2160", "2": "NF 2160"}
+
+
 def test_a_page_loaded_before_the_ladder_changed_cannot_replace_the_new_winner(ranked_series):
     app = ranked_series
     old = app.page_show()
