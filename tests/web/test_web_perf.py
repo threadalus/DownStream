@@ -2204,3 +2204,568 @@ async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_pa
     monkeypatch.setattr(cache, "cached", switch)
     for _ in range(2):
         assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": incomplete}
+
+
+async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream_calls(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    mel = ZoneInfo("Australia/Melbourne")
+    web = _reload_web(tmp_path, monkeypatch)
+    now = datetime(2026, 4, 5, 10, 0, tzinfo=mel).astimezone(timezone.utc)
+    # 2026-04-05 is DST fall-back in Melbourne (03:00 AEDT -> 02:00 AEST, 25-hour local day):
+    # midnight start is 2026-04-04T13:00:00Z, midnight end is 2026-04-05T14:00:00Z.
+    late_aired = (now - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    # 2026-04-04 23:59:00 AEDT = 2026-04-04T12:59:00Z (previous local day)
+    before_midnight = "2026-04-04T12:59:00Z"
+    # 2026-04-05 00:05:00 AEDT = 2026-04-04T13:05:00Z (inside 2026-04-05)
+    just_after_midnight = "2026-04-04T13:05:00Z"
+    # 2026-04-05 23:30:00 AEST = 2026-04-05T13:30:00Z (24.5h after start, still inside 25h DST day)
+    late_in_dst_day = "2026-04-05T13:30:00Z"
+    # 2026-04-06 00:00:00 AEST = 2026-04-05T14:00:00Z (next local day, excluded from 1-day window)
+    next_midnight = "2026-04-05T14:00:00Z"
+
+    series = [
+        {"id": 1, "tvdbId": 900001, "title": "Managed Show", "monitored": True},
+        {"id": 2, "tvdbId": 900002, "title": "Unmanaged Show", "monitored": True},
+        {"id": 3, "tvdbId": 900003, "title": "Broadcast Show", "monitored": True},
+    ]
+    episodes = [
+        # Late missing episode of Managed Show (should appear in /api/schedule)
+        {
+            "id": 101,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 4,
+            "title": "Late Ep",
+            "airDate": "2026-04-03",
+            "airDateUtc": late_aired,
+            "hasFile": False,
+            "monitored": True,
+        },
+        # Managed Show episode just before Melbourne midnight (excluded from 2026-04-05)
+        {
+            "id": 102,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 5,
+            "title": "Before Midnight",
+            "airDate": "2026-04-04",
+            "airDateUtc": before_midnight,
+            "hasFile": False,
+            "monitored": True,
+        },
+        # Managed Show season finale inside DST day (23:30 AEST)
+        {
+            "id": 103,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 6,
+            "title": "Finale Ep",
+            "airDate": "2026-04-05",
+            "airDateUtc": late_in_dst_day,
+            "hasFile": False,
+            "monitored": True,
+            "finaleType": "season",
+        },
+        # Unmanaged Show episode just after Melbourne midnight + one at next midnight
+        {
+            "id": 201,
+            "seriesId": 2,
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "title": "Unmanaged Premiere",
+            "airDate": "2026-04-05",
+            "airDateUtc": just_after_midnight,
+            "hasFile": False,
+            "monitored": True,
+            "finaleType": "series",
+        },
+        {
+            "id": 202,
+            "seriesId": 2,
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Next Day",
+            "airDate": "2026-04-06",
+            "airDateUtc": next_midnight,
+            "hasFile": False,
+            "monitored": True,
+        },
+        # Broadcast Show: Sonarr date is old, custom broadcast schedules S01E01 on 2026-04-05 at 20:30 Melbourne
+        {
+            "id": 301,
+            "seriesId": 3,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Custom Ep 1",
+            "airDate": "2026-01-01",
+            "airDateUtc": "2026-01-01T10:00:00Z",
+            "hasFile": False,
+            "monitored": True,
+        },
+        # Custom Ep 2 scheduled same evening with 30-min gap -> tests ReleasePlan/release_slot without live reads
+        {
+            "id": 302,
+            "seriesId": 3,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Custom Ep 2",
+            "airDate": "2026-01-02",
+            "airDateUtc": "2026-01-02T10:00:00Z",
+            "hasFile": False,
+            "monitored": True,
+        },
+    ]
+    web.write_config(
+        {
+            "settings": {
+                "sonarr_url": "https://first",
+                "sonarr_api_key": "k1",
+                "timezone": "Australia/Melbourne",
+            },
+            "series": {
+                900001: {
+                    "managed": True,
+                    "service": "ATVP",
+                    "title": "managed-show",
+                    "since": "2026-03-01",
+                    "release_time": "21:00",
+                    "release_gap": 15,
+                },
+                900003: {
+                    "managed": True,
+                    "service": "ATVP",
+                    "title": "broadcast-show",
+                    "since": "2026-03-01",
+                    "broadcast": {
+                        "from": "S01E01",
+                        "start": "2026-04-05",
+                        "time": "20:30",
+                        "per_evening": 2,
+                        "gap": 30,
+                    },
+                },
+            },
+        }
+    )
+    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+
+    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
+        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
+        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
+        rows = []
+        for ep in fake._episodes:
+            if include_unmonitored is False and not ep.get("monitored", True):
+                continue
+            air = ep.get("airDateUtc")
+            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
+                rows.append(fake._attach_subresources(ep, include_subresources))
+        return rows
+
+    fake.on_call("calendar", _window_calendar)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    fixed_dt = type(
+        "FixedDateTime",
+        (datetime,),
+        {
+            "now": classmethod(lambda cls, tz=None: now.astimezone(tz) if tz else now.replace(tzinfo=None)),
+        },
+    )
+    monkeypatch.setattr(web, "datetime", fixed_dt)
+    monkeypatch.setattr(web.sonarr_sync, "datetime", fixed_dt)
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh()
+        fake.calls.clear()
+
+        # Warm local snapshot: NEITHER /api/schedule NOR /api/calendar may make any upstream Sonarr call.
+        sch_resp = await web.schedule(SimpleNamespace(query={}, app=app))
+        cal_resp = await web.calendar(SimpleNamespace(query={"start": "2026-04-05", "days": "1"}, app=app))
+        assert fake.calls == [], f"expected zero upstream Sonarr calls, got {fake.calls}"
+
+        sch = json.loads(sch_resp.text)
+        assert [item["episodeId"] for item in sch["missing"]] == [101, 102]
+
+        cal = json.loads(cal_resp.text)
+        by_id = {item["episodeId"]: item for item in cal}
+        # Exact DST day boundaries: 102 (before midnight) & 202 (next midnight) excluded; 103, 201, 301, 302 included.
+        assert set(by_id) == {103, 201, 301, 302}
+        assert by_id[103]["finale"] == "season"
+        assert by_id[103]["managed"] is True
+        assert by_id[201]["managed"] is False
+        assert by_id[201]["finale"] == "series"
+        # Custom broadcast in Melbourne AEST (after 03:00 DST fall-back -> +10:00): 20:30 and 21:00.
+        assert by_id[301]["release"] == "2026-04-05T20:30:00+10:00"
+        assert by_id[302]["release"] == "2026-04-05T21:00:00+10:00"
+
+        # Parity check against live fallback (no shelves/cache attached): identical output for both endpoints.
+        live_sch = json.loads((await web.schedule(SimpleNamespace(query={}, app={}))).text)
+        live_cal = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-04-05", "days": "1"}, app={}))).text
+        )
+        assert sch == live_sch
+        assert cal == live_cal
+
+        # Spring-forward DST check (2026-10-04: 02:00 AEST -> 03:00 AEDT, 23-hour day)
+        # 2026-10-04 00:00 AEST = 2026-10-03T14:00:00Z; 2026-10-05 00:00 AEDT = 2026-10-04T13:00:00Z.
+        # Operational due_releases and calendar_episodes must remain live!
+        fake.calls.clear()
+        web.calendar_episodes(web.series_by_id(web.read_config()), now - timedelta(days=1), now + timedelta(days=1))
+        assert any(call[0] == "calendar" for call in fake.calls)
+        fake.calls.clear()
+        web.due_releases(now)
+        assert any(call[0] == "calendar" for call in fake.calls)
+
+
+async def test_schedule_and_calendar_reflect_background_updates_survive_outage_and_isolate_connections(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    mel = ZoneInfo("Australia/Melbourne")
+    web = _reload_web(tmp_path, monkeypatch)
+    now = datetime(2026, 10, 4, 10, 0, tzinfo=mel).astimezone(timezone.utc)
+    # 2026-10-04 is DST spring-forward in Melbourne (02:00 AEST -> 03:00 AEDT, 23-hour local day):
+    # start = 2026-10-03T14:00:00Z, end = 2026-10-04T13:00:00Z.
+    late_aired = (now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    day1_aired = "2026-10-04T12:30:00Z"  # 2026-10-04 23:30 AEDT (inside 23h DST day)
+    day2_aired = "2026-10-04T13:00:00Z"  # 2026-10-05 00:00 AEDT (next local day)
+
+    series = [
+        {"id": 1, "tvdbId": 900001, "title": "First Show", "monitored": True},
+        {"id": 2, "tvdbId": 900002, "title": "Second Show", "monitored": True},
+    ]
+    episodes = [
+        {
+            "id": 101,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Late One",
+            "airDate": "2026-10-03",
+            "airDateUtc": late_aired,
+            "hasFile": False,
+            "monitored": True,
+        },
+        {
+            "id": 102,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Tonight",
+            "airDate": "2026-10-04",
+            "airDateUtc": day1_aired,
+            "hasFile": False,
+            "monitored": True,
+        },
+        {
+            "id": 201,
+            "seriesId": 2,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Unmanaged Ep",
+            "airDate": "2026-10-04",
+            "airDateUtc": day1_aired,
+            "hasFile": False,
+            "monitored": True,
+        },
+        {
+            "id": 202,
+            "seriesId": 2,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Unmanaged Finale",
+            "airDate": "2026-10-06",
+            "airDateUtc": "2026-10-06T09:00:00Z",
+            "hasFile": False,
+            "monitored": True,
+            "finaleType": "season",
+        },
+    ]
+    web.write_config(
+        {
+            "settings": {
+                "sonarr_url": "https://first",
+                "sonarr_api_key": "k1",
+                "timezone": "Australia/Melbourne",
+            },
+            "series": {
+                900001: {"managed": True, "service": "ATVP", "title": "first-show", "since": "2026-09-01"},
+            },
+        }
+    )
+    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+
+    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
+        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
+        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
+        rows = []
+        for ep in fake._episodes:
+            if include_unmonitored is False and not ep.get("monitored", True):
+                continue
+            air = ep.get("airDateUtc")
+            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
+                rows.append(fake._attach_subresources(ep, include_subresources))
+        return rows
+
+    fake.on_call("calendar", _window_calendar)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    fixed_dt = type(
+        "FixedDateTime",
+        (datetime,),
+        {
+            "now": classmethod(lambda cls, tz=None: now.astimezone(tz) if tz else now.replace(tzinfo=None)),
+        },
+    )
+    monkeypatch.setattr(web, "datetime", fixed_dt)
+    monkeypatch.setattr(web.episode_cache, "datetime", fixed_dt)
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
+        await app[web.episode_cache.CACHE].refresh()
+
+        cal_before = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-04", "days": "1"}, app=app))).text
+        )
+        assert {item["episodeId"] for item in cal_before} == {102, 201}
+        sch_before = json.loads((await web.schedule(SimpleNamespace(query={}, app=app))).text)
+        assert [item["episodeId"] for item in sch_before["missing"]] == [101]
+
+        # Mutate monitoring, file status, and air date in Sonarr without changing series counts.
+        fake._episodes[0]["hasFile"] = True  # ep 101 now has a file
+        fake._episodes[1]["airDateUtc"] = day2_aired  # ep 102 moved across DST midnight to Oct 5
+        fake._episodes[1]["airDate"] = "2026-10-05"
+        fake._episodes[2]["monitored"] = False  # ep 201 unmonitored
+
+        # Next background refresh updates the local snapshot.
+        await app[web.catalogue.SHELVES]["tv"].read(refresh=True)
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
+        await app[web.episode_cache.CACHE].refresh()
+        fake.calls.clear()
+
+        sch_after = json.loads((await web.schedule(SimpleNamespace(query={}, app=app))).text)
+        assert sch_after["missing"] == []
+        cal_day1 = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-04", "days": "1"}, app=app))).text
+        )
+        assert cal_day1 == []
+        cal_day2 = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))).text
+        )
+        assert [item["episodeId"] for item in cal_day2] == [102]
+        assert fake.calls == []
+
+        # Outage: Sonarr fails, last snapshot is still served for both endpoints.
+        err = web.sonarr.SonarrError("Sonarr unreachable")
+        fake.set_error("calendar", err)
+        fake.set_error("series_list", err)
+        fake.set_error("episodes", err)
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
+        await app[web.episode_cache.CACHE].refresh()
+        fake.calls.clear()
+        assert json.loads((await web.schedule(SimpleNamespace(query={}, app=app))).text)["missing"] == []
+        cal_outage = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))).text
+        )
+        assert [item["episodeId"] for item in cal_outage] == [102]
+        assert fake.calls == []
+
+        # Outage after process restart: fresh Shelf and Episodes read SQLite snapshot with zero upstream calls.
+        db = coord.state_db()
+        db.close()
+        restarted_shelf = web.catalogue.Shelf(
+            db,
+            "tv",
+            lambda: web.catalogue.fingerprint(coord.sonarr_target().connection_key),
+            Mock(),
+            app[web.artwork.CACHE],
+        )
+        restarted_app = {
+            web.catalogue.SHELVES: {"tv": restarted_shelf},
+            web.episode_cache.CACHE: web.episode_cache.Episodes(db, fake.episodes),
+        }
+        fake.calls.clear()
+        assert json.loads((await web.schedule(SimpleNamespace(query={}, app=restarted_app))).text)["missing"] == []
+        cal_restarted = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=restarted_app))).text
+        )
+        assert [item["episodeId"] for item in cal_restarted] == [102]
+        assert fake.calls == []
+
+        # Half-backfilled library: unmanaged series absent from episodes.v2 is still served from calendar.v1.
+        cache = app[web.episode_cache.CACHE]
+        unmanaged_key = cache.key(coord.sonarr_target(), 2)
+        db.delete_cache_entry(web.episode_cache.ROWS, unmanaged_key)
+        db.delete_cache_entry(web.episode_cache.INDEX, unmanaged_key)
+        fake.calls.clear()
+        cal_half = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-06", "days": "1"}, app=app))).text
+        )
+        assert [item["episodeId"] for item in cal_half] == [202]
+        assert cal_half[0]["managed"] is False
+        assert cal_half[0]["finale"] == "season"
+        assert fake.calls == []
+
+        # Mid-read Sonarr connection change aborts with 503 and never serves old rows.
+        original_target = coord.sonarr_target
+        switched = web.sonarr.SonarrTarget("https://switched", "k-next")
+        current_target = [original_target()]
+        monkeypatch.setattr(coord, "sonarr_target", lambda: current_target[0])
+        orig_cached = cache.cached_with_saved
+
+        def switch_mid_read(*args):
+            result = orig_cached(*args)
+            current_target[0] = switched
+            return result
+
+        monkeypatch.setattr(cache, "cached_with_saved", switch_mid_read)
+        with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
+            await web.schedule(SimpleNamespace(query={}, app=app))
+        current_target[0] = original_target()
+        with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
+            await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))
+        monkeypatch.setattr(cache, "cached_with_saved", orig_cached)
+        monkeypatch.setattr(coord, "sonarr_target", original_target)
+
+        # Connection change: old rows must NEVER be served (with new Sonarr unreachable -> 502).
+        web.write_config(
+            {
+                "settings": {
+                    "sonarr_url": "https://second",
+                    "sonarr_api_key": "k2",
+                    "timezone": "Australia/Melbourne",
+                },
+                "series": {
+                    900001: {"managed": True, "service": "ATVP", "title": "first-show", "since": "2026-09-01"},
+                },
+            }
+        )
+        with pytest.raises(aiohttp.web.HTTPBadGateway):
+            await web.schedule(SimpleNamespace(query={}, app=app))
+        with pytest.raises(aiohttp.web.HTTPBadGateway):
+            await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))
+
+
+async def test_release_gap_plan_overlays_fresher_calendar_snapshot_without_upstream_calls(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    mel = ZoneInfo("Australia/Melbourne")
+    web = _reload_web(tmp_path, monkeypatch)
+    now = datetime(2026, 10, 4, 10, 0, tzinfo=mel).astimezone(timezone.utc)
+    series = [{"id": 1, "tvdbId": 900010, "title": "Double Bill", "monitored": True}]
+    episodes = [
+        {
+            "id": 400,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Old Outside Window",
+            "airDate": "2026-01-01",
+            "airDateUtc": "2026-01-01T09:00:00Z",
+            "hasFile": True,
+            "monitored": True,
+        },
+        {
+            "id": 401,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "First Tonight",
+            "airDate": "2026-10-04",
+            "airDateUtc": "2026-10-04T09:00:00Z",  # 20:00 AEDT
+            "hasFile": False,
+            "monitored": True,
+        },
+        {
+            "id": 402,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 3,
+            "title": "Moved To Same Evening",
+            "airDate": "2026-10-05",
+            "airDateUtc": "2026-10-05T09:00:00Z",  # initially 20:00 AEDT next day
+            "hasFile": False,
+            "monitored": True,
+        },
+    ]
+    web.write_config(
+        {
+            "settings": {
+                "sonarr_url": "https://first",
+                "sonarr_api_key": "k1",
+                "timezone": "Australia/Melbourne",
+            },
+            "series": {
+                900010: {
+                    "managed": True,
+                    "service": "ATVP",
+                    "title": "double-bill",
+                    "since": "2026-09-01",
+                    "release_time": "21:00",
+                    "release_gap": 30,
+                },
+            },
+        }
+    )
+    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+
+    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
+        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
+        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
+        rows = []
+        for ep in fake._episodes:
+            if include_unmonitored is False and not ep.get("monitored", True):
+                continue
+            air = ep.get("airDateUtc")
+            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
+                rows.append(fake._attach_subresources(ep, include_subresources))
+        return rows
+
+    fake.on_call("calendar", _window_calendar)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    fixed_dt = type(
+        "FixedDateTime",
+        (datetime,),
+        {
+            "now": classmethod(lambda cls, tz=None: now.astimezone(tz) if tz else now.replace(tzinfo=None)),
+        },
+    )
+    monkeypatch.setattr(web, "datetime", fixed_dt)
+    monkeypatch.setattr(web.sonarr_sync, "datetime", fixed_dt)
+    monkeypatch.setattr(web.episode_cache, "datetime", fixed_dt)
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh()
+
+        # Move episode 402 onto 2026-10-04 (same evening as 401) and refresh ONLY calendar.v1,
+        # so calendar.v1 is fresher than episodes.v2.
+        fake._episodes[2]["airDate"] = "2026-10-04"
+        fake._episodes[2]["airDateUtc"] = "2026-10-04T09:30:00Z"  # 20:30 AEDT same evening
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
+        fake.calls.clear()
+
+        cal = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-04", "days": "1"}, app=app))).text
+        )
+        assert fake.calls == []
+        by_id = {item["episodeId"]: item for item in cal}
+        assert by_id[401]["release"] == "2026-10-04T21:00:00+11:00"
+        assert by_id[402]["release"] == "2026-10-04T21:30:00+11:00"
+
+        # Parity check against live fallback.
+        live_cal = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-04", "days": "1"}, app={}))).text
+        )
+        assert cal == live_cal

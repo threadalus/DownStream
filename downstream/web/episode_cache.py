@@ -4,19 +4,78 @@ import asyncio
 import logging
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from weakref import WeakValueDictionary
 
 from aiohttp import web
 
 from .catalogue import SYNC_SECONDS, fingerprint
 
-ROWS = "episodes.v1"
-INDEX = "episode_versions.v1"
+ROWS = "episodes.v2"
+INDEX = "episode_versions.v2"
+CALENDAR = "calendar.v1"
 MAX_AGE = 86400
 GAP_MAX_AGE = 3 * 3600
 BATCH_SIZE = 10
+CALENDAR_PAST_DAYS = 16
+CALENDAR_FUTURE_DAYS = 62
+CALENDAR_CADENCE = SYNC_SECONDS / 2
 LOG = logging.getLogger(__name__)
+
+
+def _iso_ts(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _cal_sig(ep):
+    return (
+        ep.get("seasonNumber"),
+        ep.get("episodeNumber"),
+        ep.get("title"),
+        ep.get("airDate"),
+        _iso_ts(ep.get("airDateUtc")),
+        ep.get("hasFile"),
+        ep.get("episodeFileId"),
+        ep.get("monitored"),
+        ep.get("finaleType"),
+    )
+
+
+def _aired_index(rows):
+    return {ep["id"]: (air_ts, _cal_sig(ep)) for ep in rows if (air_ts := _iso_ts(ep.get("airDateUtc"))) is not None}
+
+
+def _calendar_row(ep):
+    series_id = ep.get("seriesId")
+    if series_id is None and isinstance(ep.get("series"), dict):
+        series_id = ep["series"].get("id")
+    return {
+        **{
+            k: ep.get(k)
+            for k in (
+                "id",
+                "seasonNumber",
+                "episodeNumber",
+                "title",
+                "airDate",
+                "airDateUtc",
+                "hasFile",
+                "episodeFileId",
+                "monitored",
+                "runtime",
+                "finaleType",
+            )
+        },
+        "seriesId": series_id,
+    }
 
 
 def version(series):
@@ -58,7 +117,11 @@ def _valid_rows(rows):
     for ep in rows:
         if not isinstance(ep, dict) or any(type(ep.get(k)) is not int for k in ("id", "seasonNumber", "episodeNumber")):
             return False
+        if ep.get("seriesId") is not None and type(ep["seriesId"]) is not int:
+            return False
         if any(ep.get(k) is not None and not isinstance(ep[k], bool) for k in ("hasFile", "monitored")):
+            return False
+        if any(ep.get(k) is not None and not isinstance(ep[k], str) for k in ("airDate", "finaleType")):
             return False
         file = ep.get("file")
         if file is not None and (
@@ -76,26 +139,57 @@ def _valid_rows(rows):
     return True
 
 
+def _valid_calendar(entry):
+    if not isinstance(entry, dict):
+        return False
+    start = _iso_ts(entry.get("start"))
+    end = _iso_ts(entry.get("end"))
+    saved = entry.get("saved")
+    episodes = entry.get("episodes")
+    if start is None or end is None or start > end:
+        return False
+    if type(saved) not in (float, int) or not (0 <= saved < 10**12):
+        return False
+    if not _valid_rows(episodes):
+        return False
+    return all(type(ep.get("seriesId")) is int for ep in episodes)
+
+
 class Episodes:
-    def __init__(self, db, fetch):
+    def __init__(self, db, fetch, fetch_calendar=None, calendar_past_days=CALENDAR_PAST_DAYS):
         self.db = db
         self.fetch = fetch
+        self.fetch_calendar = fetch_calendar
+        self.calendar_past_days = calendar_past_days
         self.locks = WeakValueDictionary()
         self.library = {}
         self.quality = {}
+        self._aired = {}
         self.requests = deque()
         self.failed = {}
         self.retry_after = 0
         self.priority = set()
+        self.calendar_dirty = set()
+        self._calendar_target = None
+        self._calendar_fetched_at = None
         self.ready = asyncio.Event()
 
     @staticmethod
     def key(target, series_id):
         return fingerprint([target.connection_key, str(series_id)])
 
+    @staticmethod
+    def calendar_key(target):
+        return fingerprint([target.connection_key])
+
     def publish(self, library, *, priority=()):
         self.priority = set(priority)
         self.failed = {key: tick for key, tick in self.failed.items() if key in library}
+        self.calendar_dirty &= library.keys()
+        active_cal = self.calendar_key(next(iter(library.values()))[0]) if library else None
+        if active_cal != self._calendar_target:
+            self._calendar_target = active_cal
+            self._calendar_fetched_at = None
         self.library = library
         self.ready.set()
 
@@ -129,6 +223,8 @@ class Episodes:
         with self.db.write() as conn:
             self.db.upsert_cache_entries_in(conn, ROWS, {key: rows})
             self.db.upsert_cache_entries_in(conn, INDEX, {key: [revision, time.time()]})
+        self._aired[key] = _aired_index(rows)
+        self.calendar_dirty.discard(key)
 
     async def invalidate(self, target, series_id):
         """A monitoring change can leave the next catalogue revision unchanged."""
@@ -146,12 +242,21 @@ class Episodes:
         async with self.locks.setdefault(key, asyncio.Lock()):
             await asyncio.to_thread(mark_stale)
             self.quality.pop(key, None)
+            self._aired.pop(key, None)
 
     def _expired(self, key, saved, now):
         return now - saved >= (GAP_MAX_AGE if key in self.priority else MAX_AGE)
 
-    def cached(self, target, revisions):
-        """Return local (rows, complete) pairs by series ID, omitting unknown lists."""
+    def calendar_snapshot(self, target):
+        try:
+            saved = self.db.get_cache_entry(CALENDAR, self.calendar_key(target))
+        except OSError as exc:
+            LOG.warning("Could not read cached calendar (%s)", type(exc).__name__)
+            return None
+        return saved if _valid_calendar(saved) else None
+
+    def cached_with_saved(self, target, revisions):
+        """Return local (rows, complete, saved) tuples by series ID, omitting unknown lists."""
         if not revisions:
             return {}
         keys = {sid: self.key(target, sid) for sid in revisions}
@@ -175,8 +280,12 @@ class Episodes:
                 previous and revision and ":" in previous and previous.partition(":")[0] == revision.partition(":")[0]
             )
             if current or same_show:
-                result[sid] = (rows[key], current and not self._expired(key, saved, now))
+                result[sid] = (rows[key], current and not self._expired(key, saved, now), saved)
         return result
+
+    def cached(self, target, revisions):
+        """Return local (rows, complete) pairs by series ID, omitting unknown lists."""
+        return {sid: (rows, complete) for sid, (rows, complete, _) in self.cached_with_saved(target, revisions).items()}
 
     async def read(self, target, series_id, *, refresh=False):
         key = self.key(target, series_id)
@@ -196,11 +305,11 @@ class Episodes:
             self.failed.pop(key, None)
             return rows
 
-    async def refresh(self):
+    async def _hydrate_index(self):
         index = await asyncio.to_thread(self.db.get_cache_entries, INDEX)
         index = {key: entry for key, entry in index.items() if _valid_index(entry)}
-        # Rebuild poster summaries from local rows on startup, outside the Library request.
-        cold = [key for key in self.library if key in index and key not in self.quality]
+        # Rebuild poster summaries and calendar diff index from local rows on startup, outside requests.
+        cold = [key for key in self.library if key in index and (key not in self.quality or key not in self._aired)]
         for start in range(0, len(cold), 20):
             keys = cold[start : start + 20]
             batch = await asyncio.to_thread(self.db.get_cache_entries, ROWS, keys)
@@ -208,20 +317,105 @@ class Episodes:
                 rows = batch.get(key)
                 if _valid_rows(rows):
                     self.quality.setdefault(key, (index[key][0], self.disk_heights(rows)))
+                    self._aired[key] = _aired_index(rows)
                 else:
                     index.pop(key)
+        return index
+
+    async def refresh_calendar(self, *, force=False, _index=None):
+        if self.fetch_calendar is None or not self.library:
+            return set()
+        target = next(iter(self.library.values()))[0]
+        cal_key = self.calendar_key(target)
+        tick = time.monotonic()
+        if (
+            not force
+            and self._calendar_target == cal_key
+            and self._calendar_fetched_at is not None
+            and tick - self._calendar_fetched_at < CALENDAR_CADENCE
+        ):
+            return set(self.calendar_dirty)
+        index = _index if _index is not None else await self._hydrate_index()
+        past = self.calendar_past_days() if callable(self.calendar_past_days) else self.calendar_past_days
+        now_utc = datetime.now(timezone.utc)
+        win_start = now_utc - timedelta(days=max(int(past), CALENDAR_PAST_DAYS))
+        win_end = now_utc + timedelta(days=CALENDAR_FUTURE_DAYS)
+        try:
+            raw = await asyncio.to_thread(self.fetch_calendar, target, win_start, win_end)
+        except Exception as exc:
+            self._calendar_target = cal_key
+            self._calendar_fetched_at = time.monotonic()
+            LOG.warning("Keeping cached calendar after %s", type(exc).__name__)
+            return set()
+        self._calendar_target = cal_key
+        self._calendar_fetched_at = time.monotonic()
+        cal_rows = [
+            row
+            for ep in (raw or ())
+            if isinstance(ep, dict) and _valid_rows([row := _calendar_row(ep)]) and type(row.get("seriesId")) is int
+        ]
+        entry = {
+            "start": win_start.isoformat(),
+            "end": win_end.isoformat(),
+            "saved": time.time(),
+            "episodes": cal_rows,
+        }
+        try:
+            await asyncio.to_thread(self.db.set_cache_entry, CALENDAR, cal_key, entry)
+        except OSError as exc:
+            LOG.warning("Could not save cached calendar (%s)", type(exc).__name__)
+
+        by_key = {}
+        for row in cal_rows:
+            key = self.key(target, row["seriesId"])
+            if key in self.library:
+                by_key.setdefault(key, {})[row["id"]] = _cal_sig(row)
+
+        win_start_ts = win_start.timestamp() + 60
+        win_end_ts = win_end.timestamp() - 60
+        dirty = set()
+        for key, incoming in by_key.items():
+            if key not in index:
+                dirty.add(key)
+                continue
+            known = self._aired.get(key)
+            if known is None or any(known.get(eid, (None, None))[1] != sig for eid, sig in incoming.items()):
+                dirty.add(key)
+        for key in self.library:
+            if key in dirty or key not in index:
+                continue
+            known = self._aired.get(key, {})
+            incoming = by_key.get(key, {})
+            if any(win_start_ts <= air_ts <= win_end_ts and eid not in incoming for eid, (air_ts, _) in known.items()):
+                dirty.add(key)
+        self.calendar_dirty |= dirty
+        return dirty
+
+    async def refresh(self, *, _index=None):
+        index = _index if _index is not None else await self._hydrate_index()
         due = []
         now = time.time()
         for key, (_, saved) in index.items():
             if key not in self.library and now - saved > 7 * 86400:
                 self.quality.pop(key, None)
+                self._aired.pop(key, None)
+                self.calendar_dirty.discard(key)
                 await asyncio.to_thread(self.db.delete_cache_entry, ROWS, key)
                 await asyncio.to_thread(self.db.delete_cache_entry, INDEX, key)
+        if self.library:
+            active_cal = self.calendar_key(next(iter(self.library.values()))[0])
+            cal_entries = await asyncio.to_thread(self.db.get_cache_entries, CALENDAR)
+            for key, cal_entry in cal_entries.items():
+                if key != active_cal and (not _valid_calendar(cal_entry) or now - cal_entry["saved"] > 7 * 86400):
+                    await asyncio.to_thread(self.db.delete_cache_entry, CALENDAR, key)
         for key, (_, sid, revision) in self.library.items():
             previous, saved = index.get(key, (None, 0))
             changed = _digest(revision) != _digest(previous)
-            if key not in index or changed or self._expired(key, saved, now):
-                due.append((self.failed.get(key, 0), key not in self.priority, not changed, saved, int(sid), key))
+            dirty = key in self.calendar_dirty
+            if key not in index or changed or dirty or self._expired(key, saved, now):
+                due.append(
+                    (self.failed.get(key, 0), not dirty, key not in self.priority, not changed, saved, int(sid), key)
+                )
 
         failures = 0
         for *_, key in sorted(due)[:BATCH_SIZE]:
@@ -249,7 +443,9 @@ class Episodes:
             await self.ready.wait()
             self.ready.clear()
             try:
-                await self.refresh()
+                index = await self._hydrate_index()
+                await self.refresh_calendar(_index=index)
+                await self.refresh(_index=index)
             except Exception as exc:
                 LOG.warning("Could not refresh episode index (%s)", type(exc).__name__)
 

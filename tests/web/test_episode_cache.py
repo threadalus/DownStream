@@ -233,3 +233,169 @@ async def test_backfill_progress_survives_restart_halfway_through_library(db):
 
     assert len(second_calls) == episode_cache.BATCH_SIZE
     assert set(first_calls).isdisjoint(second_calls)
+
+
+async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_changes(db):
+    from datetime import datetime, timedelta, timezone
+
+    assert episode_cache.ROWS == "episodes.v2"
+    assert episode_cache.INDEX == "episode_versions.v2"
+    target = sonarr.SonarrTarget("https://one", "a")
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    air_initial = (now + timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    air_moved = (now + timedelta(days=4)).isoformat().replace("+00:00", "Z")
+    ep_v2 = {
+        "id": 101,
+        "seriesId": 1,
+        "seasonNumber": 1,
+        "episodeNumber": 6,
+        "title": "Episode 6",
+        "airDate": (now + timedelta(days=2)).date().isoformat(),
+        "airDateUtc": air_initial,
+        "hasFile": False,
+        "episodeFileId": 0,
+        "monitored": True,
+        "runtime": 42,
+        "finaleType": "season",
+    }
+    key = episode_cache.Episodes.key(target, 1)
+    # Stale v1 entry missing finaleType/airDate/seriesId must not be read by v2.
+    db.set_cache_entry("episodes.v1", key, [EPISODE])
+    db.set_cache_entry("episode_versions.v1", key, ["9001:v1", 1000.0])
+
+    current_eps = [ep_v2]
+    cal_eps = [ep_v2]
+    fetch = Mock(side_effect=lambda _target, _sid: [dict(e) for e in current_eps])
+    fetch_cal = Mock(side_effect=lambda _target, _start, _end: [dict(e) for e in cal_eps])
+
+    cache = episode_cache.Episodes(db, fetch, fetch_calendar=fetch_cal)
+    assert cache.cached(target, {1: "9001:v1"}) == {}
+    cache.publish({key: (target, 1, "9001:v1")})
+    await cache.refresh_calendar(force=True)
+    await cache.refresh()
+    assert fetch.call_count == 1
+    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["finaleType"] == "season"
+
+    # Unchanged series version, but airDateUtc/hasFile changed in Sonarr's calendar window.
+    updated = {
+        **ep_v2,
+        "airDateUtc": air_moved,
+        "airDate": (now + timedelta(days=4)).date().isoformat(),
+        "hasFile": True,
+    }
+    current_eps[:] = [updated]
+    cal_eps[:] = [updated]
+    await cache.refresh_calendar(force=True)
+    await cache.refresh()
+    assert fetch.call_count == 2
+    saved_ep = cache.cached(target, {1: "9001:v1"})[1][0][0]
+    assert saved_ep["airDateUtc"] == air_moved
+    assert saved_ep["hasFile"] is True
+
+    # Isolated monitored-only flip (airDateUtc and hasFile unchanged) still marks the series dirty.
+    unmonitored = {**updated, "monitored": False}
+    current_eps[:] = [unmonitored]
+    cal_eps[:] = [unmonitored]
+    await cache.refresh_calendar(force=True)
+    await cache.refresh()
+    assert fetch.call_count == 3
+    saved_ep = cache.cached(target, {1: "9001:v1"})[1][0][0]
+    assert saved_ep["monitored"] is False
+
+    # Non-empty pre-outage calendar snapshot is preserved intact when Sonarr fails.
+    pre_outage_cal = cache.calendar_snapshot(target)
+    assert pre_outage_cal is not None
+    assert len(pre_outage_cal["episodes"]) == 1
+    assert pre_outage_cal["episodes"][0]["id"] == 101
+    fetch_cal.side_effect = sonarr.SonarrError("sonarr down")
+    fetch.side_effect = sonarr.SonarrError("sonarr down")
+    await cache.refresh_calendar(force=True)
+    await cache.refresh()
+    assert cache.calendar_snapshot(target) == pre_outage_cal
+    assert cache.calendar_snapshot(sonarr.SonarrTarget("https://two", "a")) is None
+
+    # Episode pushed outside the calendar window (disappears from calendar) still marks the series dirty.
+    fetch_cal.side_effect = lambda _target, _start, _end: [dict(e) for e in cal_eps]
+    fetch.side_effect = lambda _target, _sid: [dict(e) for e in current_eps]
+    air_far = (now + timedelta(days=90)).isoformat().replace("+00:00", "Z")
+    pushed = {**unmonitored, "airDateUtc": air_far, "airDate": (now + timedelta(days=90)).date().isoformat()}
+    current_eps[:] = [pushed]
+    cal_eps[:] = []
+    await cache.refresh_calendar(force=True)
+    await cache.refresh()
+    assert fetch.call_count == 4
+    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_far
+
+
+async def test_refresh_calendar_respects_cadence_for_success_and_errors(db, monkeypatch):
+    clock = Mock()
+    clock.time.return_value = 1000.0
+    clock.monotonic.return_value = 1000.0
+    monkeypatch.setattr(episode_cache, "time", clock)
+    target = sonarr.SonarrTarget("https://one", "a")
+    fetch_cal = Mock(return_value=[])
+    cache = episode_cache.Episodes(db, Mock(return_value=[]), fetch_calendar=fetch_cal)
+    key = cache.key(target, 1)
+    cache.publish({key: (target, 1, "1:v1")})
+
+    await cache.refresh_calendar()
+    assert fetch_cal.call_count == 1
+    clock.monotonic.return_value += episode_cache.CALENDAR_CADENCE - 1
+    await cache.refresh_calendar()
+    assert fetch_cal.call_count == 1
+
+    # Past cadence: retries, and on SonarrError throttles subsequent non-force calls until cadence elapses again.
+    clock.monotonic.return_value += 1
+    fetch_cal.side_effect = sonarr.SonarrError("sonarr unreachable")
+    await cache.refresh_calendar()
+    assert fetch_cal.call_count == 2
+    clock.monotonic.return_value += episode_cache.CALENDAR_CADENCE - 1
+    await cache.refresh_calendar()
+    assert fetch_cal.call_count == 2
+    clock.monotonic.return_value += 1
+    await cache.refresh_calendar()
+    assert fetch_cal.call_count == 3
+
+
+async def test_sync_cycle_hydrates_index_once_and_prunes_stale_orphans(db, monkeypatch):
+    import asyncio
+
+    target = sonarr.SonarrTarget("https://one", "a")
+    orphan_key = episode_cache.Episodes.key(target, 99)
+    db.set_cache_entry(episode_cache.ROWS, orphan_key, [EPISODE])
+    db.set_cache_entry(episode_cache.INDEX, orphan_key, ["99:v1", 1.0])
+
+    index_reads = 0
+    real_get_entries = db.get_cache_entries
+
+    def counting_get_entries(store, keys=None):
+        nonlocal index_reads
+        if store == episode_cache.INDEX:
+            index_reads += 1
+        return real_get_entries(store, keys)
+
+    monkeypatch.setattr(db, "get_cache_entries", counting_get_entries)
+    done = asyncio.Event()
+
+    def fetch_ep(_target, _sid):
+        done.set()
+        return [EPISODE]
+
+    cache = episode_cache.Episodes(db, fetch_ep, fetch_calendar=Mock(return_value=[]))
+    key = cache.key(target, 1)
+    task = asyncio.create_task(cache.sync())
+    try:
+        cache.publish({key: (target, 1, "1:v1")})
+        await asyncio.wait_for(done.wait(), timeout=2.0)
+        # Wait briefly for refresh() to finish saving and returning to ready.wait().
+        await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    assert index_reads == 1
+    assert db.get_cache_entry(episode_cache.INDEX, orphan_key) is None
+    assert db.get_cache_entry(episode_cache.ROWS, orphan_key) is None
