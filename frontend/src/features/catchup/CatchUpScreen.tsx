@@ -424,7 +424,7 @@ export function CatchUpScreen() {
       const missing = new Set(current.items.map((item) => item.episodeId));
       const valid = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
       invalidCount = episodeIds.length - valid.length;
-      if (invalidCount && days === daysRef.current) {
+      if (days === daysRef.current) {
         setItems(current.items);
         setIncomplete(current.incomplete === true);
       }
@@ -525,8 +525,8 @@ export function CatchUpScreen() {
     );
   }
 
-  const showToolbar = offered === null || offered.length > 0 || downloading;
   const eligible = offered ?? [];
+  const showToolbar = eligible.length > 0 || downloading;
   const chosen = eligible.filter((item) => effectiveSelected.has(item.episodeId));
   const selCount = chosen.length;
   const daysLabel = DAYS.find(([v]) => v === days)?.[1] ?? 'All Time';
