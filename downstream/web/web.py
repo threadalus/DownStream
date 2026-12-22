@@ -8904,6 +8904,16 @@ def describe_episode(
     }
 
 
+def _overlay_calendar_rows(base_rows: list[dict], cal_rows: list[dict]) -> list[dict]:
+    if not cal_rows:
+        return base_rows
+    cal_by_id = {ep["id"]: ep for ep in cal_rows}
+    merged = [{**ep, **cal_by_id[ep["id"]]} if ep["id"] in cal_by_id else ep for ep in base_rows]
+    seen = {ep["id"] for ep in base_rows}
+    merged.extend(ep for ep in cal_rows if ep["id"] not in seen)
+    return merged
+
+
 def _local_episode_source(
     snapshot: dict,
     cache: episode_cache.Episodes,
@@ -8930,17 +8940,25 @@ def _local_episode_source(
         )
     if not cal_covers and any(sid not in cached for sid in candidate_sids):
         return None
-    plan_rows = {sid: cached[sid][0] for sid in plan_sids}
     if cal_covers and cal is not None:
         cal_by_sid: dict[str, list[dict]] = {}
         for ep in cal["episodes"]:
             cal_by_sid.setdefault(str(ep["seriesId"]), []).append(ep)
         cal_saved = cal["saved"]
+        plan_rows = {
+            sid: (
+                cached[sid][0]
+                if cached[sid][2] >= cal_saved
+                else _overlay_calendar_rows(cached[sid][0], cal_by_sid.get(sid, []))
+            )
+            for sid in plan_sids
+        }
         candidate_rows = {
             sid: (cached[sid][0] if sid in cached and cached[sid][2] >= cal_saved else cal_by_sid.get(sid, []))
             for sid in candidate_sids
         }
     else:
+        plan_rows = {sid: cached[sid][0] for sid in plan_sids}
         candidate_rows = {sid: cached[sid][0] for sid in candidate_sids}
     return candidate_rows, plan_rows
 

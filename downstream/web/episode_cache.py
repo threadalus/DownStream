@@ -322,7 +322,7 @@ class Episodes:
                     index.pop(key)
         return index
 
-    async def refresh_calendar(self, *, force=False):
+    async def refresh_calendar(self, *, force=False, _index=None):
         if self.fetch_calendar is None or not self.library:
             return set()
         target = next(iter(self.library.values()))[0]
@@ -335,7 +335,7 @@ class Episodes:
             and tick - self._calendar_fetched_at < CALENDAR_CADENCE
         ):
             return set(self.calendar_dirty)
-        index = await self._hydrate_index()
+        index = _index if _index is not None else await self._hydrate_index()
         past = self.calendar_past_days() if callable(self.calendar_past_days) else self.calendar_past_days
         now_utc = datetime.now(timezone.utc)
         win_start = now_utc - timedelta(days=max(int(past), CALENDAR_PAST_DAYS))
@@ -343,6 +343,8 @@ class Episodes:
         try:
             raw = await asyncio.to_thread(self.fetch_calendar, target, win_start, win_end)
         except Exception as exc:
+            self._calendar_target = cal_key
+            self._calendar_fetched_at = time.monotonic()
             LOG.warning("Keeping cached calendar after %s", type(exc).__name__)
             return set()
         self._calendar_target = cal_key
@@ -389,8 +391,8 @@ class Episodes:
         self.calendar_dirty |= dirty
         return dirty
 
-    async def refresh(self):
-        index = await self._hydrate_index()
+    async def refresh(self, *, _index=None):
+        index = _index if _index is not None else await self._hydrate_index()
         due = []
         now = time.time()
         for key, (_, saved) in index.items():
@@ -441,8 +443,9 @@ class Episodes:
             await self.ready.wait()
             self.ready.clear()
             try:
-                await self.refresh_calendar()
-                await self.refresh()
+                index = await self._hydrate_index()
+                await self.refresh_calendar(_index=index)
+                await self.refresh(_index=index)
             except Exception as exc:
                 LOG.warning("Could not refresh episode index (%s)", type(exc).__name__)
 
