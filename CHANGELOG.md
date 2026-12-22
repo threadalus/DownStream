@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.5] - 2026-12-22
+
+### Fixed
+
+- Fixed Season Plan so a series or season set to Off kept the best available copy without getting a score from the default profile. (#851)
+- Fixed service refreshes that kept old code after you changed a tag or its maintainer moved it, and corrected false success messages. (#848)
+
 ## [2.3.4] - 2026-12-22
 
 ### Fixed
