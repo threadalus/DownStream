@@ -308,6 +308,32 @@ def test_search_returns_nothing_when_the_index_has_no_items(payload: dict[str, o
     assert list(service.search()) == []
 
 
+@pytest.mark.parametrize("query", ["", "   ", "X", "F1", "  ER  "])
+def test_search_skips_queries_shorter_than_sbs_minimum(query: str) -> None:
+    service = make_service(search_payload(), title_kind="query", title_id=query)
+
+    assert list(service.search()) == []
+    assert service.session.calls == []
+
+
+@pytest.mark.parametrize(
+    ("raw_query", "expected_query"),
+    [
+        (
+            "Winnie-the-Pooh: Blood and Honey - The Lost Years",
+            "Winnie the Pooh Blood and Honey - The Lost Years",
+        ),
+        ("Supercalifragilisticexpialidocious", "Supercalifragil"),
+    ],
+)
+def test_search_normalizes_words_exceeding_sbs_word_limit(raw_query: str, expected_query: str) -> None:
+    service = make_service(search_payload(), title_kind="query", title_id=raw_query)
+
+    assert list(service.search()) == []
+    assert len(service.session.calls) == 1
+    assert service.session.calls[0][1]["params"] == {"q": expected_query}
+
+
 @pytest.mark.parametrize(
     ("payload", "match"),
     [

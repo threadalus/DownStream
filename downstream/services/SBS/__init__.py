@@ -383,9 +383,27 @@ class SBS(Service):
         for cookie in parsed:
             self.session.cookies.set_cookie(cookie)
 
+    @staticmethod
+    def _search_query(raw: str) -> str | None:
+        # SBS's content-search API rejects queries shorter than 3 chars and any whitespace-delimited
+        # word longer than 15 chars with HTTP 400.
+        tokens: list[str] = []
+        for word in raw.split():
+            if len(word) <= 15:
+                tokens.append(word)
+            else:
+                for part in re.split(r"[\W_]+", word):
+                    if part:
+                        tokens.append(part[:15])
+        query = " ".join(tokens).strip()
+        return query if len(query) >= 3 else None
+
     def search(self) -> Generator[SearchResult, None, None]:
         # DownStream's "Find it on SBS" button: the SBS On Demand web app's own content-search
         # index (its public x-api-key ships in the site's JS, so no login is needed).
+        query = self._search_query(self.title_id)
+        if query is None:
+            return
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
         search_url = require_string(endpoints.get("search"), "search endpoint")
         api_key = require_string(self.config.get("search_api_key"), "search API key")
@@ -393,7 +411,7 @@ class SBS(Service):
         seen_cursors: set[str] = set()
         cursor: str | None = None
         for _ in range(self.MAX_SEARCH_PAGES):
-            params = {"q": self.title_id}
+            params = {"q": query}
             if cursor is not None:
                 params["cursor"] = cursor
             response = self.session.get(

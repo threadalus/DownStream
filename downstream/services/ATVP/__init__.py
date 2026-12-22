@@ -23,6 +23,7 @@ from downstream.downloader.core.constants import AnyTrack
 from downstream.downloader.core.authentication import AuthenticationObservation, AuthenticationState
 from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.manifests import HLS
+from downstream.downloader.core.remote_protocol import APIErrorCode, coded
 from downstream.downloader.core.search_result import SearchResult
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.title_source import CacheIdentity
@@ -824,10 +825,19 @@ class ATVP(Service):
         playable = next((p for p in playables if self._matches_catalog(p)), None)
         if playable is None:
             if getattr(self, "catalog", None):
-                raise RuntimeError("Apple TV+ title is unavailable in the selected catalog")
+                raise coded(
+                    RuntimeError("Apple TV+ title is unavailable in the selected catalog"),
+                    APIErrorCode.NOT_ENTITLED,
+                )
             if any(p.get("isEntitledToPlay") is True for p in playables):
-                raise RuntimeError("Apple TV+ title is only available through a linked third-party app")
-            raise RuntimeError("Apple TV+ account is not entitled to play this title")
+                raise coded(
+                    RuntimeError("Apple TV+ title is only available through a linked third-party app"),
+                    APIErrorCode.NOT_ENTITLED,
+                )
+            raise coded(
+                RuntimeError("Apple TV+ account is not entitled to play this title"),
+                APIErrorCode.NOT_ENTITLED,
+            )
         self.observe_authentication(AuthenticationObservation(AuthenticationState.AUTHENTICATED, method="cookies"))
 
         if playable.get("isItunes") is True or not self._has_hls_assets(playable):
@@ -886,7 +896,10 @@ class ATVP(Service):
             if isinstance(offer, dict) and offer.get("kind") == "redownload"
         ]
         if not offers:
-            raise RuntimeError("Apple TV+ returned no redownload offer for this iTunes title")
+            raise coded(
+                RuntimeError("Apple TV+ returned no redownload offer for this iTunes title"),
+                APIErrorCode.NOT_ENTITLED,
+            )
         offer = next((o for o in offers if o.get("variant") == "HD"), offers[0])
         manifest_url = self.https_url(offer.get("hlsUrl"), "HLS manifest")
         adam_id = media.get("id") or playable.get("externalId")

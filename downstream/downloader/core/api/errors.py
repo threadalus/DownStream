@@ -77,6 +77,7 @@ class EngineError(Exception):
             APIErrorCode.CLIENT_OUTDATED: 426,
             APIErrorCode.SERVER_CDM_CAPPED: 403,
             APIErrorCode.GEOFENCE: 403,
+            APIErrorCode.NOT_ENTITLED: 403,
             APIErrorCode.NOT_FOUND: 404,
             APIErrorCode.NO_CONTENT: 404,
             APIErrorCode.JOB_NOT_FOUND: 404,
@@ -168,6 +169,7 @@ def build_error_response(
 
 CATEGORIES: dict[APIErrorCode, tuple[str, str]] = {
     APIErrorCode.GEOFENCE: ("Content not available in your region", "geofence_restriction"),
+    APIErrorCode.NOT_ENTITLED: ("", "not_entitled"),
     APIErrorCode.INVALID_PROXY: ("The proxy for this session failed", "proxy_error"),
     APIErrorCode.AUTH_FAILED: ("Authentication failed", "authentication_error"),
     APIErrorCode.NETWORK_ERROR: ("Network error occurred", "network_connectivity"),
@@ -212,7 +214,16 @@ def keyword_code(exc_str: str, root: BaseException) -> APIErrorCode:
     exc_type = type(root).__name__
     if any(
         keyword in exc_str
-        for keyword in ["geofence", "geoblock", "geo-block", "geolocation", "region", "not available in", "territory"]
+        for keyword in [
+            "geofence",
+            "geoblock",
+            "geo-block",
+            "geolocation",
+            "geographic restriction",
+            "region",
+            "not available in",
+            "territory",
+        ]
     ):
         return APIErrorCode.GEOFENCE
     if "proxy" in str(root).lower():

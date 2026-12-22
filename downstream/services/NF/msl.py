@@ -20,6 +20,7 @@ from Cryptodome.Util.Padding import pad, unpad
 from pywidevine.pssh import PSSH
 import requests
 
+from downstream.downloader.core.remote_protocol import APIErrorCode, coded
 from downstream.services._common.payloads import JsonObject, PayloadValidator
 
 
@@ -419,6 +420,16 @@ class MslClient:
         body = require_object(json.loads(b"".join(chunks).decode()), "response body")
         error = body.get("error")
         if error is not None:
+            if isinstance(error, dict) and (
+                error.get("code") == "TITLE_OUT_OF_WINDOW" or str(error.get("bladeRunnerCode") or "") == "410"
+            ):
+                display = error.get("errorDisplayMessage")
+                detail = (
+                    display.strip()
+                    if isinstance(display, str) and display.strip()
+                    else "This title is not available to watch right now"
+                )
+                raise coded(ValueError(f"Netflix title unavailable: {detail}"), APIErrorCode.NOT_ENTITLED)
             raise ValueError(f"Netflix MSL request failed: {error}")
         raw_common = body.get("common")
         common = raw_common if isinstance(raw_common, dict) else None

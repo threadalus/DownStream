@@ -3789,3 +3789,87 @@ def test_the_upgrade_check_searches_again_for_a_file_changed_without_a_profile(p
     sent = sent_by(movies, monkeypatch)
     replacing(movies, sync, 43)
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("code_name", ["NOT_ENTITLED", "GEOFENCE"])
+def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monkeypatch, code_name):
+    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
+    from downstream.web import recheck
+
+    sync, movies, _, fake, _ = env
+    coord = sync.COORDINATOR
+    on_services(fake, {"NF": [video(1080)]})
+    err_code = APIErrorCode(code_name)
+    monkeypatch.setattr(
+        sync,
+        "list_tracks",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            EngineError(err_code, "Netflix title unavailable: not in window")
+        ),
+    )
+
+    config = {**sync.read_file(), "quality_ladders": []}
+    now = 1800000000
+    report, ok = movies.recheck_movie(
+        MATRIX, coord, ["NF"], recheck.Policy(days=7), now, config=config, entry={}, own={}
+    )
+
+    assert ok is True
+    assert not movies.search_incomplete(report)
+    assert len(report["matches"]) == 1
+    match = report["matches"][0]
+    assert match["ladder_fit"] is False
+    assert match["probe_failed"] is False
+    assert "not in window" in match["track_error"]
+
+    # Subsequent partial recheck skips the completed denial instead of retrying as a failure.
+    assert (
+        movies.recheck_movie(
+            MATRIX, coord, ["NF"], recheck.Policy(days=7), now + 60, config=config, entry={}, own={"search": report}
+        )
+        is None
+    )
+
+
+def test_recheck_retains_legacy_failed_match_without_probe_failed_key(env, monkeypatch):
+    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
+    from downstream.web import recheck
+
+    sync, movies, _, fake, _ = env
+    coord = sync.COORDINATOR
+    on_services(fake, {"AA": [video(1080)], "BB": [video(1080)]})
+    config = {**sync.read_file(), "quality_ladders": []}
+    now = 1800000000
+
+    real_list_tracks = sync.list_tracks
+
+    def fail_aa(show, cfg, request, *args, **kwargs):
+        if request["service"] == "AA":
+            raise EngineError(APIErrorCode.SERVICE_UNAVAILABLE, "502 Bad Gateway")
+        return real_list_tracks(show, cfg, request, *args, **kwargs)
+
+    monkeypatch.setattr(sync, "list_tracks", fail_aa)
+    initial, initial_ok = movies.recheck_movie(
+        MATRIX, coord, ["AA", "BB"], recheck.Policy(days=7), now, config=config, entry={}, own={}
+    )
+    assert initial_ok is False
+    # Strip probe_failed to simulate a report written before probe_failed was persisted.
+    for row in initial["matches"]:
+        row.pop("probe_failed", None)
+
+    # Scoped recheck of BB retains AA's legacy row and must preserve its failed status.
+    report, ok = movies.recheck_movie(
+        MATRIX,
+        coord,
+        ["AA", "BB"],
+        recheck.Policy(days=7, mode="full", services=("BB",)),
+        now + 60,
+        config=config,
+        entry={},
+        own={"search": initial},
+    )
+
+    assert ok is True
+    aa_row = next(row for row in report["matches"] if row["service"] == "AA")
+    assert aa_row["probe_failed"] is True
+    assert movies.search_incomplete(report) is True

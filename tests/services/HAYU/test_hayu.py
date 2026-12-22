@@ -2634,6 +2634,37 @@ def test_get_tracks_raises_the_smil_error_title() -> None:
         service.get_tracks(title)
 
 
+def test_get_tracks_classifies_geographic_restriction_as_geofence() -> None:
+    from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
+
+    service = make_authenticated_service(
+        {
+            (
+                "GET",
+                "https://link.theplatform.eu/s/RDXHfC/media/media-30034472282?auth=mpx-token"
+                "&formats=MPEG-DASH+widevine&format=SMIL&tracking=true&assetTypes=Dash%20Video%20Widevine",
+            ): smil_error_payload("Geographic Restriction"),
+        },
+        title="https://www.hayu.com/show/episode/30034472282",
+        content_type="episode",
+        content_id="30034472282",
+    )
+    title = type(
+        "FakeTitle",
+        (),
+        {
+            "data": {"media_url": "https://link.theplatform.eu/s/RDXHfC/media/media-30034472282"},
+            "language": None,
+        },
+    )()
+
+    with pytest.raises(ValueError, match="Geographic Restriction") as raised:
+        service.get_tracks(title)
+
+    assert getattr(raised.value, "error_code", None) is APIErrorCode.GEOFENCE
+    assert categorize_exception(raised.value).error_code is APIErrorCode.GEOFENCE
+
+
 def test_get_tracks_retries_once_with_cookies_when_paired_playback_is_rejected(tmp_path: Path) -> None:
     session_file = tmp_path / "hayu-session.json"
     paired_state = {"did": "paired-device", "key": "pairing-key"}

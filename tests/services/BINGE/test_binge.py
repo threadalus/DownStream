@@ -1726,6 +1726,25 @@ def test_search_empty_when_no_results() -> None:
     assert list(service.search()) == []
 
 
+@pytest.mark.parametrize("query", ["", "   ", "X", " X "])
+def test_search_skips_queries_shorter_than_binge_minimum(query: str) -> None:
+    session = FakeSession()
+    service = make_service(query, session)
+
+    assert list(service.search()) == []
+    assert session.calls == []
+
+
+def test_search_allows_two_character_query_and_trims_whitespace() -> None:
+    session = FakeSession()
+    session.add("GET", SEARCH_URL, FakeResponse(search_payload()))
+    service = make_service(" IT ", session)
+
+    assert list(service.search()) == []
+    assert len(session.calls) == 1
+    assert session.calls[0][2]["params"]["searchTerm"] == "IT"
+
+
 @pytest.mark.parametrize(
     "payload",
     [{}, {"categories": {}, "metadata": {}}, {"categories": {"all": []}}],

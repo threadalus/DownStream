@@ -425,3 +425,37 @@ def test_msl_client_concurrent_requests_have_consistent_unique_message_ids() -> 
         assert isinstance(common, dict)
         assert isinstance(result, dict)
         assert common["cadToken"] == f"cad-{result['mid']}"
+
+
+def test_msl_title_out_of_window_raises_not_entitled_without_playback_context_id() -> None:
+    from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
+
+    client = MslClient.handshake(FakeMslSession(), "https://netflix.test/manifest", "NFCDIE-03-TEST")
+    error_body = {
+        "error": {
+            "code": "TITLE_OUT_OF_WINDOW",
+            "bladeRunnerCode": "410",
+            "errorDisplayMessage": "This title is not available to watch instantly. Please try another title.",
+            "detail": "manifest/playapi-410: Playback not permitted (token_drm_dns_leak)",
+            "playbackContextId": "E3-abc-drm-dns-xyz",
+        }
+    }
+    payload_envelope = envelope(
+        {
+            "messageid": 1,
+            "data": base64.b64encode(json_bytes(error_body)).decode(),
+            "sequencenumber": 1,
+            "endofmsg": True,
+        },
+        "NFCDIE-03-TEST_7",
+    )
+    payload = json.dumps(
+        {"payload": base64.b64encode(payload_envelope.encode()).decode(), "signature": signature(payload_envelope)}
+    )
+
+    with pytest.raises(ValueError, match="This title is not available to watch instantly") as raised:
+        client.parse_response_with_header(signed_header() + payload)
+
+    assert "playbackContextId" not in str(raised.value)
+    assert "E3-abc-drm-dns-xyz" not in str(raised.value)
+    assert categorize_exception(raised.value).error_code is APIErrorCode.NOT_ENTITLED

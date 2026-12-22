@@ -64,6 +64,7 @@ from downstream.downloader.core.constants import AnyTrack
 from downstream.downloader.core.authentication import AuthenticationFailure
 from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.manifests import DASH
+from downstream.downloader.core.remote_protocol import APIErrorCode, coded
 from downstream.downloader.core.search_result import SearchResult
 from downstream.downloader.core.service import FiltersRejected, Service
 from downstream.downloader.core.session import TimeoutHTTPAdapter
@@ -1270,17 +1271,28 @@ class AMZN(Service):
         if isinstance(label, str) and label.startswith("Subscribe to "):
             brand = label.removeprefix("Subscribe to ").strip()
             service = CHANNEL_SERVICES.get(brand.casefold(), f"{brand}'s own service")
-            raise click.ClickException(
-                f"Amazon did not provide full-title playback: this title is on the {brand} Channel, "
-                f"not included with Prime; use {service}"
+            raise coded(
+                click.ClickException(
+                    f"Amazon did not provide full-title playback: this title is on the {brand} Channel, "
+                    f"not included with Prime; use {service}"
+                ),
+                APIErrorCode.NOT_ENTITLED,
             )
+        entitlement_denial = bool(isinstance(acquisition, dict) and acquisition)
         if isinstance(cues, dict):
+            if cues.get("entitlementType") == "Unentitled":
+                entitlement_denial = True
             focus = cues.get("focusMessage")
-            if isinstance(focus, dict) and isinstance(focus.get("message"), str):
+            if isinstance(focus, dict) and isinstance(focus.get("message"), str) and focus["message"]:
                 message = focus["message"]
+                entitlement_denial = True
             elif isinstance(focus, str) and focus:
                 message = focus
-        raise click.ClickException(f"Amazon did not provide full-title playback: {message}")
+                entitlement_denial = True
+        exc = click.ClickException(f"Amazon did not provide full-title playback: {message}")
+        if entitlement_denial:
+            raise coded(exc, APIErrorCode.NOT_ENTITLED)
+        raise exc
 
     def _streaming_technology(self) -> JsonObject:
         codec = "H264"
