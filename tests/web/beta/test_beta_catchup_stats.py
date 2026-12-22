@@ -111,24 +111,18 @@ def test_catch_up_does_not_call_an_incomplete_snapshot_caught_up(downstream, tmp
     expect(screen.get_by_role("heading", name="Nothing Missing")).to_have_count(0)
 
 
+KNOWN_EPISODE = {
+    "episodeId": 1003,
+    "tvdbId": 900001,
+    "series": "Harbor Lights",
+    "aired": "2026-12-19T07:38:11Z",
+    "sxxeyy": "S01E03",
+    "title": "Episode 3",
+}
+
+
 def test_catch_up_keeps_known_rows_visible_while_snapshot_is_incomplete(downstream, tmp_path, screen):
-    answer(
-        screen,
-        "missing",
-        {
-            "items": [
-                {
-                    "episodeId": 1003,
-                    "tvdbId": 900001,
-                    "series": "Harbor Lights",
-                    "aired": "2026-12-19T07:38:11Z",
-                    "sxxeyy": "S01E03",
-                    "title": "Episode 3",
-                }
-            ],
-            "incomplete": True,
-        },
-    )
+    answer(screen, "missing", {"items": [KNOWN_EPISODE], "incomplete": True})
     opened(downstream, tmp_path, screen, "#/downloads/catchup", configured(tmp_path))
 
     expect(tick(screen, "Harbor Lights Episode 3")).to_be_visible()
@@ -136,6 +130,19 @@ def test_catch_up_keeps_known_rows_visible_while_snapshot_is_incomplete(downstre
         on_screen(screen, "DownStream is still checking episodes from Sonarr. This list will update automatically.")
     ).to_be_visible()
     expect(screen.get_by_role("heading", name="Still Checking")).to_have_count(0)
+
+
+def test_catch_up_stays_incomplete_when_the_queue_check_finds_an_unfilled_series(downstream, tmp_path, page):
+    answer(page, "missing", {"items": [KNOWN_EPISODE], "incomplete": False})
+    answer(page, "ui/download", {})
+    opened(downstream, tmp_path, page, "#/downloads/catchup", configured(tmp_path))
+    tick(page, "Harbor Lights Episode 3").check()
+    page.locator("[data-get]").click()
+    answer(page, "missing", {"items": [KNOWN_EPISODE], "incomplete": True})
+    page.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 1").click()
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    expect(page.get_by_role("heading", name="Still Checking")).to_be_visible()
+    expect(page.get_by_role("heading", name="Caught Up")).to_have_count(0)
 
 
 def test_catch_up_shows_a_refusal_and_keeps_the_selection(downstream, tmp_path, screen):
