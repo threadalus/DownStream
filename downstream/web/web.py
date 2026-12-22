@@ -11175,7 +11175,8 @@ def keep_service_list(
     key = str(tvdb)
     try:
         _ensure_service_lists_migrated(db, store, legacy_path)
-        stamps = _saved_quality_stamps(tvdb, show, cfg)
+        saved_show = _saved_quality_show(tvdb, show, cfg)
+        stamps = quality_stamps(saved_show, cfg)
         if stamps is None:  # can't be read now: as they were when the new qualities were asked
             stamps = qualities_stamps
     except OSError as error:
@@ -11189,7 +11190,7 @@ def keep_service_list(
                 if not same_listing(was, show, config=cfg):
                     return None
                 now = datetime.now(timezone.utc).isoformat()
-                kept = _kept_qualities(was, stamps)
+                kept = _kept_qualities(was, stamps, saved_show, cfg)
                 stamps = kept.get("qualities_stamps") or {}
                 asked_with = stamps if qualities_stamps is None else qualities_stamps
                 merged_q = dict(kept.get("qualities") or {})
@@ -11197,6 +11198,9 @@ def keep_service_list(
                 now_ns = time.time_ns()
                 applied = set()
                 for k, v in qualities_patch.items():
+                    if not _same_season_ladder(k, v, saved_show, cfg):
+                        advance_checked = False
+                        continue
                     if not _same_track_options(k, v, asked_with, stamps):
                         continue
                     prev_t = q_at.get(k, 0)
@@ -11263,7 +11267,7 @@ def keep_service_list(
                 was = {}
             kept = {
                 **{k: was[k] for k in ("elsewhere", "elsewhere_checked", "elsewhere_started") if k in was},
-                **_kept_qualities(was, stamps),
+                **_kept_qualities(was, stamps, saved_show, cfg),
             }
             stamps = kept.get("qualities_stamps") or {}
             asked_with = stamps if qualities_stamps is None else qualities_stamps
@@ -11277,6 +11281,9 @@ def keep_service_list(
                     for k, v in qualities.items():
                         prev_t = q_at.get(k, 0)
                         if isinstance(prev_t, int) and qualities_started < prev_t <= now_ns:
+                            continue
+                        if not _same_season_ladder(k, v, saved_show, cfg):
+                            whole = False
                             continue
                         if not _same_track_options(k, v, asked_with, stamps):
                             continue
@@ -11599,12 +11606,19 @@ def quality_stamps(
     return {source: {season: stamp(page) for season, page in own.items()} for source, own in pages.items()}
 
 
-def _saved_quality_stamps(
-    tvdb: int | str, show: Mapping, config: Mapping, settings: Callable[[], Mapping | None] = _download_settings
-) -> dict[str, dict[str, str]] | None:
-    """quality_stamps of the series as it is saved: the page may ask with one it loaded before a change."""
-    saved = (series_by_id(config).get("series") or {}).get(int(tvdb))
-    return quality_stamps(saved or show, config, settings)
+def _saved_quality_show(tvdb: int | str, show: Mapping, config: Mapping) -> Mapping:
+    return (series_by_id(config).get("series") or {}).get(int(tvdb)) or show
+
+
+def _season_ladder_stamp(ladder: Mapping | None) -> str:
+    return hashlib.sha256(json.dumps(_plain_json(ladder), sort_keys=True).encode()).hexdigest() if ladder else ""
+
+
+def _same_season_ladder(season: str, winner: Mapping | None, show: Mapping, config: Mapping) -> bool:
+    if not winner or "ladder_stamp" not in winner:
+        return True
+    ladder = sonarr_sync.series_ladder_of(show, config, int(season))
+    return winner["ladder_stamp"] == _season_ladder_stamp(ladder)
 
 
 def _same_track_options(season: str, found: Mapping | None, then: Mapping, now: Mapping) -> bool:
@@ -11614,9 +11628,7 @@ def _same_track_options(season: str, found: Mapping | None, then: Mapping, now: 
     return all(of(then, source) == of(now, source) for source in listed_on)
 
 
-def _kept_qualities(hit: Mapping, stamps: Mapping | None) -> dict:
-    """The quality fields of a kept listing that hold for the options now, with their stamps. None: the options can't
-    be read now, which is no change. A row from before the stamps had none."""
+def _kept_qualities(hit: Mapping, stamps: Mapping | None, show: Mapping, config: Mapping) -> dict:
     then = hit.get("qualities_stamps") or {}
     now = then if stamps is None else stamps
     kept = {k: hit[k] for k in QUALITY_FIELDS if k in hit}
@@ -11625,6 +11637,11 @@ def _kept_qualities(hit: Mapping, stamps: Mapping | None) -> dict:
         holding = {k: v for k, v in saved.items() if _same_track_options(k, v, then, now)}
         left = dict.fromkeys([*(hit.get("qualities_left") or ()), *(saved.keys() - holding.keys())], True)
         kept |= {"qualities_stamps": now, "qualities": holding, "qualities_left": left}
+    saved = kept.get("qualities") or {}
+    stale = {k for k, v in saved.items() if not _same_season_ladder(k, v, show, config)}
+    if stale:
+        kept["qualities"] = {k: v for k, v in saved.items() if k not in stale}
+        kept["qualities_left"] = {**(kept.get("qualities_left") or {}), **dict.fromkeys(stale, True)}
     return kept
 
 
@@ -11639,7 +11656,8 @@ def current_service_list(
     cfg = config if config is not None else _read_config_raw()
     if not hit or not same_listing(hit, show, config=cfg):
         return None
-    kept = _kept_qualities(hit, _saved_quality_stamps(tvdb, show, cfg, settings))
+    saved_show = _saved_quality_show(tvdb, show, cfg)
+    kept = _kept_qualities(hit, quality_stamps(saved_show, cfg, settings), saved_show, cfg)
     kept.pop("qualities_stamps", None)
     return {k: v for k, v in hit.items() if k not in QUALITY_FIELDS} | kept
 
@@ -11884,6 +11902,7 @@ def _season_qualities_multi(
             "service": winner["service"],
             "source": winner["source"],
             "step": winner["ladder_step"],
+            "ladder_stamp": _season_ladder_stamp(series_ladder),
             "reason": "Season estimate" if winner.get("decision") else reason,
             **({"estimate": winner["decision"]} if winner.get("decision") else {}),
             "by_service": by_service,
