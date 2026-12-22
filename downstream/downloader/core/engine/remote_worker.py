@@ -610,8 +610,7 @@ class _RemoteSystem:
             if isinstance(raw_caps, list)
             else ()
         )
-        if CAPABILITY_TRACK_IDS in caps:
-            self._client._supports_track_ids = True
+        self._client._supports_track_ids = CAPABILITY_TRACK_IDS in caps
         return HealthInfo(
             status=str(data.get("status") or "ok"),
             version=str(data.get("version") or ""),

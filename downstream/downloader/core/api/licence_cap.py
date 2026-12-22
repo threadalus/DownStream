@@ -92,7 +92,7 @@ def check_job(cap: int | None, params: dict[str, Any]) -> None:
     """Refuse a download job that could license a track above *cap*.
 
     A job has no client device to hand a track to, so it must pass a quality at or under the cap, no
-    ``best_available`` and no HYBRID range.
+    ``best_available``, no HYBRID range and no ``video_ids``.
     """
     if cap is None:
         return
@@ -104,6 +104,8 @@ def check_job(cap: int | None, params: dict[str, Any]) -> None:
         raise capped_error(f"{capped}: drop best_available", cap)
     if any(str(getattr(r, "value", r)).upper() == "HYBRID" for r in as_list(params.get("range") or [])):
         raise capped_error(f"{capped}: drop HYBRID", cap)
+    if params.get("video_ids"):
+        raise capped_error(f"{capped}: drop video_ids", cap)
 
 
 def track_refusal(cap: int | None, track: Any) -> APIError | None:

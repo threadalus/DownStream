@@ -376,8 +376,94 @@ async def test_remote_worker_engine_http_checks_track_ids_capability() -> None:
             assert received_bodies[-1]["video_ids"] == ["v-1080-avc"]
             assert received_bodies[-1]["audio_ids"] == ["a-en-20", "a-fr-51"]
             assert received_bodies[-1]["subtitle_ids"] == ["s-en-comm"]
+
+            # Worker downgraded/replaced at the same endpoint: health() must reset _supports_track_ids
+            capabilities.clear()
+            health = await client.system.health()
+            assert CAPABILITY_TRACK_IDS not in health.capabilities
+            before_count = len(received_bodies)
+            with pytest.raises(EngineError) as downgraded_exc:
+                await client.jobs.start(
+                    "TEST",
+                    "show-1",
+                    options={"audio_ids": ["a-en-20"]},
+                )
+            assert downgraded_exc.value.code is APIErrorCode.INVALID_PARAMETERS
+            assert len(received_bodies) == before_count
         finally:
             await client.close()
+
+
+def test_build_season_tracks_marks_whitespace_padded_ids_as_placeholder() -> None:
+    """Leading or trailing whitespace in a raw track ID marks id_placeholder=True so picker falls back."""
+    parts = [
+        {
+            "video": [
+                {"id": " v-1080 ", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8000},
+            ],
+            "audio": [
+                {"id": "a-en-20\n", "language": "en", "codec": "AAC", "channels": "2.0", "bitrate": 192},
+                {"id": "a-clean", "language": "fr", "codec": "AAC", "channels": "2.0", "bitrate": 192},
+            ],
+            "subtitles": [],
+            "chapters": [],
+        }
+    ]
+    built = tracks.build_season_tracks(parts, runtime_minutes=45)
+    assert built["video"][0]["id"] == "v-1080"
+    assert built["video"][0]["id_placeholder"] is True
+    audio_by_id = {t["id"]: t for t in built["audio"]}
+    assert audio_by_id["a-en-20"]["id_placeholder"] is True
+    assert audio_by_id["a-clean"]["id_placeholder"] is False
+
+
+def test_submit_job_rechecks_pause_after_remote_health_check(tmp_path: Path) -> None:
+    """A pause arriving while the remote capability health check is in flight stops job submission."""
+    coord = sync.JobCoordinator(data_dir=tmp_path)
+    batch = "batch-pause"
+    started_calls: list[dict[str, Any]] = []
+
+    class _PausingSystem:
+        def health(self) -> HealthInfo:
+            coord.paused_jobs.add(batch)
+            return HealthInfo(status="ok", version="1", capabilities=(CAPABILITY_TRACK_IDS,))
+
+    class _RecordingJobs:
+        def start(self, service: str, title_id: str, *, options: dict[str, Any] | None = None) -> Any:
+            started_calls.append({"service": service, "title_id": title_id, "options": options})
+            raise AssertionError("jobs.start must not run after pause cancels submission")
+
+    fake_engine = type(
+        "FakeRemoteSyncEngine",
+        (),
+        {"system": _PausingSystem(), "jobs": _RecordingJobs()},
+    )()
+    run = sync.EpisodeRun(
+        {"series": {"title": "Show", "tvdbId": 1}, "seasonNumber": 1, "episodeNumber": 1},
+        {"service": "TEST"},
+        "manual",
+        batch=batch,
+        coordinator=coord,
+    )
+    run.card["backend"] = "remote-box"
+    resumed_checks: list[tuple[str, str]] = []
+
+    def _cancel_on_pause(run_id: str, batch_id: str, _still_active: Any) -> bool:
+        resumed_checks.append((run_id, batch_id))
+        return False
+
+    coord.await_job_resume = _cancel_on_pause  # type: ignore[method-assign]
+
+    with pytest.raises(sync.JobFailed) as exc_info:
+        sync.submit_job(
+            fake_engine,  # type: ignore[arg-type]
+            {"service": "TEST", "title_id": "show-1", "audio_ids": ["a-en-20"]},
+            run,
+            backend="remote-box",
+        )
+    assert exc_info.value.status == "cancelled"
+    assert resumed_checks == [(run.id, batch)]
+    assert not started_calls
 
 
 @pytest.mark.parametrize("flag", ["--video-ids", "--audio-ids", "--subtitle-ids"])
@@ -388,8 +474,39 @@ def test_web_check_options_rejects_untrusted_track_ids(flag: str, bad: str) -> N
         web_mod.check_options({flag: bad}, options.dl_specs(), "this download")
 
 
+@pytest.mark.parametrize("flag", ["--video-ids", "--audio-ids", "--subtitle-ids"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["--proxy"],
+        ["has space"],
+        ["a,b"],
+        ["v-1080", "--no-mux"],
+        ["id\n1"],
+        ["id\x001"],
+    ],
+)
+def test_direct_options_rejects_untrusted_track_ids(flag: str, bad: list[str]) -> None:
+    """AC 12: Direct POST /api/ui/download option validation rejects untrusted track IDs with HTTP 400."""
+    with pytest.raises(aiohttp_web.HTTPBadRequest):
+        web_mod.direct_options({flag: bad}, options.dl_specs())
+
+
+def test_direct_options_accepts_valid_track_ids() -> None:
+    """Direct POST /api/ui/download option validation accepts valid track-ID lists."""
+    parsed = web_mod.direct_options(
+        {"--video-ids": ["v-1080"], "--audio-ids": ["a-en-20", "a-fr-51"], "--subtitle-ids": ["s-en-comm"]},
+        options.dl_specs(),
+    )
+    assert parsed == {
+        "--video-ids": ["v-1080"],
+        "--audio-ids": ["a-en-20", "a-fr-51"],
+        "--subtitle-ids": ["s-en-comm"],
+    }
+
+
 def test_command_line_renders_valid_track_ids_and_never_emits_option_injection() -> None:
-    """AC 12: command_line renders valid track IDs safely and refuses option-like IDs."""
+    """AC 12: command_line renders valid track IDs safely and drops the entire flag if any ID is unsafe."""
     cmd = options.command_line(
         {
             "service": "TEST",
@@ -404,6 +521,16 @@ def test_command_line_renders_valid_track_ids_and_never_emits_option_injection()
     assert "--audio-ids" in tokens and tokens[tokens.index("--audio-ids") + 1] == "a-en-20,a-fr-51"
     assert "--subtitle-ids" in tokens and tokens[tokens.index("--subtitle-ids") + 1] == "s-en-comm"
 
+    single = options.command_line(
+        {
+            "service": "TEST",
+            "title_id": "show-1",
+            "audio_ids": ["a-en-20"],
+        }
+    )
+    single_tokens = shlex.split(single)
+    assert single_tokens[single_tokens.index("--audio-ids") + 1] == "a-en-20"
+
     unsafe = options.command_line(
         {
             "service": "TEST",
@@ -411,5 +538,10 @@ def test_command_line_renders_valid_track_ids_and_never_emits_option_injection()
             "audio_ids": ["--proxy", "a-en-20"],
         }
     )
-    assert "--proxy" not in shlex.split(unsafe)
+    unsafe_tokens = shlex.split(unsafe)
+    assert "--audio-ids" not in unsafe_tokens
+    assert not any(
+        tok == "--proxy" or tok.startswith("--proxy=") or tok.startswith("--proxy,") for tok in unsafe_tokens
+    )
+    assert "a-en-20" not in unsafe_tokens
     assert json.loads(json.dumps(unsafe)) == unsafe

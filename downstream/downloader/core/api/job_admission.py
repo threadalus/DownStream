@@ -302,7 +302,7 @@ def enforce_download_gates(params: dict[str, Any], policy: KeyPolicy | None = No
 
     A download job licenses with the server CDM, so the API key needs ``server_cdm`` for the service, and an API
     key with its own device config for the service gets a refusal. Under ``server_cdm_max_height`` the job must set a quality at or
-    under the cap, no ``best_available`` and no HYBRID range. The proxy values pass :func:`api_proxy.admit`. A ``cdm``
+    under the cap, no ``best_available``, no HYBRID range and no ``video_ids``. The proxy values pass :func:`api_proxy.admit`. A ``cdm``
     override needs ``serve.cdm_overrides`` (a device list, or ``true`` for any), and a ``credential`` needs
     ``serve.allow_job_credentials``.
     """

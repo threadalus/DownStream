@@ -469,8 +469,9 @@ def command_line(request: dict) -> str:
             return [flag_of(name)] if value else []
         if name in TRACK_ID_OPTIONS:
             raw_items = value if isinstance(value, (list, tuple)) else str(value).split(",")
-            valid = [str(v) for v in raw_items if is_valid_track_id(v)]
-            return [flag_of(name), display_argument(",".join(valid))] if valid else []
+            if raw_items and all(is_valid_track_id(v) for v in raw_items):
+                return [flag_of(name), display_argument(",".join(str(v) for v in raw_items))]
+            return []
         value = ",".join(map(str, value)) if isinstance(value, list) else str(value)
         return [flag_of(name), display_argument(value)]
 

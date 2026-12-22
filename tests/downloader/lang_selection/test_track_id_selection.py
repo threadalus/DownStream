@@ -214,6 +214,7 @@ def test_select_licensable_never_swaps_fairplay_only_explicit_id(monkeypatch: py
     outcome = runner.select_licensable(selection(video_ids=["v-fp"], audio_ids=["a-en"]), title, service)
     assert isinstance(outcome, Skip)
     assert "v-fp" in outcome.reason
+    assert "FairPlay" in outcome.reason
 
 
 def test_dl_options_and_cli_expose_track_id_params() -> None:
@@ -281,11 +282,88 @@ def test_cli_rejects_untrusted_track_ids(flag: str, bad: str) -> None:
         {"audio_ids": ["a1"], "no_audio": True},
         {"subtitle_ids": ["s1"], "no_subs": True},
         {"video_ids": ["v1"], "audio_only": True},
+        {"video_ids": ["v1"], "chapters_only": True},
         {"audio_ids": ["a1"], "video_only": True},
+        {"audio_ids": ["a1"], "chapters_only": True},
         {"subtitle_ids": ["s1"], "audio_only": True},
+        {"subtitle_ids": ["s1"], "chapters_only": True},
     ],
 )
 def test_conflicting_track_ids_and_drop_flags_are_refused(params: dict[str, Any]) -> None:
     """Explicit track IDs cannot be combined with flags that drop that track kind."""
     with pytest.raises(PlanError):
         check_options(api_plan(params).params)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"video_ids": ["v1"], "video_only": True},
+        {"audio_ids": ["a1"], "audio_only": True},
+        {"subtitle_ids": ["s1"], "subs_only": True},
+    ],
+)
+def test_explicit_track_ids_allowed_with_matching_kind_only_flag(params: dict[str, Any]) -> None:
+    """Explicit track IDs remain valid when paired with their own kind-only flag."""
+    check_options(api_plan(params).params)
+
+
+def test_explicit_subtitle_ids_survive_post_download_sdh_instead_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Explicitly selected plain + SDH subtitles survive the post-download CC/SDH pass under sdh_mode=instead."""
+    from tests.downloader.lang_selection.test_kind_only_selection import Selected, run
+    from tests.downloader.lang_selection.test_sdh_mode_selection import SubtitleService
+    from downstream.downloader.core.config import config
+
+    cc_calls: list[str] = []
+
+    def ccextractor(self: Video, track_id: str, **_: Any) -> Subtitle:
+        cc_calls.append(track_id)
+        return Subtitle(id_="cc", url="https://x/cc", language="en", codec=Subtitle.Codec.SubRip)
+
+    def after_captions(title: Any, *_: Any) -> None:
+        raise Selected(title.tracks)
+
+    monkeypatch.setattr(config, "subtitle", {})
+    monkeypatch.setattr(Video, "ccextractor", ccextractor)
+    monkeypatch.setattr("downstream.downloader.commands.dl.remux_music_tracks", after_captions)
+    ids = run(
+        monkeypatch,
+        caplog,
+        {1: {}},
+        service=SubtitleService({1: {}}),
+        to_end=True,
+        sdh_mode="instead",
+        subtitle_ids=["en", "en-sdh"],
+    )
+    assert set(ids["subs"]) == {"en", "en-sdh"}
+    assert not cc_calls
+
+
+def test_explicit_video_id_preserves_generated_dv_hybrid_processing() -> None:
+    """--video-ids selecting an HDR10 base with -r HDR10 --generate-dv preserves HYBRID generation state."""
+    from downstream.downloader.core.mux_step import hybrid_plan
+    from downstream.downloader.core.tracks.selection import generated_dv_ranges
+
+    hdr = video("v-hdr10", codec=Video.Codec.HEVC, range_=Video.Range.HDR10, height=2160)
+    sdr = video("v-sdr", codec=Video.Codec.AVC, range_=Video.Range.SDR, height=1080)
+    title = episode(hdr, sdr, audio("a-en"))
+    ranges, gen_bases = generated_dv_ranges([Video.Range.HDR10], generate_dv=True)
+    sel = selection(
+        video_ids=["v-hdr10"],
+        range_=ranges,
+        generated_dv_bases=gen_bases,
+        generate_dv=True,
+    )
+    outcome = sel.select(title, False)
+    assert isinstance(outcome, Kept)
+    assert kept(outcome)["video"] == ["v-hdr10"]
+    assert outcome.ranges == [Video.Range.HYBRID]
+    picked = outcome.tracks.videos[0]
+    assert picked.hybrid_ingredient is True
+    assert picked.hybrid_base_only is True
+    bases, matching_dv = hybrid_plan([v for v in outcome.tracks.videos if v.hybrid_ingredient], generate_dv=True)
+    assert [b.id for b in bases] == ["v-hdr10"]
+    assert matching_dv is None

@@ -309,9 +309,28 @@ class TrackSelection:
                     if skip:
                         return skip
                     title.tracks.videos = picked_videos
-                    picked_ranges = list(dict.fromkeys(v.range for v in picked_videos if v.range))
-                    if picked_ranges:
-                        range_ = picked_ranges
+                    if self.generated_dv_bases and Video.Range.HYBRID in range_:
+                        bases = [
+                            v
+                            for v in picked_videos
+                            if v.range in self.generated_dv_bases and v.codec in (Video.Codec.HEVC, None)
+                        ]
+                        if bases:
+                            for v in bases:
+                                v.hybrid_ingredient = True
+                                v.hybrid_base_only = True
+                            extra_ranges = list(
+                                dict.fromkeys(v.range for v in picked_videos if v.range and v not in bases)
+                            )
+                            range_ = [Video.Range.HYBRID, *extra_ranges]
+                        else:
+                            picked_ranges = list(dict.fromkeys(v.range for v in picked_videos if v.range))
+                            if picked_ranges:
+                                range_ = picked_ranges
+                    else:
+                        picked_ranges = list(dict.fromkeys(v.range for v in picked_videos if v.range))
+                        if picked_ranges:
+                            range_ = picked_ranges
                 elif keep_videos:
                     if self.vcodec:
                         title.tracks.select_video(lambda x: x.codec in self.vcodec)

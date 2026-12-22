@@ -4026,6 +4026,13 @@ def submit_job(
                 f"Remote worker {backend_name} does not support explicit track-ID selection; "
                 "update the worker or run this download on a worker that supports track IDs.",
             )
+        if isinstance(run, EpisodeRun) and batch and coord.is_paused(batch):
+            if not coord.await_job_resume(
+                run.id,
+                batch,
+                lambda: (c := run.durable_child()) is None or c.state in jobs.ACTIVE_CHILD_STATES,
+            ):
+                raise JobFailed("Stopped before it started", "cancelled")
     submission = None
     if store and child and payload.get("output_dir") and payload.get("title_id"):
         submission = jobs.Submission(

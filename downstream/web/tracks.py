@@ -221,12 +221,13 @@ def _stable_id(
     content_sig: tuple[Any, ...] | None = None,
     collided: set[str] | None = None,
 ) -> tuple[str, bool]:
-    candidate = str(raw.get("id") or "").strip()
+    raw_id = str(raw.get("id") or "")
+    candidate = raw_id.strip()
     if candidate and candidate not in seen:
         seen.add(candidate)
         if seen_content is not None and content_sig is not None:
             seen_content[candidate] = content_sig
-        return candidate, not is_valid_track_id(candidate)
+        return candidate, (raw_id != candidate) or not is_valid_track_id(candidate)
     if candidate:
         if seen_content is not None and content_sig is not None and seen_content.get(candidate) == content_sig:
             return "", False

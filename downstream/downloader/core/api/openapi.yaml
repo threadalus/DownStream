@@ -929,7 +929,7 @@ paths:
                   items:
                     type: string
                   default: []
-                  description: Explicit video track IDs to download. Replaces video filter matching for this job and fails if any listed ID is missing.
+                  description: Explicit video track IDs to download. Replaces video filter matching for this job and fails if any listed ID is missing. An API key with a `server_cdm_max_height` for the service cannot send `video_ids`.
                 audio_ids:
                   type: array
                   items:

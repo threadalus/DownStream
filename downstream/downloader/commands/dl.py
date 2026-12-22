@@ -3092,7 +3092,14 @@ class dl:
                         if has_decrypted:
                             self.log.info("Decrypted tracks")
 
-                if not no_subs and not service.NO_SUBTITLES and not video_only and not no_video and sdh_mode != "off":
+                if (
+                    not no_subs
+                    and not service.NO_SUBTITLES
+                    and not video_only
+                    and not no_video
+                    and sdh_mode != "off"
+                    and not selection.subtitle_ids
+                ):
                     for video_track_n, video_track in enumerate(title.tracks.videos):
                         has_manifest_cc = bool(getattr(video_track, "closed_captions", None))
                         has_eia_cc = (

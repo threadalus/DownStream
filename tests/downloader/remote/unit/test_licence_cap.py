@@ -116,6 +116,7 @@ def test_a_bad_quality_is_invalid_parameters(quality, cap):
         {"quality": [1080], "range": "HYBRID"},
         {"quality": [1080], "range": ["SDR", "hybrid"]},
         {"quality": [1080], "range": [Video.Range.HYBRID]},
+        {"quality": [1080], "video_ids": ["vid-4k-uhd"]},
     ],
 )
 def test_a_job_that_could_pass_the_cap_is_refused(params):
@@ -130,7 +131,9 @@ def test_a_job_that_could_pass_the_cap_is_refused(params):
     [
         (1080, {"quality": [1080]}),
         (1080, {"quality": [720, 1080], "range": ["HDR10"]}),
+        (1080, {"quality": [1080], "audio_ids": ["a-en"], "subtitle_ids": ["s-en"]}),
         (None, {"best_available": True}),
+        (None, {"video_ids": ["vid-4k-uhd"]}),
     ],
 )
 def test_a_job_inside_the_cap_passes(cap, params):
