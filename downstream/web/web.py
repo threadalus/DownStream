@@ -853,14 +853,24 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
 
 
 def _replace_edited_ids(entries: dict, changes: dict) -> dict:
-    kept = {key: value for key, value in entries.items() if entry_id(key) not in changes}
+    kept = {}
+    for key, value in entries.items():
+        if isinstance(key, bool):
+            if changes.get(key) is not None:
+                raise web.HTTPConflict(
+                    text=f"The {str(key).lower()} key in config.yaml conflicts with ID {int(key)}. Rename that key and try again."
+                )
+        elif entry_id(key) in changes:
+            continue
+        kept[key] = value
     kept.update({key: value for key, value in changes.items() if value is not None})
     return kept
 
 
 def _replace_edited_movies(films: dict, edits: dict) -> dict:
-    for key, film in films.items():
-        if isinstance(key, str) and isinstance(film, dict) and (edited := edits.get(entry_id(key))) is not None:
+    for key in sorted((k for k in films if isinstance(k, str)), key=len):
+        film = films[key]
+        if isinstance(film, dict) and (edited := edits.get(entry_id(key))) is not None:
             for name, value in film.items():
                 if name not in movies.SETUP:
                     edited.setdefault(name, value)
@@ -11414,7 +11424,10 @@ def release_learned(tvdb: int, at: str, day: int, zone: str = "") -> bool:
         show = {**show, "release_time": at}
         if day:
             show["release_day"] = day
-        config["series"] = _replace_edited_ids(config["series"], {tvdb: show})
+        try:
+            config["series"] = _replace_edited_ids(config["series"], {tvdb: show})
+        except web.HTTPConflict:
+            return False
         write_config(config)
     return True
 
