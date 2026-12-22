@@ -19997,6 +19997,31 @@ def test_retained_card_fallbacks_prefer_an_exact_attempt(tmp_path, monkeypatch):
     assert web._retained_card(job, [by_episode, exact]) is exact
 
 
+def test_retained_card_does_not_match_another_movie_without_episode_id(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    web = review_download_setup(tmp_path, monkeypatch)
+    store = web.sonarr_sync.job_store()
+    batch = "20261021-121247-movies"
+    request = jobs.NormalizedJobRequest(
+        "RTLP",
+        "movie",
+        (
+            jobs.JobItemRequest("direct:film-1", "Film 1"),
+            jobs.JobItemRequest("direct:film-2", "Film 2"),
+        ),
+        {"mode": "direct", "output_dir": str(tmp_path)},
+    )
+    store.admit(request, job_id=batch)
+    job = store.start_child_attempt(batch, request.items[0].id, "attempt")
+    other_movie_card = {"batch": batch, "childId": job.children[1].id, "outcome": "running"}
+
+    retained = web._retained_card(job, [other_movie_card])
+
+    assert retained is not other_movie_card
+    assert retained["childId"] == job.children[0].id
+
+
 def test_launch_durable_records_mixed_audio_handoff_and_handleless_direct_claim(tmp_path, monkeypatch):
     from downstream.web import jobs
 

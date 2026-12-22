@@ -8052,7 +8052,7 @@ def _retained_card(job: jobs.DownstreamJob | None, history: list[dict]) -> dict 
     for child in active:
         for card in history:
             attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
-            if not attempt and card.get("episodeId") == child.request.sonarr_episode_id:
+            if not attempt and card.get("episodeId") and card["episodeId"] == child.request.sonarr_episode_id:
                 return card
     if active:
         child = active[0]
