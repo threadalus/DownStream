@@ -2469,6 +2469,7 @@ def test_stop_pause_all_and_resume_keep_multiple_workers_current(tmp_path: Path)
     coord.pause_all()
     coord.resume_all()
     coord.abandon_stop(batch, generation)
+    coord.resume_all()
 
     assert all(worker["generation"] == coord.controls[batch].generation for worker in workers)
     assert _yield_batch_episodes(coord, batch, episodes[0]) == [40]

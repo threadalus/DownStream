@@ -19944,6 +19944,59 @@ def test_launch_durable_records_ignores_stale_reservation_handle(tmp_path, monke
         assert batch not in coord.reserved_starts
 
 
+def test_resume_slot_generation_rejects_a_late_launch(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    web = review_download_setup(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    coord = sync.COORDINATOR
+    store = sync.job_store()
+    batch = store.admit(
+        jobs.NormalizedJobRequest(None, None, (jobs.episode_item(5),), {"kind": "manual"}),
+        job_id="20261021-121246-abcdef",
+    ).job_id
+    sync.pause_job(batch, True)
+    captured = []
+
+    def late_launch(records, *, reserved_slot=None, coordinator=None, **_kwargs):
+        assert reserved_slot is not None
+        captured.append(reserved_slot)
+        with coord.jobs_lock:
+            assert reserved_slot.generation == coord.controls[batch].generation
+            coord._pause_job(batch, True)
+            assert not coord._matches_reservation_locked(batch, reserved_slot)
+        return 0
+
+    monkeypatch.setattr(web, "launch_durable_records", late_launch)
+    request = SimpleNamespace(
+        app={"_coordinator": coord},
+        match_info={"batch": batch, "action": "resume"},
+    )
+    response = asyncio.run(web.pause_job(request))
+
+    assert response.status == 200
+    assert len(captured) == 1
+
+
+def test_retained_card_fallbacks_prefer_an_exact_attempt(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    web = review_download_setup(tmp_path, monkeypatch)
+    store = web.sonarr_sync.job_store()
+    batch = "20261021-121247-retained"
+    item = jobs.episode_item(5)
+    store.admit(jobs.NormalizedJobRequest(None, None, (item,), {}), job_id=batch)
+    job = store.start_child_attempt(batch, item.id, "attempt")
+    child = job.children[0]
+    by_episode = {"batch": batch, "episodeId": child.request.sonarr_episode_id, "outcome": "running"}
+    by_child = {"batch": batch, "childId": child.id, "outcome": "running"}
+    exact = {"batch": batch, "job_id": "attempt", "outcome": "running"}
+
+    assert web._retained_card(job, [by_episode]) is by_episode
+    assert web._retained_card(job, [by_child]) is by_child
+    assert web._retained_card(job, [by_episode, exact]) is exact
+
+
 def test_launch_durable_records_mixed_audio_handoff_and_handleless_direct_claim(tmp_path, monkeypatch):
     from downstream.web import jobs
 

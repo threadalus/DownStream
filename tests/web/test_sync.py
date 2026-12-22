@@ -11292,6 +11292,47 @@ def test_review_pause_controls_preserve_legacy_migration(tmp_path, monkeypatch, 
     assert job.state == ("paused" if action == "pause_all" else "waiting")
 
 
+def test_sync_exception_clears_a_resume_handoff(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    batch = "20261021-121217-33d6d0"
+
+    def fail_after_resume(*_args, **_kwargs):
+        worker = sync.COORDINATOR.batch_jobs[batch][0]
+        worker["closed"] = True
+        worker["resume"] = sync.COORDINATOR.controls[batch].generation
+        raise RuntimeError("worker failed after resume")
+
+    monkeypatch.setattr(sync, "run_episodes", fail_after_resume)
+    with pytest.raises(RuntimeError, match="worker failed after resume"):
+        sync.sync({}, {}, [episode(111, 2, 5)], manual=True, kind="manual", batch=batch)
+
+    assert batch not in sync.COORDINATOR.batch_jobs
+    status, slot = sync.COORDINATOR.claim_launch_slot(batch)
+    assert status == "reserved" and slot is not None
+    slot.release()
+
+
+def test_confirmed_stop_wins_if_pause_changes_generation_before_finish(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    sync = load(tmp_path, monkeypatch)
+    store = sync.job_store()
+    batch = "20261021-121218-44d6d0"
+    ep = episode(111, 2, 5)
+    item = jobs.episode_item(ep["id"])
+    store.admit(jobs.NormalizedJobRequest(None, None, (item,), {}), job_id=batch)
+    child = store.start_child_attempt(batch, item.id, "attempt").children[0]
+    run = sync.EpisodeRun(ep, {"service": "RTLP"}, "manual", batch=batch)
+    run.card["job_id"] = "attempt"
+    run.attempt_generation = child.attempt_generation
+    run.stop_generation = sync.COORDINATOR.controls[batch].generation
+
+    sync.pause_job(batch, True)
+    run.finish("stopped")
+
+    assert store.get_job(batch).children[0].state == "stopped"
+
+
 def test_review_recovery_adopts_a_unique_attempt_with_clock_skew(tmp_path, monkeypatch):
     from downstream.web import jobs
 
