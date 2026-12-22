@@ -1997,9 +1997,18 @@ def test_search_skips_amazon_channel_cards_even_without_unentitled_marker() -> N
     assert [result.title for result in service.search()] == ["12 Monkeys"]
 
     # Even when no card on the page carries data-card-entitlement, a third-party channel
-    # benefit-id badge still filters out the channel card.
+    # benefit-id badge still filters out the channel card, including on a later <img> tag.
     only_channel = search_service(FakeResponse(None, text=search_html(apple_channel_card)), title="12 12 12")
     assert list(only_channel.search()) == []
+
+    cover_first_card = (
+        '<article class="card" data-card-title="12 12 12" data-card-entity-type="TV Show" data-card-position="1">'
+        '<a class="card-link" href="/detail/0LI833UXPC8WXCLWL2SC8W600Q">watch</a>'
+        '<img src="https://images-fe.ssl-images-amazon.com/images/S/pv-target-images/plain._UR1920,1080_.jpg">'
+        f'<img src="{apple_channel_img}" alt="badge"></article>'
+    )
+    cover_first = search_service(FakeResponse(None, text=search_html(cover_first_card)), title="12 12 12")
+    assert list(cover_first.search()) == []
 
 
 def test_search_query_text_never_triggers_the_signin_guard() -> None:

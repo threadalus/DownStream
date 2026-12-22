@@ -2967,6 +2967,36 @@ def test_get_titles_skips_coming_soon_episodes_on_entitled_subscription_channel(
 
     assert [item.id for item in titles] == ["umc.cmc.episode-1", "umc.cmc.episode-3", "umc.cmc.episode-4"]
 
+    # When two subscription channels are entitled and only one marks an episode comingSoon,
+    # the episode is still available on the other channel and must be kept.
+    two_channel_session = FakeSession(
+        {
+            ("GET", f"{base}/shows/umc.cmc.show"): FakeResponse(
+                payload=response_data(
+                    {
+                        "content": show_payload(),
+                        "playables": {
+                            "atvp": entitled_playable("umc.cmc.episode-1", contentType="Episode"),
+                            "partner": entitled_playable(
+                                "umc.cmc.episode-1",
+                                contentType="Episode",
+                                channelId="tvs.sbd.9999",
+                                serviceName="Partner Channel",
+                            ),
+                        },
+                    }
+                )
+            ),
+            ("GET", f"{base}/shows/umc.cmc.show/episodes"): FakeResponse(
+                payload=response_data({"totalEpisodeCount": 2, "episodes": [upcoming, other_channel_upcoming]})
+            ),
+        }
+    )
+    assert [item.id for item in service_with(two_channel_session).get_titles()] == [
+        "umc.cmc.episode-2",
+        "umc.cmc.episode-4",
+    ]
+
 
 def test_get_titles_keeps_coming_soon_subscription_episode_when_owned_on_itunes() -> None:
     base = "https://tv.apple.com/api/uts/v3"
