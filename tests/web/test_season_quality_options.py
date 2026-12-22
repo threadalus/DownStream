@@ -736,6 +736,16 @@ def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
     assert app.hourly_pass(1) == []
 
 
+def test_a_page_loaded_before_the_ladder_changed_cannot_replace_the_new_winner(ranked_series):
+    app = ranked_series
+    old = app.page_show()
+    app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+    assert app.ask_page(show=old, refresh=True)["qualities"]["1"]["service"] == "STAN"
+    assert app.hourly_pass(1) == []
+
+
 def test_older_winners_keep_their_week_until_each_is_checked(ranked_series):
     app = ranked_series
     app.hourly_pass()
