@@ -463,6 +463,28 @@ class ATVP(Service):
             canonical_id for p in playables if eligible(p) and isinstance(canonical_id := p.get("canonicalId"), str)
         }
 
+    @classmethod
+    def _entitled_channels(cls, playables: list[JsonObject], *, catalog: str | None = None) -> set[str]:
+        """Channel IDs for entitled subscription playables on a show."""
+        if catalog == "itunes":
+            return set()
+        return {
+            channel_id if isinstance(channel_id := p.get("channelId"), str) and channel_id else cls.APPLE_TV_CHANNEL
+            for p in playables
+            if cls._is_subscription_stream(p)
+        }
+
+    @staticmethod
+    def _is_coming_soon(episode: JsonObject, *, channels: set[str]) -> bool:
+        """True when every entitled subscription channel marks the episode as unreleased."""
+        coming_soon = episode.get("comingSoon")
+        if not channels or not isinstance(coming_soon, dict):
+            return False
+        return all(
+            isinstance(entry := coming_soon.get(channel), dict) and entry.get("isComingSoon") is True
+            for channel in channels
+        )
+
     @staticmethod
     def _is_itunes_purchase(playable: JsonObject) -> bool:
         return playable.get("isEntitledToPlay") is True and (
@@ -656,8 +678,20 @@ class ATVP(Service):
         show_result = self._content("show")
         if show_result is not None:
             show, playables = show_result
-            entitled_ids = self._entitled_show_ids(playables, catalog=getattr(self, "catalog", None))
-            return Series(self._episodes(show, entitled_ids=entitled_ids))
+            catalog = getattr(self, "catalog", None)
+            entitled_ids = self._entitled_show_ids(playables, catalog=catalog)
+            subscription_channels = self._entitled_channels(playables, catalog=catalog)
+            purchased_ids = (
+                self._entitled_show_ids(playables, catalog="itunes") or set() if catalog != "subscription" else set()
+            )
+            return Series(
+                self._episodes(
+                    show,
+                    entitled_ids=entitled_ids,
+                    subscription_channels=subscription_channels,
+                    purchased_ids=purchased_ids,
+                )
+            )
 
         movie_result = self._content("movie")
         if movie_result is not None:
@@ -698,7 +732,14 @@ class ATVP(Service):
             return Series([])
         return Series([self._episode(episode)])
 
-    def _episodes(self, show: JsonObject, *, entitled_ids: set[str] | None = None) -> list[Episode]:
+    def _episodes(
+        self,
+        show: JsonObject,
+        *,
+        entitled_ids: set[str] | None = None,
+        subscription_channels: set[str] | None = None,
+        purchased_ids: set[str] | None = None,
+    ) -> list[Episode]:
         if show.get("type") != "Show":
             raise ValueError("Apple TV+ returned invalid show type")
         if entitled_ids is not None and not entitled_ids:
@@ -735,6 +776,11 @@ class ATVP(Service):
                 if require_string(episode.get("showId"), "episode show identity") != self.title_id:
                     raise ValueError("Apple TV+ returned an episode from another show")
                 fetched += 1
+                is_purchased = bool(
+                    purchased_ids and (episode.get("seasonId") in purchased_ids or episode.get("id") in purchased_ids)
+                )
+                if not is_purchased and self._is_coming_soon(episode, channels=subscription_channels or set()):
+                    continue
                 if entitled_ids is None or episode.get("seasonId") in entitled_ids or episode.get("id") in entitled_ids:
                     episodes.append(self._episode(episode, series_cover_url=series_cover_url))
             offset += self.PAGE_SIZE

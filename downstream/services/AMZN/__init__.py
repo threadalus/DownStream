@@ -106,6 +106,8 @@ class TVAuthenticationRejected(RuntimeError):
 
 # Amazon Channel brands ("Subscribe to BINGE") and the DownStream service that carries each brand directly.
 CHANNEL_SERVICES = {"binge": "BINGE", "paramount+": "PMTP", "hayu": "HAYU", "apple tv+": "ATVP", "stan": "STAN"}
+_CHANNEL_BENEFIT_RE = re.compile(r"/benefit-id/[^/]+/([^/]+)/", re.IGNORECASE)
+_PRIME_BENEFIT_IDS = frozenset({"prime", "primevideo"})
 
 
 class SearchCardParser(HTMLParser):
@@ -129,6 +131,7 @@ class SearchCardParser(HTMLParser):
                 "entitlement": attributes.get("data-card-entitlement", ""),
                 "href": "",
                 "image": "",
+                "channel_benefit": "",
             }
         elif self._current is not None and tag == "a" and not self._current["href"]:
             href = attributes.get("href", "")
@@ -136,10 +139,17 @@ class SearchCardParser(HTMLParser):
             # link, so keep the first /detail/ anchor rather than the first anchor.
             if "/detail/" in href:
                 self._current["href"] = href
-        elif self._current is not None and tag == "img" and not self._current["image"]:
-            src = optional_https_url(attributes.get("src"))
-            if src is not None:
-                self._current["image"] = src
+        elif self._current is not None and tag == "img":
+            raw_src = attributes.get("src") or ""
+            if not self._current["image"]:
+                src = optional_https_url(raw_src)
+                if src is not None:
+                    self._current["image"] = src
+            if not self._current["channel_benefit"]:
+                for benefit in _CHANNEL_BENEFIT_RE.findall(raw_src):
+                    if benefit.lower() not in _PRIME_BENEFIT_IDS:
+                        self._current["channel_benefit"] = benefit
+                        break
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "article" and self._current is not None:
@@ -730,12 +740,18 @@ class AMZN(Service):
                     "refresh the Prime Video cookies"
                 )
 
+        has_entitlement_attrs = any(card["entitlement"].strip() for card in parser.cards)
         seen: set[str] = set()
         for card in parser.cards:
             card_entitlement = card["entitlement"].strip().lower()
-            if card_entitlement == "unentitled":
-                # Not included with Prime: an Amazon Channel (Binge, Paramount+) or a store
-                # purchase. A Channel title is downloaded from the brand's own service.
+            if (
+                card_entitlement == "unentitled"
+                or (has_entitlement_attrs and card_entitlement != "entitled")
+                or card["channel_benefit"]
+            ):
+                # Not included with Prime: an Amazon Channel (Apple TV+, Binge, Paramount+),
+                # a store purchase, or a coming-soon placeholder. A Channel title is downloaded
+                # from the brand's own service.
                 continue
             if card["entity_type"].strip().lower() in ("episode", "episodes"):
                 # Episode detail pages have no season structure get_titles can list;
