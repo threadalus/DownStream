@@ -1906,10 +1906,9 @@ async def save_config(request):
                 # it lets in whoever sends the header from those addresses: a session alone must not grant lasting access
                 raise web.HTTPForbidden(text="Type your password to change signing in through a reverse proxy")
             for key, show in (body.get("series") or {}).items():
-                learned, saved = (
-                    previous["series"].get(int(key)) or {},
-                    config["series"].get(int(key)),
-                )
+                tvdb = entry_id(key)
+                learned = previous["series"].get(tvdb) or {}
+                saved = config["series"].get(tvdb)
                 if saved is None or (learned.get("service"), str(learned.get("title"))) != (
                     saved.get("service"),
                     str(saved.get("title")),
@@ -1972,7 +1971,7 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             raise web.HTTPConflict(text="Profile changed. Reload before renaming.")
         check_ladder_name(new, ladders, "Rename")
         changes = {
-            key: {**film, "ladder": new}
+            key: {**film, "ladder": new} if new else {k: v for k, v in film.items() if k != "ladder"}
             for key, film in entries_by_id(films).items()
             if isinstance(film, dict) and film.get("ladder") == old
         }
@@ -1980,6 +1979,8 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
     settings = check_settings(body.get("settings") or {}, previous["settings"])
     series = {}
     for key, show in (body.get("series") or {}).items():
+        if type(tvdb := entry_id(key)) is not int:
+            continue
         series_prio: list[str] = []
         if "service_priority" in show and show["service_priority"] is not None:
             series_prio = check_service_priority(show["service_priority"], str(key))
@@ -2005,33 +2006,31 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         service_specs = None if unlinked else check_service(service, known, str(key))
         if title.startswith("-"):
             raise web.HTTPBadRequest(text=f"The URL of {key} cannot start with '-'")
-        series[int(key)] = {
+        series[tvdb] = {
             "service": service,
             "title": title,
             "options": check_options(show.get("options") or {}, dl_specs, str(key)),
             "service_options": check_options(show.get("service_options") or {}, service_specs, str(key), free=True),
         }
         if "managed" in show:
-            series[int(key)]["managed"] = show["managed"]
+            series[tvdb]["managed"] = show["managed"]
         if checked_sources:
-            series[int(key)]["service_options"] = primary.get("service_options", {})
+            series[tvdb]["service_options"] = primary.get("service_options", {})
         if excluded := check_service_priority(show.get("excluded_services"), str(key)):
-            series[int(key)]["excluded_services"] = excluded
-        series[int(key)].update(check_numbering(show, str(key)))
-        if any(series[int(key)].get(k) for k in sonarr_sync.FALLBACK_NUMBERING) or any(
+            series[tvdb]["excluded_services"] = excluded
+        series[tvdb].update(check_numbering(show, str(key)))
+        if any(series[tvdb].get(k) for k in sonarr_sync.FALLBACK_NUMBERING) or any(
             s.get(k) for s in checked_sources for k in sources.SOURCE_NUMBERING_KEYS
         ):  # the order its numbering was set for
             given = str(show.get("sonarr_order") or "")
-            series[int(key)]["sonarr_order"] = (
-                given if re.fullmatch(r"[a-z]{1,24}", given) else known_order(int(key), settings)
-            )
+            series[tvdb]["sonarr_order"] = given if re.fullmatch(r"[a-z]{1,24}", given) else known_order(tvdb, settings)
         # The automatic sync only takes episodes aired from here on: see sonarr_sync.wanted_automatically.
         since = str(show.get("since") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
         try:
             sonarr_sync.parse_time(since)
         except ValueError:
             raise web.HTTPBadRequest(text=f"The start date of {key} must be a date, like 2026-10-01") from None
-        series[int(key)]["since"] = since
+        series[tvdb]["since"] = since
         try:  # the day the service publishes, from the day it airs: 1 after, -N days before (up to two weeks)
             day = int(show.get("release_day") or 0)
         except (TypeError, ValueError):
@@ -2043,13 +2042,13 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         if release_time := str(show.get("release_time") or "").strip():
             if not CLOCK_TIME.fullmatch(release_time):
                 raise web.HTTPBadRequest(text=f"The release time of {key} must look like 23:30")
-            series[int(key)]["release_time"] = release_time
+            series[tvdb]["release_time"] = release_time
         if zone := str(show.get("release_zone") or "").strip():  # the clock its release time is on: a service abroad
             if zone not in sonarr_sync.release_zones():
                 raise web.HTTPBadRequest(
                     text=f"The release time zone of {key} must be a time zone name, like Europe/Paris"
                 )
-            series[int(key)]["release_zone"] = zone
+            series[tvdb]["release_zone"] = zone
         try:  # minutes between two episodes of the same evening
             gap = int(show.get("release_gap") or 0)
         except (TypeError, ValueError):
@@ -2060,60 +2059,60 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             raise web.HTTPBadRequest(text=f"The gap between episodes of {key} must be from 0 to 600 minutes")
         timed = sonarr_sync.release_time(show)  # its own, else its broadcast's: the gap and the day count from it
         if gap and timed:
-            series[int(key)]["release_gap"] = gap
+            series[tvdb]["release_gap"] = gap
         if day and (timed or day < 0):  # the day after means nothing without a time; days before do
-            series[int(key)]["release_day"] = day
+            series[tvdb]["release_day"] = day
         if show.get("broadcast"):
-            series[int(key)]["broadcast"] = check_broadcast(show["broadcast"], str(key))
+            series[tvdb]["broadcast"] = check_broadcast(show["broadcast"], str(key))
         if accept := check_audio_accept(show.get("audio_accept"), str(key)):
-            series[int(key)]["audio_accept"] = accept
+            series[tvdb]["audio_accept"] = accept
         if subs := check_audio_accept(show.get("subs_accept"), str(key), "subtitles"):
-            series[int(key)]["subs_accept"] = subs
+            series[tvdb]["subs_accept"] = subs
         if prefer := check_prefer(show.get("audio_prefer"), str(key)):
-            series[int(key)]["audio_prefer"] = prefer
+            series[tvdb]["audio_prefer"] = prefer
         profiles = [p for p in re.split(r"[,\s]+", str(show.get("fallback_profiles") or "")) if p]
         if bad := [p for p in profiles if not cookies.NAME.fullmatch(p)]:
             raise web.HTTPBadRequest(text=f"The fallback profiles of {key}: {bad[0]!r} is not a profile name")
         if profiles:
-            series[int(key)]["fallback_profiles"] = ", ".join(dict.fromkeys(profiles))
+            series[tvdb]["fallback_profiles"] = ", ".join(dict.fromkeys(profiles))
         if (alt := show.get("fallback") or {}) and (alt.get("service") or alt.get("title")):
-            series[int(key)]["fallback"] = check_fallback(alt, known, dl_specs, str(key))
+            series[tvdb]["fallback"] = check_fallback(alt, known, dl_specs, str(key))
         if show.get("notify") in (
             "failures",
             "none",
         ):  # absent: every notification, as the settings say
-            series[int(key)]["notify"] = show["notify"]
+            series[tvdb]["notify"] = show["notify"]
         if isinstance(show.get("spoiler_free"), bool):  # absent: the settings say
-            series[int(key)]["spoiler_free"] = show["spoiler_free"]
+            series[tvdb]["spoiler_free"] = show["spoiler_free"]
         if isinstance(show.get("download_only"), bool):  # absent: the settings say
-            series[int(key)]["download_only"] = show["download_only"]
+            series[tvdb]["download_only"] = show["download_only"]
         if ladder := check_ladder_name(show.get("ladder"), ladders, str(key)):
-            series[int(key)]["ladder"] = ladder
+            series[tvdb]["ladder"] = ladder
         seasons = show.get("season_ladders", {})
         if not isinstance(seasons, dict) or not all(re.fullmatch(r"0|[1-9][0-9]{0,4}", str(n)) for n in seasons):
             raise web.HTTPBadRequest(text="Season overrides need season numbers")
         if seasons:
-            series[int(key)]["season_ladders"] = {
+            series[tvdb]["season_ladders"] = {
                 str(n): check_ladder_name(v, ladders, f"Season {n}") for n, v in seasons.items() if v
             }
         if show.get("skip_upgrades") is True:  # left out of Activity, Upgrades
-            series[int(key)]["skip_upgrades"] = True
+            series[tvdb]["skip_upgrades"] = True
         if (
             show.get("programmes") is True
         ):  # each episode its own programme on the service: see sonarr_sync.programme_for
-            series[int(key)]["programmes"] = True
+            series[tvdb]["programmes"] = True
         if pasted := check_programme_map(show.get("programme_map"), str(key)):
-            series[int(key)]["programme_map"] = pasted
+            series[tvdb]["programme_map"] = pasted
         if pages := check_season_pages(show.get("season_pages"), str(key), known):
-            series[int(key)]["season_pages"] = pages
+            series[tvdb]["season_pages"] = pages
         if checked_sources:
-            series[int(key)]["sources"] = checked_sources
+            series[tvdb]["sources"] = checked_sources
         if show.get("service_priority") is not None:
-            series[int(key)]["service_priority"] = series_prio
+            series[tvdb]["service_priority"] = series_prio
         if "upgrade_by_service_priority" in show and show["upgrade_by_service_priority"] is not None:
             if not isinstance(show["upgrade_by_service_priority"], bool):
                 raise web.HTTPBadRequest(text=f"upgrade_by_service_priority of {key} must be true or false")
-            series[int(key)]["upgrade_by_service_priority"] = show["upgrade_by_service_priority"]
+            series[tvdb]["upgrade_by_service_priority"] = show["upgrade_by_service_priority"]
     notifications = body.get("notifications") or {}
     targets = check_targets(
         notifications,
@@ -6065,7 +6064,9 @@ _DEFAULT_DOWNLOADER_CAPS = downloader_caps
 def remote_unsupported(config: dict) -> list[str]:
     """The services whose series are set to --remote while this Downloader cannot run it (6.0.0)."""
     shows = [
-        s for s in config["series"].values() if s.get("service") and sonarr_sync.stacked(s, config)[0].get("--remote")
+        s
+        for s in entries_by_id(config["series"]).values()
+        if s.get("service") and sonarr_sync.stacked(s, config)[0].get("--remote")
     ]
     if not shows:
         return []
