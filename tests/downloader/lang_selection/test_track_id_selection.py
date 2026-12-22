@@ -317,6 +317,12 @@ def test_explicit_subtitle_ids_survive_post_download_sdh_instead_pass(
     from tests.downloader.lang_selection.test_sdh_mode_selection import SubtitleService
     from downstream.downloader.core.config import config
 
+    class _CaptionSubtitleService(SubtitleService):
+        def get_tracks(self, title: Any) -> Any:
+            tracks = super().get_tracks(title)
+            tracks.videos[0].closed_captions = [{"language": "en"}]
+            return tracks
+
     cc_calls: list[str] = []
 
     def ccextractor(self: Video, track_id: str, **_: Any) -> Subtitle:
@@ -333,13 +339,36 @@ def test_explicit_subtitle_ids_survive_post_download_sdh_instead_pass(
         monkeypatch,
         caplog,
         {1: {}},
-        service=SubtitleService({1: {}}),
+        service=_CaptionSubtitleService({1: {}}),
         to_end=True,
         sdh_mode="instead",
         subtitle_ids=["en", "en-sdh"],
     )
     assert set(ids["subs"]) == {"en", "en-sdh"}
     assert not cc_calls
+
+
+@pytest.mark.parametrize(
+    ("id_kwarg", "req_kwarg", "expected_kind", "expected_id"),
+    [
+        ({"video_ids": ["v-en"]}, {"require_video": ["ja"]}, "video", "v-en"),
+        ({"audio_ids": ["a-en"]}, {"require_audio": ["ja"]}, "audio", "a-en"),
+        ({"subtitle_ids": ["s-en"]}, {"require_subs": ["ja"]}, "subs", "s-en"),
+    ],
+)
+def test_explicit_track_ids_bypass_missing_required_languages(
+    id_kwarg: dict[str, list[str]],
+    req_kwarg: dict[str, list[str]],
+    expected_kind: str,
+    expected_id: str,
+) -> None:
+    """Explicit video_ids, audio_ids, and subtitle_ids bypass require_* checks for that kind."""
+    title = episode(video("v-en", language="en"), audio("a-en", language="en"), subtitle("s-en", language="en"))
+    assert isinstance(selection(**req_kwarg).select(title, False), Skip)
+
+    outcome = selection(**id_kwarg, **req_kwarg).select(title, False)
+    assert isinstance(outcome, Kept)
+    assert kept(outcome)[expected_kind] == [expected_id]
 
 
 def test_explicit_video_id_preserves_generated_dv_hybrid_processing() -> None:
