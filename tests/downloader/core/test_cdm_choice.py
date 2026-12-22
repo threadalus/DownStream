@@ -850,3 +850,126 @@ def test_nested_client_kinds_inside_quality_tiers_are_collected_and_selected(
     assert kinds == ("tv", "web")
     assert cmd.get_cdm("EXAMPLE", quality=1080) == "pr_tv"
     assert cmd.get_cdm("EXAMPLE", quality=720) == "wv_def"
+
+
+def test_shared_default_client_mapping_resolves_by_client_or_none() -> None:
+    no_default = {"default": {"android": "wv_and", "web": "wv_web"}}
+
+    assert choose_cdm(no_default, "EXAMPLE").device is None
+    assert choose_cdm(no_default, "EXAMPLE", client="web").device == "wv_web"
+    assert choose_cdm(no_default, "EXAMPLE", client="android").device == "wv_and"
+    assert choose_cdm(no_default, "EXAMPLE", client="tv").device is None
+    assert service_clients(no_default, "EXAMPLE", {}) == ("android", "web")
+
+    with_default = {"default": {"android": "wv_and", "web": "wv_web", "default": "wv_def"}}
+
+    assert choose_cdm(with_default, "EXAMPLE").device == "wv_def"
+    assert choose_cdm(with_default, "EXAMPLE", client="tv").device == "wv_def"
+    assert choose_cdm(with_default, "EXAMPLE", client="web").device == "wv_web"
+    assert service_clients(with_default, "EXAMPLE", {}) == ("android", "web")
+
+
+def test_service_entry_falling_back_to_shared_default_client_mapping() -> None:
+    no_default = {"EXAMPLE": {"tv": "pr_tv"}, "default": {"android": "wv_and", "web": "wv_web"}}
+
+    for view in ("load", "licence"):
+        assert choose_cdm(no_default, "EXAMPLE", view=view).device is None
+        assert choose_cdm(no_default, "EXAMPLE", view=view, client="web").device == "wv_web"
+        assert choose_cdm(no_default, "EXAMPLE", view=view, client="tv").device == "pr_tv"
+    assert service_clients(no_default, "EXAMPLE", {}) == ("tv", "android", "web")
+    assert service_clients(no_default, "EXAMPLE", {"EXAMPLE": {"android": "u:p"}}) == ("tv", "web")
+
+    with_default = {"EXAMPLE": {"tv": "pr_tv"}, "default": {"android": "wv_and", "web": "wv_web", "default": "wv_def"}}
+
+    for view in ("load", "licence"):
+        assert choose_cdm(with_default, "EXAMPLE", view=view).device == "wv_def"
+        assert choose_cdm(with_default, "EXAMPLE", view=view, client="box").device == "wv_def"
+        assert choose_cdm(with_default, "EXAMPLE", view=view, client="web").device == "wv_web"
+        assert choose_cdm(with_default, "EXAMPLE", view=view, client="tv").device == "pr_tv"
+
+    own_default = {"EXAMPLE": {"tv": "pr_tv", "default": "wv_ex"}, "default": {"android": "wv_and", "web": "wv_web"}}
+
+    assert service_clients(own_default, "EXAMPLE", {}) == ("tv",)
+    assert choose_cdm(own_default, "EXAMPLE", client="web").device == "wv_ex"
+
+
+def test_shared_default_drm_and_quality_mappings_resolve_for_load_and_licence(
+    monkeypatch: pytest.MonkeyPatch, devices: None
+) -> None:
+    dual_default = {"EXAMPLE": {"tv": "pr_tv"}, "default": {"widevine": "wv_def", "playready": "pr_def"}}
+
+    assert choose_cdm(dual_default, "EXAMPLE").device == "wv_def"
+    assert choose_cdm(dual_default, "EXAMPLE", drm="playready").device == "pr_def"
+    assert choose_cdm(dual_default, "EXAMPLE").both is True
+    assert choose_cdm(dual_default, "EXAMPLE", drm="widevine", view="licence").device == "wv_def"
+    assert choose_cdm(dual_default, "EXAMPLE", drm="playready", view="licence").device == "pr_def"
+    assert choose_cdm(dual_default, "EXAMPLE", view="licence").device is None
+    monkeypatch.setattr(dl_config, "cdm", dual_default)
+    assert server_keys.detect_cdm_type_for_service("EXAMPLE", dl_config) is None
+    assert server_keys.detect_cdm_type_for_service("EXAMPLE", dl_config, "tv") == "playready"
+
+    wv_only_default = {"EXAMPLE": {"tv": "pr_tv"}, "default": {"widevine": "wv_def"}}
+
+    assert choose_cdm(wv_only_default, "EXAMPLE", drm="widevine").device == "wv_def"
+    assert choose_cdm(wv_only_default, "EXAMPLE", drm="playready").device is None
+    assert choose_cdm(wv_only_default, "EXAMPLE", drm="widevine", view="licence").device == "wv_def"
+    assert choose_cdm(wv_only_default, "EXAMPLE", drm="playready", view="licence").device is None
+    monkeypatch.setattr(dl_config, "cdm", wv_only_default)
+    assert server_keys.detect_cdm_type_for_service("EXAMPLE", dl_config) == "widevine"
+
+    quality_only = {"default": {"<=1080": "wv_sd", ">1080": "pr_uhd"}}
+    fallback_quality = {"EXAMPLE": {"<=720": "wv_720"}, "default": {"<=1080": "wv_sd", ">1080": "pr_uhd"}}
+    fallback_quality_default = {"EXAMPLE": {"tv": "pr_tv"}, "default": {"<=1080": "wv_sd", "default": "wv_def"}}
+
+    assert choose_cdm(quality_only, "EXAMPLE").device is None
+    assert choose_cdm(fallback_quality, "EXAMPLE").device is None
+    assert choose_cdm(fallback_quality, "EXAMPLE", view="licence").device is None
+    assert choose_cdm(fallback_quality_default, "EXAMPLE").device == "wv_def"
+    assert choose_cdm(fallback_quality_default, "EXAMPLE", view="licence").device == "wv_def"
+
+    cmd = dl.__new__(dl)
+    cmd.vaults, cmd.log, cmd.cdm_override, cmd.title_source = None, logging.getLogger("test"), None, None
+    for cdm in (quality_only, fallback_quality):
+        monkeypatch.setattr(dl_config, "cdm", cdm)
+        assert cmd.get_cdm("EXAMPLE") is None
+        assert cmd.get_cdm("EXAMPLE", quality=2160) == "pr_uhd"
+
+
+@pytest.mark.parametrize(
+    ("cdm", "expected_clients"),
+    [
+        ({"default": {"android": "wv_and", "web": "wv_web"}}, ("android", "web")),
+        ({"EXAMPLE": {"tv": "pr_tv"}, "default": {"android": "wv_and", "web": "wv_web"}}, ("tv", "android", "web")),
+    ],
+    ids=["shared-default-only", "service-fallback-to-shared-default"],
+)
+def test_dl_startup_with_shared_default_client_mapping_loads_no_device_then_follows_client(
+    monkeypatch: pytest.MonkeyPatch, cdm: dict[str, Any], expected_clients: tuple[str, ...]
+) -> None:
+    monkeypatch.setattr(dl_config, "cdm", cdm)
+    monkeypatch.setattr(dl_config, "credentials", {})
+    cmd = dl.__new__(dl)
+    cmd.vaults, cmd.log, cmd.service, cmd.profile, cmd.cdm_override = (
+        None,
+        logging.getLogger("test"),
+        "EXAMPLE",
+        None,
+        None,
+    )
+    cmd.debug_logger, cmd.title_source, cmd._remote_service = None, None, None
+    cmd.followed_client, cmd.log_loaded_cdm = None, lambda *args: None
+
+    cmd.cdm = cmd.load_run_cdm()
+    kinds = cmd.run_cdm_clients()
+
+    assert cmd.cdm is None
+    assert kinds == expected_clients
+
+    monkeypatch.setitem(cdm_mod.__dict__, "load_cdm", lambda name, **_: name)
+    cmd.title_source = SimpleNamespace(
+        cdm_client="web", cdm_clients=kinds, ctx=SimpleNamespace(obj=SimpleNamespace(cdm=None))
+    )
+    cmd.follow_cdm_client()
+
+    assert cmd.cdm == "wv_web"
+    assert cmd.title_source.ctx.obj.cdm == "wv_web"
