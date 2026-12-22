@@ -266,6 +266,25 @@ describe('session-scoped live SSE and counts controller', () => {
     live.dispose();
   });
 
+  it('reports a failed first unread count even if a newer busy poll already returned questions', async () => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 1, queued: 0, approvals: [], audio_questions: 2 };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(base))
+      .mockResolvedValueOnce(jsonResponse(base))
+      .mockResolvedValueOnce(jsonResponse({ ...base, unread: 5 }));
+    const { live } = activitySession(fetchMock);
+    const first = live.askCounts();
+    await live.askBusy();
+    finish(jsonResponse({ running: 0, queued: 0, approvals: [], inbox_error: 'Unavailable' }));
+    await first;
+    expect(live.getCounts()).toEqual({ ...base, inbox_error: 'Unavailable' });
+    await live.askBusy();
+    await vi.waitFor(() => expect(live.getCounts()).toEqual({ ...base, unread: 5 }));
+    live.dispose();
+  });
+
   it('ignores a late inbox success after a newer failure', async () => {
     const { delayed, finish } = holdResponse();
     const base = { running: 0, queued: 0, approvals: [] };
