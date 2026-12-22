@@ -41,6 +41,11 @@ def test_is_anonymous_service_respects_geofence_and_geoblock():
     assert eligibility.is_anonymous_service({"auth_methods": [], "geofence": ["AU"]}, "") is False
 
 
+def test_series_used_services_counts_only_the_plain_series_service():
+    config = {"series": {123: {"service": "NF", "title": "plain"}, "123": {"service": "MAX", "title": "quoted"}}}
+    assert eligibility.series_used_services(config) == ["NF"]
+
+
 def test_series_used_services_uses_sources_and_legacy_fallbacks():
     config = {
         "series": {

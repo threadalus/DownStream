@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from downstream.downloader.core.engine import EngineError, SyncEngine
 from downstream.web import cookies, sources, sync
+from downstream.web.config_store import entries_by_id
 
 
 def display_name(
@@ -145,7 +146,7 @@ def series_used_services(config: Mapping[str, Any] | None) -> list[str]:
     if not isinstance(raw_series, Mapping):
         return []
     tags: set[str] = set()
-    for show in raw_series.values():
+    for show in entries_by_id(raw_series).values():
         if not isinstance(show, Mapping):
             continue
         raw_sources = show.get("sources")
