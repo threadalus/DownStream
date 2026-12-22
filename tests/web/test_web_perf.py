@@ -2769,3 +2769,103 @@ async def test_release_gap_plan_overlays_fresher_calendar_snapshot_without_upstr
             (await web.calendar(SimpleNamespace(query={"start": "2026-10-04", "days": "1"}, app={}))).text
         )
         assert cal == live_cal
+
+
+async def test_upgrades_reads_local_episode_snapshot_without_upstream_calls(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    profiles = web.stream_profiles.templates()
+    config = {
+        **profiles,
+        "settings": {"sonarr_url": "https://first", "sonarr_api_key": "k1"},
+        "series": {
+            900001: {"service": "ATVP", "title": "show-one", "ladder": "1080p Balanced"},
+            900002: {"service": "DSNP", "title": "show-two", "ladder": "1080p Balanced"},
+        },
+    }
+    web.write_config(config)
+    series = [
+        {
+            "id": 1,
+            "tvdbId": 900001,
+            "title": "Harbor Lights",
+            "monitored": True,
+            "statistics": {"totalEpisodeCount": 2, "episodeCount": 2, "episodeFileCount": 2, "sizeOnDisk": 2000},
+        },
+        {
+            "id": 2,
+            "tvdbId": 900002,
+            "title": "The Long Field",
+            "monitored": True,
+            "statistics": {"totalEpisodeCount": 1, "episodeCount": 1, "episodeFileCount": 1, "sizeOnDisk": 1000},
+        },
+    ]
+    episodes = [
+        {
+            "id": 1001,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Ep 1",
+            "hasFile": True,
+            "episodeFileId": 1501,
+            "monitored": True,
+        },
+        {
+            "id": 1002,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Ep 2",
+            "hasFile": True,
+            "episodeFileId": 1502,
+            "monitored": True,
+        },
+        {
+            "id": 2001,
+            "seriesId": 2,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Ep 1",
+            "hasFile": True,
+            "episodeFileId": 2501,
+            "monitored": True,
+        },
+    ]
+    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+
+    checked = "2026-10-08T00:55:36+00:00"
+    parsed_cfg = web.series_by_id(web.read_config())
+    stamp_1 = web.profile_fingerprint(parsed_cfg["series"][900001], parsed_cfg)
+    find_1 = {
+        "episodeId": 1001,
+        "tvdbId": 900001,
+        "sxxeyy": "S01E01",
+        "episodeFileId": 1501,
+        "decision": {"score": 900},
+        "profile_stamp": stamp_1,
+    }
+    find_2 = {"episodeId": 2001, "tvdbId": 900002, "sxxeyy": "S01E01", "episodeFileId": 2501}
+    web.write_atomic(
+        web.UPGRADES_FILE,
+        json.dumps({"checked": checked, "items": [find_1, find_2], "scanned": [900001, 900002]}),
+    )
+
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh()
+        fake.calls.clear()
+
+        for _ in range(3):
+            resp = await web.upgrades(SimpleNamespace(query={}, app=app))
+            body = json.loads(resp.text)
+            assert [item["episodeId"] for item in body["items"]] == [1001, 2001]
+
+        per_series = json.loads((await web.upgrades(SimpleNamespace(query={"tvdb": "900001"}, app=app))).text)
+        assert [item["episodeId"] for item in per_series["items"]] == [1001]
+        assert per_series["scanned"] is True
+        assert fake.calls == [], f"expected zero upstream Sonarr calls, got {fake.calls}"
+
