@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.11] - 2026-12-23
+
+### Fixed
+
+- Schedule now opens from the local catalogue snapshot without waiting for live Sonarr calendar reads and keeps showing the last snapshot during a Sonarr outage. (#888)
+- Retried episodes refused for codec or dynamic-range filters inside partly listed batches without those filters, so upgrade checks could evaluate them in the same pass. (#889)
+
 ## [2.3.10] - 2026-12-23
 
 ### Fixed
