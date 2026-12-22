@@ -1019,21 +1019,26 @@ def test_stage_stale_clone_leaves_it_alone_until_promotion(upstream):
 
 def test_stage_skips_fresh_and_dirty_clones(upstream):
     dest = live_clone(upstream)
+    old = service_repo.head(dest)
     upstream.commit("X = 2\n")
     service_repo.write_stamp(service_repo.stamp_for(dest))
     staging = service_repo.StagedServiceRepos()
     staging.stage([upstream.spec], data_dir=upstream.data)
-    assert staging.repos == [] and staging.root is None
+    [pinned] = staging.repos
+    assert (pinned.path, pinned.sha, pinned.live_head, pinned.stamp) == (dest, old, old, False)
+    assert staging.overrides == {} and staging.root is None
     assert staging_dirs(upstream) == []
 
     service_repo.stamp_for(dest).unlink()
     (dest / "EXAMPLE" / "__init__.py").write_text("X = local\n")
     staging.stage([upstream.spec], data_dir=upstream.data)
-    assert staging.repos == []  # promotion would refuse it, so validation reads the live clone
+    [pinned] = staging.repos
+    assert (pinned.path, pinned.sha, pinned.live_head, pinned.stamp) == (dest, old, old, False)
+    assert staging.overrides == {} and staging.root is None
 
     staging.stage([upstream.spec], data_dir=upstream.data, force=True)
     [staged] = staging.repos
-    assert staged.force is True
+    assert staged.force is True and staged.path != dest and staged.stamp is True
     staging.cleanup()
     assert (dest / "EXAMPLE" / "__init__.py").read_text() == "X = local\n"
 
@@ -1696,7 +1701,9 @@ def test_rewritten_upstream_keeps_the_live_copy(upstream, caplog, rewrite):
 
     caplog.clear()
     staging.stage([upstream.spec], data_dir=upstream.data)
-    assert staging.repos == [] and warnings_in(caplog) == []  # the stamp keeps the next reload off the network
+    [pinned] = staging.repos
+    assert (pinned.path, pinned.stamp) == (dest, False)
+    assert staging.overrides == {} and staging.root is None and warnings_in(caplog) == []
 
 
 @pytest.mark.parametrize("rewrite", REWRITES)
@@ -1732,12 +1739,15 @@ def test_a_local_commit_on_a_detached_head_is_not_dropped(upstream, caplog):
 
 def test_local_edits_are_kept_when_upstream_is_rewritten(upstream, caplog):
     dest = live_clone(upstream)
+    old = service_repo.head(dest)
     (dest / "EXAMPLE" / "__init__.py").write_text("X = 'mine'\n")
     rewrite_unrelated(upstream)
     before = clone_state(dest)
     staging = service_repo.StagedServiceRepos()
     staging.stage([upstream.spec], data_dir=upstream.data)
-    assert staging.repos == [] and staging_dirs(upstream) == []
+    [pinned] = staging.repos
+    assert (pinned.path, pinned.sha, pinned.stamp) == (dest, old, False)
+    assert staging.overrides == {} and staging.root is None and staging_dirs(upstream) == []
     assert clone_state(dest) == before
     assert (dest / "EXAMPLE" / "__init__.py").read_text() == "X = 'mine'\n"
     assert warnings_in(caplog) == []
@@ -2070,7 +2080,9 @@ def test_reload_refuses_when_refresh_moves_an_unpromoted_live_repo(upstream, han
         assert refreshed.wait(timeout=10), "refresh did not finish"
         return result
 
-    monkeypatch.setattr(services.CandidateServiceMetadata, "for_server_accounts", classmethod(check_then_wait_for_refresh))
+    monkeypatch.setattr(
+        services.CandidateServiceMetadata, "for_server_accounts", classmethod(check_then_wait_for_refresh)
+    )
     before_serve = dict(config_module.config.serve or {})
 
     def run_refresh() -> tuple[Path | None, list[str]]:
@@ -2172,11 +2184,24 @@ def test_promotion_rolls_back_earlier_repo_when_unpromoted_live_repo_moved(upstr
         git_out(other_repo, "checkout", "-q", "--orphan", "new")
         (other_repo / "EXAMPLE" / "__init__.py").write_text("X = 'rewritten'\n")
         git_out(other_repo, "add", "-A")
-        git_out(other_repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "rw")
+        git_out(
+            other_repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "rw"
+        )
         git_out(other_repo, "branch", "-M", "new", "main")
     else:
         (other_repo / "EXAMPLE" / "__init__.py").write_text("X = 3\n")
-        git_out(other_repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qam", "new")
+        git_out(
+            other_repo,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qam",
+            "new",
+        )
     new2 = service_repo.head(other_repo)
     assert new2 != old2
 

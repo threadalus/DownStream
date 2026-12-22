@@ -772,6 +772,7 @@ class StagedServiceRepo:
     sha: str
     force: bool = False
     live_head: str | None = None  # the live clone's HEAD when staged, None for a new clone
+    stamp: bool = True
 
 
 class PromotionError(Exception):
@@ -783,12 +784,12 @@ def stage_service_repo(
 ) -> StagedServiceRepo | None:
     """Clone ``spec`` under ``root`` when its live clone under ``base`` is missing or TTL-stale.
 
-    It never writes to the live clone. It returns None, so candidate discovery reads the live
-    clone as it is, when that clone is fresh, when it is dirty and ``force`` is off (promotion
-    would refuse it), when git is missing, or when a new clone fails. A stale clone that cannot
-    be staged is pinned: ``path`` is the live clone, so promotion only stamps it and discovery
-    does not fetch a revision that validation never saw. Without ``force``, so is one whose staged
-    commit does not descend from the live HEAD, or can't be shown to.
+    It never writes to the live clone. An existing clone validated in place (fresh, dirty without
+    ``force``, unreachable, or rewritten upstream without ``force``) is pinned to its live HEAD
+    (``path == dest``) so promotion refuses if that folder moved before the reload applied. Fresh
+    and dirty clones keep ``stamp=False`` so committing does not reset their fetch timestamp.
+    Returns None when git is missing, the clone name is invalid, the live folder has no HEAD, or
+    a new clone fails.
     """
     if not binaries.Git:
         return None
@@ -798,12 +799,12 @@ def stage_service_repo(
     dest = base / dest_name
     live_head = None
     if _clone_state(dest, spec) == "present":
-        if not is_stale(stamp_for(dest), ttl):
-            return None
-        if not force and is_dirty(dest):
-            return None
         if not (live_head := head(dest)):
             return None
+        if not is_stale(stamp_for(dest), ttl) or (not force and is_dirty(dest)):
+            return StagedServiceRepo(
+                spec=spec, dest=dest, path=dest, sha=live_head, force=force, live_head=live_head, stamp=False
+            )
         # an existing clone refreshes the branch it tracks, as `pull` does
         tracked = upstream_ref(dest)
         if tracked and tracked.startswith("refs/remotes/origin/"):
@@ -823,7 +824,9 @@ def stage_service_repo(
     sha = head(staged)
     if not sha:
         shutil.rmtree(staged, ignore_errors=True)
-        return None
+        if live_head is None:
+            return None
+        return StagedServiceRepo(spec=spec, dest=dest, path=dest, sha=live_head, force=force, live_head=live_head)
     if (
         live_head
         and not force
@@ -916,6 +919,8 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     """
     dest, name = staged.dest, shown_address(staged.spec)
     if staged.path == dest:  # pinned: validation read the live clone as it is
+        if head(dest) != staged.live_head:
+            raise PromotionError("it changed while the reload ran")
         return lambda: None
     if staged.live_head is None:
         if not _publish(staged.path, dest, staged.spec):
@@ -1051,6 +1056,7 @@ class StagedServiceRepos:
 
     def stage(self, service_entries: Any, *, data_dir: Path | None = None, force: bool = False) -> None:
         """Stage every missing or stale repo spec in ``service_entries`` (blocking: git subprocesses)."""
+        self.cleanup()
         raw = list(service_entries) if isinstance(service_entries, (list, tuple)) else [service_entries]
         specs: dict[str, str] = {}  # clone dir name -> first spec naming it, as discovery resolves them
         for entry in raw:
@@ -1063,8 +1069,9 @@ class StagedServiceRepos:
         for spec in specs.values():
             if staged := stage_service_repo(spec, base, self.root, force=force, workspace_fd=workspace_fd):
                 self.repos.append(staged)
-        if not self.repos:
-            self.cleanup()
+        if not any(staged.stamp for staged in self.repos):
+            self._workspace.close()
+            self.root = None
 
     @property
     def overrides(self) -> dict[str, Path]:
@@ -1098,7 +1105,8 @@ class StagedServiceRepos:
     def commit(self) -> None:
         """Keep the promoted revisions once their config applied, stamped so discovery does not refetch them."""
         for staged in self.repos:
-            write_stamp(stamp_for(staged.dest))
+            if staged.stamp:
+                write_stamp(stamp_for(staged.dest))
         self.repos = []
         self._undo = []
 
