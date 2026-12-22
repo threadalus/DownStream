@@ -255,7 +255,7 @@ def test_every_message_names_an_ordinary_repo_without_its_credentials(spec, name
         f"failed to clone service repo {name}: ",
         f"cloned service repo {name}",
         f"could not update service repo {name}, using existing copy: ",
-        f"could not force-refresh service repo {name}, using existing copy: ",
+        f"DownStream could not force-refresh service repo {name}, using existing copy: ",
         f"could not stage service repo {name}, validating the existing copy: ",
         f"could not update service repo {name}: it has local changes",
         f"EXAMPLE: using {name}/EXAMPLE/__init__.py, ignoring duplicate {name}/EXAMPLE/__init__.py",
