@@ -145,6 +145,19 @@ def test_catch_up_stays_incomplete_when_the_queue_check_finds_an_unfilled_series
     expect(page.get_by_role("heading", name="Caught Up")).to_have_count(0)
 
 
+def test_catch_up_skips_an_episode_imported_while_reviewing(downstream, tmp_path, screen):
+    server = opened(downstream, tmp_path, screen, "#/downloads/catchup", configured(tmp_path))
+    screen.get_by_role("button", name="Select eligible").click()
+    screen.get_by_role("button", name="Review 2").click()
+    server.sonarr.files[1003] = 9103
+    answer(screen, "ui/download", QUEUED)
+    with screen.expect_request(re.compile(r"/api/ui/download$")) as asked:
+        screen.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 2").click()
+    assert asked.value.post_data_json == {"episodeIds": [1004], "catchup": True}
+    expect(on_screen(screen, "1 queued · 1 skipped")).to_be_visible()
+    expect(tick(screen, "^Harbor Lights Episode 3")).to_have_count(0)
+
+
 def test_catch_up_shows_a_refusal_and_keeps_the_selection(downstream, tmp_path, screen):
     answer(screen, "ui/download", REFUSED, 429)
     opened(downstream, tmp_path, screen, "#/downloads/catchup")
@@ -635,4 +648,4 @@ def test_catch_up_reviews_without_a_profile_and_excludes_a_new_live_job(downstre
     expect(review).to_contain_text("already queued")
     review.get_by_role("button", name="Queue 1").click()
     expect(on_screen(screen, "1 queued · 1 skipped")).to_be_visible()
-    assert asked == [{"episodeIds": [1004]}]
+    assert asked == [{"episodeIds": [1004], "catchup": True}]

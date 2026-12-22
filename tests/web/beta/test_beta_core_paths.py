@@ -451,7 +451,7 @@ def test_8_catch_up_and_stats(downstream, tmp_path, screen):
     with screen.expect_request(re.compile(r"/api/ui/download$")) as asked:
         screen.get_by_role("button", name="Review 1").click()
         screen.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 1").click()
-    assert asked.value.post_data_json == {"episodeIds": [1004]}
+    assert asked.value.post_data_json == {"episodeIds": [1004], "catchup": True}
     expect(screen.locator("#live")).to_have_text("1 episode queued")
     expect(screen.get_by_role("checkbox", name=re.compile("Episode 4"))).to_have_count(0)  # queued: not offered again
     wait_until(lambda: jobs_for(server, "S01E04"), 15)

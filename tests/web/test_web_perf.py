@@ -731,6 +731,180 @@ def test_sync_sonarr_series_inflight_fetch_cannot_restore_old_library(tmp_path, 
     assert sync.sonarr_series({100})[100]["id"] == 2
 
 
+@asynccontextmanager
+async def _catchup_library(web, tmp_path, monkeypatch, series, episodes):
+    web.write_config({"series": {1: {"managed": True}}})
+    fake = web.sonarr.FakeSonarr(series=[series], episodes=episodes)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    target = web.sonarr.SonarrTarget("https://first", "fake")
+    monkeypatch.setattr(coord, "sonarr_target", lambda: target)
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        await app[web.catalogue.SHELVES]["tv"].read()
+        yield app, fake, app[web.episode_cache.CACHE]
+
+
+def _catchup_episode(number, **changes):
+    return {
+        "id": 100 + number,
+        "seriesId": 10,
+        "seasonNumber": 1,
+        "episodeNumber": number,
+        "airDateUtc": "2025-10-01T09:00:00Z",
+        "monitored": True,
+        "hasFile": False,
+        **changes,
+    }
+
+
+async def test_catchup_checks_only_selected_ids_before_preview(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config({"series": {1: {"managed": True}}})
+    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
+    fake = web.sonarr.FakeSonarr(
+        series=[series], episodes=[_catchup_episode(1, hasFile=True), _catchup_episode(2), _catchup_episode(3)]
+    )
+    web.sonarr_sync.set_sonarr(fake)
+    check = SimpleNamespace(app={}, json=AsyncMock(return_value={"episodeIds": [101, 102]}))
+    assert json.loads((await web.check_missing(check)).text) == {"episodeIds": [102]}
+    assert [details["episode_ids"] for op, _, details in fake.calls if op == "episodes"] == [[101, 102]]
+
+
+@pytest.mark.parametrize("changed", ["imported", "unmonitored", "removed", "series disabled"])
+async def test_catchup_checks_only_selected_ids_at_admission(tmp_path, monkeypatch, changed):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config({"series": {1: {"managed": True}}})
+    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": changed != "series disabled"}
+    episode = _catchup_episode(2, hasFile=changed == "imported", monitored=changed != "unmonitored")
+    fake = web.sonarr.FakeSonarr(series=[series], episodes=[] if changed == "removed" else [episode])
+    web.sonarr_sync.set_sonarr(fake)
+    launch = Mock()
+    monkeypatch.setattr(web, "run_sync", launch)
+    monkeypatch.setattr(web, "cdm_refusal", lambda ids: "")
+    monkeypatch.setattr(web, "still_on_serve", lambda ids: "")
+    request = SimpleNamespace(app={}, json=AsyncMock(return_value={"episodeIds": [102], "catchup": True}))
+    with pytest.raises(web.web.HTTPConflict) as refused:
+        await web.download(request)
+    assert refused.value.text == "The selection changed in Sonarr. Review the missing episodes again."
+    assert [details["episode_ids"] for op, _, details in fake.calls if op == "episodes"] == [[102]]
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("episode_only", [True, False])
+async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_path, monkeypatch, episode_only):
+    web = _reload_web(tmp_path, monkeypatch)
+    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
+    if episode_only:
+        series.update(statistics={"episodeCount": 1, "episodeFileCount": 1}, nextAiring="2032-01-01T00:00:00Z")
+    episodes = [_catchup_episode(1, monitored=False), _catchup_episode(2, monitored=not episode_only)]
+    async with _catchup_library(web, tmp_path, monkeypatch, series, episodes) as (app, fake, cache):
+        await cache.refresh()
+        target = web.COORDINATOR.sonarr_target()
+        request = SimpleNamespace(app=app, query={}, match_info={"tvdb": "1"})
+
+        async def monitor(enabled):
+            request.json = AsyncMock(return_value={"id": 10, "expected": not enabled, "monitored": enabled})
+            await web.monitor_title(request)
+
+        if episode_only:
+            request.match_info["episode_id"] = "101"
+        else:
+            editor = fake.monitor_series
+
+            def partial_editor(target, sid, enabled):
+                editor(target, sid, enabled)
+                return {"id": sid, "monitored": enabled}
+
+            monkeypatch.setattr(fake, "monitor_series", partial_editor)
+            await monitor(False)
+            fake.monitor_episode(target, 101, True)
+            fake.monitor_episode(target, 102, False)
+        await monitor(True)
+        fake.calls.clear()
+        if not episode_only:
+            stale = json.loads((await web.missing(request)).text)
+            assert stale["incomplete"]
+            assert [row["episodeId"] for row in stale["items"]] == [102]
+            assert fake.calls == []
+            await cache.refresh()
+        result = json.loads((await web.missing(request)).text)
+        assert [row["episodeId"] for row in result["items"]] == [101]
+        assert not result["incomplete"]
+        assert cache.priority == {cache.key(target, 10)}
+        assert [op for op, *_ in fake.calls] == ([] if episode_only else ["episodes"])
+
+
+async def test_catchup_preserves_airtime_ties_and_series_page_sorts_by_number(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    series = {"id": 10, "tvdbId": 1, "title": "Winter"}
+    aired = web.utc_iso(web.datetime.now(web.timezone.utc) - web.timedelta(days=1))
+    episodes = [_catchup_episode(n, airDateUtc=aired) for n in (2, 1)]
+    async with _catchup_library(web, tmp_path, monkeypatch, series, episodes) as (app, fake, cache):
+        await cache.refresh()
+        fake.calls.clear()
+        detail = SimpleNamespace(app=app, query={}, match_info={"series_id": "10"})
+        assert [row["id"] for row in json.loads((await web.episodes(detail)).text)] == [101, 102]
+        for days in ("", "7", "30", "90"):
+            result = json.loads((await web.missing(SimpleNamespace(app=app, query={"days": days}))).text)
+            assert [row["episodeId"] for row in result["items"]] == [102, 101]
+        assert fake.calls == []
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("bad", ["index", "timestamp", "rows", "number", "date"])
+async def test_catchup_repairs_malformed_cache_entries(tmp_path, monkeypatch, warm, bad):
+    web = _reload_web(tmp_path, monkeypatch)
+    series = {"id": 10, "tvdbId": 1, "title": "Winter"}
+    async with _catchup_library(web, tmp_path, monkeypatch, series, [_catchup_episode(1)]) as (app, fake, cache):
+        await cache.refresh()
+        if not warm:
+            cache.quality.clear()
+        key = cache.key(web.COORDINATOR.sonarr_target(), 10)
+        revision = cache.library[key][2]
+        store, value = {
+            "index": (web.episode_cache.INDEX, [revision]),
+            "timestamp": (web.episode_cache.INDEX, [revision, "today"]),
+            "rows": (web.episode_cache.ROWS, [{}]),
+            "number": (web.episode_cache.ROWS, [_catchup_episode(1, seasonNumber="one")]),
+            "date": (web.episode_cache.ROWS, [_catchup_episode(1, airDateUtc="yesterday")]),
+        }[bad]
+        cache.db.set_cache_entry(store, key, value)
+        fake.calls.clear()
+        request = SimpleNamespace(app=app, query={})
+        assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": True}
+        assert fake.calls == []
+        await cache.refresh()
+        result = json.loads((await web.missing(request)).text)
+        assert not result["incomplete"]
+        assert [row["episodeId"] for row in result["items"]] == [101]
+        assert [op for op, *_ in fake.calls] == ["episodes"]
+
+
+async def test_upgraded_tv_catalogue_fills_managed_gaps_first(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config({"series": {12: {"managed": True}}})
+    coord = web.COORDINATOR
+    target = web.sonarr.SonarrTarget("https://first", "fake")
+    fake = web.sonarr.FakeSonarr()
+    web.sonarr_sync.set_sonarr(fake)
+    monkeypatch.setattr(coord, "sonarr_target", lambda: target)
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        shelf = app[web.catalogue.SHELVES]["tv"]
+        data = {
+            "series": [{"id": i, "tvdbId": i} for i in range(1, 13)],
+            "versions": {str(i): f"{i}:revision" for i in range(1, 13)},
+            "art": {},
+        }
+        coord.state_db().set_cache_entry("catalogue.v1", "tv", {"source": shelf.source(), "data": data})
+        await shelf.read(cached_only=True)
+        await app[web.episode_cache.CACHE].refresh()
+        assert [int(details["series_id"]) for op, _, details in fake.calls if op == "episodes"] == [12, *range(1, 10)]
+
+
 def test_episode_coverage_with_no_missing_episodes_and_a_next_airing(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     series = {"statistics": {"episodeCount": 1, "episodeFileCount": 1}, "nextAiring": "2026-10-15T09:00:00Z"}
