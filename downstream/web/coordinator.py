@@ -1251,6 +1251,9 @@ class JobCoordinator:
         control = self.controls[batch]
         if not control.stopping and worker.get("generation") == control.generation:
             self._advance_worker_generation(batch)
+        if self.is_paused(batch) and (card := worker.pop("resume_card", None)):
+            self._set_waiting_paused(card, True)
+            self.waiting[card["id"]] = card
 
     def register_batch_worker(
         self,
@@ -1358,15 +1361,6 @@ class JobCoordinator:
                 worker = current
             if worker is not None:
                 self._worker_exited(batch, worker)
-                if batch in self.paused_jobs or self.pause_all_active:
-                    if retained_card := worker.pop("resume_card", None):
-                        retained_card["paused"] = True
-                        retained_card.pop("stop_pending", None)
-                        if self.pause_all_active:
-                            retained_card["pause_all"] = True
-                        else:
-                            retained_card.pop("pause_all", None)
-                        self.waiting[retained_card["id"]] = retained_card
             workers = [item for item in self.batch_jobs.pop(batch, []) if item is not worker]
             if workers:
                 self.batch_jobs[batch] = workers
@@ -1424,16 +1418,6 @@ class JobCoordinator:
                 if self.resume_worker(batch, worker):
                     return False
                 self._worker_exited(batch, worker)
-            restore_card = bool(batch and (batch in self.paused_jobs or self.pause_all_active))
-            retained_card = worker.pop("resume_card", None) if restore_card else None
-            if retained_card is not None:
-                retained_card["paused"] = True
-                retained_card.pop("stop_pending", None)
-                if self.pause_all_active:
-                    retained_card["pause_all"] = True
-                else:
-                    retained_card.pop("pause_all", None)
-                self.waiting[retained_card["id"]] = retained_card
             for key in worker.get("stubs") or ():
                 self.waiting.pop(key, None)
                 self.unqueued.discard((batch, key))
@@ -1589,6 +1573,20 @@ class JobCoordinator:
         if not held:
             control.pending = False
 
+    def _set_waiting_paused(self, card: dict[str, Any], paused: bool) -> None:
+        if not paused and card.get("stop_pending"):
+            self.waiting.pop(card["id"])
+            for worker in self.batch_jobs.get(card["batch"], ()):
+                if worker.get("closed") and "resume" in worker:
+                    worker["resume_card"] = card
+                    break
+            return
+        card["paused"] = paused
+        if paused and self.pause_all_active:
+            card["pause_all"] = True
+        else:
+            card.pop("pause_all", None)
+
     def pause_all(self) -> None:
         """Pause every running/durable job and release idle download slots while keeping queue order."""
         with self.jobs_lock, self.slots:
@@ -1597,8 +1595,7 @@ class JobCoordinator:
             self.paused_jobs.update(self.running_jobs)
             self.paused_jobs.update(job.id for job in held)
             for card in self.waiting.values():
-                card["paused"] = True
-                card["pause_all"] = True
+                self._set_waiting_paused(card, True)
             for batch in list(self.job_order):
                 if batch not in self.slot_active:
                     self.release_slot(batch, keep_place=True)
@@ -1614,17 +1611,8 @@ class JobCoordinator:
             )
             self.paused_jobs.difference_update(job.id for job in resumed)
             for card in list(self.waiting.values()):
-                if card.get("batch") in self.paused_jobs:
-                    continue
-                if card.get("stop_pending"):
-                    self.waiting.pop(card["id"])
-                    for worker in self.batch_jobs.get(card.get("batch"), ()):
-                        if worker.get("closed") and "resume" in worker:
-                            worker["resume_card"] = card
-                            break
-                    continue
-                card["paused"] = False
-                card.pop("pause_all", None)
+                if card.get("batch") not in self.paused_jobs:
+                    self._set_waiting_paused(card, False)
             for job in resumed:
                 if job.id not in self.job_order:
                     self.number_job(job.id, retry=job.request.effective_options.get("kind") == "retry")
@@ -1666,20 +1654,8 @@ class JobCoordinator:
         else:
             self.paused_jobs.discard(batch)
         for card in list(self.waiting.values()):
-            if card.get("batch") != batch:
-                continue
-            if not held and card.get("stop_pending"):
-                self.waiting.pop(card["id"])
-                for worker in self.batch_jobs.get(batch, ()):
-                    if worker.get("closed") and "resume" in worker:
-                        worker["resume_card"] = card
-                        break
-                continue
-            card["paused"] = held
-            if held and self.pause_all_active:
-                card["pause_all"] = True
-            else:
-                card.pop("pause_all", None)
+            if card.get("batch") == batch:
+                self._set_waiting_paused(card, held)
         with self.slots:
             if pause and batch not in self.slot_active:
                 self.release_slot(batch, keep_place=True)
@@ -1706,11 +1682,13 @@ class JobCoordinator:
             control = self.controls[batch]
             if generation != control.generation:
                 return
-            if control.pending:
-                self.waiting.pop(f"waiting-{batch}", None)
+            key = f"waiting-{batch}"
+            if key in self.waiting:
+                self.waiting.pop(key)
             control.stopping = control.pending = False
             for worker in self.batch_jobs.get(batch, ()):
                 worker.pop("resume", None)
+                worker.pop("resume_card", None)
             self.stop_waiting_runs(runs)
             self._pause_job(batch, False)
 
