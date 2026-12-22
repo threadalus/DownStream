@@ -89,3 +89,27 @@ it('ignores a poll that finishes after the queue confirmation and keeps polling'
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(reads).toBe(4);
 });
+
+it('suppresses incomplete polling while a download is in flight', async () => {
+  let reads = 0;
+  let finishCheck!: (result: { episodeIds: number[] }) => void;
+  const pendingCheck = new Promise<{ episodeIds: number[] }>((resolve) => { finishCheck = resolve; });
+  request.mockImplementation((path) => {
+    if (path === '/api/missing/check') return pendingCheck;
+    if (path !== '/api/missing') return Promise.resolve([]);
+    reads += 1;
+    return Promise.resolve({ items: [...items], incomplete: true });
+  });
+  await review();
+  expect(reads).toBe(1);
+  await click('Queue 2');
+  expect(reads).toBe(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(reads).toBe(2);
+  await act(async () => {
+    finishCheck({ episodeIds: [101, 102] });
+    await pendingCheck;
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(reads).toBe(3);
+});

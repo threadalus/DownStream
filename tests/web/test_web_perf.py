@@ -822,6 +822,7 @@ async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_pat
             fake.monitor_episode(target, 101, True)
             fake.monitor_episode(target, 102, False)
         await monitor(True)
+        assert app[web.catalogue.SHELVES]["tv"].current["data"]["series"][0]["monitored"] is True
         fake.calls.clear()
         if not episode_only:
             stale = json.loads((await web.missing(request)).text)
@@ -965,7 +966,7 @@ async def test_missing_rechecks_reenabled_series_before_next_catalogue_sync(tmp_
 
 async def test_missing_reports_incomplete_when_eligible_episode_lists_cannot_be_read(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    web.write_config({"series": {1: {"managed": True}}})
+    web.write_config({"settings": {"sonarr_url": "https://first"}, "series": {1: {"managed": True}}})
     db = web.COORDINATOR.state_db()
     read = Mock(side_effect=web.state_db.StateDBError("unavailable"))
     monkeypatch.setattr(db, "read", read)
@@ -981,7 +982,7 @@ async def test_missing_reports_incomplete_when_eligible_episode_lists_cannot_be_
 
 async def test_missing_reads_saved_catalogue_after_restart_without_sonarr_calls(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    web.write_config({"series": {1: {"managed": True}}})
+    web.write_config({"settings": {"sonarr_url": "https://first"}, "series": {1: {"managed": True}}})
     series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
     episode = {"id": 101, "seriesId": 10, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-10-01T09:00:00Z"}
     fake = web.sonarr.FakeSonarr(series=[series], episodes=[episode])
@@ -2104,7 +2105,9 @@ def test_options_convert_accepts_frozen_tuple_lists():
 
 async def test_missing_reads_concurrently_offline_as_series_are_added_filled_and_removed(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    web.write_config({"series": {1: {"managed": True}, 2: {"managed": True}}})
+    web.write_config(
+        {"settings": {"sonarr_url": "https://first"}, "series": {1: {"managed": True}, 2: {"managed": True}}}
+    )
     target = web.COORDINATOR.sonarr_target()
     fake = web.sonarr.FakeSonarr()
     web.sonarr_sync.set_sonarr(fake)
@@ -2138,8 +2141,37 @@ async def test_missing_reads_concurrently_offline_as_series_are_added_filled_and
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("changed", [("https://second", "a"), ("https://first", "b")])
-async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_path, monkeypatch, changed):
+async def test_missing_returns_complete_empty_list_when_sonarr_is_unconfigured(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
+    episode = _catchup_episode(1)
+    fake = web.sonarr.FakeSonarr(series=[series], episodes=[episode])
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        request = SimpleNamespace(query={}, app=app)
+        assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": False}
+        assert fake.calls == []
+
+        web.write_config({"settings": {"sonarr_url": "https://first"}, "series": {1: {"managed": True}}})
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh()
+        populated = json.loads((await web.missing(request)).text)
+        assert [row["episodeId"] for row in populated["items"]] == [101]
+        assert not populated["incomplete"]
+
+        web.write_config({"settings": {"sonarr_url": ""}, "series": {1: {"managed": True}}})
+        assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": False}
+        assert app[web.catalogue.SHELVES]["tv"].current is None
+
+
+@pytest.mark.parametrize(
+    ("changed", "incomplete"),
+    [(("https://second", "a"), True), (("https://first", "b"), True), (("", ""), False)],
+)
+async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_path, monkeypatch, changed, incomplete):
     web = _reload_web(tmp_path, monkeypatch)
     web.write_config({"series": {1: {"managed": True}}})
     coord = web.COORDINATOR
@@ -2171,4 +2203,4 @@ async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_pa
 
     monkeypatch.setattr(cache, "cached", switch)
     for _ in range(2):
-        assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": True}
+        assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": incomplete}

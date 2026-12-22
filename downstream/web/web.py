@@ -16040,14 +16040,15 @@ async def missing(request):
     _reject_sonarr_selector(request.query)
     target = coord.sonarr_target()
     snapshot = await request.app[catalogue.SHELVES]["tv"].read(cached_only=True)
-    if not snapshot or "versions" not in snapshot:
-        return web.json_response({"items": [], "incomplete": True})
+    if not target.url or not snapshot or "versions" not in snapshot:
+        return web.json_response({"items": [], "incomplete": bool(coord.sonarr_target().url)})
     with sonarr_sync.on_coordinator(coord):
         result = await asyncio.to_thread(
             missing_of_managed, snapshot, request.app[episode_cache.CACHE], target, int(days) if days else None
         )
-    if coord.sonarr_target().connection_key != target.connection_key:
-        return web.json_response({"items": [], "incomplete": True})
+    current = coord.sonarr_target()
+    if current.connection_key != target.connection_key:
+        return web.json_response({"items": [], "incomplete": bool(current.url)})
     return web.json_response(result)
 
 
