@@ -731,6 +731,75 @@ def test_sync_sonarr_series_inflight_fetch_cannot_restore_old_library(tmp_path, 
     assert sync.sonarr_series({100})[100]["id"] == 2
 
 
+def test_episode_coverage_with_no_missing_episodes_and_a_next_airing(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    series = {"statistics": {"episodeCount": 1, "episodeFileCount": 1}, "nextAiring": "2026-10-15T09:00:00Z"}
+    assert web._episode_coverage(series) == "upcoming"
+
+
+async def test_tv_catalogue_prioritizes_missing_series_on_refresh(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    coord = web.COORDINATOR
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        shelf = app[web.catalogue.SHELVES]["tv"]
+        cache = app[web.episode_cache.CACHE]
+        shelf.on_refresh({"versions": {"10": "1:a", "20": "2:b"}, "priority": ["20"]})
+        assert cache.priority == {cache.key(coord.sonarr_target(), 20)}
+
+
+@pytest.mark.parametrize("statistics", [{}, {"episodeCount": 1, "episodeFileCount": 1, "totalEpisodeCount": 1}])
+async def test_missing_rechecks_reenabled_series_before_next_catalogue_sync(tmp_path, monkeypatch, statistics):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config({"series": {1: {"managed": True}}})
+    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": False, "statistics": statistics}
+    episode = {"id": 101, "seriesId": 10, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2025-10-01T09:00:00Z"}
+    fake = web.sonarr.FakeSonarr(series=[series], episodes=[episode])
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    target = web.sonarr.SonarrTarget("https://first", "fake")
+    monkeypatch.setattr(coord, "sonarr_target", lambda: target)
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        snapshot = await app[web.catalogue.SHELVES]["tv"].read()
+        cache = app[web.episode_cache.CACHE]
+        key = cache.key(target, 10)
+        cache.save(key, [], snapshot["versions"]["10"])
+        request = SimpleNamespace(
+            match_info={"tvdb": "1"},
+            json=AsyncMock(return_value={"id": 10, "expected": False, "monitored": True}),
+            app=app,
+        )
+        await web.monitor_title(request)
+        fake.calls.clear()
+        missing = SimpleNamespace(query={}, app=app)
+        assert json.loads((await web.missing(missing)).text) == {"items": [], "incomplete": True}
+        assert fake.calls == []
+        assert cache.priority == {key}
+        await cache.refresh()
+        result = json.loads((await web.missing(missing)).text)
+        assert not result["incomplete"]
+        assert [item["episodeId"] for item in result["items"]] == [101]
+        assert [op for op, *_ in fake.calls] == ["episodes"]
+
+
+async def test_missing_reports_incomplete_when_eligible_episode_lists_cannot_be_read(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config({"series": {1: {"managed": True}}})
+    db = web.COORDINATOR.state_db()
+    read = Mock(side_effect=web.state_db.StateDBError("unavailable"))
+    monkeypatch.setattr(db, "read", read)
+    snapshot = {"series": [{"id": 10, "tvdbId": 1, "title": "Winter"}], "versions": {"10": "1:a"}}
+    shelf = SimpleNamespace(read=AsyncMock(return_value=snapshot))
+    app = {web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: web.episode_cache.Episodes(db, Mock())}
+    request = SimpleNamespace(query={}, app=app)
+    assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": True}
+    snapshot["series"].clear()
+    assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": False}
+    read.assert_called_once()
+
+
 async def test_missing_reads_saved_catalogue_after_restart_without_sonarr_calls(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     web.write_config({"series": {1: {"managed": True}}})
