@@ -1181,10 +1181,14 @@ def force_sync(dest: Path, stamp: Path, ref: str | None = None, *, stamp_on_fail
                     "If you switched to a branch, move the clone folder aside and refresh again."
                 )
             else:
+                addresses = clone_addresses(dest)
+                detail = stderr_text(e, dest, *addresses)
+                if FOLDER_PATH_RE.search(unquote(detail)) or dest.name in detail:
+                    detail = "Check access to the repository and its local copy, then try again."
                 log.warning(
                     "could not force-refresh service repo %s, using existing copy: %s",
-                    clone_name(dest),
-                    stderr_text(e, dest, *clone_addresses(dest)),
+                    shown_address(addresses[0]),
+                    no_credentials(detail),
                 )
             if stamp_on_failure:
                 write_stamp(stamp)
