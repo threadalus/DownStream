@@ -89,7 +89,14 @@ from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import (
     sync as sonarr_sync,
 )  # the schedule shows the very downloads the sync will ask for
-from downstream.web.config_store import ConfigCorruptError, ConfigStore, _freeze_value, series_by_id
+from downstream.web.config_store import (
+    ConfigCorruptError,
+    ConfigStore,
+    _freeze_value,
+    entries_by_id,
+    entry_id,
+    series_by_id,
+)
 from downstream.web.coordinator import DEFAULT_ASKED_AT_ONCE, AudioPass, JobCoordinator, RunSummary, StartReservation
 
 HERE = Path(__file__).parent
@@ -600,8 +607,9 @@ def real_config(body: dict, saved: dict) -> None:
                 (saved["service_defaults"].get(service) or {}).get(level),
                 dl=level == "options",
             )
+    saved_series = series_by_id(saved)["series"]
     for key, show in (body.get("series") or {}).items():
-        real_series(show, saved["series"].get(int(key)) if str(key).isdigit() else None)
+        real_series(show, saved_series.get(entry_id(key)))
     notifications = body.get("notifications") or {}
     urls = [t["url"] for t in sonarr_sync.notification_targets(saved["notifications"])]
     for target in notifications.get("targets") or []:
@@ -700,13 +708,13 @@ def public_config(config: Mapping) -> dict:
                 else {}
             ),
         }
-        for key, show in config["series"].items()
+        for key, show in entries_by_id(config["series"]).items()
     }
     movies = {
-        key: {**film, **{level: masked_options(film.get(level)) for level in OPTION_LEVELS if level in film}}
+        str(key): {**film, **{level: masked_options(film.get(level)) for level in OPTION_LEVELS if level in film}}
         if isinstance(film, dict)
         else film
-        for key, film in (config.get("movies") or {}).items()
+        for key, film in entries_by_id(config.get("movies") or {}).items()
     }
     public = {
         **{k: v for k, v in config.items() if k not in ("auth", "settings")},
@@ -770,7 +778,7 @@ def merge_unit(base, mine, now):
     return out
 
 
-def merge_page_changes(body: dict, current: dict) -> None:
+def merge_page_changes(body: dict, current: dict) -> set[int]:
     """A page sends its whole config, but only the parts it changed (body["changed"]) are taken from it; the others
     stay as saved, so a tab opened before another change no longer writes old settings back. A part changed both
     here and elsewhere since the page loaded it is merged key by key; the same key changed both ways is a conflict.
@@ -830,13 +838,47 @@ def merge_page_changes(body: dict, current: dict) -> None:
     for section in [k for k in now if not k.startswith("series:")]:
         body[section] = taken[section] if section in taken else current[section]
     series = {str(k): v for k, v in (current.get("series") or {}).items()}
+    edited = set()
     for unit, value in taken.items():
         if unit.startswith("series:"):
+            key = unit.removeprefix("series:")
+            if value != now.get(unit):
+                if type(tvdb := entry_id(key)) is not int:
+                    raise web.HTTPBadRequest(
+                        text="DownStream could not save this series. Use a numeric TVDB ID and try again."
+                    )
+                edited.add(tvdb)
             if value is None:
-                series.pop(unit.split(":", 1)[1], None)  # taken out of DownStream on this page
+                series.pop(key, None)
             else:
-                series[unit.split(":", 1)[1]] = value
+                series[key] = value
     body["series"] = series
+    return edited
+
+
+def _replace_edited_ids(entries: dict, changes: dict) -> dict:
+    kept = {}
+    for key, value in entries.items():
+        if isinstance(key, bool):
+            if changes.get(key) is not None:
+                raise web.HTTPConflict(
+                    text=f"The {str(key).lower()} key in config.yaml conflicts with ID {int(key)}. Rename that key and try again."
+                )
+        elif entry_id(key) in changes:
+            continue
+        kept[key] = value
+    kept.update({key: value for key, value in changes.items() if value is not None})
+    return kept
+
+
+def _replace_edited_movies(films: dict, edits: dict) -> dict:
+    for key in sorted((k for k in films if isinstance(k, str)), key=len):
+        film = films[key]
+        if isinstance(film, dict) and (edited := edits.get(entry_id(key))) is not None:
+            for name, value in film.items():
+                if name not in movies.SETUP:
+                    edited.setdefault(name, value)
+    return _replace_edited_ids(films, {key: film or None for key, film in edits.items()})
 
 
 def tmdb_error(e: requests.RequestException) -> str:
@@ -1843,8 +1885,9 @@ async def save_config(request):
         with (
             coord.config_store.lock
         ):  # read, merged, checked and written at once: nothing saved in between is written over
-            previous = read_config()
-            merge_page_changes(body, public_config(previous))
+            original = read_config()
+            previous = series_by_id(original)
+            edited = merge_page_changes(body, public_config(previous))
             real_config(body, previous)  # the secrets the browser only saw masked
             sent = {k: (body.get("settings") or {}).get(k) for k in PROXY_AUTH}
             config = checked_config(body, previous, known)
@@ -1863,10 +1906,9 @@ async def save_config(request):
                 # it lets in whoever sends the header from those addresses: a session alone must not grant lasting access
                 raise web.HTTPForbidden(text="Type your password to change signing in through a reverse proxy")
             for key, show in (body.get("series") or {}).items():
-                learned, saved = (
-                    previous["series"].get(int(key)) or {},
-                    config["series"].get(int(key)),
-                )
+                tvdb = entry_id(key)
+                learned = previous["series"].get(tvdb) or {}
+                saved = config["series"].get(tvdb)
                 if saved is None or (learned.get("service"), str(learned.get("title"))) != (
                     saved.get("service"),
                     str(saved.get("title")),
@@ -1887,7 +1929,11 @@ async def save_config(request):
                 sources.managed(value) and value != previous["series"].get(key)
                 for key, value in config["series"].items()
             )
-            write_config(config)
+            to_write = config
+            if previous is not original:
+                changes = {key: config["series"].get(key) for key in edited}
+                to_write = {**config, "series": _replace_edited_ids(original["series"], changes)}
+            write_config(to_write)
             with sonarr_sync.held_lock:  # a release held for its episode order: a save may have fixed its numbering
                 sonarr_sync.held_bursts.clear()
         if config["settings"].get(
@@ -1924,12 +1970,17 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         if old not in {x["name"] for x in sonarr_sync.ladders(previous)} or old in {x["name"] for x in ladders}:
             raise web.HTTPConflict(text="Profile changed. Reload before renaming.")
         check_ladder_name(new, ladders, "Rename")
-        for film in films.values():
-            if isinstance(film, dict) and film.get("ladder") == old:
-                film["ladder"] = new
+        changes = {
+            key: {**film, "ladder": new} if new else {k: v for k, v in film.items() if k != "ladder"}
+            for key, film in entries_by_id(films).items()
+            if isinstance(film, dict) and film.get("ladder") == old
+        }
+        films = _replace_edited_movies(films, changes)
     settings = check_settings(body.get("settings") or {}, previous["settings"])
     series = {}
     for key, show in (body.get("series") or {}).items():
+        if type(tvdb := entry_id(key)) is not int:
+            continue
         series_prio: list[str] = []
         if "service_priority" in show and show["service_priority"] is not None:
             series_prio = check_service_priority(show["service_priority"], str(key))
@@ -1955,33 +2006,31 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         service_specs = None if unlinked else check_service(service, known, str(key))
         if title.startswith("-"):
             raise web.HTTPBadRequest(text=f"The URL of {key} cannot start with '-'")
-        series[int(key)] = {
+        series[tvdb] = {
             "service": service,
             "title": title,
             "options": check_options(show.get("options") or {}, dl_specs, str(key)),
             "service_options": check_options(show.get("service_options") or {}, service_specs, str(key), free=True),
         }
         if "managed" in show:
-            series[int(key)]["managed"] = show["managed"]
+            series[tvdb]["managed"] = show["managed"]
         if checked_sources:
-            series[int(key)]["service_options"] = primary.get("service_options", {})
+            series[tvdb]["service_options"] = primary.get("service_options", {})
         if excluded := check_service_priority(show.get("excluded_services"), str(key)):
-            series[int(key)]["excluded_services"] = excluded
-        series[int(key)].update(check_numbering(show, str(key)))
-        if any(series[int(key)].get(k) for k in sonarr_sync.FALLBACK_NUMBERING) or any(
+            series[tvdb]["excluded_services"] = excluded
+        series[tvdb].update(check_numbering(show, str(key)))
+        if any(series[tvdb].get(k) for k in sonarr_sync.FALLBACK_NUMBERING) or any(
             s.get(k) for s in checked_sources for k in sources.SOURCE_NUMBERING_KEYS
         ):  # the order its numbering was set for
             given = str(show.get("sonarr_order") or "")
-            series[int(key)]["sonarr_order"] = (
-                given if re.fullmatch(r"[a-z]{1,24}", given) else known_order(int(key), settings)
-            )
+            series[tvdb]["sonarr_order"] = given if re.fullmatch(r"[a-z]{1,24}", given) else known_order(tvdb, settings)
         # The automatic sync only takes episodes aired from here on: see sonarr_sync.wanted_automatically.
         since = str(show.get("since") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
         try:
             sonarr_sync.parse_time(since)
         except ValueError:
             raise web.HTTPBadRequest(text=f"The start date of {key} must be a date, like 2026-10-01") from None
-        series[int(key)]["since"] = since
+        series[tvdb]["since"] = since
         try:  # the day the service publishes, from the day it airs: 1 after, -N days before (up to two weeks)
             day = int(show.get("release_day") or 0)
         except (TypeError, ValueError):
@@ -1993,13 +2042,13 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         if release_time := str(show.get("release_time") or "").strip():
             if not CLOCK_TIME.fullmatch(release_time):
                 raise web.HTTPBadRequest(text=f"The release time of {key} must look like 23:30")
-            series[int(key)]["release_time"] = release_time
+            series[tvdb]["release_time"] = release_time
         if zone := str(show.get("release_zone") or "").strip():  # the clock its release time is on: a service abroad
             if zone not in sonarr_sync.release_zones():
                 raise web.HTTPBadRequest(
                     text=f"The release time zone of {key} must be a time zone name, like Europe/Paris"
                 )
-            series[int(key)]["release_zone"] = zone
+            series[tvdb]["release_zone"] = zone
         try:  # minutes between two episodes of the same evening
             gap = int(show.get("release_gap") or 0)
         except (TypeError, ValueError):
@@ -2010,60 +2059,60 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             raise web.HTTPBadRequest(text=f"The gap between episodes of {key} must be from 0 to 600 minutes")
         timed = sonarr_sync.release_time(show)  # its own, else its broadcast's: the gap and the day count from it
         if gap and timed:
-            series[int(key)]["release_gap"] = gap
+            series[tvdb]["release_gap"] = gap
         if day and (timed or day < 0):  # the day after means nothing without a time; days before do
-            series[int(key)]["release_day"] = day
+            series[tvdb]["release_day"] = day
         if show.get("broadcast"):
-            series[int(key)]["broadcast"] = check_broadcast(show["broadcast"], str(key))
+            series[tvdb]["broadcast"] = check_broadcast(show["broadcast"], str(key))
         if accept := check_audio_accept(show.get("audio_accept"), str(key)):
-            series[int(key)]["audio_accept"] = accept
+            series[tvdb]["audio_accept"] = accept
         if subs := check_audio_accept(show.get("subs_accept"), str(key), "subtitles"):
-            series[int(key)]["subs_accept"] = subs
+            series[tvdb]["subs_accept"] = subs
         if prefer := check_prefer(show.get("audio_prefer"), str(key)):
-            series[int(key)]["audio_prefer"] = prefer
+            series[tvdb]["audio_prefer"] = prefer
         profiles = [p for p in re.split(r"[,\s]+", str(show.get("fallback_profiles") or "")) if p]
         if bad := [p for p in profiles if not cookies.NAME.fullmatch(p)]:
             raise web.HTTPBadRequest(text=f"The fallback profiles of {key}: {bad[0]!r} is not a profile name")
         if profiles:
-            series[int(key)]["fallback_profiles"] = ", ".join(dict.fromkeys(profiles))
+            series[tvdb]["fallback_profiles"] = ", ".join(dict.fromkeys(profiles))
         if (alt := show.get("fallback") or {}) and (alt.get("service") or alt.get("title")):
-            series[int(key)]["fallback"] = check_fallback(alt, known, dl_specs, str(key))
+            series[tvdb]["fallback"] = check_fallback(alt, known, dl_specs, str(key))
         if show.get("notify") in (
             "failures",
             "none",
         ):  # absent: every notification, as the settings say
-            series[int(key)]["notify"] = show["notify"]
+            series[tvdb]["notify"] = show["notify"]
         if isinstance(show.get("spoiler_free"), bool):  # absent: the settings say
-            series[int(key)]["spoiler_free"] = show["spoiler_free"]
+            series[tvdb]["spoiler_free"] = show["spoiler_free"]
         if isinstance(show.get("download_only"), bool):  # absent: the settings say
-            series[int(key)]["download_only"] = show["download_only"]
+            series[tvdb]["download_only"] = show["download_only"]
         if ladder := check_ladder_name(show.get("ladder"), ladders, str(key)):
-            series[int(key)]["ladder"] = ladder
+            series[tvdb]["ladder"] = ladder
         seasons = show.get("season_ladders", {})
         if not isinstance(seasons, dict) or not all(re.fullmatch(r"0|[1-9][0-9]{0,4}", str(n)) for n in seasons):
             raise web.HTTPBadRequest(text="Season overrides need season numbers")
         if seasons:
-            series[int(key)]["season_ladders"] = {
+            series[tvdb]["season_ladders"] = {
                 str(n): check_ladder_name(v, ladders, f"Season {n}") for n, v in seasons.items() if v
             }
         if show.get("skip_upgrades") is True:  # left out of Activity, Upgrades
-            series[int(key)]["skip_upgrades"] = True
+            series[tvdb]["skip_upgrades"] = True
         if (
             show.get("programmes") is True
         ):  # each episode its own programme on the service: see sonarr_sync.programme_for
-            series[int(key)]["programmes"] = True
+            series[tvdb]["programmes"] = True
         if pasted := check_programme_map(show.get("programme_map"), str(key)):
-            series[int(key)]["programme_map"] = pasted
+            series[tvdb]["programme_map"] = pasted
         if pages := check_season_pages(show.get("season_pages"), str(key), known):
-            series[int(key)]["season_pages"] = pages
+            series[tvdb]["season_pages"] = pages
         if checked_sources:
-            series[int(key)]["sources"] = checked_sources
+            series[tvdb]["sources"] = checked_sources
         if show.get("service_priority") is not None:
-            series[int(key)]["service_priority"] = series_prio
+            series[tvdb]["service_priority"] = series_prio
         if "upgrade_by_service_priority" in show and show["upgrade_by_service_priority"] is not None:
             if not isinstance(show["upgrade_by_service_priority"], bool):
                 raise web.HTTPBadRequest(text=f"upgrade_by_service_priority of {key} must be true or false")
-            series[int(key)]["upgrade_by_service_priority"] = show["upgrade_by_service_priority"]
+            series[tvdb]["upgrade_by_service_priority"] = show["upgrade_by_service_priority"]
     notifications = body.get("notifications") or {}
     targets = check_targets(
         notifications,
@@ -3094,13 +3143,12 @@ async def save_movie(request):
             config = read_config()
             ladder = check_ladder_name(body.get("ladder"), config.get("quality_ladders") or [], f"movie {tmdb}")
             setup = movies.setup_of({"ladder": ladder})
-            films, kept = dict(config.get("movies") or {}), {}  # a key that is no TMDB id stays as it is
-            for same in [k for k in films if str(k) == str(tmdb)]:  # 603 and '603' are one film: merged, none lost
-                if isinstance(old := films.pop(same), dict):
-                    kept.update({k: v for k, v in old.items() if k not in movies.SETUP})
-            if entry := {**kept, **setup}:
-                films[tmdb] = entry
-            config["movies"] = films
+            films = config.get("movies") or {}
+            current = entries_by_id(films).get(tmdb)
+            if isinstance(current, dict) and movies.setup_of(current) == setup:
+                return setup
+            kept = {k: v for k, v in current.items() if k not in movies.SETUP} if isinstance(current, dict) else {}
+            config["movies"] = _replace_edited_movies(films, {tmdb: {**kept, **setup}})
             write_config(config)
             return setup
 
@@ -6016,7 +6064,9 @@ _DEFAULT_DOWNLOADER_CAPS = downloader_caps
 def remote_unsupported(config: dict) -> list[str]:
     """The services whose series are set to --remote while this Downloader cannot run it (6.0.0)."""
     shows = [
-        s for s in config["series"].values() if s.get("service") and sonarr_sync.stacked(s, config)[0].get("--remote")
+        s
+        for s in entries_by_id(config["series"]).values()
+        if s.get("service") and sonarr_sync.stacked(s, config)[0].get("--remote")
     ]
     if not shows:
         return []
@@ -6772,15 +6822,11 @@ def backup_problem(data) -> str | None:
         if data.get(key) is not None and not isinstance(data[key], kind):
             return f"Its {key} section is not in the format DownStream writes"
     for key, show in (data.get("series") or {}).items():
-        if not re.fullmatch(r"[0-9]+", str(key)) or not isinstance(show, dict):  # not isdigit: it takes "²"
+        if type(tvdb := entry_id(key)) is not int or tvdb < 0 or not isinstance(show, dict):
             return f"Its series entry {key!r} is not in the format DownStream writes"
-    if len({int(k) for k in data.get("series") or {}}) != len(data.get("series") or {}):  # 71663 and '71663'
-        return "It lists the same series twice"
     for key, film in (data.get("movies") or {}).items():
-        if not re.fullmatch(r"[0-9]+", str(key)) or not isinstance(film, dict):
+        if type(tmdb := entry_id(key)) is not int or tmdb < 0 or not isinstance(film, dict):
             return f"Its movies entry {key!r} is not in the format DownStream writes"
-    if len({int(k) for k in data.get("movies") or {}}) != len(data.get("movies") or {}):
-        return "It lists the same movie twice"
     settings = data.get("settings") or {}
     for (
         key,
@@ -6957,9 +7003,9 @@ def _merge_preserved_secrets(restored: dict, existing: dict) -> dict:
     for tag, entry in (merged.get("service_defaults") or {}).items():
         if isinstance(entry, dict) and isinstance(old_sd.get(tag), dict):
             _restore_nested_option_secrets(entry, old_sd[tag])
-    old_series = existing.get("series") or {}
+    old_series = entries_by_id(existing.get("series") or {})
     for tvdb, show in (merged.get("series") or {}).items():
-        prev_show = old_series.get(tvdb) or old_series.get(str(tvdb))
+        prev_show = old_series.get(tvdb)
         if isinstance(show, dict) and isinstance(prev_show, dict):
             _restore_nested_option_secrets(show, prev_show)
             if isinstance(show.get("fallback"), dict) and isinstance(prev_show.get("fallback"), dict):
@@ -6976,9 +7022,9 @@ def _merge_preserved_secrets(restored: dict, existing: dict) -> dict:
                     pair = (str(src.get("service") or "").strip(), str(src.get("title") or "").strip())
                     if prev_src := prev_by_pair.get(pair):
                         _restore_nested_option_secrets(src, prev_src)
-    old_movies = existing.get("movies") or {}
+    old_movies = entries_by_id(existing.get("movies") or {})
     for tmdb, film in (merged.get("movies") or {}).items():
-        prev_film = old_movies.get(tmdb) or old_movies.get(str(tmdb))
+        prev_film = old_movies.get(tmdb)
         if isinstance(film, dict) and isinstance(prev_film, dict):
             _restore_nested_option_secrets(film, prev_film)
     return merged
@@ -7039,10 +7085,9 @@ def backup_data(text: str, passphrase: str = "") -> dict:
         raise web.HTTPBadRequest(text="Not a DownStream backup: cyclic YAML references are not allowed") from None
     data = strip_legacy_web_keys({k: data[k] for k in BACKUP_KEYS if k in data})
     _drop_obsolete_sonarr_fields(data)
-    # series by number, as the sync looks them up: a hand-edited '71663' is the same series (backup_problem checked them)
     for section in ("series", "movies"):
         if data.get(section) is not None:
-            data[section] = {int(k): v for k, v in data[section].items()}
+            data[section] = entries_by_id(data[section])
     # Validate a copy so an omitted offsite passphrase does not change the restored settings.
     validation = {
         "settings": {},
@@ -11378,12 +11423,16 @@ def release_learned(tvdb: int, at: str, day: int, zone: str = "") -> bool:
     coord = sonarr_sync.current_coordinator()
     with coord.config_store.lock:
         config = read_config()
-        show = config["series"].get(tvdb)
+        show = series_by_id(config)["series"].get(tvdb)
         if not show or show.get("release_time") or str(show.get("release_zone") or "") != zone:
             return False  # gone, set meanwhile (never over one by hand), or another zone now: learnt on its clock
-        show["release_time"] = at
+        show = {**show, "release_time": at}
         if day:
             show["release_day"] = day
+        try:
+            config["series"] = _replace_edited_ids(config["series"], {tvdb: show})
+        except web.HTTPConflict:
+            return False
         write_config(config)
     return True
 

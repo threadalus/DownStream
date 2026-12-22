@@ -99,6 +99,8 @@ def _run_git(
     workspace_fd: int | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     env = _git_env()
+    if "--no-overwrite-ignore" in args:
+        env["LC_ALL"] = "C"  # promotion reads Git's checkout diagnostics
     if "-C" in args[1:3]:
         dest = Path(args[args.index("-C", 1) + 1])
         try:
@@ -905,9 +907,9 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     """Make the staged commit live at ``staged.dest`` and return a callable that puts the live clone back.
 
     A missing live clone takes the staged clone by rename. An existing clone fetches the exact staged
-    commit from the staged clone (no network), resets onto it, and moves its upstream ref there.
-    Without ``services_repo_force`` the reset is ``--keep``: like ``pull --ff-only`` it refuses to
-    overwrite a local edit or an untracked file that the staged commit tracks. A clone that turned
+    commit from the staged clone (no network), checks it out, and moves its upstream ref there.
+    Without ``services_repo_force``, promotion refuses to overwrite a local edit or an untracked
+    file that the staged commit tracks, even if Git ignores it. A clone that turned
     dirty since staging raises ``DirtyServiceRepo`` unless the reload runs with ``services_repo_force``,
     and one whose HEAD moved since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
@@ -923,7 +925,7 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
             dest.rename(staged.path)
 
         return unrename
-    git = str(binaries.Git)
+    git = [str(binaries.Git), "-C", str(dest)]
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
         raise DirtyServiceRepo(dest, name)
@@ -932,31 +934,55 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     tracked = upstream_ref(dest)
     old_upstream = head_of(dest, tracked) if tracked else None
     _run_git(
-        [git, "-C", str(dest), "fetch", "-q", "--no-tags", "--depth", "1", str(staged.path), staged.sha],
+        [*git, "fetch", "-q", "--no-tags", "--depth", "1", str(staged.path), staged.sha],
         check=True,
     )
 
+    if staged.force:
+        update = [*git, "reset", "-q", "--hard"]
+        restore = [*git, "reset", "-q", "--keep"]
+    else:
+        branch = os.fsdecode(_run_git([*git, "branch", "--show-current"], check=True).stdout.rstrip(b"\n"))
+        target = ["--no-track", "-B", branch] if branch else ["--detach"]
+        update = restore = [*git, "checkout", "-q", "--no-overwrite-ignore", *target]
+
     def restore_head() -> None:
-        _run_git([git, "-C", str(dest), "reset", "-q", "--keep", str(staged.live_head)], check=True)
+        _run_git([*restore, str(staged.live_head), "--"], check=True)
 
     def undo() -> None:
         restore_head()
         if tracked and old_upstream:
-            _run_git([git, "-C", str(dest), "update-ref", tracked, old_upstream], check=True)
+            _run_git([*git, "update-ref", tracked, old_upstream], check=True)
 
-    mode = "--hard" if staged.force else "--keep"
     try:
-        _run_git([git, "-C", str(dest), "reset", "-q", mode, staged.sha], check=True)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        _run_git([*update, staged.sha, "--"], check=True)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        if not staged.force:
+            detail = stderr_text(error, dest, staged.spec, local=True)
+            if conflict := re.search(r"^error: .*untracked .*:\n\t(.+)", detail, re.MULTILINE):
+                raise PromotionError(
+                    f"DownStream would overwrite {no_credentials(conflict[1])!r}. "
+                    "Move or rename it and reload the configuration."
+                ) from None
+            if conflict := re.search(
+                r"^error: Your local changes to the following files would be overwritten by checkout:\n\t(.+)",
+                detail,
+                re.MULTILINE,
+            ):
+                raise PromotionError(
+                    f"DownStream would overwrite local changes to {no_credentials(conflict[1])!r}. "
+                    "Back up your edits and revert the file, or set services_repo_force to true to discard local "
+                    "changes. Then reload the configuration."
+                ) from None
         try:
             restore_head()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             detail = stderr_text(e, dest, staged.spec, local=True)
-            log.error("could not restore service repo %s after a failed reset: %s", name, detail)
+            log.error("could not restore service repo %s after a failed update: %s", name, detail)
         raise
     if tracked:
         try:
-            _run_git([git, "-C", str(dest), "update-ref", tracked, staged.sha], check=True)
+            _run_git([*git, "update-ref", tracked, staged.sha], check=True)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             # the caller never gets this clone's undo, so put its HEAD back here (the ref did not move)
             try:

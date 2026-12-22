@@ -7165,13 +7165,9 @@ def test_a_restore_reads_series_numbers_written_as_text(tmp_path, monkeypatch):
     web = reloaded_web(tmp_path, monkeypatch)
     data = web.backup_data(yaml.safe_dump({"series": {"71663": {"service": "TF1", "title": "t"}}}))
     assert list(data["series"]) == [71663]
-    for series, said in (
-        ({"²": {}}, "Its series entry '²' is not in the format DownStream writes"),
-        ({71663: {}, "71663": {}}, "It lists the same series twice"),
-    ):
-        with pytest.raises(web.web.HTTPBadRequest) as refused:
-            web.backup_data(yaml.safe_dump({"series": series}, allow_unicode=True))
-        assert refused.value.text == said
+    with pytest.raises(web.web.HTTPBadRequest) as refused:
+        web.backup_data(yaml.safe_dump({"series": {"²": {}}}, allow_unicode=True))
+    assert refused.value.text == "Its series entry '²' is not in the format DownStream writes"
 
 
 def test_obsolete_sonarr_settings_are_never_exported_or_restored(tmp_path, monkeypatch):
@@ -12074,6 +12070,177 @@ def test_a_series_is_found_by_number_when_its_id_is_quoted(tmp_path, monkeypatch
     assert (kept["service"], kept["title"]) == ("NF", page)
 
 
+def test_a_learned_release_updates_only_its_quoted_series(tmp_path, monkeypatch):
+    import yaml
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    path = tmp_path / "config.yaml"
+    path.write_text("series:\n  '123': &show {service: NF, title: show}\n  '456': *show\n")
+    assert web.release_learned(123, "06:00", 1)
+    assert yaml.safe_load(path.read_text())["series"] == {
+        123: {"service": "NF", "title": "show", "release_time": "06:00", "release_day": 1},
+        "456": {"service": "NF", "title": "show"},
+    }
+
+
+def test_learning_a_release_does_not_overwrite_a_boolean_key(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    path = tmp_path / "config.yaml"
+    path.write_text("series:\n  true: {service: NF, title: other}\n  '1': {service: NF, title: show}\n")
+    before = path.read_bytes()
+    assert not web.release_learned(1, "06:00", 1)
+    assert path.read_bytes() == before
+
+
+@pytest.fixture
+async def config_page(tmp_path, monkeypatch, aiohttp_client):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"auth: {{password: '{web.hash_password('password1')}', secret: test}}\n"
+        "series:\n"
+        "  123: {service: NF, title: plain}\n"
+        "  '123': {service: NF, title: quoted}\n"
+        "  '000000000123': {service: NF, title: padded}\n"
+        "  '0456': {service: NF, title: other}\n"
+        "  '0789': {service: NF, title: proxy, options: {--proxy: 'http://user:canary@proxy.invalid:3128'}}\n"
+        "movies:\n"
+        "  '0603': {options: {--proxy: 'http://user:movie-canary@proxy.invalid:3128'}}\n"
+    )
+    client = await aiohttp_client(web.app, headers={"X-DownStream": "1"})
+    assert (await client.post("/api/login", json={"password": "password1"})).status == 200
+    return client, path
+
+
+async def test_settings_shows_the_plain_series_when_the_quoted_copy_comes_last(config_page):
+    client, path = config_page
+    before = path.read_bytes()
+    response = await client.get("/api/ui/config")
+    assert "canary" not in await response.text()
+    config = (await response.json())["config"]
+    assert config["series"]["123"]["title"] == "plain"
+    assert set(config["series"]) == {"123", "456", "789"}
+    assert config["series"]["789"]["options"]["--proxy"] == "http://•••@proxy.invalid:3128"
+    assert path.read_bytes() == before
+
+
+async def test_settings_keeps_quoted_series_and_their_proxy_until_edited(config_page):
+    import yaml
+
+    client, path = config_page
+    original = yaml.safe_load(path.read_text())["series"]
+    page = (await (await client.get("/api/ui/config")).json())["config"]
+    page["settings"]["sync_every_hours"] = 4
+    reply = await client.put("/api/ui/config", json={**page, "changed": ["settings"], "base": page["versions"]})
+    assert reply.status == 200, await reply.text()
+    assert "canary" not in await reply.text()
+    saved = yaml.safe_load(path.read_text())
+    assert saved["settings"]["sync_every_hours"] == 4
+    assert saved["series"] == original
+
+    page = await reply.json()
+    page["series"]["123"]["release_time"] = "07:30"
+    page["series"]["789"]["release_time"] = "21:00"
+    reply = await client.put(
+        "/api/ui/config", json={**page, "changed": ["series:123", "series:456", "series:789"], "base": page["versions"]}
+    )
+    assert reply.status == 200, await reply.text()
+    assert "canary" not in await reply.text()
+    series = yaml.safe_load(path.read_text())["series"]
+    assert set(series) == {123, "0456", 789}
+    assert (series[123]["title"], series[123]["release_time"]) == ("plain", "07:30")
+    assert series[789]["options"] == original["0789"]["options"]
+    assert series[789]["release_time"] == "21:00"
+
+
+@pytest.mark.parametrize("plain_first", [True, False])
+async def test_a_series_edit_keeps_a_space_padded_key_and_its_proxy_separate(config_page, plain_first):
+    import yaml
+
+    client, path = config_page
+    config = yaml.safe_load(path.read_text())
+    plain = {"service": "NF", "title": "plain", "options": {"--proxy": "http://user:plain-canary@proxy.invalid"}}
+    spaced = {"service": "NF", "title": "spaced", "options": {"--proxy": "http://user:spaced-canary@proxy.invalid"}}
+    config["series"] = {1: plain, " 1 ": spaced} if plain_first else {" 1 ": spaced, 1: plain}
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
+    response = await client.get("/api/ui/config")
+    assert "canary" not in await response.text()
+    page = (await response.json())["config"]
+    page["series"]["1"]["release_time"] = "07:30"
+    reply = await client.put("/api/ui/config", json={**page, "changed": ["series:1"], "base": page["versions"]})
+    assert reply.status == 200
+    assert "canary" not in await reply.text()
+    series = yaml.safe_load(path.read_text())["series"]
+    assert series[" 1 "] == spaced
+    assert series[1]["title"] == "plain"
+    assert series[1]["options"] == plain["options"]
+    assert series[1]["release_time"] == "07:30"
+
+
+async def test_unrelated_settings_save_keeps_a_non_numeric_series_key_and_its_proxy(config_page):
+    import yaml
+
+    client, path = config_page
+    config = yaml.safe_load(path.read_text())
+    config["series"] = {"abc": config["series"]["0789"]}
+    path.write_text(yaml.safe_dump(config))
+    response = await client.get("/api/ui/config")
+    assert "canary" not in await response.text()
+    page = (await response.json())["config"]
+    page["settings"]["sync_every_hours"] = 4
+    reply = await client.put("/api/ui/config", json={**page, "changed": ["settings"], "base": page["versions"]})
+    assert reply.status == 200
+    assert "canary" not in await reply.text()
+    saved = yaml.safe_load(path.read_text())
+    assert saved["settings"]["sync_every_hours"] == 4
+    assert saved["series"] == config["series"]
+
+
+async def test_deleting_a_quoted_series_removes_all_spellings(config_page):
+    import yaml
+
+    client, path = config_page
+    original = yaml.safe_load(path.read_text())["series"]
+    page = (await (await client.get("/api/ui/config")).json())["config"]
+    reply = await client.put(
+        "/api/ui/config", json={"series": {}, "changed": ["series:123", "series:456"], "base": page["versions"]}
+    )
+    assert reply.status == 200, await reply.text()
+    assert yaml.safe_load(path.read_text())["series"] == {"0789": original["0789"]}
+
+
+async def test_settings_rejects_a_non_numeric_series_id_before_saving(config_page):
+    client, path = config_page
+    before = path.read_bytes()
+    reply = await client.put(
+        "/api/ui/config", json={"series": {"show": {"service": "NF", "title": "test"}}, "changed": ["series:show"]}
+    )
+    assert reply.status == 400
+    assert await reply.text() == "DownStream could not save this series. Use a numeric TVDB ID and try again."
+    assert path.read_bytes() == before
+
+
+async def test_a_backup_with_plain_and_quoted_ids_restores_the_plain_entry(config_page):
+    import yaml
+
+    client, path = config_page
+    auth = {"password": "password1"}
+    backup = await client.post("/api/backup", json=auth)
+    text = (await backup.json())["text"]
+    assert "canary" not in text
+    assert {123, "123"} <= yaml.safe_load(text)["series"].keys()
+    restored = await client.post("/api/restore", json={**auth, "text": text})
+    assert restored.status == 200, await restored.text()
+    assert await restored.json() == {"series": 3}
+    saved = yaml.safe_load(path.read_text())
+    series = saved["series"]
+    assert set(series) == {123, 456, 789}
+    assert series[123]["title"] == "plain"
+    assert series[789]["options"]["--proxy"] == "http://user:canary@proxy.invalid:3128"
+    assert saved["movies"][603]["options"]["--proxy"] == "http://user:movie-canary@proxy.invalid:3128"
+
+
 def test_saves_backups_and_restores_keep_series_ids_as_the_file_has_them(tmp_path, monkeypatch):
     # looking a series up by number must never reach the file: an entry would be dropped, or written over another
     import yaml
@@ -14650,6 +14817,17 @@ def test_a_jobs_dialog_starts_from_the_options_its_episodes_have(tmp_path, monke
         "service_options": {"--server-identity": True},
     }
     assert web.job_base_options("20261021-000000-aaaaaa") == {}  # over: nothing to start from
+
+
+def test_remote_unsupported_counts_only_the_plain_series_service(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(dl={}, remote_services=None)))
+    config = {
+        "defaults": {"--remote": True},
+        "service_defaults": {},
+        "series": {123: {"service": "NF", "title": "plain"}, "123": {"service": "MAX", "title": "quoted"}},
+    }
+    assert web.remote_unsupported(config) == ["NF"]
 
 
 def test_series_on_remote_are_told_when_downloader_cannot_run_it(tmp_path, monkeypatch):
