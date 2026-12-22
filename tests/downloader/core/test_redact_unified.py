@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,6 +27,27 @@ from downstream.downloader.core.utils.redact import (
 from downstream.web import files as web_files
 
 pytestmark = pytest.mark.unit
+
+
+def _cpu_seconds(redact_fn: Callable[[str], str | None], text: str) -> tuple[float, str | None]:
+    start = time.process_time()
+    result = redact_fn(text)
+    return time.process_time() - start, result
+
+
+def redact_in_linear_time(
+    redact_fn: Callable[[str], str | None], line: Callable[[int], str], repeats: int
+) -> str | None:
+    """Return ``redact_fn(line(repeats))`` after checking that its CPU time grows linearly with ``repeats``.
+
+    CPU time leaves out the time other pytest workers hold the processor, and comparing it with an eighth of the line
+    leaves out the speed of the machine. A linear pass takes about 8 times as long as the eighth; a quadratic pass or
+    a backtracking regular expression takes 64 times as long or more.
+    """
+    eighth = min(_cpu_seconds(redact_fn, line(repeats // 8))[0] for _ in range(3))
+    seconds, result = _cpu_seconds(redact_fn, line(repeats))
+    assert seconds < 24 * max(eighth, 0.01), f"{seconds:.3f}s of CPU, {eighth:.3f}s for an eighth of the line"
+    return result
 
 
 def test_web_files_reexports_shared_redaction_primitives() -> None:
@@ -130,13 +152,18 @@ def test_redact_handles_none_empty_and_invalid_preset() -> None:
 
 
 def test_parameter_redaction_is_linear_and_handles_angle_brackets_and_comma_api_keys() -> None:
-    start = time.monotonic()
-    assert redact_text("password" * 50_000) == "password" * 50_000
-    assert redact_text("password" * 50_000 + "=secret") == "password" * 50_000 + f"={REDACTED}"
-    assert no_credentials("token-" * 50_000) == "token-" * 50_000
-    many_params = "<https://example.com/?" + "&".join(["token=a"] * 8_000) + ">tail"
-    assert redact_text(many_params).endswith(f"token={REDACTED}>tail")
-    assert time.monotonic() - start < 1.0
+    assert redact_in_linear_time(redact_text, lambda n: "password" * n, 50_000) == "password" * 50_000
+    assert (
+        redact_in_linear_time(redact_text, lambda n: "password" * n + "=secret", 50_000)
+        == "password" * 50_000 + f"={REDACTED}"
+    )
+    assert redact_in_linear_time(no_credentials, lambda n: "token-" * n, 50_000) == "token-" * 50_000
+    assert (
+        redact_in_linear_time(
+            redact_text, lambda n: "<https://example.com/?" + "&".join(["token=a"] * n) + ">tail", 8_000
+        )
+        == "<https://example.com/?" + "&".join([f"token={REDACTED}"] * 8_000) + ">tail"
+    )
 
     # Non-secret params before a semicolon must not swallow a following secret param.
     assert (
@@ -271,24 +298,20 @@ def test_every_text_helper_hides_the_same_parameters(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "line",
+    ("line", "repeats"),
     [
-        pytest.param("x" * 1_000_000, id="no-ampersand"),
-        pytest.param("x=1&" * 250_000, id="ampersands"),
-        pytest.param("design" * 160_000 + "=1", id="one-long-name"),
-        pytest.param("%" + "25" * 500_000, id="percent-signs"),
-        pytest.param("x%3D1%26" * 125_000, id="encoded"),
-        pytest.param("\\" * 1_000_000, id="backslashes"),
+        pytest.param(lambda n: "x" * n, 1_000_000, id="no-ampersand"),
+        pytest.param(lambda n: "x=1&" * n, 250_000, id="ampersands"),
+        pytest.param(lambda n: "design" * n + "=1", 160_000, id="one-long-name"),
+        pytest.param(lambda n: "%" + "25" * n, 500_000, id="percent-signs"),
+        pytest.param(lambda n: "x%3D1%26" * n, 125_000, id="encoded"),
+        pytest.param(lambda n: "\\" * n, 1_000_000, id="backslashes"),
     ],
 )
-def test_a_one_megabyte_line_is_handled_in_linear_time(line: str) -> None:
-    start = time.monotonic()
-    assert redact_secrets(line) == line
-    assert time.monotonic() - start < 1.0
-    assert redact_secrets(f"{line} sig=EXAMPLE") == f"{line} sig={REDACTED}"
+def test_a_one_megabyte_line_is_handled_in_linear_time(line: Callable[[int], str], repeats: int) -> None:
+    assert redact_in_linear_time(redact_secrets, line, repeats) == line(repeats)
+    assert redact_secrets(f"{line(repeats)} sig=EXAMPLE") == f"{line(repeats)} sig={REDACTED}"
 
 
 def test_a_one_megabyte_line_of_closed_values_is_handled_in_linear_time() -> None:
-    start = time.monotonic()
-    assert redact_secrets("<sig=a>" * 140_000) == f"<sig={REDACTED}>" * 140_000
-    assert time.monotonic() - start < 1.0
+    assert redact_in_linear_time(redact_secrets, lambda n: "<sig=a>" * n, 140_000) == f"<sig={REDACTED}>" * 140_000
