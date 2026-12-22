@@ -892,7 +892,6 @@ def test_partial_batch_retry_respects_caller_deadline(monkeypatch: pytest.Monkey
     assert isinstance(listed, sync.Listing) and listed.unchecked == {}
     assert timeouts == [10.0, 4.0]
 
-    # When the first call spends the whole deadline, do not start the extra request at all.
     timeouts.clear()
     now[0] = 200.0
 
@@ -932,7 +931,6 @@ def test_partial_batch_worker_without_reasons_or_unfiltered_call_makes_no_extra_
     assert numbers(listed) == [1]
     assert isinstance(listed, sync.Listing) and listed.unchecked == {}
 
-    # Unfiltered call (ladder=None) never retries even if a reason says FILTERS_REJECTED.
     calls.clear()
 
     def refused_without_ladder(
@@ -994,6 +992,31 @@ def test_partial_batch_part_refusal_keeps_other_part_failure_and_clears_no_conte
     assert [ep["title"].get("part") for ep in listed] == [1, 2]
     assert isinstance(listed, sync.Listing)
     assert listed.unchecked == {"S01E01": SIGNED_OUT}
+
+    calls.clear()
+
+    def single_refused_becomes_no_content(
+        service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any
+    ) -> TrackList:
+        calls.append(wanted)
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1)],
+                    "unavailable_episodes": ["S1E02"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        raise EngineError(APIErrorCode.NO_CONTENT, "No available episodes found")
+
+    fake.on_call("catalogue.list_tracks", single_refused_becomes_no_content)
+    missing_after_retry = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+    assert calls == [["S01E01", "S01E02"], ["S01E02"]]
+    assert numbers(missing_after_retry) == [1]
+    assert isinstance(missing_after_retry, sync.Listing)
+    assert missing_after_retry.unchecked == {}
 
 
 @pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
