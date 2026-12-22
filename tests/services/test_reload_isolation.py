@@ -79,7 +79,7 @@ class TestReloadBoundaryPreservesCollectedProviders:
                 playback = WebPlayback.create(
                     session=SimpleNamespace(),  # type: ignore[arg-type]
                     cdm=cdm,
-                    config={"endpoints": {}, "profiles": {}},
+                    config={"endpoints": {"manifest": "https://nf.example.test/manifest"}, "profiles": {}},
                     netflix_id="a",
                     secure_netflix_id="b",
                     certificate=None,

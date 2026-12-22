@@ -18,6 +18,7 @@ from uuid import UUID
 
 import requests
 import pytest
+from service_helpers import StubHTTPAdapter
 from downstream.services._common import session_files
 from downstream.services._common.provider_http import ProviderTransportError, ProviderUnavailableError
 from downstream.services._common.retry_log_filter import FILTER_NAME
@@ -6898,23 +6899,32 @@ def test_store_session_state_locked_rejects_symlink_target_on_replace(
     assert target.read_text(encoding="utf-8") == '{"keep":true}'
 
 
-def test_get_tracks_cleanup_synchronizes_with_concurrent_close() -> None:
+def test_get_tracks_cleanup_synchronizes_with_concurrent_close(monkeypatch: pytest.MonkeyPatch) -> None:
     stream_payload = {
         "concurrency": {"lockID": "lock-1", "lockSequenceToken": "seq-1", "updateInterval": 60},
         "media": {"drm": {}, "videoUrl": "https://media.example.test/manifest.mpd"},
     }
+    playback_token = encoded_session(int(time.time()) + 3600)
+    unlock_url = (
+        f"https://api.stan.com.au/concurrency/v1/unlock"
+        f"?form=json&schema=1.0&_clientId=device-1&_id=lock-1&_sequenceToken=seq-1"
+        f"&_encryptedLock=STAN&jwToken={playback_token}"
+    )
+    release_stub = StubHTTPAdapter()
+    release_stub.add("DELETE", unlock_url, {}, {})
+    release_stub.patch_http_adapter(monkeypatch)
+
     # Part 1: verify _auth.lock is held while removing lease/cleanup on error.
     lock_held_on_remove: list[bool] = []
     guarded = service(
         "51543",
         [
             StubResponse(stream_payload),
-            StubResponse({}, status_code=200),
         ],
     )
     guarded._endpoints = {"concurrency": {"v1": "https://api.stan.com.au/concurrency/v1"}}
     guarded._auth.replace_snapshot(
-        playback_token=encoded_session(int(time.time()) + 3600),
+        playback_token=playback_token,
         playback_token_expiry=time.time() + 3600,
         device_id="device-1",
         paired=False,
@@ -6954,13 +6964,11 @@ def test_get_tracks_cleanup_synchronizes_with_concurrent_close() -> None:
         "51543",
         [
             StubResponse(stream_payload),
-            StubResponse({}, status_code=200),
-            StubResponse({}, status_code=200),
         ],
     )
     instance._endpoints = {"concurrency": {"v1": "https://api.stan.com.au/concurrency/v1"}}
     instance._auth.replace_snapshot(
-        playback_token=encoded_session(int(time.time()) + 3600),
+        playback_token=playback_token,
         playback_token_expiry=time.time() + 3600,
         device_id="device-1",
         paired=False,
@@ -6978,6 +6986,7 @@ def test_get_tracks_cleanup_synchronizes_with_concurrent_close() -> None:
     instance._load_tracks = load_tracks_with_concurrent_close  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="manifest parse boom"):
         instance._get_tracks_variant(title, Video.Codec.AVC, Video.Range.SDR)
+    assert [call.method for call in release_stub.calls] == ["DELETE", "DELETE"]
 
 
 def test_streamco_cookies_are_filtered_by_domain_and_expiry() -> None:

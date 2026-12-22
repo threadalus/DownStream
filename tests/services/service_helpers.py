@@ -3,17 +3,28 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
+import os
 import re
+import socket
+import ssl
+import threading
+import urllib.request
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import pytest
 import requests
+import rnet
 from requests import PreparedRequest
 from requests.adapters import BaseAdapter, HTTPAdapter
 from requests.structures import CaseInsensitiveDict
+from requests.utils import select_proxy
 
 # DownStream's sign-in matcher (LOGIN in downstream/sync.py): an error with one of these words asks for a new sign-in.
 SCHEDULER_SIGN_IN_WORDS = re.compile(
@@ -136,3 +147,604 @@ def episode_access(service, title):
     from downstream.web import sources
 
     return sources.checked_episode_access([], [{"title": serialize_title(title, service)}])
+
+
+_LOCAL_REQUEST_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+_LOCAL_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks4a", "socks5", "socks5h"})
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_BODY_KWARGS = ("body", "json", "form", "multipart", "content")
+_BODY_HEADERS = frozenset({"content-length", "content-type", "transfer-encoding"})
+_RNET_METHODS: dict[str, Any] = {
+    "get": rnet.Method.GET,
+    "post": rnet.Method.POST,
+    "put": rnet.Method.PUT,
+    "delete": rnet.Method.DELETE,
+    "head": rnet.Method.HEAD,
+    "options": rnet.Method.OPTIONS,
+    "patch": rnet.Method.PATCH,
+    "trace": rnet.Method.TRACE,
+}
+_RNET_DEFAULT_MAX_REDIRECTS = 10
+
+
+def _decode_host(host: object) -> str:
+    if isinstance(host, (bytes, bytearray)):
+        return host.decode("utf-8", errors="replace")
+    return str(host)
+
+
+def _safe_host(host: object) -> str:
+    if host is None:
+        return "<unknown host>"
+    text = _decode_host(host).strip()
+    if not text or any(ch in ("/", "\\", "?", "#", "@") or ch.isspace() or ord(ch) < 0x20 for ch in text):
+        return "<invalid host>"
+    return text
+
+
+def _is_loopback_host(host: object) -> bool:
+    if host is None:
+        return False
+    text = _decode_host(host).strip()
+    if not text:
+        return False
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    lowered = text.lower()
+    if lowered in ("localhost", "localhost."):
+        return True
+    candidate = text.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    return isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None and addr.ipv4_mapped.is_loopback
+
+
+def _check_local_url(raw_url: object, *, allowed_schemes: frozenset[str] = _LOCAL_REQUEST_SCHEMES) -> tuple[bool, str]:
+    if not isinstance(raw_url, str) or not raw_url:
+        return False, "<invalid host>"
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError:
+        return False, "<invalid host>"
+    netloc = parsed.netloc
+    if not netloc or "\\" in netloc or any(ch.isspace() or ord(ch) < 0x20 for ch in netloc):
+        return False, "<invalid host>"
+    if parsed.scheme.lower() not in allowed_schemes:
+        return False, _safe_host(parsed.hostname)
+    hostname = parsed.hostname
+    if hostname is None:
+        return False, "<invalid host>"
+    if _is_loopback_host(hostname):
+        return True, hostname
+    return False, _safe_host(hostname)
+
+
+def _rnet_method_name(method: object) -> str:
+    return str(method).rsplit(".", 1)[-1].upper()
+
+
+def _strip_redirect_body(call_kwargs: dict[str, Any]) -> None:
+    for key in _BODY_KWARGS:
+        call_kwargs.pop(key, None)
+    headers = call_kwargs.get("headers")
+    if isinstance(headers, Mapping):
+        call_kwargs["headers"] = {k: v for k, v in headers.items() if str(k).lower() not in _BODY_HEADERS}
+
+
+def _response_status_int(response: Any) -> int:
+    return response.status_code.as_int() if hasattr(response.status_code, "as_int") else int(response.status_code)
+
+
+def _redirect_location(response: Any) -> str | None:
+    if _response_status_int(response) not in _REDIRECT_STATUSES:
+        return None
+    raw = response.headers.get("location")
+    if not raw:
+        return None
+    return raw.decode("latin-1") if isinstance(raw, (bytes, bytearray)) else str(raw)
+
+
+def _next_redirect_method(method: Any, status: int, call_kwargs: dict[str, Any]) -> Any:
+    if status in (301, 302, 303):
+        method_name = _rnet_method_name(method)
+        if method_name not in ("GET", "HEAD"):
+            _strip_redirect_body(call_kwargs)
+            return rnet.Method.GET
+    return method
+
+
+@contextmanager
+def offline_provider() -> Iterator[None]:
+    """Block and record external network access across sockets, proxied requests, and rnet.
+
+    Loopback addresses (127.0.0.0/8, ::1, localhost) and Unix sockets stay allowed.
+    Any blocked attempt raises ``AssertionError`` before DNS or transport runs and fails
+    the test on context exit even if application code caught the error.
+    """
+    lock = threading.Lock()
+    attempts: list[str] = []
+    client_states: dict[int, tuple[object, dict[str, Any]]] = {}
+    proxy_urls: dict[int, tuple[object, str]] = {}
+
+    def block(message: str) -> None:
+        with lock:
+            attempts.append(message)
+        raise AssertionError(message)
+
+    def check_url(raw_url: object, label: str, *, allowed_schemes: frozenset[str] = _LOCAL_REQUEST_SCHEMES) -> None:
+        ok, host = _check_local_url(raw_url, allowed_schemes=allowed_schemes)
+        if not ok:
+            block(f"offline provider test blocked {label} to {host}")
+
+    def check_rnet_proxies(
+        url: object,
+        method_name: str,
+        client_state: Mapping[str, Any],
+        kwargs: Mapping[str, Any],
+    ) -> None:
+        explicit: list[object] = []
+        for source in (client_state.get("proxies"), kwargs.get("proxies")):
+            if source:
+                explicit.extend(source if isinstance(source, (list, tuple, set)) else [source])
+        if kwargs.get("proxy") is not None:
+            explicit.append(kwargs["proxy"])
+        if explicit:
+            for item in explicit:
+                if isinstance(item, str):
+                    proxy_url: object = item
+                else:
+                    recorded = proxy_urls.get(id(item))
+                    proxy_url = recorded[1] if recorded is not None and recorded[0] is item else None
+                ok, host = _check_local_url(proxy_url, allowed_schemes=_LOCAL_PROXY_SCHEMES)
+                if not ok:
+                    block(f"offline provider test blocked rnet {method_name} via proxy {host}")
+            return
+
+        no_proxy = kwargs.get("no_proxy")
+        if no_proxy is None:
+            no_proxy = client_state.get("no_proxy", False)
+        if no_proxy:
+            return
+
+        env_proxies = {k.lower(): v for k, v in os.environ.items() if k.lower().endswith("_proxy") and v}
+        if not env_proxies:
+            return
+        try:
+            parsed = urlsplit(str(url))
+        except ValueError:
+            return
+        if parsed.hostname and urllib.request.proxy_bypass(parsed.hostname):
+            return
+        scheme = parsed.scheme.lower()
+        for key in (f"{scheme}_proxy", "all_proxy"):
+            candidate = env_proxies.get(key)
+            if candidate:
+                ok, host = _check_local_url(candidate, allowed_schemes=_LOCAL_PROXY_SCHEMES)
+                if not ok:
+                    block(f"offline provider test blocked rnet {method_name} via proxy {host}")
+
+    def resolve_redirect_policy(client_state: Mapping[str, Any], kwargs: Mapping[str, Any]) -> tuple[bool, int]:
+        allow = kwargs.get("allow_redirects")
+        if allow is None:
+            allow = client_state.get("allow_redirects", False)
+        limit = kwargs.get("max_redirects")
+        if limit is None:
+            limit = client_state.get("max_redirects", _RNET_DEFAULT_MAX_REDIRECTS)
+        return bool(allow), int(limit)
+
+    orig_getaddrinfo = socket.getaddrinfo
+    orig_gethostbyname = socket.gethostbyname
+    orig_gethostbyname_ex = socket.gethostbyname_ex
+    orig_gethostbyaddr = socket.gethostbyaddr
+    orig_getnameinfo = socket.getnameinfo
+    orig_connect = socket.socket.connect
+    orig_connect_ex = socket.socket.connect_ex
+    orig_sendto = socket.socket.sendto
+    orig_send = socket.socket.send
+    orig_sendall = socket.socket.sendall
+    orig_ssl_send = ssl.SSLSocket.send
+    orig_ssl_sendall = ssl.SSLSocket.sendall
+    orig_ssl_write = ssl.SSLSocket.write
+    orig_http_send = HTTPAdapter.send
+
+    def guarded_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if host is not None and host != "" and not _is_loopback_host(host):
+            block(f"offline provider test blocked socket.getaddrinfo for {_safe_host(host)}")
+        return orig_getaddrinfo(host, port, *args, **kwargs)
+
+    def guarded_gethostbyname(hostname: str) -> str:
+        if not _is_loopback_host(hostname):
+            block(f"offline provider test blocked socket.gethostbyname for {_safe_host(hostname)}")
+        return orig_gethostbyname(hostname)
+
+    def guarded_gethostbyname_ex(hostname: str) -> Any:
+        if not _is_loopback_host(hostname):
+            block(f"offline provider test blocked socket.gethostbyname_ex for {_safe_host(hostname)}")
+        return orig_gethostbyname_ex(hostname)
+
+    def guarded_gethostbyaddr(ip_address: str) -> Any:
+        if not _is_loopback_host(ip_address):
+            block(f"offline provider test blocked socket.gethostbyaddr for {_safe_host(ip_address)}")
+        return orig_gethostbyaddr(ip_address)
+
+    def guarded_getnameinfo(sockaddr: Any, flags: int) -> tuple[str, str]:
+        if not (flags & socket.NI_NUMERICHOST):
+            host = sockaddr[0] if isinstance(sockaddr, tuple) and sockaddr else None
+            if not _is_loopback_host(host):
+                block(f"offline provider test blocked socket.getnameinfo for {_safe_host(host)}")
+        return orig_getnameinfo(sockaddr, flags)
+
+    def check_inet_addr(sock: socket.socket, address: Any, op: str) -> None:
+        if sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return
+        host = address[0] if isinstance(address, tuple) and address else None
+        if not _is_loopback_host(host):
+            block(f"offline provider test blocked {op} to {_safe_host(host)}")
+
+    def check_connected_peer(sock: socket.socket, op: str) -> None:
+        if sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return
+        try:
+            peer = sock.getpeername()
+        except OSError:
+            return
+        host = peer[0] if isinstance(peer, tuple) and peer else None
+        if host is not None and not _is_loopback_host(host):
+            block(f"offline provider test blocked {op} to {_safe_host(host)}")
+
+    def guarded_connect(self: socket.socket, address: Any) -> Any:
+        check_inet_addr(self, address, "socket.connect")
+        return orig_connect(self, address)
+
+    def guarded_connect_ex(self: socket.socket, address: Any) -> int:
+        check_inet_addr(self, address, "socket.connect_ex")
+        return orig_connect_ex(self, address)
+
+    def guarded_sendto(self: socket.socket, data: Any, *args: Any) -> int:
+        if args:
+            check_inet_addr(self, args[-1], "socket.sendto")
+        return orig_sendto(self, data, *args)
+
+    def guarded_send(self: socket.socket, data: Any, *args: Any) -> int:
+        check_connected_peer(self, "socket.send")
+        return orig_send(self, data, *args)
+
+    def guarded_sendall(self: socket.socket, data: Any, *args: Any) -> None:
+        check_connected_peer(self, "socket.sendall")
+        orig_sendall(self, data, *args)
+
+    def guarded_ssl_send(self: ssl.SSLSocket, data: Any, *args: Any) -> int:
+        check_connected_peer(self, "ssl.send")
+        return orig_ssl_send(self, data, *args)
+
+    def guarded_ssl_sendall(self: ssl.SSLSocket, data: Any, *args: Any) -> None:
+        check_connected_peer(self, "ssl.sendall")
+        orig_ssl_sendall(self, data, *args)
+
+    def guarded_ssl_write(self: ssl.SSLSocket, data: Any) -> int:
+        check_connected_peer(self, "ssl.write")
+        return orig_ssl_write(self, data)
+
+    def guarded_http_send(
+        self: HTTPAdapter,
+        request: PreparedRequest,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: Any = None,
+    ) -> requests.Response:
+        if proxies:
+            proxy_url = select_proxy(request.url or "", proxies)
+            if proxy_url:
+                method = (request.method or "REQUEST").upper()
+                ok, proxy_host = _check_local_url(proxy_url, allowed_schemes=_LOCAL_PROXY_SCHEMES)
+                if not ok:
+                    block(f"offline provider test blocked requests {method} via proxy {proxy_host}")
+                check_url(request.url or "", f"requests {method}")
+        return orig_http_send(self, request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
+
+    orig_proxy_all = rnet.Proxy.all
+    orig_proxy_http = rnet.Proxy.http
+    orig_proxy_https = rnet.Proxy.https
+
+    def wrap_proxy(orig: Any) -> Any:
+        def wrapped(url: str, *args: Any, **kwargs: Any) -> Any:
+            proxy = orig(url, *args, **kwargs)
+            with lock:
+                proxy_urls[id(proxy)] = (proxy, url)
+            return proxy
+
+        return staticmethod(wrapped)
+
+    def get_client_state(client: object) -> dict[str, Any]:
+        with lock:
+            entry = client_states.get(id(client))
+            if entry is not None and entry[0] is client:
+                return dict(entry[1])
+        return {}
+
+    def record_client_state(client: object, kwargs: Mapping[str, Any]) -> None:
+        tracked = {k: kwargs[k] for k in ("allow_redirects", "max_redirects", "proxies", "no_proxy") if k in kwargs}
+        with lock:
+            existing = client_states.get(id(client))
+            state = dict(existing[1]) if existing is not None and existing[0] is client else {}
+            state.update(tracked)
+            client_states[id(client)] = (client, state)
+
+    orig_bc_had_init = "__init__" in rnet.BlockingClient.__dict__
+    orig_bc_init = rnet.BlockingClient.__init__
+    orig_bc_update = rnet.BlockingClient.update
+    orig_bc_request = rnet.BlockingClient.request
+    orig_bc_websocket = rnet.BlockingClient.websocket
+    orig_bc_verbs = {name: getattr(rnet.BlockingClient, name) for name in _RNET_METHODS}
+
+    orig_c_had_init = "__init__" in rnet.Client.__dict__
+    orig_c_init = rnet.Client.__init__
+    orig_c_update = rnet.Client.update
+    orig_c_request = rnet.Client.request
+    orig_c_websocket = rnet.Client.websocket
+    orig_c_verbs = {name: getattr(rnet.Client, name) for name in _RNET_METHODS}
+
+    orig_mod_request = rnet.request
+    orig_mod_websocket = rnet.websocket
+    orig_mod_verbs = {name: getattr(rnet, name) for name in _RNET_METHODS}
+
+    def make_client_init(orig_init: Any) -> Any:
+        def wrapped(self: Any, *args: Any, **kwargs: Any) -> None:
+            record_client_state(self, kwargs)
+            if orig_init is object.__init__:
+                orig_init(self)
+            else:
+                orig_init(self, *args, **kwargs)
+
+        return wrapped
+
+    def make_client_update(orig_update: Any) -> Any:
+        def wrapped(self: Any, **kwargs: Any) -> Any:
+            record_client_state(self, kwargs)
+            return orig_update(self, **kwargs)
+
+        return wrapped
+
+    def guarded_bc_request(self: Any, method: Any, url: str, **kwargs: Any) -> Any:
+        method_name = _rnet_method_name(method)
+        state = get_client_state(self)
+        check_rnet_proxies(url, method_name, state, kwargs)
+        check_url(url, f"rnet {method_name}")
+        allow_redirects, max_redirects = resolve_redirect_policy(state, kwargs)
+        call_kwargs = dict(kwargs)
+        call_kwargs["allow_redirects"] = False
+        call_kwargs.pop("max_redirects", None)
+        current_method = method
+        current_url = url
+        hops = 0
+        while True:
+            response = orig_bc_request(self, current_method, current_url, **call_kwargs)
+            if not allow_redirects:
+                return response
+            location = _redirect_location(response)
+            if location is None:
+                return response
+            next_url = urljoin(current_url, location)
+            ok, target_host = _check_local_url(next_url)
+            if not ok:
+                response.close()
+                block(
+                    f"offline provider test blocked rnet {_rnet_method_name(current_method)} redirect to {target_host}"
+                )
+            if hops >= max_redirects:
+                response.close()
+                raise rnet.RedirectError("TooManyRedirects")
+            status = _response_status_int(response)
+            response.close()
+            current_method = _next_redirect_method(current_method, status, call_kwargs)
+            call_kwargs.pop("query", None)
+            current_url = next_url
+            hops += 1
+
+    def guarded_bc_websocket(self: Any, url: str, **kwargs: Any) -> Any:
+        state = get_client_state(self)
+        check_rnet_proxies(url, "WEBSOCKET", state, kwargs)
+        check_url(url, "rnet WEBSOCKET")
+        return orig_bc_websocket(self, url, **kwargs)
+
+    def make_bc_verb(method_enum: Any) -> Any:
+        def wrapped(self: Any, url: str, **kwargs: Any) -> Any:
+            return guarded_bc_request(self, method_enum, url, **kwargs)
+
+        return wrapped
+
+    async def run_async_rnet_request(
+        send: Any,
+        method: Any,
+        url: str,
+        allow_redirects: bool,
+        max_redirects: int,
+        call_kwargs: dict[str, Any],
+    ) -> Any:
+        current_method = method
+        current_url = url
+        hops = 0
+        while True:
+            response = await send(current_method, current_url, **call_kwargs)
+            if not allow_redirects:
+                return response
+            location = _redirect_location(response)
+            if location is None:
+                return response
+            next_url = urljoin(current_url, location)
+            ok, target_host = _check_local_url(next_url)
+            if not ok:
+                await response.close()
+                block(
+                    f"offline provider test blocked rnet {_rnet_method_name(current_method)} redirect to {target_host}"
+                )
+            if hops >= max_redirects:
+                await response.close()
+                raise rnet.RedirectError("TooManyRedirects")
+            status = _response_status_int(response)
+            await response.close()
+            current_method = _next_redirect_method(current_method, status, call_kwargs)
+            call_kwargs.pop("query", None)
+            current_url = next_url
+            hops += 1
+
+    def guarded_c_request(self: Any, method: Any, url: str, **kwargs: Any) -> Any:
+        method_name = _rnet_method_name(method)
+        state = get_client_state(self)
+        check_rnet_proxies(url, method_name, state, kwargs)
+        check_url(url, f"rnet {method_name}")
+        allow_redirects, max_redirects = resolve_redirect_policy(state, kwargs)
+        call_kwargs = dict(kwargs)
+        call_kwargs["allow_redirects"] = False
+        call_kwargs.pop("max_redirects", None)
+        return run_async_rnet_request(
+            lambda m, u, **kw: orig_c_request(self, m, u, **kw),
+            method,
+            url,
+            allow_redirects,
+            max_redirects,
+            call_kwargs,
+        )
+
+    def guarded_c_websocket(self: Any, url: str, **kwargs: Any) -> Any:
+        state = get_client_state(self)
+        check_rnet_proxies(url, "WEBSOCKET", state, kwargs)
+        check_url(url, "rnet WEBSOCKET")
+        return orig_c_websocket(self, url, **kwargs)
+
+    def make_c_verb(method_enum: Any) -> Any:
+        def wrapped(self: Any, url: str, **kwargs: Any) -> Any:
+            return guarded_c_request(self, method_enum, url, **kwargs)
+
+        return wrapped
+
+    def guarded_mod_request(method: Any, url: str, **kwargs: Any) -> Any:
+        method_name = _rnet_method_name(method)
+        check_rnet_proxies(url, method_name, {}, kwargs)
+        check_url(url, f"rnet {method_name}")
+        allow_redirects, max_redirects = resolve_redirect_policy({}, kwargs)
+        call_kwargs = dict(kwargs)
+        call_kwargs["allow_redirects"] = False
+        call_kwargs.pop("max_redirects", None)
+        return run_async_rnet_request(
+            orig_mod_request,
+            method,
+            url,
+            allow_redirects,
+            max_redirects,
+            call_kwargs,
+        )
+
+    def guarded_mod_websocket(url: str, **kwargs: Any) -> Any:
+        check_rnet_proxies(url, "WEBSOCKET", {}, kwargs)
+        check_url(url, "rnet WEBSOCKET")
+        return orig_mod_websocket(url, **kwargs)
+
+    def make_mod_verb(method_enum: Any) -> Any:
+        def wrapped(url: str, **kwargs: Any) -> Any:
+            return guarded_mod_request(method_enum, url, **kwargs)
+
+        return wrapped
+
+    socket.getaddrinfo = guarded_getaddrinfo  # type: ignore[assignment]
+    socket.gethostbyname = guarded_gethostbyname
+    socket.gethostbyname_ex = guarded_gethostbyname_ex
+    socket.gethostbyaddr = guarded_gethostbyaddr
+    socket.getnameinfo = guarded_getnameinfo
+    socket.socket.connect = guarded_connect  # type: ignore[method-assign]
+    socket.socket.connect_ex = guarded_connect_ex  # type: ignore[method-assign]
+    socket.socket.sendto = guarded_sendto  # type: ignore[method-assign]
+    socket.socket.send = guarded_send  # type: ignore[method-assign]
+    socket.socket.sendall = guarded_sendall  # type: ignore[method-assign]
+    ssl.SSLSocket.send = guarded_ssl_send  # type: ignore[method-assign]
+    ssl.SSLSocket.sendall = guarded_ssl_sendall  # type: ignore[method-assign]
+    ssl.SSLSocket.write = guarded_ssl_write  # type: ignore[method-assign]
+    HTTPAdapter.send = guarded_http_send  # type: ignore[method-assign]
+
+    rnet.Proxy.all = wrap_proxy(orig_proxy_all)
+    rnet.Proxy.http = wrap_proxy(orig_proxy_http)
+    rnet.Proxy.https = wrap_proxy(orig_proxy_https)
+
+    rnet.BlockingClient.__init__ = make_client_init(orig_bc_init)  # type: ignore[method-assign]
+    rnet.BlockingClient.update = make_client_update(orig_bc_update)  # type: ignore[method-assign]
+    rnet.BlockingClient.request = guarded_bc_request  # type: ignore[method-assign]
+    rnet.BlockingClient.websocket = guarded_bc_websocket  # type: ignore[method-assign]
+    for name, method_enum in _RNET_METHODS.items():
+        setattr(rnet.BlockingClient, name, make_bc_verb(method_enum))
+
+    rnet.Client.__init__ = make_client_init(orig_c_init)  # type: ignore[method-assign]
+    rnet.Client.update = make_client_update(orig_c_update)  # type: ignore[method-assign]
+    rnet.Client.request = guarded_c_request  # type: ignore[method-assign]
+    rnet.Client.websocket = guarded_c_websocket  # type: ignore[method-assign]
+    for name, method_enum in _RNET_METHODS.items():
+        setattr(rnet.Client, name, make_c_verb(method_enum))
+
+    for mod in (rnet, rnet.rnet):
+        mod.request = guarded_mod_request
+        mod.websocket = guarded_mod_websocket
+        for name, method_enum in _RNET_METHODS.items():
+            setattr(mod, name, make_mod_verb(method_enum))
+
+    body_exc: BaseException | None = None
+    try:
+        yield
+    except BaseException as exc:
+        body_exc = exc
+        raise
+    finally:
+        socket.getaddrinfo = orig_getaddrinfo
+        socket.gethostbyname = orig_gethostbyname
+        socket.gethostbyname_ex = orig_gethostbyname_ex
+        socket.gethostbyaddr = orig_gethostbyaddr
+        socket.getnameinfo = orig_getnameinfo
+        socket.socket.connect = orig_connect  # type: ignore[method-assign]
+        socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
+        socket.socket.sendto = orig_sendto  # type: ignore[method-assign]
+        socket.socket.send = orig_send  # type: ignore[method-assign]
+        socket.socket.sendall = orig_sendall  # type: ignore[method-assign]
+        ssl.SSLSocket.send = orig_ssl_send  # type: ignore[method-assign]
+        ssl.SSLSocket.sendall = orig_ssl_sendall  # type: ignore[method-assign]
+        ssl.SSLSocket.write = orig_ssl_write  # type: ignore[method-assign]
+        HTTPAdapter.send = orig_http_send  # type: ignore[method-assign]
+
+        rnet.Proxy.all = orig_proxy_all
+        rnet.Proxy.http = orig_proxy_http
+        rnet.Proxy.https = orig_proxy_https
+
+        if orig_bc_had_init:
+            rnet.BlockingClient.__init__ = orig_bc_init  # type: ignore[method-assign]
+        else:
+            delattr(rnet.BlockingClient, "__init__")
+        rnet.BlockingClient.update = orig_bc_update  # type: ignore[method-assign]
+        rnet.BlockingClient.request = orig_bc_request  # type: ignore[method-assign]
+        rnet.BlockingClient.websocket = orig_bc_websocket  # type: ignore[method-assign]
+        for name, orig_fn in orig_bc_verbs.items():
+            setattr(rnet.BlockingClient, name, orig_fn)
+
+        if orig_c_had_init:
+            rnet.Client.__init__ = orig_c_init  # type: ignore[method-assign]
+        else:
+            delattr(rnet.Client, "__init__")
+        rnet.Client.update = orig_c_update  # type: ignore[method-assign]
+        rnet.Client.request = orig_c_request  # type: ignore[method-assign]
+        rnet.Client.websocket = orig_c_websocket  # type: ignore[method-assign]
+        for name, orig_fn in orig_c_verbs.items():
+            setattr(rnet.Client, name, orig_fn)
+
+        for mod in (rnet, rnet.rnet):
+            mod.request = orig_mod_request
+            mod.websocket = orig_mod_websocket
+            for name, orig_fn in orig_mod_verbs.items():
+                setattr(mod, name, orig_fn)
+
+        client_states.clear()
+        proxy_urls.clear()
+
+        if body_exc is None and attempts:
+            pytest.fail("; ".join(dict.fromkeys(attempts)))
