@@ -13,6 +13,7 @@ export interface QualityTrackerOptions {
   config: SeriesConfigEntry;
   episodes: readonly SeriesEpisode[] | null;
   liveAvailability?: boolean;
+  saveEpoch?: number;
 }
 
 interface ProbeFailure {
@@ -46,6 +47,7 @@ export interface QualityTrackerHandle {
   probe: ProbeResult | null;
   setUpgrades: (items: UpgradeCandidate[]) => void;
   onProbeChecked: (result: ProbeResult | ProbeFailure | null) => void;
+  resetForSave: () => void;
 }
 
 export function useQualityTracker({
@@ -53,6 +55,7 @@ export function useQualityTracker({
   config,
   episodes,
   liveAvailability = false,
+  saveEpoch = 0,
 }: QualityTrackerOptions): QualityTrackerHandle {
   const runtime = useAppRuntime();
   const managed = isManaged(config);
@@ -68,12 +71,19 @@ export function useQualityTracker({
 
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const listingSeqRef = useRef(0);
   const lookupRef = useRef(0);
   const probeRef = useRef<ProbeResult | null>(null);
+  const liveRef = useRef(liveAvailability);
+  const handledSaveEpochRef = useRef(saveEpoch);
 
   useEffect(() => {
     probeRef.current = probe;
   }, [probe]);
+
+  useEffect(() => {
+    liveRef.current = liveAvailability;
+  }, [liveAvailability]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -111,10 +121,6 @@ export function useQualityTracker({
     },
     [runtime, series.tvdbId],
   );
-
-  useEffect(() => {
-    void loadServices(liveAvailability ? '' : '?cached=1');
-  }, [liveAvailability, loadServices]);
 
   const fetchQualities = useCallback(
     async function checkQualities(refresh: boolean) {
@@ -164,22 +170,30 @@ export function useQualityTracker({
   );
 
   const readListing = useCallback(function loadListing() {
+    const mine = ++listingSeqRef.current;
     const before = probeRef.current;
     const asked = seqRef.current;
     setProbeError(null);
+    if (managed) {
+      setProbeLoaded(false);
+    }
     const listing = managed
       ? runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`)
       : Promise.resolve(null);
     void listing.then(
       (saved) => {
-        if (mountedRef.current) {
+        if (mountedRef.current && mine === listingSeqRef.current) {
           // A check asked for since may have answered first: its listing is the newer one.
-          setProbe((now) => (now === before ? saved : now));
+          setProbe((now) => {
+            const next = now === before ? saved : now;
+            probeRef.current = next;
+            return next;
+          });
           setProbeLoaded(true);
         }
       },
       (cause: unknown) => {
-        if (mountedRef.current && asked === seqRef.current) {
+        if (mountedRef.current && mine === listingSeqRef.current && asked === seqRef.current) {
           setProbeError({
             message: cause instanceof Error ? cause.message : String(cause),
             retry: loadListing,
@@ -189,7 +203,34 @@ export function useQualityTracker({
     );
   }, [managed, runtime, series.tvdbId]);
 
-  useEffect(readListing, [readListing]);
+  useEffect(() => {
+    const isAfterSave = saveEpoch > handledSaveEpochRef.current;
+    if (isAfterSave) {
+      handledSaveEpochRef.current = saveEpoch;
+    }
+    void loadServices(isAfterSave || liveRef.current ? '' : '?cached=1');
+  }, [saveEpoch, loadServices]);
+
+  useEffect(() => {
+    if (saveEpoch >= 0) {
+      readListing();
+    }
+  }, [readListing, saveEpoch]);
+
+  const resetForSave = useCallback(() => {
+    seqRef.current += 1;
+    listingSeqRef.current += 1;
+    lookupRef.current += 1;
+    probeRef.current = null;
+    setProbe(null);
+    setCached(null);
+    setRefreshing(true);
+    setAvailabilityError(null);
+    setProbeError(null);
+    setChecking(false);
+    setProbeLoaded(false);
+    setChecked(false);
+  }, []);
 
   const onProbeChecked = useCallback(
     (checkedProbe: ProbeResult | ProbeFailure | null) => {
@@ -272,5 +313,6 @@ export function useQualityTracker({
     probe,
     setUpgrades,
     onProbeChecked,
+    resetForSave,
   };
 }

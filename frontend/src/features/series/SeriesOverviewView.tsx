@@ -72,12 +72,7 @@ export interface SeriesOverviewViewProps {
   state: AppStateData;
   series: SeriesItem;
   config: SeriesConfigEntry | undefined;
-  autoCheck: boolean;
-  afterSave?: boolean;
   focusServices?: boolean;
-  onConsumeAutoCheck: () => void;
-  onSavedForRecheck: (tvdbId: number) => void;
-  onConfigUpdated: () => void;
 }
 
 type EpRowKind = 'busy' | 'up' | 'disk' | 'unaired' | 'miss';
@@ -125,12 +120,7 @@ export function SeriesOverviewView({
   state,
   series,
   config: u,
-  autoCheck,
-  afterSave = false,
   focusServices = false,
-  onConsumeAutoCheck,
-  onSavedForRecheck,
-  onConfigUpdated,
 }: SeriesOverviewViewProps) {
   const runtime = useAppRuntime();
   const { svc, refetch } = useAppState();
@@ -172,6 +162,8 @@ export function SeriesOverviewView({
   const [upgradesAll, setUpgradesAll] = useState<UpgradesAllResponse | null>(null);
   const [upgradesSeries, setUpgradesSeries] = useState<UpgradesSeriesResponse | null>(null);
   const [oursCheckingUpgrades, setOursCheckingUpgrades] = useState(false);
+  const [saveEpoch, setSaveEpoch] = useState(0);
+  const [recheckEpoch, setRecheckEpoch] = useState(0);
 
   const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -179,7 +171,7 @@ export function SeriesOverviewView({
   const batchDialogRef = useRef<HTMLDialogElement | null>(null);
   const pickerDialogRef = useRef<HTMLDialogElement | null>(null);
   const pickerTriggerRef = useRef<HTMLElement | null>(null);
-  const didAutoCheckRef = useRef<number | null>(null);
+  const didAutoCheckRef = useRef(0);
   const movedOnRef = useMovedOn();
   const episodesSeqRef = useRef(0);
   const probeSeqRef = useRef(0);
@@ -204,7 +196,8 @@ export function SeriesOverviewView({
   const qt = useQualityTracker({
     series,
     config: trackerConfig,
-    liveAvailability: !managed || afterSave,
+    liveAvailability: !managed,
+    saveEpoch,
     episodes,
   });
   const probeListingText = qt.probe ? listed(qt.probe.titles) : '';
@@ -259,6 +252,22 @@ export function SeriesOverviewView({
         }
         setEpisodesError('');
         setEpisodes(answer);
+        setSelectedIds((prev) => {
+          if (!prev.size) {
+            return prev;
+          }
+          const valid = new Set(answer.map((e) => e.id));
+          let changed = false;
+          const next = new Set<number>();
+          for (const id of prev) {
+            if (valid.has(id)) {
+              next.add(id);
+            } else {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       },
       (caught: unknown) => {
         if (!mountedRef.current || mine !== episodesSeqRef.current) {
@@ -287,8 +296,37 @@ export function SeriesOverviewView({
       );
   }, [runtime, series.tvdbId]);
 
+  const clearUpgrades = useCallback(() => {
+    upgradesSeqRef.current += 1;
+    window.clearTimeout(upgradesTimerRef.current);
+    oursRef.current = false;
+    prevScanRef.current = undefined;
+    setOursCheckingUpgrades(false);
+    setUpgradesSeries(null);
+    setUpgradesAll(null);
+    qtRef.current.setUpgrades([]);
+  }, []);
+
+  const handleSavedForRecheck = useCallback(() => {
+    setRecheckEpoch((n) => n + 1);
+  }, []);
+
+  const handleConfigUpdated = useCallback(() => {
+    probeSeqRef.current += 1;
+    setBusyAction((cur) => (cur === 'check' ? null : cur));
+    setInlineError('');
+    setHealthOverride({ set: false, value: undefined });
+    clearUpgrades();
+    qtRef.current.resetForSave();
+    setSaveEpoch((n) => n + 1);
+  }, [clearUpgrades]);
+
   const loadUpgrades = useCallback(() => {
     if (!managed) {
+      upgradesSeqRef.current += 1;
+      window.clearTimeout(upgradesTimerRef.current);
+      oursRef.current = false;
+      prevScanRef.current = undefined;
       return Promise.resolve();
     }
     const run = (): Promise<void> => {
@@ -342,9 +380,16 @@ export function SeriesOverviewView({
   }, [managed, runtime, series.tvdbId]);
 
   useEffect(() => {
-    fetchEpisodes();
-    void loadUpgrades();
-  }, [fetchEpisodes, loadUpgrades]);
+    if (saveEpoch >= 0) {
+      fetchEpisodes();
+    }
+  }, [fetchEpisodes, saveEpoch]);
+
+  useEffect(() => {
+    if (saveEpoch >= 0) {
+      void loadUpgrades();
+    }
+  }, [loadUpgrades, saveEpoch]);
 
   useEffect(() => {
     const prev = prevCardIdsRef.current;
@@ -411,12 +456,11 @@ export function SeriesOverviewView({
   );
 
   useEffect(() => {
-    if (managed && u?.service && autoCheck && didAutoCheckRef.current !== series.tvdbId) {
-      didAutoCheckRef.current = series.tvdbId;
-      onConsumeAutoCheck();
+    if (managed && u?.service && recheckEpoch > didAutoCheckRef.current) {
+      didAutoCheckRef.current = recheckEpoch;
       executeProbeCheck(false);
     }
-  }, [autoCheck, executeProbeCheck, managed, onConsumeAutoCheck, series.tvdbId, u?.service]);
+  }, [recheckEpoch, executeProbeCheck, managed, u?.service]);
 
   // Claim the return before AppShell's next frame can focus a freshly drawn episode.
   useLayoutEffect(() => {
@@ -1157,8 +1201,8 @@ export function SeriesOverviewView({
             </>
           }
           focusServices={focusServices}
-          onSaved={onConfigUpdated}
-          onSavedForRecheck={onSavedForRecheck}
+          onSaved={handleConfigUpdated}
+          onSavedForRecheck={handleSavedForRecheck}
         />
 
         {inlineError ? (
@@ -1614,7 +1658,7 @@ export function SeriesOverviewView({
           onClose={() => {
             setSettingsOpen(false);
           }}
-          onSaved={onConfigUpdated}
+          onSaved={handleConfigUpdated}
         />
       ) : null}
       {reviewSheet}

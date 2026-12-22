@@ -1,5 +1,5 @@
 import { useRouterState } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
@@ -22,8 +22,6 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
   const { state: rawState, isError: rawIsError, error, errorUpdatedAt, refetch } = useAppState();
   const isError = rawIsError && !isLeaving;
   const state = asAppState(rawState);
-  const [configEpoch, setConfigEpoch] = useState(0);
-  const [autoCheck, setAutoCheck] = useState(false);
   const lastAnnouncedErrAtRef = useRef(0);
   const refreshedSetupKeyRef = useRef('');
   const hadInflightStateOnMountRef = useRef(
@@ -115,18 +113,6 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
       // Keep the one-shot stale-overwrite guard alive until the older fetch settles or a new query starts.
     };
   }, [runtime, hasState, tvdb, view]);
-
-  const handleSavedForRecheck = useCallback(() => {
-    setAutoCheck(true);
-  }, []);
-
-  const handleConsumeAutoCheck = useCallback(() => {
-    setAutoCheck(false);
-  }, []);
-
-  const handleConfigUpdated = useCallback(() => {
-    setConfigEpoch((n) => n + 1);
-  }, []);
 
   const numericTvdb = Number(tvdb);
   const series = state?.series.find((s) => s.tvdbId === numericTvdb);
@@ -255,16 +241,11 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
 
   return (
     <SeriesOverviewView
-      key={`overview-${tvdb}-${String(configEpoch)}`}
+      key={`overview-${tvdb}`}
       state={state}
       series={series}
       config={seriesConfig}
-      afterSave={configEpoch > 0}
-      autoCheck={autoCheck}
       focusServices={view === 'setup'}
-      onConsumeAutoCheck={handleConsumeAutoCheck}
-      onSavedForRecheck={handleSavedForRecheck}
-      onConfigUpdated={handleConfigUpdated}
     />
   );
 }

@@ -617,7 +617,6 @@ def test_ambiguous_match_and_unverified_episodes_are_not_offered(downstream, tmp
     expect(avail.get_by_role("region", name="Stan")).to_contain_text("Needs Confirmation")
     expect(avail.get_by_role("region", name="Paramount+")).to_contain_text("Needs Confirmation")
     expect(avail.get_by_role("region", name="Binge")).to_contain_text("Payment required")
-    # saving redraws the page, which would undo the season picked below
     expect(series_action(screen, "Stop Managing")).to_be_visible()
     screen.keyboard.press("Escape")
     screen.locator('[data-season-tab="8"]').click()
@@ -666,6 +665,20 @@ def test_checked_quality_expands_within_a_single_listing_without_filling_gaps(do
 
 def test_picking_season_during_save_keeps_selection_and_updates_settings(downstream, tmp_path, screen):
     server = _seed_fbi_install(downstream, tmp_path)
+    server.sonarr.added.append(
+        {
+            "id": 1201,
+            "seriesId": 1,
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "title": "Season Two Opener",
+            "airDateUtc": (NOW - timedelta(days=5)).isoformat().replace("+00:00", "Z"),
+            "airDate": (NOW - timedelta(days=5)).date().isoformat(),
+            "hasFile": False,
+            "monitored": True,
+            "episodeFileId": 0,
+        }
+    )
     server.log_in(screen)
     screen.goto(f"{server.url}/#/series/900002")
     avail = avail_region(screen)
@@ -690,7 +703,7 @@ def test_picking_season_during_save_keeps_selection_and_updates_settings(downstr
     expect(series_action(screen, "Stop Managing")).to_be_visible()
     screen.keyboard.press("Escape")
     expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
-    expect(screen.locator('[data-sq="8"]')).to_contain_text("Paramount+")
+    expect(screen.locator('[data-sq="8"]').get_by_role("group", name="Season sample from Paramount+")).to_be_visible()
 
     checkbox = screen.locator('[data-episode-row="2081"] input[type="checkbox"]')
     checkbox.check()
@@ -706,22 +719,8 @@ def test_picking_season_during_save_keeps_selection_and_updates_settings(downstr
     expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
     expect(checkbox).to_be_checked()
     expect(screen.locator("[data-batch-review]")).to_have_text("Review (1)")
-    expect(screen.locator('[data-sq="8"]')).to_contain_text("Binge")
+    expect(screen.locator('[data-sq="8"]').get_by_role("group", name="Season sample from Binge")).to_be_visible()
 
-    server.sonarr.added.append(
-        {
-            "id": 1201,
-            "seriesId": 1,
-            "seasonNumber": 2,
-            "episodeNumber": 1,
-            "title": "Season Two Opener",
-            "airDateUtc": (NOW - timedelta(days=5)).isoformat().replace("+00:00", "Z"),
-            "airDate": (NOW - timedelta(days=5)).date().isoformat(),
-            "hasFile": False,
-            "monitored": True,
-            "episodeFileId": 0,
-        }
-    )
     screen.goto(f"{server.url}/#/series/900001")
     expect(screen.locator('[data-season-tab="2"]')).to_have_attribute("aria-pressed", "true")
     expect(screen.locator("[data-batch-review]")).to_have_text("Review (0)")

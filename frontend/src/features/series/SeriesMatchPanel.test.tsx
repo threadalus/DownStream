@@ -625,10 +625,6 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
               state={state}
               series={SAMPLE_SERIES}
               config={SAMPLE_CONFIG}
-              autoCheck={false}
-              onConsumeAutoCheck={vi.fn()}
-              onSavedForRecheck={vi.fn()}
-              onConfigUpdated={vi.fn()}
             />
           </div>
         </Activity>
@@ -787,10 +783,6 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
         state={state}
         series={SAMPLE_SERIES}
         config={SAMPLE_CONFIG}
-        autoCheck={false}
-        onConsumeAutoCheck={vi.fn()}
-        onSavedForRecheck={vi.fn()}
-        onConfigUpdated={vi.fn()}
       />
     ));
 
@@ -955,6 +947,7 @@ describe('Available Services', () => {
             probe: null,
             setUpgrades: vi.fn(),
             onProbeChecked: vi.fn(),
+            resetForSave: vi.fn(),
           }}
           focusServices={focusServices}
           onSaved={vi.fn()}
@@ -1512,7 +1505,6 @@ describe('SeriesDetailScreen save preservation', () => {
     await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
     await flush();
 
-    // Pick Season 1 and tick both episodes
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-season-tab="1"]')?.click();
     });
@@ -1524,7 +1516,6 @@ describe('SeriesDetailScreen save preservation', () => {
     });
     expect(appEl.querySelector('[data-batch-review]')?.textContent).toBe('Review (2)');
 
-    // Save #1: confirm numbering
     requestedUrls.length = 0;
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-match-banner] button')?.click();
@@ -1542,8 +1533,11 @@ describe('SeriesDetailScreen save preservation', () => {
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
     expect(appEl.querySelector('[data-episode-row="101"]')?.textContent).toContain('Upgrade');
 
-    // Save #2: Stop Managing keeps Season 1, refreshes live availability, and clears upgrades
     requestedUrls.length = 0;
+    const actionsDialog = appEl.querySelector<HTMLDialogElement>('dialog.series-actions');
+    if (actionsDialog && typeof actionsDialog.close !== 'function') {
+      actionsDialog.close = vi.fn();
+    }
     const stopBtn = [...appEl.querySelectorAll<HTMLButtonElement>('button')].find(
       (b) => b.textContent === 'Stop Managing',
     );
@@ -1621,7 +1615,6 @@ describe('SeriesDetailScreen save preservation', () => {
     await mountInRouter(runtime, '/series/900001', () => <Switcher />);
     await flush();
 
-    // Pick Season 1, tick episode 101, and save
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-season-tab="1"]')?.click();
     });
@@ -1636,7 +1629,6 @@ describe('SeriesDetailScreen save preservation', () => {
     });
     await flush();
 
-    // Switch directly to another managed series while SeriesDetailScreen stays mounted
     requestedUrls.length = 0;
     act(() => {
       setTvdb('900002');
