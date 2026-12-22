@@ -133,7 +133,11 @@ def test_choosing_no_subtitles_downloads_none() -> None:
     [
         ({"video_ids": ["v-gone"], "best_available": True}, "v-gone", "video"),
         ({"video_ids": ["v-1080"], "audio_ids": ["a-en", "a-gone"], "best_available": True}, "a-gone", "audio"),
-        ({"video_ids": ["v-1080"], "audio_ids": ["a-en"], "subtitle_ids": ["s-gone"], "best_available": True}, "s-gone", "subtitle"),
+        (
+            {"video_ids": ["v-1080"], "audio_ids": ["a-en"], "subtitle_ids": ["s-gone"], "best_available": True},
+            "s-gone",
+            "subtitle",
+        ),
     ],
 )
 def test_missing_track_id_fails_naming_missing_track_and_never_swaps(

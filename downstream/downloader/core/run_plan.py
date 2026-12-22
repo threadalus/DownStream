@@ -244,6 +244,23 @@ def check_options(params: Mapping[str, Any]) -> None:
     if conflict:
         first, second = (f"--{name.replace('_', '-')}" for name in conflict)
         raise PlanError(f"{first} cannot be used with {second}: {second} drops the tracks that {first} selects.")
+    for ids_key, own_only, drop in (
+        ("video_ids", "video_only", "no_video"),
+        ("audio_ids", "audio_only", "no_audio"),
+        ("subtitle_ids", "subs_only", "no_subs"),
+    ):
+        if not params.get(ids_key):
+            continue
+        ids_flag = f"--{ids_key.replace('_', '-')}"
+        if params.get(drop):
+            drop_flag = f"--{drop.replace('_', '-')}"
+            raise PlanError(f"{ids_flag} cannot be used with {drop_flag}: {drop_flag} drops those tracks.")
+        if params.get(own_only):
+            continue
+        for other in ("video_only", "audio_only", "subs_only", "chapters_only"):
+            if params.get(other):
+                other_flag = f"--{other.replace('_', '-')}"
+                raise PlanError(f"{ids_flag} cannot be used with {other_flag}: {other_flag} drops those tracks.")
 
     try:
         parse_speed_limit(params.get("speed_limit"))

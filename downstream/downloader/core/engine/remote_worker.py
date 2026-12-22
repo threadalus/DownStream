@@ -23,6 +23,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.authentication import AuthenticationObservation
 from downstream.downloader.core.engine.types import (
+    CAPABILITY_TRACK_IDS,
     AuthOperations,
     AuthSessionCreated,
     CancelAction,
@@ -56,6 +57,7 @@ from downstream.downloader.core.utils.redact import redact_secrets
 
 _PATH_SPLIT_RE = re.compile(r"[\\/]+")
 _RETRYABLE_STATUSES = frozenset({424, 429, 502, 503, 504})
+_TRACK_ID_KEYS = ("video_ids", "audio_ids", "subtitle_ids")
 
 
 def _status_error_code(status: int, path: str) -> APIErrorCode:
@@ -233,6 +235,15 @@ class _RemoteJobs:
         body["title_id"] = title_id
         if remote is not None and "remote" not in body:
             body["remote"] = remote
+        if any(body.get(k) for k in _TRACK_ID_KEYS) and not self._client._supports_track_ids:
+            health = await self._client.system.health()
+            if CAPABILITY_TRACK_IDS not in health.capabilities:
+                worker_label = self._client.name or self._client.url
+                raise EngineError(
+                    APIErrorCode.INVALID_PARAMETERS,
+                    f"Remote worker {worker_label} does not support explicit track-ID selection; "
+                    "update the worker or run this download on a worker that supports track IDs.",
+                )
         data = await self._client._request_json("POST", "/api/download", json_body=body)
         return JobStarted(
             job_id=str(data.get("job_id") or ""),
@@ -593,12 +604,21 @@ class _RemoteSystem:
 
     async def health(self, *, policy: KeyPolicy | None = None) -> HealthInfo:
         data = await self._client._request_json("GET", "/api/health")
+        raw_caps = data.get("capabilities")
+        caps = (
+            tuple(str(c).strip() for c in raw_caps if isinstance(c, str) and c.strip())
+            if isinstance(raw_caps, list)
+            else ()
+        )
+        if CAPABILITY_TRACK_IDS in caps:
+            self._client._supports_track_ids = True
         return HealthInfo(
             status=str(data.get("status") or "ok"),
             version=str(data.get("version") or ""),
             code_hash=data.get("code_hash"),
             draining=bool(data.get("draining", False)),
             update_check=dict(data.get("update_check") or {}),
+            capabilities=caps,
         )
 
     async def config(self, *, policy: KeyPolicy | None = None) -> EngineConfig:
@@ -699,6 +719,7 @@ class RemoteWorkerEngine:
         self.api_key = api_key
         self.timeout = float(timeout)
         self.name = name
+        self._supports_track_ids = False
         self._sessions_lock = threading.Lock()
         self._sessions: dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
         self._session: aiohttp.ClientSession | None = None

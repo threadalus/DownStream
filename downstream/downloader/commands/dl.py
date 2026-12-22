@@ -141,6 +141,7 @@ from downstream.downloader.core.utils.click_types import (
     SERVICE_LANGUAGE,
     SLOW_DELAY_RANGE,
     SUBTITLE_CODEC,
+    TRACK_ID_LIST,
     VCODEC_PRIORITY,
     VIDEO_CODEC_LIST,
     ContextData,
@@ -1366,6 +1367,24 @@ class dl:
     @click.option("-nc", "--no-chapters", is_flag=True, default=False, help="Do not download chapter markers.")
     @click.option("-nv", "--no-video", is_flag=True, default=False, help="Do not download video tracks.")
     @click.option(
+        "--video-ids",
+        type=TRACK_ID_LIST,
+        default=[],
+        help="Explicit video track ID(s) to download (comma-separated). Replaces video filters.",
+    )
+    @click.option(
+        "--audio-ids",
+        type=TRACK_ID_LIST,
+        default=[],
+        help="Explicit audio track ID(s) to download (comma-separated). Replaces audio filters.",
+    )
+    @click.option(
+        "--subtitle-ids",
+        type=TRACK_ID_LIST,
+        default=[],
+        help="Explicit subtitle track ID(s) to download (comma-separated). Replaces subtitle filters.",
+    )
+    @click.option(
         "-nt",
         "--no-attachments",
         is_flag=True,
@@ -2067,6 +2086,9 @@ class dl:
         nfo: bool | None = None,
         license_first: bool = False,
         reviewed_video_ids: dict[str, list[str]] | None = None,
+        video_ids: list[str] | None = None,
+        audio_ids: list[str] | None = None,
+        subtitle_ids: list[str] | None = None,
         *_: Any,
         **__: Any,
     ) -> RunOutcome:
@@ -2137,6 +2159,9 @@ class dl:
             vcodec_priority=vcodec_priority,
             acodec_priority=acodec_priority,
             audio_quality_priority=audio_quality_priority,
+            video_ids=video_ids or [],
+            audio_ids=audio_ids or [],
+            subtitle_ids=subtitle_ids or [],
         )
         sdh_mode = selection.sdh_mode
 
@@ -3434,6 +3459,16 @@ class dl:
             count = len(left_out)
             self.log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")
         if isinstance(outcome, Skip):
+            for kind, explicit_ids, track_type in (
+                ("video", selection.video_ids, Video),
+                ("audio", selection.audio_ids, Audio),
+            ):
+                blocked = [t.id for t in left_out if isinstance(t, track_type) and t.id in explicit_ids]
+                if blocked:
+                    label = ", ".join(f"'{tid}'" for tid in blocked)
+                    noun = "track" if len(blocked) == 1 else "tracks"
+                    verb = "is" if len(blocked) == 1 else "are"
+                    return Skip(f"Selected {kind} {noun} {label} {verb} FairPlay-only: {reason}")
             return outcome
         for kind, track_type, tracks in (("video", Video, title.tracks.videos), ("audio", Audio, title.tracks.audio)):
             if not tracks and any(isinstance(track, track_type) for track in left_out):

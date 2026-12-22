@@ -12,6 +12,7 @@ export interface SelectableEpisode {
 
 export interface TrackVideoItem {
   id: string;
+  id_placeholder?: boolean;
   label?: string | null;
   height?: number | null;
   eq_height?: number | null;
@@ -29,6 +30,7 @@ export interface TrackVideoItem {
 
 export interface TrackAudioItem {
   id: string;
+  id_placeholder?: boolean;
   language?: string | null;
   language_name?: string | null;
   codec?: string | null;
@@ -44,6 +46,7 @@ export interface TrackAudioItem {
 
 export interface TrackSubtitleItem {
   id: string;
+  id_placeholder?: boolean;
   language?: string | null;
   language_name?: string | null;
   kind?: string | null;
@@ -285,15 +288,36 @@ export function formatEpisodeSpans(
     : `${spans.slice(0, 4).join(', ')} … +${String(spans.length - 4)} more`;
 }
 
+const TRACK_ID_MAX_LEN = 256;
+
+function isSafeTrackId(id: string | null | undefined): id is string {
+  if (!id || id.length > TRACK_ID_MAX_LEN || id.startsWith('-')) {
+    return false;
+  }
+  for (let i = 0; i < id.length; i += 1) {
+    const ch = id[i] ?? '';
+    const code = id.charCodeAt(i);
+    if (ch === ',' || /\s/.test(ch) || code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasUsableTrackId(track: { id: string; id_placeholder?: boolean }): boolean {
+  return !track.id_placeholder && isSafeTrackId(track.id);
+}
+
 export function buildTrackOptions(
   sel: TrackSelection,
   data: SeasonTrackData | null | undefined,
-  { bulk = false }: { bulk?: boolean } = {},
+  { bulk = false, singleEpisode = !bulk }: { bulk?: boolean; singleEpisode?: boolean } = {},
 ): Record<string, unknown> {
   const opts: Record<string, unknown> = {};
   const videos = data?.video ?? [];
   const audios = data?.audio ?? [];
   const subs = data?.subtitles ?? [];
+  const useIds = singleEpisode && !bulk;
 
   if (!sel.video) {
     opts['--no-video'] = true;
@@ -318,42 +342,46 @@ export function buildTrackOptions(
       } else if (v.range) {
         opts['--range'] = v.range === 'HDR10P' ? 'HDR10+' : v.range;
       }
-      const peers = videos.filter(
-        (t) =>
-          normH(t) === qH &&
-          (t.codec ?? '') === (v.codec ?? '') &&
-          (t.range ?? '') === (v.range ?? ''),
-      );
-      const vBitrate = v.bitrate ?? 0;
-      if (isHybrid && defaults) {
-        const hybridMax = Number(defaults.video_max_kbps) || 0;
-        if (hybridMax > 0) {
-          opts['--vbitrate-range'] = `0-${String(Math.round(hybridMax))}`;
+      if (useIds && !isHybrid && hasUsableTrackId(v)) {
+        opts['--video-ids'] = v.id;
+      } else {
+        const peers = videos.filter(
+          (t) =>
+            normH(t) === qH &&
+            (t.codec ?? '') === (v.codec ?? '') &&
+            (t.range ?? '') === (v.range ?? ''),
+        );
+        const vBitrate = v.bitrate ?? 0;
+        if (isHybrid && defaults) {
+          const hybridMax = Number(defaults.video_max_kbps) || 0;
+          if (hybridMax > 0) {
+            opts['--vbitrate-range'] = `0-${String(Math.round(hybridMax))}`;
+          } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
+            const isDv = (v.range ?? '').toUpperCase() === 'DV';
+            const hdrSet = new Set(['HDR10', 'HDR10P', 'HDR10+', 'HLG']);
+            const comps = videos.filter(
+              (t) =>
+                normH(t) === qH &&
+                (t.codec ?? '') === (v.codec ?? '') &&
+                (isDv
+                  ? hdrSet.has((t.range ?? '').toUpperCase())
+                  : (t.range ?? '').toUpperCase() === 'DV'),
+            );
+            const compBrs = comps.map((t) => Number(t.bitrate) || 0).filter((b) => b > 0);
+            let cap = Math.ceil(vBitrate * 1.05);
+            if (compBrs.length && !compBrs.some((b) => b <= cap)) {
+              cap = Math.ceil(Math.min(...compBrs) * 1.05);
+            }
+            if (peers.some((p) => (p.bitrate ?? 0) > cap)) {
+              opts['--vbitrate-range'] = `0-${String(cap)}`;
+            }
+          }
         } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
-          const isDv = (v.range ?? '').toUpperCase() === 'DV';
-          const hdrSet = new Set(['HDR10', 'HDR10P', 'HDR10+', 'HLG']);
-          const comps = videos.filter(
-            (t) =>
-              normH(t) === qH &&
-              (t.codec ?? '') === (v.codec ?? '') &&
-              (isDv
-                ? hdrSet.has((t.range ?? '').toUpperCase())
-                : (t.range ?? '').toUpperCase() === 'DV'),
-          );
-          const compBrs = comps.map((t) => Number(t.bitrate) || 0).filter((b) => b > 0);
-          let cap = Math.ceil(vBitrate * 1.05);
-          if (compBrs.length && !compBrs.some((b) => b <= cap)) {
-            cap = Math.ceil(Math.min(...compBrs) * 1.05);
+          if (bulk) {
+            opts['--vbitrate-range'] = `0-${String(Math.ceil(vBitrate * 1.05))}`;
+          } else {
+            opts['--vbitrate'] = Math.round(vBitrate);
           }
-          if (peers.some((p) => (p.bitrate ?? 0) > cap)) {
-            opts['--vbitrate-range'] = `0-${String(cap)}`;
-          }
-        }
-      } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
-        if (bulk) {
-          opts['--vbitrate-range'] = `0-${String(Math.ceil(vBitrate * 1.05))}`;
-        } else {
-          opts['--vbitrate'] = Math.round(vBitrate);
         }
       }
     }
@@ -362,6 +390,8 @@ export function buildTrackOptions(
   const pickedAudio = audios.filter((t) => sel.audio.has(t.id));
   if (!pickedAudio.length) {
     opts['--no-audio'] = true;
+  } else if (useIds && pickedAudio.every(hasUsableTrackId)) {
+    opts['--audio-ids'] = pickedAudio.map((t) => t.id).join(',');
   } else {
     const langs = [
       ...new Set(pickedAudio.map((t) => t.language).filter((x): x is string => Boolean(x))),
@@ -435,6 +465,8 @@ export function buildTrackOptions(
   const pickedSubs = subs.filter((t) => sel.subtitles.has(t.id));
   if (!pickedSubs.length) {
     opts['--no-subs'] = true;
+  } else if (useIds && pickedSubs.every(hasUsableTrackId)) {
+    opts['--subtitle-ids'] = pickedSubs.map((t) => t.id).join(',');
   } else {
     const forced = pickedSubs.filter((t) => t.forced);
     const nonForced = pickedSubs.filter((t) => !t.forced);
@@ -1503,13 +1535,14 @@ function TrackPickerContent({
             data-trk-submit=""
             disabled={!allReady}
             onClick={() => {
+              const singleEpisode = sortedEps.length === 1;
               const plans: TrackDownloadPlan[] = seasons.map((n) => {
                 const x = seasonMap.get(n);
                 const bulk = (x?.eps.length ?? 0) > 1;
                 return {
                   season: n,
                   service: x?.service ?? '',
-                  options: x ? buildTrackOptions(x.sel, x.data, { bulk }) : {},
+                  options: x ? buildTrackOptions(x.sel, x.data, { bulk, singleEpisode }) : {},
                   episodeIds: x?.eps.map((ep) => ep.id) ?? [],
                   bulk,
                 };

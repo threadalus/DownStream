@@ -26,6 +26,9 @@ SortBy = Literal["created_time", "started_time", "completed_time", "progress", "
 SortOrder = Literal["asc", "desc"]
 CancelAction = Literal["cancelled", "removed"]
 
+CAPABILITY_TRACK_IDS = "track_ids"
+ENGINE_CAPABILITIES: tuple[str, ...] = (CAPABILITY_TRACK_IDS,)
+
 
 @dataclass(frozen=True)
 class EnginePaths:
@@ -322,6 +325,7 @@ class HealthInfo:
     code_hash: str | None = None
     draining: bool = False
     update_check: dict[str, Any] = field(default_factory=dict)
+    capabilities: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -330,6 +334,7 @@ class HealthInfo:
             "code_hash": self.code_hash,
             "draining": self.draining,
             "update_check": self.update_check,
+            "capabilities": list(self.capabilities),
         }
 
 
@@ -700,6 +705,7 @@ __all__ = [
     "AuthenticationFailure",
     "AuthenticationObservation",
     "AuthenticationState",
+    "CAPABILITY_TRACK_IDS",
     "CancelAction",
     "CancelOutcome",
     "CatalogueOperations",
@@ -708,6 +714,7 @@ __all__ = [
     "CdmReprovisionResult",
     "CdmTestResult",
     "DependencyCheck",
+    "ENGINE_CAPABILITIES",
     "Engine",
     "EngineConfig",
     "EngineError",

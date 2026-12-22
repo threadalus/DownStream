@@ -163,25 +163,14 @@ def test_apply_ladder_tracks_preserves_explicit_track_ids_under_quality_ladder()
 
 def test_apply_ladder_tracks_preserves_explicit_track_ids_under_streaming_profile() -> None:
     """AC 8: Explicit track IDs survive a streaming profile."""
-    from downstream.web import movies
+    from copy import deepcopy
 
-    cfg = {
-        "quality_ladders": [
-            {
-                "name": "Max",
-                "profile": {
-                    "tiers": [
-                        {"label": "4K", "resolution": "2160p", "video_codecs": ["HEVC"], "ranges": ["HDR10"]},
-                        {"label": "1080p", "resolution": "1080p", "video_codecs": ["AVC"], "ranges": ["SDR"]},
-                    ],
-                    "audio_languages": ["en"],
-                    "subtitle_languages": ["en"],
-                },
-            }
-        ],
-        "settings": {"quality_ladder": "Max"},
-    }
+    from downstream.web import movies
+    from downstream.web.profiles import templates
+
+    cfg = {**deepcopy(templates()), "settings": {"quality_ladder": "1080p Quality HDR"}}
     ladder = movies.movie_ladder({}, cfg)
+    assert ladder is not None and "profile" in ladder
     request: dict[str, Any] = {
         "video_ids": ["v-1080-avc"],
         "quality": [1080],
@@ -190,15 +179,38 @@ def test_apply_ladder_tracks_preserves_explicit_track_ids_under_streaming_profil
         "audio_ids": ["a-en-20", "a-fr-51"],
         "subtitle_ids": ["s-en-comm"],
     }
-    sync.apply_ladder_tracks({"service": "TEST", "_manual_profile": True}, request, ladder, _episode_parts())
+    sync.apply_ladder_tracks({"service": "TEST"}, request, ladder, _episode_parts())
     assert request["video_ids"] == ["v-1080-avc"]
     assert request["quality"] == [1080]
     assert request["vcodec"] == ["AVC"]
     assert request["range"] == ["SDR"]
     assert request["audio_ids"] == ["a-en-20", "a-fr-51"]
     assert request["subtitle_ids"] == ["s-en-comm"]
-    assert not request.get("no_subs")
-    assert not request.get("no_audio")
+    matching_parts = _episode_parts()
+    matching_parts[0]["video"].append(
+        {
+            "id": "v-1080-hdr",
+            "height": 1080,
+            "width": 1920,
+            "codec": "HEVC",
+            "range": "HDR10",
+            "bitrate": 7000,
+            "language": "en",
+        }
+    )
+    request2: dict[str, Any] = {
+        "video_ids": ["v-1080-avc"],
+        "quality": [1080],
+        "vcodec": ["AVC"],
+        "range": ["SDR"],
+        "audio_ids": ["a-en-20", "a-fr-51"],
+        "no_subs": True,
+    }
+    sync.apply_ladder_tracks({"service": "TEST"}, request2, ladder, matching_parts)
+    assert request2["video_ids"] == ["v-1080-avc"]
+    assert request2["audio_ids"] == ["a-en-20", "a-fr-51"]
+    assert request2["no_subs"] is True
+    assert "s_lang" not in request2
 
 
 def test_with_options_bypass_ladder_keeps_track_ids_and_strips_lower_layers() -> None:
@@ -237,7 +249,8 @@ def test_subs_dropped_never_drops_explicit_subtitle_ids() -> None:
 
 def test_track_ids_survive_job_store_restart_and_retry(tmp_path: Path) -> None:
     """AC 9: Explicit track IDs survive JobStore persistence across restart and retry grouping."""
-    store = jobs.JobStore(tmp_path)
+    store_path = tmp_path / "jobs.json"
+    store = jobs.JobStore(store_path)
     extra = {
         "options": {
             "--video-ids": "v-1080-avc",
@@ -251,11 +264,10 @@ def test_track_ids_survive_job_store_restart_and_retry(tmp_path: Path) -> None:
         "bypass_ladder": True,
     }
     req = web_mod.download_request([1003], "download", False, None, extra=extra, service="TEST")
-    added = store.add_job(req, "TEST S01E03")
-    assert added.outcome == "added"
+    added = store.admit(req)
+    assert isinstance(added, jobs.Added)
 
-    # Simulate a server restart by opening a fresh JobStore against the same data directory.
-    restarted = jobs.JobStore(tmp_path)
+    restarted = jobs.JobStore(store_path)
     restarted.reconcile_startup(lambda _child: jobs.AttemptObservation("missing"))
     loaded = restarted.get_job(added.job_id)
     assert loaded is not None
@@ -265,7 +277,6 @@ def test_track_ids_survive_job_store_restart_and_retry(tmp_path: Path) -> None:
     assert runtime["extra"]["options"]["--subtitle-ids"] == "s-en-comm"
     assert runtime["extra"]["bypass_ladder"] is True
 
-    # Retry preserves the previous job's extra options verbatim.
     prev_extra, prev_service = web_mod._previous_item_extra_and_service(loaded, 1003)
     assert prev_extra == extra
     assert prev_service == "TEST"
@@ -278,7 +289,7 @@ def test_remote_worker_honours_track_ids_and_rejects_old_worker(tmp_path: Path) 
     supported = FakeEngine(health=HealthInfo(status="ok", version="6.1.0", capabilities=(CAPABILITY_TRACK_IDS,)))
     legacy = FakeEngine(health=HealthInfo(status="ok", version="6.0.0", capabilities=()))
 
-    coord = JobCoordinator(tmp_path)
+    coord = JobCoordinator(data_dir=tmp_path)
     payload = {
         "service": "TEST",
         "title_id": "show-1",
@@ -292,16 +303,81 @@ def test_remote_worker_honours_track_ids_and_rejects_old_worker(tmp_path: Path) 
     with sync.on_coordinator(coord):
         job_id = sync.submit_job(supported.sync(), payload, None, backend="nas-worker")
         assert job_id
-        assert supported.submitted[-1]["options"]["video_ids"] == ["v-1080-avc"]
-        assert supported.submitted[-1]["options"]["audio_ids"] == ["a-en-20", "a-fr-51"]
-        assert supported.submitted[-1]["options"]["subtitle_ids"] == ["s-en-comm"]
+        calls = supported.recorded("jobs.start")
+        assert len(calls) == 1
+        assert calls[-1][1]["options"]["video_ids"] == ["v-1080-avc"]
+        assert calls[-1][1]["options"]["audio_ids"] == ["a-en-20", "a-fr-51"]
+        assert calls[-1][1]["options"]["subtitle_ids"] == ["s-en-comm"]
 
         with pytest.raises(EngineError) as exc_info:
             sync.submit_job(legacy.sync(), payload, None, backend="old-worker")
         assert exc_info.value.code is APIErrorCode.INVALID_PARAMETERS
         assert "old-worker" in str(exc_info.value)
         assert "track" in str(exc_info.value).lower()
-        assert not legacy.submitted
+        assert not legacy.recorded("jobs.start")
+
+
+@pytest.mark.asyncio
+async def test_remote_worker_engine_http_checks_track_ids_capability() -> None:
+    """AC 10: RemoteWorkerEngine probes /api/health capabilities before sending explicit track IDs."""
+    from aiohttp.test_utils import TestServer
+
+    from downstream.downloader.core.engine.remote_worker import RemoteWorkerEngine
+
+    received_bodies: list[dict[str, Any]] = []
+    capabilities: list[str] = []
+
+    async def handle_health(_req: aiohttp_web.Request) -> aiohttp_web.Response:
+        body: dict[str, Any] = {"status": "ok", "version": "6.0.0", "draining": False}
+        if capabilities:
+            body["capabilities"] = list(capabilities)
+        return aiohttp_web.json_response(body)
+
+    async def handle_download(req: aiohttp_web.Request) -> aiohttp_web.Response:
+        payload = await req.json()
+        received_bodies.append(payload)
+        return aiohttp_web.json_response(
+            {"job_id": "job-1", "status": "queued", "created_time": "2026-01-01T00:00:00Z"}
+        )
+
+    app = aiohttp_web.Application()
+    app.router.add_get("/api/health", handle_health)
+    app.router.add_post("/api/download", handle_download)
+
+    async with TestServer(app) as server:
+        url = str(server.make_url("")).rstrip("/")
+        client = RemoteWorkerEngine(url, name="remote-box")
+        try:
+            with pytest.raises(EngineError) as exc_info:
+                await client.jobs.start(
+                    "TEST",
+                    "show-1",
+                    options={"audio_ids": ["a-en-20"], "subtitle_ids": ["s-en-comm"]},
+                )
+            assert exc_info.value.code is APIErrorCode.INVALID_PARAMETERS
+            assert "remote-box" in str(exc_info.value)
+            assert not received_bodies
+
+            started = await client.jobs.start("TEST", "show-1", options={"a_lang": ["en"]})
+            assert started.job_id == "job-1"
+            assert received_bodies[-1]["a_lang"] == ["en"]
+
+            capabilities.append(CAPABILITY_TRACK_IDS)
+            started_ids = await client.jobs.start(
+                "TEST",
+                "show-1",
+                options={
+                    "video_ids": ["v-1080-avc"],
+                    "audio_ids": ["a-en-20", "a-fr-51"],
+                    "subtitle_ids": ["s-en-comm"],
+                },
+            )
+            assert started_ids.job_id == "job-1"
+            assert received_bodies[-1]["video_ids"] == ["v-1080-avc"]
+            assert received_bodies[-1]["audio_ids"] == ["a-en-20", "a-fr-51"]
+            assert received_bodies[-1]["subtitle_ids"] == ["s-en-comm"]
+        finally:
+            await client.close()
 
 
 @pytest.mark.parametrize("flag", ["--video-ids", "--audio-ids", "--subtitle-ids"])
@@ -328,7 +404,6 @@ def test_command_line_renders_valid_track_ids_and_never_emits_option_injection()
     assert "--audio-ids" in tokens and tokens[tokens.index("--audio-ids") + 1] == "a-en-20,a-fr-51"
     assert "--subtitle-ids" in tokens and tokens[tokens.index("--subtitle-ids") + 1] == "s-en-comm"
 
-    # Untrusted option-like ID in a raw dict must never appear as a bare flag in command_line.
     unsafe = options.command_line(
         {
             "service": "TEST",

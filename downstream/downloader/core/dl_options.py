@@ -175,6 +175,30 @@ DL_OPTIONS: dict[str, ApiOption | None] = {
             "Channel layouts AUTO prefers in order, bitrate breaking ties, e.g. '7.1,5.1,2.0'. Defaults to audio.channel_priority.",
         ),
     ),
+    "video_ids": ApiOption(
+        [],
+        ui=UiOption(
+            "list",
+            "Explicit video track ID(s) to download (comma-separated). Replaces video filters for that download.",
+            since_6=True,
+        ),
+    ),
+    "audio_ids": ApiOption(
+        [],
+        ui=UiOption(
+            "list",
+            "Explicit audio track ID(s) to download (comma-separated). Replaces audio filters for that download.",
+            since_6=True,
+        ),
+    ),
+    "subtitle_ids": ApiOption(
+        [],
+        ui=UiOption(
+            "list",
+            "Explicit subtitle track ID(s) to download (comma-separated). Replaces subtitle filters for that download.",
+            since_6=True,
+        ),
+    ),
     "wanted": ApiOption([], ui_excluded="Set automatically by DownStream per episode."),
     "latest_episode": ApiOption(False, ui_excluded="Sonarr selects episodes via wanted rather than latest-episode."),
     "latest_episodes": ApiOption(None, ui_excluded="Sonarr selects episodes via wanted rather than latest-episodes."),

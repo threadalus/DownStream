@@ -14,6 +14,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.engine.sync_adapter import SyncEngine
 from downstream.downloader.core.engine.types import (
+    ENGINE_CAPABILITIES,
     AuthOperations,
     AuthSessionCreated,
     CancelOutcome,
@@ -698,6 +699,7 @@ class FakeSystem:
             code_hash=None,
             draining=False,
             update_check={"update_available": False, "current_version": "test", "latest_version": None},
+            capabilities=ENGINE_CAPABILITIES,
         )
         self.env_checks: list[DependencyCheck] = list(env_checks or [])
         self.status_data: dict[str, Any] = dict(

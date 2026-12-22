@@ -624,9 +624,7 @@ def test_choose_tracks_service_switch_and_end_to_end_download_options(downstream
     }
 
 
-def test_choose_tracks_single_episode_exact_bitrate_codec_channels_and_forced_subs_only(
-    downstream, tmp_path, page: Page
-):
+def test_choose_tracks_single_episode_explicit_track_ids_and_mixed_audio(downstream, tmp_path, page: Page):
     server = open_episodes(downstream, tmp_path, page)
     server.downloader.tracks_payload_by_source[("ATVP", ATVP_URL)] = RICH_TRACKS_S1
 
@@ -640,18 +638,61 @@ def test_choose_tracks_single_episode_exact_bitrate_codec_channels_and_forced_su
     dlg = page.get_by_role("dialog", name="Choose Tracks")
     expect(dlg.get_by_role("tablist", name="Track type")).to_be_visible()
 
-    # Single episode lower-bitrate tier -> exact --vbitrate integer (not --vbitrate-range).
     dlg.locator('.trk-row input[value="v-1080-avc-lo"]').check()
 
-    # Audio: select ONLY en-US AAC 2.0 -> --acodec AAC, --channels 2, --noatmos.
     dlg.get_by_role("tab", name=re.compile(r"^Audio\b")).click()
     dlg.locator('.trk-row input[value="a-en-atmos"]').uncheck()
     dlg.locator('.trk-row input[value="a-en-aac"]').check()
+    dlg.locator('.trk-row input[value="a-fr-ddp"]').check()
 
-    # Subtitles: select ONLY en-US Forced -> --forced-subs-only + --forced-s-lang en-US.
     dlg.get_by_role("tab", name=re.compile(r"^Subtitles\b")).click()
     dlg.get_by_role("button", name="Clear", exact=True).click()
     dlg.locator('.trk-row input[value="s-en-forced"]').check()
+
+    dlg.get_by_role("button", name="Start Download (1)").click()
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    assert dl_statuses == [200]
+    assert len(dl_requests) == 1
+    assert dl_requests[0]["bypass_ladder"] is True
+    assert dl_requests[0]["options"] == {
+        "--quality": "1080",
+        "--vcodec": "AVC",
+        "--range": "SDR",
+        "--video-ids": "v-1080-avc-lo",
+        "--audio-ids": "a-fr-ddp,a-en-aac",
+        "--subtitle-ids": "s-en-forced",
+    }
+
+
+def test_choose_tracks_single_episode_placeholder_ids_fall_back_to_filters(downstream, tmp_path, page: Page):
+    server = open_episodes(downstream, tmp_path, page)
+    placeholder_tracks = {
+        "video": [{k: v for k, v in t.items() if k != "id"} for t in RICH_TRACKS_S1["video"]],
+        "audio": [{k: v for k, v in t.items() if k != "id"} for t in RICH_TRACKS_S1["audio"]],
+        "subtitles": [{k: v for k, v in t.items() if k != "id"} for t in RICH_TRACKS_S1["subtitles"]],
+        "chapters": list(RICH_TRACKS_S1["chapters"]),
+    }
+    server.downloader.tracks_payload_by_source[("ATVP", ATVP_URL)] = placeholder_tracks
+
+    page.locator('.tick[value="1003"]').check()
+    dl_requests: list[dict] = []
+    dl_statuses: list[int] = []
+    page.on("request", lambda r: r.url.endswith("/api/ui/download") and dl_requests.append(r.post_data_json))
+    page.on("response", lambda r: r.url.endswith("/api/ui/download") and dl_statuses.append(r.status))
+
+    page.get_by_role("toolbar", name="Selection").get_by_role("button", name="Choose Tracks").click()
+    dlg = page.get_by_role("dialog", name="Choose Tracks")
+    expect(dlg.get_by_role("tablist", name="Track type")).to_be_visible()
+
+    dlg.locator('.trk-row input[value="v-3"]').check()
+
+    dlg.get_by_role("tab", name=re.compile(r"^Audio\b")).click()
+    dlg.locator('.trk-row input[value="a-0"]').uncheck()
+    dlg.locator('.trk-row input[value="a-1"]').check()
+
+    dlg.get_by_role("tab", name=re.compile(r"^Subtitles\b")).click()
+    dlg.get_by_role("button", name="Clear", exact=True).click()
+    dlg.locator('.trk-row input[value="s-2"]').check()
 
     dlg.get_by_role("button", name="Start Download (1)").click()
     expect(page.locator("#live")).to_have_text("1 episode queued")
@@ -846,7 +887,8 @@ def test_choose_tracks_multi_codec_audio_lower_bitrate_and_hybrid_range(downstre
     dl_requests: list[dict] = []
     page.on("request", lambda r: r.url.endswith("/api/ui/download") and dl_requests.append(r.post_data_json))
 
-    # 1. Multi-codec audio (EC3 + AAC) + HYBRID default video -> sends --acodec EC3,AAC and --range HYBRID.
+    # 1. Multi-codec audio (EC3 + AAC) + HYBRID default video -> HYBRID keeps --range HYBRID (no --video-ids),
+    # while real single-episode audio IDs use --audio-ids.
     page.get_by_role("toolbar", name="Selection").get_by_role("button", name="Choose Tracks").click()
     dlg = page.get_by_role("dialog", name="Choose Tracks")
     expect(dlg.get_by_role("tablist", name="Track type")).to_be_visible()
@@ -857,10 +899,11 @@ def test_choose_tracks_multi_codec_audio_lower_bitrate_and_hybrid_range(downstre
     expect(page.locator("#live")).to_have_text("1 episode queued")
     assert len(dl_requests) == 1
     assert dl_requests[0]["options"]["--range"] == "HYBRID"
-    assert dl_requests[0]["options"]["--acodec"] == "EC3,AAC"
+    assert "--video-ids" not in dl_requests[0]["options"]
+    assert dl_requests[0]["options"]["--audio-ids"] == "a-en-ec3-hi,a-en-aac"
     assert "--abitrate" not in dl_requests[0]["options"]
 
-    # 2. Selecting strictly lower audio bitrate tier (384 vs 640 peer) emits --abitrate 384.
+    # 2. Selecting strictly lower audio bitrate tier with real single-episode ID pins that ID via --audio-ids.
     page.locator('.tick[value="1004"]').check()
     page.get_by_role("toolbar", name="Selection").get_by_role("button", name="Choose Tracks").click()
     dlg2 = page.get_by_role("dialog", name="Choose Tracks")
@@ -871,8 +914,8 @@ def test_choose_tracks_multi_codec_audio_lower_bitrate_and_hybrid_range(downstre
     dlg2.get_by_role("button", name="Start Download (1)").click()
     expect(page.locator("#live")).to_have_text("1 episode queued")
     assert len(dl_requests) == 2
-    assert dl_requests[1]["options"]["--acodec"] == "EC3"
-    assert dl_requests[1]["options"]["--abitrate"] == 384
+    assert dl_requests[1]["options"]["--audio-ids"] == "a-en-ec3-lo"
+    assert "--abitrate" not in dl_requests[1]["options"]
 
 
 def test_choose_tracks_capped_hybrid_single_episode_uses_vbitrate_range(downstream, tmp_path, page: Page):

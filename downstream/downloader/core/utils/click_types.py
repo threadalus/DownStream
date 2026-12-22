@@ -586,6 +586,70 @@ class ServiceLocale(click.ParamType):
             self.fail(str(e), param, ctx)
 
 
+TRACK_ID_MAX_LEN = 256
+
+
+def track_id_problem(value: object) -> str | None:
+    """Why ``value`` is not a safe explicit track ID, or None when it is valid.
+
+    Track IDs are treated as untrusted input: reject empty values, leading dashes (which could
+    inject command-line options), commas (list separator), whitespace, non-printable/control
+    characters, and overly long strings.
+    """
+    if not isinstance(value, str):
+        return "must be a string"
+    if not value:
+        return "must not be empty"
+    if len(value) > TRACK_ID_MAX_LEN:
+        return f"must be at most {TRACK_ID_MAX_LEN} characters"
+    if value.startswith("-"):
+        return f"cannot start with '-': {value!r}"
+    if any(ch == "," or ch.isspace() or not ch.isprintable() for ch in value):
+        return f"contains unsupported characters: {value!r}"
+    return None
+
+
+def is_valid_track_id(value: object) -> bool:
+    """Return True when ``value`` is a safe, non-empty explicit track ID."""
+    return track_id_problem(value) is None
+
+
+def parse_track_ids(value: Any, *, allow_csv: bool = True) -> list[str]:
+    """Validate and deduplicate explicit track IDs from a list or comma-separated string."""
+    if value is None or value == "" or value == []:
+        return []
+    if isinstance(value, str):
+        if not allow_csv:
+            raise ValueError("must be an array of track ID strings")
+        raw_items: list[Any] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        raw_items = list(value)
+    else:
+        raise ValueError("must be an array of track ID strings")
+
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if problem := track_id_problem(item):
+            raise ValueError(f"invalid track ID ({problem})")
+        if item not in seen:
+            seen.add(item)
+            parsed.append(item)
+    return parsed
+
+
+class TrackIdList(click.ParamType):
+    """Comma-separated or array list of validated explicit track IDs."""
+
+    name = "track_id_list"
+
+    def convert(self, value: Any, param: click.Parameter | None = None, ctx: click.Context | None = None) -> list[str]:
+        try:
+            return parse_track_ids(value, allow_csv=True)
+        except ValueError as e:
+            self.fail(str(e), param, ctx)
+
+
 SEASON_RANGE = SeasonRange()
 LANGUAGE_RANGE = LanguageRange()
 QUALITY_LIST = QualityList()
@@ -600,3 +664,4 @@ ACODEC_PRIORITY = PriorityList("acodec_priority", parse_acodec_priority)
 CHANNEL_PRIORITY = PriorityList("channel_priority", parse_channel_priority)
 SERVICE_LANGUAGE = ServiceLocale("language", service_language)
 SERVICE_COUNTRY = ServiceLocale("country", service_country)
+TRACK_ID_LIST = TrackIdList()

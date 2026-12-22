@@ -6,7 +6,7 @@ import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from downstream.downloader.core.console import console
 from downstream.downloader.core.constants import AnyTrack
@@ -33,6 +33,38 @@ from downstream.downloader.core.utilities import (
 )
 
 log = logging.getLogger("download")
+
+_TrackT = TypeVar("_TrackT", Video, Audio, Subtitle)
+
+
+def _select_by_ids(
+    tracks: Sequence[_TrackT],
+    requested_ids: Sequence[str],
+    kind: str,
+) -> tuple[list[_TrackT], Skip | None]:
+    """Select tracks matching exact ``requested_ids`` in order, or fail naming every missing ID."""
+    by_id: dict[str, _TrackT] = {}
+    for track in tracks:
+        by_id.setdefault(str(track.id), track)
+    missing = [tid for tid in requested_ids if tid not in by_id]
+    if missing:
+        if len(missing) == 1:
+            return [], Skip(
+                f"Selected {kind} track '{missing[0]}' is no longer available on this title. "
+                "Open Choose Tracks again to pick from the current tracks."
+            )
+        listed = ", ".join(f"'{tid}'" for tid in missing)
+        return [], Skip(
+            f"Selected {kind} tracks {listed} are no longer available on this title. "
+            "Open Choose Tracks again to pick from the current tracks."
+        )
+    seen: set[str] = set()
+    picked: list[_TrackT] = []
+    for tid in requested_ids:
+        if tid not in seen:
+            seen.add(tid)
+            picked.append(by_id[tid])
+    return picked, None
 
 
 def generated_dv_ranges(
@@ -121,6 +153,9 @@ class TrackSelection:
     vcodec_priority: list[str] = field(default_factory=list)
     acodec_priority: list[str] = field(default_factory=list)
     audio_quality_priority: list[str] = field(default_factory=list)
+    video_ids: list[str] = field(default_factory=list)
+    audio_ids: list[str] = field(default_factory=list)
+    subtitle_ids: list[str] = field(default_factory=list)
 
     def sort(self, title: Title_T, audio_language_priority: Sequence[str] = ()) -> None:
         """Rank the videos and the audio of the title, best first, because select() takes the first audio track of each
@@ -141,8 +176,11 @@ class TrackSelection:
     def rejects_caption(self, caption: Subtitle, title: Title_T) -> bool:
         """Whether an extracted Closed Caption is one the subtitle selection leaves out, in any sdh_mode that keeps CC.
 
-        It goes under -fso, under a -sl exclusion of its language, and when -sl picks another variant over it.
+        It goes under explicit subtitle_ids, under -fso, under a -sl exclusion of its language, and when -sl picks
+        another variant over it.
         """
+        if self.subtitle_ids:
+            return True
         if self.forced_subs_only:
             return True
         excluded = resolve_sort_langs(self.s_lang_excl, title.language, exact=self.exact_lang)
@@ -187,6 +225,10 @@ class TrackSelection:
             keep_chapters = self.chapters_only
 
         if subtitles_unsupported:
+            if self.subtitle_ids:
+                _, skip = _select_by_ids((), self.subtitle_ids, "subtitle")
+                if skip is not None:
+                    return skip
             console.log("Skipping subtitles - service does not support subtitle downloads")
             keep_subtitles = False
             s_lang = None
@@ -219,14 +261,20 @@ class TrackSelection:
         for kind, required, available in (
             (
                 "audio",
-                self.require_audio if keep_audio else [],
+                self.require_audio if (keep_audio and not self.audio_ids) else [],
                 [a.language for a in title.tracks.audio if a.descriptive or not self.audio_description_only]
                 + embedded_audio_langs(title.tracks.videos, keep_videos and not self.audio_description_only),
             ),
-            ("video", self.require_video if keep_videos else [], [v.language for v in title.tracks.videos]),
+            (
+                "video",
+                self.require_video if (keep_videos and not self.video_ids) else [],
+                [v.language for v in title.tracks.videos],
+            ),
             (
                 "subtitle",
-                [tok for tok in self.require_subs if not every_subtitle(tok)] if keep_subtitles else [],
+                [tok for tok in self.require_subs if not every_subtitle(tok)]
+                if (keep_subtitles and not self.subtitle_ids)
+                else [],
                 [
                     t.language
                     for t in title.tracks.subtitles
@@ -256,203 +304,239 @@ class TrackSelection:
             fsl_excl_r = resolve_sort_langs(self.fsl_excl, title.language, exact=self.exact_lang)
 
             if isinstance(title, (Movie, Episode)):
-                if keep_videos and self.vcodec:
-                    title.tracks.select_video(lambda x: x.codec in self.vcodec)
-                    missing_codecs = [c for c in self.vcodec if not any(x.codec == c for x in title.tracks.videos)]
-                    for codec in missing_codecs:
-                        log.warning(f"Skipping {codec.name} video tracks as none are available.")
-                    if not title.tracks.videos:
-                        return Skip(f"There's no {', '.join(c.name for c in self.vcodec)} Video Track...")
+                if keep_videos and self.video_ids:
+                    picked_videos, skip = _select_by_ids(title.tracks.videos, self.video_ids, "video")
+                    if skip:
+                        return skip
+                    title.tracks.videos = picked_videos
+                    picked_ranges = list(dict.fromkeys(v.range for v in picked_videos if v.range))
+                    if picked_ranges:
+                        range_ = picked_ranges
                 elif keep_videos:
-                    title.tracks.select_video(lambda x: x.codec != Video.Codec.LCEVC)
-
-                if keep_videos and self.generated_dv_bases:
-                    title.tracks.videos = keep_generated_dv_bases(
-                        title.tracks.videos, [*self.generated_dv_bases, *range_]
-                    )
-                    if not any(v.range in self.generated_dv_bases for v in title.tracks.videos):
-                        return Skip(f"There's no {', '.join(r.name for r in self.generated_dv_bases)} Video Track...")
-
-                # a fallback range list skips no title: select_videos ranks what the service returned
-                if keep_videos and range_ and not self.range_fallback:
-                    # Special handling for HYBRID - don't filter, keep all HDR10 and DV tracks
-                    if Video.Range.HYBRID not in range_:
-                        dv_has_hdr10p = any(x.hdr10plus for x in title.tracks.videos)
-                        title.tracks.select_video(lambda x: x.range in range_)
-                        missing_ranges = [r for r in range_ if not any(x.range == r for x in title.tracks.videos)]
-                        for color_range in missing_ranges:
-                            log.warning(f"Skipping {color_range.name} video tracks as none are available.")
-                        if Video.Range.HDR10P in missing_ranges and dv_has_hdr10p:
-                            log.warning("A DV track carries HDR10+: use -r DV or -r HYBRID.")
+                    if self.vcodec:
+                        title.tracks.select_video(lambda x: x.codec in self.vcodec)
+                        missing_codecs = [c for c in self.vcodec if not any(x.codec == c for x in title.tracks.videos)]
+                        for codec in missing_codecs:
+                            log.warning(f"Skipping {codec.name} video tracks as none are available.")
                         if not title.tracks.videos:
-                            return Skip(f"There's no {', '.join(r.name for r in range_)} Video Track...")
+                            return Skip(f"There's no {', '.join(c.name for c in self.vcodec)} Video Track...")
+                    else:
+                        title.tracks.select_video(lambda x: x.codec != Video.Codec.LCEVC)
 
-                if keep_videos and self.vbitrate:
-                    if any(r == Video.Range.HYBRID for r in range_):
-                        # In HYBRID mode, only apply bitrate filter to non-DV tracks
-                        # DV tracks are kept regardless since they're only used for RPU metadata
+                    if self.generated_dv_bases:
+                        title.tracks.videos = keep_generated_dv_bases(
+                            title.tracks.videos, [*self.generated_dv_bases, *range_]
+                        )
+                        if not any(v.range in self.generated_dv_bases for v in title.tracks.videos):
+                            return Skip(
+                                f"There's no {', '.join(r.name for r in self.generated_dv_bases)} Video Track..."
+                            )
+
+                    # a fallback range list skips no title: select_videos ranks what the service returned
+                    if range_ and not self.range_fallback:
+                        # Special handling for HYBRID - don't filter, keep all HDR10 and DV tracks
+                        if Video.Range.HYBRID not in range_:
+                            dv_has_hdr10p = any(x.hdr10plus for x in title.tracks.videos)
+                            title.tracks.select_video(lambda x: x.range in range_)
+                            missing_ranges = [r for r in range_ if not any(x.range == r for x in title.tracks.videos)]
+                            for color_range in missing_ranges:
+                                log.warning(f"Skipping {color_range.name} video tracks as none are available.")
+                            if Video.Range.HDR10P in missing_ranges and dv_has_hdr10p:
+                                log.warning("A DV track carries HDR10+: use -r DV or -r HYBRID.")
+                            if not title.tracks.videos:
+                                return Skip(f"There's no {', '.join(r.name for r in range_)} Video Track...")
+
+                    if self.vbitrate:
+                        if any(r == Video.Range.HYBRID for r in range_):
+                            # In HYBRID mode, only apply bitrate filter to non-DV tracks
+                            # DV tracks are kept regardless since they're only used for RPU metadata
+                            title.tracks.select_video(
+                                lambda x: (
+                                    x.range == Video.Range.DV or bool(x.bitrate and x.bitrate // 1000 == self.vbitrate)
+                                )
+                            )
+                            if not any(x.range != Video.Range.DV for x in title.tracks.videos):
+                                return Skip(f"There's no {self.vbitrate}kbps Video Track...")
+                        else:
+                            title.tracks.select_video(lambda x: bool(x.bitrate and x.bitrate // 1000 == self.vbitrate))
+                            if not title.tracks.videos:
+                                return Skip(f"There's no {self.vbitrate}kbps Video Track...")
+
+                    if vbitrate_min is not None and vbitrate_max is not None:
                         title.tracks.select_video(
-                            lambda x: (
-                                x.range == Video.Range.DV or bool(x.bitrate and x.bitrate // 1000 == self.vbitrate)
-                            )
+                            lambda x: bool(x.bitrate and vbitrate_min <= x.bitrate // 1000 <= vbitrate_max)
                         )
-                        if not any(x.range != Video.Range.DV for x in title.tracks.videos):
-                            return Skip(f"There's no {self.vbitrate}kbps Video Track...")
-                    else:
-                        title.tracks.select_video(lambda x: bool(x.bitrate and x.bitrate // 1000 == self.vbitrate))
                         if not title.tracks.videos:
-                            return Skip(f"There's no {self.vbitrate}kbps Video Track...")
+                            return Skip(f"No Video Track in {vbitrate_min}-{vbitrate_max}kbps range...")
 
-                if keep_videos and vbitrate_min is not None and vbitrate_max is not None:
-                    title.tracks.select_video(
-                        lambda x: bool(x.bitrate and vbitrate_min <= x.bitrate // 1000 <= vbitrate_max)
-                    )
-                    if not title.tracks.videos:
-                        return Skip(f"No Video Track in {vbitrate_min}-{vbitrate_max}kbps range...")
-
-                if keep_videos and video_excl_r:
-                    drop = matched_language_tags(
-                        video_excl_r, [t.language for t in title.tracks.videos], self.exact_lang, every_variant=True
-                    )
-                    title.tracks.select_video(lambda x: str(x.language) not in drop)
-                    if not title.tracks.videos:
-                        return Skip(f"Every Video Track was excluded by -{', -'.join(video_excl_r)}...")
-
-                effective_video_lang = v_lang or self.lang
-                video_languages = [tok for tok in effective_video_lang if tok != "best"]
-                processed_video_lang = video_languages
-                if keep_videos and video_languages and "all" not in video_languages:
-                    processed_video_lang = resolve_sort_langs(video_languages, title.language, exact=self.exact_lang)
-                    v_orig_token = orig_token(video_languages, title.language, self.exact_lang)
-                    if "orig" in video_languages and not title.language:
-                        log.warning("Original language not available for title, skipping 'orig' selection for video")
-                    missing_v_langs = find_missing_langs(
-                        processed_video_lang,
-                        [v.language for v in title.tracks.videos],
-                        exact=self.exact_lang,
-                    )
-                    if missing_v_langs:
-                        missing_str = as_requested(missing_v_langs, v_orig_token)
-                        if self.best_available:
-                            remaining_v_langs = [tok for tok in processed_video_lang if tok not in missing_v_langs]
-                            if remaining_v_langs:
-                                log.warning(
-                                    f"{missing_str} not found in video tracks, "
-                                    f"continuing with: {as_requested(remaining_v_langs, v_orig_token)}"
-                                )
-                                processed_video_lang = remaining_v_langs
-                            else:
-                                return Skip(f"{missing_str} not found in video tracks and no fallback available")
-                        else:
-                            return Skip(missing_str + " not found in video tracks")
-                    title.tracks.videos = title.tracks.by_language(
-                        title.tracks.videos, processed_video_lang, exact_match=self.exact_lang
-                    )
-                    if not title.tracks.videos:
-                        # empty only when 'orig' was the sole request and did not resolve
-                        return Skip(
-                            f"There's no {as_requested(processed_video_lang, v_orig_token) or 'orig'} Video Track..."
+                    if video_excl_r:
+                        drop = matched_language_tags(
+                            video_excl_r, [t.language for t in title.tracks.videos], self.exact_lang, every_variant=True
                         )
-                video_requests = None if {"best", "all"} & set(effective_video_lang) else processed_video_lang
+                        title.tracks.select_video(lambda x: str(x.language) not in drop)
+                        if not title.tracks.videos:
+                            return Skip(f"Every Video Track was excluded by -{', -'.join(video_excl_r)}...")
 
-                has_hybrid = any(r == Video.Range.HYBRID for r in range_)
-                non_hybrid_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
-                effective_quality = self.quality
-                hybrid_pool, non_hybrid_tracks = Tracks.partition_hybrid_videos(title.tracks.videos, non_hybrid_ranges)
-                if self.generated_dv_bases:
-                    hybrid_pool = [v for v in hybrid_pool if v.range in self.generated_dv_bases]
-                if keep_videos and self.quality:
-                    missing_resolutions = []
-                    if has_hybrid:
-                        # only ranges that can actually be delivered count towards "present"
-                        deliverable_pool = hybrid_pool + [v for v in non_hybrid_tracks if v.range in non_hybrid_ranges]
-                        for resolution in self.quality:
-                            if any(at_resolution(v, resolution) for v in deliverable_pool):
-                                continue
-                            missing_resolutions.append(resolution)
-
-                        if len(missing_resolutions) == len(self.quality) and self.best_available:
-                            # every requested resolution missing: leave the pool untouched so the
-                            # best-available hybrid pass below selects the top resolution instead
-                            effective_quality = []
-                        else:
-                            hybrid_filter = title.tracks.select_hybrid(
-                                hybrid_pool, self.quality, worst=self.worst, generate_dv=self.generate_dv
-                            )
-                            hybrid_selected = list(filter(hybrid_filter, hybrid_pool))
-
-                            if non_hybrid_ranges and non_hybrid_tracks:
-                                non_hybrid_selected = [
-                                    v for v in non_hybrid_tracks if any(at_resolution(v, res) for res in self.quality)
-                                ]
-                                title.tracks.videos = Tracks.merge_video_selections(
-                                    hybrid_selected, non_hybrid_selected
-                                )
-                            else:
-                                title.tracks.videos = hybrid_selected
-                    else:
-                        pre_quality_videos = list(title.tracks.videos)
-                        title.tracks.by_resolutions(self.quality)
-
-                        for resolution in self.quality:
-                            if any(at_resolution(v, resolution) for v in title.tracks.videos):
-                                continue
-                            missing_resolutions.append(resolution)
-
-                        if len(missing_resolutions) == len(self.quality) and self.best_available:
-                            # every requested resolution missing: fall back to the best available
-                            title.tracks.videos = pre_quality_videos
-                            effective_quality = []
-
-                    if missing_resolutions:
-                        res_list = ""
-                        if len(missing_resolutions) > 1:
-                            res_list = ", ".join([f"{x}p" for x in missing_resolutions[:-1]]) + " or "
-                        res_list = f"{res_list}{missing_resolutions[-1]}p"
-                        plural = "s" if len(missing_resolutions) > 1 else ""
-
-                        if self.best_available:
+                    effective_video_lang = v_lang or self.lang
+                    video_languages = [tok for tok in effective_video_lang if tok != "best"]
+                    processed_video_lang = video_languages
+                    if video_languages and "all" not in video_languages:
+                        processed_video_lang = resolve_sort_langs(
+                            video_languages, title.language, exact=self.exact_lang
+                        )
+                        v_orig_token = orig_token(video_languages, title.language, self.exact_lang)
+                        if "orig" in video_languages and not title.language:
                             log.warning(
-                                f"There's no {res_list} Video Track{plural}, continuing with available qualities..."
+                                "Original language not available for title, skipping 'orig' selection for video"
                             )
-                        else:
-                            return Skip(f"There's no {res_list} Video Track{plural}...")
+                        missing_v_langs = find_missing_langs(
+                            processed_video_lang,
+                            [v.language for v in title.tracks.videos],
+                            exact=self.exact_lang,
+                        )
+                        if missing_v_langs:
+                            missing_str = as_requested(missing_v_langs, v_orig_token)
+                            if self.best_available:
+                                remaining_v_langs = [tok for tok in processed_video_lang if tok not in missing_v_langs]
+                                if remaining_v_langs:
+                                    log.warning(
+                                        f"{missing_str} not found in video tracks, "
+                                        f"continuing with: {as_requested(remaining_v_langs, v_orig_token)}"
+                                    )
+                                    processed_video_lang = remaining_v_langs
+                                else:
+                                    return Skip(f"{missing_str} not found in video tracks and no fallback available")
+                            else:
+                                return Skip(missing_str + " not found in video tracks")
+                        title.tracks.videos = title.tracks.by_language(
+                            title.tracks.videos, processed_video_lang, exact_match=self.exact_lang
+                        )
+                        if not title.tracks.videos:
+                            # empty only when 'orig' was the sole request and did not resolve
+                            return Skip(
+                                f"There's no {as_requested(processed_video_lang, v_orig_token) or 'orig'} Video Track..."
+                            )
+                    video_requests = None if {"best", "all"} & set(effective_video_lang) else processed_video_lang
 
-                pre_hybrid_videos: list[Video] = list(title.tracks.videos) if has_hybrid else []
-                if keep_videos and has_hybrid:
-                    hybrid_candidate_tracks, non_hybrid_tracks = Tracks.partition_hybrid_videos(
+                    has_hybrid = any(r == Video.Range.HYBRID for r in range_)
+                    non_hybrid_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
+                    effective_quality = self.quality
+                    hybrid_pool, non_hybrid_tracks = Tracks.partition_hybrid_videos(
                         title.tracks.videos, non_hybrid_ranges
                     )
-                    hybrid_candidate_tracks = [v for v in hybrid_candidate_tracks if v in hybrid_pool]
-
-                    hybrid_quality = effective_quality
-                    if not hybrid_quality:
-                        height_pool = (
-                            [
-                                *select_hybrid_bases(hybrid_candidate_tracks),
-                                *(v for v in hybrid_candidate_tracks if v.finished_hybrid),
+                    if self.generated_dv_bases:
+                        hybrid_pool = [v for v in hybrid_pool if v.range in self.generated_dv_bases]
+                    if self.quality:
+                        missing_resolutions = []
+                        if has_hybrid:
+                            # only ranges that can actually be delivered count towards "present"
+                            deliverable_pool = hybrid_pool + [
+                                v for v in non_hybrid_tracks if v.range in non_hybrid_ranges
                             ]
-                            if self.worst
-                            else hybrid_candidate_tracks
-                        )
-                        base_heights = [v.height for v in height_pool if v.height]
-                        hybrid_quality = [(min if self.worst else max)(base_heights)] if base_heights else []
-                    hybrid_selected = []
-                    if hybrid_quality:
-                        hybrid_filter = title.tracks.select_hybrid(
-                            hybrid_candidate_tracks, hybrid_quality, worst=self.worst, generate_dv=self.generate_dv
-                        )
-                        hybrid_selected = list(filter(hybrid_filter, hybrid_candidate_tracks))
-                        for res in hybrid_quality:
-                            if not any(at_resolution(v, res) for v in hybrid_selected):
-                                log.warning(f"Skipping {res}p: nothing at that resolution can make a hybrid")
+                            for resolution in self.quality:
+                                if any(at_resolution(v, resolution) for v in deliverable_pool):
+                                    continue
+                                missing_resolutions.append(resolution)
 
-                    non_hybrid_selected = []
-                    if non_hybrid_ranges and non_hybrid_tracks:
-                        non_hybrid_selected = select_videos(
-                            non_hybrid_tracks,
+                            if len(missing_resolutions) == len(self.quality) and self.best_available:
+                                # every requested resolution missing: leave the pool untouched so the
+                                # best-available hybrid pass below selects the top resolution instead
+                                effective_quality = []
+                            else:
+                                hybrid_filter = title.tracks.select_hybrid(
+                                    hybrid_pool, self.quality, worst=self.worst, generate_dv=self.generate_dv
+                                )
+                                hybrid_selected = list(filter(hybrid_filter, hybrid_pool))
+
+                                if non_hybrid_ranges and non_hybrid_tracks:
+                                    non_hybrid_selected = [
+                                        v
+                                        for v in non_hybrid_tracks
+                                        if any(at_resolution(v, res) for res in self.quality)
+                                    ]
+                                    title.tracks.videos = Tracks.merge_video_selections(
+                                        hybrid_selected, non_hybrid_selected
+                                    )
+                                else:
+                                    title.tracks.videos = hybrid_selected
+                        else:
+                            pre_quality_videos = list(title.tracks.videos)
+                            title.tracks.by_resolutions(self.quality)
+
+                            for resolution in self.quality:
+                                if any(at_resolution(v, resolution) for v in title.tracks.videos):
+                                    continue
+                                missing_resolutions.append(resolution)
+
+                            if len(missing_resolutions) == len(self.quality) and self.best_available:
+                                # every requested resolution missing: fall back to the best available
+                                title.tracks.videos = pre_quality_videos
+                                effective_quality = []
+
+                        if missing_resolutions:
+                            res_list = ""
+                            if len(missing_resolutions) > 1:
+                                res_list = ", ".join([f"{x}p" for x in missing_resolutions[:-1]]) + " or "
+                            res_list = f"{res_list}{missing_resolutions[-1]}p"
+                            plural = "s" if len(missing_resolutions) > 1 else ""
+
+                            if self.best_available:
+                                log.warning(
+                                    f"There's no {res_list} Video Track{plural}, continuing with available qualities..."
+                                )
+                            else:
+                                return Skip(f"There's no {res_list} Video Track{plural}...")
+
+                    pre_hybrid_videos: list[Video] = list(title.tracks.videos) if has_hybrid else []
+                    if has_hybrid:
+                        hybrid_candidate_tracks, non_hybrid_tracks = Tracks.partition_hybrid_videos(
+                            title.tracks.videos, non_hybrid_ranges
+                        )
+                        hybrid_candidate_tracks = [v for v in hybrid_candidate_tracks if v in hybrid_pool]
+
+                        hybrid_quality = effective_quality
+                        if not hybrid_quality:
+                            height_pool = (
+                                [
+                                    *select_hybrid_bases(hybrid_candidate_tracks),
+                                    *(v for v in hybrid_candidate_tracks if v.finished_hybrid),
+                                ]
+                                if self.worst
+                                else hybrid_candidate_tracks
+                            )
+                            base_heights = [v.height for v in height_pool if v.height]
+                            hybrid_quality = [(min if self.worst else max)(base_heights)] if base_heights else []
+                        hybrid_selected = []
+                        if hybrid_quality:
+                            hybrid_filter = title.tracks.select_hybrid(
+                                hybrid_candidate_tracks, hybrid_quality, worst=self.worst, generate_dv=self.generate_dv
+                            )
+                            hybrid_selected = list(filter(hybrid_filter, hybrid_candidate_tracks))
+                            for res in hybrid_quality:
+                                if not any(at_resolution(v, res) for v in hybrid_selected):
+                                    log.warning(f"Skipping {res}p: nothing at that resolution can make a hybrid")
+
+                        non_hybrid_selected = []
+                        if non_hybrid_ranges and non_hybrid_tracks:
+                            non_hybrid_selected = select_videos(
+                                non_hybrid_tracks,
+                                effective_quality,
+                                non_hybrid_ranges,
+                                self.vcodec,
+                                video_requests,
+                                self.exact_lang,
+                                self.worst,
+                                auto_ranges,
+                                auto_vcodecs,
+                            )
+
+                        title.tracks.videos = Tracks.merge_video_selections(hybrid_selected, non_hybrid_selected)
+                        Tracks.flag_hybrid_ingredients(hybrid_selected, non_hybrid_selected)
+                    else:
+                        title.tracks.videos = select_videos(
+                            title.tracks.videos,
                             effective_quality,
-                            non_hybrid_ranges,
+                            [] if self.range_fallback else range_,
                             self.vcodec,
                             video_requests,
                             self.exact_lang,
@@ -461,85 +545,81 @@ class TrackSelection:
                             auto_vcodecs,
                         )
 
-                    title.tracks.videos = Tracks.merge_video_selections(hybrid_selected, non_hybrid_selected)
-                    Tracks.flag_hybrid_ingredients(hybrid_selected, non_hybrid_selected)
-                elif keep_videos:
-                    title.tracks.videos = select_videos(
-                        title.tracks.videos,
-                        effective_quality,
-                        [] if self.range_fallback else range_,
-                        self.vcodec,
-                        video_requests,
-                        self.exact_lang,
-                        self.worst,
-                        auto_ranges,
-                        auto_vcodecs,
-                    )
+                    if any(r == Video.Range.HYBRID for r in range_):
+                        gate_failure = hybrid_gate_failure(title.tracks.videos, self.generate_dv)
+                        if not gate_failure and not any(
+                            v.range == Video.Range.DV or v.native_hybrid for v in title.tracks.videos
+                        ):
+                            log.info("No Dolby Vision track: Dolby Vision will be generated")
 
-                if keep_videos and any(r == Video.Range.HYBRID for r in range_):
-                    gate_failure = hybrid_gate_failure(title.tracks.videos, self.generate_dv)
-                    if not gate_failure and not any(
-                        v.range == Video.Range.DV or v.native_hybrid for v in title.tracks.videos
-                    ):
-                        log.info("No Dolby Vision track: Dolby Vision will be generated")
+                        if gate_failure:
+                            other_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
+                            if self.best_available and other_ranges:
+                                log.warning(
+                                    f"{gate_failure}; continuing with {', '.join(r.name for r in other_ranges)}"
+                                )
+                                range_ = other_ranges
+                                title.tracks.videos = select_videos(
+                                    pre_hybrid_videos,
+                                    effective_quality,
+                                    other_ranges,
+                                    self.vcodec,
+                                    video_requests,
+                                    self.exact_lang,
+                                    self.worst,
+                                    auto_ranges,
+                                    auto_vcodecs,
+                                )
+                            else:
+                                return Skip(gate_failure)
 
-                    if gate_failure:
-                        other_ranges: list[Video.Range] = [r for r in range_ if r != Video.Range.HYBRID]
-                        if self.best_available and other_ranges:
-                            log.warning(f"{gate_failure}; continuing with {', '.join(r.name for r in other_ranges)}")
-                            range_ = other_ranges
-                            title.tracks.videos = select_videos(
-                                pre_hybrid_videos,
-                                effective_quality,
-                                other_ranges,
-                                self.vcodec,
-                                video_requests,
-                                self.exact_lang,
-                                self.worst,
-                                auto_ranges,
-                                auto_vcodecs,
+                if keep_subtitles and self.subtitle_ids:
+                    picked_subs, skip = _select_by_ids(title.tracks.subtitles, self.subtitle_ids, "subtitle")
+                    if skip:
+                        return skip
+                    title.tracks.subtitles = picked_subs
+                elif keep_subtitles:
+                    fsl = resolve_sort_langs(self.forced_s_lang, title.language, exact=self.exact_lang)
+                    if self.sdh_mode == "off":
+                        # before -sl picks a variant, so it falls back to a plain track, not an SDH or CC one it then drops
+                        title.tracks.select_subtitles(sdh_mode_filter(self.sdh_mode, title.tracks.subtitles))
+                    if s_excl_r:
+                        # applies to forced subs too: an excluded language is unwanted in any form
+                        drop = matched_language_tags(
+                            s_excl_r, [t.language for t in title.tracks.subtitles], self.exact_lang, every_variant=True
+                        )
+                        title.tracks.select_subtitles(lambda x: str(x.language) not in drop)
+                    if s_lang and not any(map(every_subtitle, s_lang)):
+                        s_orig_token = orig_token(s_lang, title.language, self.exact_lang)
+                        s_lang = resolve_sort_langs(s_lang, title.language, exact=self.exact_lang)
+                        # the pool selection draws from: forced tracks count only when -fs keeps them
+                        missing_langs = find_missing_langs(
+                            s_lang,
+                            [sub.language for sub in title.tracks.subtitles if self.forced_subs or not sub.forced],
+                            exact=self.exact_lang,
+                        )
+                        if missing_langs:
+                            remaining = [tok for tok in s_lang if tok not in missing_langs]
+                            tail = (
+                                f"continuing with: {as_requested(remaining, s_orig_token)}"
+                                if remaining
+                                else "continuing without subtitles"
                             )
-                        else:
-                            return Skip(gate_failure)
+                            log.warning(
+                                f"{as_requested(missing_langs, s_orig_token)} not found in subtitle tracks, {tail}"
+                            )
 
-                fsl = resolve_sort_langs(self.forced_s_lang, title.language, exact=self.exact_lang)
-                if keep_subtitles and self.sdh_mode == "off":
-                    # before -sl picks a variant, so it falls back to a plain track, not an SDH or CC one it then drops
-                    title.tracks.select_subtitles(sdh_mode_filter(self.sdh_mode, title.tracks.subtitles))
-                if keep_subtitles and s_excl_r:
-                    # applies to forced subs too: an excluded language is unwanted in any form
-                    drop = matched_language_tags(
-                        s_excl_r, [t.language for t in title.tracks.subtitles], self.exact_lang, every_variant=True
-                    )
-                    title.tracks.select_subtitles(lambda x: str(x.language) not in drop)
-                if keep_subtitles and s_lang and not any(map(every_subtitle, s_lang)):
-                    s_orig_token = orig_token(s_lang, title.language, self.exact_lang)
-                    s_lang = resolve_sort_langs(s_lang, title.language, exact=self.exact_lang)
-                    # the pool selection draws from: forced tracks count only when -fs keeps them
-                    missing_langs = find_missing_langs(
-                        s_lang,
-                        [sub.language for sub in title.tracks.subtitles if self.forced_subs or not sub.forced],
-                        exact=self.exact_lang,
-                    )
-                    if missing_langs:
-                        remaining = [tok for tok in s_lang if tok not in missing_langs]
-                        tail = (
-                            f"continuing with: {as_requested(remaining, s_orig_token)}"
-                            if remaining
-                            else "continuing without subtitles"
-                        )
-                        log.warning(f"{as_requested(missing_langs, s_orig_token)} not found in subtitle tracks, {tail}")
+                        if s_lang and title.tracks.subtitles:
+                            plain_tags = plain_subtitle_tags(s_lang, title.tracks.subtitles, self.exact_lang)
+                            forced_tags = matched_language_tags(
+                                [*s_lang, *fsl],
+                                [x.language for x in title.tracks.subtitles if x.forced],
+                                self.exact_lang,
+                            )
+                            title.tracks.select_subtitles(
+                                lambda x: str(x.language) in (forced_tags if x.forced else plain_tags)
+                            )
 
-                    if s_lang and title.tracks.subtitles:
-                        plain_tags = plain_subtitle_tags(s_lang, title.tracks.subtitles, self.exact_lang)
-                        forced_tags = matched_language_tags(
-                            [*s_lang, *fsl], [x.language for x in title.tracks.subtitles if x.forced], self.exact_lang
-                        )
-                        title.tracks.select_subtitles(
-                            lambda x: str(x.language) in (forced_tags if x.forced else plain_tags)
-                        )
-
-                if keep_subtitles:
                     # fsl, not self.forced_s_lang: unresolvable orig must keep all forced, not drop them
                     if fsl:
                         fsl_tags = matched_language_tags(
@@ -566,7 +646,12 @@ class TrackSelection:
                         if not title.tracks.subtitles:
                             return Skip("There's no forced subtitle track for the selected languages.", kind_only=True)
 
-            if keep_audio:
+            if keep_audio and self.audio_ids:
+                picked_audio, skip = _select_by_ids(title.tracks.audio, self.audio_ids, "audio")
+                if skip:
+                    return skip
+                title.tracks.audio = picked_audio
+            elif keep_audio:
                 skip = filter_audio(
                     title.tracks,
                     acodec=self.acodec,
@@ -580,55 +665,59 @@ class TrackSelection:
                 )
                 if skip:
                     return skip
-            # might have no audio tracks if part of the video, e.g. transport stream hls
-            if keep_audio and len(title.tracks.audio) > 0:
-                if audio_excl_r:
-                    drop = matched_language_tags(
-                        audio_excl_r, [t.language for t in title.tracks.audio], self.exact_lang, every_variant=True
-                    )
-                    title.tracks.select_audio(lambda x: str(x.language) not in drop)
-                    if not title.tracks.audio:
-                        return Skip(f"Every Audio Track was excluded by -{', -'.join(audio_excl_r)}...")
-                audio_languages = a_lang or self.lang
-                if audio_languages:
-                    processed_lang = resolve_sort_langs(audio_languages, title.language, exact=self.exact_lang)
-                    a_orig_token = orig_token(audio_languages, title.language, self.exact_lang)
-                    if "orig" in audio_languages and not title.language:
-                        log.warning("Original language not available for title, skipping 'orig' selection")
-
-                    embedded_langs = embedded_audio_langs(
-                        title.tracks.videos, keep_videos and not self.audio_description_only
-                    )
-                    audio_noun = "audio description tracks" if self.audio_description_only else "audio tracks"
-
-                    if not any(tok in processed_lang for tok in ("best", "all")):
-                        missing_a_langs = find_missing_langs(
-                            processed_lang,
-                            [*(a.language for a in title.tracks.audio), *embedded_langs],
-                            exact=self.exact_lang,
+                # might have no audio tracks if part of the video, e.g. transport stream hls
+                if len(title.tracks.audio) > 0:
+                    if audio_excl_r:
+                        drop = matched_language_tags(
+                            audio_excl_r, [t.language for t in title.tracks.audio], self.exact_lang, every_variant=True
                         )
-                        if missing_a_langs:
-                            missing_str = as_requested(missing_a_langs, a_orig_token)
-                            if self.best_available:
-                                remaining = [tok for tok in processed_lang if tok not in missing_a_langs]
-                                if remaining:
-                                    log.warning(
-                                        f"{missing_str} not found in {audio_noun}, "
-                                        f"continuing with: {as_requested(remaining, a_orig_token)}"
-                                    )
-                                    processed_lang = remaining
-                                else:
-                                    return Skip(f"{missing_str} not found in {audio_noun} and no fallback available")
-                            else:
-                                return Skip(f"{missing_str} not found in {audio_noun}")
+                        title.tracks.select_audio(lambda x: str(x.language) not in drop)
+                        if not title.tracks.audio:
+                            return Skip(f"Every Audio Track was excluded by -{', -'.join(audio_excl_r)}...")
+                    audio_languages = a_lang or self.lang
+                    if audio_languages:
+                        processed_lang = resolve_sort_langs(audio_languages, title.language, exact=self.exact_lang)
+                        a_orig_token = orig_token(audio_languages, title.language, self.exact_lang)
+                        if "orig" in audio_languages and not title.language:
+                            log.warning("Original language not available for title, skipping 'orig' selection")
 
-                    title.tracks.audio = select_best_audio(
-                        title.tracks.audio, processed_lang, self.acodec, self.audio_description, self.exact_lang
-                    )
-                    if not title.tracks.audio and not embedded_langs:
-                        # empty when 'orig' was the sole request, did not resolve, and the
-                        # video carries no audio of its own to fall back on
-                        return Skip(f"There's no {as_requested(processed_lang, a_orig_token) or 'orig'} Audio Track...")
+                        embedded_langs = embedded_audio_langs(
+                            title.tracks.videos, keep_videos and not self.audio_description_only
+                        )
+                        audio_noun = "audio description tracks" if self.audio_description_only else "audio tracks"
+
+                        if not any(tok in processed_lang for tok in ("best", "all")):
+                            missing_a_langs = find_missing_langs(
+                                processed_lang,
+                                [*(a.language for a in title.tracks.audio), *embedded_langs],
+                                exact=self.exact_lang,
+                            )
+                            if missing_a_langs:
+                                missing_str = as_requested(missing_a_langs, a_orig_token)
+                                if self.best_available:
+                                    remaining = [tok for tok in processed_lang if tok not in missing_a_langs]
+                                    if remaining:
+                                        log.warning(
+                                            f"{missing_str} not found in {audio_noun}, "
+                                            f"continuing with: {as_requested(remaining, a_orig_token)}"
+                                        )
+                                        processed_lang = remaining
+                                    else:
+                                        return Skip(
+                                            f"{missing_str} not found in {audio_noun} and no fallback available"
+                                        )
+                                else:
+                                    return Skip(f"{missing_str} not found in {audio_noun}")
+
+                        title.tracks.audio = select_best_audio(
+                            title.tracks.audio, processed_lang, self.acodec, self.audio_description, self.exact_lang
+                        )
+                        if not title.tracks.audio and not embedded_langs:
+                            # empty when 'orig' was the sole request, did not resolve, and the
+                            # video carries no audio of its own to fall back on
+                            return Skip(
+                                f"There's no {as_requested(processed_lang, a_orig_token) or 'orig'} Audio Track..."
+                            )
 
             kept_tracks: list[AnyTrack | Chapter | Attachment] = []
             if keep_videos:

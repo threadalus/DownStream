@@ -105,6 +105,7 @@ from downstream.downloader.core.authentication import (
 )
 from downstream.downloader.core.engine import (
     APIErrorCode,
+    CAPABILITY_TRACK_IDS,
     Engine,
     EngineError,
     PromptState,
@@ -1138,6 +1139,9 @@ _show_option_layers = options.item_option_layers
 
 _MANUAL_TRACK_YAML_KEYS: frozenset[str] = frozenset(
     {
+        "video_ids",
+        "audio_ids",
+        "subtitle_ids",
         "quality",
         "vcodec",
         "range",
@@ -4010,6 +4014,18 @@ def submit_job(
         run.failure_stage = "output_path"
         jobs.direct_output_path(str(run.direct_output_dir), coord.downloads_dir())
         run.failure_stage = ""
+    if (
+        backend_name
+        and not coord.is_builtin_backend(backend_name)
+        and any(payload.get(k) for k in options.TRACK_ID_OPTIONS)
+    ):
+        health = engine.system.health()
+        if CAPABILITY_TRACK_IDS not in health.capabilities:
+            raise EngineError(
+                APIErrorCode.INVALID_PARAMETERS,
+                f"Remote worker {backend_name} does not support explicit track-ID selection; "
+                "update the worker or run this download on a worker that supports track IDs.",
+            )
     submission = None
     if store and child and payload.get("output_dir") and payload.get("title_id"):
         submission = jobs.Submission(
@@ -4563,6 +4579,8 @@ def subs_dropped(request: dict, missing: set[str] | None) -> dict | None:
     the subtitles it has, or none, rather than no file. None when there is nothing to drop, or subtitles are
     required (--require-subs: the episode waits for them). With none left and forced subtitles asked for
     (--forced-s-lang), --best-available instead: --no-subs would drop those too, Downloader keeps them."""
+    if request.get("subtitle_ids"):
+        return None
     asked = [str(x) for x in request.get("s_lang") or []]
     if not asked or request.get("require_subs") or request.get("no_subs"):
         return None
@@ -8097,99 +8115,185 @@ def apply_ladder_tracks(
     show: dict, request: dict, ladder: dict, episodes: list, listed_fallback: dict | None = None
 ) -> int:
     if "profile" in ladder:
+        explicit_v = list(request.get("video_ids") or ())
+        explicit_a = list(request.get("audio_ids") or ())
+        explicit_s = list(request.get("subtitle_ids") or ())
+        has_explicit_ids = bool(explicit_v or explicit_a or explicit_s)
+        explicit_no_v = has_explicit_ids and not explicit_v and bool(request.get("no_video"))
+        explicit_no_a = has_explicit_ids and not explicit_a and bool(request.get("no_audio"))
+        explicit_no_s = has_explicit_ids and not explicit_s and bool(request.get("no_subs"))
+        v_hints = {k: request[k] for k in ("quality", "vcodec", "range") if request.get(k)} if explicit_v else {}
+        all_explicit = (explicit_v or explicit_no_v) and (explicit_a or explicit_no_a) and (explicit_s or explicit_no_s)
         choice = profiles.select(ladder, show["service"], episodes, request, show)
-        if choice.reasons or not choice.tier:
+        if (choice.reasons or not choice.tier) and not all_explicit:
             raise ValueError(", ".join(choice.reasons))
         if (
-            show.get("_profile_stamp")
+            not all_explicit
+            and show.get("_profile_stamp")
             and choice.public(request.get("title_id") or show.get("title"))["stamp"] != show["_profile_stamp"]
         ):
             raise ValueError("Selected tracks changed. Review this download again.")
-        if "_upgrade_file" in show:
+        if not all_explicit and "_upgrade_file" in show:
             current = profiles.disk(ladder, show["_upgrade_file"])
             if not profiles.compare(ladder, current, choice.public())["upgrade"]:
                 raise ValueError("This movie no longer qualifies for an upgrade. Search again.")
-        for key in (
-            _MANUAL_TRACK_YAML_KEYS
-            - {"no_chapters", "require_video", "require_audio", "require_subs", "audio_description_only", "sdh_mode"}
-        ) | {"generate_dv", "best_available", "range_fallback", "range_priority", "acodec_priority", "vcodec_priority"}:
-            request.pop(key, None)
-        request.update(
-            audio_description=False,
-            audio_description_only=bool(request.get("audio_description_only")),
-            no_atmos=False,
-            channels=None,
-            abitrate=None,
-            abitrate_range=None,
-            no_audio=False,
-            audio_only=False,
-            video_only=False,
-            subs_only=False,
-            chapters_only=False,
-            acodec_priority=[],
-            audio_quality_priority=[],
-        )
-        request.update(choice.options)
-        part = choice.parts[0]
-        originals = [a["language"] for a in [part["audio"], *part["other_audio"]] if profiles.lang(a, "orig")]
-        if required := profiles.tokens(request.get("require_audio")):
-            request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
-        elif any("-" in tag for tag in request["a_lang"]):
-            request["profile_original_audio"] = originals
-        return choice.tier
-    found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
-    blind = quality.blind_step(ladder, episodes, found)
-    if blind and found and listed_fallback is not None:
-        listed_fallback.update(request)
-        apply_ladder_tracks(show, listed_fallback, {**ladder, "blind": False}, episodes)
-    if not found and not blind:
-        have = sorted({quality.track_label(t) for ep in episodes for t in ep.get("video") or []})
-        raise ValueError(
-            f"None of the quality ladder {ladder['name']}'s steps is on {show['service']} (it has {', '.join(have) or 'no video'})"
-        )
-    # the ladder picks the video: a --vbitrate(-range) of the options would only keep its track out; its step's own cap does
-    request.pop("vbitrate", None)
-    request.pop("vbitrate_range", None)
-    if blind:  # only the video is a guess: the languages below are picked from the listing as for any step
-        number, step = blind
-        request.update(
-            vcodec=[step["codec"]],
-            **({"quality": [step.get("max") or step["min"]]} if step.get("max") or step.get("min") else {}),
-            **({"range": [step["range"]]} if step.get("range") and not request.get("range") else {}),
-            **({"vbitrate_range": f"0-{step['max_kbps']}"} if step.get("max_kbps") else {}),
-        )
-        trace(
-            f"quality ladder {ladder['name']}: step {number} ({quality.step_label(step)}) is not listed by {show['service']}: tried anyway"
-        )
-    else:
-        assert found is not None
-        number, track = found
-        if cap := ladder["steps"][number - 1].get("max_kbps"):
-            request["vbitrate_range"] = f"0-{cap}"
-        # its own height: Downloader's --quality takes a track by it exactly (its 16:9 class may be no exact match there)
-        # a --range the series or its service ask for themselves (HYBRID: DV merged onto HDR10) is kept, not the track's
-        request.update(
-            quality=[int(track.get("height") or 0) or quality.eq_height(track)],
-            vcodec=[track["codec"]],
-            **(
-                {
-                    "range": [
-                        ladder["steps"][number - 1]["range"]
-                        if ladder["steps"][number - 1].get("range") == "HYBRID"
-                        else track["range"]
-                    ]
+        if not all_explicit:
+            for key in (
+                _MANUAL_TRACK_YAML_KEYS
+                - {
+                    "video_ids",
+                    "audio_ids",
+                    "subtitle_ids",
+                    "no_chapters",
+                    "require_video",
+                    "require_audio",
+                    "require_subs",
+                    "audio_description_only",
+                    "sdh_mode",
                 }
-                if track.get("range") and not request.get("range")
-                else {}
-            ),
-        )
-        trace(
-            f"quality ladder {ladder['name']}: step {number} ({quality.step_label(ladder['steps'][number - 1])}), {quality.track_label(track)}"
-        )
+            ) | {
+                "generate_dv",
+                "best_available",
+                "range_fallback",
+                "range_priority",
+                "acodec_priority",
+                "vcodec_priority",
+            }:
+                request.pop(key, None)
+            request.update(
+                audio_description=False,
+                audio_description_only=bool(request.get("audio_description_only")),
+                no_atmos=False,
+                channels=None,
+                abitrate=None,
+                abitrate_range=None,
+                no_audio=False,
+                audio_only=False,
+                video_only=False,
+                subs_only=False,
+                chapters_only=False,
+                acodec_priority=[],
+                audio_quality_priority=[],
+            )
+            request.update(choice.options)
+        if explicit_v:
+            request["video_ids"] = explicit_v
+            request.update(v_hints)
+            request.pop("vbitrate", None)
+            request.pop("vbitrate_range", None)
+            request.pop("no_video", None)
+        elif explicit_no_v:
+            request["no_video"] = True
+            for key in ("quality", "vcodec", "range", "vbitrate", "vbitrate_range"):
+                request.pop(key, None)
+        if explicit_a:
+            request["audio_ids"] = explicit_a
+            for key in (
+                "a_lang",
+                "acodec",
+                "channels",
+                "abitrate",
+                "abitrate_range",
+                "no_atmos",
+                "audio_description",
+                "audio_description_only",
+                "no_audio",
+                "require_audio",
+                "profile_original_audio",
+            ):
+                request.pop(key, None)
+        elif explicit_no_a:
+            request["no_audio"] = True
+            for key in (
+                "a_lang",
+                "acodec",
+                "channels",
+                "abitrate",
+                "abitrate_range",
+                "require_audio",
+                "profile_original_audio",
+            ):
+                request.pop(key, None)
+        if explicit_s:
+            request["subtitle_ids"] = explicit_s
+            for key in (
+                "s_lang",
+                "forced_subs",
+                "forced_subs_only",
+                "forced_s_lang",
+                "sdh_mode",
+                "no_subs",
+                "require_subs",
+            ):
+                request.pop(key, None)
+        elif explicit_no_s:
+            request["no_subs"] = True
+            for key in ("s_lang", "forced_subs", "forced_subs_only", "forced_s_lang", "sdh_mode", "require_subs"):
+                request.pop(key, None)
+        if not explicit_a and not explicit_no_a and choice.parts:
+            part = choice.parts[0]
+            originals = [a["language"] for a in [part["audio"], *part["other_audio"]] if profiles.lang(a, "orig")]
+            if required := profiles.tokens(request.get("require_audio")):
+                request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
+            elif any("-" in tag for tag in request["a_lang"]):
+                request["profile_original_audio"] = originals
+        return choice.tier or 0
+    found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
+    if request.get("video_ids"):
+        number = found[0] if found else 0
+    else:
+        blind = quality.blind_step(ladder, episodes, found)
+        if blind and found and listed_fallback is not None:
+            listed_fallback.update(request)
+            apply_ladder_tracks(show, listed_fallback, {**ladder, "blind": False}, episodes)
+        if not found and not blind:
+            have = sorted({quality.track_label(t) for ep in episodes for t in ep.get("video") or []})
+            raise ValueError(
+                f"None of the quality ladder {ladder['name']}'s steps is on {show['service']} (it has {', '.join(have) or 'no video'})"
+            )
+        # the ladder picks the video: a --vbitrate(-range) of the options would only keep its track out; its step's own cap does
+        request.pop("vbitrate", None)
+        request.pop("vbitrate_range", None)
+        if blind:  # only the video is a guess: the languages below are picked from the listing as for any step
+            number, step = blind
+            request.update(
+                vcodec=[step["codec"]],
+                **({"quality": [step.get("max") or step["min"]]} if step.get("max") or step.get("min") else {}),
+                **({"range": [step["range"]]} if step.get("range") and not request.get("range") else {}),
+                **({"vbitrate_range": f"0-{step['max_kbps']}"} if step.get("max_kbps") else {}),
+            )
+            trace(
+                f"quality ladder {ladder['name']}: step {number} ({quality.step_label(step)}) is not listed by {show['service']}: tried anyway"
+            )
+        else:
+            assert found is not None
+            number, track = found
+            if cap := ladder["steps"][number - 1].get("max_kbps"):
+                request["vbitrate_range"] = f"0-{cap}"
+            # its own height: Downloader's --quality takes a track by it exactly (its 16:9 class may be no exact match there)
+            # a --range the series or its service ask for themselves (HYBRID: DV merged onto HDR10) is kept, not the track's
+            request.update(
+                quality=[int(track.get("height") or 0) or quality.eq_height(track)],
+                vcodec=[track["codec"]],
+                **(
+                    {
+                        "range": [
+                            ladder["steps"][number - 1]["range"]
+                            if ladder["steps"][number - 1].get("range") == "HYBRID"
+                            else track["range"]
+                        ]
+                    }
+                    if track.get("range") and not request.get("range")
+                    else {}
+                ),
+            )
+            trace(
+                f"quality ladder {ladder['name']}: step {number} ({quality.step_label(ladder['steps'][number - 1])}), {quality.track_label(track)}"
+            )
     # its language order picks among the episode's tracks, unless the series or its service ask for languages themselves
     for key, kind, asked in (
-        ("a_lang", "audio", ("lang", "a_lang", "require_audio")),
-        ("s_lang", "subtitles", ("s_lang", "require_subs")),
+        ("a_lang", "audio", ("lang", "a_lang", "require_audio", "audio_ids", "no_audio")),
+        ("s_lang", "subtitles", ("s_lang", "require_subs", "subtitle_ids", "no_subs")),
     ):
         # one every part has: a language one part lacks would stop the download of that part
         common = quality.common_language(ladder.get(kind) or [], [ep.get(kind) or [] for ep in episodes])
@@ -8209,7 +8313,7 @@ def apply_ladder_tracks(
         for w in request.get("s_lang") or []
         if str(w) != "orig" and not every_subtitle(w) and not str(w).startswith("-")
     } - have
-    if missing and (fixed := subs_dropped(request, missing)):
+    if missing and not request.get("subtitle_ids") and (fixed := subs_dropped(request, missing)):
         request.clear()
         request.update(fixed)
         trace(f"no {', '.join(sorted(missing))} subtitles on {show['service']}: downloading {subs_what(fixed)}")
