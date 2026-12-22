@@ -111,3 +111,26 @@ def test_poster_quality_uses_current_library_revision(db):
     assert web._poster_qualities(snapshot, target, cache)[0]["diskHeights"] == [720]
     snapshot["versions"]["1"] = "new"
     assert web._poster_qualities(snapshot, target, cache)[0]["diskHeights"] == []
+
+
+async def test_backfill_refresh_limits_new_series_to_one_bounded_batch(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    fetch = Mock(return_value=[])
+    cache = episode_cache.Episodes(db, fetch)
+    cache.publish(
+        {cache.key(target, series_id): (target, series_id, f"{series_id}:revision") for series_id in range(25)}
+    )
+
+    await cache.refresh()
+
+    assert fetch.call_count == episode_cache.DAILY_BATCH
+
+
+async def test_cached_rows_require_the_current_catalogue_revision(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    key = cache.key(target, 3)
+    cache.save(key, [{"id": 1}], "3:old")
+
+    assert cache.cached(target, 3, "3:old") == [{"id": 1}]
+    assert cache.cached(target, 3, "3:new") is None
