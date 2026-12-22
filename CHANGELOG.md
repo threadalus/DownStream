@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.7] - 2026-12-22
+
+### Fixed
+
+- Kept waiting sign-ins, audio questions and unread counts visible when DownStream couldn't check them, and explained what to try next. (#852)
+
 ## [2.3.6] - 2026-12-22
 
 ### Fixed
