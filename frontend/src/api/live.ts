@@ -2,6 +2,7 @@ import {
   parseBusyPayload,
   parseCountsPayload,
   parseLiveRunsFrame,
+  type BusyPayload,
   type CountsPayload,
   type LiveRunCard,
 } from './schemas';
@@ -58,6 +59,7 @@ export interface LiveController {
   subscribeCounts(listener: CountsListener): () => void;
   subscribeConnection(listener: ConnectionListener): () => void;
   askCounts(): Promise<CountsPayload | null>;
+  askBusy(): Promise<BusyPayload>;
   reconnectNow(): void;
   getRuns(): LiveRunCard[] | null;
   getQueueMarker(): string;
@@ -106,6 +108,17 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   let runs: LiveRunCard[] | null = null;
   let queue = '';
   let counts: CountsPayload | null = null;
+  let activityRequest = 0;
+  let queueRequest = 0;
+  let inboxRequest = 0;
+  let unreadRequest = 0;
+  let inboxRecoveryAsked = false;
+  let remote: {
+    request: number;
+    error: string | undefined;
+    approvals: BusyPayload['approvals'];
+    authentication: NonNullable<BusyPayload['authentication']>;
+  } | null = null;
   let asking: Promise<CountsPayload | null> | null = null;
   let askAgain = false;
   let askedAt = 0;
@@ -160,6 +173,11 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     runs = null;
     queue = '';
     counts = null;
+    queueRequest = 0;
+    inboxRequest = 0;
+    unreadRequest = 0;
+    inboxRecoveryAsked = false;
+    remote = null;
     asking = null;
     askAgain = false;
     askedAt = 0;
@@ -175,6 +193,35 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     }
   }
 
+  function updateCounts(answer: CountsPayload, request: number, source: 'counts' | 'busy'): CountsPayload {
+    const { running, queued, approvals, audio_questions, inbox_error, unread } = answer;
+    const freshInbox = request > inboxRequest && (inbox_error !== undefined || audio_questions !== undefined);
+    const freshUnread = source === 'counts' && request > unreadRequest &&
+      (inbox_error !== undefined || unread !== undefined);
+    if (counts && request < queueRequest && !freshInbox && !freshUnread) return counts;
+
+    const next: CountsPayload = counts && request < queueRequest
+      ? { ...counts }
+      : { ...counts, running, queued, approvals };
+    queueRequest = Math.max(queueRequest, request);
+    if (freshInbox) {
+      inboxRequest = request;
+      if (!inbox_error && audio_questions !== undefined) next.audio_questions = audio_questions;
+    }
+    if (inbox_error && (freshInbox || freshUnread)) {
+      unreadRequest = request;
+      next.inbox_error = inbox_error;
+    } else if (freshUnread && unread !== undefined) {
+      unreadRequest = request;
+      next.unread = unread;
+      delete next.inbox_error;
+      inboxRecoveryAsked = false;
+    }
+    counts = next;
+    notifyCounts(next);
+    return next;
+  }
+
   function askCounts(): Promise<CountsPayload | null> {
     if (!isAuthenticated()) {
       return Promise.resolve(null);
@@ -185,6 +232,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       return asking;
     }
     const gen = session.getGeneration();
+    const request = ++activityRequest;
     const requestPromise = (
       options.fetchCounts
         ? options.fetchCounts()
@@ -193,9 +241,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       .then(
         (answer) => {
           if (asking === requestPromise && session.isCurrent(gen) && isAuthenticated()) {
-            counts = answer;
-            notifyCounts(answer);
-            return answer;
+            return updateCounts(answer, request, 'counts');
           }
           return null;
         },
@@ -215,6 +261,51 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       });
     asking = requestPromise;
     return requestPromise;
+  }
+
+  async function askBusy(): Promise<BusyPayload> {
+    const gen = session.getGeneration();
+    const request = ++activityRequest;
+    const answer = await session.http.request('/api/busy', { validate: parseBusyPayload });
+    if (!session.isCurrent(gen) || !isAuthenticated()) {
+      return answer;
+    }
+
+    if (!remote || request > remote.request) {
+      const error = answer.remote_sign_in_error;
+      remote = {
+        request,
+        error,
+        approvals: error ? remote?.approvals ?? [] : answer.approvals.filter((item) => !item.run && !item.setup),
+        authentication: error ? remote?.authentication ?? [] : (answer.authentication ?? []).filter((item) => !item.run),
+      };
+    }
+    if (remote.error || request < remote.request) {
+      answer.approvals = [...answer.approvals.filter((item) => item.run || item.setup), ...remote.approvals];
+      answer.authentication = [...(answer.authentication ?? []).filter((item) => item.run), ...remote.authentication];
+      if (remote.error) answer.remote_sign_in_error = remote.error;
+      else delete answer.remote_sign_in_error;
+    }
+
+    const latest = updateCounts({
+      ...answer,
+      approvals: answer.approvals.filter((item) => item.run),
+    }, request, 'busy');
+    if (request === inboxRequest && latest.inbox_error) {
+      if (answer.inbox_error) {
+        inboxRecoveryAsked = false;
+      } else if (!inboxRecoveryAsked) {
+        inboxRecoveryAsked = true;
+        void askCounts();
+      }
+    }
+    answer.running = latest.running;
+    answer.queued = latest.queued;
+    if (latest.audio_questions !== undefined) answer.audio_questions = latest.audio_questions;
+    else delete answer.audio_questions;
+    if (latest.inbox_error) answer.inbox_error = latest.inbox_error;
+    else delete answer.inbox_error;
+    return answer;
   }
 
   function probeAndReconnect(gen: number, expectedStream: EventSourceLike | null): void {
@@ -407,6 +498,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       };
     },
     askCounts,
+    askBusy,
     reconnectNow,
     getRuns(): LiveRunCard[] | null {
       return runs;

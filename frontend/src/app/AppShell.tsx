@@ -507,6 +507,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
 
   const screen = (
     <div ref={scrollRef} className="scroll">
+      {counts?.inbox_error ? <p className="fnote bad inbox-warning" role="status">{counts.inbox_error}</p> : null}
       <main
         key={`${mainKey}:${String(mainRev)}`}
         ref={mainRef}

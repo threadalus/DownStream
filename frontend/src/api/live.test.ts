@@ -83,9 +83,365 @@ class FakeOnlineWindow implements OnlineWindowLike {
   }
 }
 
+function holdResponse() {
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+  return { delayed, finish };
+}
+
+function activitySession(fetchImpl: typeof fetch) {
+  const session = createSessionController({ fetchImpl });
+  const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+  session.enterApp();
+  return { session, live };
+}
+
 describe('session-scoped live SSE and counts controller', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('keeps unavailable inbox activity until counts recover', async () => {
+    const remote = { service: 'STAN', message: 'Approve on TV' };
+    const progress = { service: 'HMAX', observation: { state: 'renewing' } };
+    const setup = { service: 'ATVP', message: 'New local approval', setup: true };
+    const fresh = { service: 'NF', run: 'r2', message: 'New approval' };
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [], audio_questions: 0 };
+    const partial = {
+      running: 1, queued: 2, approvals: [fresh, setup], authentication: [],
+      inbox_error: 'Inbox unavailable', remote_sign_in_error: 'Server unavailable',
+    };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({
+        ...idle,
+        audio_questions: 3,
+        approvals: [remote, { ...fresh, run: 'r1' }, { service: 'ATVP', message: 'Local', setup: true }],
+        authentication: [progress, { ...progress, run: 'r1' }],
+      }))
+      .mockResolvedValueOnce(jsonResponse(partial))
+      .mockResolvedValueOnce(jsonResponse(partial))
+      .mockResolvedValueOnce(jsonResponse(idle))
+      .mockResolvedValueOnce(jsonResponse({ ...idle, unread: 0 }))
+      .mockResolvedValueOnce(jsonResponse(partial));
+    const { session, live } = activitySession(fetchMock);
+    await live.askBusy();
+    expect(await live.askBusy()).toEqual({
+      ...partial, approvals: [fresh, setup, remote], authentication: [progress], audio_questions: 3,
+    });
+    session.enterSignIn();
+    session.enterApp();
+    expect(await live.askBusy()).toEqual(partial);
+    expect(await live.askBusy()).toEqual({ ...idle, inbox_error: 'Inbox unavailable' });
+    expect(await live.askBusy()).toEqual({ ...partial, audio_questions: 0 });
+    live.dispose();
+  });
+
+  it('ignores a busy reply from the previous session after signing in again', async () => {
+    const unavailable = {
+      running: 0, queued: 0, approvals: [], authentication: [],
+      remote_sign_in_error: 'Offline', inbox_error: 'Unavailable',
+    };
+    const session = createSessionController({ fetchImpl: () => Promise.resolve(jsonResponse(unavailable)) });
+    let finish!: (response: unknown) => void;
+    const delayed = new Promise((resolve) => { finish = resolve; });
+    vi.spyOn(session.http, 'request').mockReturnValueOnce(delayed);
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url) });
+    session.enterApp();
+    const old = live.askBusy();
+    session.enterSignIn();
+    session.enterApp();
+    finish({
+      running: 0, queued: 0, audio_questions: 2, approvals: [{ service: 'STAN', message: 'Old' }],
+      authentication: [{ service: 'STAN', observation: { state: 'renewing' } }],
+    });
+    await old;
+    expect(await live.askBusy()).toEqual(unavailable);
+    live.dispose();
+  });
+
+  it('keeps the newest remote activity when an older busy request finishes last', async () => {
+    const { delayed, finish } = holdResponse();
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [], audio_questions: 0 };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(idle))
+      .mockResolvedValueOnce(jsonResponse({
+        running: 1, queued: 0, approvals: [], remote_sign_in_error: 'Offline', inbox_error: 'Unavailable',
+      }));
+    const { live } = activitySession(fetchMock);
+    const first = live.askBusy();
+    await live.askBusy();
+    finish(jsonResponse({
+      ...idle, audio_questions: 4, approvals: [{ service: 'STAN', message: 'Old' }],
+      authentication: [{ service: 'STAN', observation: { state: 'renewing' } }],
+    }));
+    expect(await first).toMatchObject(idle);
+    expect(await live.askBusy()).toMatchObject({ ...idle, running: 1 });
+    live.dispose();
+  });
+
+  it('shares the last successful question count across counts and busy, including zero', async () => {
+    const base = { running: 1, queued: 0, approvals: [] };
+    const unavailable = { ...base, inbox_error: 'Unavailable' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 3, unread: 4 }))
+      .mockResolvedValueOnce(jsonResponse(unavailable))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0 }))
+      .mockResolvedValueOnce(jsonResponse(unavailable))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 1 }));
+    const { live } = activitySession(fetchMock);
+    await live.askCounts();
+    expect(await live.askBusy()).toEqual({ ...unavailable, audio_questions: 3 });
+    await live.askBusy();
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...unavailable, audio_questions: 0, unread: 4 });
+    });
+    await live.askBusy();
+    expect(live.getCounts()).toEqual({ ...unavailable, audio_questions: 1, unread: 4 });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    live.dispose();
+  });
+
+  it('keeps a failed counts read until unread recovers and ignores a late busy error', async () => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 1, queued: 2, approvals: [] };
+    const failure = { ...base, inbox_error: 'Unavailable' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(failure))
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 2 }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0, unread: 3 }));
+    const { live } = activitySession(fetchMock);
+    await live.askCounts();
+    expect(live.getCounts()).toEqual(failure);
+    const old = live.askBusy();
+    await live.askBusy();
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, audio_questions: 0, unread: 3 });
+    });
+    finish(jsonResponse({ ...failure, running: 9, queued: 5 }));
+    expect(await old).toEqual({ ...base, audio_questions: 0, authentication: [] });
+    live.dispose();
+  });
+
+  it('clears five cached unread notices when busy recovery triggers counts', async () => {
+    const base = { running: 0, queued: 0, approvals: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 1, unread: 5 }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, inbox_error: 'Unavailable' }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0 }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0, unread: 0 }));
+    const { live } = activitySession(fetchMock);
+    await live.askCounts();
+    await live.askCounts();
+    expect(live.getCounts()).toEqual({ ...base, audio_questions: 1, unread: 5, inbox_error: 'Unavailable' });
+    await live.askBusy();
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, audio_questions: 0, unread: 0 });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    live.dispose();
+  });
+
+  it('asks for unread once and accepts it even if another sign-in poll completed first', async () => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 0, queued: 0, approvals: [] };
+    const failure = { ...base, inbox_error: 'Unavailable' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(failure))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 2 }))
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 1 }));
+    const { live } = activitySession(fetchMock);
+    await live.askCounts();
+    await live.askBusy();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await live.askBusy();
+    expect(live.getCounts()).toEqual({ ...failure, audio_questions: 1 });
+    finish(jsonResponse({ ...base, audio_questions: 2, unread: 5 }));
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, audio_questions: 1, unread: 5 });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    live.dispose();
+  });
+
+  it('reports a failed first unread count even if a newer busy poll already returned questions', async () => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 1, queued: 0, approvals: [], audio_questions: 2 };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(base))
+      .mockResolvedValueOnce(jsonResponse(base))
+      .mockResolvedValueOnce(jsonResponse({ ...base, unread: 5 }));
+    const { live } = activitySession(fetchMock);
+    const first = live.askCounts();
+    await live.askBusy();
+    finish(jsonResponse({ running: 0, queued: 0, approvals: [], inbox_error: 'Unavailable' }));
+    await first;
+    expect(live.getCounts()).toEqual({ ...base, inbox_error: 'Unavailable' });
+    await live.askBusy();
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, unread: 5 });
+    });
+    live.dispose();
+  });
+
+  it('ignores a late inbox success after a newer failure', async () => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 0, queued: 0, approvals: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, inbox_error: 'Unavailable' }));
+    const { live } = activitySession(fetchMock);
+    const old = live.askCounts();
+    await live.askBusy();
+    finish(jsonResponse({ ...base, audio_questions: 3, unread: 4 }));
+    await old;
+    expect(live.getCounts()).toEqual({ ...base, inbox_error: 'Unavailable' });
+    live.dispose();
+  });
+
+  it.each([{}, { audio_questions: 1 }])('updates unread independently of a newer busy reply %o', async (inbox) => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 1, queued: 0, approvals: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, ...inbox }));
+    const { live } = activitySession(fetchMock);
+    const old = live.askCounts();
+    await live.askBusy();
+    const snapshot = live.getCounts();
+    finish(jsonResponse({ ...base, running: 0, audio_questions: 2, unread: 4 }));
+    await old;
+    expect(snapshot).toEqual({ ...base, ...inbox });
+    expect(live.getCounts()).toEqual({ ...base, audio_questions: 2, unread: 4, ...inbox });
+    live.dispose();
+  });
+
+  it('does not show a late sign-in failure after a newer successful read', async () => {
+    const { delayed, finish } = holdResponse();
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(idle));
+    const { live } = activitySession(fetchMock);
+    const old = live.askBusy();
+    await live.askBusy();
+    finish(jsonResponse({ ...idle, remote_sign_in_error: 'Offline' }));
+    expect(await old).toEqual(idle);
+    live.dispose();
+  });
+
+  it('does not let a late empty reply clear a sign-in during a newer failure', async () => {
+    const { delayed, finish } = holdResponse();
+    const idle = { running: 0, queued: 0, approvals: [], authentication: [] };
+    const waiting = { ...idle, approvals: [{ service: 'STAN', message: 'Approve' }] };
+    const failure = { ...idle, remote_sign_in_error: 'Offline' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(waiting))
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse(failure));
+    const { live } = activitySession(fetchMock);
+    await live.askBusy();
+    const old = live.askBusy();
+    await live.askBusy();
+    finish(jsonResponse(idle));
+    expect(await old).toEqual({ ...waiting, remote_sign_in_error: 'Offline' });
+    live.dispose();
+  });
+
+  describe('inbox recovery during sign-in polls', () => {
+    const base = { running: 0, queued: 0, approvals: [] };
+    const outage = { ...base, inbox_error: 'Unavailable' };
+    const questions = { ...base, audio_questions: 2 };
+
+    it.each([
+      { late: 'failure', older: outage, newer: questions },
+      { late: 'success', older: questions, newer: outage },
+    ])('ignores a stale busy $late without asking for unread', async ({ older, newer }) => {
+      const { delayed, finish } = holdResponse();
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce(jsonResponse(newer));
+      const { live } = activitySession(fetchMock);
+      const stale = live.askBusy();
+      await live.askBusy();
+      finish(jsonResponse(older));
+      expect(await stale).toEqual({ ...newer, authentication: [] });
+      expect(live.getCounts()).toEqual(newer);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      live.dispose();
+    });
+
+    it('refreshes unread again after a second counts outage', async () => {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 4 }))
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 0 }));
+      const { live } = activitySession(fetchMock);
+      await live.askCounts();
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 4 });
+      });
+      await live.askCounts();
+      expect(live.getCounts()).toEqual({ ...outage, audio_questions: 2, unread: 4 });
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 0 });
+      });
+      live.dispose();
+    });
+
+    it('retries a failed unread refresh after another busy outage ends', async () => {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...base, inbox_error: 'Refresh failed' }))
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 3 }));
+      const { live } = activitySession(fetchMock);
+      await live.askCounts();
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, inbox_error: 'Refresh failed' });
+      });
+      await live.askBusy();
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 3 });
+      });
+      live.dispose();
+    });
+
+    it('refreshes unread in a new session while the previous refresh is outstanding', async () => {
+      const { delayed, finish } = holdResponse();
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce(jsonResponse(outage))
+        .mockResolvedValueOnce(jsonResponse(questions))
+        .mockResolvedValueOnce(jsonResponse({ ...questions, unread: 1 }));
+      const { session, live } = activitySession(fetchMock);
+      await live.askCounts();
+      await live.askBusy();
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/counts', expect.anything());
+      session.enterSignIn();
+      session.enterApp();
+      expect(await live.askCounts()).toEqual(outage);
+      finish(jsonResponse({ ...questions, unread: 9 }));
+      await live.askBusy();
+      await vi.waitFor(() => {
+        expect(live.getCounts()).toEqual({ ...questions, unread: 1 });
+      });
+      live.dispose();
+    });
   });
 
   it('maintains one active stream per visible authenticated tab and feeds all subscribers', async () => {

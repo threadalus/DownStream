@@ -270,6 +270,8 @@ def test_downloads_stage_escapes_prompt_and_approval_keys(downstream, tmp_path, 
             status=200,
             body=json.dumps(
                 {
+                    "running": len(live_runs),
+                    "queued": 0,
                     "approvals": [{"run": bad_run_id, "service": "ATVP", "message": "Approve on device"}],
                     "audio_questions": 0,
                 }

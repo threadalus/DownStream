@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# What must be shown without asking /api/busy: that read can move the inbox or close a sign-in, and it reports a
-# failed lookup as idle.
 EVIDENCE = {
     "inbox_in_database": (bool, "the inbox has left its old file"),
     "no_sign_in_waiting": (bool, "no sign-in or cleanup is waiting"),

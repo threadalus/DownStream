@@ -32,6 +32,7 @@ export interface ApprovalItem {
   service: string;
   message: string;
   run?: string;
+  setup?: boolean;
   [key: string]: unknown;
 }
 
@@ -39,8 +40,9 @@ export interface CountsPayload {
   running: number;
   queued: number;
   approvals: ApprovalItem[];
-  audio_questions: number;
+  audio_questions?: number;
   unread?: number;
+  inbox_error?: string;
 }
 
 export interface LiveRunPrompt {
@@ -63,12 +65,20 @@ export interface SyncLogPayload {
   [key: string]: unknown;
 }
 
+interface SignInObservation {
+  service: string;
+  run?: string;
+  observation: { state: string };
+}
+
 export interface BusyPayload {
   running: number;
   queued: number;
   approvals: ApprovalItem[];
   audio_questions?: number;
-  authentication?: unknown[];
+  inbox_error?: string;
+  remote_sign_in_error?: string;
+  authentication?: SignInObservation[];
   authentication_setups?: unknown[];
   [key: string]: unknown;
 }
@@ -79,6 +89,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function checkActivityError(value: unknown, field: string): void {
+  if (value !== undefined && (typeof value !== 'string' || !value.trim())) {
+    throw new PayloadValidationError(`${field} must be a non-empty message`);
+  }
+}
+
+function isSignInObservation(item: unknown): item is SignInObservation {
+  return (
+    isRecord(item) &&
+    typeof item['service'] === 'string' &&
+    (item['run'] === undefined || typeof item['run'] === 'string') &&
+    isRecord(item['observation']) &&
+    typeof item['observation']['state'] === 'string'
+  );
 }
 
 function isTimestampOrNull(value: unknown): value is string | number | null {
@@ -100,6 +126,9 @@ function parseApprovalItem(raw: unknown, context: string): ApprovalItem {
   }
   if (run !== undefined && typeof run !== 'string') {
     throw new PayloadValidationError(`${context}: approval.run must be a string when present`);
+  }
+  if (raw['setup'] !== undefined && typeof raw['setup'] !== 'boolean') {
+    throw new PayloadValidationError(`${context}: approval.setup must be a boolean when present`);
   }
   const item: ApprovalItem = { ...raw, service, message };
   if (run !== undefined) {
@@ -253,6 +282,11 @@ export function parseCountsPayload(raw: unknown): CountsPayload {
     throw new PayloadValidationError('counts.queued must be a finite number');
   }
   const approvals = parseApprovalsArray(raw['approvals'], 'counts');
+  const inboxError = raw['inbox_error'];
+  checkActivityError(inboxError, 'counts.inbox_error');
+  if (typeof inboxError === 'string') {
+    return { running, queued, approvals, inbox_error: inboxError };
+  }
   if (!isFiniteNumber(audioQuestions)) {
     throw new PayloadValidationError('counts.audio_questions must be a finite number');
   }
@@ -335,6 +369,8 @@ export function parseBusyPayload(raw: unknown): BusyPayload {
     throw new PayloadValidationError('busy.queued must be a finite number');
   }
   const approvals = parseApprovalsArray(raw['approvals'], 'busy');
+  checkActivityError(raw['inbox_error'], 'busy.inbox_error');
+  checkActivityError(raw['remote_sign_in_error'], 'busy.remote_sign_in_error');
   const payload: BusyPayload = {
     ...raw,
     running,
@@ -350,8 +386,8 @@ export function parseBusyPayload(raw: unknown): BusyPayload {
   }
   const authentication = raw['authentication'];
   if (authentication !== undefined) {
-    if (!Array.isArray(authentication)) {
-      throw new PayloadValidationError('busy.authentication must be an array');
+    if (!Array.isArray(authentication) || !authentication.every(isSignInObservation)) {
+      throw new PayloadValidationError('busy.authentication must contain sign-in observations');
     }
     payload.authentication = authentication;
   }

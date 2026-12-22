@@ -16414,13 +16414,25 @@ def audio_questions(coordinator: JobCoordinator | None = None) -> int:
     return _audio_question_count(items)
 
 
-_AUDIO_QUESTIONS_IMPL = audio_questions
-
-
 def _audio_question_count(items: list) -> int:
     return sum(
         1 for i in items if (i.get("action") or {}).get("kind") == "confirm-audio" and not i["action"].get("done")
     )
+
+
+def _inbox_activity(*, include_unread: bool) -> dict:
+    try:
+        if not include_unread:
+            return {"audio_questions": audio_questions()}
+        if sonarr_sync.read_inbox is sonarr_sync._READ_INBOX_IMPL:
+            questions, unread = sonarr_sync.inbox_counts()
+        else:
+            box = sonarr_sync.read_inbox()
+            questions = _audio_question_count(box["items"])
+            unread = sum(1 for i in box["items"] if i["at"] > (box.get("read_at") or ""))
+        return {"audio_questions": questions, "unread": unread}
+    except OSError:
+        return {"inbox_error": "DownStream couldn’t read the inbox. Refresh the page to try again."}
 
 
 def _coordinator_running_count(coord: JobCoordinator) -> int:
@@ -16434,26 +16446,15 @@ async def counts(request):
     waiting_map = coord.waiting
     running_count = _coordinator_running_count(coord)
 
-    def inbox_counts():
-        if sonarr_sync.read_inbox is sonarr_sync._READ_INBOX_IMPL:
-            if audio_questions is _AUDIO_QUESTIONS_IMPL:
-                return sonarr_sync.inbox_counts()
-            return audio_questions(), sonarr_sync.inbox_unread_count()
-        box = sonarr_sync.read_inbox()
-        items = box["items"]
-        questions = _audio_question_count(items) if audio_questions is _AUDIO_QUESTIONS_IMPL else audio_questions()
-        return questions, sum(1 for i in items if i["at"] > (box.get("read_at") or ""))
-
     with sonarr_sync.on_coordinator(coord):
-        questions, unread = await asyncio.to_thread(inbox_counts)
+        inbox = await asyncio.to_thread(_inbox_activity, include_unread=True)
         approvals = sonarr_sync.EpisodeRun.approvals()
     return web.json_response(
         {
             "running": running_count,
             "queued": len(waiting_map),
             "approvals": approvals,
-            "audio_questions": questions,
-            "unread": unread,
+            **inbox,
         }
     )
 
@@ -16468,23 +16469,29 @@ async def busy(request):
         try:
             return await _engine(request).auth.list_relay_logins()
         except EngineError:
-            return []
+            return None
 
     with sonarr_sync.on_coordinator(coord):
-        remote_logins, setups, questions = await asyncio.gather(
+        remote_logins, setups, inbox = await asyncio.gather(
             _relay_logins(),
             _authentication_setups_async(coord),
-            asyncio.to_thread(audio_questions),
+            asyncio.to_thread(_inbox_activity, include_unread=False),
         )
         run_approvals = sonarr_sync.EpisodeRun.approvals()
         run_authentications = sonarr_sync.EpisodeRun.authentications()
+    errors = {}
+    if remote_logins is None:
+        errors["remote_sign_in_error"] = (
+            "DownStream couldn’t check sign-ins on the remote server. Check that the server is running, then try again."
+        )
+        remote_logins = []
     remote_approvals = [
         {"service": login.service[:64], "message": login.approval_message[:2000]}
         for login in remote_logins
         if login.service and login.approval_message
     ]
     setup_approvals = [
-        {"service": setup["service"], "message": setup["approval"]["message"]}
+        {"service": setup["service"], "message": setup["approval"]["message"], "setup": True}
         for setup in setups
         if setup.get("approval")
     ]
@@ -16501,7 +16508,8 @@ async def busy(request):
             "approvals": approvals,
             "authentication": authentication,
             "authentication_setups": setups,
-            "audio_questions": questions,
+            **inbox,
+            **errors,
         }
     )
 

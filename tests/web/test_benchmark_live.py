@@ -29,6 +29,10 @@ SHOWN = {"inbox_in_database": True, "no_sign_in_waiting": True, "sources_answer"
 QUESTION = {"kind": "confirm-audio", "id": "audio:1", "episode": 1, "service": "STAN", "label": "x", "text": "x"}
 SESSION = {"service": "RTLP", "backend": "", "session_id": "session-one"}
 APPROVAL = RelayLogin(id="login-1", remote="vault", service="HMAX", approval={"message": "Approve"})
+INBOX_ERROR = "DownStream couldn’t read the inbox. Refresh the page to try again."
+REMOTE_ERROR = (
+    "DownStream couldn’t check sign-ins on the remote server. Check that the server is running, then try again."
+)
 
 
 class Server:
@@ -42,8 +46,14 @@ class Server:
 
     def activity(self):
         response = asyncio.run(self.web.busy(make_mocked_request("GET", "/api/busy", app=self.app)))
+        assert response.status == 200
         self.replies.append(json.loads(response.body))
         return self.replies[-1]
+
+    def counts(self):
+        response = asyncio.run(self.web.counts(make_mocked_request("GET", "/api/counts", app=self.app)))
+        assert response.status == 200
+        return json.loads(response.body)
 
     def saved(self):
         """The files, the database rows and the engine calls so far. Reading them changes none of them."""
@@ -126,12 +136,70 @@ def test_activity_read_moves_an_inbox_still_in_its_old_file(server):
     assert sum("confirm-audio" in row for row in rows if row.startswith("INSERT")) == 1
 
 
-@pytest.mark.parametrize("hide", [unreadable_inbox, failed_lookup])
-def test_failed_read_hides_pending_work_behind_an_idle_reply(server, hide):
-    hide(server)
+def test_a_failed_prompt_read_does_not_end_or_replace_a_live_session(server):
+    server.sign_ins({"RTLP": SESSION}, {})
+    setup = {"service": "RTLP", "backend": "", "state": "authenticating"}
+    assert server.activity()["authentication_setups"] == [setup]
+    server.engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "unreachable", http_status=0))
+    assert server.activity()["authentication_setups"] == [{**setup, "state": "unavailable"}]
+    assert server.activity()["authentication_setups"] == [setup]
+    assert [args for args, _ in server.engine.recorded("auth.get_prompt")] == [("session-one",)] * 3
+
+
+def test_a_network_error_with_a_status_is_terminal_not_unavailable(server):
+    server.sign_ins({"RTLP": SESSION}, {})
+    server.engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "bad gateway"))
+    assert server.activity()["authentication_setups"] == [
+        {"service": "RTLP", "backend": "", "state": "error", "failure": "network"}
+    ]
+
+
+@pytest.mark.parametrize("fail", [unreadable_inbox, failed_lookup])
+def test_failed_read_identifies_the_missing_activity_and_keeps_other_counts(server, fail):
+    fail(server)
+    server.coordinator.active_runs.add("run-1")
+    server.coordinator.waiting.update({1: {}, 2: {}})
+    expected = {**live.IDLE, "running": 1, "queued": 2}
+    if fail is unreadable_inbox:
+        server.engine.auth.relay_logins.append(APPROVAL)
+        del expected["audio_questions"]
+        expected.update(inbox_error=INBOX_ERROR, approvals=[{"service": "HMAX", "message": "Approve"}])
+    else:
+        server.ask()
+        expected.update(remote_sign_in_error=REMOTE_ERROR, audio_questions=1)
     files, rows, calls = server.saved()
-    assert server.activity() == live.IDLE
-    assert server.saved() == (files, rows, [*calls, "auth.list_relay_logins"])  # nor does it leave any record
+    assert server.activity() == expected
+    assert server.saved() == (files, rows, [*calls, "auth.list_relay_logins"])
+
+
+def test_counts_reports_an_unreadable_inbox_and_keeps_the_queue_and_run_approvals(server):
+    unreadable_inbox(server)
+    server.coordinator.active_runs.add("run-1")
+    server.coordinator.waiting.update({1: {}, 2: {}})
+    approval = {"run": "run-1", "service": "STAN", "message": "Approve"}
+    server.coordinator._approvals["run-1"] = approval
+    assert server.counts() == {"running": 1, "queued": 2, "approvals": [approval], "inbox_error": INBOX_ERROR}
+
+
+def test_both_lookups_can_fail_without_hiding_a_local_sign_in(server):
+    unreadable_inbox(server)
+    server.fail_lookup()
+    server.sign_ins({"RTLP": SESSION}, {})
+    server.engine.auth.prompts["session-one"] = PromptState(
+        status=AuthStatus.AUTHENTICATING, approval={"message": "Approve on TV"}
+    )
+    reply = server.activity()
+    assert reply["inbox_error"] == INBOX_ERROR
+    assert reply["remote_sign_in_error"] == REMOTE_ERROR
+    assert reply["approvals"] == [{"service": "RTLP", "message": "Approve on TV", "setup": True}]
+    assert reply["authentication_setups"][0]["state"] == "authenticating"
+
+
+@pytest.mark.parametrize("fail", [unreadable_inbox, failed_lookup])
+def test_an_unavailable_lookup_cannot_pass_for_idle(server, fail):
+    fail(server)
+    verdict = live.check(lambda: SHOWN, server.activity, lambda: pytest.fail("Measured despite a failed read"))
+    assert verdict == "unavailable, because the activity reply is incomplete"
 
 
 def test_activity_read_closes_a_leftover_sign_in_and_still_looks_idle(server):
@@ -268,8 +336,8 @@ def test_source_that_fails_during_the_sample_is_refused(server):
         evidence["sources_answer"] = False
 
     verdict = live.check(lambda: evidence, server.activity, sample)
-    assert verdict == "unavailable, because the server changed during the check"
-    assert server.replies == [live.IDLE, live.IDLE]
+    assert verdict == "unavailable, because the activity reply is incomplete"
+    assert server.replies == [live.IDLE, {**live.IDLE, "remote_sign_in_error": REMOTE_ERROR}]
 
 
 def test_first_reply_that_changes_the_server_stops_the_sample(server):
