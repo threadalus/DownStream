@@ -12010,13 +12010,27 @@ def test_upgrades_never_says_a_check_ended_without_what_it_found(tmp_path, monke
 
     find = {"tvdbId": 1, "sxxeyy": "S01E01", "episodeId": 1, "episodeFileId": 7}
     web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": done, "items": [find]}))
+    web.write_config({"settings": {"sonarr_url": "https://first", "sonarr_api_key": "k1"}})
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), lambda *_a: [])
+    cache.save(
+        cache.key(target, 1),
+        [{"id": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "episodeFileId": 7}],
+        "1:v1",
+    )
+    shelf = SimpleNamespace(
+        read=AsyncMock(return_value={"series": [{"id": 1, "tvdbId": 1}], "versions": {"1": "1:v1"}}),
+        wake=asyncio.Event(),
+    )
+    app = {web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache}
+    orig_cached = cache.cached_with_saved
 
-    def check_starts_meanwhile(finds, **_):  # Sonarr asked for the files: the last wait before the reply
+    def check_starts_meanwhile(*args):
         web.upgrade_scan.update(running=True)
-        return {f["episodeId"]: f["episodeFileId"] for f in finds}
+        return orig_cached(*args)
 
-    monkeypatch.setattr(web, "files_now", check_starts_meanwhile)
-    assert listed()["scan"]["running"]  # one started while the list was read: the page keeps reading
+    monkeypatch.setattr(cache, "cached_with_saved", check_starts_meanwhile)
+    assert json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}, app=app))).text)["scan"]["running"]
 
 
 @pytest.mark.parametrize(
@@ -12032,7 +12046,7 @@ def test_upgrades_lists_a_series_whether_or_not_its_id_is_quoted(tmp_path, monke
     show = {"service": "NF", "title": "example", "ladder": "1080p Balanced"}
     series = {key: {**show, "ladder": "4K HDR"} for key in keys}
     series[123 if 123 in keys else "123"] = show  # both in the file: the plain one counts
-    config = {**web.stream_profiles.templates(), "series": series}
+    config = {**web.stream_profiles.templates(), "settings": {"sonarr_url": "https://first"}, "series": series}
     path = tmp_path / "config.yaml"
     save = lambda: web.write_atomic(path, yaml.safe_dump(config, sort_keys=False))
     save()
@@ -12048,20 +12062,30 @@ def test_upgrades_lists_a_series_whether_or_not_its_id_is_quoted(tmp_path, monke
     }
     assert find["profile_stamp"]
     web.write_atomic(web.UPGRADES_FILE, json.dumps({"items": [find], "scanned": [123]}))
-    files = {1: 70}
-    monkeypatch.setattr(web, "files_now", lambda _: files)
-    listed = lambda **query: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query=query))).text)
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), lambda *_a: [])
+    shelf = SimpleNamespace(
+        read=AsyncMock(return_value={"series": [{"id": 10, "tvdbId": 123}], "versions": {"10": "123:v1"}}),
+        wake=asyncio.Event(),
+    )
+    app = {web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache}
+
+    def set_rows(rows):
+        cache.save(cache.key(target, 10), rows, "123:v1")
+
+    set_rows([{"id": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "episodeFileId": 70}])
+    listed = lambda **query: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query=query, app=app))).text)
 
     expected = [{**find, "running": False}]
     assert listed()["items"] == expected
     assert listed(tvdb="123") == {"items": expected, "scanned": True}
     assert listed(tvdb="456") == {"items": [], "scanned": False}
 
-    files[1] = 71  # another file in Sonarr now
+    set_rows([{"id": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "episodeFileId": 71}])
     assert listed()["items"] == []
-    files.clear()  # or none
+    set_rows([])
     assert listed()["items"] == []
-    files[1] = 70
+    set_rows([{"id": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "episodeFileId": 70}])
     assert listed()["items"] == expected
     assert (path.read_bytes(), web.file_stamp(path)) == (written, stamp)  # reading never writes the file
 
@@ -12384,25 +12408,40 @@ def test_an_upgrade_find_is_left_out_once_sonarr_has_another_file_for_its_episod
     }  # found before the file id was kept: listed until the next check
     items = [found, changed, deleted, legacy]
     web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": "2026-10-08T00:55:36+00:00", "items": items}))
-    files_now = {
-        1: 70,
-        2: 81,
-        3: 0,
-        4: 90,
-    }  # S01E02 replaced by Sonarr itself, the other series' S01E01 deleted
+    web.write_config({"settings": {"sonarr_url": "https://first"}})
     from downstream.web.sonarr import FakeSonarr
 
-    asked = []
     fake_sonarr = FakeSonarr()
-
-    def fetch_episodes(target, *, episode_ids=None, **_kw):
-        ids = list(episode_ids or [])
-        asked.append(ids)
-        return [{"id": i, "hasFile": bool(files_now[i]), "episodeFileId": files_now[i]} for i in ids]
-
-    fake_sonarr.on_call("episodes", fetch_episodes)
     sync.set_sonarr(fake_sonarr)
-    listed = lambda **q: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query=q))).text)
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), lambda *_a: [])
+    cache.save(
+        cache.key(target, 10),
+        [
+            {"id": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "episodeFileId": 70},
+            {"id": 2, "seasonNumber": 1, "episodeNumber": 2, "hasFile": True, "episodeFileId": 81},
+        ],
+        "1:v1",
+    )
+    cache.save(
+        cache.key(target, 20),
+        [
+            {"id": 3, "seasonNumber": 1, "episodeNumber": 1, "hasFile": False, "episodeFileId": 0},
+            {"id": 4, "seasonNumber": 1, "episodeNumber": 2, "hasFile": True, "episodeFileId": 90},
+        ],
+        "2:v1",
+    )
+    shelf = SimpleNamespace(
+        read=AsyncMock(
+            return_value={
+                "series": [{"id": 10, "tvdbId": 1}, {"id": 20, "tvdbId": 2}],
+                "versions": {"10": "1:v1", "20": "2:v1"},
+            }
+        ),
+        wake=asyncio.Event(),
+    )
+    app = {web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache}
+    listed = lambda **q: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query=q, app=app))).text)
     assert listed()["items"] == [
         {**found, "running": False},
         {**legacy, "running": False},
@@ -12415,14 +12454,16 @@ def test_an_upgrade_find_is_left_out_once_sonarr_has_another_file_for_its_episod
         "items": [{**legacy, "running": False}],
         "scanned": False,
     }
-    assert asked == [[1, 2, 3, 4], [1, 2], [3, 4]]
+    assert fake_sonarr.calls == []
 
-    fake_sonarr.set_error("episodes", web.requests.ConnectionError("Connection refused"))
-    assert listed()["items"] == [{**i, "running": False} for i in items]  # Sonarr not reached: the finds as they were
+    shelf.read.return_value = None
+    assert listed()["items"] == [{**i, "running": False} for i in items]
     assert listed(tvdb="2") == {
         "items": [{**deleted, "running": False}, {**legacy, "running": False}],
         "scanned": False,
     }
+    assert shelf.wake.is_set()
+    assert fake_sonarr.calls == []
 
 
 def test_an_upgrade_find_for_a_series_deleted_from_sonarr_is_left_out_and_replace_of_the_rest_goes_ahead(
@@ -12456,21 +12497,11 @@ def test_an_upgrade_find_for_a_series_deleted_from_sonarr_is_left_out_and_replac
             }
         ),
     )
-    sonarr, series, status = (
-        {1: 71, 2: 72},
-        {1},
-        500,
-    )  # the second series deleted from Sonarr, its episodes with it
+    web.write_config({"settings": {"sonarr_url": "https://first"}})
+    sonarr = {1: 71, 2: 72}
 
     def sonarr_get(path, **p):
-        if path == "series":
-            asked.append(p)
-            return [{"id": 7, "tvdbId": p["tvdbId"]}] if p["tvdbId"] in series else []
         asked.append(list(p["episodeIds"]))
-        if set(p["episodeIds"]) - set(sonarr):  # as Sonarr: "Expected query to return 2 rows but returned 1"
-            answer = web.requests.Response()
-            answer.status_code = status
-            raise web.requests.HTTPError(f"{status} Server Error", response=answer)
         return [
             {
                 "id": i,
@@ -12485,21 +12516,29 @@ def test_an_upgrade_find_for_a_series_deleted_from_sonarr_is_left_out_and_replac
         ]
 
     monkeypatch.setattr(sync, "sonarr_get", sonarr_get)
-    listed = lambda **q: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query=q))).text)["items"]
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), lambda *_a: [])
+    cache.save(
+        cache.key(target, 7),
+        [
+            {"id": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": True, "episodeFileId": 71},
+            {"id": 2, "seasonNumber": 1, "episodeNumber": 2, "hasFile": True, "episodeFileId": 72},
+        ],
+        "1:v1",
+    )
+    shelf = SimpleNamespace(
+        read=AsyncMock(return_value={"series": [{"id": 7, "tvdbId": 1}], "versions": {"7": "1:v1"}}),
+        wake=asyncio.Event(),
+    )
+    app = {web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache}
+    listed = lambda **q: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query=q, app=app))).text)["items"]
     items = listed()
     assert items == [{**i, "running": False} for i in kept]
-    assert asked == [
-        [1, 3, 4, 2],
-        [1, 2],
-        [3, 4],
-        {"tvdbId": 2},
-    ]  # refused as a whole: asked again per series, the deleted one gone
+    assert asked == []
     assert listed(tvdb="2") == []
 
     class Request:
-        async def json(
-            self,
-        ):  # Select all, Replace: the list's finds and the file each was checked against
+        async def json(self):
             return {
                 "episodeIds": [i["episodeId"] for i in items],
                 "replace": True,
@@ -12508,11 +12547,9 @@ def test_an_upgrade_find_for_a_series_deleted_from_sonarr_is_left_out_and_replac
 
     asyncio.run(web.download(Request()))
     assert started == [([1, 2], True)]
+    assert asked == [[1, 2]]
 
-    sonarr.clear()  # a 500 for every ask while Sonarr still has both series (a fault of its own): the finds as they were
-    series.add(2)
-    assert listed() == [{**i, "running": False} for i in (kept[0], deleted, legacy, kept[1])]
-    status = 401  # Sonarr refusing every ask (its API key changed): the finds as they were, not an empty list
+    shelf.read.return_value = None
     assert listed() == [{**i, "running": False} for i in (kept[0], deleted, legacy, kept[1])]
 
 

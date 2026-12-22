@@ -119,6 +119,8 @@ def _valid_rows(rows):
             return False
         if ep.get("seriesId") is not None and type(ep["seriesId"]) is not int:
             return False
+        if ep.get("episodeFileId") is not None and type(ep["episodeFileId"]) is not int:
+            return False
         if any(ep.get(k) is not None and not isinstance(ep[k], bool) for k in ("hasFile", "monitored")):
             return False
         if any(ep.get(k) is not None and not isinstance(ep[k], str) for k in ("airDate", "finaleType")):
@@ -170,6 +172,7 @@ class Episodes:
         self.retry_after = 0
         self.priority = set()
         self.calendar_dirty = set()
+        self.refresh_requested = set()
         self._calendar_target = None
         self._calendar_fetched_at = None
         self.ready = asyncio.Event()
@@ -186,6 +189,7 @@ class Episodes:
         self.priority = set(priority)
         self.failed = {key: tick for key, tick in self.failed.items() if key in library}
         self.calendar_dirty &= library.keys()
+        self.refresh_requested &= library.keys()
         active_cal = self.calendar_key(next(iter(library.values()))[0]) if library else None
         if active_cal != self._calendar_target:
             self._calendar_target = active_cal
@@ -225,6 +229,15 @@ class Episodes:
             self.db.upsert_cache_entries_in(conn, INDEX, {key: [revision, time.time()]})
         self._aired[key] = _aired_index(rows)
         self.calendar_dirty.discard(key)
+        self.refresh_requested.discard(key)
+
+    def queue_refresh(self, target, series_ids):
+        keys = {self.key(target, sid) for sid in series_ids}
+        if not keys:
+            return
+        self.refresh_requested |= keys
+        if time.monotonic() >= self.retry_after:
+            self.ready.set()
 
     async def invalidate(self, target, series_id):
         """A monitoring change can leave the next catalogue revision unchanged."""
@@ -400,6 +413,7 @@ class Episodes:
                 self.quality.pop(key, None)
                 self._aired.pop(key, None)
                 self.calendar_dirty.discard(key)
+                self.refresh_requested.discard(key)
                 await asyncio.to_thread(self.db.delete_cache_entry, ROWS, key)
                 await asyncio.to_thread(self.db.delete_cache_entry, INDEX, key)
         if self.library:
@@ -412,9 +426,18 @@ class Episodes:
             previous, saved = index.get(key, (None, 0))
             changed = _digest(revision) != _digest(previous)
             dirty = key in self.calendar_dirty
-            if key not in index or changed or dirty or self._expired(key, saved, now):
+            requested = key in self.refresh_requested
+            if key not in index or changed or dirty or requested or self._expired(key, saved, now):
                 due.append(
-                    (self.failed.get(key, 0), not dirty, key not in self.priority, not changed, saved, int(sid), key)
+                    (
+                        self.failed.get(key, 0),
+                        not (dirty or requested),
+                        key not in self.priority,
+                        not changed,
+                        saved,
+                        int(sid),
+                        key,
+                    )
                 )
 
         failures = 0

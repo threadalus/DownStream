@@ -1,4 +1,5 @@
 import asyncio
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -399,3 +400,54 @@ async def test_sync_cycle_hydrates_index_once_and_prunes_stale_orphans(db, monke
     assert index_reads == 1
     assert db.get_cache_entry(episode_cache.INDEX, orphan_key) is None
     assert db.get_cache_entry(episode_cache.ROWS, orphan_key) is None
+
+
+async def test_queue_refresh_prioritizes_requested_series_clears_on_save_and_respects_backoff(db, monkeypatch):
+    clock = Mock()
+    clock.time.return_value = 1000.0
+    clock.monotonic.return_value = 100.0
+    monkeypatch.setattr(episode_cache, "time", clock)
+    target = sonarr.SonarrTarget("https://one", "a")
+    calls = []
+
+    def fetch(_target, series_id):
+        calls.append(int(series_id))
+        return [{**EPISODE, "id": int(series_id) * 100, "hasFile": True, "episodeFileId": int(series_id) * 100 + 1}]
+
+    cache = episode_cache.Episodes(db, fetch)
+    library = {cache.key(target, sid): (target, sid, f"{sid}:v1") for sid in range(1, 15)}
+    cache.publish(library, priority=[cache.key(target, 2)])
+    cache.ready.clear()
+
+    cache.queue_refresh(target, [12, 14])
+    assert cache.ready.is_set()
+    await cache.refresh()
+    assert calls[:3] == [12, 14, 2]
+    assert cache.refresh_requested == set()
+
+    clock.monotonic.return_value += episode_cache.SYNC_SECONDS
+    calls.clear()
+    cache.queue_refresh(target, [12])
+    await cache.refresh()
+    assert calls[0] == 12
+    assert cache.refresh_requested == set()
+
+    cache.retry_after = 500.0
+    cache.ready.clear()
+    cache.queue_refresh(target, [14, 999])
+    assert not cache.ready.is_set()
+    cache.publish({cache.key(target, 14): (target, 14, "14:v1")})
+    assert cache.refresh_requested == {cache.key(target, 14)}
+
+
+def test_valid_rows_rejects_non_integer_episode_file_id(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    key = cache.key(target, 1)
+    now = time.time()
+    for bad in ("70", True, 70.5, []):
+        db.set_cache_entry(episode_cache.ROWS, key, [{**EPISODE, "episodeFileId": bad}])
+        db.set_cache_entry(episode_cache.INDEX, key, ["1:v1", now])
+        assert cache.cached(target, {1: "1:v1"}) == {}
+    db.set_cache_entry(episode_cache.ROWS, key, [{**EPISODE, "episodeFileId": 70}])
+    assert cache.cached(target, {1: "1:v1"}) == {1: ([{**EPISODE, "episodeFileId": 70}], True)}
