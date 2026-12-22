@@ -856,7 +856,7 @@ async def test_catchup_preserves_airtime_ties_and_series_page_sorts_by_number(tm
 
 
 @pytest.mark.parametrize("warm", [False, True])
-@pytest.mark.parametrize("bad", ["index", "timestamp", "rows", "number", "date"])
+@pytest.mark.parametrize("bad", ["index", "timestamp", "rows", "number", "date", "flag", "height"])
 async def test_catchup_repairs_malformed_cache_entries(tmp_path, monkeypatch, warm, bad):
     web = _reload_web(tmp_path, monkeypatch)
     series = {"id": 10, "tvdbId": 1, "title": "Winter"}
@@ -872,6 +872,8 @@ async def test_catchup_repairs_malformed_cache_entries(tmp_path, monkeypatch, wa
             "rows": (web.episode_cache.ROWS, [{}]),
             "number": (web.episode_cache.ROWS, [_catchup_episode(1, seasonNumber="one")]),
             "date": (web.episode_cache.ROWS, [_catchup_episode(1, airDateUtc="yesterday")]),
+            "flag": (web.episode_cache.ROWS, [_catchup_episode(1, hasFile="false")]),
+            "height": (web.episode_cache.ROWS, [_catchup_episode(1, hasFile=True, file={"height": [720]})]),
         }[bad]
         cache.db.set_cache_entry(store, key, value)
         fake.calls.clear()
