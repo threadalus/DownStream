@@ -19279,9 +19279,10 @@ def test_unconfirmed_attempt_resumes_in_place_and_when_workerless(tmp_path, monk
     pause = sync.pause_job
 
     def observe_pause(target_batch, held):
-        pause(target_batch, held)
+        updated = pause(target_batch, held)
         if target_batch == batch and held and "unconfirmed_job" in run.card:
             paused_with_unconfirmed.set()
+        return updated
 
     monkeypatch.setattr(sync, "pause_job", observe_pause)
 
