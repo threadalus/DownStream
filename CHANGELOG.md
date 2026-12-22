@@ -6,6 +6,19 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.9] - 2026-12-23
+
+### Fixed
+
+- Prevented configuration reloads from overwriting hand-added services that Git ignored. (#871)
+- Fixed Settings saves and backup restores for quoted series and movie IDs, and restored release time learning for affected series. (#855)
+- Kept verified episode access intact during daily availability refreshes instead of resetting eligible shows back to Needs Confirmation. (#877)
+- Confirmed episode access automatically for Paramount+, 10 Play, 9Now, ABC iview, and partially watched Prime Video episodes so automatic downloads can select them without manual confirmation. (#877)
+- Fixed the series page and Choose Tracks keeping the previous service after you changed a season's quality ladder. (#859)
+- Stopped counting unentitled, purchase-only, linked-app, geo-blocked, and Netflix out-of-window titles as availability recheck failures on Movies and TV Shows. (#876)
+- Avoided SBS and Binge search HTTP 400 errors on very short titles and long hyphenated words during availability checks. (#876)
+- Fixed paused episode and movie downloads remaining stuck after Stop when the downloader was offline. (#843)
+
 ## [2.3.8] - 2026-12-22
 
 ### Fixed
