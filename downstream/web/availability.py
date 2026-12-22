@@ -1045,6 +1045,7 @@ def _probe_seasons(
         rep_key = f"S{season_num:02d}E{_episode_number(rep_ep):02d}"
         season_key = str(season_num)
         groups = _episodes_by_number(eps)
+        rep_ids = [str(ep["id"]) for ep in groups.get(_episode_number(rep_ep), ()) if ep.get("id")]
         coverage = {
             "episodes": len(eps),
             "episode_titles": episode_titles(eps),
@@ -1052,15 +1053,19 @@ def _probe_seasons(
                 f"S{season_num:02d}E{number:02d}": sources.episode_access(group) for number, group in groups.items()
             },
             "sample_episode": rep_key,
+            **({"sample_episode_ids": rep_ids} if rep_ids else {}),
         }
 
         reused_quality: dict[str, Any] | None = None
         reused_q_ts: str | None = None
+        reused_rep_access: str | None = None
         if prev_seasons is not None:
             prev_season = prev_seasons.get(season_key)
             if isinstance(prev_season, Mapping):
                 prev_eps = prev_season.get("episodes")
                 prev_quality = prev_season.get("quality")
+                prev_rep_ids = prev_season.get("sample_episode_ids")
+                same_rep_identity = not isinstance(prev_rep_ids, list) or prev_rep_ids == rep_ids
                 if (
                     isinstance(prev_quality, Mapping)
                     and "sample_parts" in prev_quality
@@ -1069,6 +1074,7 @@ def _probe_seasons(
                     and not isinstance(prev_eps, bool)
                     and prev_eps == len(eps)
                     and prev_season.get("sample_episode") == rep_key
+                    and same_rep_identity
                 ):
                     q_ts = _effective_timestamp(
                         prev_season.get("quality_probed_at"),
@@ -1076,10 +1082,20 @@ def _probe_seasons(
                         cached_checked,
                     )
                     if q_ts is not None and (now_utc - q_ts) < quality_ttl:
+                        prev_access = prev_season.get("access")
+                        prev_rep_access = prev_access.get(rep_key) if isinstance(prev_access, Mapping) else None
                         reused_quality = dict(prev_quality)
                         reused_q_ts = q_ts.isoformat()
+                        if coverage["access"].get(rep_key) == "needs_confirmation" and prev_rep_access in (
+                            "eligible",
+                            "denied",
+                            "payment_required",
+                        ):
+                            reused_rep_access = prev_rep_access
 
         if reused_quality is not None and reused_q_ts is not None:
+            if reused_rep_access is not None:
+                coverage["access"][rep_key] = reused_rep_access
             seasons_out[season_key] = {
                 **coverage,
                 "quality": reused_quality,

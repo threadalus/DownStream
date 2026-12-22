@@ -947,3 +947,79 @@ def test_season_episodes_rejects_bool_identifiers_and_numbers() -> None:
         service._season_episodes(
             {**base, "episodes": {"items": [{"id": 1001, "episodeNumber": False, "video": {"brightcoveId": "bc-1"}}]}}
         )
+
+
+@pytest.mark.parametrize(
+    ("playback_meta", "has_video", "expected"),
+    [
+        pytest.param(
+            {"id": "6405468467112", "economics": "AD_SUPPORTED", "custom_fields": {"media_type": "tvEpisode"}},
+            True,
+            "eligible",
+            id="ad-supported-episode",
+        ),
+        pytest.param(
+            {"id": 6405468467112, "economics": "FREE", "custom_fields": {"media_type": "tvEpisode"}},
+            True,
+            "eligible",
+            id="free-episode-int-id",
+        ),
+        pytest.param(
+            {"id": "9999999999999", "economics": "AD_SUPPORTED", "custom_fields": {"media_type": "tvEpisode"}},
+            True,
+            "needs_confirmation",
+            id="mismatched-video-id",
+        ),
+        pytest.param(
+            {"id": "6405468467112", "economics": "PAID", "custom_fields": {"media_type": "tvEpisode"}},
+            True,
+            "needs_confirmation",
+            id="paid-economics",
+        ),
+        pytest.param(
+            {"id": "6405468467112", "economics": "AD_SUPPORTED", "custom_fields": {"media_type": "clip"}},
+            True,
+            "needs_confirmation",
+            id="non-episode-media-type",
+        ),
+        pytest.param(
+            {"id": "6405468467112", "economics": "AD_SUPPORTED", "custom_fields": {"media_type": "tvEpisode"}},
+            False,
+            "needs_confirmation",
+            id="no-video-tracks",
+        ),
+    ],
+)
+def test_get_tracks_records_episode_access_from_brightcove_metadata(
+    playback_meta: dict[str, Any], has_video: bool, expected: str
+) -> None:
+    from downstream.downloader.core.tracks import Video
+    from service_helpers import episode_access
+
+    page_url = "https://www.9now.com.au/chances/season-1/episode-1"
+    player_url = "https://players.brightcove.net/4460760524001/default_default/config.json"
+    playback_url = "https://edge.api.brightcove.com/playback/v1/accounts/4460760524001/videos/6405468467112"
+    manifest_url = "https://media.example.test/manifest.mpd"
+    session = FakeSession(
+        {
+            page_url: FakeResponse(text=flight_page(title_payload())),
+            player_url: FakeResponse(payload={"video_cloud": {"policy_key": "policy"}}),
+            playback_url: FakeResponse(
+                payload={
+                    **playback_meta,
+                    "sources": [{"type": "application/dash+xml", "src": manifest_url}],
+                }
+            ),
+        }
+    )
+    service = service_with(page_url, session)
+    title = service.get_titles()[0]
+    manifest_tracks = (
+        Tracks(Video(id_="v1", url=manifest_url, codec=Video.Codec.AVC, language="en")) if has_video else Tracks()
+    )
+    manifest = SimpleNamespace(to_tracks=lambda **_: manifest_tracks)
+
+    with patch("downstream.services.NINE.DASH.from_url", return_value=manifest):
+        service.get_tracks(title)
+
+    assert episode_access(service, title) == expected

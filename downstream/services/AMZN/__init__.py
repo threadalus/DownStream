@@ -12,7 +12,7 @@ import string
 import threading
 import time
 import uuid
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -1107,17 +1107,56 @@ class AMZN(Service):
             tv.actor_token, tv.actor_expires_at = actor_token, actor_expires_at
             return actor_token
 
+    _RESTART_LABELS = frozenset({"start over", "watch from beginning", "restart"})
+
     @staticmethod
-    def _record_episode_action(title: Title_T, action: JsonObject, details: JsonObject, *, unique: bool) -> None:
-        if not isinstance(title, Episode):
-            return
-        cues = details.get("entitlementCues")
-        entitlement = cues.get("entitlementType") if isinstance(cues, dict) else None
-        preview = any(
+    def _is_preview_action(action: JsonObject) -> bool:
+        metadata = action.get("metadata")
+        if isinstance(metadata, dict) and (metadata.get("isTrailer") is True or metadata.get("isPreview") is True):
+            return True
+        return any(
             marker in str(action.get(field, "")).casefold()
             for field in ("type", "label", "title")
             for marker in ("trailer", "preview")
         )
+
+    @classmethod
+    def _is_single_playback_offer(cls, actions: Sequence[JsonObject]) -> bool:
+        """Accept a single action, or a Resume/Start Over pair for the exact same playback offer."""
+        if len(actions) == 1:
+            return not cls._is_preview_action(actions[0])
+        if len(actions) != 2:
+            return False
+        labels: set[str] = set()
+        correlation_ids: list[str] = []
+        for action in actions:
+            if cls._is_preview_action(action):
+                return False
+            label = action.get("label")
+            if not isinstance(label, str) or not label.strip():
+                return False
+            labels.add(label.strip().casefold())
+            metadata = action.get("metadata")
+            experience = (
+                metadata.get("playbackExperienceMetadata")
+                if isinstance(metadata, dict) and isinstance(metadata.get("playbackExperienceMetadata"), dict)
+                else action.get("playbackExperienceMetadata")
+            )
+            if isinstance(experience, dict):
+                corr = experience.get("correlationId")
+                if isinstance(corr, str) and corr.strip():
+                    correlation_ids.append(corr.strip())
+        if "resume" not in labels or not (labels & cls._RESTART_LABELS):
+            return False
+        return len(correlation_ids) in (0, 2) and len(set(correlation_ids)) <= 1
+
+    @classmethod
+    def _record_episode_action(cls, title: Title_T, action: JsonObject, details: JsonObject, *, unique: bool) -> None:
+        if not isinstance(title, Episode):
+            return
+        cues = details.get("entitlementCues")
+        entitlement = cues.get("entitlementType") if isinstance(cues, dict) else None
+        preview = cls._is_preview_action(action)
         record_episode_access(
             title,
             details,
@@ -1177,7 +1216,12 @@ class AMZN(Service):
         if not offers:
             return None
         action, envelope = offers[0]
-        self._record_episode_action(title, action, resource, unique=len(offers) == 1)
+        self._record_episode_action(
+            title,
+            action,
+            resource,
+            unique=self._is_single_playback_offer([item for item, _ in offers]),
+        )
         return envelope
 
     def _playback_envelope(self, title: Title_T) -> str:
@@ -1206,12 +1250,17 @@ class AMZN(Service):
         )
         enrichment = require_object(enrichments.get(title.id), "title enrichment")
         actions = require_list(enrichment.get("playbackActions", []), "playback actions")
-        for raw_action in actions:
-            action = require_object(raw_action, "playback action")
+        action_objects = [require_object(raw_action, "playback action") for raw_action in actions]
+        for action in action_objects:
             metadata = require_object(action.get("playbackExperienceMetadata", {}), "playback experience")
             envelope = metadata.get("playbackEnvelope")
             if isinstance(envelope, str) and envelope:
-                self._record_episode_action(title, action, enrichment, unique=len(actions) == 1)
+                self._record_episode_action(
+                    title,
+                    action,
+                    enrichment,
+                    unique=self._is_single_playback_offer(action_objects),
+                )
                 return envelope
 
         cues = enrichment.get("entitlementCues")

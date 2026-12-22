@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Generator
 from http.cookiejar import CookieJar
 from typing import Optional, Union
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import click
 import requests
@@ -24,7 +24,10 @@ from downstream.downloader.core.tracks import Chapter, Chapters, Tracks
 from downstream.downloader.core.utilities import is_close_match
 
 from downstream.services._common import retry_log_filter  # noqa: F401
+from downstream.services._common.availability import record_episode_access
 from downstream.services._common.payloads import (
+    JsonObject,
+    decode_jwt_claims,
     jwt_expiry,
     optional_https_url,
     optional_int,
@@ -772,7 +775,68 @@ class PMTP(Service):
             self._fail(" - No tracks could be obtained for this title.")
 
         self._align_title_language(title, tracks)
+        if isinstance(title, Episode):
+            self._confirm_episode_access(title)
         return tracks
+
+    def _confirm_episode_access(self, title: Episode) -> None:
+        if title.data.get("expired") is True or title.data.get("fullEpisode") is False:
+            record_episode_access(title, granted=False)
+            return
+        content_id = title.data.get("contentId") or title.data.get("content_id")
+        if isinstance(content_id, bool) or not isinstance(content_id, str) or not content_id.strip():
+            record_episode_access(title, granted=False)
+            return
+        irdeto_url = self.region_config.get("endpoints", {}).get("irdeto_session")
+        if not irdeto_url:
+            record_episode_access(title, granted=False)
+            return
+        lock = self.__dict__.setdefault("_session_cache_lock", threading.Lock())
+        access_cache = self.__dict__.setdefault("_access_cache", {})
+        with lock:
+            cached_access = access_cache.get(content_id)
+            if isinstance(cached_access, tuple) and len(cached_access) == 2:
+                cached_granted, expires_at = cached_access
+                if cached_granted is True and time.time() < expires_at:
+                    record_episode_access(title, granted=True)
+                    return
+        ls_session, data = self._fetch_irdeto_session(content_id, require_session=False)
+        granted = self._irdeto_grants_episode_access(content_id, ls_session, data)
+        if granted:
+            with lock:
+                cached = self._session_cache.get(content_id)
+                if isinstance(cached, tuple) and len(cached) == 2:
+                    access_cache[content_id] = (True, cached[1])
+        if isinstance(data, dict):
+            record_episode_access(title, data, granted=granted)
+        else:
+            record_episode_access(title, granted=granted)
+
+    @staticmethod
+    def _irdeto_grants_episode_access(content_id: str, ls_session: str | None, data: JsonObject | None) -> bool:
+        """Signed-in Irdeto playback session for this exact episode with active account entitlements."""
+        if not isinstance(data, dict) or data.get("success") is not True:
+            return False
+        if not isinstance(ls_session, str) or not ls_session.strip():
+            return False
+        claims = decode_jwt_claims(ls_session)
+        if not isinstance(claims, dict) or claims.get("ise") is not True:
+            return False
+        entitlements = claims.get("ent")
+        if not isinstance(entitlements, list) or not any(
+            isinstance(item, dict) and isinstance(item.get("bid"), str) and item["bid"].strip() for item in entitlements
+        ):
+            return False
+        exp = jwt_expiry(ls_session)
+        if exp is None or exp <= time.time():
+            return False
+        license_url = data.get("url")
+        if not isinstance(license_url, str) or parse_secure_url(license_url) is None:
+            return False
+        if parse_qs(urlsplit(license_url).query).get("ContentId") != [content_id]:
+            return False
+        streaming_url = data.get("streamingUrl")
+        return isinstance(streaming_url, str) and parse_secure_url(streaming_url) is not None
 
     @staticmethod
     def _align_title_language(title: Title_T, tracks: Tracks) -> None:
@@ -834,14 +898,19 @@ class PMTP(Service):
         return Chapters(Chapter(milliseconds, markers[milliseconds]) for milliseconds in sorted(markers))
 
     def _get_irdeto_session(self, content_id: str) -> str:
+        token, _ = self._fetch_irdeto_session(content_id, require_session=True)
+        assert token is not None
+        return token
+
+    def _fetch_irdeto_session(self, content_id: str, *, require_session: bool) -> tuple[str | None, JsonObject | None]:
         lock = self.__dict__.setdefault("_session_cache_lock", threading.Lock())
         with lock:
             now = time.time()
             cached = self._session_cache.get(content_id)
-            if isinstance(cached, tuple) and len(cached) == 2:
+            if require_session and isinstance(cached, tuple) and len(cached) == 2:
                 token, expires_at = cached
                 if isinstance(token, str) and token and now < expires_at:
-                    return token
+                    return token, None
 
             irdeto_url = self.region_config["endpoints"].get("irdeto_session")
             if not irdeto_url:
@@ -870,19 +939,27 @@ class PMTP(Service):
             )
 
             if response.status_code != 200:
+                if not require_session and response.status_code in (400, 403, 404):
+                    return None, None
                 self._fail(f" - Failed to get irdeto session: {response.status_code}")
 
             data = self._json_object(response, "irdeto session")
 
             if not data.get("success"):
+                if not require_session:
+                    return None, data
                 self._fail(f" - irdeto session error: {_error_detail(data.get('message', 'Unknown error'))}")
             ls_session = data.get("ls_session")
             if not isinstance(ls_session, str) or not ls_session.strip():
+                if not require_session:
+                    return None, data
                 self._fail(" - irdeto session reply has no ls_session")
 
             fetched_at = time.time()
             exp = jwt_expiry(ls_session)
             if exp is not None and exp <= fetched_at:
+                if not require_session:
+                    return None, data
                 self._fail(" - irdeto session reply returned an expired ls_session")
             expires_at = (
                 exp - IRDETO_EXPIRY_MARGIN_SECONDS if exp is not None else fetched_at + IRDETO_SESSION_TTL_SECONDS
@@ -890,7 +967,7 @@ class PMTP(Service):
             if expires_at > fetched_at:
                 self._session_cache[content_id] = (ls_session, expires_at)
             self.log.debug(f" + irdeto session OK for {content_id} (JWT ~2h TTL)")
-            return ls_session
+            return ls_session, data
 
     def _post_license(
         self, title: Title_T, endpoint: str, challenge: bytes, headers: dict[str, str]
