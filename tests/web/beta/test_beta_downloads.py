@@ -165,13 +165,13 @@ def test_downloads_keeps_the_last_question_count_until_the_inbox_answers(downstr
     reply = {**base, "inbox_error": error}
     with page.expect_response(re.compile(r"/api/leftovers$")):
         page.evaluate("dispatchEvent(new Event('online'))")
-    expect(page.get_by_text(error)).to_be_visible()
+    expect(on_screen(page.locator(".scroll"), error)).to_be_visible()
     expect(languages).to_have_accessible_name("Languages, 2 need you")
 
     reply = {**base, "audio_questions": 0, "unread": 0}
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(languages).to_have_accessible_name("Languages")
-    expect(page.get_by_text(error)).to_have_count(0)
+    expect(on_screen(page.locator(".scroll"), error)).to_have_count(0)
     expect(page.get_by_role("heading", name="No Downloads")).to_be_visible()
 
 
@@ -182,9 +182,9 @@ def test_downloads_does_not_look_empty_when_the_first_inbox_read_fails(downstrea
     error = "DownStream couldn’t read the inbox. Refresh the page to try again."
     answer(page, "(busy|counts)", {"running": 0, "queued": 0, "approvals": [], "inbox_error": error})
     downloads(downstream, tmp_path, page)
-    expect(page.get_by_text(error)).to_be_visible()
+    expect(on_screen(page.locator(".scroll"), error)).to_be_visible()
     expect(page.get_by_role("heading", name="No Downloads")).to_have_count(0)
-    warning = page.get_by_text(error).bounding_box()
+    warning = on_screen(page.locator(".scroll"), error).bounding_box()
     search = page.get_by_role("button", name="Search everything").bounding_box()
     assert warning["x"] + warning["width"] <= search["x"] or warning["y"] >= search["y"] + search["height"]
 

@@ -211,14 +211,14 @@ def test_services_keeps_remote_approvals_and_progress_across_failed_reads(downst
     busy = {**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}
     revisit()
     expect(apple.get_by_text("Sign-in waiting for you")).to_be_visible()
-    expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
+    expect(on_screen(page, REMOTE_ERROR)).to_be_visible()
     expect(disney.get_by_text("Signing in")).to_be_visible()
     busy = {
         **NO_SIGN_INS,
         "authentication": [{"service": "DSNP", "observation": {"state": "authenticated"}}],
     }
     revisit()
-    expect(page.get_by_text(REMOTE_ERROR)).to_have_count(0)
+    expect(on_screen(page, REMOTE_ERROR)).to_have_count(0)
     expect(apple.get_by_text("Sign-in waiting for you")).to_have_count(0)
     expect(disney.get_by_text("Signing in")).to_have_count(0)
 
@@ -238,9 +238,9 @@ def test_a_failed_sign_in_lookup_keeps_the_open_prompt_and_accepts_the_next_resu
         lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}),
         times=1,
     )
-    expect(sheet.get_by_text(REMOTE_ERROR)).to_be_visible(timeout=5_000)
+    expect(on_screen(sheet, REMOTE_ERROR)).to_be_visible(timeout=5_000)
     expect(field).to_have_value("123456")
-    expect(sheet.get_by_text(REMOTE_ERROR)).to_have_count(0, timeout=5_000)
+    expect(on_screen(sheet, REMOTE_ERROR)).to_have_count(0, timeout=5_000)
     expect(field).to_have_value("123456")
     assert len(starts) == 1
     sheet.get_by_role("button", name="Cancel").click()
@@ -255,7 +255,7 @@ def test_a_worker_connection_loss_keeps_the_sign_in_and_typed_code(downstream, t
     field.fill("123456")
     engine = server.downloader.engine
     engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "unreachable", http_status=0))
-    warning = sheet.get_by_text(LOCAL_ERROR)
+    warning = on_screen(sheet, LOCAL_ERROR)
     expect(warning).to_be_visible(timeout=5_000)
     expect(field).to_have_value("123456")
     expect(warning).to_have_count(0, timeout=5_000)
@@ -278,7 +278,7 @@ def test_a_sign_in_poll_keeps_an_inbox_warning_until_counts_recover(downstream, 
         expect(bell).to_have_accessible_name("Notifications, 5 unread")
         counts = {**base, "inbox_error": error}
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    warning = page.get_by_text(error)
+    warning = on_screen(page.locator(".scroll"), error)
     expect(warning).to_be_visible()
     busy = {
         **NO_SIGN_INS,
@@ -306,7 +306,7 @@ def test_a_sign_in_poll_keeps_an_inbox_warning_until_counts_recover(downstream, 
 def test_services_reports_a_failed_first_remote_read(downstream, tmp_path, page):
     page.route("**/api/busy", lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}))
     visit(downstream, tmp_path, page, "services")
-    expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
+    expect(on_screen(page, REMOTE_ERROR)).to_be_visible()
     expect(page.get_by_role("region", name="Apple TV+")).to_be_visible()
 
 
@@ -314,7 +314,7 @@ def test_services_reports_an_unavailable_setup_without_an_open_sign_in(downstrea
     busy = {**NO_SIGN_INS, "authentication_setups": [{"service": "ATVP", "backend": "", "state": "unavailable"}]}
     page.route("**/api/busy", lambda route: route.fulfill(json=busy))
     visit(downstream, tmp_path, page, "services")
-    expect(page.get_by_text(LOCAL_ERROR)).to_be_visible()
+    expect(on_screen(page, LOCAL_ERROR)).to_be_visible()
     expect(page.locator("dialog.sheet[open]")).to_have_count(0)
 
 
@@ -332,7 +332,7 @@ def test_apple_sign_in_ignores_a_disney_lookup_failure(downstream, tmp_path, pag
     }
     page.route("**/api/busy", lambda route: route.fulfill(json=busy))
     expect(sheet.get_by_label("Enter the new code")).to_be_visible(timeout=5_000)
-    expect(sheet.get_by_text(LOCAL_ERROR)).to_have_count(0)
+    expect(on_screen(sheet, LOCAL_ERROR)).to_have_count(0)
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_be_hidden()
 
@@ -348,9 +348,9 @@ def test_services_reports_a_failed_first_remote_read_without_known_services(down
     page.route("**/api/service-checks", lambda route: route.fulfill(json={"running": False, "services": {}}))
     page.route("**/api/busy", lambda route: route.fulfill(json={**NO_SIGN_INS, "remote_sign_in_error": REMOTE_ERROR}))
     visit(downstream, tmp_path, page, "services")
-    expect(page.get_by_text(REMOTE_ERROR)).to_be_visible()
+    expect(on_screen(page, REMOTE_ERROR)).to_be_visible()
     expect(page.get_by_role("heading", name="Services", exact=True)).to_be_visible()
-    expect(page.get_by_text("No Services", exact=True)).to_have_count(0)
+    expect(on_screen(page, "No Services", exact=True)).to_have_count(0)
 
 
 @pytest.mark.parametrize("ended", [False, True])
@@ -385,8 +385,8 @@ def test_a_local_sign_in_shows_its_own_approval_when_the_same_service_waits_remo
         "authentication_setups": [{"service": "ATVP", "state": "authenticating", "approval": local}],
     }
     page.route("**/api/busy", lambda route: route.fulfill(json=reply))
-    expect(sheet.get_by_text(local["message"], exact=True)).to_be_visible()
-    expect(sheet.get_by_text("7KQ2-X9", exact=True)).to_have_count(0)
+    expect(on_screen(sheet, local["message"], exact=True)).to_be_visible()
+    expect(on_screen(sheet, "7KQ2-X9", exact=True)).to_have_count(0)
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_be_hidden()
 
