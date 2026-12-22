@@ -2382,6 +2382,21 @@ def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path, curr
     assert coord.job_order[batch] == number
 
 
+def test_unpaused_direct_worker_exit_does_not_restore_a_paused_card(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-unpaused"
+    worker = {"kind": "direct", "episodes": [], "stubs": {}, "closed": False}
+    coord.register_batch_worker(batch, worker)
+    worker["resume_card"] = {"id": f"waiting-{batch}", "batch": batch, "paused": True, "stop_pending": True}
+
+    with coord.jobs_lock:
+        assert not coord.is_paused(batch)
+        coord.unregister_direct_worker(batch, worker=worker)
+
+    assert not coord.has_worker_or_reservation(batch)
+    assert not coord.queued_cards()
+
+
 def _batch_worker(episodes: list[dict], *, closed: bool = False) -> dict:
     return {"kind": "manual", "episodes": episodes, "stubs": {}, "closed": closed}
 
@@ -2464,12 +2479,17 @@ def test_resume_all_gives_the_pending_card_only_to_the_resumable_worker(tmp_path
     assert resumable["resume_card"] == card
 
 
-@pytest.mark.parametrize("exit_first", [True, False], ids=["before-stop", "after-stop"])
-def test_confirmed_stop_drops_the_paused_card_even_under_pause_all(tmp_path: Path, exit_first: bool):
+@pytest.mark.parametrize(
+    ("exit_first", "keep_active"),
+    [(True, False), (False, False), (True, True)],
+    ids=["before-stop", "after-stop", "before-stop-with-active-child"],
+)
+def test_confirmed_stop_drops_the_paused_card_even_under_pause_all(tmp_path: Path, exit_first: bool, keep_active: bool):
     coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
     store = coord.job_store()
     item = jobs.episode_item(21)
-    request = jobs.NormalizedJobRequest(None, None, (item,), {"kind": "manual"})
+    items = (item, jobs.episode_item(22)) if keep_active else (item,)
+    request = jobs.NormalizedJobRequest(None, None, items, {"kind": "manual"})
     batch = store.admit(request).job_id
     store.start_child_attempt(batch, item.id, "attempt")
     worker = _batch_worker([])
@@ -2484,7 +2504,11 @@ def test_confirmed_stop_drops_the_paused_card_even_under_pause_all(tmp_path: Pat
         coord.unregister_batch_worker(batch, worker)
         assert coord.queued_cards()
     generation, _, _ = coord.begin_stop(batch)
-    store.stop_child(batch, item.id)
+    job = store.stop_child(batch, item.id)
+    if keep_active:
+        assert coord.pause_all_active
+        assert job.state in jobs.ACTIVE_JOB_STATES
+        assert job.children[1].state == "waiting"
     coord.finish_stop(batch, generation, [])
     if not exit_first:
         coord.unregister_batch_worker(batch, worker)
