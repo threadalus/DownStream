@@ -249,6 +249,7 @@ def plan_availability_refresh(
         force = force_refresh or not rows or _sig_changed(tag)
         expired = False
         failed = False
+        held_off_auth = False
         for row in rows:
             row_ts = _effective_timestamp(row.get("probed_at"), entry_checked)
             if row.get("status") == "needs_auth":
@@ -262,12 +263,14 @@ def plan_availability_refresh(
                 changed_at = max((ts for ts in (validated, cleared) if ts is not None), default=None)
                 if changed_at is not None and (row_ts is None or changed_at > row_ts):
                     force = True
+                else:
+                    held_off_auth = True
                 continue
             if row_ts is None or now_utc - row_ts >= service_ttl:
                 expired = True
             if (partial and probe_failed(row)) or _lacks_samples(row, ladder, show, config):
                 failed = True
-        if not ((only_set and not partial) or force or expired or failed):
+        if not ((only_set and not partial) or force or (not held_off_auth and (expired or failed))):
             kept_rows[tag] = rows
             continue
         to_probe.append(svc)
@@ -312,6 +315,12 @@ def _merge_auth_refusal_seasons(incoming_seasons: object, previous_seasons: obje
                 )
                 if kept_verified:
                     out["verified"] = kept_verified
+                    for field in ("verified_audio", "verified_tracks"):
+                        values = prev.get(field)
+                        if isinstance(values, Mapping) and (
+                            kept := {code: values[code] for code in kept_verified if values.get(code)}
+                        ):
+                            out[field] = kept
         merged[key] = out
     return merged
 
@@ -944,7 +953,10 @@ def probe_service_availability_rows(
     if service_info.get("_needs_auth"):
         return failed_rows({"status": "needs_auth", "error": "Sign in required"})
 
+    auth_failure: dict[str, Any] | None = None
+
     def probe(url: str, match: Mapping[str, Any], candidates: list, display: sources.DisplayService | None) -> dict:
+        nonlocal auth_failure
         catalog = (
             sources.offer_catalog(tag, display)
             if match
@@ -952,33 +964,45 @@ def probe_service_availability_rows(
         )
         key = (url, catalog)
         if key not in details:
-            probe_show = {**(attached or {}), "service": tag, "title": url}
-            if catalog:
-                probe_show["service_options"] = {
-                    **(probe_show.get("service_options") or {}),
-                    **sources.catalog_service_options(tag, catalog),
-                }
-            previous = next(
-                (r for r in cached if r["url"] == url and r.get("status") == "found" and cached_display(r) == display),
-                None,
-            )
-            try:
-                episodes = _group_episodes_by_season(list_titles_fn(probe_show))
-            except Exception as err:
-                details[key] = failure(err)
+            if auth_failure is not None:
+                details[key] = dict(auth_failure)
             else:
-                details[key] = _probe_seasons(
-                    episodes,
-                    probe_show,
-                    list_tracks_fn,
-                    ladder=ladder,
-                    generate_dv=generate_dv,
-                    sanitize_error_fn=sanitize_error_fn,
-                    cached_row=None if force_tracks else previous,
-                    cached_checked=cached_checked,
-                    now_utc=now_utc,
-                    quality_ttl=quality_ttl,
+                probe_show = {**(attached or {}), "service": tag, "title": url}
+                if catalog:
+                    probe_show["service_options"] = {
+                        **(probe_show.get("service_options") or {}),
+                        **sources.catalog_service_options(tag, catalog),
+                    }
+                previous = next(
+                    (
+                        r
+                        for r in cached
+                        if r["url"] == url and r.get("status") == "found" and cached_display(r) == display
+                    ),
+                    None,
                 )
+                try:
+                    episodes = _group_episodes_by_season(list_titles_fn(probe_show))
+                except Exception as err:
+                    details[key] = failure(err)
+                else:
+                    details[key] = _probe_seasons(
+                        episodes,
+                        probe_show,
+                        list_tracks_fn,
+                        ladder=ladder,
+                        generate_dv=generate_dv,
+                        sanitize_error_fn=sanitize_error_fn,
+                        cached_row=None if force_tracks else previous,
+                        cached_checked=cached_checked,
+                        now_utc=now_utc,
+                        quality_ttl=quality_ttl,
+                    )
+                if details[key].get("status") == "needs_auth":
+                    auth_failure = {
+                        "status": "needs_auth",
+                        "error": details[key].get("error") or "Sign in required",
+                    }
         row = {**base, **details[key], "url": url, "candidates": candidates, "match": "confident"}
         for field in ("title", "entitlement", "label", "channel"):
             row[field] = str(match.get(field) or "")

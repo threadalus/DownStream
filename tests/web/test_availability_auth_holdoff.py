@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.engine.fake import _UNSET
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import availability, recheck
+from downstream.web import availability, recheck, sync
 from tests.web.test_availability import _probe_call_count, _seed_fbi_fake_engine
 from tests.web.test_availability_worker_sign_in import ALL, BUILT_IN, FBI, ONE, STAN_PAGE, World
 
@@ -160,15 +160,19 @@ async def test_unlinked_search_refusal_holds_off_partial_recheck_for_48_hours(ma
     world.configure()
     world.refuse_always(BUILT_IN, "catalogue.search")
 
-    total_calls = 0
+    initial = await world.run_partial_recheck()
+    assert initial == {BUILT_IN: 1}
+    assert await world.check() == ("needs_auth", {})
+
+    followup_calls = 0
     for _ in range(48):
+        world.later(hours=1)
+        followup_calls += (await world.run_partial_recheck()).get(BUILT_IN, 0)
         status, asked = await world.check()
         assert status == "needs_auth"
-        total_calls += asked.get(BUILT_IN, 0)
-        total_calls += (await world.run_partial_recheck()).get(BUILT_IN, 0)
-        world.later(hours=1)
+        followup_calls += asked.get(BUILT_IN, 0)
 
-    assert total_calls == 1
+    assert followup_calls == 0
 
 
 async def test_discover_due_respects_signin_refusal_holdoff_until_signin(make_world):
@@ -190,6 +194,46 @@ async def test_discover_due_respects_signin_refusal_holdoff_until_signin(make_wo
     world.engines[BUILT_IN].calls.clear()
     await world.web._discover_due(world.coord, serie, show)
     assert _probe_call_count(world.engines[BUILT_IN]) > 0
+
+
+@pytest.mark.parametrize("button", [ONE, ALL])
+async def test_discover_due_releases_holdoff_after_cache_clear(make_world, button):
+    world = await make_world(clock_now=datetime.now(timezone.utc))
+    show = {"service": "STAN", "title": STAN_PAGE}
+    world.configure(show=show)
+    world.refuse_always(BUILT_IN)
+    assert await world.check() == ("needs_auth", {BUILT_IN: 1})
+
+    serie = {"id": 1, "tvdbId": FBI, "title": "FBI", "year": 2018, "monitored": True}
+    world.engines[BUILT_IN].calls.clear()
+    await world.web._discover_due(world.coord, serie, show)
+    assert _probe_call_count(world.engines[BUILT_IN]) == 0
+
+    world.allow_again(BUILT_IN)
+    await world.clear(button)
+    world.engines[BUILT_IN].calls.clear()
+    await world.web._discover_due(world.coord, serie, show)
+    assert _probe_call_count(world.engines[BUILT_IN]) > 0
+
+
+async def test_two_attached_sources_on_same_service_stop_probing_after_first_refusal(make_world):
+    world = await make_world()
+    second_page = "https://www.stan.com.au/watch/fbi-alt"
+    show = {
+        "sources": [
+            {"service": "STAN", "title": STAN_PAGE},
+            {"service": "STAN", "title": second_page},
+        ]
+    }
+    world.configure(show=show)
+    world.refuse_always(BUILT_IN)
+
+    body, asked = await world.fetch()
+    stan_rows = [row for row in body["services"] if row["service"] == "STAN"]
+    assert asked == {BUILT_IN: 1}
+    assert len(stan_rows) == 2
+    assert all(row["status"] == "needs_auth" for row in stan_rows)
+    assert await world.refresh_managed() == {}
 
 
 # ---- AC #2: Sign-in, cache clear, and manual refresh ask straight away ----
@@ -372,9 +416,12 @@ async def test_known_episodes_and_qualities_are_kept_when_check_is_refused(make_
 
 
 def test_apple_configured_search_auth_refusal_stops_without_listing_titles():
+    search_calls = 0
     list_titles_calls = 0
 
     def fail_search(_tag, _query):
+        nonlocal search_calls
+        search_calls += 1
         raise EngineError(APIErrorCode.AUTH_FAILED, "Sign in again")
 
     def list_titles(_show):
@@ -403,6 +450,7 @@ def test_apple_configured_search_auth_refusal_stops_without_listing_titles():
         title_key_fn=lambda s: s.lower(),
         now=datetime(2026, 6, 1, tzinfo=timezone.utc),
     )
+    assert search_calls == 1
     assert list_titles_calls == 0
     assert len(rows) == 1
     assert rows[0]["status"] == "needs_auth"
@@ -420,3 +468,166 @@ def test_apple_configured_search_auth_refusal_stops_without_listing_titles():
     saved = merged["services"][0]
     assert saved["status"] == "needs_auth"
     assert saved["seasons"] == cached["seasons"]
+
+
+@pytest.mark.parametrize("sibling_status", ["found", "error"])
+def test_sibling_expired_or_errored_row_does_not_bypass_needs_auth_holdoff(sibling_status):
+    now = datetime(2026, 6, 3, 12, 0, tzinfo=timezone.utc)
+    fresh = (now - timedelta(hours=1)).isoformat()
+    expired = (now - timedelta(days=3)).isoformat()
+    entry = {
+        "checked": fresh,
+        "service_signatures": {"ATVP": "v1"},
+        "services": [
+            {"service": "ATVP", "catalog": "subscription", "status": "needs_auth", "probed_at": fresh},
+            {
+                "service": "ATVP",
+                "display_service": "ITUNES",
+                "catalog": "itunes",
+                "status": sibling_status,
+                "probed_at": expired if sibling_status == "found" else fresh,
+            },
+        ],
+    }
+
+    held = availability.plan_availability_refresh(
+        [{"tag": "ATVP"}],
+        {"ATVP": "v1"},
+        entry,
+        partial=True,
+        now=now,
+        service_ttl=timedelta(days=1),
+    )
+    assert held.to_probe == ()
+    assert len(held.kept_rows["ATVP"]) == 2
+
+    manual = availability.plan_availability_refresh(
+        [{"tag": "ATVP"}],
+        {"ATVP": "v1"},
+        entry,
+        force_refresh=True,
+        now=now,
+    )
+    assert [s["tag"] for s in manual.to_probe] == ["ATVP"]
+
+    cleared = availability.plan_availability_refresh(
+        [{"tag": "ATVP"}],
+        {"ATVP": "v1"},
+        entry,
+        auth_clears={"": {"ATVP": now.isoformat()}},
+        now=now,
+    )
+    assert [s["tag"] for s in cleared.to_probe] == ["ATVP"]
+
+
+def test_apple_multi_bucket_list_titles_refusal_short_circuits_remaining_buckets():
+    url = "https://tv.apple.com/au/show/fbi/umc.cmc.fbi"
+    hit = {"title": "FBI", "url": url, "id": "umc.cmc.fbi"}
+    list_titles_calls = 0
+
+    def fail_titles(_show):
+        nonlocal list_titles_calls
+        list_titles_calls += 1
+        raise EngineError(APIErrorCode.AUTH_FAILED, "Sign in again")
+
+    rows = availability.probe_service_availability_rows(
+        {"tag": "ATVP", "name": "Apple TV+"},
+        {"tvdbId": FBI, "title": "FBI", "year": 2018},
+        existing_source={"service": "ATVP", "title": url},
+        search_fn=lambda _tag, _query: [hit, {**hit, "catalog": "itunes"}],
+        list_titles_fn=fail_titles,
+        list_tracks_fn=lambda _show, _ep: [],
+        title_key_fn=lambda s: s.lower(),
+        now=datetime(2026, 6, 1, tzinfo=timezone.utc),
+    )
+    assert list_titles_calls == 1
+    assert [(row["catalog"], row["status"]) for row in rows] == [
+        ("subscription", "needs_auth"),
+        ("itunes", "needs_auth"),
+    ]
+
+
+def test_track_auth_refusal_preserves_verified_audio_and_tracks():
+    previous = {
+        "service": "STAN",
+        "status": "found",
+        "url": STAN_PAGE,
+        "seasons": {
+            "1": {
+                "episodes": 2,
+                "access": {"S01E01": "eligible", "S01E02": "eligible"},
+                "quality": {"height": 2160},
+                "quality_probed_at": "2026-06-01T00:00:00+00:00",
+                "verified": {"S01E01": "2160p", "S01E99": "1080p"},
+                "verified_audio": {"S01E01": "en EAC3 5.1", "S01E99": "en AAC 2.0"},
+                "verified_tracks": {
+                    "S01E01": {"audio": ["en"], "subtitles": ["en"]},
+                    "S01E99": {"audio": ["en"], "subtitles": []},
+                },
+            }
+        },
+    }
+    incoming = {
+        "service": "STAN",
+        "status": "needs_auth",
+        "url": STAN_PAGE,
+        "error": "Sign in again",
+        "probed_at": "2026-06-01T01:00:00+00:00",
+        "seasons": {
+            "1": {
+                "episodes": 2,
+                "access": {"S01E01": "eligible", "S01E02": "eligible"},
+                "quality": None,
+            }
+        },
+    }
+    merged = availability.merge_availability_cache_entry(
+        {"services": [previous], "service_signatures": {"STAN": "v1"}, "checked": "2026-06-01T00:00:00+00:00"},
+        probed_rows=[incoming],
+        current_tags=["STAN"],
+        service_signatures={"STAN": "v1"},
+        full_probe_signature="v1",
+        probe_started=10,
+        checked="2026-06-01T01:00:00+00:00",
+    )
+    season = merged["services"][0]["seasons"]["1"]
+    assert season["quality"] == {"height": 2160}
+    assert season["quality_stale"] is True
+    assert season["verified"] == {"S01E01": "2160p"}
+    assert season["verified_audio"] == {"S01E01": "en EAC3 5.1"}
+    assert season["verified_tracks"] == {"S01E01": {"audio": ["en"], "subtitles": ["en"]}}
+
+
+def test_probe_authentication_cleared_at_ignores_corrupt_entries_and_compares_utc_timestamps():
+    corrupt_and_valid = {"": {"*": "zzzz-corrupt", "STAN": "2026-06-01T12:00:00+00:00"}}
+    assert sync.probe_authentication_cleared_at("STAN", {}, corrupt_and_valid) == "2026-06-01T12:00:00+00:00"
+    assert sync.probe_authentication_cleared_at("STAN", {}, {"": {"STAN": "zzzz-corrupt"}}) == ""
+
+    mixed_formats = {
+        "": {
+            "*": "2026-06-01T12:00:00Z",
+            "STAN": "2026-06-01T12:00:00.500000+00:00",
+        }
+    }
+    assert sync.probe_authentication_cleared_at("STAN", {}, mixed_formats) == "2026-06-01T12:00:00.500000+00:00"
+
+    offset_formats = {
+        "": {
+            "*": "2026-06-01T14:00:00+02:00",
+            "STAN": "2026-06-01T12:00:01Z",
+        }
+    }
+    assert sync.probe_authentication_cleared_at("STAN", {}, offset_formats) == "2026-06-01T12:00:01+00:00"
+
+    plan = availability.plan_availability_refresh(
+        [{"tag": "STAN"}],
+        {"STAN": "v1"},
+        {
+            "checked": "2026-06-01T11:00:00+00:00",
+            "service_signatures": {"STAN": "v1"},
+            "services": [{"service": "STAN", "status": "needs_auth", "probed_at": "2026-06-01T11:00:00+00:00"}],
+        },
+        auth_clears=corrupt_and_valid,
+        now=datetime(2026, 6, 1, 13, 0, tzinfo=timezone.utc),
+    )
+    assert [s["tag"] for s in plan.to_probe] == ["STAN"]

@@ -3162,6 +3162,19 @@ def probe_authentication(
     return record if isinstance(record, Mapping) else {"state": "unknown"}
 
 
+def _parse_utc_timestamp(value: str) -> datetime | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
 def probe_authentication_cleared_at(
     service: str,
     config: Mapping | None,
@@ -3173,14 +3186,14 @@ def probe_authentication_cleared_at(
     if not isinstance(entries, Mapping):
         return ""
     wanted = service.casefold()
-    return max(
-        (
-            at
-            for key, at in entries.items()
-            if isinstance(key, str) and isinstance(at, str) and (key == ALL_SERVICES or key.casefold() == wanted)
-        ),
-        default="",
-    )
+    latest: tuple[datetime, str] | None = None
+    for key, at in entries.items():
+        if not (isinstance(key, str) and isinstance(at, str) and (key == ALL_SERVICES or key.casefold() == wanted)):
+            continue
+        parsed = _parse_utc_timestamp(at)
+        if parsed is not None and (latest is None or parsed > latest[0]):
+            latest = (parsed, parsed.isoformat())
+    return latest[1] if latest is not None else ""
 
 
 def seen_by_worker(
