@@ -16140,39 +16140,93 @@ async def library_test(request):
     )
 
 
-def files_now(finds: list[dict]) -> dict[int, int | None]:
-    """Each find's episode -> its file in Sonarr now. Sonarr refuses a whole ask with a 500 when one of its
-    episodes is gone (a series deleted): asked again per series then, and a series it still refuses is left out once
-    Sonarr no longer has it, else its finds kept as they are (a 500 of Sonarr's own)."""
-    per = sonarr_sync.SONARR_IDS_PER_REQUEST
-    client = sonarr_sync._sonarr_client()
-    target = sonarr_sync.sonarr_target()
+def _read_local_upgrade_files(
+    cache: episode_cache.Episodes,
+    target: sonarr.SonarrTarget,
+    revisions: dict[str, str | None],
+) -> tuple[dict[str, tuple[list[dict], bool, float]], dict | None]:
+    return cache.cached_with_saved(target, revisions), cache.calendar_snapshot(target)
 
-    def ask(group: list[dict]) -> dict[int, int | None] | None:
-        ids = [i["episodeId"] for i in group]
-        try:
-            return {
-                e["id"]: e.get("episodeFileId")
-                for k in range(0, len(ids), per)
-                for e in client.episodes(target, episode_ids=ids[k : k + per])
-            }
-        except requests.HTTPError as e:
-            if (
-                getattr(e.response, "status_code", None) != 500
-            ):  # refused whatever it is asked (its API key changed): not gone
-                raise
-            return None
 
-    if (files := ask(finds)) is not None:
-        return files
-    files = {}
-    # shortcut: one episode gone from a series Sonarr still has keeps all its finds listed, that one too, until the next check; ask per episode if that turns up
-    for tvdb in dict.fromkeys(i["tvdbId"] for i in finds):
-        group = [i for i in finds if i["tvdbId"] == tvdb]
-        if (got := ask(group)) is None and client.series_lookup(target, tvdb_id=tvdb):
-            got = {i["episodeId"]: i.get("episodeFileId") for i in group}
-        files.update(got or {})
-    return files
+async def _filter_upgrade_items_local(
+    request: web.Request,
+    items: list[dict],
+    since: Callable[[dict], str],
+) -> list[dict]:
+    app = getattr(request, "app", None) or {}
+    shelf = (app.get(catalogue.SHELVES) or {}).get("tv")
+    cache = app.get(episode_cache.CACHE)
+    if not shelf or not cache:
+        return items
+    coord = _coordinator(request)
+    target = coord.sonarr_target()
+    if not target.url:
+        return items
+    snapshot = await shelf.read(cached_only=True)
+    if not snapshot or "versions" not in snapshot:
+        shelf.wake.set()
+        return items
+    by_tvdb = {
+        s["tvdbId"]: str(s["id"])
+        for s in snapshot.get("series") or ()
+        if s.get("id") is not None and s.get("tvdbId") is not None
+    }
+    versions = snapshot["versions"]
+    needed = {sid: versions.get(sid) for i in items if (sid := by_tvdb.get(i["tvdbId"])) is not None}
+    if not needed:
+        return []
+    cached, cal = await asyncio.to_thread(_read_local_upgrade_files, cache, target, needed)
+    if coord.sonarr_target().connection_key != target.connection_key:
+        shelf.wake.set()
+        raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
+
+    cal_by_sid: dict[str, list[dict]] = {}
+    cal_saved = cal["saved"] if cal is not None else 0.0
+    if cal is not None:
+        for ep in cal["episodes"]:
+            sid = str(ep["seriesId"])
+            if sid in needed:
+                cal_by_sid.setdefault(sid, []).append(ep)
+
+    files_by_sid: dict[str, tuple[dict[int, tuple[int | None, float]], float]] = {}
+    refresh_sids: set[str] = set()
+    for sid in needed:
+        if sid not in cached:
+            refresh_sids.add(sid)
+            continue
+        rows, complete, saved = cached[sid]
+        if not complete:
+            refresh_sids.add(sid)
+        ep_files = {ep["id"]: (0 if ep.get("hasFile") is False else ep.get("episodeFileId"), saved) for ep in rows}
+        if cal is not None and cal_saved > saved:
+            for ep in cal_by_sid.get(sid, ()):
+                ep_files[ep["id"]] = (0 if ep.get("hasFile") is False else ep.get("episodeFileId"), cal_saved)
+        files_by_sid[sid] = (ep_files, saved)
+
+    kept: list[dict] = []
+    for item in items:
+        sid = by_tvdb.get(item["tvdbId"])
+        if sid is None:
+            continue
+        loaded = files_by_sid.get(sid)
+        if loaded is None:
+            kept.append(item)
+            continue
+        ep_files, saved = loaded
+        entry = ep_files.get(item["episodeId"])
+        file_id = item.get("episodeFileId")
+        if entry is not None and (not file_id or entry[0] == file_id):
+            kept.append(item)
+            continue
+        since_ts = episode_cache._iso_ts(since(item))
+        row_saved = entry[1] if entry is not None else saved
+        if since_ts is not None and row_saved < since_ts:
+            refresh_sids.add(sid)
+            kept.append(item)
+
+    if refresh_sids:
+        cache.queue_refresh(target, refresh_sids)
+    return kept
 
 
 async def _movie_upgrade_items(request: web.Request, stored: list[dict]) -> list[dict]:
@@ -16225,17 +16279,7 @@ async def upgrades(request):
     if one := tvdb.isascii() and tvdb.isdigit():  # a series' Episodes: its finds only
         items = [i for i in items if i["tvdbId"] == int(tvdb)]
     if items:
-        try:  # another file in Sonarr now (imported by itself, or none), or no episode (its series deleted): the find was for the one before
-            files = await asyncio.to_thread(files_now, items)
-            # a find made before the file id was kept: listed while its episode is
-            items = [
-                i
-                for i in items
-                if i["episodeId"] in files
-                and (not i.get("episodeFileId") or files[i["episodeId"]] == i["episodeFileId"])
-            ]
-        except sonarr.SONARR_ERRORS:  # Sonarr not reached: the finds as they are, not no list
-            pass
+        items = await _filter_upgrade_items_local(request, items, since)
     if one:  # and whether the check covered it at all
         tvdb = int(tvdb)
         return web.json_response(

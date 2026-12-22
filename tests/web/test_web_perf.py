@@ -2835,6 +2835,7 @@ async def test_upgrades_reads_local_episode_snapshot_without_upstream_calls(tmp_
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
 
     checked = "2026-10-08T00:55:36+00:00"
     parsed_cfg = web.series_by_id(web.read_config())
@@ -2869,3 +2870,362 @@ async def test_upgrades_reads_local_episode_snapshot_without_upstream_calls(tmp_
         assert per_series["scanned"] is True
         assert fake.calls == [], f"expected zero upstream Sonarr calls, got {fake.calls}"
 
+        monkeypatch.setattr(
+            web,
+            "run_cards",
+            lambda: [{"instance": "", "tvdbId": 900002, "sxxeyy": "S01E01", "outcome": "running"}],
+        )
+        movie_item = {"kind": "movie", "tmdbId": 603, "movieFileId": 42, "running": False}
+        monkeypatch.setattr(web, "_movie_upgrade_items", AsyncMock(return_value=[movie_item]))
+        body = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        by_key = {(i.get("kind", "tv"), i.get("episodeId") or i.get("tmdbId")): i for i in body["items"]}
+        assert by_key[("tv", 1001)]["running"] is False
+        assert by_key[("tv", 2001)]["running"] is True
+        assert by_key[("movie", 603)] == movie_item
+        assert json.loads((await web.upgrades(SimpleNamespace(query={"tvdb": "900001"}, app=app))).text)["items"] == [
+            {**find_1, "running": False}
+        ]
+
+        config["series"][900001]["ladder"] = "4K HDR"
+        web.write_config(config)
+        after_profile = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i.get("episodeId") for i in after_profile["items"] if i.get("kind") != "movie"] == [2001]
+        assert fake.calls == []
+
+
+async def test_upgrades_syncs_replacement_and_deletion_while_live_replace_refuses_stale_file_ids(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config(
+        {
+            "settings": {"sonarr_url": "https://first", "sonarr_api_key": "k1"},
+            "series": {
+                900001: {"service": "ATVP", "title": "show-one"},
+                900002: {"service": "DSNP", "title": "show-two"},
+            },
+        }
+    )
+    series = [
+        {
+            "id": 1,
+            "tvdbId": 900001,
+            "title": "Harbor Lights",
+            "monitored": True,
+            "statistics": {"totalEpisodeCount": 2, "episodeCount": 2, "episodeFileCount": 2, "sizeOnDisk": 2000},
+        },
+        {
+            "id": 2,
+            "tvdbId": 900002,
+            "title": "The Long Field",
+            "monitored": True,
+            "statistics": {"totalEpisodeCount": 2, "episodeCount": 2, "episodeFileCount": 2, "sizeOnDisk": 2000},
+        },
+    ]
+    episodes = [
+        {
+            "id": 1001,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Ep 1",
+            "hasFile": True,
+            "episodeFileId": 1501,
+            "monitored": True,
+        },
+        {
+            "id": 1002,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Ep 2",
+            "hasFile": True,
+            "episodeFileId": 1502,
+            "monitored": True,
+        },
+        {
+            "id": 2001,
+            "seriesId": 2,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Ep 1",
+            "hasFile": True,
+            "episodeFileId": 2501,
+            "monitored": True,
+        },
+        {
+            "id": 2002,
+            "seriesId": 2,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Ep 2",
+            "hasFile": True,
+            "episodeFileId": 2502,
+            "monitored": True,
+        },
+    ]
+    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+    monkeypatch.setattr(web, "cdm_refusal", lambda ids: "")
+    monkeypatch.setattr(web, "still_on_serve", lambda ids: "")
+    started = []
+    monkeypatch.setattr(web, "run_sync", lambda ids, **kw: started.append((list(ids), kw.get("replace", False))))
+
+    checked = "2026-10-08T00:55:36+00:00"
+    finds = [
+        {"episodeId": 1001, "tvdbId": 900001, "sxxeyy": "S01E01", "episodeFileId": 1501},
+        {"episodeId": 1002, "tvdbId": 900001, "sxxeyy": "S01E02", "episodeFileId": 1502},
+        {"episodeId": 2001, "tvdbId": 900002, "sxxeyy": "S01E01", "episodeFileId": 2501},
+        {"episodeId": 2002, "tvdbId": 900002, "sxxeyy": "S01E02"},
+    ]
+    web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": checked, "items": finds}))
+
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh()
+        fake.calls.clear()
+
+        fake._episodes[0]["episodeFileId"] = 1999
+        fake._episodes[1]["hasFile"] = False
+        fake._episodes[1]["episodeFileId"] = 0
+        fake._series[0]["statistics"] = {
+            "totalEpisodeCount": 2,
+            "episodeCount": 2,
+            "episodeFileCount": 1,
+            "sizeOnDisk": 1500,
+        }
+
+        before_sync = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in before_sync["items"]] == [1001, 1002, 2001, 2002]
+        assert fake.calls == []
+
+        for ep_id, stale_file in ((1001, 1501), (1002, 1502)):
+            with pytest.raises(aiohttp.web.HTTPConflict) as refused:
+                await web.download(
+                    SimpleNamespace(
+                        json=AsyncMock(
+                            return_value={
+                                "episodeIds": [ep_id],
+                                "replace": True,
+                                "episodeFileIds": {str(ep_id): stale_file},
+                            }
+                        )
+                    )
+                )
+            assert refused.value.headers["X-Admission-Code"] == "file_changed"
+        assert started == []
+        assert any(call[0] == "episodes" for call in fake.calls)
+
+        fake.invalidate_series_cache()
+        await app[web.catalogue.SHELVES]["tv"].read(refresh=True)
+        await app[web.episode_cache.CACHE].refresh()
+        fake.calls.clear()
+
+        after_sync = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in after_sync["items"]] == [2001, 2002]
+        assert fake.calls == []
+
+        await web.download(
+            SimpleNamespace(
+                json=AsyncMock(
+                    return_value={
+                        "episodeIds": [2001],
+                        "replace": True,
+                        "episodeFileIds": {"2001": 2501},
+                    }
+                )
+            )
+        )
+        assert started == [([2001], True)]
+
+        cal_cache = app[web.episode_cache.CACHE]
+        cal_target = coord.sonarr_target()
+        coord.state_db().set_cache_entry(
+            web.episode_cache.CALENDAR,
+            cal_cache.calendar_key(cal_target),
+            {
+                "start": "2026-10-01T00:00:00+00:00",
+                "end": "2026-12-31T00:00:00+00:00",
+                "saved": time.time() + 60.0,
+                "episodes": [
+                    {
+                        "id": 2001,
+                        "seriesId": 2,
+                        "seasonNumber": 1,
+                        "episodeNumber": 1,
+                        "hasFile": True,
+                        "episodeFileId": 2999,
+                    }
+                ],
+            },
+        )
+        fake.calls.clear()
+        after_cal = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in after_cal["items"]] == [2002]
+        assert fake.calls == []
+
+        fake._series[:] = [fake._series[0]]
+        fake.invalidate_series_cache()
+        await app[web.catalogue.SHELVES]["tv"].read(refresh=True)
+        fake.calls.clear()
+        after_delete = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert after_delete["items"] == []
+        assert fake.calls == []
+
+
+async def test_upgrades_missing_stale_partial_errors_outage_concurrency_and_connection_change(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    web.write_config(
+        {
+            "settings": {"sonarr_url": "https://first", "sonarr_api_key": "k1"},
+            "series": {
+                900001: {"service": "ATVP", "title": "show-one"},
+                900002: {"service": "DSNP", "title": "show-two"},
+            },
+        }
+    )
+    series = [
+        {
+            "id": 1,
+            "tvdbId": 900001,
+            "title": "Show One",
+            "monitored": True,
+            "statistics": {"totalEpisodeCount": 1, "episodeCount": 1, "episodeFileCount": 1, "sizeOnDisk": 1000},
+        },
+        {
+            "id": 2,
+            "tvdbId": 900002,
+            "title": "Show Two",
+            "monitored": True,
+            "statistics": {"totalEpisodeCount": 1, "episodeCount": 1, "episodeFileCount": 1, "sizeOnDisk": 1000},
+        },
+    ]
+    episodes = [
+        {
+            "id": 1001,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Ep 1",
+            "hasFile": True,
+            "episodeFileId": 1999,
+            "monitored": True,
+        },
+        {
+            "id": 2001,
+            "seriesId": 2,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Ep 1",
+            "hasFile": True,
+            "episodeFileId": 2501,
+            "monitored": True,
+        },
+    ]
+    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    web.sonarr_sync.set_sonarr(fake)
+    coord = web.COORDINATOR
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+
+    checked = "2026-10-08T00:55:36+00:00"
+    find_1 = {"episodeId": 1001, "tvdbId": 900001, "sxxeyy": "S01E01", "episodeFileId": 1501}
+    find_2 = {"episodeId": 2001, "tvdbId": 900002, "sxxeyy": "S01E01", "episodeFileId": 2501}
+    web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": checked, "items": [find_1, find_2]}))
+
+    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
+    async with asynccontextmanager(web._catalogue_context(coord))(app):
+        shelf = app[web.catalogue.SHELVES]["tv"]
+        cache = app[web.episode_cache.CACHE]
+
+        cold = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in cold["items"]] == [1001, 2001]
+        assert shelf.wake.is_set()
+        assert fake.calls == []
+
+        await shelf.read()
+        cache.ready.clear()
+        fake.calls.clear()
+        no_rows = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in no_rows["items"]] == [1001, 2001]
+        assert cache.ready.is_set()
+        target = coord.sonarr_target()
+        assert cache.refresh_requested == {cache.key(target, "1"), cache.key(target, "2")}
+        assert fake.calls == []
+
+        def partial_episodes(_t, *, series_id=None, **_kw):
+            if str(series_id) == "2":
+                raise web.sonarr.SonarrError("series 2 temporary 500")
+            return [dict(ep) for ep in fake._episodes if str(ep["seriesId"]) == str(series_id)]
+
+        fake.on_call("episodes", partial_episodes)
+        await cache.refresh()
+        fake.calls.clear()
+        partial = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in partial["items"]] == [2001]
+        assert cache.key(target, "2") in cache.refresh_requested
+        assert fake.calls == []
+
+        fake._handlers.pop("episodes", None)
+        await cache.refresh()
+        fake.calls.clear()
+        concurrent = await asyncio.gather(*(web.upgrades(SimpleNamespace(query={}, app=app)) for _ in range(5)))
+        assert [[i["episodeId"] for i in json.loads(r.text)["items"]] for r in concurrent] == [[2001]] * 5
+        assert fake.calls == []
+
+        future_checked = "2099-01-01T00:00:00+00:00"
+        fresh_find = {"episodeId": 2001, "tvdbId": 900002, "sxxeyy": "S01E01", "episodeFileId": 2600}
+        web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": future_checked, "items": [fresh_find]}))
+        cache.ready.clear()
+        stale_read = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in stale_read["items"]] == [2001]
+        assert cache.key(target, "2") in cache.refresh_requested
+        assert fake.calls == []
+
+        web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": checked, "items": [find_1, find_2]}))
+        fake.set_error("episodes", web.sonarr.SonarrError("sonarr offline"))
+        fake.set_error("series_list", web.sonarr.SonarrError("sonarr offline"))
+        db = coord.state_db()
+        db.close()
+        restarted_shelf = web.catalogue.Shelf(
+            db,
+            "tv",
+            lambda: web.catalogue.fingerprint(coord.sonarr_target().connection_key),
+            Mock(),
+            app[web.artwork.CACHE],
+        )
+        restarted_app = {
+            web.catalogue.SHELVES: {"tv": restarted_shelf},
+            web.episode_cache.CACHE: web.episode_cache.Episodes(db, fake.episodes),
+        }
+        fake.calls.clear()
+        outage = json.loads((await web.upgrades(SimpleNamespace(query={}, app=restarted_app))).text)
+        assert [i["episodeId"] for i in outage["items"]] == [2001]
+        assert fake.calls == []
+
+        original_target = coord.sonarr_target
+        switched = web.sonarr.SonarrTarget("https://second", "k2")
+        current_target = [original_target()]
+        monkeypatch.setattr(coord, "sonarr_target", lambda: current_target[0])
+        orig_cached = cache.cached_with_saved
+
+        def switch_mid_read(*args):
+            result = orig_cached(*args)
+            current_target[0] = switched
+            return result
+
+        monkeypatch.setattr(cache, "cached_with_saved", switch_mid_read)
+        with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
+            await web.upgrades(SimpleNamespace(query={}, app=app))
+        monkeypatch.setattr(cache, "cached_with_saved", orig_cached)
+        monkeypatch.setattr(coord, "sonarr_target", original_target)
+
+        web.write_config({"settings": {"sonarr_url": "https://second", "sonarr_api_key": "k2"}})
+        shelf.wake.clear()
+        fake.calls.clear()
+        repointed = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)
+        assert [i["episodeId"] for i in repointed["items"]] == [1001, 2001]
+        assert shelf.wake.is_set()
+        assert fake.calls == []
