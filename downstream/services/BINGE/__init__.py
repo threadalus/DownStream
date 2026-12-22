@@ -650,10 +650,13 @@ class BINGE(Service):
         # a single response and silently ignores paging parameters. Only Show/Movie entries
         # map to assets get_titles can list — catch-ups, highlights and collections are
         # skipped — and a genuine no-hit query returns an empty "all" list.
+        query = self.title.strip()
+        if len(query) < 2:
+            return
         response = self._request_json(
             "GET",
             self._endpoint("search"),
-            params={"searchTerm": self.title, "langCode": "en", "country": "au", "brand": "binge"},
+            params={"searchTerm": query, "langCode": "en", "country": "au", "brand": "binge"},
         )
         categories = require_object(response.get("categories"), "search categories")
         ordered_ids = require_list(categories.get("all"), "search results")

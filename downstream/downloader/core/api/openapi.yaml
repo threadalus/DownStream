@@ -609,7 +609,7 @@ paths:
           description: The server stops, so it ends or does not start the remote login of the request (SERVER_DRAINING)
         default:
           description: Nothing was listed for another reason, such as a failed sign-in (401, AUTH_FAILED), a region block
-            (403, GEOFENCE) or an outage (424, NETWORK_ERROR)
+            (403, GEOFENCE), missing account entitlement (403, NOT_ENTITLED), or an outage (424, NETWORK_ERROR)
   /api/download:
     post:
       summary: Download a title

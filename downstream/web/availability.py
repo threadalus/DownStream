@@ -722,16 +722,23 @@ def extract_season_quality(
     return quality.extract_season_quality(parts, ladder=ladder, generate_dv=generate_dv)
 
 
-def _is_auth_error(err: Exception) -> bool:
+def _error_code(err: Exception) -> str:
     code = getattr(err, "code", None)
     if code is None:
         code = getattr(err, "error_code", None)
-    code_val = str(getattr(code, "value", code) or "").upper()
-    if code_val in ("AUTH_FAILED", "HTTP_401"):
+    return str(getattr(code, "value", code) or "").upper()
+
+
+def _is_auth_error(err: Exception) -> bool:
+    if _error_code(err) in ("AUTH_FAILED", "HTTP_401"):
         return True
     if getattr(err, "http_status", None) == 401 or getattr(err, "status", None) == 401:
         return True
     return bool(_AUTH_ERROR_RE.search(str(err)))
+
+
+def _is_access_denied_error(err: Exception) -> bool:
+    return _error_code(err) in ("NOT_ENTITLED", "GEOFENCE")
 
 
 def _sanitize_error(err: Exception, sanitize_error_fn: Callable[[Exception], str] | None = None) -> str:
@@ -1104,11 +1111,15 @@ def _probe_seasons(
                     # Always kept: the probe can't see a profile that is set on a source or service.
                     season_quality["sample_parts"] = profiles.sample_parts(parts)
             except Exception as err:
-                track_failed = True
-                if _is_auth_error(err):
+                if _is_access_denied_error(err):
+                    coverage["access"][rep_key] = "denied"
+                    season_quality = None
+                elif _is_auth_error(err):
+                    track_failed = True
                     auth_error = _sanitize_error(err, sanitize_error_fn)
                     season_quality = None
                 else:
+                    track_failed = True
                     prev_s = prev_seasons.get(season_key) if prev_seasons is not None else None
                     if isinstance(prev_s, Mapping) and isinstance(prev_s.get("quality"), Mapping):
                         season_quality = dict(prev_s["quality"])

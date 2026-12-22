@@ -24,6 +24,7 @@ from requests.adapters import HTTPAdapter
 
 from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.manifests import DASH
+from downstream.downloader.core.remote_protocol import APIErrorCode, coded
 from downstream.downloader.core.search_result import SearchResult
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.titles import Episode, Series, Title_T, Titles_T
@@ -64,6 +65,7 @@ require_object = _PAYLOAD.object
 require_list = _PAYLOAD.list
 require_string = _PAYLOAD.string
 _PLAYBACK_AUTH_REJECTIONS = {"invalidauthtoken", "invalidtoken"}
+_PLAYBACK_GEOFENCE_REJECTIONS = {"geographicrestriction", "georestriction", "geoblocked"}
 POSTER_IMAGE_KEYS = (
     "showtitle2x3",
     "showtitle3x4",
@@ -844,8 +846,11 @@ class HAYU(Service):
             first = refs[0] if refs else None
             if first is not None and first.get("title"):
                 title = require_string(first.get("title"), "playback error")
-                if re.sub(r"\s+", "", title).casefold() in _PLAYBACK_AUTH_REJECTIONS:
+                normalized = re.sub(r"\s+", "", title).casefold()
+                if normalized in _PLAYBACK_AUTH_REJECTIONS:
                     raise _PlaybackAuthRejectedError(f"Hayu playback failed: {title}")
+                if normalized in _PLAYBACK_GEOFENCE_REJECTIONS:
+                    raise coded(ValueError(f"Hayu playback failed: {title}"), APIErrorCode.GEOFENCE)
                 raise ValueError(f"Hayu playback failed: {title}")
             if first is None or not first.get("src"):
                 raise ValueError("Hayu returned a playback SMIL with no manifest")

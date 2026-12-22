@@ -350,8 +350,9 @@ def test_get_tracks_rejects_preroll_when_account_lacks_entitlement() -> None:
         data={},
     )
 
-    with pytest.raises(click.ClickException, match="Free trial, rent or buy"):
+    with pytest.raises(click.ClickException, match="Free trial, rent or buy") as raised:
         service.get_tracks(title)
+    assert categorize_exception(raised.value).error_code is APIErrorCode.NOT_ENTITLED
 
 
 def test_get_tracks_names_the_channel_a_title_belongs_to() -> None:
@@ -372,8 +373,11 @@ def test_get_tracks_names_the_channel_a_title_belongs_to() -> None:
     service = make_service(FakeResponse(metadata))
     title = SimpleNamespace(id="amzn1.dv.gti.movie-1234", language=None, data={})
 
-    with pytest.raises(click.ClickException, match=r"on the BINGE Channel, not included with Prime; use BINGE"):
+    with pytest.raises(
+        click.ClickException, match=r"on the BINGE Channel, not included with Prime; use BINGE"
+    ) as raised:
         service.get_tracks(title)
+    assert categorize_exception(raised.value).error_code is APIErrorCode.NOT_ENTITLED
 
 
 def test_get_tracks_fetches_dash_and_adds_provider_subtitles(

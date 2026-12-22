@@ -1194,8 +1194,69 @@ def test_get_tracks_rejects_unentitled_content() -> None:
     )
     service = service_with(session)
 
-    with pytest.raises(RuntimeError, match="not entitled"):
+    with pytest.raises(RuntimeError, match="not entitled") as raised:
         service.get_tracks(SimpleNamespace(id="umc.cmc.episode-1", language=Language.get("en-AU")))
+
+    from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
+
+    assert categorize_exception(raised.value).error_code is APIErrorCode.NOT_ENTITLED
+
+
+def test_get_tracks_linked_app_and_missing_redownload_classify_as_not_entitled() -> None:
+    from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
+
+    playable_url = "https://tv.apple.com/api/uts/v3/playables/umc.cmc.episode-1"
+    linked_session = FakeSession(
+        {
+            ("GET", playable_url): FakeResponse(
+                payload=response_data(
+                    {
+                        "playables": [
+                            {
+                                "canonicalId": "umc.cmc.episode-1",
+                                "isEntitledToPlay": True,
+                                "channelId": "tvs.sbd.9999",
+                                "assets": {},
+                            }
+                        ]
+                    }
+                )
+            )
+        }
+    )
+    with pytest.raises(RuntimeError, match="linked third-party app") as linked_err:
+        service_with(linked_session).get_tracks(SimpleNamespace(id="umc.cmc.episode-1", language=Language.get("en-AU")))
+    assert categorize_exception(linked_err.value).error_code is APIErrorCode.NOT_ENTITLED
+
+    selected_catalog_svc = service_with(linked_session)
+    selected_catalog_svc.catalog = "subscription"
+    with pytest.raises(RuntimeError, match="unavailable in the selected catalog") as catalog_err:
+        selected_catalog_svc.get_tracks(SimpleNamespace(id="umc.cmc.episode-1", language=Language.get("en-AU")))
+    assert categorize_exception(catalog_err.value).error_code is APIErrorCode.NOT_ENTITLED
+
+    itunes_session = FakeSession(
+        {
+            ("GET", playable_url): FakeResponse(
+                payload=response_data(
+                    {
+                        "playables": [
+                            {
+                                "canonicalId": "umc.cmc.episode-1",
+                                "isEntitledToPlay": True,
+                                "isItunes": True,
+                                "itunesMediaApiData": {"personalizedOffers": []},
+                            }
+                        ]
+                    }
+                )
+            )
+        }
+    )
+    itunes_svc = service_with(itunes_session)
+    itunes_svc.catalog = "itunes"
+    with pytest.raises(RuntimeError, match="no redownload offer") as itunes_err:
+        itunes_svc.get_tracks(SimpleNamespace(id="umc.cmc.episode-1", language=Language.get("en-AU")))
+    assert categorize_exception(itunes_err.value).error_code is APIErrorCode.NOT_ENTITLED
 
 
 def test_playready_license_uses_media_pssh_and_playable_parameters() -> None:

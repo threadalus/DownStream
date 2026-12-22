@@ -2786,3 +2786,53 @@ def test_availability_single_row_update_preserves_other_rows_and_handles_concurr
         assert db.get_availability_membership(web_mod.AVAILABILITY_STORE, "349422") == (2_000_000, ["SVC0"])
     finally:
         coord.close_state_db()
+
+
+@pytest.mark.parametrize("code", ["NOT_ENTITLED", "GEOFENCE"])
+def test_probe_seasons_treats_access_denials_as_completed_not_probe_failed(code: str) -> None:
+    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
+
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    episodes = {
+        1: [
+            {"type": "episode", "season": 1, "number": 1, "name": "Pilot"},
+        ]
+    }
+    err_code = APIErrorCode(code)
+
+    def fail_tracks(_show: dict[str, Any], _key: str) -> list[dict[str, Any]]:
+        raise EngineError(err_code, "Sign in to rent or buy — not playable on this account")
+
+    result = availability._probe_seasons(
+        episodes,
+        {"service": "AMZN", "title": "https://primevideo.com/detail/1"},
+        fail_tracks,
+        ladder=None,
+        generate_dv=False,
+        sanitize_error_fn=None,
+        cached_row=None,
+        cached_checked=None,
+        now_utc=now,
+        quality_ttl=timedelta(days=7),
+    )
+
+    assert result["status"] == "found"
+    assert not result.get("probe_failed")
+    assert not availability.probe_failed(result)
+    assert result["seasons"]["1"]["quality"] is None
+    assert not result["seasons"]["1"].get("quality_stale")
+    assert result["seasons"]["1"]["access"]["S01E01"] == "denied"
+
+    row = {"service": "AMZN", "probed_at": now.isoformat(), **result}
+    view = availability.recompute_availability_view([row], ladder=None, show=None, config={})
+    assert view["services"][0]["eligibility"] == "denied"
+
+    plan = availability.plan_availability_refresh(
+        [{"tag": "AMZN"}],
+        {"AMZN": "sig"},
+        {"services": [row], "checked": now.isoformat(), "service_signatures": {"AMZN": "sig"}},
+        now=now + timedelta(hours=1),
+        service_ttl=timedelta(days=1),
+        partial=True,
+    )
+    assert plan.is_cache_hit

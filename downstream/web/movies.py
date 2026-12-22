@@ -534,7 +534,7 @@ class MovieCandidate:
             del public["display_service"]
         if not self.catalog:
             del public["catalog"]
-        if not self.probe_failed:
+        if not self.probe_failed and not self.track_error:
             del public["probe_failed"]
         if self.decision is None:
             public.pop("decision")
@@ -707,6 +707,8 @@ def search_service(
                     deadline=deadline if deadline is not None else time.monotonic() + SEARCH_TIMEOUT,
                 )
             except EngineError as e:
+                if e.code in (APIErrorCode.NOT_ENTITLED, APIErrorCode.GEOFENCE):
+                    return replace(film, ladder_fit=False, track_error=no_credentials(e), probe_failed=False)
                 return replace(film, ladder_fit=not ladder, track_error=no_credentials(e), probe_failed=True)
             dv = bool(ladder) and sonarr_sync.generate_dv_of(show, config, engine=_engine_within(engine, deadline))
             result = judged(film, ladder, parts, dv, request)

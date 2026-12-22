@@ -3688,3 +3688,43 @@ def test_the_upgrade_check_searches_again_for_a_file_changed_without_a_profile(p
     sent = sent_by(movies, monkeypatch)
     replacing(movies, sync, 43)
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("code_name", ["NOT_ENTITLED", "GEOFENCE"])
+def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monkeypatch, code_name):
+    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
+    from downstream.web import recheck
+
+    sync, movies, _, fake, _ = env
+    coord = sync.COORDINATOR
+    on_services(fake, {"NF": [video(1080)]})
+    err_code = APIErrorCode(code_name)
+    monkeypatch.setattr(
+        sync,
+        "list_tracks",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            EngineError(err_code, "Netflix title unavailable: not in window")
+        ),
+    )
+
+    config = {**sync.read_file(), "quality_ladders": []}
+    now = 1800000000
+    report, ok = movies.recheck_movie(
+        MATRIX, coord, ["NF"], recheck.Policy(days=7), now, config=config, entry={}, own={}
+    )
+
+    assert ok is True
+    assert not movies.search_incomplete(report)
+    assert len(report["matches"]) == 1
+    match = report["matches"][0]
+    assert match["ladder_fit"] is False
+    assert match["probe_failed"] is False
+    assert "not in window" in match["track_error"]
+
+    # Subsequent partial recheck skips the completed denial instead of retrying as a failure.
+    assert (
+        movies.recheck_movie(
+            MATRIX, coord, ["NF"], recheck.Policy(days=7), now + 60, config=config, entry={}, own={"search": report}
+        )
+        is None
+    )

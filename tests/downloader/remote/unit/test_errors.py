@@ -41,6 +41,7 @@ def test_api_error_default_http_status_per_code() -> None:
         APIErrorCode.FORBIDDEN: 403,
         APIErrorCode.CLIENT_OUTDATED: 426,
         APIErrorCode.GEOFENCE: 403,
+        APIErrorCode.NOT_ENTITLED: 403,
         APIErrorCode.SERVER_CDM_CAPPED: 403,
         APIErrorCode.NOT_FOUND: 404,
         APIErrorCode.NO_CONTENT: 404,
