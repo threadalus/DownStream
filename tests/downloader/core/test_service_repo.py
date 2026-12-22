@@ -440,9 +440,10 @@ def handmade(upstream, tmp_path, monkeypatch):
     monkeypatch.setattr(get_session_store(), "list", lambda: [])
     directories = {"services": [str(local), upstream.spec], **{n: str(tmp_path / n) for n in ("cache", "cookies")}}
 
-    def reload(alias: str, *, force: bool = False) -> tuple[str, ...]:
-        """Reload with a server account under ``alias``, the clone being stale; returns the re-imported tags."""
-        service_repo.stamp_for(dest).unlink(missing_ok=True)
+    def reload(alias: str, *, force: bool = False, stale: bool = True) -> tuple[str, ...]:
+        """Reload with a server account under ``alias``; returns the re-imported tags."""
+        if stale:
+            service_repo.stamp_for(dest).unlink(missing_ok=True)
         cfg = {
             "directories": directories,
             "services_repo_force": force,
@@ -2024,3 +2025,186 @@ def test_reload_never_checks_or_imports_a_rewritten_upstream(upstream, handmade,
     assert [REFUSED in w for w in warnings_in(caplog)] == [True, True]
     assert not service_repo.is_stale(service_repo.stamp_for(upstream.dest), service_repo.DEFAULT_TTL)
     assert not list(upstream.dest.parent.glob(f"{service_repo.STAGING_PREFIX}*"))
+
+
+@pytest.mark.parametrize("case", ["fresh", "fetch_failed", "rewritten", "dirty"])
+def test_reload_refuses_when_refresh_moves_an_unpromoted_live_repo(upstream, handmade, monkeypatch, tmp_path, case):
+    import downstream.services as services_pkg
+    from downstream.downloader.core import config as config_module
+    from downstream.downloader.core import services
+    from downstream.downloader.core.engine import EngineError
+    from downstream.downloader.core.remote_protocol import APIErrorCode
+
+    dest = upstream.dest
+    stamp = service_repo.stamp_for(dest)
+    old = service_repo.head(dest)
+    running = services.MODULES["HANDMADE"]
+    imported = tmp_path / "rogue_imported"
+    rogue_code = f"open({str(imported)!r}, 'w').close()\nclass ROGUE:\n    ALIASES = ('rogue',)\n"
+    if case == "rewritten":
+        upstream.git("checkout", "-q", "--orphan", "new")
+        (upstream.repo / "ROGUE").mkdir()
+        new = upstream.commit(rogue_code, "ROGUE/__init__.py")
+        upstream.git("branch", "-M", "new", "main")
+    else:
+        (upstream.repo / "ROGUE").mkdir()
+        new = upstream.commit(rogue_code, "ROGUE/__init__.py")
+    assert new != old
+
+    offline = upstream.repo.with_name("offline.git")
+    if case == "fresh":
+        service_repo.write_stamp(stamp)
+    elif case == "dirty":
+        (dest / "README").write_text("local edit\n")
+    elif case == "fetch_failed":
+        upstream.repo.rename(offline)
+
+    checked, refreshed = Event(), Event()
+    real_for_accounts = services.CandidateServiceMetadata.for_server_accounts
+
+    def check_then_wait_for_refresh(cls, *args, **kwargs):
+        result = real_for_accounts(*args, **kwargs)
+        if case == "fetch_failed" and offline.exists():
+            offline.rename(upstream.repo)
+        checked.set()
+        assert refreshed.wait(timeout=10), "refresh did not finish"
+        return result
+
+    monkeypatch.setattr(services.CandidateServiceMetadata, "for_server_accounts", classmethod(check_then_wait_for_refresh))
+    before_serve = dict(config_module.config.serve or {})
+
+    def run_refresh() -> tuple[Path | None, list[str]]:
+        try:
+            assert checked.wait(timeout=10), "reload did not reach check"
+            return service_repo.refresh_repo(upstream.spec)
+        finally:
+            refreshed.set()
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(run_refresh)
+            with pytest.raises(EngineError) as failed:
+                handmade.reload("v1", stale=case != "fresh")
+            refreshed_dest, changes = pending.result()
+
+        assert refreshed_dest == dest and "+ROGUE" in changes
+        assert failed.value.code == APIErrorCode.CONFLICT
+        assert "could not update service repo" in failed.value.message
+        assert "it changed while the reload ran" in failed.value.message
+        assert service_repo.head(dest) == new
+        assert services.MODULES["HANDMADE"] is running
+        assert services.ALIASES["HANDMADE"] == ("v1",)
+        assert services.LOADED_COMMITS["HANDMADE"] == old
+        assert "ROGUE" not in services.MODULES and not imported.exists()
+        assert dict(config_module.config.serve or {}) == before_serve
+        assert not list(dest.parent.glob(f"{service_repo.STAGING_PREFIX}*"))
+    finally:
+        if offline.exists() and not upstream.repo.exists():
+            offline.rename(upstream.repo)
+        sys.modules.pop("downstream.services.ROGUE", None)
+        if hasattr(services_pkg, "ROGUE"):
+            delattr(services_pkg, "ROGUE")
+
+
+@pytest.mark.parametrize("case", ["fresh", "fetch_failed", "rewritten", "dirty"])
+def test_reload_keeps_unpromoted_live_repo_when_nothing_moves(upstream, handmade, monkeypatch, case):
+    from downstream.downloader.core import services
+
+    monkeypatch.setattr(services, "DIRTY_REPOS", [])
+    dest = upstream.dest
+    stamp = service_repo.stamp_for(dest)
+    old = service_repo.head(dest)
+    running = services.MODULES["HANDMADE"]
+    offline = upstream.repo.with_name("offline.git")
+
+    if case == "fresh":
+        stamp.write_text(str(time.time() - 3600))
+        stamp_before = stamp.read_text()
+        upstream.commit("2\n", "README")
+    elif case == "dirty":
+        (dest / "README").write_text("local edit\n")
+        upstream.commit("2\n", "README")
+    elif case == "rewritten":
+        upstream.git("checkout", "-q", "--orphan", "new")
+        upstream.commit("rewritten\n", "README")
+        upstream.git("branch", "-M", "new", "main")
+    elif case == "fetch_failed":
+        upstream.repo.rename(offline)
+
+    try:
+        changed = handmade.reload("v1", stale=case != "fresh")
+        assert service_repo.head(dest) == old
+        if case == "dirty":
+            assert changed == ("HANDMADE",)
+            assert services.DIRTY_REPOS == [service_repo.shown_address(upstream.spec)]
+            assert not stamp.exists()
+        else:
+            assert changed == ()
+            assert services.MODULES["HANDMADE"] is running
+            assert services.ALIASES["HANDMADE"] == ("v1",)
+            assert services.LOADED_COMMITS["HANDMADE"] == old
+            if case == "fresh":
+                assert stamp.read_text() == stamp_before
+            else:
+                assert not service_repo.is_stale(stamp, service_repo.DEFAULT_TTL)
+        assert not list(dest.parent.glob(f"{service_repo.STAGING_PREFIX}*"))
+    finally:
+        if offline.exists() and not upstream.repo.exists():
+            offline.rename(upstream.repo)
+
+
+@pytest.mark.parametrize("case", ["fresh", "fetch_failed", "rewritten", "dirty"])
+def test_promotion_rolls_back_earlier_repo_when_unpromoted_live_repo_moved(upstream, tmp_path, case):
+    dest1 = live_clone(upstream)
+    old1 = service_repo.head(dest1)
+    old1_upstream = service_repo.head_of(dest1, "refs/remotes/origin/main")
+    upstream.commit("X = 2\n")
+
+    other_repo = tmp_path / "other.git"
+    subprocess.run([str(service_repo.binaries.Git), "clone", "-q", upstream.spec, str(other_repo)], check=True)
+    other_spec = f"file://{other_repo}"
+    dest2 = upstream.base / service_repo.parse_spec(other_spec)[2]
+    service_repo.shallow_clone(other_spec, None, dest2)
+    old2 = service_repo.head(dest2)
+    stamp2 = service_repo.stamp_for(dest2)
+
+    if case == "rewritten":
+        git_out(other_repo, "checkout", "-q", "--orphan", "new")
+        (other_repo / "EXAMPLE" / "__init__.py").write_text("X = 'rewritten'\n")
+        git_out(other_repo, "add", "-A")
+        git_out(other_repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "rw")
+        git_out(other_repo, "branch", "-M", "new", "main")
+    else:
+        (other_repo / "EXAMPLE" / "__init__.py").write_text("X = 3\n")
+        git_out(other_repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qam", "new")
+    new2 = service_repo.head(other_repo)
+    assert new2 != old2
+
+    offline = tmp_path / "other-offline.git"
+    if case == "fresh":
+        service_repo.write_stamp(stamp2)
+    elif case == "dirty":
+        (dest2 / "EXAMPLE" / "__init__.py").write_text("X = 'local'\n")
+    elif case == "fetch_failed":
+        other_repo.rename(offline)
+
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage([upstream.spec, other_spec], data_dir=upstream.data)
+        if case == "fetch_failed":
+            offline.rename(other_repo)
+        assert service_repo.force_sync(dest2, stamp2) is True
+        assert service_repo.head(dest2) == new2
+
+        with pytest.raises(service_repo.PromotionError, match="it changed while the reload ran"):
+            staging.promote()
+        assert service_repo.head(dest1) == old1
+        assert service_repo.head_of(dest1, "refs/remotes/origin/main") == old1_upstream
+        assert service_repo.is_dirty(dest1) is False
+        assert not service_repo.stamp_for(dest1).exists()
+        assert service_repo.head(dest2) == new2
+    finally:
+        if offline.exists() and not other_repo.exists():
+            offline.rename(other_repo)
+        staging.cleanup()
+    assert staging_dirs(upstream) == []
