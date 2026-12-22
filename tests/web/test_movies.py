@@ -1888,9 +1888,15 @@ def test_clearing_a_movie_profile_keeps_options_from_the_closest_quoted_id(page)
         "603": {"service_options": {"profile": "kids"}},
     }
     web.write_config({**web.read_config(), "movies": films})
+    path = web.sonarr_sync.CONFIG_FILE
+    before = path.read_bytes()
 
     async def steps(web, browser, script):
         await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        unchanged = await browser.put("/api/movies/603", headers=PAGE, json={"ladder": "off"})
+        assert unchanged.status == 200
+        assert await unchanged.json() == {"ladder": "off"}
+        assert path.read_bytes() == before
         reply = await browser.put("/api/movies/603", headers=PAGE, json={"ladder": ""})
         assert reply.status == 200
         assert await reply.json() == {}

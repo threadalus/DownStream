@@ -12104,7 +12104,9 @@ async def config_page(tmp_path, monkeypatch, aiohttp_client):
         "  '123': {service: NF, title: quoted}\n"
         "  '000000000123': {service: NF, title: padded}\n"
         "  '0456': {service: NF, title: other}\n"
-        "  '789': {service: NF, title: proxy, options: {--proxy: 'http://user:canary@proxy.invalid:3128'}}\n"
+        "  '0789': {service: NF, title: proxy, options: {--proxy: 'http://user:canary@proxy.invalid:3128'}}\n"
+        "movies:\n"
+        "  '0603': {options: {--proxy: 'http://user:movie-canary@proxy.invalid:3128'}}\n"
     )
     client = await aiohttp_client(web.app, headers={"X-DownStream": "1"})
     assert (await client.post("/api/login", json={"password": "password1"})).status == 200
@@ -12148,7 +12150,7 @@ async def test_settings_keeps_quoted_series_and_their_proxy_until_edited(config_
     series = yaml.safe_load(path.read_text())["series"]
     assert set(series) == {123, "0456", 789}
     assert (series[123]["title"], series[123]["release_time"]) == ("plain", "07:30")
-    assert series[789]["options"] == original["789"]["options"]
+    assert series[789]["options"] == original["0789"]["options"]
     assert series[789]["release_time"] == "21:00"
 
 
@@ -12162,7 +12164,18 @@ async def test_deleting_a_quoted_series_removes_all_spellings(config_page):
         "/api/ui/config", json={"series": {}, "changed": ["series:123", "series:456"], "base": page["versions"]}
     )
     assert reply.status == 200, await reply.text()
-    assert yaml.safe_load(path.read_text())["series"] == {"789": original["789"]}
+    assert yaml.safe_load(path.read_text())["series"] == {"0789": original["0789"]}
+
+
+async def test_settings_rejects_a_non_numeric_series_id_before_saving(config_page):
+    client, path = config_page
+    before = path.read_bytes()
+    reply = await client.put(
+        "/api/ui/config", json={"series": {"show": {"service": "NF", "title": "test"}}, "changed": ["series:show"]}
+    )
+    assert reply.status == 400
+    assert await reply.text() == "DownStream could not save this series. Use a numeric TVDB ID and try again."
+    assert path.read_bytes() == before
 
 
 async def test_a_backup_with_plain_and_quoted_ids_restores_the_plain_entry(config_page):
@@ -12177,10 +12190,12 @@ async def test_a_backup_with_plain_and_quoted_ids_restores_the_plain_entry(confi
     restored = await client.post("/api/restore", json={**auth, "text": text})
     assert restored.status == 200, await restored.text()
     assert await restored.json() == {"series": 3}
-    series = yaml.safe_load(path.read_text())["series"]
+    saved = yaml.safe_load(path.read_text())
+    series = saved["series"]
     assert set(series) == {123, 456, 789}
     assert series[123]["title"] == "plain"
     assert series[789]["options"]["--proxy"] == "http://user:canary@proxy.invalid:3128"
+    assert saved["movies"][603]["options"]["--proxy"] == "http://user:movie-canary@proxy.invalid:3128"
 
 
 def test_saves_backups_and_restores_keep_series_ids_as_the_file_has_them(tmp_path, monkeypatch):
