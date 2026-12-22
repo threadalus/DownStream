@@ -631,3 +631,22 @@ def test_probe_authentication_cleared_at_ignores_corrupt_entries_and_compares_ut
         now=datetime(2026, 6, 1, 13, 0, tzinfo=timezone.utc),
     )
     assert [s["tag"] for s in plan.to_probe] == ["STAN"]
+
+
+def test_probe_authentication_cleared_at_selects_worker_backend_bucket():
+    worker_cfg = {
+        "settings": {"workers": [{"name": "Box", "url": "http://worker.example:8788"}]},
+        "service_defaults": {"STAN": {"worker": "box"}},
+    }
+    worker_newer = {
+        "": {"STAN": "2026-06-01T10:00:00+00:00"},
+        "Box": {"STAN": "2026-06-01T12:00:00+00:00"},
+    }
+    assert sync.probe_authentication_cleared_at("STAN", worker_cfg, worker_newer) == "2026-06-01T12:00:00+00:00"
+
+    builtin_newer = {
+        "": {"STAN": "2026-06-01T14:00:00+00:00", "*": "2026-06-01T15:00:00+00:00"},
+        "Box": {"STAN": "2026-06-01T11:00:00+00:00"},
+    }
+    assert sync.probe_authentication_cleared_at("STAN", worker_cfg, builtin_newer) == "2026-06-01T11:00:00+00:00"
+    assert sync.probe_authentication_cleared_at("STAN", {}, builtin_newer) == "2026-06-01T15:00:00+00:00"
