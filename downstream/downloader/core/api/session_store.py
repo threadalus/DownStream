@@ -52,14 +52,17 @@ _cache_moves: list[Path] = []  # every root a config reload made live, oldest fi
 
 
 def record_cache_move(root: Path) -> None:
-    """Tell remote sessions and requests that ``directories.cache`` is now ``root``. A reload's worker thread calls it."""
+    """Tell remote sessions, requests, and server runtimes that ``directories.cache`` is now ``root``.
+
+    A reload's worker thread calls it.
+    """
     _cache_moves.append(root)
 
 
 class CacheRoots:
-    """Every cache root that was live since a remote session or request started, the most recently live one last.
+    """Every cache root live since a remote session, request, or server started, most recently live last.
 
-    The service's Cacher follows ``directories.cache``, so either can have files under each of them. Each read
+    The service's Cacher follows ``directories.cache``, so any of them can have files under each root. Each read
     includes the moves so far, because a request or a login can write files after its session ended.
     """
 
