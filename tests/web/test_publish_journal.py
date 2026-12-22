@@ -1771,3 +1771,61 @@ def test_completed_publish_with_missing_folder_survives_until_folder_returns(ado
     assert _contents(out) == {name: f"new {name}" for name in FILES}
     assert not list(out.glob(".downstream-backup-*"))
     assert not journal.exists() and not stage.exists() and not marker.exists()
+
+
+def test_moved_nested_file_in_missing_subdir_keeps_journal_until_subdir_returns(env, monkeypatch):
+    sync, run, stage, out = env
+    real_move = sync._move_with_exdev_fallback
+    (stage / FILES[2]).unlink()
+    (stage / "SAMPLE").mkdir()
+    (stage / "SAMPLE" / "movie.SAMPLE.mkv").write_text("sample")
+    # Videos move before subtitles: move 1 is movie.mkv, move 2 is SAMPLE/movie.SAMPLE.mkv,
+    # leaving movie.en.srt staged so done=False and the publish is still incomplete.
+    _kill_on_move(sync, monkeypatch, 2, after=True)
+    with pytest.raises(Killed):
+        _publish(sync, run, stage, out)
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", real_move)
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+    assert not (stage / "SAMPLE" / "movie.SAMPLE.mkv").exists()
+    assert (out / "SAMPLE" / "movie.SAMPLE.mkv").is_file()
+    assert (stage / FILES[1]).is_file()
+
+    away = out.with_name("SAMPLE-away")
+    (out / "SAMPLE").rename(away)
+    assert sync._discard_staging(stage, sync.COORDINATOR) is False
+    assert journal.is_file() and stage.is_dir()
+
+    away.rename(out / "SAMPLE")
+    assert sync._discard_staging(stage, sync.COORDINATOR) is True
+    assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
+    assert not (out / "SAMPLE" / "movie.SAMPLE.mkv").exists()
+    assert not journal.exists() and not stage.exists()
+
+
+def test_in_process_rollback_with_missing_destination_folder_keeps_journal(env, monkeypatch):
+    sync, run, stage, out = env
+    real_move = sync._move_with_exdev_fallback
+    (stage / FILES[1]).unlink()
+    (out / FILES[0]).unlink()  # no backup for FILES[0], so only the missing-folder guard prevents dropping the journal
+    away = out.with_name("target-away")
+
+    def move(src: Path, dst: Path, on_copy=None) -> None:
+        # Simulate a cross-device copy landing while source removal fails and the folder vanishes.
+        shutil.copy2(src, dst)
+        if on_copy is not None:
+            on_copy(dst.stat())
+        out.rename(away)
+        raise OSError(errno.EIO, "move failed")
+
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", move)
+    with pytest.raises(sync.JobFailed, match="Failed to publish download atomically"):
+        _publish(sync, run, stage, out)
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+    assert journal.is_file() and stage.is_dir()
+    assert (away / FILES[0]).read_text() == f"new {FILES[0]}"
+
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", real_move)
+    away.rename(out)
+    assert sync._discard_staging(stage, sync.COORDINATOR) is True
+    assert not (out / FILES[0]).exists()
+    assert not journal.exists() and not stage.exists()
