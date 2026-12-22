@@ -1860,6 +1860,45 @@ def test_a_boolean_yaml_key_cannot_hide_a_quoted_movie(page):
     assert web.public_config(config)["movies"]["1"] == {"ladder": "off"}
 
 
+def test_saving_movie_one_never_overwrites_a_boolean_key(page):
+    web, run = page
+    path = web.sonarr_sync.CONFIG_FILE
+    films = {True: {"audio": "fr"}, "1": {"ladder": "off"}}
+    web.write_config({**web.read_config(), "movies": films, "quality_ladders": [LADDER]})
+    before = path.read_bytes()
+
+    async def steps(web, browser, script):
+        await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        reply = await browser.put("/api/movies/1", headers=PAGE, json={"ladder": LADDER["name"]})
+        assert reply.status == 409
+        assert await reply.text() == "The true key in config.yaml conflicts with ID 1. Rename that key and try again."
+        assert path.read_bytes() == before
+        cleared = await browser.put("/api/movies/1", headers=PAGE, json={"ladder": ""})
+        assert cleared.status == 200
+
+    run(steps)
+    assert yaml.safe_load(path.read_text())["movies"] == {True: {"audio": "fr"}}
+
+
+def test_clearing_a_movie_profile_keeps_options_from_the_closest_quoted_id(page):
+    web, run = page
+    films = {
+        603: {"ladder": "off"},
+        "0603": {"service_options": {"profile": "other"}},
+        "603": {"service_options": {"profile": "kids"}},
+    }
+    web.write_config({**web.read_config(), "movies": films})
+
+    async def steps(web, browser, script):
+        await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        reply = await browser.put("/api/movies/603", headers=PAGE, json={"ladder": ""})
+        assert reply.status == 200
+        assert await reply.json() == {}
+
+    run(steps)
+    assert web.read_config()["movies"] == {603: {"service_options": {"profile": "kids"}}}
+
+
 def test_settings_reads_a_quoted_movie_alongside_a_non_numeric_key(page):
     web, _ = page
     config = web.read_config()

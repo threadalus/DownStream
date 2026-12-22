@@ -12083,6 +12083,15 @@ def test_a_learned_release_updates_only_its_quoted_series(tmp_path, monkeypatch)
     }
 
 
+def test_learning_a_release_does_not_overwrite_a_boolean_key(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    path = tmp_path / "config.yaml"
+    path.write_text("series:\n  true: {service: NF, title: other}\n  '1': {service: NF, title: show}\n")
+    before = path.read_bytes()
+    assert not web.release_learned(1, "06:00", 1)
+    assert path.read_bytes() == before
+
+
 @pytest.fixture
 async def config_page(tmp_path, monkeypatch, aiohttp_client):
     web = reloaded_web(tmp_path, monkeypatch)
