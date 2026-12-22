@@ -29,10 +29,13 @@ from downstream.web import files as web_files
 pytestmark = pytest.mark.unit
 
 
-def _cpu_seconds(redact_fn: Callable[[str], str | None], text: str) -> tuple[float, str | None]:
+def _cpu_seconds_per_run(redact_fn: Callable[[str], str | None], text: str) -> float:
+    runs = 0
     start = time.process_time()
-    result = redact_fn(text)
-    return time.process_time() - start, result
+    while (seconds := time.process_time() - start) < 0.05:
+        redact_fn(text)
+        runs += 1
+    return seconds / runs
 
 
 def redact_in_linear_time(
@@ -40,13 +43,17 @@ def redact_in_linear_time(
 ) -> str | None:
     """Return ``redact_fn(line(repeats))`` after checking that its CPU time grows linearly with ``repeats``.
 
-    CPU time leaves out the time other pytest workers hold the processor, and comparing it with an eighth of the line
-    leaves out the speed of the machine. A linear pass takes about 8 times as long as the eighth; a quadratic pass or
-    a backtracking regular expression takes 64 times as long or more.
+    CPU time leaves out the time other pytest workers hold the processor, and comparing it with a sixteenth of the line
+    leaves out the speed of the machine. The sixteenth repeats for at least 50 ms so its time per run is never too
+    short to measure. A linear pass takes 15 to 17 times as long as the sixteenth; growth of n^1.5 takes 64 times as
+    long, and a quadratic pass or a backtracking regular expression 256 times.
     """
-    eighth = min(_cpu_seconds(redact_fn, line(repeats // 8))[0] for _ in range(3))
-    seconds, result = _cpu_seconds(redact_fn, line(repeats))
-    assert seconds < 24 * max(eighth, 0.01), f"{seconds:.3f}s of CPU, {eighth:.3f}s for an eighth of the line"
+    sixteenth = min(_cpu_seconds_per_run(redact_fn, line(repeats // 16)) for _ in range(3))
+    text = line(repeats)
+    start = time.process_time()
+    result = redact_fn(text)
+    seconds = time.process_time() - start
+    assert seconds < 32 * sixteenth, f"{seconds:.3f}s of CPU, {sixteenth:.4f}s for a sixteenth of the line"
     return result
 
 
@@ -310,7 +317,10 @@ def test_every_text_helper_hides_the_same_parameters(name: str) -> None:
 )
 def test_a_one_megabyte_line_is_handled_in_linear_time(line: Callable[[int], str], repeats: int) -> None:
     assert redact_in_linear_time(redact_secrets, line, repeats) == line(repeats)
-    assert redact_secrets(f"{line(repeats)} sig=EXAMPLE") == f"{line(repeats)} sig={REDACTED}"
+    assert (
+        redact_in_linear_time(redact_secrets, lambda n: f"{line(n)} sig=EXAMPLE", repeats)
+        == f"{line(repeats)} sig={REDACTED}"
+    )
 
 
 def test_a_one_megabyte_line_of_closed_values_is_handled_in_linear_time() -> None:
