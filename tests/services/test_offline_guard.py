@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import os
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -226,11 +230,42 @@ def test_rnet_external_proxies_and_env_proxies_are_blocked(monkeypatch: pytest.M
                     pass
         assert "env-proxy.invalid" in str(exc_env.value)
 
+        monkeypatch.setenv("http_proxy", "http://evil-lower.invalid:8080")
+        monkeypatch.setenv("HTTP_PROXY", f"{base_url}")
+        with pytest.raises(pytest.fail.Exception) as exc_mixed_case:
+            with offline_provider():
+                try:
+                    rnet.BlockingClient().get(f"{base_url}/ok")
+                except Exception:
+                    pass
+        assert "evil-lower.invalid" in str(exc_mixed_case.value)
+
+        monkeypatch.delenv("http_proxy", raising=False)
+        monkeypatch.setenv("HTTP_PROXY", "http://evil-noproxy.invalid:8080")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        monkeypatch.setenv("NO_PROXY", "other.local")
+        with pytest.raises(pytest.fail.Exception) as exc_conflict_noproxy:
+            with offline_provider():
+                try:
+                    rnet.BlockingClient().get(f"{base_url}/ok")
+                except Exception:
+                    pass
+        assert "evil-noproxy.invalid" in str(exc_conflict_noproxy.value)
+
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        with offline_provider():
+            response = rnet.BlockingClient().get(f"{base_url}/ok")
+            assert response.status_code.as_int() == 200
+            response.close()
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.setenv("HTTP_PROXY", "http://env-proxy.invalid:8080")
+
         with offline_provider():
             response = rnet.BlockingClient(no_proxy=True).get(f"{base_url}/ok")
             assert response.status_code.as_int() == 200
             response.close()
-        assert seen == [("GET", "/ok")]
+        assert seen == [("GET", "/ok"), ("GET", "/ok")]
 
 
 def test_rnet_websocket_env_proxies_map_http_and_https_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -511,9 +546,92 @@ def test_provider_requests_and_stub_http_adapter_work_with_offline_guard(provide
     assert provider_requests == ["GET"]
 
 
+def test_offline_provider_fixture_pytest_lifecycle_no_double_error_and_catches_wrapped(tmp_path: Path) -> None:
+    services_dir = Path(__file__).resolve().parent
+    repo_root = services_dir.parents[1]
+    services_conftest = services_dir / "conftest.py"
+
+    (tmp_path / "conftest.py").write_text(
+        "import importlib.util\n"
+        "from pathlib import Path\n"
+        f"_spec = importlib.util.spec_from_file_location('_svc_conftest', Path({str(services_conftest)!r}))\n"
+        "_mod = importlib.util.module_from_spec(_spec)\n"
+        "_spec.loader.exec_module(_mod)\n"
+        "_offline_provider = _mod._offline_provider\n"
+        "pytest_runtest_makereport = _mod.pytest_runtest_makereport\n",
+        encoding="utf-8",
+    )
+    test_file = tmp_path / "test_guard_lifecycle.py"
+    test_file.write_text(
+        "import socket\n"
+        "import pytest\n\n"
+        "class AppError(RuntimeError):\n"
+        "    pass\n\n"
+        "def test_uncaught_block() -> None:\n"
+        "    socket.getaddrinfo('uncaught.invalid', 443)\n\n"
+        "def test_wrapped_expected_error() -> None:\n"
+        "    with pytest.raises(AppError):\n"
+        "        try:\n"
+        "            socket.getaddrinfo('wrapped.invalid', 443)\n"
+        "        except AssertionError as exc:\n"
+        "            raise AppError('translated') from exc\n",
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(repo_root), str(services_dir)])
+    uncaught_run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-o",
+            "addopts=",
+            f"--confcutdir={tmp_path}",
+            "-p",
+            "no:cacheprovider",
+            f"{test_file}::test_uncaught_block",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert uncaught_run.returncode == 1
+    assert "uncaught.invalid" in uncaught_run.stdout
+    uncaught_summary = uncaught_run.stdout.strip().splitlines()[-1]
+    assert "1 failed" in uncaught_summary
+    assert "error" not in uncaught_summary.lower()
+
+    wrapped_run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-o",
+            "addopts=",
+            f"--confcutdir={tmp_path}",
+            "-p",
+            "no:cacheprovider",
+            f"{test_file}::test_wrapped_expected_error",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert wrapped_run.returncode == 1
+    assert "wrapped.invalid" in wrapped_run.stdout
+    wrapped_summary = wrapped_run.stdout.strip().splitlines()[-1]
+    assert "1 error" in wrapped_summary or "1 failed" in wrapped_summary
+
+
 def test_offline_provider_fixture_exempts_live_and_slow_markers(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib.util
-    from pathlib import Path
     from types import SimpleNamespace
 
     conftest_path = Path(__file__).resolve().parent / "conftest.py"

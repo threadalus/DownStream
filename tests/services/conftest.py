@@ -15,7 +15,14 @@ from unittest.mock import Mock
 import pytest
 import requests
 import urllib3.util.connection
-from service_helpers import SCHEDULER_SIGN_IN_WORDS, RecordedRequest, StubHTTPAdapter, make_response, offline_provider
+from service_helpers import (
+    SCHEDULER_SIGN_IN_WORDS,
+    RecordedRequest,
+    StubHTTPAdapter,
+    _OfflineGuardBlockedError,
+    make_response,
+    offline_provider,
+)
 from requests import PreparedRequest
 from requests.adapters import HTTPAdapter
 
@@ -35,13 +42,22 @@ __all__ = [
 ]
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[object]) -> Iterator[None]:
+    """Record when a test call already failed directly with the offline guard's error."""
+    yield
+    if call.when == "call" and call.excinfo is not None and call.excinfo.errisinstance(_OfflineGuardBlockedError):
+        item._offline_guard_failed = True  # type: ignore[attr-defined]
+
+
 @pytest.fixture(autouse=True)
 def _offline_provider(request: pytest.FixtureRequest) -> Iterator[None]:
     """Fail any provider unit test that attempts external network access, even if caught."""
     if request.node.get_closest_marker("live") or request.node.get_closest_marker("slow"):
         yield
         return
-    with offline_provider():
+    request.node._offline_guard_failed = False
+    with offline_provider(already_failed=lambda: bool(getattr(request.node, "_offline_guard_failed", False))):
         yield
 
 

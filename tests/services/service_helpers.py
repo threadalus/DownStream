@@ -12,7 +12,7 @@ import ssl
 import threading
 import urllib.request
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -262,7 +262,7 @@ class _OfflineGuardBlockedError(AssertionError):
 
 
 @contextmanager
-def offline_provider() -> Iterator[None]:
+def offline_provider(*, already_failed: Callable[[], bool] | None = None) -> Iterator[None]:
     """Block and record external network access across sockets, proxied requests, and rnet.
 
     Loopback addresses (127.0.0.0/8, ::1, localhost) and Unix sockets stay allowed.
@@ -314,14 +314,26 @@ def offline_provider() -> Iterator[None]:
         if no_proxy:
             return
 
-        env_proxies = {k.lower(): v for k, v in os.environ.items() if k.lower().endswith("_proxy") and v}
+        no_proxy_values = [v for k, v in os.environ.items() if k.lower() == "no_proxy"]
+        env_proxies: dict[str, list[str]] = {}
+        for k, v in os.environ.items():
+            lowered = k.lower()
+            if lowered.endswith("_proxy") and lowered != "no_proxy" and v:
+                env_proxies.setdefault(lowered, []).append(v)
         if not env_proxies:
             return
         try:
             parsed = urlsplit(str(url))
         except ValueError:
             return
-        if parsed.hostname and urllib.request.proxy_bypass(parsed.hostname):
+        if (
+            no_proxy_values
+            and parsed.hostname
+            and all(
+                urllib.request.proxy_bypass_environment(parsed.hostname, proxies={"no": value})
+                for value in no_proxy_values
+            )
+        ):
             return
         scheme = parsed.scheme.lower()
         proxy_keys = [f"{scheme}_proxy"]
@@ -331,8 +343,7 @@ def offline_provider() -> Iterator[None]:
             proxy_keys.append("https_proxy")
         proxy_keys.append("all_proxy")
         for key in proxy_keys:
-            candidate = env_proxies.get(key)
-            if candidate:
+            for candidate in env_proxies.get(key, ()):
                 ok, host = _check_local_url(candidate, allowed_schemes=_LOCAL_PROXY_SCHEMES)
                 if not ok:
                     block(f"offline provider test blocked rnet {method_name} via proxy {host}")
@@ -798,5 +809,6 @@ def offline_provider() -> Iterator[None]:
         client_states.clear()
         proxy_urls.clear()
 
-        if attempts and not isinstance(body_exc, _OfflineGuardBlockedError):
+        suppress = isinstance(body_exc, _OfflineGuardBlockedError) or (already_failed is not None and already_failed())
+        if attempts and not suppress:
             pytest.fail("; ".join(dict.fromkeys(attempts)))
