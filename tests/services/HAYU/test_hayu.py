@@ -2661,6 +2661,7 @@ def test_get_tracks_classifies_geographic_restriction_as_geofence() -> None:
     with pytest.raises(ValueError, match="Geographic Restriction") as raised:
         service.get_tracks(title)
 
+    assert getattr(raised.value, "error_code", None) is APIErrorCode.GEOFENCE
     assert categorize_exception(raised.value).error_code is APIErrorCode.GEOFENCE
 
 

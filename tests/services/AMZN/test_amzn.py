@@ -380,6 +380,17 @@ def test_get_tracks_names_the_channel_a_title_belongs_to() -> None:
     assert categorize_exception(raised.value).error_code is APIErrorCode.NOT_ENTITLED
 
 
+def test_get_tracks_leaves_empty_enrichment_without_cues_as_generic_error() -> None:
+    metadata = {"enrichments": {"amzn1.dv.gti.movie-1234": {"playbackActions": []}}}
+    service = make_service(FakeResponse(metadata))
+    title = SimpleNamespace(id="amzn1.dv.gti.movie-1234", language=None, data={})
+
+    with pytest.raises(click.ClickException, match="the account is not entitled") as raised:
+        service.get_tracks(title)
+    assert getattr(raised.value, "error_code", None) is None
+    assert categorize_exception(raised.value).error_code is not APIErrorCode.NOT_ENTITLED
+
+
 def test_get_tracks_fetches_dash_and_adds_provider_subtitles(
     authentication_observations: list[object],
 ) -> None:

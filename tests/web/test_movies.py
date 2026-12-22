@@ -3728,3 +3728,47 @@ def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monk
         )
         is None
     )
+
+
+def test_recheck_retains_legacy_failed_match_without_probe_failed_key(env, monkeypatch):
+    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
+    from downstream.web import recheck
+
+    sync, movies, _, fake, _ = env
+    coord = sync.COORDINATOR
+    on_services(fake, {"AA": [video(1080)], "BB": [video(1080)]})
+    config = {**sync.read_file(), "quality_ladders": []}
+    now = 1800000000
+
+    real_list_tracks = sync.list_tracks
+
+    def fail_aa(show, cfg, request, *args, **kwargs):
+        if request["service"] == "AA":
+            raise EngineError(APIErrorCode.SERVICE_UNAVAILABLE, "502 Bad Gateway")
+        return real_list_tracks(show, cfg, request, *args, **kwargs)
+
+    monkeypatch.setattr(sync, "list_tracks", fail_aa)
+    initial, initial_ok = movies.recheck_movie(
+        MATRIX, coord, ["AA", "BB"], recheck.Policy(days=7), now, config=config, entry={}, own={}
+    )
+    assert initial_ok is False
+    # Strip probe_failed to simulate a report written before probe_failed was persisted.
+    for row in initial["matches"]:
+        row.pop("probe_failed", None)
+
+    # Scoped recheck of BB retains AA's legacy row and must preserve its failed status.
+    report, ok = movies.recheck_movie(
+        MATRIX,
+        coord,
+        ["AA", "BB"],
+        recheck.Policy(days=7, mode="full", services=("BB",)),
+        now + 60,
+        config=config,
+        entry={},
+        own={"search": initial},
+    )
+
+    assert ok is True
+    aa_row = next(row for row in report["matches"] if row["service"] == "AA")
+    assert aa_row["probe_failed"] is True
+    assert movies.search_incomplete(report) is True

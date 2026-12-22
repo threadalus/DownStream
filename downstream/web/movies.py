@@ -932,6 +932,8 @@ def recheck_movie(
     for row in previous.get("matches", ()):
         if row["service"] in retained:
             fields = {key: value for key, value in row.items() if key not in ("title", "title_id", "quality")}
+            if "probe_failed" not in fields:
+                fields["probe_failed"] = _failed_match(row)
             matches.append(MovieCandidate(title_id=row["title"], **fields))
     matches.sort(key=lambda match: match.rank_for(priority, has_ladder=bool(fresh.ladder_name)))
     report["matches"] = [match.to_public() for match in matches]

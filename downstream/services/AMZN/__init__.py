@@ -1229,16 +1229,21 @@ class AMZN(Service):
                 ),
                 APIErrorCode.NOT_ENTITLED,
             )
+        entitlement_denial = bool(isinstance(acquisition, dict) and acquisition)
         if isinstance(cues, dict):
+            if cues.get("entitlementType") == "Unentitled":
+                entitlement_denial = True
             focus = cues.get("focusMessage")
-            if isinstance(focus, dict) and isinstance(focus.get("message"), str):
+            if isinstance(focus, dict) and isinstance(focus.get("message"), str) and focus["message"]:
                 message = focus["message"]
+                entitlement_denial = True
             elif isinstance(focus, str) and focus:
                 message = focus
-        raise coded(
-            click.ClickException(f"Amazon did not provide full-title playback: {message}"),
-            APIErrorCode.NOT_ENTITLED,
-        )
+                entitlement_denial = True
+        exc = click.ClickException(f"Amazon did not provide full-title playback: {message}")
+        if entitlement_denial:
+            raise coded(exc, APIErrorCode.NOT_ENTITLED)
+        raise exc
 
     def _streaming_technology(self) -> JsonObject:
         codec = "H264"
