@@ -19,7 +19,6 @@ from downstream.downloader.core.constants import DOWNLOAD_LICENCE_ONLY, DOWNLOAD
 from downstream.downloader.core.drm import key_probe, verify
 from downstream.downloader.core.providers import anilist
 from downstream.downloader.core.proxies.proxy import CATALOGUES
-from downstream.downloader.core.update_checker import UpdateChecker
 
 requests_downloader = importlib.import_module("downstream.downloader.core.downloaders.requests")
 
@@ -45,13 +44,6 @@ def loopback_only(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
         return resolve(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", offline)
-
-
-@pytest.fixture(autouse=True)
-def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the release lookup of the health route off the network."""
-
-    monkeypatch.setattr(UpdateChecker, "check_for_updates_sync", lambda *args, **kwargs: None)
 
 
 @pytest.fixture(autouse=True)

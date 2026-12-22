@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import downstream.downloader.core.config as _core_config
+from downstream.downloader.core.update_checker import UpdateChecker
 from downstream.migration import legacy_engine_config_path as _real_legacy_engine_config_path
 
 
@@ -21,3 +24,10 @@ _core_config.legacy_engine_config_path = _isolated_legacy_engine_config_path
 if _core_config.config_path is not None:
     _core_config.config_path = None
     _core_config.config = _core_config.Config()
+
+
+@pytest.fixture(autouse=True)
+def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the release lookup of the health route off the network."""
+
+    monkeypatch.setattr(UpdateChecker, "check_for_updates_sync", lambda *args, **kwargs: None)
