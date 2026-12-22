@@ -2778,6 +2778,12 @@ def test_get_tracks_grants_episode_access_from_signed_in_episode_manifest() -> N
         {"isAd": True},
         {"playbackContextId": ""},
         {"video_tracks": [{**manifest_payload()["video_tracks"][0], "trackType": "SECONDARY"}]},  # type: ignore[index]
+        {
+            "video_tracks": [
+                {**manifest_payload()["video_tracks"][0], "trackType": "PRIMARY", "streams": []},  # type: ignore[index]
+                {**manifest_payload()["video_tracks"][0], "trackType": "SECONDARY"},  # type: ignore[index]
+            ]
+        },
         {"error": "unavailable"},
     ],
     ids=[
@@ -2789,6 +2795,7 @@ def test_get_tracks_grants_episode_access_from_signed_in_episode_manifest() -> N
         "ad-flag",
         "blank-playback-context",
         "non-primary-video",
+        "empty-primary-video-group",
         "manifest-error",
     ],
 )
@@ -2800,6 +2807,17 @@ def test_get_tracks_keeps_episode_unconfirmed_when_manifest_lacks_exact_episode_
     service, episode = _series_service_with_manifest(_episode_manifest(**overrides))
 
     service.get_tracks(episode)
+
+    assert episode_access(service, episode) == "needs_confirmation"
+
+
+def test_get_tracks_does_not_grant_episode_access_without_licence_link() -> None:
+    from service_helpers import episode_access
+
+    service, episode = _series_service_with_manifest(_episode_manifest(links={}))
+
+    with pytest.raises(ValueError, match="licence link"):
+        service.get_tracks(episode)
 
     assert episode_access(service, episode) == "needs_confirmation"
 

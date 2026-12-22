@@ -842,7 +842,11 @@ class NF(Service):
             return False
         video_tracks = manifest.get("video_tracks")
         return isinstance(video_tracks, list) and any(
-            isinstance(group, dict) and group.get("trackType") == "PRIMARY" for group in video_tracks
+            isinstance(group, dict)
+            and group.get("trackType") == "PRIMARY"
+            and isinstance(group.get("streams"), list)
+            and bool(group["streams"])
+            for group in video_tracks
         )
 
     def _request_manifest(self, title: Title_T) -> JsonObject:
