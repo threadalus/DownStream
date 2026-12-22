@@ -1704,6 +1704,7 @@ describe('SeriesDetailScreen save preservation', () => {
     expect(requestedUrls.filter((u) => u.includes('/availability'))).toEqual([
       '/api/series/900001/availability?cached=1',
     ]);
+    expect(requestedUrls.filter((u) => u.includes('/api/probe/'))).toEqual(['/api/probe/900001']);
   });
 
   it('triggers POST /api/probe on match save while keeping the picked season and ticked episodes', async () => {
@@ -1779,5 +1780,73 @@ describe('SeriesDetailScreen save preservation', () => {
     expect(appEl.querySelector('[data-season-tab="1"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(cb101()?.checked).toBe(true);
     expect(appEl.querySelector('[data-batch-review]')?.textContent).toBe('Review (1)');
+  });
+
+  it('defers availability and probe listing refresh until the saved state.config arrives', async () => {
+    const initialState = makeState();
+    const savedConfig = {
+      ...initialState.config,
+      series: { '900001': { ...SAMPLE_CONFIG, numbering_confirmed: true } },
+    };
+    const savedState: AppStateData = { ...initialState, config: savedConfig };
+    const runtime = makeRuntime(initialState);
+    const requestedUrls: string[] = [];
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      requestedUrls.push(url);
+      if (url === '/api/state') return Promise.resolve(runtime.queryClient.getQueryData(queryKeys.state));
+      if (url.includes('/episodes')) {
+        return Promise.resolve([
+          { id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: false, monitored: true },
+        ]);
+      }
+      if (url.includes('/availability')) return Promise.resolve({ services: [], cached: url.includes('cached=1') });
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+    vi.spyOn(runtime, 'saveConfig').mockImplementation(() => {
+      runtime.queryClient.setQueryData(queryKeys.state, savedState);
+      return Promise.resolve(savedConfig);
+    });
+
+    let setViewState!: (next: AppStateData) => void;
+    function Harness() {
+      const [viewState, update] = useState<AppStateData>(initialState);
+      useEffect(() => {
+        setViewState = update;
+      }, []);
+      return (
+        <SeriesOverviewView
+          state={viewState}
+          series={SAMPLE_SERIES}
+          config={viewState.config.series?.['900001']}
+        />
+      );
+    }
+
+    await mountInRouter(runtime, '/series/900001', () => <Harness />);
+    await flush();
+
+    requestedUrls.length = 0;
+    act(() => {
+      appEl.querySelector<HTMLButtonElement>('[data-match-banner] button')?.click();
+    });
+    act(() => {
+      appEl.querySelector<HTMLButtonElement>('[role="alertdialog"] button[value="yes"]')?.click();
+    });
+    await flush();
+
+    expect(requestedUrls.filter((u) => u.includes('/availability'))).toEqual([]);
+    expect(requestedUrls.filter((u) => u.includes('/api/probe/'))).toEqual([]);
+
+    act(() => {
+      setViewState(savedState);
+    });
+    await flush();
+
+    expect(requestedUrls.filter((u) => u.includes('/availability'))).toEqual([
+      '/api/series/900001/availability',
+    ]);
+    expect(requestedUrls.filter((u) => u.includes('/api/probe/'))).toEqual(['/api/probe/900001']);
   });
 });
