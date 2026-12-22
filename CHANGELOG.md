@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.6] - 2026-12-22
+
+### Fixed
+
+- Fixed episode air times and release dates when the clocks changed between episodes of the same broadcast. (#860)
+
 ## [2.3.5] - 2026-12-22
 
 ### Fixed
