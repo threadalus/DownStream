@@ -164,6 +164,7 @@ export function SeriesOverviewView({
   const [oursCheckingUpgrades, setOursCheckingUpgrades] = useState(false);
   const [saveEpoch, setSaveEpoch] = useState(0);
   const [recheckEpoch, setRecheckEpoch] = useState(0);
+  const [staleConfigAtSave, setStaleConfigAtSave] = useState<AppStateData['config'] | null>(null);
 
   const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -193,11 +194,13 @@ export function SeriesOverviewView({
     };
   }, []);
 
+  const waitingForSavedConfig = staleConfigAtSave !== null && state.config === staleConfigAtSave;
   const qt = useQualityTracker({
     series,
     config: trackerConfig,
     liveAvailability: !managed,
     saveEpoch,
+    deferRefresh: waitingForSavedConfig,
     episodes,
   });
   const probeListingText = qt.probe ? listed(qt.probe.titles) : '';
@@ -318,8 +321,10 @@ export function SeriesOverviewView({
     setHealthOverride({ set: false, value: undefined });
     clearUpgrades();
     qtRef.current.resetForSave();
+    const cachedConfig = runtime.queryClient.getQueryData<StatePayload>(queryKeys.state)?.config;
+    setStaleConfigAtSave(cachedConfig && cachedConfig !== state.config ? state.config : null);
     setSaveEpoch((n) => n + 1);
-  }, [clearUpgrades]);
+  }, [clearUpgrades, runtime, state.config]);
 
   const loadUpgrades = useCallback(() => {
     if (!managed) {
@@ -456,11 +461,11 @@ export function SeriesOverviewView({
   );
 
   useEffect(() => {
-    if (managed && u?.service && recheckEpoch > didAutoCheckRef.current) {
+    if (!waitingForSavedConfig && managed && u?.service && recheckEpoch > didAutoCheckRef.current) {
       didAutoCheckRef.current = recheckEpoch;
       executeProbeCheck(false);
     }
-  }, [recheckEpoch, executeProbeCheck, managed, u?.service]);
+  }, [waitingForSavedConfig, recheckEpoch, executeProbeCheck, managed, u?.service]);
 
   // Claim the return before AppShell's next frame can focus a freshly drawn episode.
   useLayoutEffect(() => {

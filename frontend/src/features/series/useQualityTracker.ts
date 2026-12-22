@@ -14,6 +14,7 @@ export interface QualityTrackerOptions {
   episodes: readonly SeriesEpisode[] | null;
   liveAvailability?: boolean;
   saveEpoch?: number;
+  deferRefresh?: boolean;
 }
 
 interface ProbeFailure {
@@ -56,6 +57,7 @@ export function useQualityTracker({
   episodes,
   liveAvailability = false,
   saveEpoch = 0,
+  deferRefresh = false,
 }: QualityTrackerOptions): QualityTrackerHandle {
   const runtime = useAppRuntime();
   const managed = isManaged(config);
@@ -74,21 +76,24 @@ export function useQualityTracker({
   const listingSeqRef = useRef(0);
   const lookupRef = useRef(0);
   const probeRef = useRef<ProbeResult | null>(null);
-  const liveRef = useRef(liveAvailability);
   const handledSaveEpochRef = useRef(saveEpoch);
+  const lastLoadedRef = useRef<{
+    loadServices: (query?: string) => Promise<void>;
+    liveAvailability: boolean;
+  } | null>(null);
+  const handledListingEpochRef = useRef(saveEpoch);
+  const lastListingRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     probeRef.current = probe;
   }, [probe]);
 
   useEffect(() => {
-    liveRef.current = liveAvailability;
-  }, [liveAvailability]);
-
-  useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      lastLoadedRef.current = null;
+      lastListingRef.current = null;
     };
   }, []);
 
@@ -204,18 +209,34 @@ export function useQualityTracker({
   }, [managed, runtime, series.tvdbId]);
 
   useEffect(() => {
-    const isAfterSave = saveEpoch > handledSaveEpochRef.current;
-    if (isAfterSave) {
-      handledSaveEpochRef.current = saveEpoch;
+    if (deferRefresh) {
+      return;
     }
-    void loadServices(isAfterSave || liveRef.current ? '' : '?cached=1');
-  }, [saveEpoch, loadServices]);
+    const isAfterSave = saveEpoch > handledSaveEpochRef.current;
+    const depsChanged =
+      lastLoadedRef.current?.loadServices !== loadServices ||
+      lastLoadedRef.current.liveAvailability !== liveAvailability;
+    if (!isAfterSave && !depsChanged) {
+      return;
+    }
+    handledSaveEpochRef.current = saveEpoch;
+    lastLoadedRef.current = { loadServices, liveAvailability };
+    void loadServices(isAfterSave || liveAvailability ? '' : '?cached=1');
+  }, [saveEpoch, liveAvailability, loadServices, deferRefresh]);
 
   useEffect(() => {
-    if (saveEpoch >= 0) {
-      readListing();
+    if (deferRefresh) {
+      return;
     }
-  }, [readListing, saveEpoch]);
+    const isAfterSave = saveEpoch > handledListingEpochRef.current;
+    const listingChanged = lastListingRef.current !== readListing;
+    if (!isAfterSave && !listingChanged) {
+      return;
+    }
+    handledListingEpochRef.current = saveEpoch;
+    lastListingRef.current = readListing;
+    readListing();
+  }, [readListing, saveEpoch, deferRefresh]);
 
   const resetForSave = useCallback(() => {
     seqRef.current += 1;

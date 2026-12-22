@@ -1348,6 +1348,9 @@ describe('Available Services', () => {
 describe('SeriesDetailScreen save preservation', () => {
   const flush = async () => {
     await act(async () => {
+      await new Promise((resolve) => {
+        window.setTimeout(resolve, 0);
+      });
       for (let i = 0; i < 4; i += 1) {
         await Promise.resolve();
       }
@@ -1436,9 +1439,10 @@ describe('SeriesDetailScreen save preservation', () => {
     await flush();
 
     expect(appEl.querySelector('[data-season-tab="1"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect(requestedUrls).toContain('/api/series/900001/availability');
-    expect(requestedUrls).not.toContain('/api/series/900001/availability?cached=1');
-    expect(requestedUrls).toContain('/api/probe/900001');
+    expect(requestedUrls.filter((u) => u.includes('/availability'))).toEqual([
+      '/api/series/900001/availability',
+    ]);
+    expect(requestedUrls.filter((u) => u.includes('/api/probe/'))).toEqual(['/api/probe/900001']);
     expect(requestedUrls).toContain('/api/upgrades?tvdb=900001');
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
   });
@@ -1454,7 +1458,7 @@ describe('SeriesDetailScreen save preservation', () => {
       if (url.includes('/episodes')) {
         const eps: SeriesEpisode[] = [
           { id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: true, monitored: true, file: { height: 1080 } },
-          ...(saveCount === 0
+          ...(saveCount !== 1
             ? [{ id: 102, seasonNumber: 1, episodeNumber: 2, title: 'Half Loop', airDateUtc: '2022-02-25T00:00:00Z', hasFile: false, monitored: true }]
             : []),
           { id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Return', airDateUtc: '2025-01-17T00:00:00Z', hasFile: false, monitored: true },
@@ -1552,6 +1556,20 @@ describe('SeriesDetailScreen save preservation', () => {
     expect(appEl.querySelector('[data-season-tab="1"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(requestedUrls).toContain('/api/series/900001/availability');
     expect(appEl.querySelector('[data-episode-row="101"]')?.textContent).not.toContain('Upgrade');
+
+    requestedUrls.length = 0;
+    const startBtn = [...appEl.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Start Managing',
+    );
+    act(() => {
+      startBtn?.click();
+    });
+    await flush();
+
+    expect(appEl.querySelector('[data-season-tab="1"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(cb101()?.checked).toBe(true);
+    expect(cb102()?.checked).toBe(false);
+    expect(appEl.querySelector('[data-batch-review]')?.textContent).toBe('Review (1)');
   });
 
   it('starts fresh when opening another series after saving', async () => {
@@ -1639,5 +1657,127 @@ describe('SeriesDetailScreen save preservation', () => {
     expect(appEl.querySelector('[data-batch-review]')?.textContent).toBe('Review (0)');
     expect(requestedUrls).toContain('/api/series/900002/availability?cached=1');
     expect(requestedUrls).not.toContain('/api/series/900002/availability');
+  });
+
+  it('refetches availability with the new query mode when managed flips externally without a local save', async () => {
+    const state = makeState();
+    const runtime = makeRuntime(state);
+    const requestedUrls: string[] = [];
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      requestedUrls.push(url);
+      if (url === '/api/state') return Promise.resolve(runtime.queryClient.getQueryData(queryKeys.state));
+      if (url.includes('/episodes')) {
+        return Promise.resolve([
+          { id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: false, monitored: true },
+        ]);
+      }
+      if (url.includes('/availability')) return Promise.resolve({ services: [], cached: url.includes('cached=1') });
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flush();
+    expect(requestedUrls).toContain('/api/series/900001/availability?cached=1');
+
+    requestedUrls.length = 0;
+    act(() => {
+      runtime.queryClient.setQueryData(queryKeys.state, {
+        ...state,
+        config: { ...state.config, series: { '900001': { managed: false } } },
+      });
+    });
+    await flush();
+    expect(requestedUrls.filter((u) => u.includes('/availability'))).toEqual([
+      '/api/series/900001/availability',
+    ]);
+
+    requestedUrls.length = 0;
+    act(() => {
+      runtime.queryClient.setQueryData(queryKeys.state, {
+        ...state,
+        config: { ...state.config, series: { '900001': { managed: true } } },
+      });
+    });
+    await flush();
+    expect(requestedUrls.filter((u) => u.includes('/availability'))).toEqual([
+      '/api/series/900001/availability?cached=1',
+    ]);
+  });
+
+  it('triggers POST /api/probe on match save while keeping the picked season and ticked episodes', async () => {
+    const state = makeState();
+    const runtime = makeRuntime(state);
+    const probePosts: Array<{ url: string; method?: string }> = [];
+    vi.spyOn(runtime.http, 'request').mockImplementation((url, options) => {
+      if (url === '/api/probe' && options?.method === 'POST') {
+        probePosts.push({ url, method: options.method });
+        return Promise.resolve({ titles: [{ key: 'S01E01' }], available: {} });
+      }
+      if (url === '/api/probe/qualities') {
+        return Promise.resolve({ qualities: {} });
+      }
+      if (url === '/api/state') return Promise.resolve(runtime.queryClient.getQueryData(queryKeys.state));
+      if (url.includes('/episodes')) {
+        return Promise.resolve([
+          { id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: false, monitored: true },
+          { id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Return', airDateUtc: '2025-01-17T00:00:00Z', hasFile: false, monitored: true },
+        ]);
+      }
+      if (url.includes('/availability')) {
+        return Promise.resolve({
+          checked: '2026-12-20T00:00:00Z',
+          cached: false,
+          priority: ['ATVP'],
+          services: [{ service: 'ATVP', status: 'found', url: 'Severance', eligibility: 'eligible' }],
+          winners: {},
+          configured_winners: {},
+        });
+      }
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+    vi.spyOn(runtime, 'saveConfig').mockImplementation((_cfg, _unit, edits) => {
+      const cur = runtime.queryClient.getQueryData<AppStateData>(queryKeys.state) ?? state;
+      const nextSeries = { ...(cur.config.series?.['900001'] ?? {}), ...((edits ?? {}) as Record<string, unknown>) };
+      const nextConfig = { ...cur.config, series: { ...cur.config.series, '900001': nextSeries } };
+      runtime.queryClient.setQueryData(queryKeys.state, { ...cur, config: nextConfig });
+      return Promise.resolve(nextConfig);
+    });
+
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flush();
+
+    act(() => {
+      appEl.querySelector<HTMLButtonElement>('[data-season-tab="1"]')?.click();
+    });
+    const cb101 = () => appEl.querySelector<HTMLInputElement>('[data-episode-row="101"] input[type="checkbox"]');
+    act(() => {
+      cb101()?.click();
+    });
+    expect(appEl.querySelector('[data-batch-review]')?.textContent).toBe('Review (1)');
+
+    const editBtn = [...appEl.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === 'Edit match and numbering',
+    );
+    expect(editBtn).toBeDefined();
+    act(() => {
+      editBtn?.click();
+    });
+    fillMap('1: 3');
+    act(() => {
+      appEl.querySelector<HTMLButtonElement>('[data-match-review]')?.click();
+    });
+    act(() => {
+      appEl.querySelector<HTMLButtonElement>('[data-match-confirm-save]')?.click();
+    });
+    await flush();
+
+    expect(probePosts).toEqual([{ url: '/api/probe', method: 'POST' }]);
+    expect(appEl.querySelector('[data-season-tab="1"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(cb101()?.checked).toBe(true);
+    expect(appEl.querySelector('[data-batch-review]')?.textContent).toBe('Review (1)');
   });
 });
