@@ -1,0 +1,340 @@
+"""Tests for web-layer track-ID selection: placeholder flags, ladders/profiles, persistence, remote workers, validation (#293)."""
+
+from __future__ import annotations
+
+import json
+import shlex
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp import web as aiohttp_web
+
+from downstream.downloader.core.api.errors import EngineError
+from downstream.downloader.core.engine.fake import FakeEngine
+from downstream.downloader.core.engine.types import CAPABILITY_TRACK_IDS, HealthInfo
+from downstream.downloader.core.remote_protocol import APIErrorCode
+from downstream.web import jobs, options, sync, tracks, web as web_mod
+
+
+def _episode_parts() -> list[dict[str, Any]]:
+    return [
+        {
+            "video": [
+                {
+                    "id": "v-1080-avc",
+                    "height": 1080,
+                    "width": 1920,
+                    "codec": "AVC",
+                    "range": "SDR",
+                    "bitrate": 8000,
+                    "language": "en",
+                },
+                {
+                    "id": "v-2160-hevc",
+                    "height": 2160,
+                    "width": 3840,
+                    "codec": "HEVC",
+                    "range": "HDR10",
+                    "bitrate": 16000,
+                    "language": "en",
+                },
+            ],
+            "audio": [
+                {
+                    "id": "a-en-20",
+                    "language": "en",
+                    "codec": "AAC",
+                    "channels": "2.0",
+                    "bitrate": 192,
+                    "is_original": True,
+                },
+                {
+                    "id": "a-fr-51",
+                    "language": "fr",
+                    "codec": "EC3",
+                    "channels": "5.1",
+                    "bitrate": 640,
+                    "is_original": False,
+                },
+            ],
+            "subtitles": [
+                {"id": "s-en-main", "language": "en", "codec": "VTT", "forced": False, "sdh": False, "cc": False},
+                {"id": "s-en-comm", "language": "en", "codec": "VTT", "forced": False, "sdh": False, "cc": False},
+            ],
+            "chapters": [],
+        }
+    ]
+
+
+def test_build_season_tracks_flags_placeholder_collided_and_unsafe_ids() -> None:
+    """AC 6 & 12: Missing, collided, unsafe, or partial-part IDs are marked id_placeholder=True."""
+    parts = [
+        {
+            "video": [
+                {"id": "v-real", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8000},
+                {"height": 720, "width": 1280, "codec": "AVC", "range": "SDR", "bitrate": 4000},
+                {"id": "--injected", "height": 540, "width": 960, "codec": "AVC", "range": "SDR", "bitrate": 2000},
+            ],
+            "audio": [
+                {"id": "a-dup", "language": "en", "codec": "AAC", "channels": "2.0", "bitrate": 192},
+                {"id": "a-dup", "language": "fr", "codec": "EC3", "channels": "5.1", "bitrate": 640},
+                {"id": "a-real", "language": "de", "codec": "AAC", "channels": "2.0", "bitrate": 192},
+            ],
+            "subtitles": [
+                {"id": "s-real", "language": "en", "codec": "VTT"},
+                {"id": "bad,comma", "language": "fr", "codec": "VTT"},
+                {"language": "es", "codec": "VTT"},
+            ],
+            "chapters": [],
+        }
+    ]
+    out = tracks.build_season_tracks(parts)
+
+    v_by_h = {v["height"]: v for v in out["video"]}
+    assert v_by_h[1080]["id"] == "v-real"
+    assert v_by_h[1080]["id_placeholder"] is False
+    assert v_by_h[720]["id_placeholder"] is True
+    assert v_by_h[540]["id_placeholder"] is True
+
+    a_by_lang = {a["language"]: a for a in out["audio"]}
+    assert a_by_lang["de"]["id_placeholder"] is False
+    assert a_by_lang["en"]["id_placeholder"] is True
+    assert a_by_lang["fr"]["id_placeholder"] is True
+
+    s_by_lang = {s["language"]: s for s in out["subtitles"]}
+    assert s_by_lang["en"]["id_placeholder"] is False
+    assert s_by_lang["fr"]["id_placeholder"] is True
+    assert s_by_lang["es"]["id_placeholder"] is True
+
+
+def test_build_season_tracks_marks_multipart_only_in_one_part_as_placeholder() -> None:
+    """Multi-part episodes mark IDs that do not appear in every part as id_placeholder=True."""
+    parts = [
+        {
+            "video": [
+                {"id": "v-shared", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8000},
+                {"id": "v-part1-only", "height": 720, "width": 1280, "codec": "AVC", "range": "SDR", "bitrate": 4000},
+            ],
+            "audio": [{"id": "a-shared", "language": "en", "codec": "AAC", "channels": "2.0", "bitrate": 192}],
+            "subtitles": [],
+        },
+        {
+            "video": [
+                {"id": "v-shared", "height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8000},
+            ],
+            "audio": [{"id": "a-shared", "language": "en", "codec": "AAC", "channels": "2.0", "bitrate": 192}],
+            "subtitles": [],
+        },
+    ]
+    out = tracks.build_season_tracks(parts)
+    v_by_id = {v["id"]: v for v in out["video"]}
+    assert v_by_id["v-shared"]["id_placeholder"] is False
+    assert v_by_id["v-part1-only"]["id_placeholder"] is True
+    assert out["audio"][0]["id_placeholder"] is False
+
+
+def test_apply_ladder_tracks_preserves_explicit_track_ids_under_quality_ladder() -> None:
+    """AC 8: Explicit track IDs survive a regular quality ladder."""
+    ladder = {
+        "name": "4K-Only",
+        "steps": [{"codec": "HEVC", "range": "HDR10", "min": 2160, "max": 2160}],
+        "audio": ["en"],
+        "subtitles": ["en"],
+    }
+    request: dict[str, Any] = {
+        "video_ids": ["v-1080-avc"],
+        "quality": [1080],
+        "vcodec": ["AVC"],
+        "range": ["SDR"],
+        "audio_ids": ["a-en-20", "a-fr-51"],
+        "subtitle_ids": ["s-en-comm"],
+    }
+    sync.apply_ladder_tracks({"service": "TEST"}, request, ladder, _episode_parts())
+    assert request["video_ids"] == ["v-1080-avc"]
+    assert request["quality"] == [1080]
+    assert request["vcodec"] == ["AVC"]
+    assert request["range"] == ["SDR"]
+    assert request["audio_ids"] == ["a-en-20", "a-fr-51"]
+    assert request["subtitle_ids"] == ["s-en-comm"]
+    assert "a_lang" not in request
+    assert "s_lang" not in request
+
+
+def test_apply_ladder_tracks_preserves_explicit_track_ids_under_streaming_profile() -> None:
+    """AC 8: Explicit track IDs survive a streaming profile."""
+    from downstream.web import movies
+
+    cfg = {
+        "quality_ladders": [
+            {
+                "name": "Max",
+                "profile": {
+                    "tiers": [
+                        {"label": "4K", "resolution": "2160p", "video_codecs": ["HEVC"], "ranges": ["HDR10"]},
+                        {"label": "1080p", "resolution": "1080p", "video_codecs": ["AVC"], "ranges": ["SDR"]},
+                    ],
+                    "audio_languages": ["en"],
+                    "subtitle_languages": ["en"],
+                },
+            }
+        ],
+        "settings": {"quality_ladder": "Max"},
+    }
+    ladder = movies.movie_ladder({}, cfg)
+    request: dict[str, Any] = {
+        "video_ids": ["v-1080-avc"],
+        "quality": [1080],
+        "vcodec": ["AVC"],
+        "range": ["SDR"],
+        "audio_ids": ["a-en-20", "a-fr-51"],
+        "subtitle_ids": ["s-en-comm"],
+    }
+    sync.apply_ladder_tracks({"service": "TEST", "_manual_profile": True}, request, ladder, _episode_parts())
+    assert request["video_ids"] == ["v-1080-avc"]
+    assert request["quality"] == [1080]
+    assert request["vcodec"] == ["AVC"]
+    assert request["range"] == ["SDR"]
+    assert request["audio_ids"] == ["a-en-20", "a-fr-51"]
+    assert request["subtitle_ids"] == ["s-en-comm"]
+    assert not request.get("no_subs")
+    assert not request.get("no_audio")
+
+
+def test_with_options_bypass_ladder_keeps_track_ids_and_strips_lower_layers() -> None:
+    """AC 8: Choose Tracks submission strips lower-layer track flags and keeps explicit IDs."""
+    show = {
+        "service": "TEST",
+        "ladder": "4K-Only",
+        "options": {"--a-lang": "ja", "--s-lang": "ja", "--audio-ids": "old-a"},
+    }
+    extra = {
+        "options": {
+            "--video-ids": "v-1080-avc",
+            "--quality": "1080",
+            "--vcodec": "AVC",
+            "--range": "SDR",
+            "--audio-ids": "a-en-20,a-fr-51",
+            "--subtitle-ids": "s-en-comm",
+        },
+        "service_options": {},
+        "bypass_ladder": True,
+    }
+    merged = sync.with_options(show, extra)
+    assert merged["ladder"] == "off"
+    assert merged["options"]["--video-ids"] == "v-1080-avc"
+    assert merged["options"]["--audio-ids"] == "a-en-20,a-fr-51"
+    assert merged["options"]["--subtitle-ids"] == "s-en-comm"
+    assert "--a-lang" not in merged["options"]
+    assert "--s-lang" not in merged["options"]
+
+
+def test_subs_dropped_never_drops_explicit_subtitle_ids() -> None:
+    """AC 5: Missing explicit subtitle IDs must fail, never be dropped by subs_dropped."""
+    assert sync.subs_dropped({"subtitle_ids": ["s-en-comm"], "s_lang": ["en"]}, {"en"}) is None
+    assert sync.subs_dropped({"subtitle_ids": ["s-en-comm"]}, None) is None
+
+
+def test_track_ids_survive_job_store_restart_and_retry(tmp_path: Path) -> None:
+    """AC 9: Explicit track IDs survive JobStore persistence across restart and retry grouping."""
+    store = jobs.JobStore(tmp_path)
+    extra = {
+        "options": {
+            "--video-ids": "v-1080-avc",
+            "--quality": "1080",
+            "--vcodec": "AVC",
+            "--range": "SDR",
+            "--audio-ids": "a-en-20,a-fr-51",
+            "--subtitle-ids": "s-en-comm",
+        },
+        "service_options": {},
+        "bypass_ladder": True,
+    }
+    req = web_mod.download_request([1003], "download", False, None, extra=extra, service="TEST")
+    added = store.add_job(req, "TEST S01E03")
+    assert added.outcome == "added"
+
+    # Simulate a server restart by opening a fresh JobStore against the same data directory.
+    restarted = jobs.JobStore(tmp_path)
+    restarted.reconcile_startup(lambda _child: jobs.AttemptObservation("missing"))
+    loaded = restarted.get_job(added.job_id)
+    assert loaded is not None
+    runtime = loaded.request.runtime_options()
+    assert runtime["extra"]["options"]["--video-ids"] == "v-1080-avc"
+    assert runtime["extra"]["options"]["--audio-ids"] == "a-en-20,a-fr-51"
+    assert runtime["extra"]["options"]["--subtitle-ids"] == "s-en-comm"
+    assert runtime["extra"]["bypass_ladder"] is True
+
+    # Retry preserves the previous job's extra options verbatim.
+    prev_extra, prev_service = web_mod._previous_item_extra_and_service(loaded, 1003)
+    assert prev_extra == extra
+    assert prev_service == "TEST"
+
+
+def test_remote_worker_honours_track_ids_and_rejects_old_worker(tmp_path: Path) -> None:
+    """AC 10: Remote worker with track_ids capability receives them; older worker fails cleanly."""
+    from downstream.web.coordinator import JobCoordinator
+
+    supported = FakeEngine(health=HealthInfo(status="ok", version="6.1.0", capabilities=(CAPABILITY_TRACK_IDS,)))
+    legacy = FakeEngine(health=HealthInfo(status="ok", version="6.0.0", capabilities=()))
+
+    coord = JobCoordinator(tmp_path)
+    payload = {
+        "service": "TEST",
+        "title_id": "show-1",
+        "wanted": ["S01E01"],
+        "output_dir": str(tmp_path),
+        "video_ids": ["v-1080-avc"],
+        "audio_ids": ["a-en-20", "a-fr-51"],
+        "subtitle_ids": ["s-en-comm"],
+    }
+
+    with sync.on_coordinator(coord):
+        job_id = sync.submit_job(supported.sync(), payload, None, backend="nas-worker")
+        assert job_id
+        assert supported.submitted[-1]["options"]["video_ids"] == ["v-1080-avc"]
+        assert supported.submitted[-1]["options"]["audio_ids"] == ["a-en-20", "a-fr-51"]
+        assert supported.submitted[-1]["options"]["subtitle_ids"] == ["s-en-comm"]
+
+        with pytest.raises(EngineError) as exc_info:
+            sync.submit_job(legacy.sync(), payload, None, backend="old-worker")
+        assert exc_info.value.code is APIErrorCode.INVALID_PARAMETERS
+        assert "old-worker" in str(exc_info.value)
+        assert "track" in str(exc_info.value).lower()
+        assert not legacy.submitted
+
+
+@pytest.mark.parametrize("flag", ["--video-ids", "--audio-ids", "--subtitle-ids"])
+@pytest.mark.parametrize("bad", ["-x", "--no-mux", "id1,--proxy", "has space", "id\n1", "id\x001", ","])
+def test_web_check_options_rejects_untrusted_track_ids(flag: str, bad: str) -> None:
+    """AC 12: Web API option validation rejects untrusted track IDs."""
+    with pytest.raises(aiohttp_web.HTTPBadRequest):
+        web_mod.check_options({flag: bad}, options.dl_specs(), "this download")
+
+
+def test_command_line_renders_valid_track_ids_and_never_emits_option_injection() -> None:
+    """AC 12: command_line renders valid track IDs safely and refuses option-like IDs."""
+    cmd = options.command_line(
+        {
+            "service": "TEST",
+            "title_id": "show-1",
+            "video_ids": ["v-1080"],
+            "audio_ids": ["a-en-20", "a-fr-51"],
+            "subtitle_ids": ["s-en-comm"],
+        }
+    )
+    tokens = shlex.split(cmd)
+    assert "--video-ids" in tokens and tokens[tokens.index("--video-ids") + 1] == "v-1080"
+    assert "--audio-ids" in tokens and tokens[tokens.index("--audio-ids") + 1] == "a-en-20,a-fr-51"
+    assert "--subtitle-ids" in tokens and tokens[tokens.index("--subtitle-ids") + 1] == "s-en-comm"
+
+    # Untrusted option-like ID in a raw dict must never appear as a bare flag in command_line.
+    unsafe = options.command_line(
+        {
+            "service": "TEST",
+            "title_id": "show-1",
+            "audio_ids": ["--proxy", "a-en-20"],
+        }
+    )
+    assert "--proxy" not in shlex.split(unsafe)
+    assert json.loads(json.dumps(unsafe)) == unsafe

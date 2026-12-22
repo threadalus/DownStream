@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cases from '../../../../tests/web/fixtures/release_moments.json';
+import { buildTrackOptions as buildDownloadTrackOptions } from '../downloads/TrackPickerSheet';
 import { epAtMs } from '../schedule/scheduleHelpers';
-import { asAppState, due, nextEp, nextReleaseMs, release } from './seriesHelpers';
+import { asAppState, buildTrackOptions, due, nextEp, nextReleaseMs, release } from './seriesHelpers';
+import type { SeasonTrackData } from './types';
 
 describe('episode releases', () => {
   afterEach(() => {
@@ -63,5 +65,135 @@ describe('episode releases', () => {
     expect(nextEp([later, first])).toBe(later);
     expect(due({ airDateUtc: null })).toBe(false);
     expect(due({ airDateUtc: later.airDateUtc })).toBe(true);
+  });
+});
+
+describe('buildTrackOptions explicit track IDs', () => {
+  const sampleData: SeasonTrackData = {
+    video: [
+      { id: 'v-1080-hi', height: 1080, eq_height: 1080, codec: 'AVC', range: 'SDR', bitrate: 8000, id_placeholder: false },
+      { id: 'v-1080-lo', height: 1080, eq_height: 1080, codec: 'AVC', range: 'SDR', bitrate: 4500, id_placeholder: false },
+      { id: 'v-2160-dv', height: 2160, eq_height: 2160, codec: 'HEVC', range: 'DV', bitrate: 15000, id_placeholder: false },
+    ],
+    audio: [
+      { id: 'a-en-aac', language: 'en', codec: 'AAC', channels: '2.0', bitrate: 192, id_placeholder: false },
+      { id: 'a-fr-ec3', language: 'fr', codec: 'EC3', channels: '5.1', bitrate: 640, id_placeholder: false },
+    ],
+    subtitles: [
+      { id: 's-en-main', language: 'en', codec: 'VTT', forced: false, sdh: false, cc: false, id_placeholder: false },
+      { id: 's-en-comm', language: 'en', codec: 'VTT', forced: false, sdh: false, cc: false, id_placeholder: false },
+    ],
+    chapters: [{ timestamp: '00:00:00.000', name: 'Intro' }],
+  };
+
+  it.each([
+    ['series', buildTrackOptions],
+    ['downloads', buildDownloadTrackOptions],
+  ])('%s: sends explicit track IDs for single-episode downloads', (_name, build) => {
+    const opts = build(
+      {
+        video: 'v-1080-lo',
+        audio: new Set(['a-en-aac', 'a-fr-ec3']),
+        subtitles: new Set(['s-en-comm']),
+        chapters: true,
+      },
+      sampleData,
+      { bulk: false },
+    );
+    expect(opts).toEqual({
+      '--video-ids': 'v-1080-lo',
+      '--quality': '1080',
+      '--vcodec': 'AVC',
+      '--range': 'SDR',
+      '--audio-ids': 'a-en-aac,a-fr-ec3',
+      '--subtitle-ids': 's-en-comm',
+    });
+  });
+
+  it('sends --no-subs when no subtitles are chosen on a single episode', () => {
+    const opts = buildTrackOptions(
+      {
+        video: 'v-1080-hi',
+        audio: new Set(['a-en-aac']),
+        subtitles: new Set(),
+        chapters: true,
+      },
+      sampleData,
+      { bulk: false },
+    );
+    expect(opts['--no-subs']).toBe(true);
+    expect(opts['--subtitle-ids']).toBeUndefined();
+    expect(opts['--video-ids']).toBe('v-1080-hi');
+    expect(opts['--audio-ids']).toBe('a-en-aac');
+  });
+
+  it('falls back to filters only for kinds with a placeholder or unsafe ID', () => {
+    const mixed: SeasonTrackData = {
+      ...sampleData,
+      subtitles: [
+        { id: 's-0', language: 'en', codec: 'VTT', forced: false, sdh: true, cc: false, id_placeholder: true },
+      ],
+      audio: [
+        { id: '--injected', language: 'en', codec: 'AAC', channels: '2.0', bitrate: 192, id_placeholder: false },
+      ],
+    };
+    const opts = buildTrackOptions(
+      {
+        video: 'v-1080-lo',
+        audio: new Set(['--injected']),
+        subtitles: new Set(['s-0']),
+        chapters: true,
+      },
+      mixed,
+      { bulk: false },
+    );
+    expect(opts['--video-ids']).toBe('v-1080-lo');
+    expect(opts['--audio-ids']).toBeUndefined();
+    expect(opts['--a-lang']).toBe('en');
+    expect(opts['--subtitle-ids']).toBeUndefined();
+    expect(opts['--s-lang']).toBe('en');
+  });
+
+  it('keeps HYBRID filter options for video while using IDs for audio and subtitles', () => {
+    const hybridData: SeasonTrackData = {
+      ...sampleData,
+      defaults: { video: 'v-2160-dv', video_range: 'HYBRID', video_max_kbps: 15000 },
+    };
+    const opts = buildTrackOptions(
+      {
+        video: 'v-2160-dv',
+        audio: new Set(['a-en-aac']),
+        subtitles: new Set(['s-en-main']),
+        chapters: true,
+      },
+      hybridData,
+      { bulk: false },
+    );
+    expect(opts['--video-ids']).toBeUndefined();
+    expect(opts['--range']).toBe('HYBRID');
+    expect(opts['--vbitrate-range']).toBe('0-15000');
+    expect(opts['--audio-ids']).toBe('a-en-aac');
+    expect(opts['--subtitle-ids']).toBe('s-en-main');
+  });
+
+  it('uses filters for bulk or multi-episode selections', () => {
+    for (const flags of [{ bulk: true }, { bulk: false, singleEpisode: false }]) {
+      const opts = buildTrackOptions(
+        {
+          video: 'v-1080-lo',
+          audio: new Set(['a-en-aac', 'a-fr-ec3']),
+          subtitles: new Set(['s-en-comm']),
+          chapters: true,
+        },
+        sampleData,
+        flags,
+      );
+      expect(opts['--video-ids']).toBeUndefined();
+      expect(opts['--audio-ids']).toBeUndefined();
+      expect(opts['--subtitle-ids']).toBeUndefined();
+      expect(opts['--a-lang']).toBe('en,fr');
+      expect(opts['--acodec']).toBe('AAC,EC3');
+      expect(opts['--s-lang']).toBe('en');
+    }
   });
 });
