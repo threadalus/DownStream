@@ -17,6 +17,7 @@ import string
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, unquote
@@ -191,9 +192,9 @@ def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
 
     staging = service_repo.StagedServiceRepos()
     staged = service_repo.StagedServiceRepo(spec=spec, dest=dest, path=staged_dest, sha="1", live_head="0123abc")
-    for fails in ({"fetch"}, {"reset"}, {"update-ref"}, set()):
+    for fails in ({"fetch"}, {"branch"}, {"checkout"}, {"reset"}, {"update-ref"}, set()):
         git.fails, git.dirty = fails, not fails
-        staging.repos = [staged]
+        staging.repos = [replace(staged, force="reset" in fails)]
         with pytest.raises(service_repo.PromotionError) as refused:
             staging.promote()
         assert refused.value.__cause__ is None and refused.value.__suppress_context__
@@ -1084,23 +1085,25 @@ def test_text_that_could_hold_a_secret_folder_name_is_hidden():
     "spec, name",
     [("https://someuser:madeup@example.com/x/repo.git", "example.com/x/repo"), (HIDDEN_SPEC, "(address hidden)")],
 )
-def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch, caplog):
+@pytest.mark.parametrize("force", [False, True])
+def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch, caplog, force):
     """Both last resorts: a promotion that can't put HEAD back, and a reload that can't undo a finished one."""
     git = FakeGit(monkeypatch, service_repo.parse_spec(spec)[0])
     dest = base / service_repo.parse_spec(spec)[2]
     (dest / ".git").mkdir(parents=True)
     staged = service_repo.StagedServiceRepo(
-        spec=spec, dest=dest, path=base / ".staging-x" / dest.name, sha="1", live_head="0123abc"
+        spec=spec, dest=dest, path=base / ".staging-x" / dest.name, sha="1", live_head="0123abc", force=force
     )
     staging = service_repo.StagedServiceRepos()
     staging.repos = [staged]
+    restore = "reset" if force else "checkout"
 
-    def reset_fails_after_update_ref(args, **kwargs):
+    def restore_fails_after_update_ref(args, **kwargs):
         if args[3] == "update-ref":
-            git.fails = {"update-ref", "reset"}
+            git.fails = {"update-ref", restore}
         return git.run(args, **kwargs)
 
-    monkeypatch.setattr(service_repo.subprocess, "run", reset_fails_after_update_ref)
+    monkeypatch.setattr(service_repo.subprocess, "run", restore_fails_after_update_ref)
     with pytest.raises(service_repo.PromotionError):
         staging.promote()
     [first] = caplog.messages
@@ -1109,7 +1112,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
     monkeypatch.setattr(service_repo.subprocess, "run", git.run)
     git.fails = set()
     staging.promote()
-    git.fails = {"reset"}
+    git.fails = {restore}
     staging.rollback()
     [second] = caplog.messages
 

@@ -1079,7 +1079,7 @@ def test_promotion_refuses_a_clone_whose_head_moved_after_staging(upstream):
 
 
 def test_failed_upstream_ref_update_puts_the_clone_head_back(upstream):
-    """The reset already moved HEAD when update-ref fails, and the caller never gets this clone's undo."""
+    """Checkout already moved HEAD when update-ref fails, and the caller never gets this clone's undo."""
     dest = live_clone(upstream)
     old = service_repo.head(dest)
     old_upstream = service_repo.head_of(dest, "refs/remotes/origin/main")
