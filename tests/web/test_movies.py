@@ -1821,6 +1821,107 @@ def test_movie_language_settings_accept_ordered_codes_and_exclusions_only(page):
         assert web.check_settings({name: "  "}, {name: "fr"})[name] == ""
 
 
+def test_renaming_a_ladder_changes_only_the_quoted_movies_using_it(page):
+    web, _ = page
+    config = web.read_config()
+    config["quality_ladders"] = [LADDER]
+    config["movies"] = {
+        "603": {"ladder": LADDER["name"]},
+        "700": {"ladder": "off"},
+        900: {"ladder": LADDER["name"], "service": "NF"},
+        "900": {"service": "OTHER", "options": {"--proxy": PROXY}},
+    }
+    body = {"quality_ladders": [{**LADDER, "name": "Cinema"}], "rename_ladder": [LADDER["name"], "Cinema"]}
+    saved = web.checked_config(body, config, None)
+    assert saved["movies"] == {
+        603: {"ladder": "Cinema"},
+        "700": {"ladder": "off"},
+        900: {"ladder": "Cinema", "service": "NF", "options": {"--proxy": PROXY}},
+    }
+
+
+def test_deleting_a_ladder_removes_the_quoted_movie_and_leaves_the_boolean_key(page):
+    web, _ = page
+    config = web.read_config()
+    config["quality_ladders"] = [{**LADDER, "name": "Main"}]
+    config["movies"] = {True: {"audio": "fr"}, "1": {"ladder": "Main"}}
+    saved = web.checked_config({"quality_ladders": [], "rename_ladder": ["Main", ""]}, config, None)
+    assert saved["movies"] == {True: {"audio": "fr"}}
+    assert next(iter(saved["movies"])) is True
+
+
+@pytest.mark.parametrize("alias", ["603", "000000000603", "12345678901"])
+def test_a_plain_movie_wins_in_lookups_settings_and_restores(page, alias):
+    web, _ = page
+    config = web.read_config()
+    plain = {"ladder": "off"}
+    tmdb = int(alias)
+    config["movies"] = {tmdb: plain, alias: {"audio": "fr"}}
+    assert web.movies.movie_entries(config) == {tmdb: plain}
+    assert web.public_config(config)["movies"] == {str(tmdb): plain}
+    assert web.backup_data(web.backup_text(config))["movies"] == {tmdb: plain}
+
+
+def test_a_boolean_yaml_key_cannot_hide_a_quoted_movie(page):
+    web, _ = page
+    config = web.read_config()
+    config["movies"] = yaml.safe_load("true: {audio: fr}\n'1': {ladder: 'off'}")
+    assert web.movies.movie_entries(config) == {1: {"ladder": "off"}}
+    assert web.public_config(config)["movies"]["1"] == {"ladder": "off"}
+
+
+def test_saving_movie_one_never_overwrites_a_boolean_key(page):
+    web, run = page
+    path = web.sonarr_sync.CONFIG_FILE
+    films = {True: {"audio": "fr"}, "1": {"ladder": "off"}}
+    web.write_config({**web.read_config(), "movies": films, "quality_ladders": [LADDER]})
+    before = path.read_bytes()
+
+    async def steps(web, browser, script):
+        await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        reply = await browser.put("/api/movies/1", headers=PAGE, json={"ladder": LADDER["name"]})
+        assert reply.status == 409
+        assert await reply.text() == "The true key in config.yaml conflicts with ID 1. Rename that key and try again."
+        assert path.read_bytes() == before
+        cleared = await browser.put("/api/movies/1", headers=PAGE, json={"ladder": ""})
+        assert cleared.status == 200
+
+    run(steps)
+    assert yaml.safe_load(path.read_text())["movies"] == {True: {"audio": "fr"}}
+
+
+def test_clearing_a_movie_profile_keeps_options_from_the_closest_quoted_id(page):
+    web, run = page
+    films = {
+        603: {"ladder": "off"},
+        "0603": {"service_options": {"profile": "other"}},
+        "603": {"service_options": {"profile": "kids"}},
+    }
+    web.write_config({**web.read_config(), "movies": films})
+    path = web.sonarr_sync.CONFIG_FILE
+    before = path.read_bytes()
+
+    async def steps(web, browser, script):
+        await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        unchanged = await browser.put("/api/movies/603", headers=PAGE, json={"ladder": "off"})
+        assert unchanged.status == 200
+        assert await unchanged.json() == {"ladder": "off"}
+        assert path.read_bytes() == before
+        reply = await browser.put("/api/movies/603", headers=PAGE, json={"ladder": ""})
+        assert reply.status == 200
+        assert await reply.json() == {}
+
+    run(steps)
+    assert web.read_config()["movies"] == {603: {"service_options": {"profile": "kids"}}}
+
+
+def test_settings_reads_a_quoted_movie_alongside_a_non_numeric_key(page):
+    web, _ = page
+    config = web.read_config()
+    config["movies"] = {"the-matrix": {"service": "RTLP"}, "603": {"ladder": "off"}}
+    assert web.public_config(config)["movies"] == config["movies"]
+
+
 @responses.activate
 def test_a_movies_setup_keeps_keys_that_are_no_id_and_merges_the_same_id_written_twice(page):
     web, run = page
@@ -1830,7 +1931,7 @@ def test_a_movies_setup_keeps_keys_that_are_no_id_and_merges_the_same_id_written
     films = f"""movies:
   the-matrix: {{service: RTLP}}
   603: {{service: RTLP, options: {{"--proxy": {json.dumps(PROXY)}}}}}
-  '603': {{service_options: {{profile: kids}}}}
+  '603': {{service: OTHER, service_options: {{profile: kids}}}}
 """  # 603 and '603': one film written twice, by hand
     sync.CONFIG_FILE.write_text(yaml.safe_dump(config, sort_keys=False) + films, encoding="utf-8")
 
