@@ -821,38 +821,7 @@ export function DownloaderScreen() {
     );
   }
 
-  if (loading || !dl) {
-    return (
-      <>
-        {backNav}
-        <div className="titlebar pg">
-          <h1 className="large" id="view-h" tabIndex={-1}>
-            Downloader
-          </h1>
-        </div>
-        <div className="two flush">
-          <div>
-            <Skeleton rows={4} />
-            <div className="sec">
-              <h2>Jobs</h2>
-            </div>
-            <Skeleton rows={2} />
-          </div>
-          <div>
-            <div className="sec">
-              <h2>Log</h2>
-            </div>
-            <div className="group sk ulog-sk" aria-hidden="true" />
-          </div>
-        </div>
-        <span className="sr" role="status">
-          Checking Downloader
-        </span>
-      </>
-    );
-  }
-
-  const isLocal = dl.mode === 'local';
+  const isLocal = !loading && dl?.mode === 'local';
   const topHeader = (
     <>
       {backNav}
@@ -893,6 +862,32 @@ export function DownloaderScreen() {
       </div>
     </>
   );
+
+  if (loading || !dl) {
+    return (
+      <>
+        {topHeader}
+        <div className="two flush">
+          <div>
+            <Skeleton rows={4} />
+            <div className="sec">
+              <h2>Jobs</h2>
+            </div>
+            <Skeleton rows={2} />
+          </div>
+          <div>
+            <div className="sec">
+              <h2>Log</h2>
+            </div>
+            <div className="group sk ulog-sk" aria-hidden="true" />
+          </div>
+        </div>
+        <span className="sr" role="status">
+          Checking Downloader
+        </span>
+      </>
+    );
+  }
 
   if (!dl.ok || dl.error) {
     return (
