@@ -29,13 +29,13 @@ from downstream.web import files as web_files
 pytestmark = pytest.mark.unit
 
 
-def _cpu_seconds_per_run(redact_fn: Callable[[str], str | None], text: str) -> float:
+def _cpu_seconds_per_run(redact_fn: Callable[[str], str | None], text: str) -> tuple[float, str | None]:
     runs = 0
     start = time.process_time()
     while (seconds := time.process_time() - start) < 0.05:
-        redact_fn(text)
+        result = redact_fn(text)
         runs += 1
-    return seconds / runs
+    return seconds / runs, result
 
 
 def redact_in_linear_time(
@@ -44,17 +44,18 @@ def redact_in_linear_time(
     """Return ``redact_fn(line(repeats))`` after checking that its CPU time grows linearly with ``repeats``.
 
     CPU time leaves out the time other pytest workers hold the processor, and comparing it with a sixteenth of the line
-    leaves out the speed of the machine. The sixteenth repeats for at least 50 ms so its time per run is never too
-    short to measure. A linear pass takes 15 to 17 times as long as the sixteenth; growth of n^1.5 takes 64 times as
-    long, and a quadratic pass or a backtracking regular expression 256 times.
+    leaves out the speed of the machine. Both lines repeat for at least 50 ms so their time per run is never too short
+    to measure, and each gets three tries so one slow batch on a busy runner doesn't count. A linear pass takes 15 to
+    17 times as long as the sixteenth; growth of n^1.5 takes 64 times as long, and a quadratic pass or a backtracking
+    regular expression 256 times.
     """
-    sixteenth = min(_cpu_seconds_per_run(redact_fn, line(repeats // 16)) for _ in range(3))
+    sixteenth = min(_cpu_seconds_per_run(redact_fn, line(repeats // 16))[0] for _ in range(3))
     text = line(repeats)
-    start = time.process_time()
-    result = redact_fn(text)
-    seconds = time.process_time() - start
-    assert seconds < 32 * sixteenth, f"{seconds:.3f}s of CPU, {sixteenth:.4f}s for a sixteenth of the line"
-    return result
+    for _ in range(3):
+        seconds, result = _cpu_seconds_per_run(redact_fn, text)
+        if seconds < 32 * sixteenth:
+            return result
+    pytest.fail(f"{seconds:.3f}s of CPU, {sixteenth:.4f}s for a sixteenth of the line")
 
 
 def test_web_files_reexports_shared_redaction_primitives() -> None:
