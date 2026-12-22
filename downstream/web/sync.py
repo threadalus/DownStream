@@ -3162,6 +3162,27 @@ def probe_authentication(
     return record if isinstance(record, Mapping) else {"state": "unknown"}
 
 
+def probe_authentication_cleared_at(
+    service: str,
+    config: Mapping | None,
+    auth_clears: Mapping[str, Mapping[str, str]] | None = None,
+) -> str:
+    """Latest cache-clear timestamp for the engine that probes ``service``, else ''."""
+    clears = read_authentication_clears() if auth_clears is None else auth_clears
+    entries = clears.get(probe_backend(service, config))
+    if not isinstance(entries, Mapping):
+        return ""
+    wanted = service.casefold()
+    return max(
+        (
+            at
+            for key, at in entries.items()
+            if isinstance(key, str) and isinstance(at, str) and (key == ALL_SERVICES or key.casefold() == wanted)
+        ),
+        default="",
+    )
+
+
 def seen_by_worker(
     backend_name: str,
     folder: Path,

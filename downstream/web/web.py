@@ -4108,11 +4108,16 @@ async def _service_context(coord: JobCoordinator, config: Mapping, request=None)
         cookie_files=cookie_files,
         auth_profiles=auth_profiles,
         auth_status=summary.authentication,
+        auth_clears=summary.authentication_clears,
         used_services=used_services,
         country=country,
         service_name_fn=sonarr_sync.service_name,
     )
     return movies.ServiceInputs(context, summary.validated_services, cookie_folder)
+
+
+def _configured_tv_services(context: Mapping, **extra) -> list[dict]:
+    return availability.configured_services(**{k: v for k, v in context.items() if k != "auth_clears"}, **extra)
 
 
 async def _refresh_series(
@@ -4133,9 +4138,7 @@ async def _refresh_series(
     tvdb_str = str(tvdb)
     config, cookie_files, auth_status = context["config"], context["cookie_files"], context["auth_status"]
     attached_sources = sources.series_sources(show)
-    target_services = availability.configured_services(
-        **context, extra_services=[src["service"] for src in attached_sources]
-    )
+    target_services = _configured_tv_services(context, extra_services=[src["service"] for src in attached_sources])
     current_tags = sorted(str(s["tag"]) for s in target_services)
     only_services: list[str] | None = None
     if policy:
@@ -4180,6 +4183,7 @@ async def _refresh_series(
         service_signatures,
         cached_entry,
         auth_status=auth_status,
+        auth_clears=context.get("auth_clears"),
         config=config,
         force_refresh=force_refresh,
         only_services=only_services,
@@ -4376,7 +4380,7 @@ async def _library_services(
             return await _run_ui_sync(movies.configured_services, config, coord), {}
         return await _run_ui_sync(movies.configured_services, config, coord, shared=shared), {}
     context = shared.tv if shared is not None else await _tv_services(coord, config)
-    services = availability.configured_services(**context, extra_services=context["used_services"])
+    services = _configured_tv_services(context, extra_services=context["used_services"])
     return [s["tag"] for s in services], context
 
 
@@ -4452,11 +4456,42 @@ async def _discover_due(coord: JobCoordinator, serie: dict, show: dict):
             and row.get("status") in ("found", "empty")
             and not availability.probe_failed(row)
         }
-        tags = [
-            s["tag"]
-            for s in availability.configured_services(**context)
-            if s["tag"] not in known and s["tag"] not in (show.get("excluded_services") or ())
-        ]
+        configured = _configured_tv_services(context)
+        excluded = set(show.get("excluded_services") or ())
+        candidates = [s for s in configured if s["tag"] not in known and s["tag"] not in excluded]
+        held_off: set[str] = set()
+        auth_rows = {
+            row["service"]
+            for row in (entry or {}).get("services", ())
+            if row.get("status") == "needs_auth" and row.get("service")
+        }
+        auth_candidates = [s for s in candidates if s["tag"] in auth_rows]
+        if auth_candidates:
+            attached_tags = [src["service"] for src in sources.series_sources(show)]
+            all_targets = _configured_tv_services(context, extra_services=attached_tags)
+            full_sig, svc_sigs, legacy_sig = _availability_service_signatures(
+                all_targets,
+                serie,
+                show,
+                config,
+                context["cookie_files"],
+                context["auth_status"],
+                coordinator=coord,
+            )
+            plan = availability.plan_availability_refresh(
+                auth_candidates,
+                svc_sigs,
+                entry if isinstance(entry, Mapping) else None,
+                auth_status=context["auth_status"],
+                auth_clears=context.get("auth_clears"),
+                config=config,
+                now=coord.now(),
+                service_ttl=timedelta(hours=AVAILABILITY_CACHE_HOURS),
+                probe_signature=full_sig,
+                legacy_probe_signature=legacy_sig,
+            )
+            held_off = set(plan.kept_rows)
+        tags = [s["tag"] for s in candidates if s["tag"] not in held_off]
         if tags:
             await _refresh_series(
                 coord, serie, show, context, time.time_ns(), requested_services=tags, force_refresh=True
@@ -16883,15 +16918,16 @@ def _run_summary(
         else:
             cards = run_cards()
         health = cached.health if cached is not None else series_health(cards)
-        auth, validated = {}, set()
+        auth, validated, auth_clears = {}, set(), {}
         if services is not None:
             evidence = _login_evidence()
+            auth_clears = evidence[1]
             validated = eligibility.validated_observed_services(*evidence, all_services_key=sonarr_sync.ALL_SERVICES)
             if authentication_status is _AUTHENTICATION_STATUS_IMPL:
                 auth = authentication_status(cards, services, main_services, evidence=evidence)
             else:
                 auth = authentication_status(cards, services, main_services)
-        summary = RunSummary(disk, active, health, auth_key, auth, validated)
+        summary = RunSummary(disk, active, health, auth_key, auth, validated, auth_clears)
         if cacheable and not coord.waiting:
             coord._run_summary_cache = summary
         return summary
