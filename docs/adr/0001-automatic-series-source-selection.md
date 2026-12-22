@@ -104,13 +104,14 @@ The embedded engine serializes the episode after the adapter checks playback. On
 | Hayu | The episode's authenticated release response contains a release ID and a complete concurrency lock. Anonymous catalogue availability cannot qualify a title. |
 | Prime Video | Web playback requires an unambiguous full-title action for the episode and a video-on-demand session handoff. TV playback requires the account's playback envelope and the main title in the playlist. Acquisition offers and preview actions do not qualify. |
 | HBO Max | The signed-in playback response for the episode edit contains one main video and its primary manifest. |
+| Netflix | The signed-in MSL manifest response for the exact episode `movieId` returns an `EPISODE` viewable (not supplemental or ad) with a `playbackContextId`, licence link, and `PRIMARY` video track. |
 | 7plus | The signed-in on-demand playback response returns media for the exact episode reference. |
 | SBS On Demand | The signed-in stream response for the media ID supplies an episode stream with matching season and episode numbers. |
 | 10 Play | The signed-in playback endpoint issues an `X-DAI-AUTH` authorization for the episode. Stream identifiers alone do not qualify. |
 
-Four adapters still report **Needs Confirmation**. ABC iview signs the programme for a device and 9Now uses a Brightcove player policy.
+Three adapters still report **Needs Confirmation**. ABC iview signs the programme for a device and 9Now uses a Brightcove player policy.
 Neither response identifies the viewer's entitlement or explicitly marks the episode free.
-Netflix returns manifest data without a separate episode access decision. Paramount+ supplies a catalogue streaming URL without confirming access for the account.
+Paramount+ supplies a catalogue streaming URL without confirming access for the account.
 
 An exact episode check can resolve an unknown listing. A denial always wins. A paid offer needs its own explicit grant.
 Every requested part must match the listing and qualify independently. Sampling one episode leaves the others unchecked.
