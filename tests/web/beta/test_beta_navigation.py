@@ -20,6 +20,7 @@ from beta_harness import (
     ask_audio,
     assert_accessible,
     configured,
+    on_screen,
     rich,
     series,
     tab_key,
@@ -314,18 +315,18 @@ def test_an_inbox_failure_keeps_settings_and_navigation_counts_until_recovery(do
     screen.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(screen.locator("[data-floating-progress]")).to_contain_text("3 active")
     expect(languages).to_have_accessible_name("Languages 2")
-    expect(screen.get_by_text(error)).to_be_visible()
+    expect(on_screen(screen.locator(".scroll"), error)).to_be_visible()
     go(screen, "#/series")
     expect(screen.get_by_role("heading", name="Library", exact=True)).to_be_visible()
     expect(place(screen, "Settings")).to_have_accessible_name("Settings, 2 need you")
     expect(bell).to_have_accessible_name("Notifications, 7 unread")
-    expect(screen.get_by_text(error)).to_be_visible()
+    expect(on_screen(screen.locator(".scroll"), error)).to_be_visible()
 
     counts = {**base, "audio_questions": 0, "unread": 0}
     screen.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(bell).to_have_accessible_name("Notifications")
     expect(place(screen, "Settings")).to_have_accessible_name("Settings")
-    expect(screen.get_by_text(error)).to_have_count(0)
+    expect(on_screen(screen.locator(".scroll"), error)).to_have_count(0)
     place(screen, "Settings").click()
     expect(languages).to_have_accessible_name("Languages")
 
@@ -339,7 +340,7 @@ def test_settings_reports_a_failed_first_inbox_read(downstream, tmp_path, screen
         lambda route: route.fulfill(json={"running": 0, "queued": 0, "approvals": [], "inbox_error": error}),
     )
     screen.goto(f"{server.url}/#/settings")
-    expect(screen.get_by_text(error)).to_be_visible()
+    expect(on_screen(screen.locator(".scroll"), error)).to_be_visible()
     languages = screen.get_by_role("navigation", name="Settings sections").get_by_role(
         "link", name=re.compile("^Languages")
     )
