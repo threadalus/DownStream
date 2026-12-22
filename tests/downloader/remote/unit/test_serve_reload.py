@@ -798,6 +798,232 @@ def test_a_root_that_vanishes_during_the_clean_up_does_not_stop_it(
     assert not any(path.exists() for path in files)
 
 
+@pytest.fixture
+def run_evicting(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> Callable[[Callable[[], bool]], list[str]]:
+    """Run a reload or sync, assert it applied, join its eviction thread, and return its warnings."""
+
+    def run(action: Callable[[], bool]) -> list[str]:
+        errors: list[threading.ExceptHookArgs] = []
+        monkeypatch.setattr(threading, "excepthook", errors.append)
+        running_before = set(threading.enumerate())
+        before_count = len(caplog.records)
+        with caplog.at_level(logging.WARNING):
+            assert action() is True
+            for thread in set(threading.enumerate()) - running_before:
+                thread.join(5)
+                assert not thread.is_alive()
+        assert [error.exc_value for error in errors] == []
+        return [record.getMessage() for record in caplog.records[before_count:]]
+
+    return run
+
+
+@pytest.mark.parametrize("method", ["reload", "sync"])
+def test_removing_a_key_after_two_cache_moves_cleans_every_folder_and_keeps_other_keys(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    method: str,
+) -> None:
+    app, path = running
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    monkeypatch.setattr(config.directories, "cache", a)
+    users = {"old": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}}
+    app["config"]["users"]["kept"] = {"devices": ["dev"]}
+    config.serve["users"]["kept"] = {"devices": ["dev"]}
+
+    removed = [_identity_file(a, "old")]
+    kept = [_identity_file(a, "kept"), _cache_file(a, "_sessions/k/s/EXAMPLE", "login", "1")]
+    for root in (b, c):
+        _write(path, cache=root, users=users)
+        assert _reload(app) is True
+        removed.append(_identity_file(root, "old"))
+        kept.append(_identity_file(root, "kept"))
+        kept.append(_cache_file(root, "_requests/k/r/EXAMPLE", "login", "1"))
+
+    if method == "reload":
+        _write(path, cache=c, users={"kept": {"devices": ["dev"]}})
+        warnings = run_evicting(lambda: _reload(app))
+    else:
+        config.serve["users"] = {"kept": {"devices": ["dev"]}}
+        warnings = run_evicting(lambda: app["server_runtime"].sync_live_serve_config().applied)
+
+    assert warnings == []
+    assert [path for path in removed if path.exists()] == []
+    assert all(path.exists() for path in kept)
+    assert all(root.is_dir() for root in (a, b, c))
+
+
+def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(
+    running: tuple[web.Application, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    app, path = running
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    monkeypatch.setattr(config.directories, "cache", a)
+    users = {name: {"devices": ["dev"]} for name in ("old", "back", "kept")}
+    for name in ("back", "kept"):
+        app["config"]["users"][name] = {"devices": ["dev"]}
+        config.serve["users"][name] = {"devices": ["dev"]}
+
+    gone_files = [_identity_file(a, "old")]
+    back_files = [_identity_file(a, "back")]
+    kept_files = [_identity_file(a, "kept")]
+    for root in (b, c):
+        _write(path, cache=root, users=users)
+        assert _reload(app) is True
+        gone_files.append(_identity_file(root, "old"))
+        back_files.append(_identity_file(root, "back"))
+        kept_files.append(_identity_file(root, "kept"))
+
+    errors: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    running_before = set(threading.enumerate())
+    with server_runtime._identity_evict_lock:
+        _write(path, cache=c, users={"kept": {"devices": ["dev"]}})
+        assert _reload(app) is True
+        _write(path, cache=c, users={"back": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}})
+        assert _reload(app) is True
+        spawned = set(threading.enumerate()) - running_before
+    for thread in spawned:
+        thread.join(5)
+        assert not thread.is_alive()
+
+    assert [error.exc_value for error in errors] == []
+    assert [file for file in gone_files if file.exists()] == []
+    assert all(file.exists() for file in back_files)
+    assert all(file.exists() for file in kept_files)
+
+
+def test_removing_a_key_after_moving_back_to_an_earlier_folder_handles_each_folder_once(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    app, path = running
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    monkeypatch.setattr(config.directories, "cache", a)
+    users = {"old": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}}
+    app["config"]["users"]["kept"] = {"devices": ["dev"]}
+    config.serve["users"]["kept"] = {"devices": ["dev"]}
+
+    removed = [_identity_file(a, "old")]
+    kept = [_identity_file(a, "kept")]
+    for root in (b, c, a):
+        _write(path, cache=root, users=users)
+        assert _reload(app) is True
+        if root != a:
+            removed.append(_identity_file(root, "old"))
+            kept.append(_identity_file(root, "kept"))
+
+    visited: list[Path | None] = []
+    real_drop = server_runtime.drop_identity_cache
+
+    def spy_drop(api_keys, *, cache_root=None):  # type: ignore[no-untyped-def]
+        visited.append(cache_root)
+        real_drop(api_keys, cache_root=cache_root)
+
+    monkeypatch.setattr(server_runtime, "drop_identity_cache", spy_drop)
+    _write(path, cache=a, users={"kept": {"devices": ["dev"]}})
+    assert run_evicting(lambda: _reload(app)) == []
+
+    assert [file for file in removed if file.exists()] == []
+    assert all(file.exists() for file in kept)
+    assert len(visited) == len(set(visited))
+    assert set(visited) == {a, b, c}
+
+
+@needs_permissions
+@pytest.mark.parametrize(
+    ("moves", "unreadable"),
+    [
+        (("b", "c"), "a"),
+        (("b", "c"), "a/_identity"),
+        (("b", "c"), "b"),
+        (("b", "c"), "c"),
+        (("b", "a"), "a"),
+    ],
+)
+def test_unreadable_earlier_cache_folder_warns_once_and_does_not_stop_other_folders(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    moves: tuple[str, ...],
+    unreadable: str,
+) -> None:
+    app, path = running
+    a = tmp_path / "a"
+    monkeypatch.setattr(config.directories, "cache", a)
+    users = {"old": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}}
+    app["config"]["users"]["kept"] = {"devices": ["dev"]}
+    config.serve["users"]["kept"] = {"devices": ["dev"]}
+
+    roots: list[Path] = [a]
+    for name in moves:
+        root = tmp_path / name
+        _write(path, cache=root, users=users)
+        assert _reload(app) is True
+        if root not in roots:
+            roots.append(root)
+    removed = [_identity_file(root, "old") for root in roots]
+    kept = [_identity_file(root, "kept") for root in roots]
+    blocked = tmp_path / unreadable
+
+    blocked.chmod(0)
+    try:
+        _write(path, cache=tmp_path / moves[-1], users={"kept": {"devices": ["dev"]}})
+        warnings = run_evicting(lambda: _reload(app))
+    finally:
+        blocked.chmod(0o700)
+
+    assert [file for file in removed if file.exists()] == [file for file in removed if file.is_relative_to(blocked)]
+    assert all(file.exists() for file in kept)
+    assert len(warnings) == 1
+    assert str(blocked) in warnings[0]
+    assert "Permission denied" in warnings[0]
+    assert "old" not in warnings[0] and "987654321" not in warnings[0]
+
+
+def test_folders_used_before_a_new_server_started_are_not_touched(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    app, path = running
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    monkeypatch.setattr(config.directories, "cache", a)
+    users = {"old": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}}
+    app["config"]["users"]["kept"] = {"devices": ["dev"]}
+    config.serve["users"]["kept"] = {"devices": ["dev"]}
+
+    before_restart = _identity_file(a, "old")
+    _write(path, cache=b, users=users)
+    assert _reload(app) is True
+
+    restarted_app = web.Application()
+    restarted_app["config"] = {
+        "users": {"old": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}, "api": {"devices": ["dev"]}},
+        "devices": {},
+    }
+    b_file = _identity_file(b, "old")
+    _write(path, cache=c, users=users)
+    assert _reload(restarted_app) is True
+    c_file = _identity_file(c, "old")
+
+    _write(path, cache=c, users={"kept": {"devices": ["dev"]}})
+    assert run_evicting(lambda: _reload(restarted_app)) == []
+    assert before_restart.exists()
+    assert not b_file.exists()
+    assert not c_file.exists()
+
+
 def test_reload_with_a_limit_changes_the_job_share_only(running: tuple[web.Application, Path]) -> None:
     app, path = running
     _write(path, users={"old": {"devices": ["dev"]}}, global_speed_limit="6M")
