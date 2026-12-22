@@ -1532,18 +1532,27 @@ def _evaluate_rows(
                 step, track, video_label = quality.evaluate_season_quality(
                     evidence, ladder=active, generate_dv=_gen_dv(tag)
                 )
-                audio_label = str((evidence or {}).get("audio") or "")
                 samples = (evidence or {}).get("sample_parts") or []
+                audio_label = str((evidence or {}).get("audio") or "") or quality.listed_audio_label(
+                    quality.best_audio_track(samples)
+                )
                 choice = _season_estimate(active, show, config, key, row, samples)
                 estimate = choice.public() if choice else None
                 rebuilt = dict(season_info)
                 rebuilt.pop("_verified_started", None)
                 rebuilt_seasons[key] = rebuilt
+                matched_video = ""
                 if choice:
-                    part = choice.parts[0] if not choice.reasons else {}
-                    step, track = choice.tier if part else None, part.get("video")
-                    video_label = quality.track_label(track)
-                    audio_label = profiles.estimate_audio_label(choice, samples)
+                    if not choice.reasons and choice.parts:
+                        part = choice.parts[0]
+                        step, track = choice.tier, part.get("video")
+                        matched_video = quality.track_label(track)
+                        video_label = matched_video
+                        audio_label = profiles.estimate_audio_label(choice, samples)
+                    else:
+                        step, track = None, None
+                        video_label = quality.track_label(quality.best_track_from_quality(evidence)) or video_label
+                        audio_label = quality.listed_audio_label(quality.best_audio_track(samples)) or audio_label
                 if attached_tags is not None and evidence is not None:
                     updated = dict(evidence)
                     updated.pop("estimate", None)
@@ -1552,7 +1561,7 @@ def _evaluate_rows(
                         updated.update(
                             estimate=estimate,
                             matched_track=track,
-                            matched_video=video_label,
+                            matched_video=matched_video,
                             video=video_label,
                             audio=audio_label,
                         )
@@ -1562,6 +1571,10 @@ def _evaluate_rows(
                         updated["matched_video"] = quality.track_label(track) if matched else ""
                         if matched:
                             video_label = updated["matched_video"]
+                        if not updated.get("video") and video_label:
+                            updated["video"] = video_label
+                        if not updated.get("audio") and audio_label:
+                            updated["audio"] = audio_label
                     rebuilt["quality"] = updated
                 if row.get("excluded") or row.get("status") != "found" or (choice and choice.reasons):
                     continue

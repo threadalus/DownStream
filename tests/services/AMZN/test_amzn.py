@@ -1947,6 +1947,70 @@ def test_search_omits_entitlement_when_card_attribute_is_absent() -> None:
     assert all(result.entitlement is None and result.channel is None for result in results)
 
 
+def test_search_skips_amazon_channel_cards_even_without_unentitled_marker() -> None:
+    # Live 2026-12-22: Apple TV+ channel titles like "12 12 12" omit data-card-entitlement
+    # completely and carry /benefit-id/a-f/appletvau/ in their card image URL; Prime titles
+    # carry data-card-entitlement="Entitled" and /benefit-id/m-r/Prime/.
+    apple_channel_img = (
+        "https://images-fe.ssl-images-amazon.com/images/S/pv-target-images/abc._UR1920,1080_CLs%7C1920,1080%7C"
+        "/G/bundle/BottomRightCardGradient16x9.png,/G/01/digital/video/merch/subs/benefit-id/a-f/appletvau/logos/"
+        "channels-logo-white.png%7C0,0,1920,1080_SX624_FMjpg_.jpg"
+    )
+    prime_img = (
+        "https://images-fe.ssl-images-amazon.com/images/S/pv-target-images/def._UR1920,1080_CLs%7C1920,1080%7C"
+        "/G/bundle/BottomRightCardGradient16x9.png,/G/01/digital/video/merch/subs/benefit-id/m-r/Prime/logos/"
+        "channels-logo-white.png%7C0,0,1920,1080_SX624_FMjpg_.jpg"
+    )
+    subscribed_channel_img = (
+        "https://images-fe.ssl-images-amazon.com/images/S/pv-target-images/ghi._UR1920,1080_CLs%7C1920,1080%7C"
+        "/G/01/digital/video/merch/subs/benefit-id/m-r/paramountplusau/logos/channels-logo-white.png_.jpg"
+    )
+    apple_channel_card = (
+        f'<article class="card" data-card-title="12 12 12" data-card-entity-type="TV Show" data-card-position="1">'
+        f'<a class="card-link" href="/detail/0LI833UXPC8WXCLWL2SC8W600Q">watch</a>'
+        f'<img src="{apple_channel_img}" alt="12 12 12"></article>'
+    )
+    coming_soon_card = (
+        '<article class="card" data-card-title="Fallout Shelter" data-card-entity-type="TV Show" data-card-position="2">'
+        '<a class="card-link" href="/detail/0COMINGSOON1234567890ABCD">watch</a></article>'
+    )
+    subscribed_channel_card = (
+        '<article class="card" data-card-title="Yellowjackets" data-card-entity-type="TV Show" '
+        'data-card-entitlement="Entitled" data-card-position="3">'
+        '<a class="card-link" href="/detail/0SUBCHANNEL1234567890ABCD">watch</a>'
+        f'<img src="{subscribed_channel_img}" alt="Yellowjackets"></article>'
+    )
+    prime_card = (
+        f'<article class="card" data-card-title="12 Monkeys" data-card-entity-type="TV Show" '
+        f'data-card-entitlement="Entitled" data-card-position="4">'
+        f'<a class="card-link" href="/detail/{ROGUE_ID}">watch</a>'
+        f'<img src="{prime_img}" alt="12 Monkeys"></article>'
+    )
+    service = search_service(
+        FakeResponse(
+            None,
+            text=search_html(apple_channel_card, coming_soon_card, subscribed_channel_card, prime_card),
+        ),
+        title="12 12 12",
+    )
+
+    assert [result.title for result in service.search()] == ["12 Monkeys"]
+
+    # Even when no card on the page carries data-card-entitlement, a third-party channel
+    # benefit-id badge still filters out the channel card, including on a later <img> tag.
+    only_channel = search_service(FakeResponse(None, text=search_html(apple_channel_card)), title="12 12 12")
+    assert list(only_channel.search()) == []
+
+    cover_first_card = (
+        '<article class="card" data-card-title="12 12 12" data-card-entity-type="TV Show" data-card-position="1">'
+        '<a class="card-link" href="/detail/0LI833UXPC8WXCLWL2SC8W600Q">watch</a>'
+        '<img src="https://images-fe.ssl-images-amazon.com/images/S/pv-target-images/plain._UR1920,1080_.jpg">'
+        f'<img src="{apple_channel_img}" alt="badge"></article>'
+    )
+    cover_first = search_service(FakeResponse(None, text=search_html(cover_first_card)), title="12 12 12")
+    assert list(cover_first.search()) == []
+
+
 def test_search_query_text_never_triggers_the_signin_guard() -> None:
     page = FakeResponse(
         None,

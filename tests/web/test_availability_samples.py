@@ -326,3 +326,43 @@ async def test_samples_keep_no_url_credential_or_provider_id(tmp_path: Path) -> 
         season = row["seasons"]["1"]
         assert all(season["quality"]["sample_parts"][0][kind] for kind in ("video", "audio", "subtitles"))
         assert not [word for word in PRIVATE if word in json.dumps(season)]
+
+
+async def test_rejected_profile_preserves_probed_season_quality_and_recovers_blanked_cache(tmp_path: Path) -> None:
+    series = Series(tmp_path, {"settings": {"quality_ladder": HDR}})
+    sdr_listing = _listing("SDR", 3043)
+    sdr_listing["video"][0]["codec"] = "AVC"
+    sdr_listing["audio"][0]["atmos"] = True
+    series.engine.catalogue.tracks[("AAAA", PAGES["AAAA"])] = {"episodes": [sdr_listing]}
+    series.engine.catalogue.tracks[("BBBB", PAGES["BBBB"])] = {"episodes": [sdr_listing]}
+
+    fresh = await series.view()
+
+    assert fresh["winners"] == {}
+    row = next(item for item in fresh["services"] if item["service"] == "AAAA")
+    q = row["seasons"]["1"]["quality"]
+    assert q["estimate"]["reasons"]
+    assert q["step"] is None and q["matched_track"] is None and q["matched_video"] == ""
+    assert q["video"] == "1080p AVC SDR"
+    assert q["audio"] == "EC3 5.1 Atmos"
+
+    # Existing caches blanked by the previous release recover labels on re-evaluation without re-probing.
+    entry = series.saved()
+    for cached_row in entry["services"]:
+        cached_row["seasons"]["1"]["quality"]["video"] = ""
+        cached_row["seasons"]["1"]["quality"]["audio"] = ""
+    web._write_availability_entry(series.coord, "403", entry)
+    series.asked()
+
+    cached = await series.view(cached_only=True)
+    cached_q = next(item for item in cached["services"] if item["service"] == "AAAA")["seasons"]["1"]["quality"]
+    assert cached_q["video"] == "1080p AVC SDR"
+    assert cached_q["audio"] == "EC3 5.1 Atmos"
+    assert series.asked() == []
+
+    # Switching the series off the profile also recovers blanked video/audio labels.
+    series.show = {"ladder": "off"}
+    unprofiled = series.scored(entry["services"])
+    unprofiled_q = next(item for item in unprofiled["services"] if item["service"] == "AAAA")["seasons"]["1"]["quality"]
+    assert unprofiled_q["video"] == "1080p AVC SDR"
+    assert unprofiled_q["audio"] == "EC3 5.1 Atmos"
