@@ -107,7 +107,13 @@ class StandIn(TitleSource):
             best_available=bool(params.get("best_available")),
             range_fallback=bool(params.get("range_fallback")),
         )
-        self.asked.append({"codecs": self.track_request.codecs, "range_fallback": self.track_request.range_fallback})
+        self.asked.append(
+            {
+                "codecs": self.track_request.codecs,
+                "ranges": list(params.get("range_") or []),
+                "range_fallback": self.track_request.range_fallback,
+            }
+        )
 
     @staticmethod
     def accept() -> None:
@@ -816,7 +822,7 @@ def test_partial_batch_keeps_listed_episodes_when_unfiltered_retry_fails(second_
     assert calls == [["S01E01", "S01E02", "S01E03"], ["S01E02"]]
     assert numbers(listed) == [1]
     assert isinstance(listed, sync.Listing)
-    assert set(listed.unchecked) == {"S01E02", "S01E03"}
+    assert listed.unchecked == {"S01E02": "SDR video only", "S01E03": SIGNED_OUT}
 
 
 def test_partial_batch_retries_at_most_once_when_second_request_still_refuses() -> None:
@@ -1019,7 +1025,6 @@ def test_partial_batch_part_refusal_keeps_other_part_failure_and_clears_no_conte
     assert missing_after_retry.unchecked == {}
 
 
-@pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
 def test_partial_batch_refused_episode_retries_across_all_routes(
     route: SimpleNamespace, adapter: type[StandIn], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1038,12 +1043,18 @@ def test_partial_batch_refused_episode_retries_across_all_routes(
         return real_content(self, title)
 
     monkeypatch.setattr(StandIn, "content", mixed_content)
-    ladder = {"name": "SDR", "steps": [{"codec": "AVC", "range": "SDR", "min": 1080, "max": 1080}]}
-    listed = ask(route, ["S01E01", "S01E02", "S01E03", "S01E04"], ladder, adapter)
+    steps = [{"codec": "AVC", "range": "SDR", "min": 1080, "max": 1080}]
+    expected_first_ranges = [Video.Range.SDR]
+    if adapter.tag == "STAN":
+        steps = [{"codec": "AVC", "range": "HDR10", "min": 1080, "max": 1080}, *steps]
+        expected_first_ranges = [Video.Range.HDR10, Video.Range.SDR]
+    listed = ask(route, ["S01E01", "S01E02", "S01E03", "S01E04"], {"name": "L", "steps": steps}, adapter)
 
     assert numbers(listed) == [1, 2]
     assert isinstance(listed, sync.Listing)
-    assert set(listed.unchecked) == {"S01E03"}
+    assert list(listed.unchecked) == ["S01E03"] and SIGNED_OUT in listed.unchecked["S01E03"]
+    assert [plan["codecs"] for plan in adapter.asked] == [[Video.Codec.AVC], []]
+    assert [plan["ranges"] for plan in adapter.asked] == [expected_first_ranges, [Video.Range.SDR]]
     assert [plan["range_fallback"] for plan in adapter.asked] == [True, False]
     assert seen_episodes == [(1, True), (2, True), (3, True), (4, True), (2, False)]
 
@@ -1068,3 +1079,108 @@ def test_an_upgrade_check_lists_a_partly_refused_episode_without_filters(
     after = library.check(route.engine)
     assert (after.complete, after.errors) == (False, 1)
     assert (after.found, after.absent) == ([1, 3], [2])
+
+
+def test_partial_batch_join_restores_episode_and_part_order() -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02"]}
+    calls: list[Any] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append(wanted)
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1, part=2), part(2)],
+                    "unavailable_episodes": ["S1E01.1"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E01.1", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        return TrackList(raw=part(1, part=1))
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+
+    assert calls == [["S01E01", "S01E02"], ["S01E01.1"]]
+    assert [(ep["title"]["number"], ep["title"].get("part")) for ep in listed] == [(1, 1), (1, 2), (2, None)]
+    assert isinstance(listed, sync.Listing) and listed.unchecked == {}
+
+    first_unkeyed = sync.Listing(TrackList(raw={"episodes": [{"video": [{"height": 1080}]}, {"title": {"name": "a"}}]}))
+    extra_unkeyed = sync.Listing(TrackList(raw={"episodes": [{"title": {"name": "b"}}]}))
+    assert list(first_unkeyed.joined(extra_unkeyed)) == [
+        {"video": [{"height": 1080}]},
+        {"title": {"name": "a"}},
+        {"title": {"name": "b"}},
+    ]
+
+
+def test_partial_batch_join_preserves_non_filter_failure_over_retry_failure() -> None:
+    ladder = {"name": "1080p", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080, "max": 1080}]}
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01"]}
+    calls: list[Any] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append(wanted)
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1, part=1)],
+                    "unavailable_episodes": ["S1E01.2", "S1E01.3"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E01.3", "error_code": "AUTH_FAILED", "message": SIGNED_OUT},
+                        {"episode": "S1E01.2", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        return TrackList(
+            raw={
+                "episodes": [part(2)],
+                "unavailable_episodes": ["S1E01.2"],
+                "unavailable_reasons": [
+                    {"episode": "S1E01.2", "error_code": "FILTERS_REJECTED", "message": "still refused"},
+                ],
+            }
+        )
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, ladder, fake.sync())
+
+    assert calls == [["S01E01"], ["S01E01.2"]]
+    assert isinstance(listed, sync.Listing)
+    assert listed.unchecked == {"S01E01": SIGNED_OUT}
+
+
+def test_partial_batch_off_review_retry_uses_download_filters() -> None:
+    req = {"service": "AMZN", "title_id": "show", "wanted": ["S01E01", "S01E02"], "profile": "default"}
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def handler(service: str, title_id: str, *, wanted: Any = None, options: Any = None, **_kw: Any) -> TrackList:
+        calls.append((wanted, dict(options or {})))
+        if len(calls) == 1:
+            return TrackList(
+                raw={
+                    "episodes": [part(1)],
+                    "unavailable_episodes": ["S1E02"],
+                    "unavailable_reasons": [
+                        {"episode": "S1E02", "error_code": "FILTERS_REJECTED", "message": "SDR video only"},
+                    ],
+                }
+            )
+        return TrackList(raw=part(2))
+
+    fake = FakeEngine(config=EngineConfig(dl={}, cdm={}))
+    fake.on_call("catalogue.list_tracks", handler)
+    listed = sync.list_tracks({"service": "AMZN"}, {}, req, None, fake.sync(), for_choice=True)
+
+    assert len(calls) == 2
+    assert calls[1][0] == ["S01E02"]
+    assert calls[1][1]["use_download_filters"] is True
+    assert "range_" not in calls[1][1]
+    assert "vcodec" not in calls[1][1]
+    assert "range_fallback" not in calls[1][1]
+    assert numbers(listed) == [1, 2]
+    assert isinstance(listed, sync.Listing) and listed.unchecked == {}

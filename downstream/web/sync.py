@@ -7046,9 +7046,18 @@ class Listing(list[dict]):
                     self.unchecked[ep_key] = reason
 
     def joined(self, extra: list[dict]) -> "Listing":
+        def _episode_order(entry: dict) -> tuple[int, int, int, int]:
+            title = entry.get("title") if isinstance(entry, Mapping) else None
+            if isinstance(title, Mapping):
+                season, number = title.get("season"), title.get("number")
+                if season is not None and number is not None:
+                    with contextlib.suppress(TypeError, ValueError):
+                        return (0, int(season), int(number), int(title.get("part") or 0))
+            return (1, 0, 0, 0)
+
         merged = Listing.__new__(Listing)
-        list.__init__(merged, [*self, *extra])
-        merged.unchecked = {**self._other_unchecked, **getattr(extra, "unchecked", {})}
+        list.__init__(merged, sorted([*self, *extra], key=_episode_order))
+        merged.unchecked = {**getattr(extra, "unchecked", {}), **self._other_unchecked}
         merged._other_unchecked = dict(merged.unchecked)
         merged._refused = []
         return merged
@@ -7128,7 +7137,8 @@ def list_tracks(
             return result
         try:
             extra = _fetch(retry_opts, retry_eng, result._refused)
-        except (EngineError, TimeoutError):
+        except (EngineError, TimeoutError) as e:
+            trace(f"unfiltered retry failed ({e})")
             return result
         return result.joined(extra)
     return result
