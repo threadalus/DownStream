@@ -334,7 +334,7 @@ def test_episode_season_collapses_immediately_by_keyboard_and_animates_on_click(
     assert "rotate" in motion(page)
 
 
-@pytest.mark.parametrize("move_focus", [None, "module", "data"])
+@pytest.mark.parametrize("move_focus", [None, "module", "data", "connections"])
 def test_downloader_keeps_keyboard_focus_as_the_page_loads(downstream, tmp_path, screen, move_focus):
     from beta_harness import vite_asset
 
@@ -371,15 +371,24 @@ def test_downloader_keeps_keyboard_focus_as_the_page_loads(downstream, tmp_path,
     heading = page.get_by_role("heading", name="Downloader", level=1)
     expect(heading).to_be_visible()
     expect(close if move_focus == "module" else heading).to_be_focused()
+    connections = page.get_by_role("main").get_by_role("link", name="Connections")
     if move_focus == "data":
         close.focus()
         expect(close).to_be_focused()
+    elif move_focus == "connections":
+        page.keyboard.press(f"Shift+{tab_key(page)}")
+        expect(connections).to_be_focused()
     data.continue_()
     restart = page.get_by_role("button", name="Restart", exact=True)
     expect(restart).to_be_visible()
-    expect(close if move_focus else heading).to_be_focused()
-    expected = set() if move_focus == "module" else {"Downloader"}
-    assert set(page.evaluate("focusedHeadings")) == expected
-    if not move_focus:
+    target = connections if move_focus == "connections" else close if move_focus else heading
+    expect(target).to_be_focused()
+    expected = [] if move_focus == "module" else ["Downloader"]
+    assert page.evaluate("focusedHeadings") == expected
+    if move_focus == "connections":
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("heading", name="Connections", level=1)).to_be_visible()
+        expect(page).to_have_url(re.compile(r"#/settings/connections$"))
+    elif not move_focus:
         page.keyboard.press(tab_key(page))
         expect(restart).to_be_focused()
