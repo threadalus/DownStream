@@ -89,8 +89,10 @@ def test_offline_library(data_dir, scale, monkeypatch):
                 with pytest.raises(ValueError, match="fingerprint|artwork"):
                     verify_fixture(server, page, scale)
             else:
+                from downstream.web import episode_cache
+
                 with closing(sqlite3.connect(server.data / "state.db")) as db, db:
-                    db.execute("DELETE FROM cache_entries WHERE store = 'episodes.v1'")
+                    db.execute("DELETE FROM cache_entries WHERE store = ?", (episode_cache.ROWS,))
                 with pytest.raises(ValueError, match="episode"):
                     verify_fixture(server, page, scale)
     finally:

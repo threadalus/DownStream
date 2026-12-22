@@ -2350,6 +2350,20 @@ async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream
         }
     )
     fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+
+    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
+        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
+        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
+        rows = []
+        for ep in fake._episodes:
+            if include_unmonitored is False and not ep.get("monitored", True):
+                continue
+            air = ep.get("airDateUtc")
+            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
+                rows.append(fake._attach_subresources(ep, include_subresources))
+        return rows
+
+    fake.on_call("calendar", _window_calendar)
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -2361,6 +2375,7 @@ async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream
         },
     )
     monkeypatch.setattr(web, "datetime", fixed_dt)
+    monkeypatch.setattr(web.sonarr_sync, "datetime", fixed_dt)
     app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
     async with asynccontextmanager(web._catalogue_context(coord))(app):
         await app[web.catalogue.SHELVES]["tv"].read()
@@ -2373,7 +2388,7 @@ async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream
         assert fake.calls == [], f"expected zero upstream Sonarr calls, got {fake.calls}"
 
         sch = json.loads(sch_resp.text)
-        assert [item["episodeId"] for item in sch["missing"]] == [101]
+        assert [item["episodeId"] for item in sch["missing"]] == [101, 102]
 
         cal = json.loads(cal_resp.text)
         by_id = {item["episodeId"]: item for item in cal}
@@ -2386,6 +2401,14 @@ async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream
         # Custom broadcast in Melbourne AEST (after 03:00 DST fall-back -> +10:00): 20:30 and 21:00.
         assert by_id[301]["release"] == "2026-04-05T20:30:00+10:00"
         assert by_id[302]["release"] == "2026-04-05T21:00:00+10:00"
+
+        # Parity check against live fallback (no shelves/cache attached): identical output for both endpoints.
+        live_sch = json.loads((await web.schedule(SimpleNamespace(query={}, app={}))).text)
+        live_cal = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-04-05", "days": "1"}, app={}))).text
+        )
+        assert sch == live_sch
+        assert cal == live_cal
 
         # Spring-forward DST check (2026-10-04: 02:00 AEST -> 03:00 AEDT, 23-hour day)
         # 2026-10-04 00:00 AEST = 2026-10-03T14:00:00Z; 2026-10-05 00:00 AEDT = 2026-10-04T13:00:00Z.
@@ -2465,6 +2488,20 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
         }
     )
     fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+
+    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
+        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
+        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
+        rows = []
+        for ep in fake._episodes:
+            if include_unmonitored is False and not ep.get("monitored", True):
+                continue
+            air = ep.get("airDateUtc")
+            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
+                rows.append(fake._attach_subresources(ep, include_subresources))
+        return rows
+
+    fake.on_call("calendar", _window_calendar)
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -2480,6 +2517,7 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
     app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
     async with asynccontextmanager(web._catalogue_context(coord))(app):
         await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
         await app[web.episode_cache.CACHE].refresh()
 
         cal_before = json.loads(
@@ -2497,6 +2535,7 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
 
         # Next background refresh updates the local snapshot.
         await app[web.catalogue.SHELVES]["tv"].read(refresh=True)
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
         await app[web.episode_cache.CACHE].refresh()
         fake.calls.clear()
 
@@ -2517,6 +2556,7 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
         fake.set_error("calendar", err)
         fake.set_error("series_list", err)
         fake.set_error("episodes", err)
+        await app[web.episode_cache.CACHE].refresh_calendar(force=True)
         await app[web.episode_cache.CACHE].refresh()
         fake.calls.clear()
         assert json.loads((await web.schedule(SimpleNamespace(query={}, app=app))).text)["missing"] == []
@@ -2525,6 +2565,61 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
         )
         assert [item["episodeId"] for item in cal_outage] == [102]
         assert fake.calls == []
+
+        # Outage after process restart: fresh Shelf and Episodes read SQLite snapshot with zero upstream calls.
+        db = coord.state_db()
+        db.close()
+        restarted_shelf = web.catalogue.Shelf(
+            db,
+            "tv",
+            lambda: web.catalogue.fingerprint(coord.sonarr_target().connection_key),
+            Mock(),
+            app[web.artwork.CACHE],
+        )
+        restarted_app = {
+            web.catalogue.SHELVES: {"tv": restarted_shelf},
+            web.episode_cache.CACHE: web.episode_cache.Episodes(db, fake.episodes),
+        }
+        fake.calls.clear()
+        assert json.loads((await web.schedule(SimpleNamespace(query={}, app=restarted_app))).text)["missing"] == []
+        cal_restarted = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=restarted_app))).text
+        )
+        assert [item["episodeId"] for item in cal_restarted] == [102]
+        assert fake.calls == []
+
+        # Half-backfilled library: unmanaged series absent from episodes.v2 is still served from calendar.v1.
+        cache = app[web.episode_cache.CACHE]
+        unmanaged_key = cache.key(coord.sonarr_target(), 2)
+        db.delete_cache_entry(web.episode_cache.ROWS, unmanaged_key)
+        db.delete_cache_entry(web.episode_cache.INDEX, unmanaged_key)
+        fake.calls.clear()
+        cal_half = json.loads(
+            (await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))).text
+        )
+        assert [item["episodeId"] for item in cal_half] == [102]
+        assert fake.calls == []
+
+        # Mid-read Sonarr connection change aborts with 503 and never serves old rows.
+        original_target = coord.sonarr_target
+        switched = web.sonarr.SonarrTarget("https://switched", "k-next")
+        current_target = [original_target()]
+        monkeypatch.setattr(coord, "sonarr_target", lambda: current_target[0])
+        orig_cached = cache.cached_with_saved
+
+        def switch_mid_read(*args):
+            result = orig_cached(*args)
+            current_target[0] = switched
+            return result
+
+        monkeypatch.setattr(cache, "cached_with_saved", switch_mid_read)
+        with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
+            await web.schedule(SimpleNamespace(query={}, app=app))
+        current_target[0] = original_target()
+        with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
+            await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))
+        monkeypatch.setattr(cache, "cached_with_saved", orig_cached)
+        monkeypatch.setattr(coord, "sonarr_target", original_target)
 
         # Connection change: old rows must NEVER be served (with new Sonarr unreachable -> 502).
         web.write_config(

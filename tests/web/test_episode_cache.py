@@ -271,24 +271,42 @@ async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_chang
     cache = episode_cache.Episodes(db, fetch, fetch_calendar=fetch_cal)
     assert cache.cached(target, {1: "9001:v1"}) == {}
     cache.publish({key: (target, 1, "9001:v1")})
+    await cache.refresh_calendar(force=True)
     await cache.refresh()
     assert fetch.call_count == 1
     assert cache.cached(target, {1: "9001:v1"})[1][0][0]["finaleType"] == "season"
 
     # Unchanged series version, but airDateUtc/monitored/hasFile changed in Sonarr's calendar window.
-    updated = {**ep_v2, "airDateUtc": air_moved, "airDate": (now + timedelta(days=4)).date().isoformat(), "hasFile": True}
+    updated = {
+        **ep_v2,
+        "airDateUtc": air_moved,
+        "airDate": (now + timedelta(days=4)).date().isoformat(),
+        "hasFile": True,
+    }
     current_eps[:] = [updated]
     cal_eps[:] = [updated]
+    await cache.refresh_calendar(force=True)
     await cache.refresh()
     assert fetch.call_count == 2
     saved_ep = cache.cached(target, {1: "9001:v1"})[1][0][0]
     assert saved_ep["airDateUtc"] == air_moved
     assert saved_ep["hasFile"] is True
 
+    # Episode pushed outside the calendar window (disappears from calendar) still marks the series dirty.
+    air_far = (now + timedelta(days=90)).isoformat().replace("+00:00", "Z")
+    pushed = {**updated, "airDateUtc": air_far, "airDate": (now + timedelta(days=90)).date().isoformat()}
+    current_eps[:] = [pushed]
+    cal_eps[:] = []
+    await cache.refresh_calendar(force=True)
+    await cache.refresh()
+    assert fetch.call_count == 3
+    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_far
+
     # Outage during calendar refresh preserves the last snapshot.
     fetch_cal.side_effect = OSError("sonarr down")
     fetch.side_effect = OSError("sonarr down")
+    await cache.refresh_calendar(force=True)
     await cache.refresh()
-    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_moved
+    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_far
     assert cache.calendar_snapshot(target) is not None
     assert cache.calendar_snapshot(sonarr.SonarrTarget("https://two", "a")) is None

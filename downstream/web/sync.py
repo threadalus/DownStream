@@ -4897,6 +4897,7 @@ def wanted_automatically(
     now: datetime,
     *,
     coordinator: JobCoordinator | None = None,
+    plan: "ReleasePlan | None" = None,
 ) -> bool:
     """New episodes only: aired since the series got its service, not too long ago, and
     past the series' release time when it has one (the service publishes it then, not at airing)."""
@@ -4905,7 +4906,9 @@ def wanted_automatically(
     since, aired = show.get("since"), ep.get("airDateUtc")
     if not since or not aired:
         return False  # no start date: nothing is safe to take without being asked
-    slot_kw = {"coordinator": coordinator} if coordinator is not None else {}
+    slot_kw: dict = {"coordinator": coordinator} if coordinator is not None else {}
+    if plan is not None:
+        slot_kw["plan"] = plan
     slot = release_slot(show, ep, **slot_kw)
     if slot and now < slot:
         return False

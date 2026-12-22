@@ -1470,6 +1470,24 @@ def _movie_catalogue(coord):
     return {"movies": rows, "art": art}
 
 
+def _show_release_gap(show: Mapping) -> int:
+    try:
+        return int(show.get("release_gap") or (show.get("broadcast") or {}).get("gap") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def _plan_series_ids(snapshot, shows) -> list[str]:
+    return [
+        str(s["id"])
+        for s in snapshot.get("series") or ()
+        if s.get("id") is not None
+        and (show := shows.get(s.get("tvdbId")))
+        and sources.managed(show)
+        and (show.get("broadcast") or _show_release_gap(show))
+    ]
+
+
 def _catalogue_context(coord):
     def tv_source():
         target = coord.sonarr_target().connection_key
@@ -1492,7 +1510,22 @@ def _catalogue_context(coord):
                 lambda: movies.imports_ended,
             ),
         }
-        cache = episode_cache.Episodes(db, functools.partial(_episode_rows, sonarr_sync._sonarr_client(coord)))
+
+        def fetch_calendar(target, start, end):
+            return sonarr_sync._sonarr_client(coord).calendar(
+                target,
+                start=start,
+                end=end,
+                include_unmonitored=True,
+                include_subresources="series",
+            )
+
+        cache = episode_cache.Episodes(
+            db,
+            functools.partial(_episode_rows, sonarr_sync._sonarr_client(coord)),
+            fetch_calendar=fetch_calendar,
+            calendar_past_days=lambda: max(int(coord.auto_days()) + 2, episode_cache.CALENDAR_PAST_DAYS),
+        )
         app[episode_cache.CACHE] = cache
 
         def update_episodes(data):
@@ -1500,11 +1533,12 @@ def _catalogue_context(coord):
                 return
             target = coord.sonarr_target()
             library = {cache.key(target, sid): (target, sid, revision) for sid, revision in data["versions"].items()}
+            shows = series_by_id(_read_config_readonly(coord)).get("series") or {}
             priority_ids = data.get("priority")
             if priority_ids is None:
-                shows = series_by_id(_read_config_readonly(coord)).get("series") or {}
                 priority_ids = _missing_candidates(data, shows)
-            priority = {cache.key(target, sid) for sid in priority_ids}
+            plan_ids = _plan_series_ids(data, shows)
+            priority = {cache.key(target, sid) for sid in priority_ids} | {cache.key(target, sid) for sid in plan_ids}
             cache.publish(library, priority=priority)
 
         shelves["tv"].on_refresh = update_episodes
@@ -4868,8 +4902,15 @@ async def run_automatic_syncs():
         await asyncio.sleep(1)
 
 
-def first_try(show: dict, ep: dict, aired: datetime | None, now: datetime) -> str | None:
-    slot = sonarr_sync.release_slot(show, ep)
+def first_try(
+    show: dict,
+    ep: dict,
+    aired: datetime | None,
+    now: datetime,
+    *,
+    plan: sonarr_sync.ReleasePlan | None = None,
+) -> str | None:
+    slot = sonarr_sync.release_slot(show, ep, plan=plan)
     if slot:
         return slot.isoformat() if slot > now else None
     return next_sync(aired).isoformat() if aired and aired > now else None
@@ -8825,6 +8866,8 @@ def describe_episode(
     now: datetime,
     all_series: bool = False,
     runs: dict | None = None,
+    *,
+    plan: sonarr_sync.ReleasePlan | None = None,
 ) -> dict | None:
     """An episode as the Schedule shows it; for Downloader's series, with the command it will run."""
     show = config["series"].get(ep["series"]["tvdbId"])
@@ -8851,8 +8894,8 @@ def describe_episode(
         "service": show.get("service") or "",
         "serviceEpisode": service_sxxeyy,
         "waitingImport": folder.exists(),
-        "firstTry": first_try(show, ep, aired, now),
-        "release": (slot := sonarr_sync.release_slot(show, ep))
+        "firstTry": first_try(show, ep, aired, now, plan=plan),
+        "release": (slot := sonarr_sync.release_slot(show, ep, plan=plan))
         and slot.isoformat(),  # past or not: the Schedule's order
         "command": sonarr_sync.downloader_command(show, config, service_sxxeyy, folder)
         if service_sxxeyy and show.get("service")
@@ -8861,37 +8904,254 @@ def describe_episode(
     }
 
 
-async def schedule(_):
+def _local_episode_source(
+    snapshot: dict,
+    cache: episode_cache.Episodes,
+    target: sonarr.SonarrTarget,
+    candidate_sids: set[str],
+    plan_sids: set[str],
+    win_start_utc: datetime,
+    win_end_utc: datetime,
+) -> tuple[dict[str, list[dict]], dict[str, list[dict]]] | None:
+    versions = snapshot["versions"]
+    cached = cache.cached_with_saved(target, {sid: versions.get(sid) for sid in candidate_sids | plan_sids})
+    if any(sid not in cached for sid in plan_sids):
+        return None
+    cal = cache.calendar_snapshot(target)
+    cal_covers = False
+    if cal is not None:
+        cal_start = episode_cache._iso_ts(cal["start"])
+        cal_end = episode_cache._iso_ts(cal["end"])
+        cal_covers = (
+            cal_start is not None
+            and cal_end is not None
+            and cal_start <= win_start_utc.timestamp()
+            and win_end_utc.timestamp() <= cal_end
+        )
+    if not cal_covers and any(sid not in cached for sid in candidate_sids):
+        return None
+    plan_rows = {sid: cached[sid][0] for sid in plan_sids}
+    if cal_covers and cal is not None:
+        cal_by_sid: dict[str, list[dict]] = {}
+        for ep in cal["episodes"]:
+            cal_by_sid.setdefault(str(ep["seriesId"]), []).append(ep)
+        cal_saved = cal["saved"]
+        candidate_rows = {
+            sid: (cached[sid][0] if sid in cached and cached[sid][2] >= cal_saved else cal_by_sid.get(sid, []))
+            for sid in candidate_sids
+        }
+    else:
+        candidate_rows = {sid: cached[sid][0] for sid in candidate_sids}
+    return candidate_rows, plan_rows
+
+
+def _local_plans_for_shows(
+    config: dict,
+    series_by_tvdb: dict[int, dict],
+    plan_rows: dict[str, list[dict]],
+    coord: JobCoordinator,
+) -> tuple[list[tuple[dict, list[dict], dict[int, datetime]]], dict[int, sonarr_sync.ReleasePlan]]:
+    plans: list[tuple[dict, list[dict], dict[int, datetime]]] = []
+    release_plans: dict[int, sonarr_sync.ReleasePlan] = {}
+    for tvdb, show in (config.get("series") or {}).items():
+        if not sources.managed(show):
+            continue
+        serie = series_by_tvdb.get(tvdb)
+        if show.get("broadcast") and serie is not None:
+            eps = plan_rows.get(str(serie["id"]), [])
+            plans.append((serie, eps, sonarr_sync.broadcast_dates(show, eps)))
+            release_plans[tvdb] = sonarr_sync.ReleasePlan(show, eps, coordinator=coord)
+        elif _show_release_gap(show) and serie is not None:
+            eps = plan_rows.get(str(serie["id"]), [])
+            release_plans[tvdb] = sonarr_sync.ReleasePlan(show, eps, coordinator=coord)
+        else:
+            release_plans[tvdb] = sonarr_sync.ReleasePlan(show, [], coordinator=coord)
+    return plans, release_plans
+
+
+def _local_schedule_items(
+    snapshot: dict,
+    cache: episode_cache.Episodes,
+    target: sonarr.SonarrTarget,
+    config: dict,
+    now: datetime,
+    runs: dict,
+    coord: JobCoordinator,
+) -> list[dict] | None:
+    window_start = now - timedelta(days=coord.auto_days() + 1)
+    shows = config.get("series") or {}
+    series_by_sid: dict[str, dict] = {}
+    series_by_tvdb: dict[int, dict] = {}
+    candidate_sids: set[str] = set()
+    plan_sids: set[str] = set()
+    coverage = snapshot.get("coverage", {})
+    for s in snapshot["series"]:
+        if s.get("id") is None:
+            continue
+        sid = str(s["id"])
+        series_by_sid[sid] = s
+        if s.get("tvdbId") is not None:
+            series_by_tvdb[s["tvdbId"]] = s
+        show = shows.get(s.get("tvdbId"))
+        if not show or not sources.managed(show) or not show.get("since") or s.get("monitored") is False:
+            continue
+        if _release_inventory_complete({"episodeCoverage": coverage.get(sid)}, show):
+            continue
+        candidate_sids.add(sid)
+        if show.get("broadcast") or _show_release_gap(show):
+            plan_sids.add(sid)
+
+    loaded = _local_episode_source(snapshot, cache, target, candidate_sids, plan_sids, window_start, now)
+    if loaded is None:
+        return None
+    candidate_rows, plan_rows = loaded
+    plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord)
+    dated = sonarr_sync.broadcast_dated(plans)
+    start_utc = window_start.astimezone(timezone.utc)
+    end_utc = now.astimezone(timezone.utc)
+    non_broadcast: list[dict] = []
+    for sid in candidate_sids:
+        serie = series_by_sid[sid]
+        for ep in candidate_rows.get(sid, ()):
+            if ep["id"] in dated or ep.get("hasFile") or ep.get("monitored") is False:
+                continue
+            air_str = ep.get("airDateUtc")
+            if not air_str:
+                continue
+            air_dt = sonarr_sync.parse_time(air_str).astimezone(timezone.utc)
+            if start_utc <= air_dt <= end_utc:
+                non_broadcast.append({**ep, "series": serie, "seriesId": ep.get("seriesId") or serie["id"]})
+    non_broadcast.sort(key=lambda e: e.get("airDateUtc") or "")
+    broadcast_eps = [
+        {**ep, "seriesId": ep.get("seriesId") or ep["series"]["id"]}
+        for ep in sonarr_sync.broadcast_episodes(config, window_start, now, plans)
+        if not ep.get("hasFile") and ep.get("monitored", True) and ep["series"].get("monitored", True)
+    ]
+    out = []
+    for ep in non_broadcast + broadcast_eps:
+        tvdb = ep["series"]["tvdbId"]
+        show = shows.get(tvdb) or {}
+        plan = release_plans.get(tvdb)
+        if sonarr_sync.wanted_automatically(show, ep, now, coordinator=coord, plan=plan) and (
+            d := describe_episode(ep, config, now, runs=runs, plan=plan)
+        ):
+            out.append(d)
+    return out
+
+
+def _local_calendar_items(
+    snapshot: dict,
+    cache: episode_cache.Episodes,
+    target: sonarr.SonarrTarget,
+    config: dict,
+    start: datetime,
+    end: datetime,
+    now: datetime,
+    runs: dict,
+    coord: JobCoordinator,
+) -> list[dict] | None:
+    shows = config.get("series") or {}
+    series_by_sid: dict[str, dict] = {}
+    series_by_tvdb: dict[int, dict] = {}
+    candidate_sids: set[str] = set()
+    plan_sids: set[str] = set()
+    broadcast_tvdbs: set[int] = set()
+    for s in snapshot["series"]:
+        if s.get("id") is None:
+            continue
+        sid = str(s["id"])
+        tvdb = s.get("tvdbId")
+        series_by_sid[sid] = s
+        if tvdb is not None:
+            series_by_tvdb[tvdb] = s
+        show = shows.get(tvdb)
+        if show and sources.managed(show) and (show.get("broadcast") or _show_release_gap(show)):
+            plan_sids.add(sid)
+            if show.get("broadcast") and tvdb is not None:
+                broadcast_tvdbs.add(tvdb)
+        if s.get("monitored") is not False and tvdb not in broadcast_tvdbs:
+            candidate_sids.add(sid)
+
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    loaded = _local_episode_source(snapshot, cache, target, candidate_sids, plan_sids, start_utc, end_utc)
+    if loaded is None:
+        return None
+    candidate_rows, plan_rows = loaded
+    plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord)
+    own = {serie["tvdbId"] for serie, _, _ in plans}
+    episodes: list[dict] = []
+    for sid in candidate_sids:
+        serie = series_by_sid[sid]
+        if serie.get("tvdbId") in own:
+            continue
+        for ep in candidate_rows.get(sid, ()):
+            if ep.get("monitored") is False:
+                continue
+            air_str = ep.get("airDateUtc")
+            if not air_str:
+                continue
+            air_dt = sonarr_sync.parse_time(air_str).astimezone(timezone.utc)
+            if start_utc <= air_dt < end_utc:
+                episodes.append({**ep, "series": serie, "seriesId": ep.get("seriesId") or serie["id"]})
+    episodes.extend(
+        {**ep, "seriesId": ep.get("seriesId") or ep["series"]["id"]}
+        for ep in sonarr_sync.broadcast_episodes(config, start, end, plans)
+    )
+    out = []
+    for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or ""):
+        tvdb = ep["series"]["tvdbId"]
+        if d := describe_episode(ep, config, now, all_series=True, runs=runs, plan=release_plans.get(tvdb)):
+            out.append(d)
+    return out
+
+
+async def schedule(request):
     """When the next sync runs, and the late episodes it will retry."""
-    config = series_by_id(await asyncio.to_thread(_read_config_readonly))
+    coord = _coordinator(request)
+    config = series_by_id(await asyncio.to_thread(on_coordinator, coord, _read_config_readonly))
     now = datetime.now(timezone.utc)
+    runs = await asyncio.to_thread(latest_runs)
+    app = getattr(request, "app", None)
+    shelves = app.get(catalogue.SHELVES) if isinstance(app, Mapping) else None
+    cache = app.get(episode_cache.CACHE) if isinstance(app, Mapping) else None
+    if shelves and cache and (shelf := shelves.get("tv")):
+        target = coord.sonarr_target()
+        snapshot = await shelf.read(cached_only=True)
+        if target.url and snapshot and "versions" in snapshot:
+            local_missing = await asyncio.to_thread(
+                on_coordinator, coord, _local_schedule_items, snapshot, cache, target, config, now, runs, coord
+            )
+            if coord.sonarr_target().connection_key != target.connection_key:
+                raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
+            if local_missing is not None:
+                return web.json_response({"nextSync": next_sync(now).isoformat(), "missing": local_missing})
 
     def wanted():
         plans = sonarr_sync.broadcast_plans(config)
         dated = sonarr_sync.broadcast_dated(plans)  # dated by its own schedule: Sonarr's date set aside
         return [ep for ep in sonarr_sync.missing_episodes() if ep["id"] not in dated] + [
             ep
-            for ep in sonarr_sync.broadcast_episodes(
-                config, now - timedelta(days=sonarr_sync.AUTO_DAYS + 1), now, plans
-            )
+            for ep in sonarr_sync.broadcast_episodes(config, now - timedelta(days=coord.auto_days() + 1), now, plans)
             if not ep.get("hasFile") and ep.get("monitored", True) and ep["series"].get("monitored", True)
         ]
 
     try:
-        missing = await asyncio.to_thread(wanted)
+        missing = await asyncio.to_thread(on_coordinator, coord, wanted)
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
-    runs = await asyncio.to_thread(latest_runs)
     return web.json_response(
         {
             "nextSync": next_sync(now).isoformat(),
             "missing": await asyncio.to_thread(
+                on_coordinator,
+                coord,
                 lambda: [  # each looks for its folder on the downloads mount
                     d
                     for ep in missing
                     if sonarr_sync.wanted_automatically(config["series"].get(ep["series"]["tvdbId"]) or {}, ep, now)
                     and (d := describe_episode(ep, config, now, runs=runs))
-                ]
+                ],
             ),
         }
     )
@@ -8904,15 +9164,44 @@ async def calendar(request):
         days = min(max(int(request.query.get("days", "14")), 1), 62)
     except ValueError:
         raise web.HTTPBadRequest(text="start must be a YYYY-MM-DD date and days a number")
-    start = datetime.combine(first, datetime.min.time(), sonarr_sync.LOCAL)
-    config = series_by_id(await asyncio.to_thread(_read_config_readonly))
+    coord = _coordinator(request)
+    local_tz = coord.local_timezone()
+    start = datetime.combine(first, datetime.min.time(), local_tz)
+    end = datetime.combine(first + timedelta(days=days), datetime.min.time(), local_tz)
+    config = series_by_id(await asyncio.to_thread(on_coordinator, coord, _read_config_readonly))
     now = datetime.now(timezone.utc)
+    runs = await asyncio.to_thread(latest_runs)
+    app = getattr(request, "app", None)
+    shelves = app.get(catalogue.SHELVES) if isinstance(app, Mapping) else None
+    cache = app.get(episode_cache.CACHE) if isinstance(app, Mapping) else None
+    if shelves and cache and (shelf := shelves.get("tv")):
+        target = coord.sonarr_target()
+        snapshot = await shelf.read(cached_only=True)
+        if target.url and snapshot and "versions" in snapshot:
+            local_items = await asyncio.to_thread(
+                on_coordinator,
+                coord,
+                _local_calendar_items,
+                snapshot,
+                cache,
+                target,
+                config,
+                start,
+                end,
+                now,
+                runs,
+                coord,
+            )
+            if coord.sonarr_target().connection_key != target.connection_key:
+                raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
+            if local_items is not None:
+                return web.json_response(local_items)
+
     try:
-        plans = await asyncio.to_thread(sonarr_sync.broadcast_plans, config)
+        plans = await asyncio.to_thread(on_coordinator, coord, sonarr_sync.broadcast_plans, config)
         # a series with its own schedule shows that one only: its episodes before it are not in the Schedule (the
         # sync still gets them by Sonarr's dates, a release time included)
         own = {serie["tvdbId"] for serie, _, _ in plans}
-        coord = _coordinator(request)
         cal_target = sonarr_sync.sonarr_target(coordinator=coord)
         episodes = [
             ep
@@ -8920,29 +9209,32 @@ async def calendar(request):
                 lambda: sonarr_sync._sonarr_client(coord).calendar(
                     cal_target,
                     start=start,
-                    end=start + timedelta(days=days),
+                    end=end,
                     include_subresources="series",
                 )
             )
             if (ep.get("series") or {}).get("tvdbId") not in own
         ]
         episodes += await asyncio.to_thread(
+            on_coordinator,
+            coord,
             sonarr_sync.broadcast_episodes,
             config,
             start,
-            start + timedelta(days=days),
+            end,
             plans,
         )
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
-    runs = await asyncio.to_thread(latest_runs)
     return web.json_response(
         await asyncio.to_thread(
+            on_coordinator,
+            coord,
             lambda: [  # each looks for its folder on the downloads mount
                 d
                 for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or "")
                 if (d := describe_episode(ep, config, now, all_series=True, runs=runs))
-            ]
+            ],
         )
     )
 
@@ -9611,22 +9903,27 @@ async def sonarr_webhook(request):
 
 def _episode_rows(client, target, series_id):
     eps = client.episodes(target, series_id=series_id, include_subresources=["episodeFile", "images"])
+    default_series_id = int(series_id) if str(series_id).isdecimal() else None
     return [
         {
             **{
                 k: e.get(k)
                 for k in (
                     "id",
+                    "seriesId",
                     "seasonNumber",
                     "episodeNumber",
                     "title",
+                    "airDate",
                     "airDateUtc",
                     "hasFile",
                     "episodeFileId",
                     "monitored",
                     "runtime",
+                    "finaleType",
                 )
             },
+            **({"seriesId": default_series_id} if e.get("seriesId") is None and default_series_id is not None else {}),
             "still": next(
                 (i.get("remoteUrl") for i in e.get("images") or [] if i.get("coverType") == "screenshot"),
                 None,

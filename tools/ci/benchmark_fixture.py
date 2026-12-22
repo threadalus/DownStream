@@ -398,10 +398,12 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
                 for key, payload in db.execute("SELECT key, payload_json FROM cache_entries WHERE store = ?", (store,))
             }
 
+        from downstream.web import episode_cache
+
         shelves = entries("catalogue.v1")
         networks = entries("tmdb_networks")
-        episodes = entries("episodes.v1")
-        versions = entries("episode_versions.v1")
+        episodes = entries(episode_cache.ROWS)
+        versions = entries(episode_cache.INDEX)
         runs = {key: json.loads(payload) for key, payload in db.execute("SELECT id, payload_json FROM runs")}
         items = [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM inbox_items ORDER BY seq DESC")]
         read_at = db.execute("SELECT read_at FROM inbox_meta WHERE id = 1").fetchone()[0]
