@@ -1358,6 +1358,15 @@ class JobCoordinator:
                 worker = current
             if worker is not None:
                 self._worker_exited(batch, worker)
+                if batch in self.paused_jobs or self.pause_all_active:
+                    if retained_card := worker.pop("resume_card", None):
+                        retained_card["paused"] = True
+                        retained_card.pop("stop_pending", None)
+                        if self.pause_all_active:
+                            retained_card["pause_all"] = True
+                        else:
+                            retained_card.pop("pause_all", None)
+                        self.waiting[retained_card["id"]] = retained_card
             workers = [item for item in self.batch_jobs.pop(batch, []) if item is not worker]
             if workers:
                 self.batch_jobs[batch] = workers
@@ -1415,6 +1424,16 @@ class JobCoordinator:
                 if self.resume_worker(batch, worker):
                     return False
                 self._worker_exited(batch, worker)
+            restore_card = bool(batch and (batch in self.paused_jobs or self.pause_all_active))
+            retained_card = worker.pop("resume_card", None) if restore_card else None
+            if retained_card is not None:
+                retained_card["paused"] = True
+                retained_card.pop("stop_pending", None)
+                if self.pause_all_active:
+                    retained_card["pause_all"] = True
+                else:
+                    retained_card.pop("pause_all", None)
+                self.waiting[retained_card["id"]] = retained_card
             for key in worker.get("stubs") or ():
                 self.waiting.pop(key, None)
                 self.unqueued.discard((batch, key))
@@ -1445,9 +1464,12 @@ class JobCoordinator:
         return True
 
     def resume_worker(self, batch: str, worker: dict[str, Any]) -> bool:
+        if batch in self.paused_jobs or self.pause_all_active:
+            return False
         control = self.controls[batch]
         if worker.pop("resume", None) != control.generation:
             return False
+        worker.pop("resume_card", None)
         worker["generation"] = self._advance_worker_generation(batch)
         worker["closed"] = False
         return True
@@ -1644,6 +1666,10 @@ class JobCoordinator:
                 continue
             if not held and card.get("stop_pending"):
                 self.waiting.pop(card["id"])
+                for worker in self.batch_jobs.get(batch, ()):
+                    if worker.get("closed") and "resume" in worker:
+                        worker["resume_card"] = card
+                        break
                 continue
             card["paused"] = held
             if held and self.pause_all_active:
