@@ -1109,8 +1109,10 @@ def _has_release(show: dict) -> bool:
 
 
 def _episode_coverage(series: dict) -> str | None:
-    if series.get("nextAiring") or not _has_no_missing_episodes(series):
+    if not _has_no_missing_episodes(series):
         return None
+    if series.get("nextAiring"):
+        return "upcoming"
     stats = series["statistics"]
     total = stats.get("totalEpisodeCount")
     return "all" if isinstance(total, int) and total <= stats["episodeFileCount"] else "aired"
@@ -1389,6 +1391,23 @@ def _service_names(entries):
     return {**names, **{ds.tag: ds.name for ds in displays}}
 
 
+def _missing_candidates(snapshot, shows):
+    eligible = {}
+    for series in snapshot["series"]:
+        show = shows.get(series["tvdbId"])
+        if not show or not sources.managed(show) or series.get("monitored") is False:
+            continue
+        sid = str(series["id"])
+        coverage = snapshot.get("coverage", {}).get(sid)
+        if _has_release(show):
+            if _release_inventory_complete({"episodeCoverage": coverage}, show):
+                continue
+        elif coverage:
+            continue
+        eligible[sid] = series
+    return eligible
+
+
 def _tv_catalogue(coord):
     with sonarr_sync.on_coordinator(coord):
         series = sonarr_series()
@@ -1406,16 +1425,20 @@ def _tv_catalogue(coord):
             for row in series
         ]
         versions = {}
+        coverage = {}
         for row in rows:
-            row.pop("episodeCoverage", None)
             if row.get("id") is not None:
+                coverage[str(row["id"])] = row.pop("episodeCoverage", None)
                 versions[str(row["id"])] = row.pop("episodeVersion", None)
-        return {
+        snapshot = {
             "series": rows,
             "art": art,
             "versions": versions,
+            "coverage": coverage,
             **schedule,
         }
+        snapshot["priority"] = list(_missing_candidates(snapshot, config.get("series") or {}))
+        return snapshot
 
 
 def _movie_catalogue(coord):
@@ -1476,9 +1499,13 @@ def _catalogue_context(coord):
             if "versions" not in data:
                 return
             target = coord.sonarr_target()
-            cache.publish(
-                {cache.key(target, sid): (target, sid, revision) for sid, revision in data["versions"].items()}
-            )
+            library = {cache.key(target, sid): (target, sid, revision) for sid, revision in data["versions"].items()}
+            priority_ids = data.get("priority")
+            if priority_ids is None:
+                shows = series_by_id(_read_config_readonly(coord)).get("series") or {}
+                priority_ids = _missing_candidates(data, shows)
+            priority = {cache.key(target, sid) for sid in priority_ids}
+            cache.publish(library, priority=priority)
 
         shelves["tv"].on_refresh = update_episodes
         app[catalogue.SHELVES] = shelves
@@ -3074,6 +3101,7 @@ async def monitor_title(request):
     shelves = request.app.get(catalogue.SHELVES)
     shelf = shelves["movies" if movie else "tv"] if shelves else None
     source = shelf.source() if shelf else ""
+    target = None if movie else coord.sonarr_target()
 
     def update_movie():
         url, key = movies.connected_radarr(coord)
@@ -3088,7 +3116,6 @@ async def monitor_title(request):
         return radarr.monitor_movie(url, key, row, desired)
 
     def update_tv():
-        target = coord.sonarr_target()
         client = sonarr_sync._sonarr_client(coord)
         series = client.series(target, identity)
         if series.get("id") != identity or series.get("tvdbId") != external:
@@ -3113,7 +3140,7 @@ async def monitor_title(request):
             result = await _movie_call(update_movie) if movie else await asyncio.to_thread(update_tv)
         except web.HTTPConflict:
             if episode and (cache := request.app.get(episode_cache.CACHE)):
-                await cache.read(coord.sonarr_target(), identity, refresh=True)
+                await cache.read(target, identity, refresh=True)
             elif shelf and shelf.current and shelf.source() == source:
                 await shelf.read(refresh=True)
             raise
@@ -3124,9 +3151,14 @@ async def monitor_title(request):
         ):
             raise web.HTTPBadGateway(text="Monitoring change was not confirmed. Reload and try again.")
         if episode and (cache := request.app.get(episode_cache.CACHE)):
-            await cache.read(coord.sonarr_target(), identity, refresh=True)
+            await cache.read(target, identity, refresh=True)
+            if shelf:
+                await shelf.set_monitored(source, identity)
         elif shelf and not episode:
-            await shelf.set_monitored(source, identity, desired)
+            if not movie and desired and (cache := request.app.get(episode_cache.CACHE)):
+                await cache.invalidate(target, identity)
+            revision = None if movie else episode_cache.version({**result, "tvdbId": external})
+            await shelf.set_monitored(source, identity, desired, episode_version=revision)
     except sonarr.SONARR_ERRORS as exc:
         raise web.HTTPBadGateway(text="Could not refresh monitoring. Reload and try again.") from exc
     return web.json_response({"monitored": desired})
@@ -9601,7 +9633,7 @@ def _episode_rows(client, target, series_id):
             ),
             "file": file_summary(e["episodeFile"]) if e.get("hasFile") and e.get("episodeFile") else None,
         }
-        for e in sorted(eps, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
+        for e in eps
     ]
 
 
@@ -9644,6 +9676,7 @@ async def episodes(request):
             eps = await asyncio.to_thread(_episode_rows, client, target, series_id)
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
+    eps = sorted(eps, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
     combined = {}
     config = series_by_id(await asyncio.to_thread(read_config, coord))
     timed = {t: s for t, s in (config.get("series") or {}).items() if _has_release(s)}
@@ -13978,16 +14011,50 @@ async def _download(request):
     return response
 
 
+def _still_missing(coord, ids):
+    with sonarr_sync.on_coordinator(coord):
+        target = coord.sonarr_target()
+        try:
+            episodes = sonarr_sync.chosen_episodes(ids)
+        except sonarr.SONARR_ERRORS as error:
+            raise web.HTTPBadGateway(text=sonarr_failure(error)) from error
+        if coord.sonarr_target().connection_key != target.connection_key:
+            raise web.HTTPConflict(text="Sonarr connection changed. Reload Catch-Up and try again.")
+        shows = series_by_id(_read_config_readonly(coord)).get("series") or {}
+        eligible = {
+            ep["id"]
+            for ep in episodes
+            if not ep.get("hasFile")
+            and ep.get("monitored", True)
+            and ep["series"].get("monitored", True)
+            and sources.managed(shows.get(ep["series"]["tvdbId"]))
+            and ep["seasonNumber"] > 0
+            and not sonarr_sync.episode_folder(ep).exists()
+        }
+        return [i for i in ids if i in eligible]
+
+
+def _selected_episode_ids(body):
+    ids = body.get("episodeIds")
+    if not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids):
+        raise web.HTTPBadRequest(text="Pick at least one episode")
+    return list(dict.fromkeys(ids))
+
+
+async def check_missing(request):
+    body = await json_object(request)
+    _reject_sonarr_selector(body)
+    valid = await asyncio.to_thread(_still_missing, _coordinator(request), _selected_episode_ids(body))
+    return web.json_response({"episodeIds": valid})
+
+
 async def _submit_download(coord: JobCoordinator, body: dict):
     _reject_sonarr_selector(body)
     if DIRECT_ONLY_KEYS.intersection(body) and SONARR_KEYS.intersection(body):
         raise web.HTTPBadRequest(text="Choose a direct or a Sonarr download")
     if not SONARR_KEYS.intersection(body) and (DIRECT_KEYS.intersection(body) or body.get("retry") is True):
         return await direct_download(body, coordinator=coord)
-    ids = body.get("episodeIds")
-    if not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids):
-        raise web.HTTPBadRequest(text="Pick at least one episode")
-    ids = list(dict.fromkeys(ids))
+    ids = _selected_episode_ids(body)
     raw_numbering = body.get("numbering")
     if raw_numbering is not None and (
         not isinstance(raw_numbering, dict)
@@ -14098,6 +14165,11 @@ async def _submit_download(coord: JobCoordinator, body: dict):
 
     def check_new_job() -> None:
         with sonarr_sync.on_coordinator(coord):
+            if body.get("catchup") is True and _still_missing(coord, ids) != ids:
+                raise web.HTTPConflict(
+                    text="The selection changed in Sonarr. Review the missing episodes again.",
+                    headers={"X-Admission-Code": "selection_changed"},
+                )
             if retry_groups is not None and cdm_refusal is _CDM_REFUSAL_IMPL:
                 for g_ids, _, _, _, _, g_svc in retry_groups:
                     if why := cdm_refusal(g_ids, target_service=g_svc):
@@ -14342,9 +14414,6 @@ def rollback_activity_retry(
             active.paused_jobs.discard(restored.id)
 
 
-MISSING_SERIES_TTL = 15.0  # statistics fresh enough to skip episode fetches for complete series
-
-
 def _has_no_missing_episodes(series: dict) -> bool:
     """True only when fresh Sonarr statistics prove zero monitored aired non-special episodes lack a file."""
     stats = series.get("statistics")
@@ -14365,42 +14434,26 @@ def _has_no_missing_episodes(series: dict) -> bool:
     return True
 
 
-def missing_of_managed(
-    days: int | None,
-    now: datetime | None = None,
-    *,
-    coordinator: JobCoordinator | None = None,
-) -> list[dict]:
-    """The episodes DownStream could catch up on: monitored, released, without a file, of the series it downloads (not
-    Sonarr's whole wanted list: other series there are for other download clients), none already waiting in the
-    downloads folder; aired within `days` when given. Oldest first."""
-    coord = sonarr_sync.current_coordinator(coordinator)
-    config = sonarr_sync.read_file(coord) if coordinator is not None else sonarr_sync.read_file()
+def missing_of_managed(snapshot, cache, target, days: int | None, now: datetime | None = None) -> dict:
+    """List released episodes DownStream can catch up on, oldest first."""
     now = now or datetime.now(timezone.utc)
-    managed = {k: v for k, v in (series_by_id(config).get("series") or {}).items() if sources.managed(v)}
-    client = sonarr_sync._sonarr_client(coord)
-    target = sonarr_sync.sonarr_target(coordinator=coord)
+    shows = series_by_id(_read_config_readonly()).get("series") or {}
+    eligible = _missing_candidates(snapshot, shows)
+    cached = cache.cached(target, {sid: snapshot["versions"].get(sid) for sid in eligible})
+    incomplete = len(cached) != len(eligible)
     out = []
-    for tvdb, series in client.series_by_tvdb(target, set(managed), max_age=MISSING_SERIES_TTL).items():
-        if tvdb not in managed or not series.get("monitored", True):
-            continue
-        show = managed[tvdb]
+    for sid, (eps, current) in cached.items():
+        incomplete |= not current
+        series = eligible[sid]
+        tvdb = series["tvdbId"]
+        show = shows[tvdb]
         if _has_release(show):
-            if _release_inventory_complete(series, show):
-                continue
-            eps = sonarr_sync.series_episodes(
-                series["id"], target=target, coordinator=coord, revision=episode_cache.version(series)
-            )
-            eps = on_coordinator(coord, _episode_releases, show, eps) or eps
-        elif _has_no_missing_episodes(series):
-            continue
-        else:
-            eps = client.episodes(target, series_id=series["id"])
+            eps = _episode_releases(show, eps) or eps
         for ep in eps:
             aired = ep.get("airDateUtc") and sonarr_sync.parse_time(ep["airDateUtc"])
             released = sonarr_sync.parse_time(ep["release"]) if ep.get("release") else aired
             if (
-                not ep.get("monitored", True)
+                ep.get("monitored") is False
                 or ep.get("hasFile")
                 or ep.get("seasonNumber", 0) < 1
                 or not released
@@ -14419,7 +14472,8 @@ def missing_of_managed(
                     "title": ep.get("title"),
                 }
             )
-    return sorted(out, key=lambda e: (e["aired"], e["series"]))
+    out.sort(key=lambda e: (e["aired"], e["series"]))
+    return {"items": out, "incomplete": incomplete}
 
 
 # Upgrades: the files of the series with a quality ladder that are not on its first step, checked against the
@@ -15984,13 +16038,18 @@ async def missing(request):
         raise web.HTTPBadRequest(text="days is a number of days")
     coord = _coordinator(request)
     _reject_sonarr_selector(request.query)
-    try:
-        days_arg = int(days) if days else None
-        with sonarr_sync.on_coordinator(coord):
-            items = await asyncio.to_thread(lambda: missing_of_managed(days_arg))
-    except sonarr.SONARR_ERRORS as e:
-        raise web.HTTPBadGateway(text=sonarr_failure(e))
-    return web.json_response({"items": items})
+    target = coord.sonarr_target()
+    snapshot = await request.app[catalogue.SHELVES]["tv"].read(cached_only=True)
+    if not target.url or not snapshot or "versions" not in snapshot:
+        return web.json_response({"items": [], "incomplete": bool(coord.sonarr_target().url)})
+    with sonarr_sync.on_coordinator(coord):
+        result = await asyncio.to_thread(
+            missing_of_managed, snapshot, request.app[episode_cache.CACHE], target, int(days) if days else None
+        )
+    current = coord.sonarr_target()
+    if current.connection_key != target.connection_key:
+        return web.json_response({"items": [], "incomplete": bool(current.url)})
+    return web.json_response(result)
 
 
 RUN_ID = re.compile(r"\d{8}-\d{6}-\d{6}-(?:\d+-S\d+E\d+|direct-[a-f0-9]{32})")
@@ -18813,6 +18872,7 @@ UI_ROUTES = [
     web.get(r"/api/series/{series_id:\d+}", series_fresh),
     web.post("/api/ui/download", download),
     web.get("/api/missing", missing),
+    web.post("/api/missing/check", check_missing),
     web.get("/api/upgrades", upgrades),
     web.get("/api/languages", languages),
     web.post(r"/api/series/{tvdb:\d{1,9}}/language", series_language),

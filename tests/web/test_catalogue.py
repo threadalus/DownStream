@@ -692,3 +692,21 @@ async def test_cached_only_read_does_not_wait_on_locked_cold_refresh(db, tmp_pat
     finally:
         release.set()
     assert await refreshing == {"art": {}, "movies": [{"tmdbId": 603}]}
+
+
+@pytest.mark.parametrize("monitored", [True, False])
+async def test_episode_only_monitor_edit_preserves_series_monitored_flag(db, tmp_path, monitored):
+    data = {
+        "art": {},
+        "series": [{"id": 1, "monitored": monitored}],
+        "versions": {"1": "1:v1"},
+        "coverage": {"1": True},
+        "priority": [],
+    }
+    shelf = catalogue.Shelf(db, "tv", lambda: "one", lambda: data, artwork.Artwork(tmp_path))
+    await shelf.read()
+    await shelf.set_monitored("one", 1)
+    snapshot = shelf.current["data"]
+    assert snapshot["series"][0]["monitored"] is monitored
+    assert snapshot["coverage"]["1"] is None
+    assert snapshot["priority"] == (["1"] if monitored else [])

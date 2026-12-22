@@ -41,7 +41,7 @@ def opened(downstream, tmp_path, page: Page, hash: str, config: dict | None = No
     server.log_in(page)
     page.goto(f"{server.url}/{hash}")
     if expand and hash == "#/downloads/catchup":
-        page.locator("[data-expand], .empty").first.wait_for()
+        expect(page.locator("[data-expand]")).to_have_count(1 if config else 2, timeout=8_000)
         while page.locator('[data-expand][aria-expanded="false"]').count():
             page.locator('[data-expand][aria-expanded="false"]').first.click()
     return server
@@ -85,6 +85,77 @@ def test_catch_up_filters_by_days_and_says_when_nothing_is_missing(downstream, t
     expect(screen.get_by_role("heading", name="Caught Up")).to_be_visible()
     expect(screen.get_by_label("Aired", exact=True)).to_have_value("")
     expect(screen.get_by_label("Aired", exact=True)).to_be_focused()  # where the design puts it, not lost on the page
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_home_marks_partial_missing_counts_as_checking(downstream, tmp_path, screen, count):
+    answer(screen, "missing", {"items": [{}] * count, "incomplete": True})
+    opened(downstream, tmp_path, screen, "#/", configured(tmp_path))
+    card = screen.get_by_role("region", name="Status summary").get_by_role("link", name=re.compile("Catch-up"))
+    expect(card.locator("small")).to_have_text("checking")
+    expect(card.locator("b")).to_have_text(str(count) if count else "—")
+    answer(screen, "missing", {"items": [], "incomplete": False})
+    expect(card.locator("small")).to_have_text("missing", timeout=5_000)
+    expect(card.locator("b")).to_have_text("0")
+
+
+def test_catch_up_does_not_call_an_incomplete_snapshot_caught_up(downstream, tmp_path, screen):
+    answer(screen, "missing", {"items": [], "incomplete": True})
+    opened(downstream, tmp_path, screen, "#/downloads/catchup", configured(tmp_path), expand=False)
+
+    expect(screen.get_by_role("heading", name="Still Checking")).to_be_visible()
+    expect(
+        on_screen(screen, "DownStream is still checking episodes from Sonarr. This list will update automatically.")
+    ).to_be_visible()
+    expect(screen.get_by_role("heading", name="Caught Up")).to_have_count(0)
+    expect(screen.get_by_role("heading", name="Nothing Missing")).to_have_count(0)
+
+
+KNOWN_EPISODE = {
+    "episodeId": 1003,
+    "tvdbId": 900001,
+    "series": "Harbor Lights",
+    "aired": "2026-12-19T07:38:11Z",
+    "sxxeyy": "S01E03",
+    "title": "Episode 3",
+}
+
+
+def test_catch_up_keeps_known_rows_visible_while_snapshot_is_incomplete(downstream, tmp_path, screen):
+    answer(screen, "missing", {"items": [KNOWN_EPISODE], "incomplete": True})
+    opened(downstream, tmp_path, screen, "#/downloads/catchup", configured(tmp_path))
+
+    expect(tick(screen, "Harbor Lights Episode 3")).to_be_visible()
+    expect(
+        on_screen(screen, "DownStream is still checking episodes from Sonarr. This list will update automatically.")
+    ).to_be_visible()
+    expect(screen.get_by_role("heading", name="Still Checking")).to_have_count(0)
+
+
+def test_catch_up_stays_incomplete_when_the_queue_check_finds_an_unfilled_series(downstream, tmp_path, page):
+    answer(page, "missing", {"items": [KNOWN_EPISODE], "incomplete": False})
+    answer(page, "ui/download", {})
+    opened(downstream, tmp_path, page, "#/downloads/catchup", configured(tmp_path))
+    tick(page, "Harbor Lights Episode 3").check()
+    page.locator("[data-get]").click()
+    answer(page, "missing", {"items": [KNOWN_EPISODE], "incomplete": True})
+    page.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 1").click()
+    expect(page.locator("#live")).to_have_text("1 episode queued")
+    expect(page.get_by_role("heading", name="Still Checking")).to_be_visible()
+    expect(page.get_by_role("heading", name="Caught Up")).to_have_count(0)
+
+
+def test_catch_up_skips_an_episode_imported_while_reviewing(downstream, tmp_path, screen):
+    server = opened(downstream, tmp_path, screen, "#/downloads/catchup", configured(tmp_path))
+    screen.get_by_role("button", name="Select eligible").click()
+    screen.get_by_role("button", name="Review 2").click()
+    server.sonarr.files[1003] = 9103
+    answer(screen, "ui/download", QUEUED)
+    with screen.expect_request(re.compile(r"/api/ui/download$")) as asked:
+        screen.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 2").click()
+    assert asked.value.post_data_json == {"episodeIds": [1004], "catchup": True}
+    expect(on_screen(screen, "1 queued · 1 skipped")).to_be_visible()
+    expect(tick(screen, "^Harbor Lights Episode 3")).to_have_count(0)
 
 
 def test_catch_up_shows_a_refusal_and_keeps_the_selection(downstream, tmp_path, screen):
@@ -577,4 +648,4 @@ def test_catch_up_reviews_without_a_profile_and_excludes_a_new_live_job(downstre
     expect(review).to_contain_text("already queued")
     review.get_by_role("button", name="Queue 1").click()
     expect(on_screen(screen, "1 queued · 1 skipped")).to_be_visible()
-    assert asked == [{"episodeIds": [1004]}]
+    assert asked == [{"episodeIds": [1004], "catchup": True}]

@@ -139,7 +139,8 @@ class Shelf:
                 self.wake.set()
             return data
 
-    async def set_monitored(self, source, identity, monitored):
+    async def set_monitored(self, source, identity, monitored=None, *, episode_version=None):
+        """An episode edit clears coverage but leaves its series' monitoring flag alone."""
         async with self.lock:
             if source != self.source():
                 raise web.HTTPConflict(text="Library connection changed. Reload the page.")
@@ -147,9 +148,19 @@ class Shelf:
                 self.wake.set()
                 return
             key = "movies" if self.name == "movies" else "series"
-            data = self.current["data"]
-            rows = [{**row, "monitored": monitored} if row["id"] == identity else row for row in data[key]]
-            record = {"source": source, "data": {**data, key: rows}}
+            data = self.current["data"].copy()
+            if monitored is not None:
+                data[key] = [{**row, "monitored": monitored} if row["id"] == identity else row for row in data[key]]
+            sid = str(identity)
+            if sid in data.get("versions", {}):
+                if episode_version:
+                    data["versions"] = {**data["versions"], sid: episode_version}
+                data["coverage"] = {**data.get("coverage", {}), sid: None}
+                if "priority" in data:
+                    data["priority"] = [item for item in data["priority"] if item != sid]
+                    if any(row["id"] == identity and row.get("monitored") is not False for row in data[key]):
+                        data["priority"].append(sid)
+            record = {"source": source, "data": data}
             try:
                 await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)
                 self._pending_save = False
@@ -158,6 +169,7 @@ class Shelf:
                 self._pending_save = True
                 self.wake.set()
             await self._publish(record)
+            self._notify_refresh(data)
 
     async def import_marker(self):
         if not self.marker:
