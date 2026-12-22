@@ -711,7 +711,7 @@ def public_config(config: Mapping) -> dict:
         for key, show in entries_by_id(config["series"]).items()
     }
     movies = {
-        key: {**film, **{level: masked_options(film.get(level)) for level in OPTION_LEVELS if level in film}}
+        str(key): {**film, **{level: masked_options(film.get(level)) for level in OPTION_LEVELS if level in film}}
         if isinstance(film, dict)
         else film
         for key, film in entries_by_id(config.get("movies") or {}).items()
@@ -852,8 +852,7 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
     return edited
 
 
-def _updated_entries(entries: dict, changes: dict) -> dict:
-    """Replace or remove all spellings of each edited ID, keeping every other key as written."""
+def _replace_edited_ids(entries: dict, changes: dict) -> dict:
     kept = {key: value for key, value in entries.items() if entry_id(key) not in changes}
     kept.update({key: value for key, value in changes.items() if value is not None})
     return kept
@@ -1911,7 +1910,7 @@ async def save_config(request):
             to_write = config
             if previous is not original:
                 changes = {key: config["series"].get(key) for key in edited}
-                to_write = {**config, "series": _updated_entries(original["series"], changes)}
+                to_write = {**config, "series": _replace_edited_ids(original["series"], changes)}
             write_config(to_write)
             with sonarr_sync.held_lock:  # a release held for its episode order: a save may have fixed its numbering
                 sonarr_sync.held_bursts.clear()
@@ -1954,7 +1953,7 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             for key, film in entries_by_id(films).items()
             if isinstance(film, dict) and film.get("ladder") == old
         }
-        films = _updated_entries(films, changes)
+        films = _replace_edited_ids(films, changes)
     settings = check_settings(body.get("settings") or {}, previous["settings"])
     series = {}
     for key, show in (body.get("series") or {}).items():
@@ -3133,7 +3132,7 @@ async def save_movie(request):
             if isinstance(current, dict):
                 kept.update(current)
             entry = {**{k: v for k, v in kept.items() if k not in movies.SETUP}, **setup}
-            config["movies"] = _updated_entries(films, {tmdb: entry or None})
+            config["movies"] = _replace_edited_ids(films, {tmdb: entry or None})
             write_config(config)
             return setup
 
@@ -11412,7 +11411,7 @@ def release_learned(tvdb: int, at: str, day: int, zone: str = "") -> bool:
         show = {**show, "release_time": at}
         if day:
             show["release_day"] = day
-        config["series"] = _updated_entries(config["series"], {tvdb: show})
+        config["series"] = _replace_edited_ids(config["series"], {tvdb: show})
         write_config(config)
     return True
 
