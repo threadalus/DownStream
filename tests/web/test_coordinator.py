@@ -2357,17 +2357,22 @@ def test_stop_paused_runs_keeps_batch_owner_registered(tmp_path: Path, owner: st
     assert coord.claim_resume_slot(batch) == ("already_active", None)
 
 
-def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path):
+@pytest.mark.parametrize("current", [True, False], ids=["promote", "keep-current"])
+def test_unregister_direct_worker_promotes_remaining_worker(tmp_path: Path, current: bool):
     from downstream.web.coordinator import AudioPass
 
     coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
     batch = "batch-promote"
     worker = {"kind": "direct", "episodes": [], "stubs": {}, "closed": False}
     audio = AudioPass(lambda: None)
-    coord.register_batch_worker(batch, worker)
-    number = coord.job_order[batch]
+    if current:
+        coord.register_batch_worker(batch, worker)
     with coord.jobs_lock:
         assert coord.register_audio_pass(batch, audio)
+    if not current:
+        coord.register_batch_worker(batch, worker, extra={})
+    number = coord.job_order[batch]
+    with coord.jobs_lock:
         coord.unregister_direct_worker(batch, worker=worker)
     assert coord.running_jobs[batch] is audio.marker
     assert coord.batch_jobs[batch] == [audio.marker]

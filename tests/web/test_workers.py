@@ -1266,6 +1266,10 @@ async def _post_batch_action(web, batch, action):
         "resume-then-stop-before-launch",
         "resume-all-then-stop-before-launch",
         "resume-under-pause-all",
+        "resume-stop-during-shutdown",
+        "stop-before-first-query-returns",
+        "frozen-downloader",
+        "consumed-stop-signal",
     ],
 )
 def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, action):
@@ -1323,7 +1327,9 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             "outcome": None,
         },
     )
-    during_shutdown = action in ("retry-during-shutdown", "resume", "resume-all")
+    during_shutdown = action in ("retry-during-shutdown", "resume", "resume-all", "resume-stop-during-shutdown")
+    querying = action in ("stop-before-first-query-returns", "frozen-downloader")
+    release_query = threading.Event()
     allow_wait = threading.Event()
     finishing = threading.Event()
     permit_exit = threading.Event()
@@ -1355,6 +1361,16 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [episodes[i] for i in ids])
         waiting = threading.Event()
         resume = sync.COORDINATOR.await_job_resume
+        probe = sync.probe_attempt
+
+        def block_query(*args, **kwargs):
+            if threading.current_thread() is not threading.main_thread():
+                waiting.set()
+                assert release_query.wait(12)
+            return probe(*args, **kwargs)
+
+        if querying:
+            monkeypatch.setattr(sync, "probe_attempt", block_query)
 
         def wait(run_id, *args):
             if sync.read_run_card(run_id).get("unconfirmed_job", {}).get("job_id") == attempt:
@@ -1363,6 +1379,12 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             return resume(run_id, *args)
 
         monkeypatch.setattr(sync.COORDINATOR, "await_job_resume", wait)
+        if action == "restart" and allow_wait.is_set():
+            assert web.resume_queue() == 0
+            assert not sync.COORDINATOR.has_worker_or_reservation(batch)
+            assert any(c["batch"] == batch and c["paused"] for c in sync.queued_cards())
+            assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
+            return
         assert web.resume_queue() == len(saved.children)
         assert waiting.wait(5), web.run_cards()
         return web.sync_threads[-1]
@@ -1410,14 +1432,33 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             monkeypatch.setattr(sync.EpisodeRun, "finish_durable", finish)
             allow_wait.set()
 
-        refusal = asyncio.run(post())
+        if action == "frozen-downloader":
+            cancel_attempt = web.cancel_stop_attempt
+
+            def frozen(*args, **kwargs):
+                release_query.wait(8)
+                return cancel_attempt(*args, **kwargs)
+
+            monkeypatch.setattr(web, "cancel_stop_attempt", frozen)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    refusal = pool.submit(asyncio.run, post()).result(timeout=4)
+                finally:
+                    release_query.set()
+        else:
+            refusal = asyncio.run(post())
+        release_query.set()
         assert refusal == (
             502,
             "Downloader did not confirm the download stopped. Try Stop again when Downloader is available.",
         )
         assert sync.COORDINATOR.is_paused(batch)
         assert batch in sync.job_store().pause_state()[1]
-        assert asyncio.run(post()) == refusal
+        if action == "consumed-stop-signal":
+            with coord.slots:
+                coord.stop_waiting.clear()
+        elif not querying:
+            assert asyncio.run(post()) == refusal
         allow_wait.set()
         if during_shutdown:
             assert finishing.wait(5)
@@ -1436,11 +1477,22 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         assert page["batch_progress"][batch] == {"done": 0, "total": len(saved.children)}
         if action == "restart":
             restart()
+        if action == "resume-stop-during-shutdown":
+            assert asyncio.run(post("resume"))[0] == 200
+            second = asyncio.run(post())
+            permit_exit.set()
+            thread.join(5)
+            assert not thread.is_alive()
+            assert any(c["batch"] == batch and c["paused"] for c in sync.queued_cards())
+            assert second == refusal
+            assert coord.is_paused(batch)
+            assert not coord.has_worker_or_reservation(batch)
+            assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
         if action.endswith("-then-stop-before-launch"):
             resume = post(action.removesuffix("-then-stop-before-launch"))
             with _hold_batch_request(monkeypatch, web, "launch_durable_records", resume) as pending:
                 assert not coord.is_paused(batch)
-                assert asyncio.run(post())[0] == 502
+                assert asyncio.run(post()) == refusal
                 assert coord.is_paused(batch)
             assert pending.result()[0] == 200
             for resumed in web.sync_threads:
@@ -1505,6 +1557,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         if action in ("resume", "resume-all"):
             assert live_at_resume == [thread]
     finally:
+        release_query.set()
         allow_wait.set()
         permit_exit.set()
         sync.stop_waiting_runs(list(sync.COORDINATOR.active_runs))
