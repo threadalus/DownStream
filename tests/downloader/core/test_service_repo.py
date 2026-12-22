@@ -2102,7 +2102,7 @@ def test_reload_refuses_when_refresh_moves_an_unpromoted_live_repo(upstream, han
         assert refreshed_dest == dest and "+ROGUE" in changes
         assert failed.value.code == APIErrorCode.CONFLICT
         assert "could not update service repo" in failed.value.message
-        assert "it changed while the reload ran" in failed.value.message
+        assert "it changed while the reload ran. Reload the configuration again." in failed.value.message
         assert service_repo.head(dest) == new
         assert services.MODULES["HANDMADE"] is running
         assert services.ALIASES["HANDMADE"] == ("v1",)
@@ -2221,7 +2221,9 @@ def test_promotion_rolls_back_earlier_repo_when_unpromoted_live_repo_moved(upstr
         assert service_repo.force_sync(dest2, stamp2) is True
         assert service_repo.head(dest2) == new2
 
-        with pytest.raises(service_repo.PromotionError, match="it changed while the reload ran"):
+        with pytest.raises(
+            service_repo.PromotionError, match=r"it changed while the reload ran\. Reload the configuration again\."
+        ):
             staging.promote()
         assert service_repo.head(dest1) == old1
         assert service_repo.head_of(dest1, "refs/remotes/origin/main") == old1_upstream
@@ -2232,4 +2234,94 @@ def test_promotion_rolls_back_earlier_repo_when_unpromoted_live_repo_moved(upstr
         if offline.exists() and not other_repo.exists():
             offline.rename(other_repo)
         staging.cleanup()
+    assert staging_dirs(upstream) == []
+
+
+@pytest.mark.parametrize("case", ["dirty", "fresh"])
+def test_reload_refuses_when_refresh_resets_dirty_pinned_clone_to_same_head(upstream, handmade, monkeypatch, case):
+    from downstream.downloader.core import config as config_module
+    from downstream.downloader.core import services
+    from downstream.downloader.core.engine import EngineError
+    from downstream.downloader.core.remote_protocol import APIErrorCode
+
+    dest = upstream.dest
+    stamp = service_repo.stamp_for(dest)
+    loaded_commit = services.LOADED_COMMITS["HANDMADE"]
+    running = services.MODULES["HANDMADE"]
+    (upstream.repo / "HANDMADE").mkdir()
+    upstream.commit("class HANDMADE:\n    ALIASES = ('v1',)\n", "HANDMADE/__init__.py")
+    handmade.init.unlink()
+    refreshed_init, _ = service_repo.refresh_repo(upstream.spec)
+    assert refreshed_init == dest
+
+    old = service_repo.head(dest)
+    assert old != loaded_commit
+    handmade.init.write_text("class HANDMADE:\n    ALIASES = ('v1', 'dirty')\n")
+    if case == "fresh":
+        service_repo.write_stamp(stamp)
+
+    checked, refreshed = Event(), Event()
+    real_for_accounts = services.CandidateServiceMetadata.for_server_accounts
+
+    def check_then_wait_for_refresh(cls, *args, **kwargs):
+        result = real_for_accounts(*args, **kwargs)
+        checked.set()
+        assert refreshed.wait(timeout=10), "refresh did not finish"
+        return result
+
+    monkeypatch.setattr(
+        services.CandidateServiceMetadata, "for_server_accounts", classmethod(check_then_wait_for_refresh)
+    )
+    before_serve = dict(config_module.config.serve or {})
+
+    def run_refresh() -> tuple[Path | None, list[str]]:
+        try:
+            assert checked.wait(timeout=10), "reload did not reach check"
+            return service_repo.refresh_repo(upstream.spec)
+        finally:
+            refreshed.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(run_refresh)
+        with pytest.raises(EngineError) as failed:
+            handmade.reload("dirty", stale=case != "fresh")
+        refreshed_dest, changes = pending.result()
+
+    assert refreshed_dest == dest and "!HANDMADE" in changes
+    assert service_repo.head(dest) == old
+    assert failed.value.code == APIErrorCode.CONFLICT
+    assert "could not update service repo" in failed.value.message
+    assert "it changed while the reload ran. Reload the configuration again." in failed.value.message
+    assert services.MODULES["HANDMADE"] is running
+    assert services.ALIASES["HANDMADE"] == ("v1",)
+    assert services.LOADED_COMMITS["HANDMADE"] == loaded_commit
+    assert dict(config_module.config.serve or {}) == before_serve
+    assert not list(dest.parent.glob(f"{service_repo.STAGING_PREFIX}*"))
+
+
+def test_stage_empty_upstream_pins_the_live_clone(upstream, caplog):
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    git_out(dest, "checkout", "-q", "--detach")
+    full = upstream.repo.with_name("full.git")
+    upstream.repo.rename(full)
+    git_out(upstream.repo.parent, "init", "-q", "--bare", str(upstream.repo))
+
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage([upstream.spec], data_dir=upstream.data)
+        [pinned] = staging.repos
+        assert (pinned.path, pinned.sha, pinned.live_head, pinned.stamp) == (dest, old, old, True)
+        assert pinned.live_state is not None
+        assert staging.overrides == {}
+        assert staging.root is not None and list(staging.root.iterdir()) == []
+        assert "could not stage service repo" not in caplog.text
+        staging.promote()
+        staging.commit()
+    finally:
+        staging.cleanup()
+
+    assert service_repo.head(dest) == old
+    assert not service_repo.is_stale(service_repo.stamp_for(dest), service_repo.DEFAULT_TTL)
+    assert staging.root is None
     assert staging_dirs(upstream) == []

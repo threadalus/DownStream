@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import os
 import re
@@ -773,10 +774,48 @@ class StagedServiceRepo:
     force: bool = False
     live_head: str | None = None  # the live clone's HEAD when staged, None for a new clone
     stamp: bool = True
+    live_state: str | None = None  # tracked worktree digest when pinned (path == dest)
+
+
+_CHANGED_DURING_RELOAD = "it changed while the reload ran. Reload the configuration again."
 
 
 class PromotionError(Exception):
     """A staged revision could not go live, so the reload that validated it must not apply."""
+
+
+def _worktree_state(dest: Path) -> str | None:
+    """Digest of tracked worktree and index changes (excluding bytecode junk), or None if Git cannot read it."""
+    git = [str(binaries.Git), "-C", str(dest)]
+    try:
+        status = _run_git([*git, "status", "--porcelain", "-z", "--untracked-files=no", "--", *NOT_JUNK])
+        if status.returncode != 0:
+            return None
+        diff = _run_git([*git, "diff", "--no-ext-diff", "--binary", "HEAD", "--", *NOT_JUNK])
+        if diff.returncode != 0:
+            return None
+    except subprocess.TimeoutExpired:
+        return None
+    digest = hashlib.sha256()
+    digest.update(f"{len(status.stdout)}:".encode())
+    digest.update(status.stdout)
+    digest.update(diff.stdout)
+    return digest.hexdigest()
+
+
+def _pin_live_repo(
+    spec: str, dest: Path, live_head: str, *, force: bool = False, stamp: bool = True
+) -> StagedServiceRepo:
+    return StagedServiceRepo(
+        spec=spec,
+        dest=dest,
+        path=dest,
+        sha=live_head,
+        force=force,
+        live_head=live_head,
+        stamp=stamp,
+        live_state=_worktree_state(dest),
+    )
 
 
 def stage_service_repo(
@@ -802,9 +841,7 @@ def stage_service_repo(
         if not (live_head := head(dest)):
             return None
         if not is_stale(stamp_for(dest), ttl) or (not force and is_dirty(dest)):
-            return StagedServiceRepo(
-                spec=spec, dest=dest, path=dest, sha=live_head, force=force, live_head=live_head, stamp=False
-            )
+            return _pin_live_repo(spec, dest, live_head, force=force, stamp=False)
         # an existing clone refreshes the branch it tracks, as `pull` does
         tracked = upstream_ref(dest)
         if tracked and tracked.startswith("refs/remotes/origin/"):
@@ -820,13 +857,13 @@ def stage_service_repo(
         )
         if live_head is None:
             return None
-        return StagedServiceRepo(spec=spec, dest=dest, path=dest, sha=live_head, force=force, live_head=live_head)
+        return _pin_live_repo(spec, dest, live_head, force=force)
     sha = head(staged)
     if not sha:
         shutil.rmtree(staged, ignore_errors=True)
         if live_head is None:
             return None
-        return StagedServiceRepo(spec=spec, dest=dest, path=dest, sha=live_head, force=force, live_head=live_head)
+        return _pin_live_repo(spec, dest, live_head, force=force)
     if (
         live_head
         and not force
@@ -834,7 +871,7 @@ def stage_service_repo(
         and not _fast_forwards(url, branch, staged, sha, dest, live_head, workspace_fd)
     ):
         shutil.rmtree(staged, ignore_errors=True)
-        return StagedServiceRepo(spec=spec, dest=dest, path=dest, sha=live_head, live_head=live_head)
+        return _pin_live_repo(spec, dest, live_head)
     return StagedServiceRepo(spec=spec, dest=dest, path=staged, sha=sha, force=force, live_head=live_head)
 
 
@@ -914,13 +951,13 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     Without ``services_repo_force``, promotion refuses to overwrite a local edit or an untracked
     file that the staged commit tracks, even if Git ignores it. A clone that turned
     dirty since staging raises ``DirtyServiceRepo`` unless the reload runs with ``services_repo_force``,
-    and one whose HEAD moved since staging raises ``PromotionError``. The caller stamps the clone
+    and one whose HEAD or pinned working tree changed since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
     """
     dest, name = staged.dest, shown_address(staged.spec)
     if staged.path == dest:  # pinned: validation read the live clone as it is
-        if head(dest) != staged.live_head:
-            raise PromotionError("it changed while the reload ran")
+        if head(dest) != staged.live_head or staged.live_state is None or _worktree_state(dest) != staged.live_state:
+            raise PromotionError(_CHANGED_DURING_RELOAD)
         return lambda: None
     if staged.live_head is None:
         if not _publish(staged.path, dest, staged.spec):
@@ -935,7 +972,7 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     if not staged.force and is_dirty(dest):
         raise DirtyServiceRepo(dest, name)
     if head(dest) != staged.live_head:
-        raise PromotionError("it changed while the reload ran")
+        raise PromotionError(_CHANGED_DURING_RELOAD)
     tracked = upstream_ref(dest)
     old_upstream = head_of(dest, tracked) if tracked else None
     _run_git(
