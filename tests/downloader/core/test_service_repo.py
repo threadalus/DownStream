@@ -2325,3 +2325,38 @@ def test_stage_empty_upstream_pins_the_live_clone(upstream, caplog):
     assert not service_repo.is_stale(service_repo.stamp_for(dest), service_repo.DEFAULT_TTL)
     assert staging.root is None
     assert staging_dirs(upstream) == []
+
+
+def test_promotion_refuses_pinned_clone_with_unreadable_live_state(upstream, monkeypatch):
+    dest = live_clone(upstream)
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    monkeypatch.setattr(service_repo, "_worktree_state", lambda _dest: None)
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage([upstream.spec], data_dir=upstream.data)
+        [pinned] = staging.repos
+        assert pinned.path == dest and pinned.live_state is None
+        with pytest.raises(
+            service_repo.PromotionError, match=r"it changed while the reload ran\. Reload the configuration again\."
+        ):
+            staging.promote()
+    finally:
+        staging.cleanup()
+
+
+def test_pinned_promotion_ignores_bytecode_rewritten_by_import(upstream):
+    (upstream.repo / "EXAMPLE" / "__pycache__").mkdir()
+    upstream.commit("old", "EXAMPLE/__pycache__/__init__.cpython-312.pyc")
+    dest = live_clone(upstream)
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage([upstream.spec], data_dir=upstream.data)
+        [pinned] = staging.repos
+        assert pinned.path == dest and pinned.live_state is not None
+        (dest / "EXAMPLE" / "__pycache__" / "__init__.cpython-312.pyc").write_bytes(b"rewritten")
+        staging.promote()
+        staging.commit()
+    finally:
+        staging.cleanup()
+    assert (dest / "EXAMPLE" / "__pycache__" / "__init__.cpython-312.pyc").read_bytes() == b"rewritten"
