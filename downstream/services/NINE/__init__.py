@@ -35,6 +35,7 @@ from downstream.services._common.payloads import (
     with_artwork,
 )
 from downstream.services._common import retry_log_filter  # noqa: F401
+from downstream.services._common.availability import record_episode_access
 from downstream.services._common.paired_auth import (
     AuthLifecycle,
     PairedResult,
@@ -637,7 +638,30 @@ class NINE(Service):
         title_license_urls = self.__dict__.setdefault("_title_license_urls", {})
         title_license_urls[video_id] = dict(license_urls)
         self._license_urls = dict(license_urls)
+        if isinstance(title, Episode):
+            record_episode_access(
+                title,
+                playback,
+                granted=self._playback_grants_episode_access(video_id, playback, tracks),
+            )
         return tracks
+
+    @staticmethod
+    def _playback_grants_episode_access(video_id: str, playback: JsonObject, tracks: Tracks) -> bool:
+        """Brightcove playback confirms this exact episode is free/ad-supported with playable video."""
+        playback_id = playback.get("id")
+        if isinstance(playback_id, bool) or not isinstance(playback_id, (str, int)) or str(playback_id) != video_id:
+            return False
+        economics = playback.get("economics")
+        if not isinstance(economics, str) or economics.upper() not in ("AD_SUPPORTED", "FREE"):
+            return False
+        custom_fields = playback.get("custom_fields")
+        if not isinstance(custom_fields, dict):
+            return False
+        media_type = custom_fields.get("media_type")
+        if not isinstance(media_type, str) or media_type.casefold() != "tvepisode":
+            return False
+        return bool(tracks.videos)
 
     def _resolve_license_urls(self, title: Title_T | None) -> dict[str, str]:
         if title is None:

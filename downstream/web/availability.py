@@ -1056,6 +1056,7 @@ def _probe_seasons(
 
         reused_quality: dict[str, Any] | None = None
         reused_q_ts: str | None = None
+        reused_rep_access: str | None = None
         if prev_seasons is not None:
             prev_season = prev_seasons.get(season_key)
             if isinstance(prev_season, Mapping):
@@ -1076,10 +1077,20 @@ def _probe_seasons(
                         cached_checked,
                     )
                     if q_ts is not None and (now_utc - q_ts) < quality_ttl:
+                        prev_access = prev_season.get("access")
+                        prev_rep_access = prev_access.get(rep_key) if isinstance(prev_access, Mapping) else None
                         reused_quality = dict(prev_quality)
                         reused_q_ts = q_ts.isoformat()
+                        if coverage["access"].get(rep_key) == "needs_confirmation" and prev_rep_access in (
+                            "eligible",
+                            "denied",
+                            "payment_required",
+                        ):
+                            reused_rep_access = prev_rep_access
 
         if reused_quality is not None and reused_q_ts is not None:
+            if reused_rep_access is not None:
+                coverage["access"][rep_key] = reused_rep_access
             seasons_out[season_key] = {
                 **coverage,
                 "quality": reused_quality,

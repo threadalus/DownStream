@@ -1402,3 +1402,60 @@ def test_artwork_is_populated_across_search_show_movie_and_direct_episode() -> N
     bad_movie["thumbnail"] = "http://not-https.example/movie.jpg"
     bad_movie_svc = make_service("ZW4899A001S00", FakeResponse(payload=bad_movie))
     assert serialize_title(bad_movie_svc.get_titles()[0], bad_movie_svc)["cover_url"] is None
+
+
+def test_get_tracks_grants_episode_access_for_playable_catalogue_and_single_episodes() -> None:
+    from service_helpers import episode_access
+
+    video_tracks = Tracks(
+        Video(id_="v1", url="https://cdn.iview.abc.net.au/stream.m3u8", codec=Video.Codec.AVC, language="en-AU")
+    )
+    manifest = SimpleNamespace(to_tracks=lambda **_: video_tracks)
+
+    # Show-catalogue episode fetches program metadata during get_tracks.
+    selected = season_payload(1, catalogue_episode("CO1211V001S00", 1, 1, "Copious Totes"))
+    cat_service = make_service(
+        "bad-company",
+        FakeResponse(payload=show_payload(selected=selected)),
+        FakeResponse(payload=program_payload()),
+        FakeResponse(text="short-lived-token"),
+        kind="show",
+    )
+    cat_title = cat_service.get_titles()[0]
+    assert episode_access(cat_service, cat_title) == "needs_confirmation"
+    with patch.object(aubc_module.HLS, "from_url", return_value=manifest):
+        cat_service.get_tracks(cat_title)
+    assert episode_access(cat_service, cat_title) == "eligible"
+
+    # Single-video episode stores house_number/program_type during get_titles and confirms on get_tracks.
+    direct_service = make_service(
+        "CO1211V001S00",
+        FakeResponse(payload=program_payload()),
+        FakeResponse(text="short-lived-token"),
+    )
+    direct_title = direct_service.get_titles()[0]
+    assert episode_access(direct_service, direct_title) == "needs_confirmation"
+    with patch.object(aubc_module.HLS, "from_url", return_value=manifest):
+        direct_service.get_tracks(direct_title)
+    assert episode_access(direct_service, direct_title) == "eligible"
+
+    # Mismatched house_number or non-program type stays unconfirmed.
+    tampered = Episode(
+        id_="CO1211V001S00",
+        service=AUBC,
+        title="Bad Company",
+        season=1,
+        number=1,
+        name="Copious Totes",
+        language="en-AU",
+        data={
+            "streams": program_payload()["playlist"][1]["streams"],
+            "captions": None,
+            "house_number": "OTHER_HOUSE_ID",
+            "program_type": "program",
+        },
+    )
+    tampered_service = make_service("CO1211V001S00", FakeResponse(text="short-lived-token"))
+    with patch.object(aubc_module.HLS, "from_url", return_value=manifest):
+        tampered_service.get_tracks(tampered)
+    assert episode_access(tampered_service, tampered) == "needs_confirmation"

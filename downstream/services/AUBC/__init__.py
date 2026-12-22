@@ -42,6 +42,7 @@ from downstream.services._common.provider_http import (
     request as provider_request,
 )
 from downstream.services._common import retry_log_filter  # noqa: F401
+from downstream.services._common.availability import record_episode_access
 from downstream.services._common.paired_auth import (
     AuthLifecycle,
     PairedResult,
@@ -321,6 +322,8 @@ class AUBC(Service):
         title_data = {
             "streams": require_object(program.get("streams"), "stream groups"),
             "captions": optional_object(program.get("captions"), "captions"),
+            "house_number": returned_id,
+            "program_type": program.get("type"),
         }
         description = payload.get("description")
         if description is not None and not isinstance(description, str):
@@ -543,11 +546,16 @@ class AUBC(Service):
 
     def get_tracks(self, title: Title_T) -> Tracks:
         title_data = require_object(title.data, "title data")
+        program_responses: list[JsonObject] = []
         if "streams" not in title_data:
-            program = self.program(self.get_program(title.id))
+            raw_program = self.get_program(title.id)
+            program = self.program(raw_program)
+            program_responses.extend((raw_program, program))
             title_data = {
                 "streams": require_object(program.get("streams"), "stream groups"),
                 "captions": optional_object(program.get("captions"), "captions"),
+                "house_number": raw_program.get("episodeHouseNumber"),
+                "program_type": program.get("type"),
             }
         stream_groups = require_object(title_data.get("streams"), "stream groups")
         language = Language.get(title.language or "en-AU")
@@ -592,6 +600,13 @@ class AUBC(Service):
                     ),
                     warn_only=True,
                 )
+        if isinstance(title, Episode):
+            granted = (
+                title_data.get("house_number") == title.id
+                and title_data.get("program_type") == "program"
+                and bool(tracks.videos)
+            )
+            record_episode_access(title, *program_responses, granted=granted)
         return tracks
 
     def dash_tracks(self, stream_groups: JsonObject, house_number: str, language: Language) -> Tracks | None:

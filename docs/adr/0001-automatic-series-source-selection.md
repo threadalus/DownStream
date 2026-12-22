@@ -102,16 +102,15 @@ The embedded engine serializes the episode after the adapter checks playback. On
 | Stan | The programme lookup identifies that episode. The account receives a stream lease with media for that programme and the session stays current. |
 | Binge | The account receives a playback lock and playback details for the episode asset. |
 | Hayu | The episode's authenticated release response contains a release ID and a complete concurrency lock. Anonymous catalogue availability cannot qualify a title. |
-| Prime Video | Web playback requires an unambiguous full-title action for the episode and a video-on-demand session handoff. TV playback requires the account's playback envelope and the main title in the playlist. Acquisition offers and preview actions do not qualify. |
+| Prime Video | Web playback requires an unambiguous full-title action for the episode (or a matching Resume/Start Over pair for the same offer) and a video-on-demand session handoff. TV playback requires the account's playback envelope and the main title in the playlist. Acquisition offers and preview actions do not qualify. |
 | HBO Max | The signed-in playback response for the episode edit contains one main video and its primary manifest. |
 | Netflix | The signed-in MSL manifest response for the exact episode `movieId` returns an `EPISODE` viewable (not supplemental or ad) with a `playbackContextId`, licence link, and `PRIMARY` video track. |
+| Paramount+ | The signed-in Irdeto session response for the exact episode `contentId` returns an active `ls_session` JWT (`ise: true` with account entitlements), a matching licence URL, and a playback `streamingUrl`. |
 | 7plus | The signed-in on-demand playback response returns media for the exact episode reference. |
 | SBS On Demand | The signed-in stream response for the media ID supplies an episode stream with matching season and episode numbers. |
-| 10 Play | The signed-in playback endpoint issues an `X-DAI-AUTH` authorization for the episode. Stream identifiers alone do not qualify. |
-
-Three adapters still report **Needs Confirmation**. ABC iview signs the programme for a device and 9Now uses a Brightcove player policy.
-Neither response identifies the viewer's entitlement or explicitly marks the episode free.
-Paramount+ supplies a catalogue streaming URL without confirming access for the account.
+| 10 Play | The signed-in playback endpoint issues an `X-DAI-AUTH` authorization or an active `X-STREAM-SIG` JWT (`ise: true` with entitlements) for the episode. Stream identifiers alone do not qualify. |
+| 9Now | The Brightcove playback response for the exact episode `brightcove_id` marks the episode `AD_SUPPORTED` or `FREE` with `media_type` `tvEpisode` and returns playable video tracks. |
+| ABC iview | The programme lookup matches the episode house number (`type: "program"`) and either the KeyOS DRM key endpoint or the Akamai playback signer grants playback for that episode with playable video tracks. |
 
 An exact episode check can resolve an unknown listing. A denial always wins. A paid offer needs its own explicit grant.
 Every requested part must match the listing and qualify independently. Sampling one episode leaves the others unchecked.

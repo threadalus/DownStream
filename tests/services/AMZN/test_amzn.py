@@ -2598,3 +2598,158 @@ def test_episode_access_uses_the_episode_envelope_and_vod_session(cues, actions,
     with patch("downstream.services.AMZN.DASH.from_url", return_value=SimpleNamespace(to_tracks=lambda **_: Tracks())):
         service.get_tracks(title)
     assert episode_access(service, title) == expected
+
+
+@pytest.mark.parametrize(
+    ("actions", "expected"),
+    [
+        pytest.param(
+            [
+                {
+                    "label": "Resume",
+                    "playbackExperienceMetadata": {"playbackEnvelope": "env-1", "correlationId": "corr-same"},
+                },
+                {
+                    "label": "Start over",
+                    "playbackExperienceMetadata": {"playbackEnvelope": "env-2", "correlationId": "corr-same"},
+                },
+            ],
+            "eligible",
+            id="web-resume-and-start-over-same-correlation",
+        ),
+        pytest.param(
+            [
+                {"label": "Resume", "playbackExperienceMetadata": {"playbackEnvelope": "env-1"}},
+                {"label": "Watch from beginning", "playbackExperienceMetadata": {"playbackEnvelope": "env-2"}},
+            ],
+            "eligible",
+            id="web-resume-and-watch-from-beginning",
+        ),
+        pytest.param(
+            [
+                {
+                    "label": "Resume",
+                    "playbackExperienceMetadata": {"playbackEnvelope": "env-1", "correlationId": "corr-a"},
+                },
+                {
+                    "label": "Start over",
+                    "playbackExperienceMetadata": {"playbackEnvelope": "env-2", "correlationId": "corr-b"},
+                },
+            ],
+            "needs_confirmation",
+            id="web-mismatched-correlation",
+        ),
+        pytest.param(
+            [
+                {
+                    "label": "Resume",
+                    "playbackExperienceMetadata": {"playbackEnvelope": "env-1", "correlationId": "corr-a"},
+                },
+                {
+                    "label": "Start over",
+                    "playbackExperienceMetadata": {"playbackEnvelope": "env-2"},
+                },
+            ],
+            "needs_confirmation",
+            id="web-one-sided-correlation",
+        ),
+    ],
+)
+def test_episode_access_handles_resume_and_start_over_pair_on_web(actions, expected) -> None:
+    from service_helpers import episode_access
+
+    metadata = {"enrichments": {"amzn1.dv.gti.episode-1234": {"playbackActions": actions}}}
+    urls = {
+        "defaultAudioTrackId": "en",
+        "audioTracks": [{"audioTrackId": "en", "languageCode": "en_US"}],
+        "urlSets": [{"cdn": "Akamai", "url": "https://media.example.test/manifest.mpd"}],
+        "urlMetadata": {"streamingProtocol": "DASH"},
+    }
+    playback = {
+        "sessionization": {"sessionHandoffToken": "session-token"},
+        "vodPlaybackUrls": {"result": {"playbackUrls": urls}},
+    }
+    service = make_service(FakeResponse(series_payload()), FakeResponse(metadata), FakeResponse(playback))
+    [title] = service.get_titles()
+    with patch("downstream.services.AMZN.DASH.from_url", return_value=SimpleNamespace(to_tracks=lambda **_: Tracks())):
+        service.get_tracks(title)
+    assert episode_access(service, title) == expected
+
+
+@pytest.mark.parametrize(
+    ("actions", "expected"),
+    [
+        pytest.param(
+            [
+                {
+                    "type": "Playback",
+                    "label": "Resume",
+                    "metadata": {
+                        "playbackExperienceMetadata": {
+                            "playbackEnvelope": "lr-env-1",
+                            "correlationId": "Source(type=Benefit,id=Prime)",
+                        }
+                    },
+                },
+                {
+                    "type": "Playback",
+                    "label": "Start over",
+                    "metadata": {
+                        "playbackExperienceMetadata": {
+                            "playbackEnvelope": "lr-env-2",
+                            "correlationId": "Source(type=Benefit,id=Prime)",
+                        }
+                    },
+                },
+            ],
+            "eligible",
+            id="living-room-resume-and-start-over",
+        ),
+        pytest.param(
+            [
+                {
+                    "type": "Playback",
+                    "label": "Resume",
+                    "metadata": {
+                        "playbackExperienceMetadata": {
+                            "playbackEnvelope": "lr-env-1",
+                            "correlationId": "Source(type=Benefit,id=Prime)",
+                        }
+                    },
+                },
+                {
+                    "type": "Playback",
+                    "label": "Start over",
+                    "metadata": {
+                        "playbackExperienceMetadata": {
+                            "playbackEnvelope": "lr-env-2",
+                            "correlationId": "Source(type=Channel,id=Other)",
+                        }
+                    },
+                },
+            ],
+            "needs_confirmation",
+            id="living-room-different-offers",
+        ),
+    ],
+)
+def test_living_room_resume_and_start_over_pair(actions, expected) -> None:
+    from service_helpers import episode_access
+
+    service = make_service(FakeResponse({"resource": {"actions": actions}}))
+    service._install_paired_session(
+        {
+            "accessToken": "paired-access-token",
+            "cookies": [],
+            "deviceSerialNumber": "paired-tv-id",
+            "deviceType": "paired-tv-type",
+            "expiresAt": 0,
+            "refreshToken": "paired-refresh-token",
+        }
+    )
+    service._tv_http = service.session
+    [title] = make_service(FakeResponse(series_payload())).get_titles()
+
+    envelope = service._living_room_playback_envelope(title, actor_token="actor-token")
+    assert envelope == "lr-env-1"
+    assert episode_access(service, title) == expected
