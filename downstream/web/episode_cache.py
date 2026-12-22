@@ -100,10 +100,16 @@ class Episodes:
 
     def cached(self, target, revisions):
         """Return local (rows, complete) pairs by series ID, omitting unknown lists."""
+        if not revisions:
+            return {}
         keys = {sid: self.key(target, sid) for sid in revisions}
-        with self.db.read() as conn:
-            index = self.db.get_cache_entries_in(conn, INDEX, list(keys.values()))
-            rows = self.db.get_cache_entries_in(conn, ROWS, list(keys.values()))
+        try:
+            with self.db.read() as conn:
+                index = self.db.get_cache_entries_in(conn, INDEX, list(keys.values()))
+                rows = self.db.get_cache_entries_in(conn, ROWS, list(keys.values()))
+        except OSError as exc:
+            LOG.warning("Could not read cached episodes (%s)", type(exc).__name__)
+            return {}
         now = time.time()
         result = {}
         for sid, key in keys.items():

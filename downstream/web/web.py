@@ -3149,7 +3149,8 @@ async def monitor_title(request):
         if episode and (cache := request.app.get(episode_cache.CACHE)):
             await cache.read(coord.sonarr_target(), identity, refresh=True)
         elif shelf and not episode:
-            await shelf.set_monitored(source, identity, desired)
+            revision = None if movie else episode_cache.version({**result, "tvdbId": external})
+            await shelf.set_monitored(source, identity, desired, episode_version=revision)
     except sonarr.SONARR_ERRORS as exc:
         raise web.HTTPBadGateway(text="Could not refresh monitoring. Reload and try again.") from exc
     return web.json_response({"monitored": desired})

@@ -139,7 +139,7 @@ class Shelf:
                 self.wake.set()
             return data
 
-    async def set_monitored(self, source, identity, monitored):
+    async def set_monitored(self, source, identity, monitored, *, episode_version=None):
         async with self.lock:
             if source != self.source():
                 raise web.HTTPConflict(text="Library connection changed. Reload the page.")
@@ -147,9 +147,16 @@ class Shelf:
                 self.wake.set()
                 return
             key = "movies" if self.name == "movies" else "series"
-            data = self.current["data"]
-            rows = [{**row, "monitored": monitored} if row["id"] == identity else row for row in data[key]]
-            record = {"source": source, "data": {**data, key: rows}}
+            data = self.current["data"].copy()
+            data[key] = [{**row, "monitored": monitored} if row["id"] == identity else row for row in data[key]]
+            sid = str(identity)
+            if episode_version and sid in data.get("versions", {}):
+                data["versions"] = {**data["versions"], sid: episode_version}
+                data["coverage"] = {**data.get("coverage", {}), sid: None}
+                data["priority"] = [item for item in data.get("priority", ()) if item != sid]
+                if monitored:
+                    data["priority"].append(sid)
+            record = {"source": source, "data": data}
             try:
                 await asyncio.to_thread(self.db.set_cache_entry, "catalogue.v1", self.name, record)
                 self._pending_save = False
@@ -158,6 +165,7 @@ class Shelf:
                 self._pending_save = True
                 self.wake.set()
             await self._publish(record)
+            self._notify_refresh(data)
 
     async def import_marker(self):
         if not self.marker:
