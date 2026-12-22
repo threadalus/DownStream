@@ -727,6 +727,36 @@ def test_only_the_changed_season_is_checked_when_switching_to_and_from_off(ranke
     assert app.hourly_pass(3) == []
 
 
+@pytest.mark.parametrize(("shared", "own"), [("", "4K HDR"), ("Maximum Quality", "HD only")])
+def test_a_season_page_inherits_its_own_services_ladder(install, monkeypatch, shared, own):
+    app = install(PAGE_ON_BINGE)
+    app.listed.update({"stan-show": [1], "binge-two": [2]})
+    app.heights = {"STAN": 2160, "BINGE": 2160, "NF": 1080}
+    list_tracks = app.sync.list_tracks
+
+    def with_audio(*args, **kwargs):
+        parts = list_tracks(*args, **kwargs)
+        parts[0]["audio"] = [{"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000}]
+        return parts
+
+    def configure(config):
+        config.update(config_for(shared))
+        config["settings"].update(service_priority=["NF", "STAN"])
+        config["quality_ladders"].append({"name": "HD only", "steps": [{"max": 1080}]})
+
+    monkeypatch.setattr(app.sync, "list_tracks", with_audio)
+    app.save(configure)
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+    app.save(lambda cfg: cfg["service_defaults"].update(BINGE={"ladder": own}))
+    assert app.winners() == {"1": "STAN 2160"}
+    assert app.choose_tracks(2) == "NF"
+    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S02E01"]
+    assert app.winners() == {"1": "STAN 2160", "2": "NF 1080"}
+    assert app.hourly_pass(2) == []
+
+
 def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
     app = ranked_series
     app.hourly_pass()
