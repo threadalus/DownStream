@@ -1186,7 +1186,7 @@ def force_sync(dest: Path, stamp: Path, ref: str | None = None, *, stamp_on_fail
                 if FOLDER_PATH_RE.search(unquote(detail)) or dest.name in detail:
                     detail = "Check access to the repository and its local copy, then try again."
                 log.warning(
-                    "could not force-refresh service repo %s, using existing copy: %s",
+                    "DownStream could not force-refresh service repo %s, using existing copy: %s",
                     shown_address(addresses[0]),
                     no_credentials(detail),
                 )
