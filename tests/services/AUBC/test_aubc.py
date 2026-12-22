@@ -1440,22 +1440,23 @@ def test_get_tracks_grants_episode_access_for_playable_catalogue_and_single_epis
     assert episode_access(direct_service, direct_title) == "eligible"
 
     # Mismatched house_number or non-program type stays unconfirmed.
-    tampered = Episode(
-        id_="CO1211V001S00",
-        service=AUBC,
-        title="Bad Company",
-        season=1,
-        number=1,
-        name="Copious Totes",
-        language="en-AU",
-        data={
-            "streams": program_payload()["playlist"][1]["streams"],
-            "captions": None,
-            "house_number": "OTHER_HOUSE_ID",
-            "program_type": "program",
-        },
-    )
-    tampered_service = make_service("CO1211V001S00", FakeResponse(text="short-lived-token"))
-    with patch.object(aubc_module.HLS, "from_url", return_value=manifest):
-        tampered_service.get_tracks(tampered)
-    assert episode_access(tampered_service, tampered) == "needs_confirmation"
+    for house_number, program_type in (("OTHER_HOUSE_ID", "program"), ("CO1211V001S00", "preroll")):
+        tampered = Episode(
+            id_="CO1211V001S00",
+            service=AUBC,
+            title="Bad Company",
+            season=1,
+            number=1,
+            name="Copious Totes",
+            language="en-AU",
+            data={
+                "streams": program_payload()["playlist"][1]["streams"],
+                "captions": None,
+                "house_number": house_number,
+                "program_type": program_type,
+            },
+        )
+        tampered_service = make_service("CO1211V001S00", FakeResponse(text="short-lived-token"))
+        with patch.object(aubc_module.HLS, "from_url", return_value=manifest):
+            tampered_service.get_tracks(tampered)
+        assert episode_access(tampered_service, tampered) == "needs_confirmation"

@@ -2733,6 +2733,33 @@ def test_episode_access_handles_resume_and_start_over_pair_on_web(actions, expec
             "needs_confirmation",
             id="living-room-different-offers",
         ),
+        pytest.param(
+            [
+                {
+                    "type": "Playback",
+                    "label": "Resume",
+                    "metadata": {
+                        "isTrailer": True,
+                        "playbackExperienceMetadata": {
+                            "playbackEnvelope": "lr-env-1",
+                            "correlationId": "Source(type=Benefit,id=Prime)",
+                        },
+                    },
+                },
+                {
+                    "type": "Playback",
+                    "label": "Start over",
+                    "metadata": {
+                        "playbackExperienceMetadata": {
+                            "playbackEnvelope": "lr-env-2",
+                            "correlationId": "Source(type=Benefit,id=Prime)",
+                        }
+                    },
+                },
+            ],
+            "needs_confirmation",
+            id="living-room-trailer-flagged-pair",
+        ),
     ],
 )
 def test_living_room_resume_and_start_over_pair(actions, expected) -> None:
