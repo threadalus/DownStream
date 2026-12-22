@@ -727,8 +727,8 @@ def test_only_the_changed_season_is_checked_when_switching_to_and_from_off(ranke
     assert app.hourly_pass(3) == []
 
 
-@pytest.mark.parametrize(("shared", "own"), [("", "4K HDR"), ("Maximum Quality", "HD only")])
-def test_a_season_page_inherits_its_own_services_ladder(install, monkeypatch, shared, own):
+@pytest.fixture
+def profiled_series(install, monkeypatch):
     app = install(PAGE_ON_BINGE)
     app.listed.update({"stan-show": [1], "binge-two": [2]})
     app.heights = {"STAN": 2160, "BINGE": 2160, "NF": 1080}
@@ -739,12 +739,19 @@ def test_a_season_page_inherits_its_own_services_ladder(install, monkeypatch, sh
         parts[0]["audio"] = [{"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000}]
         return parts
 
+    monkeypatch.setattr(app.sync, "list_tracks", with_audio)
+    return app
+
+
+@pytest.mark.parametrize(("shared", "own"), [("", "4K HDR"), ("Maximum Quality", "HD only")])
+def test_a_season_page_inherits_its_own_services_ladder(profiled_series, shared, own):
+    app = profiled_series
+
     def configure(config):
         config.update(config_for(shared))
         config["settings"].update(service_priority=["NF", "STAN"])
         config["quality_ladders"].append({"name": "HD only", "steps": [{"max": 1080}]})
 
-    monkeypatch.setattr(app.sync, "list_tracks", with_audio)
     app.save(configure)
     app.hourly_pass()
     assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
@@ -755,6 +762,18 @@ def test_a_season_page_inherits_its_own_services_ladder(install, monkeypatch, sh
     assert app.hourly_pass(1) == ["BINGE S02E01", "NF S02E01"]
     assert app.winners() == {"1": "STAN 2160", "2": "NF 1080"}
     assert app.hourly_pass(2) == []
+
+
+def test_saving_a_profile_with_default_bitrates_and_languages_keeps_the_winners(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+    config = app.web.read_config()
+    app.web.write_config(app.web.checked_config(app.web.public_config(config), config, None))
+    assert app.hourly_pass(1) == []
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
 
 
 def test_saving_the_same_effective_ladder_keeps_the_winner(ranked_series):
