@@ -1550,3 +1550,224 @@ def test_startup_missing_run_row_preserves_staging_only_when_live_attempts_exist
     assert not sync._publish_journal_path(stage, sync.COORDINATOR).exists()
     assert not stage.exists()
     assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
+
+
+def test_discard_staging_keeps_journal_and_staging_while_destination_folder_is_missing(env, monkeypatch):
+    sync, run, stage, out = env
+    real_move = sync._move_with_exdev_fallback
+    _kill_on_move(sync, monkeypatch, 2)
+    with pytest.raises(Killed):
+        _publish(sync, run, stage, out)
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", real_move)
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+    away = out.with_name("target-away")
+    out.rename(away)
+
+    assert sync._discard_staging(stage, sync.COORDINATOR) is False
+    assert journal.is_file() and stage.is_dir()
+    assert sorted(p.read_text() for p in away.glob(".downstream-backup-*")) == [
+        "old movie.en.srt",
+        "old movie.mkv",
+    ]
+
+    away.rename(out)
+    assert sync._discard_staging(stage, sync.COORDINATOR) is True
+    assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
+    assert not list(out.glob(".downstream-backup-*"))
+    assert not journal.exists() and not stage.exists()
+
+
+def test_startup_without_folder_keeps_journal_reports_missing_and_next_start_restores_originals(adopted, monkeypatch):
+    import downstream.web.web as web
+
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    away = out.with_name("target-away")
+    out.rename(away)
+
+    web = importlib.reload(web)
+    monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    monkeypatch.setattr(sync, "_submit_direct", lambda *a, **kw: pytest.fail("downloaded while folder was missing"))
+
+    web.resume_queue()
+    resumed = store.get_job(job.id)
+    assert resumed.children[0].attempt_job_id == "worker-job"
+    assert journal.is_file() and stage.is_dir()
+
+    sync.run_direct_child(resumed, resumed.children[0])
+    assert store.get_job(job.id).state == "failed"
+    card = sync.list_run_cards()[0]
+    assert card["outcome"] == "failed"
+    assert "folder target is missing" in card["cause"]
+    assert str(out) not in card["cause"]
+    assert journal.is_file() and stage.is_dir() and marker.exists()
+
+    away.rename(out)
+    web.resume_queue()
+
+    assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
+    assert not list(out.glob(".downstream-backup-*"))
+    assert not journal.exists() and not stage.exists()
+
+
+def test_retry_after_missing_folder_returns_restores_originals_without_second_start(adopted, monkeypatch):
+    import downstream.web.web as web
+
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    away = out.with_name("target-away")
+    out.rename(away)
+
+    web = importlib.reload(web)
+    monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    monkeypatch.setattr(sync, "_submit_direct", lambda *a, **kw: pytest.fail("downloaded while folder was missing"))
+
+    web.resume_queue()
+    resumed = store.get_job(job.id)
+    sync.run_direct_child(resumed, resumed.children[0])
+    assert store.get_job(job.id).state == "failed"
+    assert journal.is_file() and stage.is_dir()
+
+    # Retrying while the folder is still missing reports it and does not recreate an empty folder.
+    retried = store.retry_item(job.id, job.children[0].id)
+    sync.run_direct_child(retried, retried.children[0])
+    assert store.get_job(job.id).state == "failed"
+    assert "folder target is missing" in sync.list_run_cards()[0]["cause"]
+    assert not out.exists() and journal.is_file() and stage.is_dir()
+
+    # Once the folder is back, retrying settles the journal before starting a new download.
+    away.rename(out)
+    seen_before_download = {}
+
+    def submit(run, request, child, target, **kwargs):
+        seen_before_download["contents"] = _contents(out)
+        seen_before_download["backups"] = list(out.glob(".downstream-backup-*"))
+        seen_before_download["journal_exists"] = journal.exists()
+        seen_before_download["stage_exists"] = stage.exists()
+        return "kept", "", ""
+
+    monkeypatch.setattr(sync, "_submit_direct", submit)
+    retried = store.retry_item(job.id, job.children[0].id)
+    sync.run_direct_child(retried, retried.children[0])
+
+    assert seen_before_download == {
+        "contents": {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"},
+        "backups": [],
+        "journal_exists": False,
+        "stage_exists": False,
+    }
+    assert _contents(out) == {"movie.en.srt": "old movie.en.srt", "movie.mkv": "old movie.mkv"}
+
+
+def test_missing_folder_journal_claims_no_names_for_other_downloads(env, monkeypatch):
+    sync, run, stage, out = env
+    real_move = sync._move_with_exdev_fallback
+    for folder in (stage, out):
+        (folder / "subs").mkdir()
+        (folder / FILES[1]).rename(folder / "subs" / FILES[1])
+    (stage / FILES[2]).unlink()
+    _kill_on_move(sync, monkeypatch, 2)
+    with pytest.raises(Killed):
+        _publish(sync, run, stage, out)
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", real_move)
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+
+    # While a folder named by the journal (subs) is missing, the journal stays and claims no names.
+    subs_away = out.with_name("subs-away")
+    (out / "subs").rename(subs_away)
+    other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
+    fresh = stage.with_name(other.id)
+    fresh.mkdir()
+    (fresh / FILES[0]).write_text("other movie")
+    try:
+        with sync._reserved_publish_destinations(other, out, {out / FILES[0]}) as reserved:
+            assert reserved == set()
+        assert _publish(sync, other, fresh, out, "keep_both") == ("downloaded", [str(out / "movie (1).mkv")])
+        assert (out / "movie (1).mkv").read_text() == "other movie"
+        assert journal.is_file() and stage.is_dir()
+
+        # Also when the entire destination folder is missing, reserving the same names is not blocked.
+        target_away = out.with_name("target-away")
+        out.rename(target_away)
+        with sync._reserved_publish_destinations(other, out, {out / FILES[0]}) as reserved:
+            assert reserved == set()
+        assert journal.is_file() and stage.is_dir()
+        target_away.rename(out)
+    finally:
+        other.finish("failed")
+
+    subs_away.rename(out / "subs")
+    assert sync._discard_staging(stage, sync.COORDINATOR) is True
+    assert (out / FILES[0]).read_text() == "old movie.mkv"
+    assert (out / "subs" / FILES[1]).read_text() == "old movie.en.srt"
+    assert (out / "movie (1).mkv").read_text() == "other movie"
+    assert not journal.exists() and not stage.exists()
+
+
+def test_uncreated_subdir_before_kill_still_settles_when_target_folder_exists(env, monkeypatch):
+    sync, run, stage, out = env
+    real_move = sync._move_with_exdev_fallback
+    (stage / FILES[1]).unlink()
+    (stage / FILES[2]).unlink()
+    (out / FILES[1]).unlink()
+    (stage / "SAMPLE").mkdir()
+    (stage / "SAMPLE" / "movie.SAMPLE.mkv").write_text("sample")
+    _kill_on_move(sync, monkeypatch, 1, after=True)
+    with pytest.raises(Killed):
+        _publish(sync, run, stage, out)
+    monkeypatch.setattr(sync, "_move_with_exdev_fallback", real_move)
+    journal = sync._publish_journal_path(stage, sync.COORDINATOR)
+    assert not (out / "SAMPLE").exists()
+
+    assert sync._discard_staging(stage, sync.COORDINATOR) is True
+    assert _contents(out) == {"movie.mkv": "old movie.mkv"}
+    assert not journal.exists() and not stage.exists()
+
+
+def test_completed_publish_with_missing_folder_survives_until_folder_returns(adopted, monkeypatch):
+    import downstream.web.web as web
+
+    sync, job, stage, out, marker = adopted
+    coord, store = sync.COORDINATOR, sync.job_store()
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    coord.active_run_cards.clear()
+    journal = sync._publish_journal_path(stage, coord)
+    away = out.with_name("target-away")
+    out.rename(away)
+
+    web = importlib.reload(web)
+    monkeypatch.setattr(sync, "probe_attempt", lambda *_: jobs.AttemptObservation("missing"))
+    monkeypatch.setattr(web, "launch_durable_records", lambda *a, **kw: 0)
+    monkeypatch.setattr(sync, "_submit_direct", lambda *a, **kw: pytest.fail("downloaded twice"))
+
+    web.resume_queue()
+    resumed = store.get_job(job.id)
+    sync.run_direct_child(resumed, resumed.children[0])
+    assert store.get_job(job.id).state == "failed"
+    assert "folder target is missing" in sync.list_run_cards()[0]["cause"]
+    assert journal.is_file() and stage.is_dir() and marker.exists()
+
+    away.rename(out)
+    web.resume_queue()
+
+    assert store.get_job(job.id).state == "completed"
+    assert _contents(out) == {name: f"new {name}" for name in FILES}
+    assert not list(out.glob(".downstream-backup-*"))
+    assert not journal.exists() and not stage.exists() and not marker.exists()
