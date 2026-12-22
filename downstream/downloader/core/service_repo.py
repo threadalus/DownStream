@@ -10,6 +10,7 @@ import subprocess  # nosec B404 - git is resolved via binaries.find, args are co
 import sys
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
@@ -901,13 +902,53 @@ def _descends(
     return live_head in commits
 
 
+def _check_ignored_files(staged: StagedServiceRepo) -> None:
+    """Git's reset --keep protects other untracked files, but it can overwrite ignored ones."""
+    git = str(binaries.Git)
+    ignored = _run_git(
+        [git, "-C", str(staged.dest), "ls-files", "-z", "--others", "--ignored", "--exclude-standard"], check=True
+    ).stdout
+    if not ignored:
+        return
+
+    def entry_id(path: Path) -> tuple[tuple[int, ...], str] | None:
+        # Two hard links in the same folder share a file ID. One name can also have several spellings on disk.
+        if identity := _file_id(staged.dest / path):
+            return identity, unicodedata.normalize("NFC", path.name.casefold())
+        return None
+
+    files = {}
+    folders = {}
+    for name in os.fsdecode(ignored).rstrip("\0").split("\0"):
+        path = Path(name)
+        if identity := entry_id(path):
+            files[identity] = name
+        for parent in path.parents[:-1]:
+            if identity := entry_id(parent):
+                folders[identity] = name
+
+    tree = _run_git([git, "-C", str(staged.path), "ls-tree", "-rtz", staged.sha], check=True).stdout
+    for entry in tree.split(b"\0"):
+        metadata, _, raw_path = entry.partition(b"\t")
+        if not raw_path or not (identity := entry_id(Path(os.fsdecode(raw_path)))):
+            continue
+        conflict = files.get(identity)
+        if metadata.split()[1] != b"tree":
+            conflict = conflict or folders.get(identity)
+        if conflict:
+            raise PromotionError(
+                f"DownStream would overwrite the local file {no_credentials(conflict)!r}. "
+                "Move or rename it and reload the configuration."
+            )
+
+
 def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
     """Make the staged commit live at ``staged.dest`` and return a callable that puts the live clone back.
 
     A missing live clone takes the staged clone by rename. An existing clone fetches the exact staged
     commit from the staged clone (no network), resets onto it, and moves its upstream ref there.
-    Without ``services_repo_force`` the reset is ``--keep``: like ``pull --ff-only`` it refuses to
-    overwrite a local edit or an untracked file that the staged commit tracks. A clone that turned
+    Without ``services_repo_force``, promotion refuses to overwrite a local edit or an untracked
+    file that the staged commit tracks, even if Git ignores it. A clone that turned
     dirty since staging raises ``DirtyServiceRepo`` unless the reload runs with ``services_repo_force``,
     and one whose HEAD moved since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
@@ -924,6 +965,8 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], None]:
 
         return unrename
     git = str(binaries.Git)
+    if not staged.force and staged.sha != staged.live_head:
+        _check_ignored_files(staged)
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
         raise DirtyServiceRepo(dest, name)

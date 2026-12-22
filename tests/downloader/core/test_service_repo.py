@@ -809,10 +809,12 @@ def test_promotion_checks_ignored_files_against_the_validated_commit(upstream, n
     assert local.read_text() == "mine\n"
 
     local.rename(local.with_suffix(".pyc"))
+    (dest / "EXAMPLE" / "alias.py").hardlink_to(dest / "EXAMPLE" / "__init__.py")
     staging.stage([upstream.spec], data_dir=upstream.data)
     finish_reload(staging)
     assert local.read_text() == "upstream\n"
     assert local.with_suffix(".pyc").read_text() == "mine\n"
+    assert (dest / "EXAMPLE" / "alias.py").read_text() == "X = 1\n"
 
 
 def test_stage_new_spec_then_promote_pins_the_staged_commit(upstream, monkeypatch):
