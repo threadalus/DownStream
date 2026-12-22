@@ -530,6 +530,24 @@ def test_commands_print_the_name_only(spec, name, base, monkeypatch, caplog):
         assert secret not in caplog.text + "".join(printed)
 
 
+def test_failed_branch_refresh_hides_git_paths_and_credentials(base, monkeypatch, caplog):
+    from downstream.downloader.commands import util
+
+    url = f"https://someuser:madeup@{HOST}.git"
+    git = FakeGit(monkeypatch, url)
+    spec = f"{url}@main"
+    config.directories.services = [spec]
+    assert service_repo.resolve_service_repo(spec) == base / FOLDER
+
+    caplog.clear()
+    git.fails = {"fetch"}
+    assert CliRunner().invoke(util.refresh_services).exit_code == 0
+    assert f"DownStream could not update {HOST}" in caplog.text
+    assert "Up to date" not in caplog.text
+    for private in ("someuser", "madeup", str(base), FOLDER, "fatal:"):
+        assert private not in caplog.text
+
+
 def test_a_repo_services_config_warning_does_not_name_the_folder(base, monkeypatch, caplog):
     from downstream.downloader.core.launch import load_service_config
 
