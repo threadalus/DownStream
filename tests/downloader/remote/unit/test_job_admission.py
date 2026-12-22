@@ -379,3 +379,34 @@ def test_fake_jobs_start_and_retry_skip_preexisting_fake_job_ids():
     assert retried.job_id == "fake-job-2"
     assert fake._jobs.jobs["fake-job-1"] == existing
     assert fake._jobs.jobs["fake-job-2"]["parameters"] == {"profile": "keep-me"}
+
+
+def test_enforce_download_gates_refuses_video_ids_under_server_cdm_max_height():
+    from downstream.downloader.core.api.job_admission import enforce_download_gates
+    from downstream.downloader.core.api.key_policy import KeyPolicy
+
+    capped_policy = KeyPolicy.of(
+        "capped-key",
+        serve={"users": {"capped-key": {"server_cdm": True, "server_cdm_max_height": 1080}}},
+    )
+    with pytest.raises(APIError) as exc:
+        enforce_download_gates(
+            {"service": "INJECTED", "quality": [1080], "video_ids": ["vid-4k-uhd"]},
+            policy=capped_policy,
+        )
+    assert exc.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
+    assert exc.value.details == {"reason": "server_cdm_max_height", "max_height": 1080}
+
+    enforce_download_gates(
+        {"service": "INJECTED", "quality": [1080], "audio_ids": ["a-en"], "subtitle_ids": ["s-en"]},
+        policy=capped_policy,
+    )
+
+    uncapped_policy = KeyPolicy.of(
+        "uncapped-key",
+        serve={"users": {"uncapped-key": {"server_cdm": True}}},
+    )
+    enforce_download_gates(
+        {"service": "INJECTED", "video_ids": ["vid-4k-uhd"]},
+        policy=uncapped_policy,
+    )

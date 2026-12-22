@@ -38,6 +38,11 @@ paths:
                       latest_version:
                         type: string
                         nullable: true
+                  capabilities:
+                    type: array
+                    items:
+                      type: string
+                    description: Feature capabilities advertised by this downloader engine (e.g. `track_ids`).
   /api/services:
     get:
       summary: Show services
@@ -919,6 +924,24 @@ paths:
                   type: boolean
                   default: false
                   description: Do not download video tracks.
+                video_ids:
+                  type: array
+                  items:
+                    type: string
+                  default: []
+                  description: Explicit video track IDs to download. Replaces video filter matching for this job and fails if any listed ID is missing. An API key with a `server_cdm_max_height` for the service cannot send `video_ids`.
+                audio_ids:
+                  type: array
+                  items:
+                    type: string
+                  default: []
+                  description: Explicit audio track IDs to download. Replaces audio filter matching for this job and fails if any listed ID is missing.
+                subtitle_ids:
+                  type: array
+                  items:
+                    type: string
+                  default: []
+                  description: Explicit subtitle track IDs to download. Replaces subtitle filter matching for this job and fails if any listed ID is missing.
                 no_attachments:
                   type: boolean
                   default: false

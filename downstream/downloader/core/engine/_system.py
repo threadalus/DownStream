@@ -28,6 +28,7 @@ from downstream.downloader.core.api.session_store import get_session_store
 from downstream.downloader.core.api.stats import ring
 from downstream.downloader.core.engine.runtime import EngineRuntime
 from downstream.downloader.core.engine.types import (
+    ENGINE_CAPABILITIES,
     DependencyCheck,
     EngineConfig,
     EnginePaths,
@@ -103,6 +104,7 @@ class EmbeddedSystem:
                 code_hash=__code_hash__ or None,
                 draining=get_session_store().draining,
                 update_check=update_info,
+                capabilities=ENGINE_CAPABILITIES,
             )
 
         return await self._runtime.run("health", _op, policy=policy)

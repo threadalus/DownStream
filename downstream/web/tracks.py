@@ -10,6 +10,7 @@ from typing import Any
 
 import langcodes
 
+from downstream.downloader.core.utils.click_types import is_valid_track_id
 from downstream.web import profiles, quality, sources
 from downstream.web import sync as sonarr_sync
 
@@ -218,16 +219,20 @@ def _stable_id(
     seen: set[str],
     seen_content: dict[str, tuple[Any, ...]] | None = None,
     content_sig: tuple[Any, ...] | None = None,
-) -> str:
-    candidate = str(raw.get("id") or "").strip()
+    collided: set[str] | None = None,
+) -> tuple[str, bool]:
+    raw_id = str(raw.get("id") or "")
+    candidate = raw_id.strip()
     if candidate and candidate not in seen:
         seen.add(candidate)
         if seen_content is not None and content_sig is not None:
             seen_content[candidate] = content_sig
-        return candidate
+        return candidate, (raw_id != candidate) or not is_valid_track_id(candidate)
     if candidate:
         if seen_content is not None and content_sig is not None and seen_content.get(candidate) == content_sig:
-            return ""
+            return "", False
+        if collided is not None:
+            collided.add(candidate)
         fallback = f"{candidate}-{index}"
         while fallback in seen:
             index += 1
@@ -235,7 +240,7 @@ def _stable_id(
         seen.add(fallback)
         if seen_content is not None and content_sig is not None:
             seen_content[fallback] = content_sig
-        return fallback
+        return fallback, True
     fallback = f"{prefix}-{index}"
     while fallback in seen:
         index += 1
@@ -243,7 +248,7 @@ def _stable_id(
     seen.add(fallback)
     if seen_content is not None and content_sig is not None:
         seen_content[fallback] = content_sig
-    return fallback
+    return fallback, True
 
 
 def _clean_codec(raw_val: object) -> str:
@@ -255,6 +260,8 @@ def _normalize_video_track(
     raw: Mapping[str, Any],
     track_id: str,
     runtime_minutes: int | float | None,
+    *,
+    id_placeholder: bool = False,
 ) -> dict[str, Any]:
     height = int(raw.get("height") or 0)
     width = int(raw.get("width") or 0)
@@ -278,6 +285,7 @@ def _normalize_video_track(
         fps = None
     return {
         "id": track_id,
+        "id_placeholder": id_placeholder,
         "height": height,
         "eq_height": quality.eq_height(raw) or height,
         "width": width,
@@ -300,6 +308,8 @@ def _normalize_audio_track(
     raw: Mapping[str, Any],
     track_id: str,
     runtime_minutes: int | float | None,
+    *,
+    id_placeholder: bool = False,
 ) -> dict[str, Any]:
     language = str(raw.get("language") or "").strip()
     codec = _clean_codec(raw.get("codec"))
@@ -311,6 +321,7 @@ def _normalize_audio_track(
     channels = str(raw_channels).strip() if raw_channels not in (None, "") else ""
     return {
         "id": track_id,
+        "id_placeholder": id_placeholder,
         "language": language,
         "language_name": _language_display_name(language),
         "codec": codec,
@@ -325,7 +336,12 @@ def _normalize_audio_track(
     }
 
 
-def _normalize_subtitle_track(raw: Mapping[str, Any], track_id: str) -> dict[str, Any]:
+def _normalize_subtitle_track(
+    raw: Mapping[str, Any],
+    track_id: str,
+    *,
+    id_placeholder: bool = False,
+) -> dict[str, Any]:
     language = str(raw.get("language") or "").strip()
     forced = bool(raw.get("forced"))
     sdh = bool(raw.get("sdh"))
@@ -333,6 +349,7 @@ def _normalize_subtitle_track(raw: Mapping[str, Any], track_id: str) -> dict[str
     kind = "Forced" if forced else "CC" if cc else "SDH" if sdh else "Subtitle"
     return {
         "id": track_id,
+        "id_placeholder": id_placeholder,
         "language": language,
         "language_name": _language_display_name(language),
         "codec": _clean_codec(raw.get("codec")),
@@ -922,6 +939,7 @@ def build_season_tracks(
 
     seen_video: set[str] = set()
     seen_video_sig: dict[str, tuple[Any, ...]] = {}
+    collided_video: set[str] = set()
     video_pairs: list[tuple[dict[str, Any], int, int]] = []
     video_rows: dict[tuple[int, str], str] = {}
     v_idx = 0
@@ -937,13 +955,13 @@ def build_season_tracks(
                 _bitrate_kbps(raw),
                 str(raw.get("language") or "").strip(),
             )
-            tid = _stable_id(raw, "v", v_idx, seen_video, seen_video_sig, v_sig)
+            tid, is_placeholder = _stable_id(raw, "v", v_idx, seen_video, seen_video_sig, v_sig, collided_video)
             v_idx += 1
             raw_id = str(raw.get("id") or "").strip()
             video_rows[n, raw_id] = tid or raw_id  # a row of an earlier part that this track repeats has its id
             if not tid:
                 continue
-            item = _normalize_video_track(raw, tid, runtime_minutes)
+            item = _normalize_video_track(raw, tid, runtime_minutes, id_placeholder=is_placeholder)
             sort_height = quality.eq_height(raw) or item["height"]
             sort_bitrate = _bitrate_bps(raw)
             video_pairs.append((item, sort_height, sort_bitrate))
@@ -952,6 +970,7 @@ def build_season_tracks(
 
     seen_audio: set[str] = set()
     seen_audio_sig: dict[str, tuple[Any, ...]] = {}
+    collided_audio: set[str] = set()
     audio: list[dict[str, Any]] = []
     audio_rows: dict[tuple[int, str], str] = {}
     a_idx = 0
@@ -968,13 +987,13 @@ def build_season_tracks(
                 _bitrate_kbps(raw),
                 str(raw.get("track_name") or raw.get("name") or "").strip(),
             )
-            tid = _stable_id(raw, "a", a_idx, seen_audio, seen_audio_sig, a_sig)
+            tid, is_placeholder = _stable_id(raw, "a", a_idx, seen_audio, seen_audio_sig, a_sig, collided_audio)
             a_idx += 1
             raw_id = str(raw.get("id") or "").strip()
             audio_rows[n, raw_id] = tid or raw_id
             if not tid:
                 continue
-            audio.append(_normalize_audio_track(raw, tid, runtime_minutes))
+            audio.append(_normalize_audio_track(raw, tid, runtime_minutes, id_placeholder=is_placeholder))
     audio.sort(
         key=lambda item: (
             quality.audio_layout(item["channels"]),
@@ -987,6 +1006,7 @@ def build_season_tracks(
 
     seen_subs: set[str] = set()
     seen_subs_sig: dict[str, tuple[Any, ...]] = {}
+    collided_subs: set[str] = set()
     subtitles: list[dict[str, Any]] = []
     s_idx = 0
     for part in raw_parts:
@@ -1001,11 +1021,31 @@ def build_season_tracks(
                 bool(raw.get("cc")),
                 str(raw.get("track_name") or raw.get("name") or "").strip(),
             )
-            tid = _stable_id(raw, "s", s_idx, seen_subs, seen_subs_sig, s_sig)
+            tid, is_placeholder = _stable_id(raw, "s", s_idx, seen_subs, seen_subs_sig, s_sig, collided_subs)
             s_idx += 1
             if not tid:
                 continue
-            subtitles.append(_normalize_subtitle_track(raw, tid))
+            subtitles.append(_normalize_subtitle_track(raw, tid, id_placeholder=is_placeholder))
+
+    for items, collided, kind in (
+        (video, collided_video, "video"),
+        (audio, collided_audio, "audio"),
+        (subtitles, collided_subs, "subtitles"),
+    ):
+        common_ids: set[str] | None = None
+        if len(raw_parts) > 1:
+            part_id_sets = [
+                {
+                    str(r.get("id") or "").strip()
+                    for r in (part.get(kind) or ())
+                    if isinstance(r, Mapping) and str(r.get("id") or "").strip()
+                }
+                for part in raw_parts
+            ]
+            common_ids = set.intersection(*part_id_sets) if part_id_sets else set()
+        for item in items:
+            if item["id"] in collided or (common_ids is not None and item["id"] not in common_ids):
+                item["id_placeholder"] = True
 
     chapters: list[dict[str, str]] = []
     for part in raw_parts:

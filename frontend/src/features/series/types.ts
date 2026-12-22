@@ -297,6 +297,7 @@ export interface SearchResultItem {
 
 export interface TrackVideoItem {
   id: string;
+  id_placeholder?: boolean;
   label?: string;
   resolution?: string;
   height?: number;
@@ -315,6 +316,7 @@ export interface TrackVideoItem {
 
 export interface TrackAudioItem {
   id: string;
+  id_placeholder?: boolean;
   language?: string;
   language_name?: string;
   codec?: string;
@@ -330,6 +332,7 @@ export interface TrackAudioItem {
 
 export interface TrackSubtitleItem {
   id: string;
+  id_placeholder?: boolean;
   language?: string;
   language_name?: string;
   kind?: string;

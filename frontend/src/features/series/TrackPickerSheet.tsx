@@ -1013,6 +1013,7 @@ function TrackPickerContent({
             data-trk-submit=""
             disabled={!allReady}
             onClick={() => {
+              const singleEpisode = sortedEps.length === 1;
               const plans: TrackPlan[] = seasons.map((n) => {
                 const x = seasonStates.get(n);
                 const eps = x?.eps ?? [];
@@ -1020,7 +1021,7 @@ function TrackPickerContent({
                 return {
                   season: n,
                   service: x?.service ?? '',
-                  options: x ? buildTrackOptions(x.sel, x.data, { bulk }) : {},
+                  options: x ? buildTrackOptions(x.sel, x.data, { bulk, singleEpisode }) : {},
                   episodeIds: eps.map((ep) => ep.id),
                   bulk,
                 };

@@ -14077,6 +14077,11 @@ def direct_options(raw: object, specs: list[dict]) -> dict[str, object]:
         canonical = options.flag_of(spec["name"]) if "name" in spec else spec["flag"]
         if canonical in result or canonical in RESERVED_FLAGS:
             raise web.HTTPBadRequest(text="Duplicate or reserved download option")
+        if options.name_of(canonical) in options.TRACK_ID_OPTIONS:
+            try:
+                value = options.parse_track_ids(value, allow_csv=False)
+            except ValueError as error:
+                raise web.HTTPBadRequest(text=f"Invalid value for {flag}: {error}") from None
         result[canonical] = value
     return result
 

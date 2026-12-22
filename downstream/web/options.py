@@ -18,8 +18,11 @@ from downstream.downloader.core.dl_options import (
     UiOption,
 )
 from downstream.downloader.core.tracks.priority import PRIORITY_CONFIG
+from downstream.downloader.core.utils.click_types import is_valid_track_id, parse_track_ids
 
 from .files import CREDENTIALS, display_argument
+
+TRACK_ID_OPTIONS: frozenset[str] = frozenset({"video_ids", "audio_ids", "subtitle_ids"})
 
 # Request-envelope and Relay routing options accepted by the web UI / Engine outside ``dl`` click params.
 WEB_ENVELOPE_OPTIONS: dict[str, UiOption] = {
@@ -407,7 +410,10 @@ def from_dl_config(dl: dict, service: str) -> dict:
             continue
         kind = kinds[name]
         try:
-            params[name] = convert(value, kind) if not isinstance(value, bool) or kind == "flag" else value
+            if name in TRACK_ID_OPTIONS:
+                params[name] = parse_track_ids(value, allow_csv=True)
+            else:
+                params[name] = convert(value, kind) if not isinstance(value, bool) or kind == "flag" else value
         except ValueError:
             continue  # a value the command line would reject too: not ours to fix
     return params
@@ -429,13 +435,22 @@ def to_params(options: dict, specs: list[dict]) -> dict:
                 raise ValueError(f"{flag} cannot be cleared explicitly")
             params[spec.get("name") or name_of(flag)] = explicit_empty_value(spec["kind"])
             continue
+        name = spec.get("name") or name_of(flag)
+        if name in TRACK_ID_OPTIONS:
+            try:
+                converted = parse_track_ids(value, allow_csv=True)
+            except ValueError as exc:
+                raise ValueError(f"{flag}: {exc}") from None
+            if converted:
+                params[name] = converted
+            continue
         try:
             converted = convert(value, spec["kind"])
         except ValueError:
             raise ValueError(f"{flag} needs a number, not {value!r}") from None
         if spec["kind"] == "flag" and converted is False:
             continue
-        params[spec.get("name") or name_of(flag)] = converted
+        params[name] = converted
     return params
 
 
@@ -452,6 +467,11 @@ def command_line(request: dict) -> str:
             return []
         if isinstance(value, bool):
             return [flag_of(name)] if value else []
+        if name in TRACK_ID_OPTIONS:
+            raw_items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+            if raw_items and all(is_valid_track_id(v) for v in raw_items):
+                return [flag_of(name), display_argument(",".join(str(v) for v in raw_items))]
+            return []
         value = ",".join(map(str, value)) if isinstance(value, list) else str(value)
         return [flag_of(name), display_argument(value)]
 

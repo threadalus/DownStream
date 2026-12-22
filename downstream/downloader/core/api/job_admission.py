@@ -30,11 +30,13 @@ from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.downloader.core.run_plan import PlanError, api_plan, cast_plan
 from downstream.downloader.core.services import ROUTING_PARAMS, Services
 from downstream.downloader.core.tracks.priority import PRIORITY_CONFIG
+from downstream.downloader.core.utils.click_types import parse_track_ids
 from downstream.downloader.core.utils.collections import ci_get
 
 ENVELOPE_KEYS = ("service", "title_id", "owner_key")
 log = logging.getLogger("api")
 SERVER_STAMPS = ("client_keys", "server_proxy", "local_proxy")
+TRACK_ID_LIST_KEYS = ("video_ids", "audio_ids", "subtitle_ids")
 LANGUAGE_LIST_KEYS = (
     "lang",
     "v_lang",
@@ -231,6 +233,14 @@ def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
         if value is not None and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
             raise invalid(f"{key} must be an array of language strings", data)
 
+    for key in TRACK_ID_LIST_KEYS:
+        value = data.get(key)
+        if value is not None:
+            try:
+                parse_track_ids(value, allow_csv=False)
+            except ValueError as e:
+                raise invalid(f"Invalid {key}: {e}", data) from None
+
     # cast_dl_params reads "" as unsent, so an empty policy would otherwise fall back to the config silently
     policy = data.get("existing_file_policy")
     if policy is not None and (not isinstance(policy, str) or policy not in EXISTING_FILE_POLICIES):
@@ -292,7 +302,7 @@ def enforce_download_gates(params: dict[str, Any], policy: KeyPolicy | None = No
 
     A download job licenses with the server CDM, so the API key needs ``server_cdm`` for the service, and an API
     key with its own device config for the service gets a refusal. Under ``server_cdm_max_height`` the job must set a quality at or
-    under the cap, no ``best_available`` and no HYBRID range. The proxy values pass :func:`api_proxy.admit`. A ``cdm``
+    under the cap, no ``best_available``, no HYBRID range and no ``video_ids``. The proxy values pass :func:`api_proxy.admit`. A ``cdm``
     override needs ``serve.cdm_overrides`` (a device list, or ``true`` for any), and a ``credential`` needs
     ``serve.allow_job_credentials``.
     """
