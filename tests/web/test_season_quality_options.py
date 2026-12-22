@@ -784,6 +784,25 @@ def test_saving_a_profile_without_changing_its_rules_keeps_the_winners(profiled_
     assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
 
 
+def test_changing_rule_points_rechecks_the_seasons(profiled_series):
+    app = profiled_series
+    profile = config_for("Maximum Quality")
+    profile["quality_ladders"][0]["profile"].update(order="score", rules=["netflix"])
+    app.save(lambda cfg: cfg.update(profile))
+    app.hourly_pass()
+    assert app.winners() == {"1": "NF 1080", "2": "NF 1080"}
+
+    config = app.web.read_config()
+    body = app.web.public_config(config)
+    netflix = next(rule for rule in body["scoring_rules"] if rule["id"] == "netflix")
+    netflix["points"] = 0
+    app.web.write_config(app.web.checked_config(body, config, None))
+    assert not (app.get() or {}).get("qualities")
+    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+    assert app.hourly_pass(2) == []
+
+
 @pytest.mark.parametrize("level", ["series", "season", "inherited default"])
 def test_renaming_a_ladder_keeps_the_winner(ranked_series, level):
     app = ranked_series
