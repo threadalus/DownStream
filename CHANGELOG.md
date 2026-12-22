@@ -6,6 +6,18 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.10] - 2026-12-23
+
+### Fixed
+
+- Fixed CLI startup failing when `cdm.default` is a client-kind, DRM-system, or quality-tier mapping without a `default` key, and allowed services to load the matching shared device once they select a client kind. (#880)
+- Remote servers restarting for an update no longer trigger false "Sign-in failed" warnings or cookie advice after retries run out. (#878)
+- Home and Catch-up stopped asking Sonarr about every series on each visit and showed when the missing episode list was still being checked. (#863)
+- Removed API key sign-in files from every cache folder used since the remote server started, not only the current and immediately previous folders. (#884)
+- Kept keyboard focus on the `Connections` link in Settings -> Downloader when the screen finishes loading. (#885)
+- Configuration reloads now fail cleanly instead of loading an unchecked commit if a service repository is refreshed while the reload is in progress. (#882)
+- Kept unfinished download recovery journals when a destination folder or network share was disconnected on startup or retry, so interrupted downloads roll back cleanly once the folder returns. (#886)
+
 ## [2.3.9] - 2026-12-23
 
 ### Fixed

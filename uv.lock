@@ -708,7 +708,7 @@ wheels = [
 
 [[package]]
 name = "downstream"
-version = "2.3.9"
+version = "2.3.10"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
