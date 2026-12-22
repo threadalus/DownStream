@@ -99,6 +99,12 @@ class FakeGit:
         url, folder = (args[-2], args[-1]) if command == "clone" else (self.remote, args[2])
         if command in self.slow:
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if command == "checkout" and "checkout-conflict" in self.fails:
+            error = (
+                b"error: The following untracked working tree files would be overwritten by checkout:\n"
+                b"\thttps://someuser:madeup@example.com/EXAMPLE/local.py?ref=private-ref\nAborting\n"
+            )
+            raise subprocess.CalledProcessError(1, args, stderr=error)
         if command in self.fails:
             encoded = quote(unquote(url), safe="").lower()
             error = "\n".join(
@@ -192,7 +198,7 @@ def drive(spec: str, git: FakeGit, base: Path, caplog) -> str:
 
     staging = service_repo.StagedServiceRepos()
     staged = service_repo.StagedServiceRepo(spec=spec, dest=dest, path=staged_dest, sha="1", live_head="0123abc")
-    for fails in ({"fetch"}, {"branch"}, {"checkout"}, {"reset"}, {"update-ref"}, set()):
+    for fails in ({"fetch"}, {"branch"}, {"checkout"}, {"checkout-conflict"}, {"reset"}, {"update-ref"}, set()):
         git.fails, git.dirty = fails, not fails
         staging.repos = [replace(staged, force="reset" in fails)]
         with pytest.raises(service_repo.PromotionError) as refused:
@@ -248,7 +254,7 @@ UNUSUAL = [
 @pytest.mark.parametrize("spec, name", ORDINARY)
 def test_every_message_names_an_ordinary_repo_without_its_credentials(spec, name, base, monkeypatch, caplog):
     said = drive(spec, FakeGit(monkeypatch), base, caplog)
-    for secret in ("someuser", "madeup", "made%40up", "made@up", "madetoken"):
+    for secret in ("someuser", "madeup", "made%40up", "made@up", "madetoken", "private-ref"):
         assert secret not in said
     assert service_repo.HIDDEN_ADDRESS not in said
     for line in (
@@ -258,6 +264,7 @@ def test_every_message_names_an_ordinary_repo_without_its_credentials(spec, name
         f"could not update service repo {name}, using existing copy: ",
         f"DownStream could not force-refresh service repo {name}, using existing copy: ",
         f"could not stage service repo {name}, validating the existing copy: ",
+        f"could not update service repo {name}: DownStream would overwrite ",
         f"could not update service repo {name}: it has local changes",
         f"EXAMPLE: using {name}/EXAMPLE/__init__.py, ignoring duplicate {name}/EXAMPLE/__init__.py",
         f"'spec': '{name}'",

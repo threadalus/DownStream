@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -873,6 +874,41 @@ def test_reload_protects_an_ignored_service_inside_a_nested_repo(upstream, repla
         assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
     assert init.read_text() == "mine\n"
     assert (local / ".git").is_dir()
+
+
+def test_protected_checkout_uses_english_git_diagnostics(monkeypatch):
+    monkeypatch.setenv("LC_ALL", "fr_FR.UTF-8")
+    with patch.object(subprocess, "run") as run:
+        service_repo._run_git(["git", "checkout", "--no-overwrite-ignore", "--detach", "HEAD", "--"])
+    assert run.call_args.kwargs["env"]["LC_ALL"] == "C"
+
+
+def test_reload_names_a_tracked_file_edited_after_fetch(upstream, monkeypatch):
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    local = dest / "EXAMPLE" / "__init__.py"
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    run_git = service_repo._run_git
+
+    def edit_after_fetch(args, **kwargs):
+        result = run_git(args, **kwargs)
+        if args[1:4] == ["-C", str(dest), "fetch"]:
+            local.write_text("X = local\n")
+        return result
+
+    monkeypatch.setattr(service_repo, "_run_git", edit_after_fetch)
+    with pytest.raises(service_repo.PromotionError) as refused:
+        staging.promote()
+    staging.cleanup()
+    assert local.read_text() == "X = local\n"
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    assert not service_repo.stamp_for(dest).exists()
+    message = str(refused.value)
+    assert "EXAMPLE/__init__.py" in message
+    assert "services_repo_force" in message and "discard" in message.lower()
+    assert "\n" not in message
 
 
 @pytest.mark.parametrize("ignore", [".git/info/exclude", "EXAMPLE/.gitignore"])
