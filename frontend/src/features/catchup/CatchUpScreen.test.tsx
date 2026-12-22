@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { CatchUpScreen } from './CatchUpScreen';
 
 const request = vi.fn<(path: string, options?: unknown) => Promise<unknown>>();
@@ -20,7 +20,10 @@ const items = [101, 102].map((episodeId) => ({
 async function click(label: string) {
   const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent === label);
   expect(button).toBeDefined();
-  await act(async () => { button?.click(); });
+  await act(async () => {
+    button?.click();
+    await Promise.resolve();
+  });
 }
 
 async function review() {
@@ -31,18 +34,20 @@ async function review() {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
-  onTestFinished(() => { act(() => { root.unmount(); }); });
-  await act(async () => { root.render(<CatchUpScreen />); });
+  onTestFinished(() => {
+    act(() => { root.unmount(); });
+    container.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    request.mockReset();
+  });
+  await act(async () => {
+    root.render(<CatchUpScreen />);
+    await Promise.resolve();
+  });
   await click('Select eligible');
   await click('Review 2');
 }
-
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  request.mockReset();
-});
 
 it('skips an import before profile review and queues just the remaining episode', async () => {
   request.mockImplementation((path) => {
@@ -75,7 +80,10 @@ it('ignores a poll that finishes after the queue confirmation and keeps polling'
   expect(reads).toBe(2);
   await click('Queue 2');
   expect(document.body.textContent).toContain('Still Checking');
-  await act(async () => { finish({ items: [], incomplete: false }); });
+  await act(async () => {
+    finish({ items: [], incomplete: false });
+    await late;
+  });
   expect(document.body.textContent).toContain('Still Checking');
   expect(document.body.textContent).not.toContain('Caught Up');
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
