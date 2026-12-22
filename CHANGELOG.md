@@ -6,6 +6,17 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.12] - 2026-12-23
+
+### Changed
+
+- Saved Upgrades results now check episode file status against the local library snapshot instead of querying Sonarr on every page load, while keeping live file checks when replacing an episode. (#892)
+
+### Fixed
+
+- Preserved files written to a newly added service repository when a reload fails and rolls back, keeping the modified copy in a recovery folder instead of deleting it. (#890)
+- Kept the selected season and ticked episodes in place when saving series settings or availability changes, while still refreshing services, qualities, and upgrades. (#891)
+
 ## [2.3.11] - 2026-12-23
 
 ### Fixed
