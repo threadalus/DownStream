@@ -11307,8 +11307,8 @@ def test_sync_exception_clears_a_resume_handoff(tmp_path, monkeypatch):
         sync.sync({}, {}, [episode(111, 2, 5)], manual=True, kind="manual", batch=batch)
 
     assert batch not in sync.COORDINATOR.batch_jobs
-    status, slot = sync.COORDINATOR.claim_launch_slot(batch)
-    assert status == "reserved" and slot is not None
+    slot = sync.COORDINATOR.claim_launch_slot(batch)
+    assert slot is not None
     slot.release()
 
 
