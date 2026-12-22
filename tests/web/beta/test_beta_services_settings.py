@@ -2793,14 +2793,17 @@ def answered_with(server, authentication: dict) -> None:
     server.downloader.session_answer_override = authentication
 
 
-def test_a_sign_in_that_fails_says_why(downstream, tmp_path, page: Page):
+@pytest.mark.parametrize(
+    "failure, message", [("authentication_rejected", "Authentication rejected"), ("network", "Network")]
+)
+def test_a_sign_in_that_fails_says_why(downstream, tmp_path, page: Page, failure, message):
     server = visit(downstream, tmp_path, page, "services")
     answered_with(
         server,
         {
             "authentication": {
                 "state": "error",
-                "failure": "authentication_rejected",
+                "failure": failure,
                 "method": "credentials",
             }
         },
@@ -2810,7 +2813,7 @@ def test_a_sign_in_that_fails_says_why(downstream, tmp_path, page: Page):
     sheet = page.locator("dialog.sheet[open]")
     sheet.get_by_label(SIGN_IN_PROMPT).fill("000000")
     sheet.get_by_role("button", name="Send").click()
-    expect(sheet.get_by_role("alert")).to_have_text("Authentication rejected", timeout=5_000)  # the server's reason
+    expect(sheet.get_by_role("alert")).to_have_text(message, timeout=5_000)  # the server's reason
     sheet.get_by_role("button", name="Done").click()
     expect(sheet).to_be_hidden()
     expect(apple.get_by_role("button", name="Sign In")).to_be_focused()

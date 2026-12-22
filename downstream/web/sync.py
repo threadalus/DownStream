@@ -2474,6 +2474,11 @@ def authentication_setups() -> list[dict]:
                 results.append(_authentication_setup_error(session))
                 continue
             except EngineError as error:
+                if error.code is APIErrorCode.NETWORK_ERROR and not error.status:
+                    results.append(
+                        {"service": session["service"], "backend": session["backend"], "state": "unavailable"}
+                    )
+                    continue
                 result = _authentication_setup_error(session, error)
                 if _is_not_found(error) and established_owner:
                     try:

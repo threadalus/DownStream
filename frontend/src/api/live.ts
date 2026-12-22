@@ -111,6 +111,8 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   let activityRequest = 0;
   let queueRequest = 0;
   let inboxRequest = 0;
+  let unreadRequest = 0;
+  let inboxRecoveryAsked = false;
   let remote: {
     request: number;
     error: string | undefined;
@@ -173,6 +175,8 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     counts = null;
     queueRequest = 0;
     inboxRequest = 0;
+    unreadRequest = 0;
+    inboxRecoveryAsked = false;
     remote = null;
     asking = null;
     askAgain = false;
@@ -192,21 +196,26 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   function updateCounts(answer: CountsPayload, request: number): CountsPayload {
     const { running, queued, approvals, audio_questions, inbox_error, unread } = answer;
     const freshInbox = request > inboxRequest && (inbox_error !== undefined || audio_questions !== undefined);
-    const freshUnread = unread !== undefined && (freshInbox || !counts?.inbox_error);
+    const freshUnread = unread !== undefined && request > unreadRequest;
     if (counts && request < queueRequest && !freshInbox && !freshUnread) return counts;
 
     const next: CountsPayload = counts && request < queueRequest
       ? { ...counts }
       : { ...counts, running, queued, approvals };
     queueRequest = Math.max(queueRequest, request);
-    if (freshUnread) next.unread = unread;
+    if (freshUnread) {
+      unreadRequest = request;
+      next.unread = unread;
+      delete next.inbox_error;
+      inboxRecoveryAsked = false;
+    }
     if (freshInbox) {
       inboxRequest = request;
       if (inbox_error) {
+        unreadRequest = request;
         next.inbox_error = inbox_error;
       } else if (audio_questions !== undefined) {
         next.audio_questions = audio_questions;
-        if (freshUnread) delete next.inbox_error;
       }
     }
     counts = next;
@@ -283,6 +292,14 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       ...answer,
       approvals: answer.approvals.filter((item) => item.run),
     }, request);
+    if (request === inboxRequest && latest.inbox_error) {
+      if (answer.inbox_error) {
+        inboxRecoveryAsked = false;
+      } else if (!inboxRecoveryAsked) {
+        inboxRecoveryAsked = true;
+        void askCounts();
+      }
+    }
     answer.running = latest.running;
     answer.queued = latest.queued;
     if (latest.audio_questions !== undefined) answer.audio_questions = latest.audio_questions;

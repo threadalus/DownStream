@@ -99,6 +99,7 @@ Asking `/api/busy` isn't enough. `tests/web/test_benchmark_live.py` runs the rea
 | An audio question in an old `inbox.json` | Moves the inbox into the database and renames the file. A normal start has already done this, unless the file was malformed then. |
 | An audio question in a database table that can't be read | Returns `inbox_error` in place of `audio_questions`. The other counts and sign-ins still update. |
 | A remote sign-in approval, when the lookup fails | Returns `remote_sign_in_error`. The reply still includes local approvals, sign-ins and counts. |
+| A sign-in prompt while the connection to Downloader is down | Reports the setup as `unavailable` and keeps the session for the next poll. |
 | A leftover sign-in session | Closes the session, rewrites `authentication-sessions.json` and replies as an idle server does. |
 
 `check()` in `tools/ci/benchmark_live.py` holds the rule. It sends no activity request until reads that change nothing have shown all four of these:

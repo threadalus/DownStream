@@ -196,12 +196,12 @@ function CookiesSheetContent({
 
 function SignInSheetContent({
   modal,
-  remoteError,
+  signInError,
   onSendResponse,
   onCancel,
 }: {
   modal: SignInModalState;
-  remoteError: string | undefined;
+  signInError: string | undefined;
   onSendResponse: (response: string) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -231,7 +231,7 @@ function SignInSheetContent({
         return false;
       }}
     >
-      {remoteError ? <p className="fnote bad" role="status">{remoteError}</p> : null}
+      {signInError ? <p className="fnote bad" role="status">{signInError}</p> : null}
       {modal.prompt ? (
         <>
           <div className="group signin">
@@ -658,7 +658,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
           const setup = parseAuthSetups(now?.authentication_setups).find(
             (s) => s.service === tag && (s.backend || '') === backend,
           );
-          if (now && (setup || !now.remote_sign_in_error)) {
+          if (now && setup?.state !== 'unavailable' && (setup || !now.remote_sign_in_error)) {
             const asked = setup?.prompt || setup?.approval?.message || '';
             if (!setup || ENDED.has(setup.state)) {
               end = setup ?? {};
@@ -1115,9 +1115,13 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     );
   };
 
-  const remoteError = snapshot.busy.remote_sign_in_error;
-  const remoteWarning = remoteError && !signInModal
-    ? <p className="fnote bad" role="status">{remoteError}</p>
+  const signInError = setups.some(
+    (s) => s.state === 'unavailable' && (!signingKey || (s.service === signingKey && !s.backend)),
+  )
+    ? 'DownStream couldn’t check this sign-in. Check that Downloader is running, then try again.'
+    : snapshot.busy.remote_sign_in_error;
+  const signInWarning = signInError && !signInModal
+    ? <p className="fnote bad" role="status">{signInError}</p>
     : null;
   if (allServices.length === 0) {
     return (
@@ -1127,7 +1131,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
             Services
           </h1>
         </div>
-        {remoteWarning ?? <EmptyState icon="key" title="No Services" />}
+        {signInWarning ?? <EmptyState icon="key" title="No Services" />}
         {moreNav}
       </>
     );
@@ -1174,7 +1178,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         ) : null}
       </p>
 
-      {remoteWarning}
+      {signInWarning}
       {refused ? (
         <div className="group proxies">
           <div className="banner">
@@ -1242,7 +1246,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         <SignInSheetContent
           key={signInModal.promptVersion}
           modal={signInModal}
-          remoteError={remoteError}
+          signInError={signInError}
           onSendResponse={async (response) => {
             await activeSignInControlRef.current?.submitInput(response);
           }}
