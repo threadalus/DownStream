@@ -1399,7 +1399,6 @@ class JobCoordinator:
             return thread
 
     def unregister_batch_worker(self, batch: str | None, worker: dict[str, Any]) -> bool:
-        """Keep the worker for a Resume during shutdown, otherwise release its batch."""
         with self.jobs_lock:
             if batch:
                 if self.resume_worker(batch, worker):
@@ -1603,15 +1602,11 @@ class JobCoordinator:
         pause: bool,
         *,
         reason: jobs.FailureClassification | None = None,
-        reservation: StartReservation | None = None,
     ) -> jobs.DownstreamJob | None:
         with self.jobs_lock:
             if self.controls[batch].stopping:
                 return None
-            updated = self._pause_job(batch, pause, reason=reason)
-            if reservation is not None:
-                reservation.generation = self.controls[batch].generation
-            return updated
+            return self._pause_job(batch, pause, reason=reason)
 
     def _pause_job(
         self,
@@ -1670,8 +1665,9 @@ class JobCoordinator:
             control = self.controls[batch]
             if generation != control.generation:
                 return
+            if control.pending:
+                self.waiting.pop(f"waiting-{batch}", None)
             control.stopping = control.pending = False
-            self.waiting.pop(f"waiting-{batch}", None)
             for worker in self.batch_jobs.get(batch, ()):
                 worker.pop("resume", None)
             self.stop_waiting_runs(runs)
@@ -1740,7 +1736,6 @@ class JobCoordinator:
         return self.queued_cards_with_totals()[0]
 
     def queued_cards_with_totals(self) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        """A pending Stop represents an existing attempt, so count job items instead of run cards."""
         cards = list(self.waiting.values())
         held = {card["batch"] for card in cards if card.get("paused") and card.get("batch")}
         if not held:
@@ -1865,7 +1860,6 @@ class JobCoordinator:
             self.waiting[key]["pause_all"] = True
 
     def stop_paused_runs(self, batch: str, cards: Sequence[dict], generation: int, retained: dict | None) -> None:
-        """Keep the saved attempt and release only the workers waiting for its downloader."""
         with self.jobs_lock:
             control = self.controls[batch]
             if control.generation != generation:

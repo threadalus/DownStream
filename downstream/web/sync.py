@@ -1487,10 +1487,10 @@ def probe_attempt(
     return observe_attempt(record, child.attempt_job_id)
 
 
-def pause_job(batch: str, pause: bool, reason: jobs.FailureClassification | None = None) -> None:
+def pause_job(batch: str, pause: bool, reason: jobs.FailureClassification | None = None) -> jobs.DownstreamJob | None:
     """Pause a job (its next episode waits) or let it go on; its queued episodes say so in Activity, with why when it
     paused itself (reason, kept in jobs.json until it is resumed)."""
-    current_coordinator().pause_job(batch, pause, reason=reason)
+    return current_coordinator().pause_job(batch, pause, reason=reason)
 
 
 def queued_cards() -> list[dict]:

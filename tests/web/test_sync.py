@@ -11220,14 +11220,6 @@ def test_review_worker_resolves_existing_work(tmp_path, monkeypatch, condition):
         out.mkdir(exist_ok=True)
         (out / "file.mkv").touch()
 
-    pause = sync.pause_job
-
-    def signal_pause(batch, held):
-        pause(batch, held)
-        if held:
-            pause_seen.set()
-
-    monkeypatch.setattr(sync, "pause_job", signal_pause)
     if condition == "auth_failed":
 
         def fail(*a, **kw):
@@ -11257,6 +11249,14 @@ def test_review_worker_resolves_existing_work(tmp_path, monkeypatch, condition):
             worker.join(0.1)
         worker.join(2)
     elif condition == "unreachable":
+        await_resume = sync.await_job_resume
+
+        def signal_pause(run, batch):
+            assert store.get_job(batch).state == "paused"
+            pause_seen.set()
+            return await_resume(run, batch)
+
+        monkeypatch.setattr(sync, "await_job_resume", signal_pause)
         worker = threading.Thread(target=work, daemon=True)
         worker.start()
         assert pause_seen.wait(2)

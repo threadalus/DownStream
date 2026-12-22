@@ -8415,7 +8415,9 @@ async def pause_job(request):
                         raise admission_refusal(jobs.ADMISSION_CAPACITY_REFUSAL)
                     if slot is not None:
                         stack.enter_context(slot)
-                updated = coord.pause_job(batch, False, reservation=slot)
+                updated = sonarr_sync.pause_job(batch, False)
+                if slot is not None and updated is not None:
+                    slot.generation = updated.batch_generation
                 if not coord.pause_all_active:
                     if (
                         updated is not None
