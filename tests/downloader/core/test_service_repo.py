@@ -747,7 +747,7 @@ def test_staged_reload_replaces_an_untracked_service_only_with_force(upstream, f
     init.parent.mkdir()
     local = "class BOTH:\n    ALIASES = ('local',)\n"
     init.write_text(local)
-    before = clone_state(dest)
+    before = git_out(dest, "for-each-ref"), git_out(dest, "ls-files", "--stage")
     (upstream.repo / ".gitignore").unlink(missing_ok=True)
     if replacement == "package":
         (upstream.repo / "BOTH").mkdir()
@@ -773,10 +773,13 @@ def test_staged_reload_replaces_an_untracked_service_only_with_force(upstream, f
     if not force:
         with pytest.raises(service_repo.PromotionError) as refused:
             staging.promote()
-        if ignored:
-            assert "BOTH/__init__.py" in str(refused.value)
-            assert "move or rename" in str(refused.value).lower()
-            assert clone_state(dest) == before
+        collision = "BOTH" if replacement in ("file", "link") else "BOTH/__init__.py"
+        assert collision in str(refused.value)
+        assert "move or rename" in str(refused.value).lower()
+        assert "\n" not in str(refused.value)
+        assert (git_out(dest, "for-each-ref"), git_out(dest, "ls-files", "--stage")) == before
+        assert git_out(dest, "symbolic-ref", "HEAD").strip() == "refs/heads/main"
+        assert not service_repo.stamp_for(dest).exists()
         assert init.read_text() == local
         staging.cleanup()
         assert init.read_text() == local
@@ -803,18 +806,130 @@ def test_promotion_checks_ignored_files_against_the_validated_commit(upstream, n
     if not (dest / "EXAMPLE" / "local.py").exists():
         staging.cleanup()
         pytest.skip("on this disk the two names are different files")
-    with pytest.raises(service_repo.PromotionError, match=f"EXAMPLE/{name}"):
+    with pytest.raises(service_repo.PromotionError, match=r"(?i)EXAMPLE/local\.py"):
         staging.promote()
     staging.cleanup()
     assert local.read_text() == "mine\n"
 
     local.rename(local.with_suffix(".pyc"))
-    (dest / "EXAMPLE" / "alias.py").hardlink_to(dest / "EXAMPLE" / "__init__.py")
     staging.stage([upstream.spec], data_dir=upstream.data)
     finish_reload(staging)
     assert local.read_text() == "upstream\n"
     assert local.with_suffix(".pyc").read_text() == "mine\n"
-    assert (dest / "EXAMPLE" / "alias.py").read_text() == "X = 1\n"
+
+
+@pytest.mark.parametrize(
+    ("tracked", "alias"),
+    [("local.py", "alias.py"), ("local.py", "LOCAL.py"), ("Café.py", "Cafe\u0301.py"), ("straße.py", "strasse.py")],
+)
+def test_ignored_hard_link_does_not_block_an_unrelated_update(upstream, tracked, alias):
+    upstream.commit("original\n", tracked)
+    upstream.commit("*.py\n", ".gitignore")
+    dest = live_clone(upstream)
+    try:
+        (dest / alias).hardlink_to(dest / tracked)
+    except OSError as exc:
+        pytest.skip(f"cannot create a distinct hard link on this disk: {exc.strerror}")
+    new = upstream.commit("unrelated\n", "README")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    finish_reload(staging)
+    assert service_repo.head(dest) == new
+    assert (dest / alias).samefile(dest / tracked)
+
+
+@pytest.mark.parametrize("replacement", ["package", "file", "link", "sibling"])
+def test_reload_protects_an_ignored_service_inside_a_nested_repo(upstream, replacement):
+    upstream.commit("LOCAL/\n" if replacement == "sibling" else "*.py\n", ".gitignore")
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    local = dest / "LOCAL"
+    local.mkdir()
+    git_out(local, "init", "-q")
+    init = local / "__init__.py"
+    init.write_text("mine\n")
+    (upstream.repo / ".gitignore").unlink()
+    incoming = upstream.repo / "LOCAL"
+    if replacement == "file":
+        upstream.commit("theirs\n", "LOCAL")
+    elif replacement == "link":
+        incoming.symlink_to("nowhere")
+        upstream.commit("added link\n", "README")
+    else:
+        incoming.mkdir()
+        upstream.commit("theirs\n", "LOCAL/extra.py" if replacement == "sibling" else "LOCAL/__init__.py")
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    if replacement == "sibling":
+        finish_reload(staging)
+        assert (local / "extra.py").read_text() == "theirs\n"
+    else:
+        with pytest.raises(service_repo.PromotionError) as refused:
+            staging.promote()
+        assert ("LOCAL/__init__.py" if replacement == "package" else "LOCAL") in str(refused.value)
+        assert "move or rename" in str(refused.value).lower()
+        staging.cleanup()
+        assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    assert init.read_text() == "mine\n"
+    assert (local / ".git").is_dir()
+
+
+@pytest.mark.parametrize("ignore", [".git/info/exclude", "EXAMPLE/.gitignore"])
+@pytest.mark.parametrize("link", [False, True])
+def test_reload_keeps_ignored_files_created_after_fetch(upstream, monkeypatch, ignore, link):
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    (dest / ignore).write_text("local.py\n")
+    local = dest / "EXAMPLE" / "local.py"
+    upstream.commit("theirs\n", "EXAMPLE/local.py")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    run_git = service_repo._run_git
+
+    def write_after_fetch(args, **kwargs):
+        result = run_git(args, **kwargs)
+        if args[1:4] == ["-C", str(dest), "fetch"]:
+            if link:
+                local.symlink_to("missing")
+            else:
+                local.write_text("mine\n")
+        return result
+
+    monkeypatch.setattr(service_repo, "_run_git", write_after_fetch)
+    with pytest.raises(service_repo.PromotionError, match=r"EXAMPLE/local\.py.*Move or rename"):
+        staging.promote()
+    staging.cleanup()
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    if link:
+        assert local.readlink() == Path("missing")
+    else:
+        assert local.read_text() == "mine\n"
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_promotion_and_rollback_keep_branch_and_tracking_settings(upstream, detached):
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    git_out(dest, "branch", "-m", "custom/name")
+    if detached:
+        git_out(dest, "checkout", "-q", "--detach")
+    new = upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    staging.promote()
+
+    def assert_tracking(commit):
+        assert service_repo.head(dest) == commit
+        assert git_out(dest, "branch", "--show-current").strip() == ("" if detached else "custom/name")
+        assert git_out(dest, "config", "branch.custom/name.remote").strip() == "origin"
+        assert git_out(dest, "config", "branch.custom/name.merge").strip() == "refs/heads/main"
+        assert service_repo.upstream_ref(dest) == (None if detached else "refs/remotes/origin/main")
+        assert service_repo.head_of(dest, "origin/main") == (old if detached else commit)
+
+    assert_tracking(new)
+    staging.cleanup()
+    assert_tracking(old)
 
 
 def test_stage_new_spec_then_promote_pins_the_staged_commit(upstream, monkeypatch):
