@@ -2452,6 +2452,7 @@ def test_two_closed_workers_can_resume_in_sequence(tmp_path: Path):
     for worker in workers:
         worker["closed"] = True
         worker["resume"] = generation
+        worker["resume_card"] = {"id": "waiting-card", "batch": batch}
 
     with coord.jobs_lock:
         assert coord.resume_worker(batch, workers[0])
@@ -2459,6 +2460,28 @@ def test_two_closed_workers_can_resume_in_sequence(tmp_path: Path):
 
     assert all(not worker["closed"] for worker in workers)
     assert all(worker["generation"] == coord.controls[batch].generation for worker in workers)
+    assert all("resume_card" not in worker for worker in workers)
+
+
+def test_resume_worker_rejects_pause_all_without_generation_change(tmp_path: Path):
+    coord = JobCoordinator(data_dir=tmp_path, engine=FakeEngine(), capacity_limit=2)
+    batch = "batch-pause-all-guard"
+    worker = _batch_worker([])
+    coord.register_batch_worker(batch, worker)
+    generation = coord.controls[batch].generation
+    worker.update(
+        closed=True,
+        resume=generation,
+        resume_card={"id": "waiting-card", "batch": batch},
+    )
+    coord.pause_all_active = True
+
+    with coord.jobs_lock:
+        assert not coord.resume_worker(batch, worker)
+
+    assert worker["closed"]
+    assert worker["resume"] == generation
+    assert worker["resume_card"]["id"] == "waiting-card"
 
 
 def test_stop_pause_all_and_resume_keep_multiple_workers_current(tmp_path: Path):
