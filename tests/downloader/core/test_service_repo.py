@@ -2360,3 +2360,377 @@ def test_pinned_promotion_ignores_bytecode_rewritten_by_import(upstream):
     finally:
         staging.cleanup()
     assert (dest / "EXAMPLE" / "__pycache__" / "__init__.cpython-312.pyc").read_bytes() == b"rewritten"
+
+
+def _make_offline_repo(root: Path, tag: str, *, gitignore: str | None = None) -> tuple[Path, str]:
+    git = str(service_repo.binaries.Git)
+    (root / tag).mkdir(parents=True)
+    (root / tag / "__init__.py").write_text(f"class {tag}:\n    ALIASES = ('{tag.lower()}',)\n")
+    if gitignore is not None:
+        (root / ".gitignore").write_text(gitignore)
+    identity = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false")
+    subprocess.run([git, "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
+    subprocess.run([git, "-C", str(root), "add", "-A"], check=True, capture_output=True)
+    subprocess.run([git, "-C", str(root), *identity, "commit", "-qm", "init"], check=True, capture_output=True)
+    return root, f"file://{root}"
+
+
+def _recovered_dirs(base: Path) -> list[Path]:
+    return sorted(base.glob(".recovered-*"))
+
+
+def _apply_post_publish_write(dest: Path, kind: str) -> tuple[str, str, object | None]:
+    """Mutate ``dest`` after publication and return (relative_path, expected_content, open_handle_or_None)."""
+    if kind == "untracked":
+        target = dest / "notes.txt"
+        target.write_text("added after publish\n")
+        return "notes.txt", "added after publish\n", None
+    if kind == "ignored":
+        target = dest / "ignored" / "debug.log"
+        target.parent.mkdir(parents=True)
+        target.write_text("ignored write\n")
+        return "ignored/debug.log", "ignored write\n", None
+    if kind == "metadata":
+        target = dest / ".git" / "hooks" / "post-merge"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("#!/bin/sh\necho local hook\n")
+        return ".git/hooks/post-merge", "#!/bin/sh\necho local hook\n", None
+    if kind == "tracked-edit":
+        target = dest / "ALPHA" / "__init__.py"
+        original = target.read_text()
+        edited = original.replace("alpha", "LOCAL")
+        assert len(edited) == len(original)
+        target.write_text(edited)
+        return "ALPHA/__init__.py", edited, None
+    if kind == "open-new-file":
+        handle = (dest / "stream.log").open("w")
+        return "stream.log", "written after rollback\n", handle
+    if kind == "open-existing-append":
+        target = dest / "ALPHA" / "__init__.py"
+        original = target.read_text()
+        handle = target.open("a")
+        handle.write("# part 1\n")
+        handle.flush()
+        return "ALPHA/__init__.py", original + "# part 1\n# part 2\n", handle
+    raise AssertionError(f"unknown write kind: {kind}")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["untracked", "ignored", "metadata", "tracked-edit", "open-new-file", "open-existing-append"],
+)
+def test_second_promotion_failure_preserves_writes_to_newly_published_repo(tmp_path, monkeypatch, caplog, kind):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    caplog.set_level("WARNING")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA", gitignore="ignored/\n*.log\n")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+    assert [s.dest for s in staging.repos] == [dest1, dest2]
+
+    real_promote = service_repo.promote_staged_repo
+    open_handle = None
+    rel_file = ""
+    expected = ""
+
+    def promote_with_post_publish_write(staged):
+        nonlocal open_handle, rel_file, expected
+        if staged.dest == dest2:
+            rel_file, expected, open_handle = _apply_post_publish_write(dest1, kind)
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", promote_with_post_publish_write)
+    try:
+        with pytest.raises(service_repo.PromotionError) as failed:
+            staging.promote()
+        staging.cleanup()
+        if open_handle is not None:
+            open_handle.write("# part 2\n" if kind == "open-existing-append" else "written after rollback\n")
+            open_handle.flush()
+            open_handle.close()
+            open_handle = None
+    finally:
+        if open_handle is not None:
+            open_handle.close()
+
+    assert not dest1.exists() and not dest2.exists()
+    assert list(base.glob(f"{service_repo.STAGING_PREFIX}*")) == []
+    [recovery] = _recovered_dirs(base)
+    saved = recovery / "original"
+    assert (saved / rel_file).read_text() == expected
+
+    relative_name = f"{recovery.name}/{saved.name}"
+    assert relative_name in str(failed.value)
+    assert any(relative_name in msg for msg in warnings_in(caplog))
+    for private in (str(base), str(dest1), dest1.name, spec1):
+        assert private not in str(failed.value)
+        assert all(private not in msg for msg in warnings_in(caplog))
+
+    # The next workspace sweep must leave the retained recovery directory intact.
+    with service_repo._workspace(base):
+        pass
+    assert (saved / rel_file).read_text() == expected
+
+
+def test_second_promotion_failure_keeps_untouched_new_repo_rollback_contract(tmp_path, monkeypatch, caplog):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    caplog.set_level("WARNING")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+    real_promote = service_repo.promote_staged_repo
+
+    def fail_second(staged):
+        if staged.dest == dest2:
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
+    with pytest.raises(service_repo.PromotionError) as failed:
+        staging.promote()
+    staging.cleanup()
+
+    assert not dest1.exists() and not dest2.exists()
+    assert _recovered_dirs(base) == []
+    assert list(base.glob(f"{service_repo.STAGING_PREFIX}*")) == []
+    assert ".recovered-" not in str(failed.value)
+    assert warnings_in(caplog) == []
+
+
+@pytest.mark.parametrize("replacement", ["dir", "symlink", "file", "raced-swap"])
+def test_rollback_does_not_take_a_concurrent_replacement(tmp_path, monkeypatch, caplog, replacement):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    caplog.set_level("WARNING")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec1, spec2], data_dir=data)
+
+    moved_aside = tmp_path / "aside"
+    symlink_target = tmp_path / "external_target"
+    symlink_target.mkdir()
+    replacement_stat = None
+
+    def swap_in_replacement() -> os.stat_result:
+        dest1.rename(moved_aside)
+        if replacement == "dir" or replacement == "raced-swap":
+            dest1.mkdir()
+            (dest1 / "concurrent.txt").write_text("from another actor\n")
+        elif replacement == "symlink":
+            dest1.symlink_to(symlink_target, target_is_directory=True)
+        else:
+            dest1.write_text("plain file replacement\n")
+        return os.lstat(dest1)
+
+    real_promote = service_repo.promote_staged_repo
+    real_mkdtemp = service_repo.tempfile.mkdtemp
+
+    def promote_and_replace(staged):
+        nonlocal replacement_stat
+        if staged.dest == dest2:
+            if replacement != "raced-swap":
+                replacement_stat = swap_in_replacement()
+            else:
+
+                def swap_during_rollback(*args, **kwargs):
+                    nonlocal replacement_stat
+                    result = real_mkdtemp(*args, **kwargs)
+                    if kwargs.get("prefix") == ".recovered-" and replacement_stat is None:
+                        replacement_stat = swap_in_replacement()
+                    return result
+
+                monkeypatch.setattr(service_repo.tempfile, "mkdtemp", swap_during_rollback)
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", promote_and_replace)
+    with pytest.raises(service_repo.PromotionError):
+        staging.promote()
+    staging.cleanup()
+
+    assert replacement_stat is not None
+    assert os.path.samestat(os.lstat(dest1), replacement_stat)
+    if replacement in ("dir", "raced-swap"):
+        assert (dest1 / "concurrent.txt").read_text() == "from another actor\n"
+    elif replacement == "symlink":
+        assert dest1.is_symlink() and os.readlink(dest1) == str(symlink_target)
+    else:
+        assert dest1.read_text() == "plain file replacement\n"
+    assert _recovered_dirs(base) == []
+    assert list(base.glob(f"{service_repo.STAGING_PREFIX}*")) == []
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["untracked", "ignored", "metadata", "open-new-file", "open-existing-append"],
+)
+def test_config_rejection_after_promotion_preserves_writes_and_cleans_untouched(tmp_path, monkeypatch, caplog, kind):
+    import asyncio
+
+    import yaml
+
+    from downstream.downloader.core import config as config_module
+    from downstream.downloader.core import services
+    from downstream.downloader.core.api.download_manager import get_download_manager
+    from downstream.downloader.core.api.session_store import get_session_store
+    from downstream.downloader.core.engine import EmbeddedEngine, EngineError
+    from downstream.downloader.core.remote_protocol import APIErrorCode
+
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    caplog.set_level("WARNING")
+    _, spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA", gitignore="ignored/\n*.log\n")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    local_dir = tmp_path / "local"
+    local_dir.mkdir()
+    base = local_dir / "_repos"
+    dest1 = base / service_repo.parse_spec(spec1)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    cfg_file = tmp_path / "downstream.yaml"
+    cfg_file.write_text(
+        yaml.safe_dump(
+            {
+                "directories": {
+                    "services": [str(local_dir), spec1, spec2],
+                    "cache": str(tmp_path / "cache"),
+                    "cookies": str(tmp_path / "cookies"),
+                },
+            }
+        )
+    )
+
+    for name in ("SERVICES", "SHADOWED", "LOAD_ERRORS", "DIRTY_REPOS"):
+        monkeypatch.setattr(services, name, list(getattr(services, name)))
+    for name in ("MODULES", "ALIASES", "LOADED_COMMITS"):
+        monkeypatch.setattr(services, name, dict(getattr(services, name)))
+    monkeypatch.setattr(config_module, "get_config_path", lambda: cfg_file)
+    monkeypatch.setattr(get_download_manager(), "list_jobs", lambda: [])
+    monkeypatch.setattr(get_session_store(), "list", lambda: [])
+
+    live_config = dict(config_module.config.__dict__)
+    builtin = config_module.config.directories.builtin_services
+    monkeypatch.setattr(config_module.config.directories, "services", [str(local_dir), builtin])
+    before_services = list(services.SERVICES)
+
+    real_check = config_module.check_service_folders
+    calls = 0
+    open_handle = None
+    rel_file = ""
+    expected = ""
+
+    def reject_after_promotion(candidate):
+        nonlocal calls, open_handle, rel_file, expected
+        calls += 1
+        real_check(candidate)
+        if calls == 3:
+            assert dest1.is_dir() and dest2.is_dir()
+            rel_file, expected, open_handle = _apply_post_publish_write(dest1, kind)
+            raise ValueError("DownStream could not read services folder: Input/output error")
+
+    monkeypatch.setattr(config_module, "check_service_folders", reject_after_promotion)
+    try:
+        with pytest.raises(EngineError) as failed:
+            asyncio.run(EmbeddedEngine().system.reload())
+        if open_handle is not None:
+            open_handle.write("# part 2\n" if kind == "open-existing-append" else "written after rollback\n")
+            open_handle.flush()
+            open_handle.close()
+            open_handle = None
+        discovered, _ = services.discover_services()
+    finally:
+        if open_handle is not None:
+            open_handle.close()
+        config_module.config.__dict__.clear()
+        config_module.config.__dict__.update(live_config)
+
+    assert calls == 3
+    assert failed.value.code == APIErrorCode.INVALID_INPUT
+    assert not dest1.exists() and not dest2.exists()
+    assert services.SERVICES == before_services
+    assert "ALPHA" not in services.MODULES and "BETA" not in services.MODULES
+    discovered_tags = {path.parent.stem for path in discovered}
+    assert "ALPHA" not in discovered_tags and "BETA" not in discovered_tags
+    assert list(base.glob(f"{service_repo.STAGING_PREFIX}*")) == []
+
+    # Only modified dest1 is retained; untouched dest2 was removed cleanly.
+    [recovery] = _recovered_dirs(base)
+    saved = recovery / "original"
+    assert (saved / rel_file).read_text() == expected
+    assert not (saved / "BETA").exists()
+
+    relative_name = f"{recovery.name}/{saved.name}"
+    assert relative_name in failed.value.message
+    assert any(relative_name in msg for msg in warnings_in(caplog))
+    for private in (str(base), str(dest1), dest1.name, spec1):
+        assert private not in failed.value.message
+        assert all(private not in msg for msg in warnings_in(caplog))
+
+    # Next workspace sweep leaves the retained copy intact.
+    with service_repo._workspace(base):
+        pass
+    assert (saved / rel_file).read_text() == expected
+
+
+@pytest.mark.parametrize(
+    "spec, expected_name",
+    [
+        ("https://someuser:madeup@git.invalid/o/first.git", "git.invalid/o/first"),
+        ("https://git.invalid/o/first.git?token=madeup", "(address hidden)"),
+    ],
+)
+def test_recovery_notice_hides_credentials_and_folder_names(tmp_path, monkeypatch, caplog, spec, expected_name):
+    if not service_repo.binaries.Git:
+        pytest.skip("git not found")
+    caplog.set_level("WARNING")
+    repo1, file_spec1 = _make_offline_repo(tmp_path / "first.git", "ALPHA")
+    _, spec2 = _make_offline_repo(tmp_path / "second.git", "BETA")
+    url1 = service_repo.parse_spec(spec)[0]
+    set_git_config(monkeypatch, tmp_path, f"url.{file_spec1}.insteadOf", url1)
+    data = tmp_path / "data"
+    base = data / "services_repos"
+    dest1 = base / service_repo.parse_spec(spec)[2]
+    dest2 = base / service_repo.parse_spec(spec2)[2]
+
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec, spec2], data_dir=data)
+    real_promote = service_repo.promote_staged_repo
+
+    def fail_second(staged):
+        if staged.dest == dest2:
+            (dest1 / "notes.txt").write_text("keep\n")
+            raise service_repo.PromotionError("second repo promotion failed")
+        return real_promote(staged)
+
+    monkeypatch.setattr(service_repo, "promote_staged_repo", fail_second)
+    with pytest.raises(service_repo.PromotionError) as failed:
+        staging.promote()
+    staging.cleanup()
+
+    [recovery] = _recovered_dirs(base)
+    relative_name = f"{recovery.name}/original"
+    combined = str(failed.value) + "\n" + "\n".join(warnings_in(caplog))
+    assert expected_name in str(failed.value) and relative_name in str(failed.value)
+    assert any(expected_name in msg and relative_name in msg for msg in warnings_in(caplog))
+    for secret in ("someuser", "madeup", str(base), str(dest1), dest1.name, str(repo1)):
+        assert secret not in combined
