@@ -230,15 +230,21 @@ def test_rnet_external_proxies_and_env_proxies_are_blocked(monkeypatch: pytest.M
                     pass
         assert "env-proxy.invalid" in str(exc_env.value)
 
-        monkeypatch.setenv("http_proxy", "http://evil-lower.invalid:8080")
-        monkeypatch.setenv("HTTP_PROXY", f"{base_url}")
-        with pytest.raises(pytest.fail.Exception) as exc_mixed_case:
-            with offline_provider():
-                try:
-                    rnet.BlockingClient().get(f"{base_url}/ok")
-                except Exception:
-                    pass
-        assert "evil-lower.invalid" in str(exc_mixed_case.value)
+        for first_key, first_val, second_key, second_val, expected_host in (
+            ("http_proxy", "http://evil-lower.invalid:8080", "HTTP_PROXY", f"{base_url}", "evil-lower.invalid"),
+            ("HTTP_PROXY", "http://evil-upper.invalid:8080", "http_proxy", f"{base_url}", "evil-upper.invalid"),
+        ):
+            monkeypatch.delenv("http_proxy", raising=False)
+            monkeypatch.delenv("HTTP_PROXY", raising=False)
+            monkeypatch.setenv(first_key, first_val)
+            monkeypatch.setenv(second_key, second_val)
+            with pytest.raises(pytest.fail.Exception) as exc_mixed_case:
+                with offline_provider():
+                    try:
+                        rnet.BlockingClient().get(f"{base_url}/ok")
+                    except Exception:
+                        pass
+            assert expected_host in str(exc_mixed_case.value)
 
         monkeypatch.delenv("http_proxy", raising=False)
         monkeypatch.setenv("HTTP_PROXY", "http://evil-noproxy.invalid:8080")
