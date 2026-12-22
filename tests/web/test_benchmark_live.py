@@ -136,6 +136,16 @@ def test_activity_read_moves_an_inbox_still_in_its_old_file(server):
     assert sum("confirm-audio" in row for row in rows if row.startswith("INSERT")) == 1
 
 
+def test_a_failed_prompt_read_does_not_end_or_replace_a_live_session(server):
+    server.sign_ins({"RTLP": SESSION}, {})
+    setup = {"service": "RTLP", "backend": "", "state": "authenticating"}
+    assert server.activity()["authentication_setups"] == [setup]
+    server.engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "unreachable", http_status=0))
+    assert server.activity()["authentication_setups"] == [{**setup, "state": "unavailable"}]
+    assert server.activity()["authentication_setups"] == [setup]
+    assert [args for args, _ in server.engine.recorded("auth.get_prompt")] == [("session-one",)] * 3
+
+
 @pytest.mark.parametrize("fail", [unreadable_inbox, failed_lookup])
 def test_failed_read_identifies_the_missing_activity_and_keeps_other_counts(server, fail):
     fail(server)

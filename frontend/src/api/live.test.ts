@@ -121,6 +121,7 @@ describe('session-scoped live SSE and counts controller', () => {
       .mockResolvedValueOnce(jsonResponse(partial))
       .mockResolvedValueOnce(jsonResponse(partial))
       .mockResolvedValueOnce(jsonResponse(idle))
+      .mockResolvedValueOnce(jsonResponse({ ...idle, unread: 0 }))
       .mockResolvedValueOnce(jsonResponse(partial));
     const { session, live } = activitySession(fetchMock);
     await live.askBusy();
@@ -186,12 +187,18 @@ describe('session-scoped live SSE and counts controller', () => {
       .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 3, unread: 4 }))
       .mockResolvedValueOnce(jsonResponse(unavailable))
       .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0 }))
-      .mockResolvedValueOnce(jsonResponse(unavailable));
+      .mockResolvedValueOnce(jsonResponse(unavailable))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 1 }));
     const { live } = activitySession(fetchMock);
     await live.askCounts();
     expect(await live.askBusy()).toEqual({ ...unavailable, audio_questions: 3 });
     await live.askBusy();
-    expect(await live.askCounts()).toEqual({ ...unavailable, audio_questions: 0, unread: 4 });
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...unavailable, audio_questions: 0, unread: 4 });
+    });
+    await live.askBusy();
+    expect(live.getCounts()).toEqual({ ...unavailable, audio_questions: 1, unread: 4 });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     live.dispose();
   });
 
@@ -201,19 +208,61 @@ describe('session-scoped live SSE and counts controller', () => {
     const failure = { ...base, inbox_error: 'Unavailable' };
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(failure))
-      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 2 }))
       .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 2 }))
       .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0, unread: 3 }));
     const { live } = activitySession(fetchMock);
     await live.askCounts();
     expect(live.getCounts()).toEqual(failure);
-    await live.askBusy();
-    expect(live.getCounts()).toEqual({ ...failure, audio_questions: 2 });
     const old = live.askBusy();
-    await live.askCounts();
+    await live.askBusy();
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, audio_questions: 0, unread: 3 });
+    });
     finish(jsonResponse({ ...failure, running: 9, queued: 5 }));
-    expect(await old).toEqual({ ...base, audio_questions: 0 });
-    expect(live.getCounts()).toEqual({ ...base, audio_questions: 0, unread: 3 });
+    expect(await old).toEqual({ ...base, audio_questions: 0, authentication: [] });
+    live.dispose();
+  });
+
+  it('clears five cached unread notices when busy recovery triggers counts', async () => {
+    const base = { running: 0, queued: 0, approvals: [] };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 1, unread: 5 }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, inbox_error: 'Unavailable' }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0 }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 0, unread: 0 }));
+    const { live } = activitySession(fetchMock);
+    await live.askCounts();
+    await live.askCounts();
+    expect(live.getCounts()).toEqual({ ...base, audio_questions: 1, unread: 5, inbox_error: 'Unavailable' });
+    await live.askBusy();
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, audio_questions: 0, unread: 0 });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    live.dispose();
+  });
+
+  it('asks for unread once and accepts it even if another sign-in poll completed first', async () => {
+    const { delayed, finish } = holdResponse();
+    const base = { running: 0, queued: 0, approvals: [] };
+    const failure = { ...base, inbox_error: 'Unavailable' };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(failure))
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 2 }))
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(jsonResponse({ ...base, audio_questions: 1 }));
+    const { live } = activitySession(fetchMock);
+    await live.askCounts();
+    await live.askBusy();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await live.askBusy();
+    expect(live.getCounts()).toEqual({ ...failure, audio_questions: 1 });
+    finish(jsonResponse({ ...base, audio_questions: 2, unread: 5 }));
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, audio_questions: 1, unread: 5 });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     live.dispose();
   });
 

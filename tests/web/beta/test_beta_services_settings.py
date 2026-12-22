@@ -29,6 +29,7 @@ from beta_harness import (
     wait_until,
     with_radarr,
 )
+from downstream.downloader.core.engine import APIErrorCode, EngineError
 from downstream.web import offsite
 
 MELBOURNE = ZoneInfo("Australia/Melbourne")
@@ -245,30 +246,60 @@ def test_a_failed_sign_in_lookup_keeps_the_open_prompt_and_accepts_the_next_resu
     expect(sheet).to_be_hidden()
 
 
-def test_a_sign_in_poll_keeps_an_inbox_warning_until_counts_recover(downstream, tmp_path, page):
-    inbox_error = "DownStream couldn’t read the inbox. Refresh the page to try again."
-    page.route(
-        "**/api/counts",
-        lambda route: route.fulfill(json={"running": 0, "queued": 0, "approvals": [], "inbox_error": inbox_error}),
+def test_a_worker_connection_loss_keeps_the_sign_in_and_typed_code(downstream, tmp_path, page):
+    server = visit(downstream, tmp_path, page, "services")
+    page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
+    sheet = page.locator("dialog.sheet[open]")
+    field = sheet.get_by_label(SIGN_IN_PROMPT)
+    field.fill("123456")
+    engine = server.downloader.engine
+    engine.fail_next("auth.get_prompt", EngineError(APIErrorCode.NETWORK_ERROR, "unreachable", http_status=0))
+    warning = sheet.get_by_text(
+        "DownStream couldn’t check this sign-in. Check that Downloader is running, then try again."
     )
-    page.route(
-        "**/api/busy",
-        lambda route: route.fulfill(
-            json={
-                **NO_SIGN_INS,
-                "audio_questions": 0,
-                "authentication_setups": [{"service": "ATVP", "state": "authenticating", "prompt": SIGN_IN_PROMPT}],
-            }
-        ),
-    )
+    expect(warning).to_be_visible(timeout=5_000)
+    expect(field).to_have_value("123456")
+    expect(warning).to_have_count(0, timeout=5_000)
+    expect(field).to_have_value("123456")
+    sheet.get_by_role("button", name="Send").click()
+    expect(sheet).to_be_hidden(timeout=5_000)
+    assert server.downloader.answers == ["123456"]
+    assert len(engine.recorded("auth.create_session")) == 1
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_a_sign_in_poll_keeps_an_inbox_warning_until_counts_recover(downstream, tmp_path, page, cached):
+    error = "DownStream couldn’t read the inbox. Refresh the page to try again."
+    base = {"running": 0, "queued": 0, "approvals": []}
+    counts = {**base, "audio_questions": 0, "unread": 5} if cached else {**base, "inbox_error": error}
+    page.route("**/api/counts", lambda route: route.fulfill(json=counts))
     visit(downstream, tmp_path, page, "services")
-    expect(page.get_by_text(inbox_error)).to_be_visible()
-    apple = page.get_by_role("region", name="Apple TV+")
-    apple.get_by_role("button", name="Sign In").click()
+    bell = page.locator("[data-bell-trigger]")
+    if cached:
+        expect(bell).to_have_accessible_name("Notifications, 5 unread")
+        counts = {**base, "inbox_error": error}
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    warning = page.get_by_text(error)
+    expect(warning).to_be_visible()
+    busy = {
+        **NO_SIGN_INS,
+        "inbox_error": error,
+        "authentication_setups": [{"service": "ATVP", "state": "authenticating", "prompt": SIGN_IN_PROMPT}],
+    }
+    page.route("**/api/busy", lambda route: route.fulfill(json=busy))
+    page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
     sheet = page.locator("dialog.sheet[open]")
     expect(sheet.get_by_label(SIGN_IN_PROMPT)).to_be_visible()
-    page.wait_for_timeout(2_500)
-    expect(page.get_by_text(inbox_error)).to_be_visible()
+    held = []
+    page.route("**/api/counts", lambda route: held.append(route), times=1)
+    with page.expect_request("**/api/counts", timeout=5_000):
+        del busy["inbox_error"]
+        busy["audio_questions"] = 0
+    expect(warning).to_be_visible()
+    expect(bell).to_have_accessible_name("Notifications, 5 unread" if cached else "Notifications")
+    held[0].fulfill(json={**base, "audio_questions": 0, "unread": 0 if cached else 5})
+    expect(warning).to_have_count(0)
+    expect(bell).to_have_accessible_name("Notifications" if cached else "Notifications, 5 unread")
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_be_hidden()
 
