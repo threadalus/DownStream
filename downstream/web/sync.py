@@ -4495,8 +4495,17 @@ REMOTE_SESSION = re.compile(
 )
 
 
-def login_failure(cause: str) -> bool:
+SERVER_DRAINING = re.compile(r"\bSERVER_DRAINING\b", re.IGNORECASE)
+
+
+def server_draining(cause: str, error_code: str = "") -> bool:
+    return error_code.upper() == APIErrorCode.SERVER_DRAINING.value or bool(SERVER_DRAINING.search(cause))
+
+
+def login_failure(cause: str, error_code: str = "") -> bool:
     """A service-login failure, ignoring the HTTP context and the remote session that a server reason names."""
+    if server_draining(cause, error_code):
+        return False
     reason = re.sub(r"^[^:\n]+: HTTP 40[13]:\s*", "", cause, flags=re.IGNORECASE)
     return bool(LOGIN.search(REMOTE_SESSION.sub("", reason)))
 
@@ -12630,7 +12639,7 @@ def _run_episodes_in_context(
                     if error
                     and not probe_unresolved_programme
                     and not (durable and durable.interruption_count)
-                    and login_failure(cause or "")
+                    and login_failure(cause or "", error_code)
                     and not PROXY_DOWN.search(cause or "")
                     and not videos_in(out)
                     else []
@@ -12681,7 +12690,7 @@ def _run_episodes_in_context(
                         raw_code = getattr(e, "error_code", "")
                         error_code = raw_code.value if hasattr(raw_code, "value") else str(raw_code)
                         authentication_failed = authentication_failed or error_code == "AUTH_FAILED"
-                    if not login_failure(cause or ""):
+                    if not login_failure(cause or "", error_code):
                         break  # another failure than a login: another profile would not help
                 if handled_meanwhile:
                     run.say(f"{label}: imported meanwhile, nothing to download")
@@ -12764,7 +12773,26 @@ def _run_episodes_in_context(
                                 ),
                             )
                             run.finish("failed", cause, hint)
-                        elif login_failure(cause):
+                        elif server_draining(cause, error_code):
+                            hint = (
+                                "The remote server is restarting for an update. "
+                                "DownStream will try this episode again at the next sync."
+                            )
+                            tell_failure(
+                                run,
+                                cause,
+                                lambda: notify_series(
+                                    show,
+                                    settings,
+                                    "error",
+                                    f"Failed: {label}",
+                                    f"{hint}\n{cause[:1200]}",
+                                    batch=batch,
+                                    details=episode_details(ep, show),
+                                ),
+                            )
+                            run.finish("failed", cause, hint, auth_failed=authentication_failed)
+                        elif login_failure(cause, error_code):
                             hint = f"{asked_from['service']} refused Downloader: its cookies may have expired. Update them in Services."
                             tell_failure(
                                 run,
