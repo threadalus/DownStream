@@ -27,6 +27,7 @@ import {
   seriesAvailability,
   type ServiceOfferItem,
 } from '../../ui/AvailabilityParts';
+import { ProfileReportSection } from '../../ui/ProfilePreview';
 import { resetAnnouncer } from '../../ui/index';
 import { MovieDetailScreen } from '../movies/MovieDetailScreen';
 import { AvailableServices, seasonLines } from './AvailableServices';
@@ -1848,5 +1849,318 @@ describe('SeriesDetailScreen save preservation', () => {
       '/api/series/900001/availability',
     ]);
     expect(requestedUrls.filter((u) => u.includes('/api/probe/'))).toEqual(['/api/probe/900001']);
+  });
+});
+
+describe('Apple TV+ vs iTunes TV display-service separation', () => {
+  it('renders separate Apple TV+ and iTunes sections in deterministic order while refreshing and authenticating on ATVP', () => {
+    const state = makeState({
+      service_names: { ATVP: 'Apple TV+', ITUNES: 'iTunes', STAN: 'Stan' },
+    });
+    const runtime = makeRuntime(state);
+    const refresh = vi.fn();
+    const availability: AvailabilityResponse = {
+      priority: ['ATVP'],
+      services: [
+        {
+          service: 'ATVP',
+          display_service: 'ITUNES',
+          catalog: 'itunes',
+          status: 'needs_auth',
+          url: 'https://tv.apple.com/show/severance',
+        },
+        {
+          service: 'ATVP',
+          catalog: 'subscription',
+          status: 'found',
+          url: 'https://tv.apple.com/show/severance',
+          seasons: { 1: { quality: { video: '2160p DV' } } },
+        },
+      ],
+    };
+
+    mount(
+      <AppRuntimeProvider runtime={runtime}>
+        <AvailableServices
+          state={state}
+          series={SAMPLE_SERIES}
+          config={{ managed: true }}
+          tracker={{
+            listing: seriesAvailability({}, [], null, availability),
+            availability,
+            refreshing: false,
+            refresh,
+            availabilityError: null,
+            probeError: null,
+            error: '',
+            checking: false,
+            ready: true,
+            unchecked: new Set(),
+            incomplete: false,
+            checked: true,
+            check: vi.fn(),
+            probe: null,
+            setUpgrades: vi.fn(),
+            onProbeChecked: vi.fn(),
+            resetForSave: vi.fn(),
+          }}
+          focusServices={false}
+          onSaved={vi.fn()}
+          onSavedForRecheck={vi.fn()}
+        />
+      </AppRuntimeProvider>,
+    );
+
+    const sections = [...appEl.querySelectorAll<HTMLElement>('section.series-service')];
+    expect(sections.map((section) => section.getAttribute('aria-label'))).toEqual(['Apple TV+', 'iTunes']);
+    expect(sections.map((section) => section.querySelector('h3')?.textContent)).toEqual(['Apple TV+', 'iTunes']);
+
+    // Single found listing per display section hides URL subtext
+    expect(sections[0]?.textContent).not.toContain('https://tv.apple.com/show/severance');
+
+    // Separate logos per display service
+    const logos = sections.map((section) => section.querySelector<HTMLImageElement>('img')?.getAttribute('src'));
+    expect(logos).toEqual(['/services/ATVP.png', '/services/ITUNES.png']);
+
+    // Both refresh buttons call adapter ATVP
+    const refreshApple = sections[0]?.querySelector<HTMLButtonElement>('button[aria-label="Refresh Apple TV+"]');
+    const refreshItunes = sections[1]?.querySelector<HTMLButtonElement>('button[aria-label="Refresh iTunes"]');
+    act(() => {
+      refreshApple?.click();
+      refreshItunes?.click();
+    });
+    expect(refresh).toHaveBeenNthCalledWith(1, '?refresh=1&service=ATVP');
+    expect(refresh).toHaveBeenNthCalledWith(2, '?refresh=1&service=ATVP');
+
+    // Sign-in link inside iTunes section targets ATVP
+    const signIn = sections[1]?.querySelector<HTMLAnchorElement>('a');
+    expect(signIn?.getAttribute('href')).toBe('#/services?signin=ATVP&return=%23%2Fseries%2F900001');
+  });
+
+  it('shows URL subtext when two found listings share the same display section', () => {
+    const state = makeState({
+      service_names: { ATVP: 'Apple TV+', ITUNES: 'iTunes' },
+    });
+    const runtime = makeRuntime(state);
+    const availability: AvailabilityResponse = {
+      services: [
+        { service: 'ATVP', catalog: 'subscription', status: 'found', url: 'https://tv.apple.com/show/one' },
+        { service: 'ATVP', catalog: 'subscription', status: 'found', url: 'https://tv.apple.com/show/two' },
+      ],
+    };
+
+    mount(
+      <AppRuntimeProvider runtime={runtime}>
+        <AvailableServices
+          state={state}
+          series={SAMPLE_SERIES}
+          config={{ managed: true }}
+          tracker={{
+            listing: seriesAvailability({}, [], null, availability),
+            availability,
+            refreshing: false,
+            refresh: vi.fn(),
+            availabilityError: null,
+            probeError: null,
+            error: '',
+            checking: false,
+            ready: true,
+            unchecked: new Set(),
+            incomplete: false,
+            checked: true,
+            check: vi.fn(),
+            probe: null,
+            setUpgrades: vi.fn(),
+            onProbeChecked: vi.fn(),
+            resetForSave: vi.fn(),
+          }}
+          focusServices={false}
+          onSaved={vi.fn()}
+          onSavedForRecheck={vi.fn()}
+        />
+      </AppRuntimeProvider>,
+    );
+
+    const section = appEl.querySelector<HTMLElement>('section.series-service[aria-label="Apple TV+"]');
+    expect(section?.textContent).toContain('https://tv.apple.com/show/one');
+    expect(section?.textContent).toContain('https://tv.apple.com/show/two');
+  });
+
+  it('uses iTunes title/logo in SeriesMatchPanel and filters search results to iTunes while keeping adapter ATVP', async () => {
+    const state = makeState({
+      service_names: { ATVP: 'Apple TV+', ITUNES: 'iTunes' },
+      authentication: { ATVP: { needs_user_action: false } },
+    });
+    const runtime = makeRuntime(state);
+    const searchSpy = vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      if (url === '/api/series/search') {
+        return Promise.resolve({
+          results: [
+            { title: 'Severance', url: 'apple-sub', label: 'Included', catalog: 'subscription' },
+            { title: 'Severance', url: 'apple-buy', label: 'Purchase', catalog: 'itunes', display_service: 'ITUNES' },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    mount(
+      <AppRuntimeProvider runtime={runtime}>
+        <SeriesMatchPanel
+          row={{ service: 'ATVP', display_service: 'ITUNES', catalog: 'itunes', status: 'found', url: 'apple-buy' }}
+          state={state}
+          series={SAMPLE_SERIES}
+          config={{ managed: true }}
+          onClose={vi.fn()}
+          onSavedForRecheck={vi.fn()}
+          onConfigUpdated={vi.fn()}
+        />
+      </AppRuntimeProvider>,
+    );
+
+    const dialog = appEl.querySelector<HTMLDialogElement>('dialog.match-panel');
+    expect(dialog?.querySelector('h2')?.textContent).toBe('iTunes');
+    expect(dialog?.querySelector<HTMLImageElement>('img')?.getAttribute('src')).toBe('/services/ITUNES.png');
+
+    await act(async () => {
+      dialog?.querySelector<HTMLButtonElement>('[data-match-search]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(searchSpy).toHaveBeenCalledWith(
+      '/api/series/search',
+      expect.objectContaining({
+        method: 'POST',
+        body: {
+          show: { service: 'ATVP', service_options: { '--catalog': 'itunes' } },
+          query: 'apple-buy',
+        },
+      }),
+    );
+    const resultBtns = [...(dialog?.querySelectorAll<HTMLButtonElement>('.m31-result-btn') ?? [])];
+    expect(resultBtns).toHaveLength(1);
+    expect(resultBtns[0]?.textContent).toContain('Purchase');
+    expect(resultBtns[0]?.textContent).not.toContain('Included');
+  });
+
+  it('keeps EpisodeOffers busy state independent per listing and formats iTunes failures', async () => {
+    const state = makeState({
+      service_names: { ATVP: 'Apple TV+', ITUNES: 'iTunes' },
+    });
+    const runtime = makeRuntime(state);
+    vi.spyOn(runtime.http, 'request').mockResolvedValue({
+      episode: {
+        state: 'Available',
+        offers: [
+          { service: 'ATVP', catalog: 'subscription', listing_id: 'included', code: 'S01E01', video: '2160p' },
+          { service: 'ATVP', display_service: 'ITUNES', catalog: 'itunes', listing_id: 'owned', code: 'S01E01', video: '2160p' },
+        ],
+        failures: [
+          { service: 'ATVP', display_service: 'ITUNES', reason: 'Payment required' },
+        ],
+      },
+    });
+
+    mount(
+      <AppRuntimeProvider runtime={runtime}>
+        <EpisodeOffers
+          tvdb={900001}
+          episode={{ id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored: true }}
+          upgrade={null}
+          variant="list"
+          busyTag="included"
+          onSelect={vi.fn()}
+        />
+      </AppRuntimeProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const rows = [...appEl.querySelectorAll<HTMLElement>('.opt24')];
+    expect(rows.map((row) => row.querySelector('.opt24-name')?.textContent)).toEqual(['Apple TV+', 'iTunes']);
+    expect(rows.map((row) => row.querySelector<HTMLImageElement>('img')?.getAttribute('src'))).toEqual([
+      '/services/ATVP.png',
+      '/services/ITUNES.png',
+    ]);
+    const appleBtn = rows[0]?.querySelector<HTMLButtonElement>('[data-offer-action]');
+    const itunesBtn = rows[1]?.querySelector<HTMLButtonElement>('[data-offer-action]');
+    expect(appleBtn?.disabled).toBe(true);
+    expect(appleBtn?.getAttribute('aria-busy')).toBe('true');
+    expect(itunesBtn?.disabled).toBe(true);
+    expect(itunesBtn?.getAttribute('aria-busy')).toBeNull();
+    expect(itunesBtn?.textContent).toBe('Download');
+    expect(appEl.textContent).toContain('iTunes · Payment required');
+  });
+
+  it('labels Apple TV+ and iTunes separately in ProfileReportSection while still numbering duplicate listings', () => {
+    const svc = (tag: string) => ({ ATVP: 'Apple TV+', ITUNES: 'iTunes' })[tag] ?? tag;
+    const baseDecision = {
+      tier: 1,
+      score: 900,
+      parts: [{ video: { height: 2160 }, audio: { language: 'en' } }],
+      unknown: [],
+      contributions: [],
+    };
+
+    mount(
+      <ProfileReportSection
+        choose
+        selectedIndex="0"
+        resolveServiceName={svc}
+        report={{
+          id: 1,
+          code: 'S01E01',
+          complete: true,
+          matches: [
+            { ...baseDecision, service: 'ATVP', listing_id: 'sub-1' },
+            { ...baseDecision, service: 'ATVP', display_service: 'ITUNES', listing_id: 'buy-1' },
+          ],
+          failures: [{ service: 'ATVP', display_service: 'ITUNES', reason: 'No verified video' }],
+        }}
+      />,
+    );
+    const distinctOptions = [...appEl.querySelectorAll<HTMLOptionElement>('select option')].map((o) => o.textContent);
+    expect(distinctOptions).toEqual(['Automatic', 'Apple TV+', 'iTunes']);
+    expect(appEl.textContent).toContain('iTunes · No verified video');
+
+    // Two listings on the same display service still get Listing 1 / Listing 2
+    act(() => {
+      root?.render(
+        <ProfileReportSection
+          choose
+          selectedIndex="0"
+          resolveServiceName={svc}
+          report={{
+            id: 2,
+            code: 'S01E02',
+            complete: true,
+            matches: [
+              { ...baseDecision, service: 'ATVP', listing_id: 'sub-1' },
+              { ...baseDecision, service: 'ATVP', listing_id: 'sub-2' },
+              { ...baseDecision, service: 'ATVP', display_service: 'ITUNES', listing_id: 'buy-1' },
+            ],
+            failures: [],
+          }}
+        />,
+      );
+    });
+    const duplicateOptions = [...appEl.querySelectorAll<HTMLOptionElement>('select option')].map((o) => o.textContent);
+    expect(duplicateOptions).toEqual(['Automatic', 'Apple TV+ · Listing 1', 'Apple TV+ · Listing 2', 'iTunes']);
+  });
+
+  it('resolves ITUNES in seriesAvailability for a saved iTunes-only config with no cached availability', () => {
+    const result = seriesAvailability(
+      {
+        sources: [{ service: 'ATVP', title: 'Severance', service_options: { '--catalog': 'itunes' } }],
+      },
+      [{ id: 1, seasonNumber: 1, episodeNumber: 1, hasFile: false }],
+      { available: { '1': { source: 'ATVP' } } },
+      null,
+    );
+    expect([...result.services]).toEqual(['ITUNES']);
+    expect(result.episodes.get(1)?.services.map((offer) => offer.service)).toEqual(['ITUNES']);
   });
 });

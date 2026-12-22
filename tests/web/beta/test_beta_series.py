@@ -2624,21 +2624,28 @@ def test_availability_arriving_during_a_click_opens_the_updated_listing(downstre
     apple.get_by_role("button", name="Edit match and numbering").hover()
     screen.mouse.down()
     availability[0].fulfill(response=response)
-    expect(apple.get_by_text("Subscription", exact=True)).to_be_visible()
+    expect(apple.get_by_text(SERIES[0][3], exact=True)).to_have_count(0)
     screen.mouse.up()
 
     panel = screen.locator("dialog.match-panel[open]")
     expect(panel).to_be_visible()
-    expect(panel).to_have_accessible_name("Apple TV+ · Subscription")
+    expect(panel).to_have_accessible_name("Apple TV+")
     expect(panel.get_by_label("Listing URL or ID")).to_have_value(SERIES[0][3])
 
 
 def test_reordered_listings_keep_focus_on_the_saved_catalog(downstream, tmp_path, page):
     config = configured(tmp_path)
-    apple = {"service": "ATVP", "title": SERIES[0][3]}
+    primary = SERIES[0][3]
+    alternate = f"{primary}-alt"
     config["series"][900001]["sources"] = [
-        {**apple, "episode_map": {"S01E01": "S01E02"}},
-        {**apple, "service_options": {"--catalog": "itunes"}, "episode_map": {"S01E01": "S01E03"}},
+        {"service": "ATVP", "title": primary, "episode_map": {"S01E01": "S01E02"}},
+        {"service": "ATVP", "title": alternate, "episode_map": {"S01E01": "S01E04"}},
+        {
+            "service": "ATVP",
+            "title": primary,
+            "service_options": {"--catalog": "itunes"},
+            "episode_map": {"S01E01": "S01E03"},
+        },
     ]
     availability = held(page, "series/900001/availability")
     server = signed_in(downstream, tmp_path, page, config)
@@ -2646,15 +2653,19 @@ def test_reordered_listings_keep_focus_on_the_saved_catalog(downstream, tmp_path
     page.goto(f"{server.url}/#/series/900001")
     until(page, lambda: availability)
     answer = availability[0].fetch().json()
-    edits = page.get_by_role("button", name="Edit match and numbering")
-    expect(edits).to_have_count(2)
-    edits.first.focus()
+    apple = page.get_by_role("region", name="Apple TV+", exact=True)
+    itunes = page.get_by_role("region", name="iTunes", exact=True)
+    apple_edits = apple.get_by_role("button", name="Edit match and numbering")
+    expect(apple_edits).to_have_count(2)
+    expect(itunes.get_by_role("button", name="Edit match and numbering")).to_have_count(1)
+    apple_edits.first.focus()
     answer["services"].reverse()
     availability[0].fulfill(json=answer)
-    expect(edits.last).to_have_accessible_description(f"Apple TV+ · Subscription · {SERIES[0][3]}")
-    expect(edits.last).to_be_focused()
+    expect(page.locator("section.series-service h3")).to_have_text(["Apple TV+", "iTunes"])
+    expect(apple_edits.last).to_have_accessible_description(f"Apple TV+ · {primary}")
+    expect(apple_edits.last).to_be_focused()
     page.keyboard.press("Enter")
-    editor = page.get_by_role("dialog", name="Apple TV+ · Subscription")
+    editor = page.get_by_role("dialog", name="Apple TV+")
     expect(editor.get_by_label("Episode map")).to_have_value("S01E01: S01E02")
 
 

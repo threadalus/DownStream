@@ -2,9 +2,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import { useAppRuntime, useAppState, useSetupDrafts } from '../../app/index';
 import { buildSignInHref } from '../../ui/AvailabilityParts';
-import { SafeImage, ServiceLogo, plural, posterHue, say, seat, unseatFrom } from '../../ui/index';
+import {
+  SafeImage,
+  ServiceLogo,
+  catalogOf,
+  displayServiceName,
+  displayServiceTag,
+  plural,
+  posterHue,
+  say,
+  seat,
+  unseatFrom,
+} from '../../ui/index';
 import { RemoteAskBanner } from './RemoteAskBanner';
-import { listingEdits, listingLabel, sameListing, savedListings } from './listingEdits';
+import { listingEdits, sameListing, savedListings } from './listingEdits';
 import { fmtKV, held, listed, orderName, parseKV } from './seriesHelpers';
 import type {
   AppConfigSnapshot,
@@ -90,8 +101,9 @@ export function SeriesMatchPanel({
   const drafts = useSetupDrafts();
   const [base] = useState(() => ({ config, snapshot: state.config }));
   const item = savedListings(base.config).find((entry) => sameListing(entry, row));
-  const serviceName = [svc(row.service), listingLabel(row)].filter(Boolean).join(' · ');
-  const catalog = row.catalog || (row.display_service === 'ITUNES' ? 'itunes' : '');
+  const displayTag = displayServiceTag(row);
+  const catalog = catalogOf(row);
+  const serviceName = displayServiceName(displayTag, svc);
   const initialTitle = row.url || (row.candidates?.length ? '' : series.title);
   const [restored] = useState(() =>
     row.status === 'draft' ? drafts.getSetupDraft(series.tvdbId) : null,
@@ -288,9 +300,7 @@ export function SeriesMatchPanel({
           }
           setSearching(false);
           const results = answer.results.filter(
-            (hit) =>
-              row.service !== 'ATVP' ||
-              (hit.display_service === 'ITUNES') === (catalog === 'itunes'),
+            (hit) => displayServiceTag({ ...hit, service: row.service }) === displayTag,
           );
           setSearchResults(results);
           setProbe(null);
@@ -552,7 +562,7 @@ export function SeriesMatchPanel({
           <>
             <div className="m31-card">
               <div className="m31-line">
-                <ServiceLogo tag={row.service} resolveServiceName={svc} decorative />
+                <ServiceLogo tag={displayTag} resolveServiceName={svc} decorative />
                 <h3>Listing URL or ID</h3>
               </div>
               {needsSignIn ? (

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ServiceNameResolver } from './AvailabilityParts';
 import { codecName, codecRuleName } from './codecs';
+import { displayServiceName, displayServiceTag } from './displayService';
 import { Sheet } from './Sheet';
 
 export interface ProfileTrackVideo {
@@ -39,6 +40,7 @@ export interface ProfileContribution {
 export interface ProfileCurrentDecision {
   score?: number | null;
   service?: string | null;
+  display_service?: string | null;
   tier?: string | number | null;
   parts: ProfilePart[];
   unknown: string[];
@@ -53,6 +55,7 @@ export interface ProfileComparison {
 export interface ProfileDecision {
   listing_id?: string;
   service: string;
+  display_service?: string;
   tier: string | number;
   score?: number | null;
   stamp?: unknown;
@@ -66,6 +69,7 @@ interface UnscoredListing {
   scored: false;
   listing_id?: string;
   service: string;
+  display_service?: string;
   stamp: string;
   video: ProfileTrackVideo | null;
 }
@@ -74,6 +78,7 @@ type ReviewChoice = ProfileDecision | UnscoredListing;
 
 export interface ProfileFailure {
   service: string;
+  display_service?: string;
   reason: string;
 }
 
@@ -162,7 +167,9 @@ export function DecisionView({
   const currentPart = comparison?.current.parts[0];
   const currentSummary = comparison
     ? [
-        comparison.current.service ? resolveServiceName(comparison.current.service) : '',
+        comparison.current.service
+          ? displayServiceName(comparison.current, resolveServiceName)
+          : '',
         comparison.current.tier ? `Tier ${String(comparison.current.tier)}` : '',
         formatTracks(currentPart),
       ]
@@ -228,11 +235,17 @@ export function ProfileReportSection({
   resolveServiceName = identityServiceName,
 }: ProfileReportSectionProps) {
   const listingName = (decision: ReviewChoice, index: number): string => {
+    const tag = displayServiceTag(decision);
     const duplicate = report.matches.some(
-      (other, otherIndex) => otherIndex !== index && other.service === decision.service,
+      (other, otherIndex) => otherIndex !== index && displayServiceTag(other) === tag,
     );
-    const label = resolveServiceName(decision.service);
-    return duplicate ? `${label} · Listing ${String(index + 1)}` : label;
+    const label = displayServiceName(decision, resolveServiceName);
+    if (!duplicate) {
+      return label;
+    }
+    const position =
+      report.matches.slice(0, index).filter((other) => displayServiceTag(other) === tag).length + 1;
+    return `${label} · Listing ${String(position)}`;
   };
 
   const emptyMessage = report.complete === false ? 'Check incomplete' : 'No eligible source';
@@ -246,7 +259,7 @@ export function ProfileReportSection({
       <div className="group">
         {report.matches.length > 0 ? (
           report.matches.map((decision, index) => (
-            <div className="cell" key={`${decision.service}-${String(index)}`}>
+            <div className="cell" key={`${displayServiceTag(decision)}-${String(index)}`}>
               <div>
                 <h3>{listingName(decision, index)}</h3>
                 {'scored' in decision ? (
@@ -268,9 +281,9 @@ export function ProfileReportSection({
           <div className="cell">{emptyMessage}</div>
         )}
         {report.failures.map((failure, index) => (
-          <div className="cell" key={`${failure.service}-${String(index)}`}>
+          <div className="cell" key={`${displayServiceTag(failure)}-${String(index)}`}>
             <span className="bad">
-              {resolveServiceName(failure.service)} · {failure.reason}
+              {displayServiceName(failure, resolveServiceName)} · {failure.reason}
             </span>
           </div>
         ))}
@@ -287,7 +300,7 @@ export function ProfileReportSection({
             >
               <option value="">Automatic</option>
               {report.matches.map((decision, index) => (
-                <option value={String(index)} key={`${decision.service}-${String(index)}`}>
+                <option value={String(index)} key={`${displayServiceTag(decision)}-${String(index)}`}>
                   {listingName(decision, index)}
                 </option>
               ))}

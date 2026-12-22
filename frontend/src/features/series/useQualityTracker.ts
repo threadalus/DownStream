@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppRuntime } from '../../app/index';
 import {
+  displayServiceTag,
   seriesAvailability,
   type SeriesAvailabilityResult,
   type UpgradeCandidate,
@@ -294,7 +295,7 @@ export function useQualityTracker({
     const settled = (n: number) => {
       const winner = listing.seasons.get(n)?.winner;
       return winner && !cached.services.some(
-        (row) => (row.display_service || row.service) === winner && row.seasons?.[String(n)]?.quality_stale,
+        (row) => displayServiceTag(row) === winner && row.seasons?.[String(n)]?.quality_stale,
       );
     };
     return new Set(seasons.filter((n) => !settled(n)));
@@ -328,7 +329,7 @@ export function useQualityTracker({
       }
       void fetchQualities(!unchecked.size);
       // That asks for the match's listing alone. A failure saved for a service stands until it is asked again.
-      const again = failed.map((row) => row.service).join(',');
+      const again = [...new Set(failed.map((row) => row.service))].join(',');
       void refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
     },
     probe,

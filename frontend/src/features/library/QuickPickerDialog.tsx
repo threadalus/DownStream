@@ -4,6 +4,7 @@ import {
   Icon,
   ServiceLogo,
   ServiceLogos,
+  displayServiceName,
   fullFile,
   plural,
   qualityName,
@@ -20,7 +21,7 @@ import {
   type MovieItem,
   type MovieSearchMatch,
 } from '../movies/movieHelpers';
-import { isManaged, unmonitored, uses } from '../series/seriesHelpers';
+import { displayUses, isManaged, unmonitored } from '../series/seriesHelpers';
 import type { SeriesConfigEntry, SeriesItem } from '../series/types';
 import { closeNativeDialog, openNativeDialog } from './libraryState';
 
@@ -223,7 +224,7 @@ export function QuickPickerDialog({
                 <div className="lib-offer" key={`${hit.service}-${String(idx)}`}>
                   <ServiceLogo tag={tag} resolveServiceName={svc} />
                   <div className="lib-offer-info">
-                    <strong>{svc(tag)}</strong>
+                    <strong>{displayServiceName(tag, svc)}</strong>
                     <small>{qText}</small>
                     {tracks ? <small>{tracks}</small> : null}
                   </div>
@@ -289,7 +290,7 @@ export function QuickPickerDialog({
   }
 
   const { series, config, statusSummary } = target;
-  const serviceTags = uses(config);
+  const serviceTags = displayUses(config);
   const managed = isManaged(config);
   const missingCount = managed && !unmonitored(series) ? (series.missing ?? 0) : 0;
   const detailHref = `/series/${String(series.tvdbId)}`;
@@ -324,7 +325,7 @@ export function QuickPickerDialog({
       {serviceTags.length > 0 ? (
         <div className="lib-picker-services">
           <ServiceLogos tags={serviceTags} resolveServiceName={svc} />
-          <small>{serviceTags.map((t) => svc(t)).join(' · ')}</small>
+          <small>{serviceTags.map((t) => displayServiceName(t, svc)).join(' · ')}</small>
         </div>
       ) : null}
 

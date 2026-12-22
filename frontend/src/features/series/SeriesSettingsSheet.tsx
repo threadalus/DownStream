@@ -16,6 +16,7 @@ import { queryKeys, type StatePayload } from '../../query/index';
 import {
   Icon,
   attachSheetDrag,
+  displayServiceName,
   say,
   seat,
   unseatFrom,
@@ -1670,8 +1671,7 @@ function SeriesSettingsSheetContent({
           {overrideListings(u).map((entry, index) => {
             const flags = `service_options_${String(index)}` as const;
             const profiles = `fallback_profiles_${String(index)}` as const;
-            const name =
-              entry.service_options?.['--catalog'] === 'itunes' ? 'iTunes' : svc(entry.service ?? '');
+            const name = displayServiceName(entry, svc);
             return (
               <details className="group" key={index}>
                 <summary className="cell go">

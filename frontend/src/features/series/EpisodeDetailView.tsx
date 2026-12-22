@@ -302,7 +302,7 @@ function EpisodeDetailLoaded({
       setDownloadError('This episode changed. Review it again.');
       return;
     }
-    setBusyTag(chosen.tag);
+    setBusyTag(chosen.listingId || chosen.tag);
     setDownloadError('');
     const isReplace = episode.hasFile;
     const fid = chosen.upgrade?.episodeFileId || episode.episodeFileId;

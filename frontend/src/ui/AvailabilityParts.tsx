@@ -1,6 +1,12 @@
 import { Button } from './journeys/Board';
 import { useState, type ReactNode } from 'react';
 import { codecName } from './codecs';
+import {
+  catalogOf,
+  displayServiceName,
+  displayServiceTag,
+  type DisplayServiceRef,
+} from './displayService';
 import { language } from './format';
 import { Icon } from './Icon';
 import { SafeImage } from './SafeImage';
@@ -43,6 +49,7 @@ export interface UpgradeCandidate {
   episodeFileId?: number | null;
   service?: string | null;
   display_service?: string | null;
+  catalog?: string | null;
   upgrade_reason?: string | null;
   better?: string | null;
   file?: string | null;
@@ -167,9 +174,8 @@ export interface SeriesAvailabilityResult {
 
 const identityServiceName: ServiceNameResolver = (tag) => tag;
 
-export function offerDisplayService(offer: CachedAvailabilityService) {
-  if (offer.service === 'ATVP' && offer.catalog === 'itunes') return 'ITUNES';
-  return offer.display_service || offer.service;
+export function offerDisplayService(offer: DisplayServiceRef) {
+  return displayServiceTag(offer);
 }
 
 export function upgradeOffer(
@@ -179,7 +185,7 @@ export function upgradeOffer(
 ) {
   if (!upgrade) return;
   const listing = upgrade.listing_id || upgrade.decision?.listing_id;
-  const service = upgrade.display_service || upgrade.service || fallbackService;
+  const service = displayServiceTag(upgrade) || fallbackService;
   const matches = offers.filter((offer) => {
     const display = offerDisplayService(offer);
     if (upgrade.service && upgrade.service !== offer.service && upgrade.service !== display) return false;
@@ -190,8 +196,19 @@ export function upgradeOffer(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function pageTag(source: SeriesSourceConfig, n: string | number): string {
+function pageAdapter(source: SeriesSourceConfig, n: string | number): string {
   return source.season_pages?.[n]?.service || source.service || '';
+}
+
+function pageTag(source: SeriesSourceConfig, n: string | number): string {
+  const seasonPage = source.season_pages?.[n];
+  if (seasonPage?.service) {
+    return displayServiceTag(seasonPage);
+  }
+  if (source.sources?.length === 1 && source.sources[0]) {
+    return pageTag(source.sources[0], n);
+  }
+  return displayServiceTag(source);
 }
 
 export function qualityName(text: string | null | undefined = ''): string {
@@ -273,8 +290,8 @@ export function upgradeDescription(
   resolveServiceName: ServiceNameResolver = identityServiceName,
   fallback = '',
 ): string {
-  const tag = up.display_service || up.service || fallback;
-  const name = tag ? resolveServiceName(tag) : '';
+  const tag = displayServiceTag(up) || fallback;
+  const name = tag ? displayServiceName(tag, resolveServiceName) : '';
   if (up.upgrade_reason === 'service' && name) {
     return `Switch to ${name}`;
   }
@@ -312,7 +329,7 @@ export function seriesAvailability(
 
   const excluded = new Set(
     (cached?.services ?? []).filter(row => row.excluded)
-      .flatMap(row => [row.service, row.display_service || row.service]),
+      .flatMap(row => [row.service, displayServiceTag(row)]),
   );
   const hasEpisodeAccess = found.some(row =>
     Object.values(row.seasons ?? {}).some(season => season?.access && Object.keys(season.access).length > 0),
@@ -322,7 +339,7 @@ export function seriesAvailability(
     const rows = found.filter((r) => r.service === tag);
     const seasonRows = rows.filter((r) => Boolean(r.seasons?.[n]));
     const picked = seasonRows.length ? seasonRows : rows.length === 1 ? rows : [];
-    const tags = picked.map((r) => r.display_service || tag);
+    const tags = picked.map((r) => displayServiceTag(r));
     const matched =
       epId !== undefined && seasonRows.length > 1
         ? tags.filter((t) => {
@@ -507,7 +524,7 @@ export function seriesAvailability(
   }
 
   for (const row of found) {
-    const display = row.display_service || row.service;
+    const display = displayServiceTag(row);
     const seasonEntries = Object.entries(row.seasons ?? {});
     if (!seasonEntries.length) {
       services.add(display);
@@ -519,11 +536,11 @@ export function seriesAvailability(
       const n = Number(key);
       const tag = row.service;
       const matching = attached.filter(
-        (x) => x.config.service === tag || pageTag(x.config, n) === tag,
+        (x) => x.config.service === tag || pageAdapter(x.config, n) === tag,
       );
       if (
         matching.length &&
-        !matching.some((x) => listsSeason(x.listing, x.config, n) && pageTag(x.config, n) === tag)
+        !matching.some((x) => listsSeason(x.listing, x.config, n) && pageAdapter(x.config, n) === tag)
       ) {
         continue;
       }
@@ -574,7 +591,7 @@ export function seriesAvailability(
           }
         }
       } else if (listsSeason(probe, u, n)) {
-        addSource(n, tag, sample);
+        addSource(n, tag === pageAdapter(u, n) ? pageTag(u, n) : tag, sample);
       }
     }
   }
@@ -669,8 +686,12 @@ export function seriesAvailability(
     if (e.episodeNumber !== undefined && hasEpisodeAccess) {
       offers.clear();
       for (const row of found) {
-        const source = configs.find(c => c.service === row.service && String(c.title) === row.url &&
-          (c.service_options?.['--catalog'] ?? (row.service === 'ATVP' ? 'subscription' : '')) === (row.catalog ?? ''));
+        const source = configs.find(
+          (c) =>
+            c.service === row.service &&
+            String(c.title) === row.url &&
+            catalogOf(c) === catalogOf(row),
+        );
         const pad = (value: number) => String(value).padStart(2, '0');
         const mapped: string | undefined = source?.episode_map?.['S' + pad(n) + 'E' + pad(e.episodeNumber)];
         const season = Number(source?.season_map?.[n] ?? (n + (n >= (source?.season_offset_from ?? 1) ? source?.season_offset ?? 0 : 0)));
@@ -699,7 +720,7 @@ export function seriesAvailability(
         });
       }
     } else if (upgrade) {
-      const legacy = upgrade.display_service || upgrade.service || pageTag(u, n);
+      const legacy = displayServiceTag(upgrade) || pageTag(u, n);
       const uncached = !upgrade.listing_id && !upgrade.decision?.listing_id &&
         !found.some((row) => row.service === legacy || offerDisplayService(row) === legacy);
       const tag = target ? offerDisplayService(target) : uncached && legacy;
@@ -712,8 +733,15 @@ export function seriesAvailability(
 
   for (const [n, entry] of seasons) {
     const w = cached?.configured_winners?.[n];
+    const probeQualityService = probe?.qualities?.[n]?.service;
     const preferredTag =
-      probe?.qualities?.[n]?.service || w?.display_service || w?.service || pageTag(u, n);
+      (probeQualityService
+        ? probeQualityService === pageAdapter(u, n)
+          ? pageTag(u, n)
+          : probeQualityService
+        : '') ||
+      displayServiceTag(w) ||
+      pageTag(u, n);
     const [winner] = preferredTag ? catalogs(preferredTag, n) : [];
     if (winner && entry.samples.has(winner)) {
       entry.winner = winner;
@@ -742,7 +770,7 @@ export function ServiceLogo({
   decorative = false,
 }: ServiceLogoProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const name = resolveServiceName(tag);
+  const name = displayServiceName(tag, resolveServiceName);
   const key = tag.toUpperCase();
   const title = [name, description].filter(Boolean).join(' · ');
   const canLoadIcon = SERVICE_TAG_RE.test(key) && !imgFailed;
@@ -823,7 +851,7 @@ export function SeasonPills({
     );
   }
   const winnerTag = season?.winner ?? '';
-  const label = `Season sample from ${winnerTag ? resolveServiceName(winnerTag) : ''}`;
+  const label = `Season sample from ${winnerTag ? displayServiceName(winnerTag, resolveServiceName) : ''}`;
   return (
     <span className="season-quality" role="group" aria-label={label} title={label}>
       {tokens.map((token, idx) => (
@@ -1041,7 +1069,7 @@ export function ServiceOfferRow({
   resolveServiceName = identityServiceName,
 }: ServiceOfferRowProps) {
   const logoTag = item.displayTag || item.tag;
-  const displayName = item.serviceName || resolveServiceName(logoTag);
+  const displayName = item.serviceName || displayServiceName(logoTag, resolveServiceName);
   const factsLine = (item.facts ?? []).filter(Boolean).join(' · ');
   const kind = item.actionKind ?? 'download';
   const label = item.actionLabel ?? offerActionLabel(kind);

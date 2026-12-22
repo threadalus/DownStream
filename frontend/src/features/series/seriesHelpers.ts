@@ -1,11 +1,14 @@
 import {
   day,
+  displayServiceName,
+  displayServiceTag,
   fullFile,
   plural,
   qualityName,
   safeExternalUrl,
   time,
   upgradeDescription,
+  type DisplayServiceRef,
   type SeriesAvailabilityResult,
   type ServiceNameResolver,
   type UpgradeCandidate,
@@ -95,6 +98,34 @@ export function uses(u: SeriesConfigEntry | undefined): string[] {
   return pages(u)
     .map((p) => p.service)
     .filter((tag): tag is string => typeof tag === 'string' && tag.length > 0);
+}
+
+export function displayUses(u: SeriesConfigEntry | undefined): string[] {
+  if (!u) {
+    return [];
+  }
+  const entries: SeriesConfigEntry[] = u.sources?.length ? u.sources : [u];
+  const tags: string[] = [];
+  const add = (entry: DisplayServiceRef | null | undefined) => {
+    const tag = displayServiceTag(entry);
+    if (tag && !tags.includes(tag)) {
+      tags.push(tag);
+    }
+  };
+  for (const row of entries) {
+    add(row);
+    for (const page of Object.values(row.season_pages ?? {})) {
+      if (!page.url) {
+        continue;
+      }
+      if (page.service && page.service !== row.service) {
+        add({ service: page.service });
+      } else {
+        add(row);
+      }
+    }
+  }
+  return tags;
 }
 
 export function progress(c: MergedRunCard): number {
@@ -285,7 +316,7 @@ export function effectiveOrder<T extends { service: string }>(
 }
 
 export function numbering(u: SeriesConfigEntry, svc: ServiceNameResolver): string {
-  const name = u.service ? svc(u.service) : '';
+  const name = displayServiceName(u, svc);
   const moved = (what: string, n: number | undefined): string[] => {
     const val = n ?? 0;
     return val ? [`${what} moved by ${val > 0 ? '+' : ''}${String(val)}`] : [];
@@ -348,7 +379,12 @@ export function upgradeLabel(
   e: { seasonNumber: number },
   svc: ServiceNameResolver,
 ): string {
-  return upgradeDescription(up, svc, u.season_pages?.[String(e.seasonNumber)]?.service || u.service || '');
+  const seasonPage = u.season_pages?.[String(e.seasonNumber)];
+  const fallback =
+    (seasonPage?.service ? displayServiceTag(seasonPage) : '') ||
+    displayUses(u)[0] ||
+    displayServiceTag(u);
+  return upgradeDescription(up, svc, fallback);
 }
 
 export function missingQualSeasons(
@@ -388,7 +424,7 @@ export function replaceNote(
     (listing.episodes.get(ep.id)?.services ?? [])
       .map(
         ({ service, resolution, sample }) =>
-          `${svc(service)}${resolution ? ` ${resolution}${sample ? ' (season sample)' : ''}` : ''}`,
+          `${displayServiceName(service, svc)}${resolution ? ` ${resolution}${sample ? ' (season sample)' : ''}` : ''}`,
       )
       .join(' · '),
   );

@@ -14,6 +14,7 @@ import {
   ProfileReviewSheet,
   SafeImage,
   Skeleton,
+  displayServiceName,
   plural,
   resolutionOf,
   say,
@@ -967,7 +968,7 @@ export function UpgradesScreen() {
       {review && <BulkReview items={review} onBack={() => { setReview(null); }}
         onQueue={(valid) => { void handleDownload(valid); }}
         poster={(item) => item.kind === 'movie' ? item.poster : seriesByTvdb.get(item.tvdbId)?.poster}
-        replacing detail={(item) => [item.file, item.better, item.service && svc(item.service)].filter(Boolean).join(' → ')}
+        replacing detail={(item) => [item.file, item.better, displayServiceName(item, svc)].filter(Boolean).join(' → ')}
         skipped={(item) => {
           const latest = data.items.find((row) => itemKey(row) === itemKey(item));
           if (!latest || !sameOffer(item, latest)) return 'File changed · Skipped';

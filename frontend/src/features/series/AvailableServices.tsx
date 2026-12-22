@@ -2,7 +2,14 @@ import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } fr
 import { useAppRuntime, useAppState } from '../../app/index';
 import { ServiceLogo, buildSignInHref, formatOfferTracks, qualityName } from '../../ui/AvailabilityParts';
 import { Button, Card } from '../../ui/journeys/Board';
-import { ConfirmDialog, Icon, say } from '../../ui/index';
+import {
+  ConfirmDialog,
+  Icon,
+  compareDisplayServices,
+  displayServiceName,
+  displayServiceTag,
+  say,
+} from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
 import { listingIdentity, listingLabel, listingRowKey, savedListings, sameListing } from './listingEdits';
 import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelpers';
@@ -142,9 +149,26 @@ export function AvailableServices({
 
   const checked = availability?.services.length || (!availability?.cached && availability?.checked);
   const priority = availability?.priority ?? [];
-  const rank = (tag: string) => (priority.includes(tag) ? priority.indexOf(tag) : priority.length);
-  const services = [...new Set(rows.map((r) => r.service))].sort(
-    (a, b) => rank(a) - rank(b) || a.localeCompare(b),
+  const groups = new Map<
+    string,
+    { adapter: string; displayTag: string; rows: AvailabilityServiceRow[] }
+  >();
+  for (const row of rows) {
+    const displayTag = displayServiceTag(row);
+    if (!displayTag) continue;
+    const existing = groups.get(displayTag);
+    if (existing) {
+      existing.rows.push(row);
+    } else {
+      groups.set(displayTag, { adapter: row.service, displayTag, rows: [row] });
+    }
+  }
+  const services = [...groups.values()].sort((a, b) =>
+    compareDisplayServices(
+      { service: a.adapter, displayTag: a.displayTag },
+      { service: b.adapter, displayTag: b.displayTag },
+      priority,
+    ),
   );
 
   async function save(edits: Record<string, unknown>, announcement: string) {
@@ -282,26 +306,26 @@ export function AvailableServices({
         <p>{checked ? 'No matching services found' : 'Not Checked Yet'}</p>
       )}
       <Card className="service-list">
-        {services.map((tag) => (
-          <section key={tag} className="series-service" aria-label={svc(tag)}>
-            <ServiceLogo tag={tag} resolveServiceName={svc} decorative />
-            <div className="series-service-head">
-              <h3>{svc(tag)}</h3>
-              <Button
-                variant="ghost"
-                title={'Refresh ' + svc(tag)}
-                disabled={tracker.refreshing}
-                aria-label={'Refresh ' + svc(tag)}
-                onClick={() => {
-                  tracker.refresh('?refresh=1&service=' + encodeURIComponent(tag));
-                }}
-              >
-                <Icon name="retry" />
-              </Button>
-            </div>
-            {rows
-              .filter((r) => r.service === tag)
-              .map((row, rowIndex, serviceRows) => {
+        {services.map(({ adapter: adapterTag, displayTag, rows: serviceRows }) => {
+          const serviceName = displayServiceName(displayTag, svc);
+          return (
+            <section key={displayTag} className="series-service" aria-label={serviceName}>
+              <ServiceLogo tag={displayTag} resolveServiceName={svc} decorative />
+              <div className="series-service-head">
+                <h3>{serviceName}</h3>
+                <Button
+                  variant="ghost"
+                  title={'Refresh ' + serviceName}
+                  disabled={tracker.refreshing}
+                  aria-label={'Refresh ' + serviceName}
+                  onClick={() => {
+                    tracker.refresh('?refresh=1&service=' + encodeURIComponent(adapterTag));
+                  }}
+                >
+                  <Icon name="retry" />
+                </Button>
+              </div>
+              {serviceRows.map((row, rowIndex) => {
                 const item = saved.find((s) => sameListing(s, row));
                 const label = listingLabel(row);
                 const summary = item && numbering(item, svc);
@@ -317,17 +341,15 @@ export function AvailableServices({
                 return (
                   <div className="series-listing" key={rowKey}>
                     {label && <strong>{label}</strong>}
-                    {row.url &&
-                      (row.status === 'saved' ||
-                        rows.filter((r) => r.service === tag).length > 1) && (
-                        <small>{row.url}</small>
-                      )}
+                    {row.url && (row.status === 'saved' || serviceRows.length > 1) && (
+                      <small>{row.url}</small>
+                    )}
                     {states[row.eligibility ?? ''] && <p>{states[row.eligibility ?? '']}</p>}
                     {row.error && <p className="fnote bad">{row.error}</p>}
                     {row.status === 'needs_auth' && (
                       <a
                         className="btn sm"
-                        href={buildSignInHref(tag, '#/series/' + String(series.tvdbId))}
+                        href={buildSignInHref(adapterTag, '#/series/' + String(series.tvdbId))}
                       >
                         Sign in
                       </a>
@@ -359,7 +381,7 @@ export function AvailableServices({
                       <Button
                         variant="ghost"
                         disabled={saving}
-                        aria-description={[svc(tag), label, row.url].filter(Boolean).join(' · ')}
+                        aria-description={[serviceName, label, row.url].filter(Boolean).join(' · ')}
                         onClick={() => {
                           setEditing(row);
                         }}
@@ -370,8 +392,9 @@ export function AvailableServices({
                   </div>
                 );
               })}
-          </section>
-        ))}
+            </section>
+          );
+        })}
       </Card>
       {tracker.refreshing && <p role="status">Checking configured services</p>}
     </section>

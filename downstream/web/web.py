@@ -52,6 +52,7 @@ from downstream.web import (
     catalogue,
     cdm,
     cookies,
+    display_services,
     eligibility,
     episode_cache,
     files,
@@ -1387,7 +1388,7 @@ def series_health(cards: list[dict]) -> dict[int, dict]:
 
 def _service_names(entries):
     names = {s["tag"]: sonarr_sync.service_name(s) for s in entries}
-    displays = [ds for tag in names for ds in sources.display_services_for_adapter(tag)]
+    displays = [ds for tag in names for ds in display_services.display_services_for_adapter(tag)]
     return {**names, **{ds.tag: ds.name for ds in displays}}
 
 
@@ -1811,7 +1812,7 @@ async def series_search(request):
                     "label": str(r.get("label") or ""),
                     "description": str(r.get("description") or "")[:240],
                     "url": str(r.get("url") or ""),
-                    **({"display_service": ds.tag} if (ds := sources.display_service_for(show["service"], r)) else {}),
+                    **display_services.display_fields(r, service=show["service"]),
                 }
                 for r in found.results[:30]
                 if r.get("id") or r.get("url")
@@ -2388,7 +2389,7 @@ def check_sources(
         src_ladder = check_ladder_name(entry.get("ladder"), ladders, where)
         if "--catalog" in svc_opts:
             try:
-                sources.catalog_service_options(svc, svc_opts["--catalog"])
+                display_services.catalog_service_options(svc, svc_opts["--catalog"])
             except ValueError as exc:
                 raise web.HTTPBadRequest(text=str(exc)) from None
         pair = sources.listing_key({"service": svc, "title": ttl, "service_options": svc_opts})
@@ -3266,6 +3267,7 @@ def profile_episode(
                 (candidate["show"], candidate["service_sxxeyy"], ValueError(sonarr_sync.REMOTE_TRACKS_UNVERIFIED))
             )
             continue
+        choice = {**choice, **display_services.display_fields(candidate["show"])}
         if show.get("_selection"):
             choice["listing_id"] = sources.listing_id(candidate["show"])
         if file is not None and candidate.get("decision"):
@@ -3279,7 +3281,10 @@ def profile_episode(
         "code": f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}",
         "matches": matches,
         "complete": complete,
-        "failures": [{"service": page["service"], "reason": no_credentials(error)} for page, _, error in errors]
+        "failures": [
+            {"service": page["service"], **display_services.display_fields(page), "reason": no_credentials(error)}
+            for page, _, error in errors
+        ]
         + [
             {"service": tag, "reason": "Episode unavailable. Choose another source or check the episode numbering."}
             for tag in absent
@@ -3838,7 +3843,7 @@ def _availability_service_signatures(
             "auth_needs_action": bool(auth_info.get("needs_user_action")),
         }
         legacy_per_service.append({**svc_payload, "auth_validated_at": str(auth_info.get("validated_at") or "")})
-        if sources.display_services_for_adapter(tag):
+        if display_services.display_services_for_adapter(tag):
             svc_payload["catalog_split"] = 1
         per_service.append(svc_payload)
         per_service_sigs[tag] = hashlib.sha256(
@@ -4043,6 +4048,7 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
         offers = [
             {
                 "service": c["service"],
+                **display_services.display_fields(c["show"]),
                 "listing_id": sources.listing_id(c["show"]),
                 "catalog": sources.listing_key(c["show"])[1],
                 "video": quality.track_label(c["track"]),
@@ -4061,15 +4067,23 @@ def _check_episode(coord, tvdb, episode_id, config, rows):
                 key = (listing, offer["code"], offer["video"], tuple(offer["audio"]), tuple(offer["subtitles"]), mixes)
                 distinct.setdefault(key, offer)
             offers = list(distinct.values())
-        failures = [{"service": p["service"], "reason": no_credentials(err)} for p, _, err in errors]
+        failures = [
+            {"service": p["service"], **display_services.display_fields(p), "reason": no_credentials(err)}
+            for p, _, err in errors
+        ]
+        offer_keys = {display_services.display_key(c) for c in offers}
         for row in rows:
-            if row.get("excluded") or row["service"] in {c["service"] for c in offers}:
+            if row.get("excluded") or display_services.display_key(row) in offer_keys:
                 continue
             if row.get("match") == "needs_confirmation":
-                failures.append({"service": row["service"], "reason": "Needs Confirmation"})
+                failures.append(
+                    {"service": row["service"], **display_services.display_fields(row), "reason": "Needs Confirmation"}
+                )
             elif row.get("status") in ("error", "needs_auth"):
                 complete = False
-                failures.append({"service": row["service"], "reason": "Check incomplete"})
+                failures.append(
+                    {"service": row["service"], **display_services.display_fields(row), "reason": "Check incomplete"}
+                )
         reasons = [f["reason"] for f in failures if f["reason"] not in ("Payment required", "Access denied")]
         state = "Available" if offers else "Check incomplete" if not complete else next(iter(reasons), "Unavailable")
         return {"state": state, "offers": offers, "failures": failures}
@@ -15170,6 +15184,7 @@ def _selection_upgrade(serie, show, ladder, ep, track, step, config):
             )
             if item:
                 item["listing_id"] = sources.listing_id(candidate["show"])
+                item.update(display_services.display_fields(candidate["show"], include_catalog=True))
                 if not ladder:
                     item["fileStep"] = item["betterStep"] = None
             return item, complete
@@ -15274,6 +15289,9 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                         item["decision"] = decision
                         item["ladder"] = decision["ladder"]
                         item["profile_stamp"] = fingerprint
+                        if decision.get("listing_id"):
+                            item["listing_id"] = decision["listing_id"]
+                        item.update(display_services.display_fields(decision, include_catalog=True))
                         found.append(item)
                 if report["complete"]:
                     seen[str(e["id"])] = {
@@ -15460,6 +15478,8 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                         step,
                         quality.climb(ladder, parts, bool(request.get("generate_dv"))),
                     )
+                    if item:
+                        item.update(display_services.display_fields(show_, include_catalog=True))
                     seen[str(e["id"])] = {
                         "checked": now.isoformat(),
                         "file": e.get("episodeFileId"),
@@ -15640,6 +15660,8 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                         upgrade_reason=reason,
                         current_service=current_service,
                     )
+                    if item:
+                        item.update(display_services.display_fields(best["page"], include_catalog=True))
             if item:
                 found.append(item)
             incomplete = (

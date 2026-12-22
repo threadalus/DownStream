@@ -1,3 +1,4 @@
+import { catalogOf } from '../../ui/index';
 import { pickSrc } from './seriesHelpers';
 import type { AvailabilityServiceRow, SeriesConfigEntry, SeriesSourceEntry } from './types';
 
@@ -20,16 +21,11 @@ export function savedListings(config: SeriesConfigEntry | undefined): SeriesSour
 }
 
 function listingCatalog(row: AvailabilityServiceRow) {
-  return (
-    row.catalog ||
-    (row.display_service === 'ITUNES' ? 'itunes' : row.service === 'ATVP' ? 'subscription' : '')
-  );
+  return catalogOf(row);
 }
 
 export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow) {
-  const catalog =
-    item.service_options?.['--catalog'] || (item.service === 'ATVP' ? 'subscription' : '');
-  return item.service === row.service && item.title === row.url && catalog === listingCatalog(row);
+  return item.service === row.service && item.title === row.url && catalogOf(item) === listingCatalog(row);
 }
 
 export function listingRowKey(row: AvailabilityServiceRow, identity?: string) {
@@ -49,8 +45,6 @@ export function listingIdentity(
 }
 
 export function listingLabel(row: AvailabilityServiceRow) {
-  if (row.catalog === 'itunes' || row.display_service === 'ITUNES') return 'iTunes';
-  if (row.catalog === 'subscription') return 'Subscription';
   return row.label ?? '';
 }
 

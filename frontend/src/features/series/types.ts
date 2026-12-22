@@ -202,6 +202,7 @@ export interface ProbeResult extends ProbeListing {
 
 export interface VerifiedOffer extends OfferTracks {
   service: string;
+  display_service?: string;
   listing_id: string;
   catalog: string;
   video: string;
@@ -211,7 +212,7 @@ export interface VerifiedOffer extends OfferTracks {
 export interface EpisodeCheck {
   state: string;
   offers: VerifiedOffer[];
-  failures: { service: string; reason: string }[];
+  failures: { service: string; display_service?: string; reason: string }[];
 }
 
 export interface AvailabilityServiceRow {
