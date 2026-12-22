@@ -215,11 +215,23 @@ function formDraft(
       changedRoutes[tag] = worker;
     }
   }
+  const editedFields = computePartEdits(part, fields, compared);
+  const observed: Record<string, SettingsConfig> = {};
+  if (kept) {
+    for (const name of Object.keys(editedFields)) {
+      observed[name] = name in kept.fields ? kept.observed?.[name] ?? kept.baseConfig : baseConfig;
+    }
+    for (const tag of Object.keys(changedRoutes)) {
+      const key = `worker:${tag}`;
+      observed[key] = tag in kept.routes ? kept.observed?.[key] ?? kept.baseConfig : baseConfig;
+    }
+  }
   return {
-    fields: computePartEdits(part, fields, compared),
+    fields: editedFields,
     routes: changedRoutes,
     fieldErrors: [],
-    baseConfig,
+    baseConfig: kept?.baseConfig ?? baseConfig,
+    observed: kept ? observed : undefined,
   };
 }
 
@@ -384,6 +396,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   });
 
   const initialWarmRef = useRef<SettingsWarmCache | null>(initialBoot.warm);
+  const retainedDraftRef = useRef<SettingsDraft | null>(initialBoot.kept);
 
   const [loading, setLoading] = useState(() => initialBoot.warm === null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -429,6 +442,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   });
   const [restDraft, setRestDraft] = useState<SettingsDraft | null>(null);
   const [hubDraft, setHubDraft] = useState(initialBoot.kept);
+  const [retainedDraft, setRetainedDraft] = useState(initialBoot.kept);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [savingBtn, setSavingBtn] = useState(false);
@@ -545,6 +559,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   // Present fresh data into state (merging any kept draft)
   const present = useCallback(
     (data: SettingsWarmCache, keptDraft: SettingsDraft | null, completed?: SettingsSaveResult | null) => {
+      const retained = keptDraft && completed ? advanceDraft(keptDraft, completed) : keptDraft;
       const cfg = data.saved.config;
       const names = data.saved.service_names ?? {};
       const svcs = deriveServices(data.saved, names);
@@ -605,8 +620,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       });
 
       if (!part) {
-        setHubDraft(keptDraft);
-        hubDraftRef.current = keptDraft;
+        setHubDraft(retained);
+        hubDraftRef.current = retained;
         setRestDraft(null);
         restDraftRef.current = null;
         return;
@@ -614,10 +629,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
       setHubDraft(null);
       hubDraftRef.current = null;
-      const here = splitDraftForPart(keptDraft, part, true);
+      const here = splitDraftForPart(retained, part, true);
+      retainedDraftRef.current = here;
+      setRetainedDraft(here);
       const movedErrors = computeMovedErrors(here, cfg, store.getSectionSave(), completed);
       store.sectionLoaded(part, cfg, here, completed);
-      const rest = splitDraftForPart(keptDraft, part, false);
+      const rest = splitDraftForPart(retained, part, false);
       const nextFields = readPartFieldsFromSettings(part, cfg.settings, here?.fields);
       const nextRoutes =
         part === 'connections' ? readRoutesFromConfig(cfg, svcs, here?.routes) : {};
@@ -752,7 +769,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const commitSave = useCallback(
     async (
       extra: Record<string, unknown> = {},
-      also: SettingsDraft | null = null,
+      leaving = false,
     ): Promise<void> => {
       const currentConfig = configRef.current;
       const activePart = partRef.current;
@@ -768,10 +785,13 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         askedRoutes,
         currentConfig,
         store.getSectionSave(),
-        initialBoot.kept,
+        retainedDraftRef.current,
       );
       const previous = store.completedSave();
-      const draft = advanceDraft(combineDrafts(also, local), previous);
+      const edits = leaving
+        ? combineDrafts(restDraftRef.current, local)
+        : { ...local, baseConfig: currentConfig, observed: undefined };
+      const draft = advanceDraft(edits, previous);
       const mineEra = store.getEra();
       let requestBase: SettingsConfig | undefined;
       const result = store.saveDraft(draft, extra, (base) => {
@@ -807,7 +827,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setConfig(saved);
       configRef.current = saved;
       const rest = restDraftRef.current;
-      const kept = !also && rest ? advanceDraft(rest, previous, answer) : null;
+      const kept = !leaving && rest ? advanceDraft(rest, previous, answer) : null;
+      retainedDraftRef.current = null;
+      setRetainedDraft(null);
       setRestDraft(kept);
       restDraftRef.current = kept;
 
@@ -845,7 +867,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
       say('Saved');
     },
-    [initialBoot.kept, store],
+    [store],
   );
 
   // Build current draft snapshot (matching settings.js read())
@@ -863,7 +885,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       formRoutesRef.current,
       currentConfig,
       saving?.sent ?? store.getSectionSave(),
-      saving ? undefined : initialBoot.kept,
+      saving ? undefined : retainedDraftRef.current,
     );
     for (const [k, msg] of Object.entries(fieldErrorsRef.current)) {
       local.fieldErrors.push([k, msg]);
@@ -877,10 +899,10 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       ...(saving ? advanceDraft(draft, store.completedSave()) : draft),
       save: async (extra?: Record<string, unknown>) => {
         await inFlightSaveRef.current?.result.catch(() => undefined);
-        await commitSave(extra, restDraftRef.current);
+        await commitSave(extra, true);
       },
     };
-  }, [commitSave, initialBoot.kept, store]);
+  }, [commitSave, store]);
 
   // Register live reader on the store and persist draft on unmount when staying inside /settings
   useEffect(() => {
@@ -892,6 +914,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       read: readCurrentDraft,
       discard: () => {
         discardedRef.current = true;
+        retainedDraftRef.current = null;
+        setRetainedDraft(null);
         setHubDraft(null);
         hubDraftRef.current = null;
         setRestDraft(null);
@@ -967,15 +991,18 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
       },
       drop: async () => {
+        configRef.current = null;
+        setConfig(null);
+        setRestoreBackupOpen(false);
+        retainedDraftRef.current = null;
+        setRetainedDraft(null);
         inFlightSaveRef.current = null;
         setSavingBtn(false);
         setHubDraft(null);
         hubDraftRef.current = null;
         setRestDraft(null);
         restDraftRef.current = null;
-        if (configRef.current) {
-          await loadData(null, null);
-        }
+        await loadData(null, null);
       },
     };
     store.setReader(myReader);
@@ -1010,7 +1037,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   // Derived edited state for current part
   const { fields: currentEdits, routes: currentRouted } = part && config
-    ? formDraft(part, formFields, formRoutes, config, store.getSectionSave(), initialBoot.kept)
+    ? formDraft(part, formFields, formRoutes, config, store.getSectionSave(), retainedDraft)
     : { fields: {}, routes: {} };
 
   const isDirty =

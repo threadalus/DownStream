@@ -25,6 +25,7 @@ from beta_harness import (
     configured,
     on_screen,
     save_config,
+    _until_route,
     wait_until,
     with_radarr,
 )
@@ -1482,6 +1483,10 @@ def test_reopened_section_warns_about_a_moved_worker_route(downstream, tmp_path,
     assert reopened["service_defaults"] == observed["service_defaults"]
     expect(route).to_have_value("north")
     expect(on_screen(routing, "Changed elsewhere since you typed this")).to_be_visible()
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 409
+    assert server.config()["service_defaults"]["ATVP"]["worker"] == "west"
 
 
 def test_reopened_section_warns_when_another_client_undoes_a_saved_route(downstream, tmp_path, page: Page):
@@ -2227,6 +2232,125 @@ def test_a_restore_answered_after_going_back_leaves_no_draft(downstream, tmp_pat
     expect(page.get_by_role("button", name="Save")).to_be_disabled()
 
 
+def hold_restore(page: Page, server, tmp_path):
+    restored = configured(tmp_path)
+    restored["settings"].update(history_days=30, late_warning_hours=42)
+    backup = tmp_path / "plain.yaml"
+    backup.write_text(server.web.backup_text(restored))
+    held = []
+    page.route("**/api/restore", lambda route: held.append(route))
+    start_restore(page, backup)
+    _until_route(page, lambda: bool(held))
+    return held[0]
+
+
+def finish_restore_and_hold_reads(page: Page, restore):
+    reads = []
+    page.route(
+        "**/api/ui/config", lambda route: reads.append(route) if route.request.method == "GET" else route.fallback()
+    )
+    with page.expect_response(lambda r: r.request == restore.request) as response:
+        restore.continue_()
+    assert response.value.ok
+    _until_route(page, lambda: bool(reads))
+    return reads
+
+
+def test_the_restore_sheet_stays_closed_when_maintenance_reloads(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/maintenance")
+    restore = hold_restore(page, server, tmp_path)
+    sheet = page.locator("dialog.sheet[open]")
+    expect(sheet).to_be_visible()
+    reads = finish_restore_and_hold_reads(page, restore)
+    expect(sheet).to_have_count(0)
+    reads[0].continue_()
+    expect(page.get_by_label("History Days")).to_have_value("30")
+    expect(sheet).to_have_count(0)
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["reload", "failed-reload"])
+def test_a_restore_reload_does_not_capture_the_old_form_while_it_is_pending(downstream, tmp_path, page: Page, failed):
+    server = visit(downstream, tmp_path, page, "settings/maintenance")
+    page.get_by_label("History Days").fill("45")
+    restore = hold_restore(page, server, tmp_path)
+    reads = finish_restore_and_hold_reads(page, restore)
+    if failed:
+        reads[0].fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+        expect(page.get_by_role("main")).to_contain_text("DownStream is restarting")
+        expect(page.get_by_label("History Days")).to_have_count(0)
+    page.evaluate("location.hash = '#/settings/automation'")
+    _until_route(page, lambda: len(reads) == 2)
+    late = page.get_by_label("Late Warning (hours)")
+    expect(page.get_by_role("main")).to_contain_text("Loading settings")
+    expect(late).to_have_count(0)
+    expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b"))).not_to_contain_text("Unsaved")
+    page.unroute("**/api/ui/config")
+    reads[1].continue_()
+    expect(late).to_have_value("42")
+    if not failed:
+        reads[0].continue_()
+    page.get_by_role("button", name="Close settings").click()
+    expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+    settings_place(page, "Maintenance")
+    expect(page.get_by_label("History Days")).to_have_value("30")
+    expect(page.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+
+
+@pytest.mark.parametrize("later", ["38", "24"], ids=["follow-up", "undo"])
+def test_a_revisited_draft_advances_after_its_own_save(downstream, tmp_path, page: Page, later):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = edit_again_while_saving(page, "Late Warning (hours)", "37", later)
+    saved = finish_save_on_display(page, sent)
+    assert saved["settings"]["late_warning_hours"] == 37
+    open_settings_link(page, "Automation")
+    expect(page.get_by_label("Late Warning (hours)")).to_have_value(later)
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == int(later)
+
+
+def test_a_restore_invalidates_a_captured_leave_prompt(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/maintenance")
+    page.get_by_label("History Days").fill("45")
+    restore = hold_restore(page, server, tmp_path)
+    page.evaluate("location.hash = '#/series'")
+    leave = page.get_by_role("dialog", name="Save Changes to Settings?")
+    expect(leave).to_be_visible()
+    reads = finish_restore_and_hold_reads(page, restore)
+    expect(leave).to_have_count(0)
+    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+    reads[0].continue_()
+    assert server.config()["settings"]["history_days"] == 30
+
+
+def test_a_restore_disables_direct_save_until_the_fresh_form_draws(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    late = page.get_by_label("Late Warning (hours)")
+    late.fill("37")
+    settings_place(page, "Maintenance")
+    restore = hold_restore(page, server, tmp_path)
+    page.go_back()
+    expect(late).to_have_value("37")
+    save = page.get_by_role("button", name="Save", exact=True)
+    expect(save).to_be_enabled()
+    reads = finish_restore_and_hold_reads(page, restore)
+    expect(page.locator("dialog.sheet[open]")).to_have_count(0)
+    expect(page.get_by_role("main")).to_contain_text("Loading settings")
+    expect(save).to_have_count(0)
+    expect(late).to_have_count(0)
+    page.unroute("**/api/ui/config")
+    reads[0].continue_()
+    expect(late).to_have_value("42")
+    expect(save).to_be_disabled()
+    late.fill("43")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save.click()
+    assert answer.value.ok
+    assert server.config()["settings"]["late_warning_hours"] == 43
+    assert server.config()["settings"]["history_days"] == 30
+
+
 def test_a_kept_draft_says_what_was_changed_elsewhere_before_it_is_saved(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/automation")
     main = page.get_by_role("main")
@@ -2242,6 +2366,20 @@ def test_a_kept_draft_says_what_was_changed_elsewhere_before_it_is_saved(downstr
     assert server.config()["settings"]["late_warning_hours"] == 50
     page.get_by_role("button", name="Save").click()  # seen: Save puts it in place
     wait_until(lambda: server.config()["settings"]["late_warning_hours"] == 37)
+
+
+@pytest.mark.parametrize("leave_from", ["Automation", "Maintenance"])
+def test_a_revisited_draft_refuses_a_conflict_from_the_leave_prompt(downstream, tmp_path, page: Page, leave_from):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    late = page.get_by_label("Late Warning (hours)")
+    late.fill("37")
+    open_settings_link(page, "Display")
+    change_settings_elsewhere(page, server, late_warning_hours=50)
+    open_settings_link(page, "Automation")
+    expect(late).to_have_value("37")
+    if leave_from == "Maintenance":
+        open_settings_link(page, "Maintenance")
+    expect_leave_conflict(page, server, "late_warning_hours", 50)
 
 
 def test_a_kept_draft_keeps_what_it_was_typed_over_through_another_place(downstream, tmp_path, page: Page):
@@ -3043,7 +3181,7 @@ def restore_backup(page: Page, server, backup, *, radarr: bool):
     assert bool(server.config()["settings"].get("radarr_url")) is radarr
 
 
-def restore_from_maintenance(page: Page, backup):
+def start_restore(page: Page, backup):
     page.get_by_role("button", name="Restore From Backup").click()
     sheet = page.locator("dialog.sheet[open]")
     with page.expect_file_chooser() as chooser:
@@ -3051,7 +3189,11 @@ def restore_from_maintenance(page: Page, backup):
     chooser.value.set_files(backup)
     sheet.get_by_label("Password").fill(PASSWORD)
     sheet.get_by_role("button", name="Restore").click()
-    expect(sheet).to_be_hidden()
+
+
+def restore_from_maintenance(page: Page, backup):
+    start_restore(page, backup)
+    expect(page.locator("dialog.sheet[open]")).to_be_hidden()
 
 
 def hold_first_state(page: Page) -> list:
