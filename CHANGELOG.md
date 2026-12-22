@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.4] - 2026-12-22
+
+### Fixed
+
+- Prevented old Settings drafts from undoing a backup restore or overwriting another tab’s changes when leaving Settings. (#844)
+
 ## [2.3.3] - 2026-12-22
 
 ### Fixed
