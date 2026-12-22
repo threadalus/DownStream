@@ -2790,7 +2790,11 @@ class EpisodeRun:
         elif outcome == "stopped":
             with coord.jobs_lock:
                 control = coord.controls[batch]
-                if self.stop_generation is not None and self.stop_generation != control.generation:
+                if (
+                    self.attempt_generation is None
+                    and self.stop_generation is not None
+                    and self.stop_generation != control.generation
+                ):
                     return
                 if (control.pending or self.id in coord.unconfirmed_stops) and (
                     child.attempt_job_id or child.submission
@@ -9430,6 +9434,10 @@ def sync(
                     saved_series=saved_series,
                     **({"target_service": service} if service else {}),
                 )
+            except BaseException:
+                with coord.jobs_lock:
+                    job.pop("resume", None)
+                raise
             finally:
                 released = coord.unregister_batch_worker(batch, job)
             if released:

@@ -1229,9 +1229,20 @@ class JobCoordinator:
 
     # ---- Worker lifecycle & execution tracking ----
 
+    def _advance_worker_generation(self, batch: str) -> int:
+        control = self.controls[batch]
+        previous = control.generation
+        generation = control.advance()
+        for worker in self.batch_jobs.get(batch, ()):
+            if not worker.get("closed"):
+                worker["generation"] = generation
+            elif worker.get("resume") == previous:
+                worker["resume"] = generation
+        return generation
+
     def _register_worker(self, batch: str, worker: dict[str, Any]) -> None:
         control = self.controls[batch]
-        worker["generation"] = control.generation if control.stopping else control.advance()
+        worker["generation"] = control.generation if control.stopping else self._advance_worker_generation(batch)
         if control.pending:
             worker["closed"] = True
         self.batch_jobs.setdefault(batch, []).append(worker)
@@ -1239,7 +1250,7 @@ class JobCoordinator:
     def _worker_exited(self, batch: str, worker: dict[str, Any]) -> None:
         control = self.controls[batch]
         if not control.stopping and worker.get("generation") == control.generation:
-            control.advance()
+            self._advance_worker_generation(batch)
 
     def register_batch_worker(
         self,
@@ -1437,7 +1448,7 @@ class JobCoordinator:
         control = self.controls[batch]
         if worker.pop("resume", None) != control.generation:
             return False
-        worker["generation"] = control.advance()
+        worker["generation"] = self._advance_worker_generation(batch)
         worker["closed"] = False
         return True
 
@@ -1658,7 +1669,7 @@ class JobCoordinator:
             control = self.controls[batch]
             if control.generation == generation:
                 control.stopping = False
-                control.advance()
+                self._advance_worker_generation(batch)
 
     def finish_stop(self, batch: str, generation: int, runs: Sequence[str]) -> None:
         with self.jobs_lock:

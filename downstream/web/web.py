@@ -8038,18 +8038,24 @@ async def stop_job(request):
 def _retained_card(job: jobs.DownstreamJob | None, history: list[dict]) -> dict | None:
     if not job:
         return None
-    for child in job.children:
-        if not (child.attempt_job_id or child.submission):
-            continue
+    active = [child for child in job.children if child.attempt_job_id or child.submission]
+    attempts = {child.attempt_job_id for child in active if child.attempt_job_id}
+    for card in history:
+        attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
+        if attempt in attempts:
+            return card
+    for child in active:
         for card in history:
             attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
-            if attempt and attempt == child.attempt_job_id:
+            if not attempt and card.get("childId") == child.id:
                 return card
-            if not attempt and (
-                card.get("childId") == child.id
-                or (card.get("episodeId") and card["episodeId"] == child.request.sonarr_episode_id)
-            ):
+    for child in active:
+        for card in history:
+            attempt = (card.get("unconfirmed_job") or {}).get("job_id") or card.get("job_id")
+            if not attempt and card.get("episodeId") == child.request.sonarr_episode_id:
                 return card
+    if active:
+        child = active[0]
         return {"batch": job.id, "childId": child.id, "series": child.request.label}
     return None
 
