@@ -14,7 +14,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -133,16 +133,20 @@ ConfigStamp = tuple[str, tuple[int, int, int]] | tuple[()]
 
 
 def entry_id(key: Any) -> Any:
-    return int(key) if isinstance(key, str) and re.fullmatch(r"[0-9]{1,10}", key) else key
+    if isinstance(key, str) and re.fullmatch(r"[0-9]+", key):
+        with suppress(ValueError):
+            return int(key)
+    return key
 
 
 def entries_by_id(entries: Mapping) -> Mapping:
     """Look up series and movies by number. Prefer 89, then '89', then '0089', regardless of file order."""
-    if not any(isinstance(key, str) for key in entries):
+    if all(type(key) is int for key in entries):
         return entries
     by_id: dict[Any, Any] = {}
     for key in sorted(entries, key=lambda k: len(k) if isinstance(k, str) else 0):
-        by_id.setdefault(entry_id(key), entries[key])
+        if not isinstance(key, bool):
+            by_id.setdefault(entry_id(key), entries[key])
     return by_id
 
 

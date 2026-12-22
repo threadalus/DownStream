@@ -858,6 +858,15 @@ def _replace_edited_ids(entries: dict, changes: dict) -> dict:
     return kept
 
 
+def _replace_edited_movies(films: dict, edits: dict) -> dict:
+    for key, film in films.items():
+        if isinstance(key, str) and isinstance(film, dict) and (edited := edits.get(entry_id(key))) is not None:
+            for name, value in film.items():
+                if name not in movies.SETUP:
+                    edited.setdefault(name, value)
+    return _replace_edited_ids(films, {key: film or None for key, film in edits.items()})
+
+
 def tmdb_error(e: requests.RequestException) -> str:
     """A TMDB failure in words, never its URL: TMDB takes the API key in the query, and an error
     message quoting the URL showed it in the page and the logs."""
@@ -1953,7 +1962,7 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             for key, film in entries_by_id(films).items()
             if isinstance(film, dict) and film.get("ladder") == old
         }
-        films = _replace_edited_ids(films, changes)
+        films = _replace_edited_movies(films, changes)
     settings = check_settings(body.get("settings") or {}, previous["settings"])
     series = {}
     for key, show in (body.get("series") or {}).items():
@@ -3125,14 +3134,8 @@ async def save_movie(request):
             current = entries_by_id(films).get(tmdb)
             if isinstance(current, dict) and movies.setup_of(current) == setup:
                 return setup
-            kept = {}
-            for key, old in films.items():
-                if entry_id(key) == tmdb and isinstance(old, dict):
-                    kept.update(old)
-            if isinstance(current, dict):
-                kept.update(current)
-            entry = {**{k: v for k, v in kept.items() if k not in movies.SETUP}, **setup}
-            config["movies"] = _replace_edited_ids(films, {tmdb: entry or None})
+            kept = {k: v for k, v in current.items() if k not in movies.SETUP} if isinstance(current, dict) else {}
+            config["movies"] = _replace_edited_movies(films, {tmdb: {**kept, **setup}})
             write_config(config)
             return setup
 
@@ -6804,10 +6807,10 @@ def backup_problem(data) -> str | None:
         if data.get(key) is not None and not isinstance(data[key], kind):
             return f"Its {key} section is not in the format DownStream writes"
     for key, show in (data.get("series") or {}).items():
-        if not re.fullmatch(r"[0-9]+", str(key)) or not isinstance(show, dict):  # not isdigit: it takes "²"
+        if type(tvdb := entry_id(key)) is not int or tvdb < 0 or not isinstance(show, dict):
             return f"Its series entry {key!r} is not in the format DownStream writes"
     for key, film in (data.get("movies") or {}).items():
-        if not re.fullmatch(r"[0-9]+", str(key)) or not isinstance(film, dict):
+        if type(tmdb := entry_id(key)) is not int or tmdb < 0 or not isinstance(film, dict):
             return f"Its movies entry {key!r} is not in the format DownStream writes"
     settings = data.get("settings") or {}
     for (

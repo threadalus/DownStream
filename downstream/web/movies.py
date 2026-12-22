@@ -93,12 +93,11 @@ def said(text, key: str) -> str:
 
 def movie_entries(config: dict) -> dict[int, dict]:
     """config.yaml's movies, by TMDB id; an entry that is not a mapping under a positive id is left out."""
-    entries = {}
-    for tmdb, entry in entries_by_id(config.get("movies") or {}).items():
-        with contextlib.suppress(TypeError, ValueError):
-            if isinstance(entry, Mapping) and not isinstance(tmdb, bool) and int(tmdb) > 0:
-                entries[int(tmdb)] = entry
-    return entries
+    return {
+        tmdb: entry
+        for tmdb, entry in entries_by_id(config.get("movies") or {}).items()
+        if type(tmdb) is int and tmdb > 0 and isinstance(entry, Mapping)
+    }
 
 
 def movie_ladder(entry: Mapping, config: Mapping) -> dict | None:
