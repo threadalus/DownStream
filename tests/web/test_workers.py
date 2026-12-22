@@ -1242,7 +1242,7 @@ def _hold_batch_request(monkeypatch, target, method, request):
 async def _post_batch_action(web, batch, action):
     app = aioweb.Application()
     app.router.add_post("/api/jobs/{batch}/stop", web.stop_job)
-    app.router.add_post("/api/jobs/{batch}/{action:resume}", web.pause_job)
+    app.router.add_post("/api/jobs/{batch}/{action:pause|resume}", web.pause_job)
     app.router.add_post("/api/jobs/pause-all", web.pause_all_jobs)
     app.router.add_post("/api/jobs/resume-all", web.pause_all_jobs)
     async with TestClient(TestServer(app)) as client:
@@ -1270,6 +1270,8 @@ async def _post_batch_action(web, batch, action):
         "resume-all-then-stop-before-launch",
         "resume-under-pause-all",
         "resume-stop-during-shutdown",
+        "resume-then-pause-during-shutdown",
+        "resume-then-pause-all-during-shutdown",
         "stop-before-first-query-returns",
         "frozen-downloader",
         "consumed-stop-signal",
@@ -1330,7 +1332,14 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             "outcome": None,
         },
     )
-    during_shutdown = action in ("retry-during-shutdown", "resume", "resume-all", "resume-stop-during-shutdown")
+    during_shutdown = action in (
+        "retry-during-shutdown",
+        "resume",
+        "resume-all",
+        "resume-stop-during-shutdown",
+        "resume-then-pause-during-shutdown",
+        "resume-then-pause-all-during-shutdown",
+    )
     querying = action in ("stop-before-first-query-returns", "frozen-downloader")
     release_query = threading.Event()
     allow_wait = threading.Event()
@@ -1492,6 +1501,18 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert coord.is_paused(batch)
             assert not coord.has_worker_or_reservation(batch)
             assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
+        if action in ("resume-then-pause-during-shutdown", "resume-then-pause-all-during-shutdown"):
+            assert asyncio.run(post("resume"))[0] == 200
+            pause_action = "pause-all" if action == "resume-then-pause-all-during-shutdown" else "pause"
+            assert asyncio.run(post(pause_action))[0] == 200
+            permit_exit.set()
+            thread.join(5)
+            assert not thread.is_alive()
+            assert coord.is_paused(batch)
+            assert not coord.has_worker_or_reservation(batch)
+            assert any(c["batch"] == batch and c["paused"] for c in sync.queued_cards())
+            assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
+            return
         if action.endswith("-then-stop-before-launch"):
             resume = post(action.removesuffix("-then-stop-before-launch"))
             with _hold_batch_request(monkeypatch, web, "launch_durable_records", resume) as pending:

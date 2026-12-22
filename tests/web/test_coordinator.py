@@ -2401,6 +2401,8 @@ def test_registering_a_second_worker_keeps_the_first_worker_current(tmp_path: Pa
     coord.register_batch_worker(batch, first)
     coord.register_batch_worker(batch, second, extra={"options": True})
 
+    assert coord.running_jobs[batch] is first
+    assert coord.batch_jobs[batch] == [first, second]
     assert _yield_batch_episodes(coord, batch, first_episodes) == [1, 2]
     assert _yield_batch_episodes(coord, batch, second_episodes) == [3, 4]
 
@@ -2417,6 +2419,8 @@ def test_a_worker_exit_keeps_the_other_worker_current(tmp_path: Path, exit_index
     remaining = 1 - exit_index
     coord.unregister_batch_worker(batch, workers[exit_index])
 
+    assert coord.running_jobs[batch] is workers[remaining]
+    assert coord.batch_jobs[batch] == [workers[remaining]]
     assert _yield_batch_episodes(coord, batch, episodes[remaining]) == [item["id"] for item in episodes[remaining]]
 
 
