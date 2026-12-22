@@ -281,7 +281,9 @@ describe('session-scoped live SSE and counts controller', () => {
     await first;
     expect(live.getCounts()).toEqual({ ...base, inbox_error: 'Unavailable' });
     await live.askBusy();
-    await vi.waitFor(() => expect(live.getCounts()).toEqual({ ...base, unread: 5 }));
+    await vi.waitFor(() => {
+      expect(live.getCounts()).toEqual({ ...base, unread: 5 });
+    });
     live.dispose();
   });
 
