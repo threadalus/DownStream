@@ -6,6 +6,15 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.3.8] - 2026-12-22
+
+### Fixed
+
+- Kept probed season video and audio quality visible on series pages even when a streaming profile rejects the available tracks, and recovered labels for existing cached seasons. (#870)
+- Skipped unreleased Apple TV+ `comingSoon` episodes when listing shows so season quality checks sample released episodes instead of failing. (#870)
+- Filtered third-party Amazon Channel listings and non-entitled cards out of Prime Video search matches. (#870)
+- Verified episode playback access from signed-in Netflix manifests so eligible Netflix series no longer stay stuck on **Needs Confirmation** and can download automatically. (#873)
+
 ## [2.3.7] - 2026-12-22
 
 ### Fixed
