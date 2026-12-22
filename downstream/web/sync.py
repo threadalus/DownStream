@@ -2586,6 +2586,7 @@ class EpisodeRun:
     failure_code = ""
     direct_output_dir: Path | None = None
     attempt_generation: int | None = None
+    stop_generation: int | None = None
 
     def __init__(
         self,
@@ -2787,9 +2788,15 @@ class EpisodeRun:
         if outcome in ("downloaded", "kept", "import"):
             store.complete_child(batch, child.id, paused=held, **ownership)
         elif outcome == "stopped":
-            if self.id in coord.unconfirmed_stops and (child.attempt_job_id or child.submission):
-                return
-            store.stop_child(batch, child.id, paused=held, **ownership)
+            with coord.jobs_lock:
+                control = coord.controls[batch]
+                if self.stop_generation is not None and self.stop_generation != control.generation:
+                    return
+                if (control.pending or self.id in coord.unconfirmed_stops) and (
+                    child.attempt_job_id or child.submission
+                ):
+                    return
+                store.stop_child(batch, child.id, paused=coord.is_paused(batch), **ownership)
         elif outcome == "cancelled":
             store.cancel_child(batch, child.id, paused=held, **ownership)
         elif outcome in ("failed", "unavailable"):
@@ -9408,22 +9415,25 @@ def sync(
                     coord.enqueue_waiting(key, card, worker=job)
         if batch:
             coord.register_batch_worker(batch, job, retry=kind == "retry", extra=extra)
-        try:
-            return run_episodes(
-                config,
-                settings,
-                episodes,
-                manual,
-                replace,
-                kind,
-                batch,
-                numbering,
-                extra=extra,
-                saved_series=saved_series,
-                **({"target_service": service} if service else {}),
-            )
-        finally:
-            coord.unregister_batch_worker(batch, job)
+        while True:
+            try:
+                result = run_episodes(
+                    config,
+                    settings,
+                    episodes,
+                    manual,
+                    replace,
+                    kind,
+                    batch,
+                    numbering,
+                    extra=extra,
+                    saved_series=saved_series,
+                    **({"target_service": service} if service else {}),
+                )
+            finally:
+                released = coord.unregister_batch_worker(batch, job)
+            if released:
+                return result
 
 
 def durable_work_pending(batch: str | None, episode_id: int) -> bool:
@@ -9447,17 +9457,27 @@ def wait_for_attempt(
         str(backend_name or "") or child.attempt_backend or (child.submission.backend if child.submission else "")
     )
     with on_coordinator(coord):
-        while (observed := probe_attempt(child, effective_backend)).status == "unreachable":
-            if child.attempt_job_id:
-                run.card["unconfirmed_job"] = {
-                    "backend": effective_backend,
-                    "job_id": child.attempt_job_id,
-                }
-            pause_job(batch, True)
-            run.save()
+        while True:
+            observed = probe_attempt(child, effective_backend)
+            with coord.jobs_lock:
+                control = coord.controls[batch]
+                if control.pending or run.id in coord.unconfirmed_stops:
+                    run.stop_generation = control.generation
+                    return None
+                if observed.status != "unreachable":
+                    return observed
+                if child.attempt_job_id:
+                    run.card["unconfirmed_job"] = {
+                        "backend": effective_backend,
+                        "job_id": child.attempt_job_id,
+                    }
+                if not coord.is_paused(batch):
+                    coord._pause_job(batch, True)
+                run.save()
             if not await_job_resume(run, batch):
+                with coord.jobs_lock:
+                    run.stop_generation = coord.controls[batch].generation
                 return None
-    return observed
 
 
 def reconcile_pending_submission(
@@ -10997,10 +11017,9 @@ def start_direct_worker(
                             release()
                             return
                         held = job.state == "paused" or coord.pause_all_active or batch in coord.paused_jobs
-                        if worker["closed"] and held:
+                        if worker["closed"] and not coord.resume_worker(batch, worker):
                             release()
                             return
-                        worker["closed"] = False
                         child = next(
                             (
                                 c

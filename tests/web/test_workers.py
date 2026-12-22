@@ -1262,6 +1262,9 @@ async def _post_batch_action(web, batch, action):
         "resume",
         "resume-all",
         "resume-during-stop",
+        "resume-all-during-stop",
+        "resume-after-exit",
+        "resume-all-after-exit",
         "late-failure",
         "resume-then-stop-before-launch",
         "resume-all-then-stop-before-launch",
@@ -1381,6 +1384,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         monkeypatch.setattr(sync.COORDINATOR, "await_job_resume", wait)
         if action == "restart" and allow_wait.is_set():
             assert web.resume_queue() == 0
+            assert sync.job_store().get_job(batch).batch_generation == paused.batch_generation > 0
             assert not sync.COORDINATOR.has_worker_or_reservation(batch)
             assert any(c["batch"] == batch and c["paused"] for c in sync.queued_cards())
             assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
@@ -1408,16 +1412,16 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert not coord.is_paused(batch)
             assert not coord.stop_waiting and not coord.unconfirmed_stops
             return
-        if action in ("retry", "resume", "resume-during-stop"):
+        if action in ("retry", "resume", "resume-during-stop", "resume-all-during-stop"):
             (run_id,) = sync.COORDINATOR.active_runs
             card = sync.read_run_card(run_id)
             sync.write_run_card(run_id, {**card, "job_id": attempt, "backend": backend})
-        if action == "resume-during-stop":
+        if action.endswith("-during-stop"):
             cancel = web._cancel_stop_attempt_async
 
             async def resume_then_cancel(*args):
-                assert (await post("resume"))[0] == 200
-                assert not sync.COORDINATOR.is_paused(batch)
+                assert (await post(action.removesuffix("-during-stop")))[0] == 200
+                assert sync.COORDINATOR.is_paused(batch)
                 await cancel(*args)
 
             monkeypatch.setattr(web, "_cancel_stop_attempt_async", resume_then_cancel)
@@ -1501,6 +1505,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert not coord.has_worker_or_reservation(batch)
             assert not coord.active_runs
             assert sync.job_store().get_job(batch).children[0].attempt_job_id == attempt
+            assert any(c["batch"] == batch and c["paused"] for c in sync.queued_cards())
             return
         if action == "resume-under-pause-all":
             assert asyncio.run(post("pause-all"))[0] == 200
@@ -1512,7 +1517,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert any(c["batch"] == batch and c["paused"] and c["pause_all"] for c in sync.queued_cards())
         restore()
 
-        if action in ("resume", "resume-all"):
+        if action in ("resume", "resume-all") or action.endswith("-after-exit"):
             downloading = threading.Event()
             save = sync.EpisodeRun.save
 
@@ -1526,7 +1531,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
                     downloading.set()
 
             monkeypatch.setattr(sync.EpisodeRun, "save", observe)
-            code, body = asyncio.run(post(action))
+            code, body = asyncio.run(post(action.removesuffix("-after-exit")))
             assert code == 200, body
             live_at_resume = [t for t in web.sync_threads if t.is_alive()]
             permit_exit.set()
@@ -1551,6 +1556,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
             assert download.cancel_event.is_set()
         stopped = sync.job_store().get_job(batch)
         assert stopped.state == "cancelled"
+        assert not stopped.stop_pending
         assert stopped.children[0].state == "stopped"
         assert stopped.children[0].attempt_job_id is None
         assert not sync.queued_cards()

@@ -693,9 +693,12 @@ class DownstreamJob:
     created_at: datetime
     updated_at: datetime
     pause_reason: FailureClassification | None = None  # the shared failure it paused itself for, until resumed
+    batch_generation: int = 0
+    stop_pending: bool = False
 
     def __post_init__(self) -> None:
         _strip_fields(self, id=self.id)
+        _require(not isinstance(self.batch_generation, bool) and self.batch_generation >= 0, "Invalid batch generation")
         _require(
             not isinstance(self.schema_version, bool) and self.schema_version == SCHEMA_VERSION,
             "Invalid job schema",
@@ -720,6 +723,7 @@ class DownstreamJob:
             self.state in TERMINAL_JOB_STATES
         ):  # a job that ended is paused by nothing: a retry, then Pause All, must not show the old failure
             object.__setattr__(self, "pause_reason", None)
+            object.__setattr__(self, "stop_pending", False)
 
     def find_child(self, identifier: str) -> JobChild | None:
         exact = next((c for c in self.children if identifier in (c.id, c.request.id)), None)
@@ -737,6 +741,10 @@ class DownstreamJob:
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
+        if not self.batch_generation:
+            record.pop("batch_generation")
+        if not self.stop_pending:
+            record.pop("stop_pending")
         record.pop("pause_reason")
         if self.pause_reason:
             record["pause_reason"] = asdict(self.pause_reason)
@@ -758,6 +766,8 @@ class DownstreamJob:
             created,
             updated,
             FailureClassification.from_dict(reason) if reason is not None else None,
+            _expect(record.get("batch_generation", 0), int),
+            _expect(record.get("stop_pending", False), bool),
         )
 
 
@@ -2842,7 +2852,7 @@ class JobStore:
         changes = {}
         claims: Counter[str] = Counter()
         for job in snapshot:
-            if job.state in ACTIVE_JOB_STATES:
+            if job.state in ACTIVE_JOB_STATES and not job.stop_pending:
                 for child in job.children:
                     if child.state in ACTIVE_CHILD_STATES and (
                         child.attempt_job_id is not None
@@ -3027,6 +3037,8 @@ class JobStore:
         paused: bool,
         *,
         reason: FailureClassification | None = None,
+        generation: int | None = None,
+        stop_pending: bool = False,
         now: datetime | None = None,
     ) -> DownstreamJob:
         """Pause a job, for the shared failure it pauses itself for (reason) or by hand, or resume it. Resuming, or a
@@ -3037,7 +3049,13 @@ class JobStore:
                 return job
             state = "paused" if paused else derive_job_state(job.children, paused=document.paused_all)
             why = (reason or (job.pause_reason if job.state == "paused" else None)) if paused else None
-            return replace(job, state=state, pause_reason=why)
+            return replace(
+                job,
+                state=state,
+                pause_reason=why,
+                batch_generation=job.batch_generation if generation is None else generation,
+                stop_pending=paused and (stop_pending or job.stop_pending),
+            )
 
         return self._change_job(job_id, change, now, paused=paused)
 
@@ -3057,36 +3075,55 @@ class JobStore:
 
         return self._change_job(job_id, change, now)
 
-    def _set_all_paused(self, paused: bool, now: datetime | None) -> tuple[DownstreamJob, ...]:
+    def _set_all_paused(
+        self, paused: bool, now: datetime | None, generations: Mapping[str, int], stopping: Collection[str] = ()
+    ) -> tuple[DownstreamJob, ...]:
         def merge(document: StoreDocument) -> StoreDocument:
             records = []
             for job in document.jobs:
-                if job.state in ACTIVE_JOB_STATES:
+                if job.state in ACTIVE_JOB_STATES and job.id not in stopping:
                     state, why = (
                         derive_job_state(job.children, paused=paused),
                         job.pause_reason if paused else None,
                     )
-                    if (job.state, job.pause_reason) != (state, why):
+                    generation = generations.get(
+                        job.id, job.batch_generation + 1 if generations else job.batch_generation
+                    )
+                    if (job.state, job.pause_reason, job.batch_generation) != (state, why, generation) or (
+                        job.stop_pending and not paused
+                    ):
                         job = replace(
                             job,
                             state=state,
                             pause_reason=why,
+                            batch_generation=generation,
+                            stop_pending=paused and job.stop_pending,
                             updated_at=max(job.updated_at, _utc(now)),
                         )
                 records.append(job)
             return document._replace(
                 jobs=tuple(records),
                 paused_all=paused,
-                paused_job_ids=document.paused_job_ids if paused else (),
+                paused_job_ids=document.paused_job_ids
+                if paused
+                else tuple(j for j in document.paused_job_ids if j in stopping),
             )
 
         return tuple(job for job in self._update(merge) if job.state in ACTIVE_JOB_STATES)
 
-    def pause_all(self, *, now: datetime | None = None) -> tuple[DownstreamJob, ...]:
-        return self._set_all_paused(True, now)
+    def pause_all(
+        self, *, now: datetime | None = None, generations: Mapping[str, int] | None = None
+    ) -> tuple[DownstreamJob, ...]:
+        return self._set_all_paused(True, now, generations or {})
 
-    def resume_all(self, *, now: datetime | None = None) -> tuple[DownstreamJob, ...]:
-        return self._set_all_paused(False, now)
+    def resume_all(
+        self,
+        *,
+        now: datetime | None = None,
+        generations: Mapping[str, int] | None = None,
+        stopping: Collection[str] = (),
+    ) -> tuple[DownstreamJob, ...]:
+        return self._set_all_paused(False, now, generations or {}, stopping)
 
 
 def _retry_job(

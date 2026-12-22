@@ -2352,7 +2352,10 @@ def test_stop_paused_runs_keeps_batch_owner_registered(tmp_path: Path, owner: st
     coord.pause_job(batch, True)
     card = {"id": "run", "batch": batch, "unconfirmed_job": {"job_id": "attempt"}}
 
-    assert coord.stop_paused_runs(batch, [card])
+    generation, _, _ = coord.begin_stop(batch)
+    coord.stop_paused_runs(batch, [card], generation, card)
+    coord.pause_job(batch, False)
+    assert "resume" not in marker
     assert coord.running_jobs.get(batch) is marker
     assert coord.claim_resume_slot(batch) == ("already_active", None)
 

@@ -125,6 +125,17 @@ class SlotCancelledError(RuntimeError):
         self.outcome = outcome
 
 
+@dataclass
+class BatchControl:
+    generation: int = 0
+    stopping: bool = False
+    pending: bool = False
+
+    def advance(self) -> int:
+        self.generation += 1
+        return self.generation
+
+
 class StartReservation:
     """Scoped start-slot reservation held until a worker adopts it or the context exits."""
 
@@ -132,6 +143,7 @@ class StartReservation:
         self._coordinator = coordinator
         self.batch = batch
         self._active = True
+        self.generation: int | None = None
 
     def release(self) -> None:
         with self._coordinator.capacity_lock:
@@ -372,6 +384,7 @@ class JobCoordinator:
         self._active_reservations: dict[str, StartReservation] = {}
         self._chains: dict[str, dict[str, Any]] = {}
         self.paused_jobs: set[str] = set()
+        self.controls: dict[str, BatchControl] = collections.defaultdict(BatchControl)
         self._pause_all_active: bool = False
         self.job_options: dict[str, dict[str, Any]] = {}
         self.audio_passes: dict[str, AudioPass] = {}
@@ -1006,6 +1019,9 @@ class JobCoordinator:
         with self.jobs_lock:
             self.pause_all_active = paused_all
             self.paused_jobs.update(held)
+            for job in records:
+                if job.state in jobs.ACTIVE_JOB_STATES:
+                    self.controls.setdefault(job.id, BatchControl(job.batch_generation, pending=job.stop_pending))
         return records
 
     # ---- Capacity & start reservations ----
@@ -1013,7 +1029,10 @@ class JobCoordinator:
     def _matches_reservation_locked(self, batch: str, reservation: StartReservation) -> bool:
         """Whether ``reservation`` still owns ``batch`` (caller holds ``capacity_lock``)."""
         return (
-            reservation._active and reservation.batch == batch and self._active_reservations.get(batch) is reservation
+            reservation._active
+            and reservation.batch == batch
+            and self._active_reservations.get(batch) is reservation
+            and (reservation.generation is None or reservation.generation == self.controls[batch].generation)
         )
 
     def _adopt_reservation_locked(self, batch: str) -> None:
@@ -1102,6 +1121,9 @@ class JobCoordinator:
                 cancel_event=cancel_event,
             )
 
+    def _has_worker(self, batch: str) -> bool:
+        return batch in self.running_jobs or bool(self.batch_jobs.get(batch)) or batch in self.audio_passes
+
     def has_worker_or_reservation(
         self,
         batch: str,
@@ -1109,7 +1131,7 @@ class JobCoordinator:
         allow_reserved: str | StartReservation | None = None,
     ) -> bool:
         with self.capacity_lock:
-            if batch in self.running_jobs or batch in self.audio_passes:
+            if self._has_worker(batch):
                 return True
             if batch not in self.reserved_starts:
                 return False
@@ -1125,19 +1147,23 @@ class JobCoordinator:
     ) -> tuple[Literal["reserved", "already_active", "capacity"], StartReservation | None]:
         """Atomically claim a capacity-bounded start slot for resuming ``batch``."""
         with self.jobs_lock, self.capacity_lock:
-            if batch in self.running_jobs or batch in self.audio_passes or batch in self.reserved_starts:
+            if self._has_worker(batch) or batch in self.reserved_starts:
                 return "already_active", None
             cap = self.capacity_limit if limit is None else limit
             if len(self.running_jobs) + len(self.reserved_starts) >= cap:
                 return "capacity", None
             return "reserved", self._claim_reservation_locked(batch)
 
-    def claim_launch_slot(self, batch: str) -> StartReservation | None:
+    def claim_launch_slot(self, batch: str, generation: int | None = None) -> StartReservation | None:
         """Atomically reserve ``batch`` for a launch pass if no worker, audio pass, or reservation exists."""
         with self.jobs_lock, self.capacity_lock:
-            if batch in self.running_jobs or batch in self.audio_passes or batch in self.reserved_starts:
+            if self._has_worker(batch) or batch in self.reserved_starts:
                 return None
-            return self._claim_reservation_locked(batch)
+            if generation is not None and generation != self.controls[batch].generation:
+                return None
+            slot = self._claim_reservation_locked(batch)
+            slot.generation = generation
+            return slot
 
     def admit_download(
         self,
@@ -1203,6 +1229,18 @@ class JobCoordinator:
 
     # ---- Worker lifecycle & execution tracking ----
 
+    def _register_worker(self, batch: str, worker: dict[str, Any]) -> None:
+        control = self.controls[batch]
+        worker["generation"] = control.generation if control.stopping else control.advance()
+        if control.pending:
+            worker["closed"] = True
+        self.batch_jobs.setdefault(batch, []).append(worker)
+
+    def _worker_exited(self, batch: str, worker: dict[str, Any]) -> None:
+        control = self.controls[batch]
+        if not control.stopping and worker.get("generation") == control.generation:
+            control.advance()
+
     def register_batch_worker(
         self,
         batch: str,
@@ -1218,7 +1256,7 @@ class JobCoordinator:
             self.reserved_starts.discard(batch)
             if extra is None or self.running_jobs.get(batch) in (None, self._chains.get(batch)):
                 self.running_jobs[batch] = worker
-            self.batch_jobs.setdefault(batch, []).append(worker)
+            self._register_worker(batch, worker)
 
     def open_chain(self, batch: str) -> None:
         """Keep ``batch``'s slot between groups that run one after another (caller holds ``jobs_lock``).
@@ -1260,7 +1298,7 @@ class JobCoordinator:
         worker_reservation: StartReservation | None = None
         chained = False
         if batch:
-            with self.capacity_lock:
+            with self.jobs_lock, self.capacity_lock:
                 if reservation is not None:
                     if not self._matches_reservation_locked(batch, reservation):
                         return None
@@ -1307,6 +1345,8 @@ class JobCoordinator:
             current = self.running_jobs.get(batch)
             if worker is None:
                 worker = current
+            if worker is not None:
+                self._worker_exited(batch, worker)
             workers = [item for item in self.batch_jobs.pop(batch, []) if item is not worker]
             if workers:
                 self.batch_jobs[batch] = workers
@@ -1337,7 +1377,7 @@ class JobCoordinator:
     ) -> threading.Thread | None:
         """Register and launch a direct download worker under ``batch``, rolling back if thread creation fails."""
         with self.jobs_lock:
-            if batch in self.running_jobs:
+            if self._has_worker(batch):
                 return None
             with self.capacity_lock:
                 if reservation is not None:
@@ -1349,7 +1389,7 @@ class JobCoordinator:
                 self.reserved_starts.discard(batch)
                 self.running_jobs[batch] = worker
             self.number_job(batch)
-            self.batch_jobs.setdefault(batch, []).append(worker)
+            self._register_worker(batch, worker)
             try:
                 thread = threading.Thread(target=target, daemon=True)
                 thread.start()
@@ -1358,13 +1398,16 @@ class JobCoordinator:
                 raise
             return thread
 
-    def unregister_batch_worker(self, batch: str | None, worker: dict[str, Any]) -> None:
-        """Clean up stubs, worker registrations, pause/options state, and slots when a sync ends."""
+    def unregister_batch_worker(self, batch: str | None, worker: dict[str, Any]) -> bool:
+        """Keep the worker for a Resume during shutdown, otherwise release its batch."""
         with self.jobs_lock:
+            if batch:
+                if self.resume_worker(batch, worker):
+                    return False
+                self._worker_exited(batch, worker)
             for key in worker.get("stubs") or ():
                 self.waiting.pop(key, None)
                 self.unqueued.discard((batch, key))
-        with self.jobs_lock:
             others = [j for j in self.batch_jobs.pop(batch, []) if j is not worker] if batch else []
             if batch and not others and (chain := self._chains.get(batch)):
                 others = [chain]
@@ -1389,6 +1432,16 @@ class JobCoordinator:
                 finally:
                     self._leave_lines(batch, keep_number=keep_number)
 
+        return True
+
+    def resume_worker(self, batch: str, worker: dict[str, Any]) -> bool:
+        control = self.controls[batch]
+        if worker.pop("resume", None) != control.generation:
+            return False
+        worker["generation"] = control.advance()
+        worker["closed"] = False
+        return True
+
     def register_audio_pass(
         self,
         batch: str,
@@ -1406,13 +1459,14 @@ class JobCoordinator:
             self._adopt_reservation_locked(batch)
             self.reserved_starts.discard(batch)
             self.running_jobs.setdefault(batch, audio.marker)
-            self.batch_jobs.setdefault(batch, []).append(audio.marker)
+            self._register_worker(batch, audio.marker)
             self.audio_passes[batch] = audio
             return True
 
     def release_audio_pass(self, batch: str, audio: AudioPass, *, handoff: bool = False) -> StartReservation | None:
         """Release an AudioPass (caller holds ``jobs_lock``); returns the handoff StartReservation when claimed."""
         self.audio_passes.pop(batch, None)
+        self._worker_exited(batch, audio.marker)
         others = [job for job in self.batch_jobs.pop(batch, []) if job is not audio.marker]
         if not others and (chain := self._chains.get(batch)):
             others = [chain]
@@ -1478,7 +1532,30 @@ class JobCoordinator:
             if store.exists():
                 raise
             return ()
-        return store.pause_all() if paused else store.resume_all()
+        stopping = {batch for batch, control in self.controls.items() if control.stopping}
+        generations = {
+            batch: control.generation + 1 for batch, control in self.controls.items() if not control.stopping
+        }
+        records = (
+            store.pause_all(generations=generations)
+            if paused
+            else store.resume_all(generations=generations, stopping=stopping)
+        )
+        updated = tuple(record for record in records if record.id not in stopping)
+        for record in updated:
+            self._apply_control(record.id, paused, record.batch_generation)
+        return updated
+
+    def _apply_control(self, batch: str, held: bool, generation: int) -> None:
+        control = self.controls[batch]
+        control.generation = generation
+        for worker in self.batch_jobs.get(batch, ()):
+            if not worker.get("closed"):
+                worker["generation"] = generation
+            elif not held and "resume" in worker:
+                worker["resume"] = generation
+        if not held:
+            control.pending = False
 
     def pause_all(self) -> None:
         """Pause every running/durable job and release idle download slots while keeping queue order."""
@@ -1500,9 +1577,13 @@ class JobCoordinator:
         with self.jobs_lock, self.slots:
             resumed = self._set_durable_pause_all(False)
             self.pause_all_active = False
-            self.paused_jobs.difference_update(self.running_jobs)
+            self.paused_jobs.difference_update(
+                batch for batch in self.running_jobs if not self.controls[batch].stopping
+            )
             self.paused_jobs.difference_update(job.id for job in resumed)
             for card in list(self.waiting.values()):
+                if card.get("batch") in self.paused_jobs:
+                    continue
                 if card.get("stop_pending"):
                     self.waiting.pop(card["id"])
                     continue
@@ -1522,32 +1603,79 @@ class JobCoordinator:
         pause: bool,
         *,
         reason: jobs.FailureClassification | None = None,
-    ) -> None:
-        """Pause or resume one job, updating durable state, waiting cards, and idle slots."""
+        reservation: StartReservation | None = None,
+    ) -> jobs.DownstreamJob | None:
         with self.jobs_lock:
-            store = self.job_store()
-            job = store.get_job(batch)
-            if job and job.state in jobs.ACTIVE_JOB_STATES:
-                store.set_job_paused(batch, pause, reason=reason)
-            held = pause or self.pause_all_active
-            if held:
-                self.paused_jobs.add(batch)
+            if self.controls[batch].stopping:
+                return None
+            updated = self._pause_job(batch, pause, reason=reason)
+            if reservation is not None:
+                reservation.generation = self.controls[batch].generation
+            return updated
+
+    def _pause_job(
+        self,
+        batch: str,
+        pause: bool,
+        *,
+        reason: jobs.FailureClassification | None = None,
+        pending: bool = False,
+    ) -> jobs.DownstreamJob | None:
+        store = self.job_store()
+        job = store.get_job(batch)
+        control = self.controls[batch]
+        generation = control.generation + 1
+        held = pause or (self.pause_all_active and bool(job and job.state in jobs.ACTIVE_JOB_STATES))
+        if job and job.state in jobs.ACTIVE_JOB_STATES:
+            job = store.set_job_paused(batch, held, reason=reason, generation=generation, stop_pending=pending)
+        self._apply_control(batch, held, generation)
+        if held:
+            self.paused_jobs.add(batch)
+        else:
+            self.paused_jobs.discard(batch)
+        for card in list(self.waiting.values()):
+            if card.get("batch") != batch:
+                continue
+            if not held and card.get("stop_pending"):
+                self.waiting.pop(card["id"])
+                continue
+            card["paused"] = held
+            if held and self.pause_all_active:
+                card["pause_all"] = True
             else:
-                self.paused_jobs.discard(batch)
-            for card in list(self.waiting.values()):
-                if card.get("batch") == batch:
-                    if not pause and card.get("stop_pending"):
-                        self.waiting.pop(card["id"])
-                        continue
-                    card["paused"] = held
-                    if held and self.pause_all_active:
-                        card["pause_all"] = True
-                    else:
-                        card.pop("pause_all", None)
+                card.pop("pause_all", None)
         with self.slots:
             if pause and batch not in self.slot_active:
                 self.release_slot(batch, keep_place=True)
             self.slots.notify_all()
+        return job
+
+    def begin_stop(self, batch: str) -> tuple[int, bool, jobs.DownstreamJob | None]:
+        with self.jobs_lock:
+            held = self.is_paused(batch)
+            job = self._pause_job(batch, True)
+            control = self.controls[batch]
+            control.stopping = True
+            return control.generation, held, job
+
+    def abandon_stop(self, batch: str, generation: int) -> None:
+        with self.jobs_lock:
+            control = self.controls[batch]
+            if control.generation == generation:
+                control.stopping = False
+                control.advance()
+
+    def finish_stop(self, batch: str, generation: int, runs: Sequence[str]) -> None:
+        with self.jobs_lock:
+            control = self.controls[batch]
+            if generation != control.generation:
+                return
+            control.stopping = control.pending = False
+            self.waiting.pop(f"waiting-{batch}", None)
+            for worker in self.batch_jobs.get(batch, ()):
+                worker.pop("resume", None)
+            self.stop_waiting_runs(runs)
+            self._pause_job(batch, False)
 
     def set_job_options(
         self,
@@ -1584,7 +1712,7 @@ class JobCoordinator:
             if worker is not None:
                 worker["stubs"][card_id] = card
 
-    def take_out(self, card_id: str) -> dict[str, Any] | None:
+    def take_out(self, card_id: str, *, generation: int | None = None) -> dict[str, Any] | None:
         """Atomically remove a waiting episode from its job queue (None if already started)."""
         with self.jobs_lock:
             card = self.waiting.get(card_id)
@@ -1592,6 +1720,8 @@ class JobCoordinator:
                 return None
             if card is not None:
                 batch = card.get("batch")
+                if generation is not None and self.controls[batch].generation != generation:
+                    return None
                 child = self.durable_child(batch, card["episodeId"])
                 if child and (child.attempt_job_id or child.submission):
                     return None
@@ -1684,6 +1814,8 @@ class JobCoordinator:
                     (j for j in self.batch_jobs.get(batch or "", []) if j["episodes"] is episodes),
                     None,
                 )
+                if job and (job["closed"] or job.get("generation", 0) != self.controls[batch].generation):
+                    return
                 if index >= len(episodes):
                     if job:
                         job["closed"] = True
@@ -1705,6 +1837,8 @@ class JobCoordinator:
                         (j for j in self.batch_jobs.get(batch or "", []) if j["episodes"] is episodes),
                         None,
                     )
+                    if job and (job["closed"] or job.get("generation", 0) != self.controls[batch].generation):
+                        return
                     if index >= len(episodes):
                         if job:
                             job["closed"] = True
@@ -1724,27 +1858,32 @@ class JobCoordinator:
         with self.slots:
             self.job_order.setdefault(job, next(self._job_numbers) - (RETRY_FIRST if retry else 0))
 
-    def stop_paused_runs(self, batch: str, cards: Sequence[dict]) -> bool:
-        """Stop local waiters but keep the paused job in Activity until cancellation is confirmed."""
-        with self.jobs_lock, self.capacity_lock, self.slots:
-            waiting = [card for card in cards if card.get("unconfirmed_job")]
-            if not waiting:
-                return any(card.get("batch") == batch and card.get("stop_pending") for card in self.waiting.values())
-            if not self.is_paused(batch):
-                self.job_store().set_job_paused(batch, True)
-                self.paused_jobs.add(batch)
-            worker = self.running_jobs.get(batch)
+    def show_pending_stop(self, batch: str, card: dict) -> None:
+        key = f"waiting-{batch}"
+        self.waiting[key] = {**card, "batch": batch, "id": key, "waiting": True, "paused": True, "stop_pending": True}
+        if self.pause_all_active:
+            self.waiting[key]["pause_all"] = True
+
+    def stop_paused_runs(self, batch: str, cards: Sequence[dict], generation: int, retained: dict | None) -> None:
+        """Keep the saved attempt and release only the workers waiting for its downloader."""
+        with self.jobs_lock:
+            control = self.controls[batch]
+            if control.generation != generation:
+                return
+            control.stopping = False
+            if not retained:
+                return
+            self._pause_job(batch, True, pending=True)
+            control.pending = True
             audio = self.audio_passes.get(batch)
-            if worker and worker is not self._chains.get(batch) and (audio is None or audio.marker is not worker):
-                worker["closed"] = True
-                if worker.get("kind") != "direct":
-                    self.running_jobs.pop(batch)
-            for card in waiting:
-                key = f"waiting-{card['id']}"
-                self.waiting[key] = {**card, "id": key, "waiting": True, "paused": True, "stop_pending": True}
-                self.unconfirmed_stops.add(card["id"])
-            self.stop_waiting_runs([card["id"] for card in waiting])
-            return True
+            for worker in self.batch_jobs.get(batch, ()):
+                if worker is not self._chains.get(batch) and (audio is None or audio.marker is not worker):
+                    worker["closed"] = True
+                    worker["resume"] = None
+            self.show_pending_stop(batch, retained)
+            with self.slots:
+                self.unconfirmed_stops.update(card["id"] for card in cards if card["id"] in self.active_runs)
+                self.slots.notify_all()
 
     def stop_waiting_runs(self, run_ids: Sequence[str]) -> None:
         with self.slots:
