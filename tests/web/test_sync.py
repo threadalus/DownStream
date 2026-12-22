@@ -11333,6 +11333,25 @@ def test_confirmed_stop_wins_if_pause_changes_generation_before_finish(tmp_path,
     assert store.get_job(batch).children[0].state == "stopped"
 
 
+def test_confirmed_stop_can_finish_a_queued_child_after_generation_changes(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    sync = load(tmp_path, monkeypatch)
+    store = sync.job_store()
+    batch = "20261021-121218-queued-stop"
+    ep = episode(111, 2, 5)
+    item = jobs.episode_item(ep["id"])
+    store.admit(jobs.NormalizedJobRequest(None, None, (item,), {}), job_id=batch)
+    run = sync.EpisodeRun(ep, {"service": "RTLP"}, "manual", batch=batch)
+    run.stop_generation = sync.COORDINATOR.controls[batch].generation
+    sync.COORDINATOR.stop_waiting_runs([run.id])
+
+    sync.pause_job(batch, True)
+    run.finish("stopped")
+
+    assert store.get_job(batch).children[0].state == "stopped"
+
+
 def test_review_recovery_adopts_a_unique_attempt_with_clock_skew(tmp_path, monkeypatch):
     from downstream.web import jobs
 

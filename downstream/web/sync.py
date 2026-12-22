@@ -2790,10 +2790,12 @@ class EpisodeRun:
         elif outcome == "stopped":
             with coord.jobs_lock:
                 control = coord.controls[batch]
+                confirmed_stop = self.id in coord.stop_waiting
                 if (
                     self.attempt_generation is None
                     and self.stop_generation is not None
                     and self.stop_generation != control.generation
+                    and not confirmed_stop
                 ):
                     return
                 if (control.pending or self.id in coord.unconfirmed_stops) and (
