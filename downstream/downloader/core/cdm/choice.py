@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -28,7 +29,8 @@ class CdmChoice:
     """The device an entry gives, its DRM system config keys in order, and whether it names a device for both.
 
     ``clients`` holds the client kinds of the entry in lower case: its keys that name a device and no DRM system,
-    quality or ``default``. An entry with DRM system keys has none.
+    quality or ``default``, plus any client kinds of ``cdm.default`` when a non-system per-service entry has no
+    ``default`` of its own. An entry with DRM system keys has none.
     """
 
     device: Any
@@ -48,7 +50,8 @@ class CdmChoice:
 
 
 def service_clients(cdm: dict[str, Any], service: str, credentials: dict[str, Any]) -> tuple[str, ...]:
-    """The client kinds of the ``cdm`` entry of ``service``, without the profile names of its ``credentials`` entry."""
+    """The client kinds of the ``cdm`` entry of ``service`` (including ``cdm.default`` fallback kinds when it has no
+    own ``default``), without the profile names of its ``credentials`` entry."""
     profiles = ci_get(credentials, service)
     own = {str(profile).lower() for profile in profiles} if isinstance(profiles, dict) else set()
     return tuple(kind for kind in choose_cdm(cdm, service).clients if kind not in own)
@@ -186,9 +189,17 @@ def choose_cdm(
     if not isinstance(entry, dict) or view == "stub" or choice.systems or from_default or not shared:
         return choice
 
-    fallback = _choose_entry(_at_quality(shared, quality), profile, drm, view, client)
     own_default = _device_name(entry.get("default") if view == "load" else ci_get(entry, "default"))
-    clients = choice.clients if own_default else tuple(dict.fromkeys((*choice.clients, *fallback.clients)))
+    if own_default:
+        return choice
+
     if choice.device:
-        return CdmChoice(choice.device, choice.systems, choice.both, clients)
+        shared_entry = shared
+        with suppress(ValueError):
+            shared_entry = _at_quality(shared, quality)
+        extra = _entry_clients(shared_entry) if isinstance(shared_entry, dict) else ()
+        return CdmChoice(choice.device, choice.systems, choice.both, tuple(dict.fromkeys((*choice.clients, *extra))))
+
+    fallback = _choose_entry(_at_quality(shared, quality), profile, drm, view, client)
+    clients = tuple(dict.fromkeys((*choice.clients, *fallback.clients)))
     return CdmChoice(fallback.device, fallback.systems, fallback.both, clients)

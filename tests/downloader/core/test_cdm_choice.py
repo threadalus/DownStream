@@ -973,3 +973,42 @@ def test_dl_startup_with_shared_default_client_mapping_loads_no_device_then_foll
 
     assert cmd.cdm == "wv_web"
     assert cmd.title_source.ctx.obj.cdm == "wv_web"
+
+
+def test_malformed_shared_default_quality_key_does_not_abort_resolved_service_entry(
+    monkeypatch: pytest.MonkeyPatch, devices: None
+) -> None:
+    with_own_default = {"EXAMPLE": {"tv": "pr_tv", "default": "wv_ex"}, "default": {"<=1080p": "wv_bad"}}
+    with_client_match = {"EXAMPLE": {"tv": "pr_tv"}, "default": {"<=1080p": "wv_bad"}}
+
+    assert choose_cdm(with_own_default, "EXAMPLE", quality=1080).device == "wv_ex"
+    assert choose_cdm(with_client_match, "EXAMPLE", client="tv", quality=1080).device == "pr_tv"
+
+    cmd = dl.__new__(dl)
+    cmd.vaults, cmd.log, cmd.cdm_override, cmd.title_source = None, logging.getLogger("test"), None, None
+    monkeypatch.setattr(dl_config, "cdm", with_own_default)
+    assert cmd.get_cdm("EXAMPLE", quality=1080) == "wv_ex"
+
+    monkeypatch.setattr(dl_config, "cdm", with_client_match)
+    cmd.title_source = SimpleNamespace(cdm_client="tv", cdm_clients=("tv",))
+    assert cmd.get_cdm("EXAMPLE", quality=1080) == "pr_tv"
+
+
+def test_nested_mapping_under_a_device_leaf_is_no_device() -> None:
+    nested_client = {"EXAMPLE": {"web": {"widevine": "wv_web"}, "default": "wv_def"}}
+    assert choose_cdm(nested_client, "EXAMPLE", client="web").device == "wv_def"
+    assert choose_cdm(nested_client, "EXAMPLE", client="web", view="licence").device == "wv_def"
+
+    nested_default = {"default": {"web": {"widevine": "wv_web"}}}
+    assert choose_cdm(nested_default, "EXAMPLE", client="web").device is None
+
+    nested_entry_default = {"EXAMPLE": {"tv": "pr_tv", "default": {"widevine": "wv_bad"}}}
+    assert choose_cdm(nested_entry_default, "EXAMPLE").device is None
+    assert choose_cdm(nested_entry_default, "EXAMPLE", view="licence").device is None
+
+    nested_entry_default_with_shared = {
+        "EXAMPLE": {"default": {"widevine": "wv_bad"}},
+        "default": "wv_shared",
+    }
+    assert choose_cdm(nested_entry_default_with_shared, "EXAMPLE").device == "wv_shared"
+    assert choose_cdm(nested_entry_default_with_shared, "EXAMPLE", view="licence").device == "wv_shared"
