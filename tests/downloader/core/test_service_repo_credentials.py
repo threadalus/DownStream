@@ -255,7 +255,7 @@ def test_every_message_names_an_ordinary_repo_without_its_credentials(spec, name
         f"failed to clone service repo {name}: ",
         f"cloned service repo {name}",
         f"could not update service repo {name}, using existing copy: ",
-        f"could not force-refresh service repo {name}, using existing copy: ",
+        f"DownStream could not force-refresh service repo {name}, using existing copy: ",
         f"could not stage service repo {name}, validating the existing copy: ",
         f"could not update service repo {name}: it has local changes",
         f"EXAMPLE: using {name}/EXAMPLE/__init__.py, ignoring duplicate {name}/EXAMPLE/__init__.py",
@@ -510,7 +510,11 @@ def test_commands_print_the_name_only(spec, name, base, monkeypatch, caplog):
     git = FakeGit(monkeypatch)
     config.directories.services = [spec]
     for fails, line in (
-        ({"clone"}, f"Failed to update {name} (see log)."),
+        (
+            {"clone"},
+            f"DownStream could not update {name}. Check your connection and the repository address, "
+            "branch or tag in directories.services, then try again.",
+        ),
         (set(), f"Updated {name} cloned (new)"),
         (set(), f"Up to date: {name}"),
     ):
@@ -524,6 +528,63 @@ def test_commands_print_the_name_only(spec, name, base, monkeypatch, caplog):
     assert name in printed
     for secret in ("someuser", "madeup"):
         assert secret not in caplog.text + "".join(printed)
+
+
+def test_failed_branch_refresh_hides_git_paths_and_credentials(base, monkeypatch, caplog):
+    from downstream.downloader.commands import util
+
+    url = f"https://someuser:madeup@{HOST}.git"
+    git = FakeGit(monkeypatch, url)
+    spec = f"{url}@main"
+    config.directories.services = [spec]
+    assert service_repo.resolve_service_repo(spec) == base / FOLDER
+
+    caplog.clear()
+    git.fails = {"fetch"}
+    assert CliRunner().invoke(util.refresh_services).exit_code == 0
+    assert f"DownStream could not update {HOST}" in caplog.text
+    assert "Up to date" not in caplog.text
+    for private in ("someuser", "madeup", str(base), FOLDER, "fatal:"):
+        assert private not in caplog.text
+
+
+def failed_branch_warning(dest, detail, monkeypatch, caplog):
+    git = FakeGit(monkeypatch, f"https://{HOST}.git")
+    (dest / ".git").mkdir(parents=True)
+
+    def fail_fetch(args, **kwargs):
+        if args[3] == "fetch":
+            raise subprocess.CalledProcessError(128, args, stderr=detail.encode())
+        return git.run(args, **kwargs)
+
+    monkeypatch.setattr(service_repo.subprocess, "run", fail_fetch)
+    assert not service_repo.force_sync(dest, service_repo.stamp_for(dest), "main")
+    [warning] = caplog.messages
+    return warning
+
+
+def test_branch_refresh_strips_credentials_and_query_from_another_url(base, monkeypatch, caplog):
+    detail = "cannot reach https://someuser:madeup@other.invalid/x/repo?token=madetoken"
+    warning = failed_branch_warning(base / FOLDER, detail, monkeypatch, caplog)
+    assert "other.invalid" in warning
+    for private in ("someuser", "madeup", "madetoken", "?token="):
+        assert private not in warning
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param(lambda dest: quote(str(dest), safe=""), id="quoted-path"),
+        pytest.param(lambda dest: quote(str(dest), safe="").replace("_", "%5F"), id="quoted-path-and-name"),
+        pytest.param(lambda dest: dest.name, id="folder-name"),
+    ],
+)
+def test_branch_refresh_replaces_git_details_that_name_the_clone(base, monkeypatch, caplog, location):
+    dest = base / FOLDER
+    detail = location(dest)
+    warning = failed_branch_warning(dest, detail, monkeypatch, caplog)
+    assert warning.endswith("Check access to the repository and its local copy, then try again.")
+    assert detail not in warning
 
 
 def test_a_repo_services_config_warning_does_not_name_the_folder(base, monkeypatch, caplog):

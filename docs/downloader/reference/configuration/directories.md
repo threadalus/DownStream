@@ -73,21 +73,27 @@ directories:
     uncommitted changes to tracked files or unpushed local commits. Untracked files (new
     service folders, `__pycache__`), Python bytecode (`.pyc`, `.pyo`, also when the repo
     commits it) and `.DS_Store` never block it. The **manual**
-    `downstream util refresh-services` command instead **hard-resets** the clone to upstream,
+    `downstream-dl util refresh-services` command instead **hard-resets** the clone to upstream,
     discarding any local edits.
 
     A configuration reload also refreshes a clone that is due, and only moves it **forward**. If
     upstream rewrote its history, so that its newest commit does not descend from the one in the
     clone, downstream keeps the clone as it is and logs a warning, which names the clone by its
-    services and commit. To move a clone that follows a branch, run
-    `refresh-services`. The same happens if you change a spec to an older tag, or if a tag was
-    rewritten. `refresh-services` can't move a clone of a tag, so delete its folder in `_repos/`:
-    the next reload or command clones it again.
+    services and commit. Run `refresh-services` to move the clone to the
+    current upstream commit. For a tag, the command uses the tag in `directories.services`,
+    even if you chose an older tag or the maintainer moved it. If the tag no longer exists
+    upstream, DownStream reports the failure and keeps the previous commit.
+
+    To switch between a tag and a branch, move that repository's clone folder out of
+    `_repos/` or `services_repos/` first. Run `downstream-dl util refresh-services` to
+    clone it again. Keep the old folder until you've saved any local changes you need.
 
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,
-    and discards any local edits in `_repos/`. Runs between refreshes do not touch the
-    network. Use it on unattended hosts where nobody edits the clones by hand.
+    discarding local edits. If the fetch or reset fails, DownStream keeps using the existing
+    copy and waits 24 hours before trying automatically again. You can run
+    `downstream-dl util refresh-services` to retry sooner. If Git is missing, the next run
+    tries again. Use this setting on unattended hosts where nobody edits the clones by hand.
 
     ```yaml
     services_repo_force: true

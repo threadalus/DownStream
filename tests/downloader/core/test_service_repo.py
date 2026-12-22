@@ -99,6 +99,14 @@ def test_clone_missing_git_returns_none(monkeypatch, tmp_path):
     assert service_repo.resolve_service_repo("a/b") is None
 
 
+def test_refresh_without_git_reports_failure(monkeypatch, tmp_path, stub_clone, caplog):
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    monkeypatch.setattr(service_repo, "repos_base", lambda: tmp_path)
+    assert service_repo.refresh_repo("a/b") == (None, [])
+    assert "Install Git and try again" in caplog.text
+    assert not service_repo.stamp_for(stub_clone).exists()
+
+
 def test_fresh_clone_skips_pull(monkeypatch, tmp_path):
     dest = tmp_path / "github.com__a__b"
     dest.mkdir(parents=True)
@@ -1063,6 +1071,180 @@ def set_git_config(monkeypatch, folder: Path, key: str, value: str) -> None:
     cfg = folder / "gitconfig"
     subprocess.run([service_repo.binaries.Git, "config", "--file", cfg, key, value], check=True)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
+
+
+@pytest.fixture
+def tagged_repo(upstream, monkeypatch):
+    from downstream.downloader.core.config import config
+
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [f"{url}@v2"])
+    upstream.git("tag", "v1")
+    upstream.commit("X = 2\n")
+    upstream.git("tag", "v2")
+    dest = service_repo.resolve_service_repo(f"{url}@v2")
+    assert service_repo.head(dest) == service_repo.head(upstream.repo)
+    return url, dest
+
+
+def test_refresh_cannot_clone_a_missing_tag(upstream, monkeypatch):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    assert service_repo.refresh_repo(f"{upstream.spec}@missing") == (None, [])
+    assert not upstream.dest.exists()
+
+
+@pytest.mark.parametrize("via", ["cli", "force"])
+@pytest.mark.parametrize("change", ["older", "lightweight", "annotated"])
+def test_force_refresh_follows_the_upstream_tag(upstream, tagged_repo, caplog, monkeypatch, via, change):
+    from click.testing import CliRunner
+
+    from downstream.downloader.commands.util import util
+    from downstream.downloader.core.config import config
+
+    url, dest = tagged_repo
+    if change == "older":
+        spec = f"{url}@v1"
+        expected = service_repo.head_of(upstream.repo, "v1")
+    else:
+        spec = f"{url}@v2"
+        expected = upstream.commit("X = 3\n")
+        annotate = ["-a", "-m", "release"] if change == "annotated" else []
+        upstream.git("tag", "-f", *annotate, "v2")
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("X = 'local'\n")
+    if via == "cli":
+        monkeypatch.setattr(config.directories, "services", [spec])
+        caplog.set_level("INFO")
+        assert CliRunner().invoke(util, ["refresh-services"]).exit_code == 0
+        assert "!EXAMPLE ~EXAMPLE" in caplog.text
+    else:
+        assert service_repo.resolve_service_repo(spec, force=True, ttl=0) == dest
+    assert service_repo.head(dest) == expected
+    assert source.read_text() == git_out(upstream.repo, "show", f"{expected}:EXAMPLE/__init__.py")
+
+
+@pytest.mark.parametrize("failure", ["deleted", "offline", "reset"])
+def test_failed_tag_refresh_keeps_the_copy_and_reports_failure(upstream, tagged_repo, caplog, failure):
+    from click.testing import CliRunner
+
+    from downstream.downloader.commands.util import util
+    from downstream.downloader.core import services
+
+    url, dest = tagged_repo
+    old = service_repo.head(dest)
+    if failure == "deleted":
+        upstream.git("tag", "-d", "v2")
+    elif failure == "offline":
+        upstream.repo.rename(upstream.repo.with_name("offline.git"))
+    else:
+        upstream.git("tag", "-f", "v2", "v1")
+        (dest / ".git" / "index.lock").touch()
+    caplog.clear()
+    caplog.set_level("INFO")
+    assert CliRunner().invoke(util, ["refresh-services"]).exit_code == 0
+    assert "Up to date" not in caplog.text
+    assert "DownStream could not refresh" in caplog.text and "try again" in caplog.text
+    assert (
+        "DownStream could not update git.invalid/o/svc. Check your connection and the repository address, "
+        "branch or tag in directories.services, then try again."
+    ) in caplog.messages
+    [result] = services.refresh_and_reload()
+    assert result["updated"] is False and result["changes"] == []
+    assert service_repo.resolve_service_repo(f"{url}@v2", force=True, ttl=0) == dest
+    assert service_repo.head(dest) == old
+    for private in (url, dest.name, str(upstream.repo), "fatal:", "error:"):
+        assert private not in caplog.text + str(result)
+
+
+def test_failed_automatic_refresh_waits_for_the_ttl_but_manual_refresh_retries(upstream, tagged_repo):
+    url, dest = tagged_repo
+    spec = f"{url}@v2"
+    old = service_repo.head(dest)
+    service_repo.stamp_for(dest).unlink()
+    upstream.git("tag", "-d", "v2")
+    assert service_repo.resolve_service_repo(spec, force=True) == dest
+    new = upstream.commit("X = 3\n")
+    upstream.git("tag", "v2")
+    assert service_repo.resolve_service_repo(spec, force=True) == dest
+    assert service_repo.head(dest) == old
+    assert service_repo.refresh_repo(spec) == (dest, ["~EXAMPLE"])
+    assert service_repo.head(dest) == new
+
+
+@pytest.mark.parametrize("ref", ["main", "v2"])
+@pytest.mark.parametrize("failure", ["offline", "missing-git"])
+@pytest.mark.parametrize("pending", [False, True], ids=["discovery", "apply-pending"])
+def test_failed_automatic_refresh_keeps_services_available(upstream, monkeypatch, ref, failure, pending):
+    from downstream.downloader.core import services
+    from downstream.downloader.core.config import config
+
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", "https://github.com/o/svc")
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [f"o/svc@{ref}"])
+    monkeypatch.setattr(config, "services_repo_force", True)
+    registry = ("SERVICES", "SHADOWED", "LOAD_ERRORS", "MODULES", "ALIASES", "LOADED_COMMITS")
+    for name in (*registry, "PENDING", "PENDING_SINCE", "FOLDER_ERROR_RETRIES"):
+        monkeypatch.setattr(services, name, type(getattr(services, name))())
+    (upstream.repo / "EXAMPLE" / "__init__.py").unlink()
+    (upstream.repo / "SAMPLE").mkdir()
+    upstream.commit("class SAMPLE:\n    VERSION = 1\n", "SAMPLE/__init__.py")
+    upstream.git("tag", "v2")
+    try:
+        assert services.reload_services(["SAMPLE"]) == []
+        assert services.MODULES["SAMPLE"].VERSION == 1
+        [init] = services.SERVICES
+        if pending:
+            upstream.commit("class SAMPLE:\n    VERSION = 22\n", "SAMPLE/__init__.py")
+            upstream.git("tag", "-f", "v2")
+            [result] = services.refresh_and_reload(busy={"SAMPLE"})
+            assert result["deferred"] == ["SAMPLE"]
+            assert services.MODULES["SAMPLE"].VERSION == 1
+        stamp = service_repo.stamp_for(init.parent.parent)
+        stamp.unlink()
+        if failure == "offline":
+            upstream.repo.rename(upstream.repo.with_name("offline.git"))
+        else:
+            monkeypatch.setattr(service_repo.binaries, "Git", None)
+        if pending:
+            assert services.apply_pending() == ["SAMPLE"]
+            assert services.MODULES["SAMPLE"].VERSION == 22
+        else:
+            assert services.discover_services() == ([init], [])
+        assert stamp.exists() == (failure == "offline")
+    finally:
+        config.directories.services = []
+        services.reload_services(["SAMPLE"])
+
+
+def test_forced_refresh_follows_a_named_branch_even_with_a_matching_tag(upstream, monkeypatch):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    upstream.git("tag", "main")
+    spec = f"{upstream.spec}@main"
+    dest = service_repo.resolve_service_repo(spec)
+    new = upstream.commit("X = 2\n")
+    assert service_repo.refresh_repo(spec) == (dest, ["~EXAMPLE"])
+    assert service_repo.head(dest) == new
+    assert git_out(dest, "symbolic-ref", "HEAD").strip() == "refs/heads/main"
+
+
+def test_invalid_tag_cannot_fetch_every_tag(upstream, tagged_repo):
+    url, dest = tagged_repo
+    upstream.git("tag", "other")
+    assert service_repo.refresh_repo(f"{url}@*") == (None, [])
+    assert git_out(dest, "tag", "--list", "other") == ""
+
+
+@pytest.mark.parametrize("suffix", ["@main", ""])
+def test_switching_a_tag_checkout_to_a_branch_explains_recovery(upstream, tagged_repo, caplog, suffix):
+    url, dest = tagged_repo
+    old = service_repo.head(dest)
+    upstream.commit("X = 3\n")
+    assert service_repo.refresh_repo(url + suffix) == (None, [])
+    assert service_repo.head(dest) == old
+    assert "switched to a branch" in caplog.text and "move the clone folder aside" in caplog.text
+    assert dest.name not in caplog.text and url not in caplog.text
 
 
 def finish_reload(staging) -> None:
