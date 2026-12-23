@@ -1,7 +1,7 @@
 import { RiMoreFill, RiDownloadLine } from '@remixicon/react';
 import { Button } from '../../ui/journeys/Board';
 import '../../styles/title-details.css';
-import { MonitorButton } from '../../ui/journeys/MonitorButton';
+import { EyeToggle } from '../../ui/journeys/MonitorButton';
 import { TrackReview, episodeTrackOptions, type Tracks } from '../../ui/journeys/TrackReview';
 import {
   useCallback,
@@ -116,6 +116,70 @@ function closeDialog(dialog: HTMLDialogElement): void {
 
 const EMPTY_CONFIG: SeriesConfigEntry = {};
 
+interface AutoDownloadButtonProps {
+  config: AppStateData['config'];
+  tvdbId: number;
+  title: string;
+  managed: boolean;
+  onSaved: () => void;
+}
+
+function AutoDownloadButton({
+  config,
+  tvdbId,
+  title,
+  managed,
+  onSaved,
+}: AutoDownloadButtonProps) {
+  const runtime = useAppRuntime();
+  const [pending, setPending] = useState(false);
+  const [errorState, setErrorState] = useState<{ forManaged: boolean; message: string } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const error = errorState && errorState.forManaged === managed ? errorState.message : '';
+
+  const toggle = async () => {
+    if (pending) return;
+    const next = !managed;
+    setPending(true);
+    setErrorState(null);
+    try {
+      await runtime.saveConfig(config, 'series:' + String(tvdbId), { managed: next });
+      if (!mounted.current) return;
+      say(next ? `Managing ${title}` : `Stopped managing ${title}`);
+      onSaved();
+    } catch (cause) {
+      if (!mounted.current) return;
+      setErrorState({
+        forManaged: managed,
+        message:
+          cause instanceof Error
+            ? cause.message
+            : 'DownStream could not save this change. Try again.',
+      });
+    } finally {
+      if (mounted.current) setPending(false);
+    }
+  };
+
+  return (
+    <EyeToggle
+      active={managed}
+      label={managed ? 'Auto-downloads on' : 'Auto-downloads off'}
+      pending={pending}
+      error={error}
+      onToggle={() => {
+        void toggle();
+      }}
+    />
+  );
+}
+
 export function SeriesOverviewView({
   state,
   series,
@@ -123,7 +187,7 @@ export function SeriesOverviewView({
   focusServices = false,
 }: SeriesOverviewViewProps) {
   const runtime = useAppRuntime();
-  const { svc, refetch } = useAppState();
+  const { svc } = useAppState();
   const {
     setActiveTitleLabel,
     goBackTo,
@@ -1030,8 +1094,14 @@ export function SeriesOverviewView({
           <Icon name="back" />
           TV Shows
         </a>
-        <MonitorButton key={series.tvdbId} url={`/api/series/${String(series.tvdbId)}/monitored`} id={series.id}
-          monitored={series.monitored} refresh={() => { void refetch(); }} />
+        <AutoDownloadButton
+          key={series.tvdbId}
+          config={state.config}
+          tvdbId={series.tvdbId}
+          title={series.title}
+          managed={managed}
+          onSaved={handleConfigUpdated}
+        />
         {managed && u && (
           <Button
             className="series-actions-trigger"

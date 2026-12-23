@@ -1878,7 +1878,7 @@ describe('SeriesDetailScreen save preservation', () => {
       return Promise.resolve(null);
     });
 
-    const savedEdits: Array<{ scope: string; edits: Record<string, unknown> }> = [];
+    const savedEdits: Array<{ scope: string | Record<string, unknown>; edits: Record<string, unknown> }> = [];
     let failNextSave = false;
     let setViewState!: (next: AppStateData) => void;
     vi.spyOn(runtime, 'saveConfig').mockImplementation((_cfg, scope, edits) => {
@@ -1886,9 +1886,10 @@ describe('SeriesDetailScreen save preservation', () => {
         failNextSave = false;
         return Promise.reject(new Error('DownStream could not save config.'));
       }
-      savedEdits.push({ scope, edits: { ...edits } });
+      const patch = edits ?? {};
+      savedEdits.push({ scope, edits: { ...patch } });
       const existing = currentState.config.series?.['900001'] ?? {};
-      const nextSeriesConfig = { ...existing, ...edits } as SeriesConfigEntry;
+      const nextSeriesConfig = { ...existing, ...patch } as SeriesConfigEntry;
       const nextConfig = {
         ...currentState.config,
         series: { ...currentState.config.series, '900001': nextSeriesConfig },
