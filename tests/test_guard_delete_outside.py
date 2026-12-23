@@ -208,6 +208,8 @@ def test_denies_scratch_glob_and_brace_operands(isolated_home: Path) -> None:
     (scratch / "cursor" / "task-909").mkdir(parents=True)
 
     assert guard.check(f"rm -rf {scratch}/cursor/{{task-909,../..}}", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"rm -rf {scratch}/cursor/{{task-909,{{a,../..}}}}", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"rm -rf {scratch}/cursor/{{../{{a}},../..}}", PROJECT, PROJECT, env) is not None
     assert guard.check(f"rm -f {scratch}/cursor/*/secret", PROJECT, PROJECT, env) is not None
 
 

@@ -29,7 +29,7 @@ TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
 SCRATCH_HOME_PARTS = ("Metisary", "Enviroment", "scratch")
 FIND_FOLLOW_FLAGS = {"-L", "-H", "-follow"}
 GLOB_META = re.compile(r"[*?\[]")
-BRACE_EXPANSION = re.compile(r"\{[^{}]*,[^{}]*\}")
+BRACE_EXPANSION = re.compile(r"[{}]")
 
 
 def segments(command):
@@ -331,7 +331,9 @@ def check(command, cwd, project, env):
             continue
         why = None
         scratch = scratch_status(resolved, env)
-        if raw and (GLOB_META.search(raw) or BRACE_EXPANSION.search(raw)) and scratch in ("allow", "deny"):
+        if scratch in ("allow", "deny") and (
+            (raw and GLOB_META.search(raw)) or BRACE_EXPANSION.search(resolved)
+        ):
             why = "uses an unexpanded glob or brace in a task scratch path"
         elif follow_find and cmd == "find" and scratch == "allow":
             why = "follows symlinks while deleting from task scratch"
