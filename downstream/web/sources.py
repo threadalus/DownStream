@@ -293,11 +293,12 @@ def selection_show(show: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -
         if key[0] in DEFAULT_CATALOGS:
             own["service_options"] = {**(own.get("service_options") or {}), **catalog_service_options(*key[:2])}
         entries[key] = {**own, "_saved": True}
+    saved_catalogs = {(key[0], key[1]) for key in entries}
     for row in rows:
         tag, catalog, url = key = listing_key(row)
         if not tag or not url or url.startswith("-") or row.get("status") not in ("found", "empty"):
             continue
-        if row.get("match") != "confident" or row.get("configured") or key in entries:
+        if row.get("match") != "confident" or row.get("configured") or key in entries or (tag, catalog) in saved_catalogs:
             continue
         entries[key] = {
             "service": tag,
