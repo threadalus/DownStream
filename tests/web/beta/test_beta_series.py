@@ -4238,13 +4238,13 @@ def test_series_eye_button_toggles_auto_downloads_without_touching_sonarr(downst
     off = screen.get_by_role("button", name="Auto-downloads off", exact=True)
     expect(off).to_have_attribute("aria-pressed", "false")
     expect(screen.get_by_role("button", name="Start Managing", exact=True)).to_be_visible()
-    expect(screen.get_by_text("Not Monitored in Sonarr")).to_have_count(0)
+    expect(on_screen(screen, "Not Monitored in Sonarr")).to_have_count(0)
     assert server.sonarr.series_edits == []
     assert server.sonarr.series(1)["monitored"] is True
 
     screen.reload()
     expect(off).to_be_visible()
-    expect(screen.get_by_text("Not Monitored in Sonarr")).to_have_count(0)
+    expect(on_screen(screen, "Not Monitored in Sonarr")).to_have_count(0)
 
     screen.route(
         "**/api/ui/config",
