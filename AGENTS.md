@@ -47,6 +47,21 @@ The hook lints the files changed since the previous remote tip. It runs Ruff and
 
 Each PR runs every Python unit test and the browser tests for the screens it changes. Run `python3 tools/ci/check_local.py --list` to preview those browser tests; `--base <commit>` sets the comparison point. Pushes to main publish the image without re-running tests. CircleCI (`.circleci/config.yml`) runs the full Chromium suite on release tags. Keep pre-publish security and image checks enabled. `docs/ci-checks.md` lists every check and the settings kept outside Git.
 
+## Rules and enforcement
+
+| Rule | Enforced by |
+| --- | --- |
+| Warm browsing `GET` routes read the local catalogue, never live Sonarr/Radarr (ADR 0004) | `tests/web/test_local_catalogue_contract.py` |
+| Beta browser tests scope text locators via `on_screen(...)`, never raw `page.get_by_text` | `tests/web/test_beta_locator_guard.py` |
+| Never hold a synchronous lock across `await`, or any shared lock across blocking HTTP/subprocess calls | `tests/web/test_lock_hygiene_guard.py` |
+| Redact secrets, tokens, and tracebacks from HTTP errors and logs | `tests/web/test_error_redaction_guard.py` |
+| Keep `docs/web/module-map.md` landmarks aligned with `downstream/web/web.py` and `downstream/web/sync.py` | `tests/web/test_module_map.py` |
+| Follow service adapter conventions and keep repo doc paths valid | `tests/services/test_adapter_conventions.py`, `tests/services/test_session_lock_wiring.py` |
+| Prevent DOM XSS sinks, unsafe CSS, and SSRF push endpoints | `tests/web/test_dom_xss_guard.py`, `tests/web/test_css_hygiene.py`, `tests/web/test_push_endpoint_guard.py` |
+| Keep pre-push checks, CI parity, and beta xdist isolation intact | `tools/ci/check_local.py`, `tests/web/test_ci_parity.py`, `tests/web/test_pre_push_drift.py`, `tests/web/test_beta_xdist_guard.py` |
+| Leave `CHANGELOG.md` and version edits to the release workflow | `docs/releasing.md` (release workflow) |
+| Architectural & domain judgment (ADRs, error copy, impossible adapter constraints) | `docs/adr/`, `docs/error-messages.md`, `docs/services/IMPOSSIBLE.md`, `docs/reference/stan-androidtv-contract.md` (review only) |
+
 ## Agent skills
 
 - GitHub Issues and Wayfinder — `docs/agents/issue-tracker.md`

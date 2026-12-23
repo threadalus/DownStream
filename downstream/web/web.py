@@ -4012,15 +4012,33 @@ async def series_availability(request):
         config = series_by_id(await asyncio.to_thread(_read_config_readonly))
     show = (config.get("series") or {}).get(tvdb) or {}
 
-    def _lookup_serie() -> dict | None:
-        with sonarr_sync.on_coordinator(coord):
-            entries = sonarr_series()
-            return next((s for s in entries if int(s.get("tvdbId") or 0) == tvdb), None)
+    shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
+    tv_shelf = shelves.get("tv") if isinstance(shelves, Mapping) else None
+    snapshot: Mapping[str, object] | None = None
+    serie: dict | None = None
+    if tv_shelf and (source := tv_shelf.source()):
+        snapshot = await tv_shelf.read(cached_only=True)
+        if snapshot is None and tv_shelf.lock.locked():
+            saved = await tv_shelf._saved_snapshot()
+            if saved.get("source") == source and tv_shelf.source() == source:
+                snapshot = saved.get("data")
+        rows = snapshot.get("series") if isinstance(snapshot, Mapping) else None
+        serie = next(
+            (s for s in (rows if isinstance(rows, Sequence) else ()) if int(s.get("tvdbId") or 0) == tvdb),
+            None,
+        )
 
-    try:
-        serie = await asyncio.to_thread(_lookup_serie)
-    except sonarr.SONARR_ERRORS as e:
-        raise web.HTTPBadGateway(text=sonarr_failure(e)) from None
+    if serie is None and snapshot is None:
+
+        def _lookup_serie() -> dict | None:
+            with sonarr_sync.on_coordinator(coord):
+                entries = sonarr_series()
+                return next((s for s in entries if int(s.get("tvdbId") or 0) == tvdb), None)
+
+        try:
+            serie = await asyncio.to_thread(_lookup_serie)
+        except sonarr.SONARR_ERRORS as e:
+            raise web.HTTPBadGateway(text=sonarr_failure(e)) from None
     if serie is None:
         raise web.HTTPNotFound(text=f"Series {tvdb} not found in Sonarr")
 

@@ -1,0 +1,390 @@
+"""Exhaustive ADR 0004 contract: warm browsing GET routes must never call live Sonarr or Radarr.
+
+Past regressions (#776, #785, #863, #888, #892) each slipped in when a library
+or activity GET handler fell back to live Sonarr/Radarr calls instead of reading
+DownStream's local SQLite catalogue and episode cache.
+
+Every GET route in `downstream.web.web.UI_ROUTES` must be classified below:
+- `LOCAL_CATALOGUE_READ_ROUTES`: hit against a real `build_app()` with a warm
+  local catalogue and poisoned Sonarr/Radarr clients; any live upstream call
+  fails the test.
+- `NON_CATALOGUE_GET_ROUTES`: explicit allowlist for static assets, streams,
+  settings/downloader endpoints, and explicit live-refresh routes.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
+
+import pytest
+from aiohttp import web as aiohttp_web
+from aiohttp.test_utils import TestClient, TestServer
+
+from downstream.downloader.core.engine import FakeEngine
+
+# Every library / browsing / dashboard GET route in UI_ROUTES -> concrete request path to exercise.
+LOCAL_CATALOGUE_READ_ROUTES: dict[str, str] = {
+    "/api/state": "/api/state",
+    "/api/movies": "/api/movies",
+    "/api/series/{series_id:\\d+}/episodes": "/api/series/1/episodes",
+    "/api/missing": "/api/missing",
+    "/api/upgrades": "/api/upgrades",
+    "/api/upgrades/groups": "/api/upgrades/groups",
+    "/api/schedule": "/api/schedule",
+    "/api/calendar": "/api/calendar?start={today}&days=7",
+    "/api/languages": "/api/languages",
+    "/api/stats": "/api/stats",
+    "/api/counts": "/api/counts",
+    "/api/busy": "/api/busy",
+    "/api/runs": "/api/runs",
+    "/api/ui/health": "/api/ui/health",
+    "/api/probe/{tvdb:\\d+}": "/api/probe/900001",
+    "/api/series/{tvdb:\\d+}/release": "/api/series/900001/release",
+    "/api/series/{tvdb:\\d+}/availability": "/api/series/900001/availability",
+    "/api/leftovers": "/api/leftovers",
+    "/api/notifications/sent": "/api/notifications/sent",
+    "/api/availability/rechecks": "/api/availability/rechecks",
+    "/api/inbox": "/api/inbox",
+}
+
+# Explicit allowlist for non-catalogue GET routes in UI_ROUTES (each with its reason).
+NON_CATALOGUE_GET_ROUTES: dict[str, str] = {
+    "/": "SPA HTML shell",
+    "/assets/{asset:[^/]+}": "Built Vite static asset",
+    "/artwork/{key}": "Cached artwork bytes served by artwork.serve",
+    "/health": "Process health probe",
+    "/api/session": "UI authentication session status",
+    "/api/ui/config": "Saved local downstream.yaml UI config",
+    "/api/changelog": "Bundled CHANGELOG.md release notes",
+    "/api/push/key": "Local VAPID public key",
+    "/api/cookies": "Local cookie file status",
+    "/api/services/{tag}": "Local service adapter option metadata",
+    "/api/profiles/{service}": "Local streaming profile metadata for one service",
+    "/api/downloader/settings": "Local downloader settings file",
+    "/api/cdm": "Local CDM device inventory",
+    "/api/cdm/routes": "Local CDM routing table",
+    "/api/jobs/{batch}/options": "Local queued job options",
+    "/api/runs/{run_id}/diagnostic": "Local diagnostic report for one run",
+    "/api/log": "Live sync log stream",
+    "/api/terminal": "Live terminal WebSocket",
+    "/api/runs/live": "Live SSE stream of active runs",
+    "/api/downloader/log": "Live downloader log stream",
+    "/api/status": "Live downloader engine status",
+    "/api/service-checks": "Explicit service health check results",
+    "/api/networks": "TMDB broadcaster metadata cache (not Sonarr/Radarr)",
+    "/api/series/{series_id:\\d+}": "Explicit single-series live refresh (series_fresh)",
+    "/api/library/browse": "Explicit Settings › Audio Sonarr/local folder browser",
+    "/api/library/check": "Explicit Settings › Audio Sonarr/local path check",
+}
+
+
+class _PoisonedSonarr:
+    """Sonarr client that fails immediately on any live upstream RPC."""
+
+    def __init__(self, calls: list[str]) -> None:
+        self._calls = calls
+
+    def __getattr__(self, name: str):
+        def _fail(*_args, **_kwargs):
+            self._calls.append(f"sonarr.{name}")
+            raise AssertionError(
+                f"ADR 0004 violation: warm browsing read called live sonarr.{name}() instead of the local catalogue"
+            )
+
+        return _fail
+
+
+def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    return importlib.reload(downstream.web.web)
+
+
+def _ui_get_route_paths(web_mod) -> set[str]:
+    static_paths = set(web_mod.STATIC)
+    return {
+        route.path
+        for route in web_mod.UI_ROUTES
+        if isinstance(route, aiohttp_web.RouteDef) and route.method == "GET" and route.path not in static_paths
+    }
+
+
+def test_every_ui_get_route_is_classified_for_local_catalogue_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _reload_web(tmp_path, monkeypatch)
+    actual = _ui_get_route_paths(web)
+    tested = set(LOCAL_CATALOGUE_READ_ROUTES)
+    exempt = set(NON_CATALOGUE_GET_ROUTES)
+
+    overlap = tested & exempt
+    assert overlap == set(), (
+        f"Routes appear in both LOCAL_CATALOGUE_READ_ROUTES and NON_CATALOGUE_GET_ROUTES: {overlap}"
+    )
+
+    unclassified = sorted(actual - (tested | exempt))
+    assert unclassified == [], (
+        "Unclassified GET route(s) in downstream/web/web.py::UI_ROUTES: "
+        f"{unclassified}. Add each browsing read to LOCAL_CATALOGUE_READ_ROUTES in "
+        "tests/web/test_local_catalogue_contract.py (proving zero live Sonarr/Radarr calls), "
+        "or document why it is exempt in NON_CATALOGUE_GET_ROUTES."
+    )
+
+    stale = sorted((tested | exempt) - actual)
+    assert stale == [], f"Stale route(s) in tests/web/test_local_catalogue_contract.py no longer in UI_ROUTES: {stale}"
+
+
+async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radarr_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _reload_web(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc)
+    yesterday = (now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    tomorrow = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+
+    profiles = web.stream_profiles.templates()
+    passphrase = f"test-{tmp_path.name}"
+    config = {
+        **profiles,
+        "auth": {"password": web.hash_password(passphrase)},
+        "settings": {
+            "sonarr_url": "https://sonarr.local",
+            "sonarr_api_key": "sonarr-key",
+            "radarr_url": "https://radarr.local",
+            "radarr_api_key": "radarr-key",
+            "downloads": str(tmp_path / "downloads"),
+            "timezone": "Australia/Melbourne",
+        },
+        "series": {
+            900001: {
+                "managed": True,
+                "service": "ATVP",
+                "title": "harbor-lights",
+                "since": "2026-01-01",
+                "ladder": "1080p Balanced",
+            }
+        },
+    }
+    web.write_config(config)
+
+    series = [
+        {
+            "id": 1,
+            "tvdbId": 900001,
+            "title": "Harbor Lights",
+            "titleSlug": "harbor-lights",
+            "monitored": True,
+            "status": "continuing",
+            "images": [],
+            "statistics": {"totalEpisodeCount": 2, "episodeCount": 2, "episodeFileCount": 1, "sizeOnDisk": 1000},
+        }
+    ]
+    episodes = [
+        {
+            "id": 1001,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Pilot",
+            "airDate": (now - timedelta(days=1)).date().isoformat(),
+            "airDateUtc": yesterday,
+            "hasFile": True,
+            "episodeFileId": 1501,
+            "monitored": True,
+        },
+        {
+            "id": 1002,
+            "seriesId": 1,
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Second Tide",
+            "airDate": (now + timedelta(days=1)).date().isoformat(),
+            "airDateUtc": tomorrow,
+            "hasFile": False,
+            "episodeFileId": 0,
+            "monitored": True,
+        },
+    ]
+    movies_payload = [
+        {
+            "id": 10,
+            "tmdbId": 603,
+            "title": "The Matrix",
+            "titleSlug": "the-matrix-603",
+            "year": 1999,
+            "monitored": True,
+            "hasFile": False,
+            "status": "released",
+            "isAvailable": True,
+            "images": [],
+        }
+    ]
+
+    fake_sonarr = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    web.sonarr_sync.set_sonarr(fake_sonarr)
+    web.sonarr_sync.set_engine(FakeEngine())
+    monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
+    monkeypatch.setattr(
+        web.radarr,
+        "_call",
+        lambda method, _url, _key, path, **_kw: list(movies_payload) if method == "GET" and path == "movie" else {},
+    )
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+
+    # Seed one saved upgrade find so /api/upgrades exercises its episode-cache path.
+    parsed_cfg = web.series_by_id(web.read_config())
+    stamp = web.profile_fingerprint(parsed_cfg["series"][900001], parsed_cfg)
+    web.write_atomic(
+        web.UPGRADES_FILE,
+        json.dumps(
+            {
+                "checked": now.isoformat(),
+                "items": [
+                    {
+                        "episodeId": 1001,
+                        "tvdbId": 900001,
+                        "sxxeyy": "S01E01",
+                        "episodeFileId": 1501,
+                        "decision": {"score": 900},
+                        "profile_stamp": stamp,
+                    }
+                ],
+                "scanned": [900001],
+            }
+        ),
+    )
+
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post(
+            "/api/login",
+            json={"password": passphrase},
+            headers={"X-DownStream": "1"},
+        )
+        assert login.status == 200, await login.text()
+
+        # Seed a cached availability entry so ?cached=1 exercises the series lookup past the empty-cache fast path.
+        web._merge_availability_cache(
+            web.sonarr_sync.COORDINATOR,
+            "900001",
+            probed_rows=(),
+            kept_rows={},
+            current_tags=[],
+            service_signatures={},
+            full_probe_signature="",
+            probe_started=1,
+            checked=now.isoformat(),
+            membership_started=1,
+        )
+
+        # Warm TV shelf, movie shelf, episode cache, and calendar cache once before poisoning upstreams.
+        await app[web.catalogue.SHELVES]["tv"].read()
+        await app[web.catalogue.SHELVES]["movies"].read()
+        await app[web.episode_cache.CACHE].refresh()
+        await app[web.episode_cache.CACHE].refresh_calendar()
+
+        upstream_calls: list[str] = []
+        web.sonarr_sync.set_sonarr(_PoisonedSonarr(upstream_calls))
+
+        def _poison_radarr(method: str, _url: str, _key: str, path: str, **_kwargs):
+            upstream_calls.append(f"radarr.{method}:{path}")
+            raise AssertionError(
+                f"ADR 0004 violation: warm browsing read called live radarr {method} {path} "
+                "instead of the local catalogue"
+            )
+
+        monkeypatch.setattr(web.radarr, "_call", _poison_radarr)
+
+        today = datetime.now(ZoneInfo("Australia/Melbourne")).date().isoformat()
+        for route_template, raw_path in sorted(LOCAL_CATALOGUE_READ_ROUTES.items()):
+            sample_path = raw_path.format(today=today)
+            resp = await client.get(sample_path)
+            body = await resp.text()
+            assert resp.status == 200, (
+                f"Warm local-catalogue GET {route_template} ({sample_path}) returned HTTP {resp.status}: {body[:300]}"
+            )
+            assert upstream_calls == [], (
+                f"Warm local-catalogue GET {route_template} ({sample_path}) triggered live upstream calls: {upstream_calls}"
+            )
+
+        # Also verify the cached availability path used when opening a series page.
+        cached_resp = await client.get("/api/series/900001/availability?cached=1")
+        assert cached_resp.status == 200, await cached_resp.text()
+        assert upstream_calls == []
+
+        # Even if a background refresh holds the TV shelf lock before `current` is published,
+        # series_availability should still read the saved SQLite snapshot instead of calling Sonarr.
+        tv_shelf = app[web.catalogue.SHELVES]["tv"]
+        tv_shelf.current = None
+        async with tv_shelf.lock:
+            locked_resp = await client.get("/api/series/900001/availability")
+            assert locked_resp.status == 200, await locked_resp.text()
+            assert upstream_calls == []
+
+        # An unknown series ID against a warm shelf must return 404 locally without hitting Sonarr.
+        missing_resp = await client.get("/api/series/999999/availability")
+        assert missing_resp.status == 404, await missing_resp.text()
+        assert upstream_calls == []
+
+        # A saved snapshot from a different Sonarr source must NOT be served while the lock is held.
+        original_source = tv_shelf.source
+        tv_shelf.current = None
+        tv_shelf.source = lambda: "different-source"
+        try:
+            async with tv_shelf.lock:
+                stale_resp = await client.get("/api/series/900001/availability")
+                assert stale_resp.status == 500
+                assert upstream_calls == ["sonarr.series_list"]
+        finally:
+            tv_shelf.source = original_source
+            upstream_calls.clear()
+
+
+async def test_contract_catches_live_sonarr_regression_on_warm_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prove the warm-route guard catches a real handler calling live Sonarr (as in #863, #888, #892)."""
+    web = _reload_web(tmp_path, monkeypatch)
+    profiles = web.stream_profiles.templates()
+    passphrase = f"test-{tmp_path.name}"
+    web.write_config(
+        {
+            **profiles,
+            "auth": {"password": web.hash_password(passphrase)},
+            "settings": {
+                "sonarr_url": "https://sonarr.local",
+                "sonarr_api_key": "sonarr-key",
+                "downloads": str(tmp_path / "downloads"),
+            },
+            "series": {},
+        }
+    )
+    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=[], episodes=[]))
+    web.sonarr_sync.set_engine(FakeEngine())
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+
+    # Simulate a handler regressing to live sonarr.series_list() (the bug this contract caught in series_availability).
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post(
+            "/api/login",
+            json={"password": passphrase},
+            headers={"X-DownStream": "1"},
+        )
+        assert login.status == 200
+        calls: list[str] = []
+        web.sonarr_sync.set_sonarr(_PoisonedSonarr(calls))
+        # Cold TV shelf forces series_availability's live fallback, proving the poison trips on real RPCs.
+        resp = await client.get("/api/series/900001/availability")
+        assert resp.status == 500
+        assert calls == ["sonarr.series_list"]
