@@ -6,6 +6,16 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-23
+
+### Changed
+
+- Changed the eye button in the TV show header to toggle DownStream automatic downloads (`Auto-downloads on` / `Auto-downloads off`) instead of changing Sonarr series monitoring. (#898)
+
+### Fixed
+
+- Stopped saved TV show matches from showing duplicate unconfigured listings or false "Needs Confirmation" prompts on the same service catalog while preserving Apple TV+ vs iTunes sibling catalogs and multiple saved listings. (#898)
+
 ## [2.5.0] - 2026-12-23
 
 ### Changed
