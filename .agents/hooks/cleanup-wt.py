@@ -339,7 +339,9 @@ def now_iso():
 
 
 def write_tsv(path, log):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(path, "w") as fh:
         fh.write("when\tkind\tname\tsha\tpath\taction\treason\n")
         for r in log:

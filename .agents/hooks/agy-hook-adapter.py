@@ -146,7 +146,11 @@ def run_guard(guard, payload, root):
 
 def main():
     argv = sys.argv[1:]
-    event = argv[argv.index("--event") + 1] if "--event" in argv else "PreToolUse"
+    event = "PreToolUse"
+    if "--event" in argv:
+        idx = argv.index("--event")
+        if idx + 1 < len(argv):
+            event = argv[idx + 1]
     if event != "PreToolUse":
         print("{}")
         return
