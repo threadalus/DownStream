@@ -112,7 +112,7 @@ jobs:
           command: uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
       - run:
           name: Mypy
-          command: uv run mypy downstream/downloader
+          command: uv run mypy downstream/downloader downstream/web downstream/services
       - run:
           name: Bandit
           command: uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium

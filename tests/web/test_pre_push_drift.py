@@ -8,6 +8,7 @@ import pytest
 from tools.ci import check_local
 
 HOOK = Path(__file__).resolve().parents[2] / "tools/ci/pre-push"
+INSTALL = 'cp -n tools/ci/pre-push "$hook"'
 REFRESH = 'cp tools/ci/pre-push "$hook"'
 
 
@@ -62,12 +63,42 @@ def test_matching_installed_hook_is_silent(tmp_path, monkeypatch, capsys):
     assert captured.err == ""
 
 
-def test_missing_installed_hook_is_silent(tmp_path, monkeypatch, capsys):
-    prepare_repo(tmp_path, monkeypatch)
+def test_missing_installed_hook_warns_with_safe_install_command(tmp_path, monkeypatch, capsys):
+    _, hook, _ = prepare_repo(tmp_path, monkeypatch)
     check_local.warn_if_pre_push_drifted()
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == ""
+    assert "No pre-push hook is installed" in captured.err
+    assert "git rev-parse --git-path hooks/pre-push" in captured.err
+    assert INSTALL in captured.err
+    assert 'chmod +x "$hook"' in captured.err
+    assert not hook.exists()
+
+
+def test_github_run_skips_the_missing_hook_warning(tmp_path, monkeypatch, capsys):
+    _, hook, _ = prepare_repo(tmp_path, monkeypatch)
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github", "--base", "HEAD"])
+    monkeypatch.setattr(check_local, "run", lambda *args: None)
+    check_local.main()
+    assert capsys.readouterr().err == ""
+    assert not hook.exists()
+    assert output.read_text() == "image=false\nwheel=false\n"
+
+
+def test_local_main_warns_when_hook_is_missing_and_still_lints(tmp_path, monkeypatch, capsys):
+    _, hook, _ = prepare_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["check_local.py"])
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"docs/guide.md"})
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.main()
+    err = capsys.readouterr().err
+    assert "No pre-push hook is installed" in err
+    assert INSTALL in err
+    assert not hook.exists()
+    assert calls == [("uv", "run", "python", "tools/ci/check_zero_residue.py")]
 
 
 def test_drifted_downstream_copy_warns_with_the_safe_refresh_command(tmp_path, monkeypatch, capsys):
@@ -89,6 +120,7 @@ def test_custom_installed_hook_is_not_offered_an_overwrite(tmp_path, monkeypatch
     _, hook, _ = prepare_repo(tmp_path, monkeypatch, custom)
     check_local.warn_if_pre_push_drifted()
     err = capsys.readouterr().err
+    assert err == ""
     assert REFRESH not in err
     assert hook.read_bytes() == custom
 

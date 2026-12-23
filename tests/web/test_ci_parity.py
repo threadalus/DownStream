@@ -200,3 +200,178 @@ def test_a_push_only_lints_the_changed_files(monkeypatch):
         ("uv", "run", "ruff", "format", "--check", "--", "downstream/web/web.py"),
     ]
     assert not any("pytest" in call or "playwright" in call for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("mem_bytes", "env", "expected"),
+    [
+        (8 * 1024**3, {}, 1),
+        (10 * 1024**3 - 1, {}, 1),
+        (10 * 1024**3, {}, 2),
+        (16 * 1024**3, {}, 2),
+        (8 * 1024**3, {"CIRCLECI": "true"}, 2),
+        (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "3"}, 3),
+        (16 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "1"}, 1),
+        (8 * 1024**3, {"CIRCLECI": "true", "DOWNSTREAM_PLAYWRIGHT_WORKERS": "4"}, 4),
+        (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "0"}, 1),
+        (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "-2"}, 1),
+        (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "invalid"}, 1),
+    ],
+)
+def test_browser_worker_count(mem_bytes, env, expected):
+    assert check_local.browser_worker_count(mem_bytes=mem_bytes, env=env) == expected
+
+
+def test_browser_worker_count_falls_back_to_two_when_sysconf_unavailable(monkeypatch):
+    def missing_sysconf(_name):
+        raise AttributeError("sysconf unavailable")
+
+    monkeypatch.setattr(check_local.os, "sysconf", missing_sysconf, raising=False)
+    monkeypatch.setattr(check_local, "_cgroup_memory_limit_bytes", lambda: None)
+    assert check_local.browser_worker_count(env={}) == 2
+
+
+def test_browser_worker_count_respects_cgroup_v2_and_v1_limits(tmp_path, monkeypatch):
+    v2 = tmp_path / "memory.max"
+    v1 = tmp_path / "memory.limit_in_bytes"
+    monkeypatch.setattr(check_local, "CGROUP_V2_MEMORY_MAX", v2)
+    monkeypatch.setattr(check_local, "CGROUP_V1_MEMORY_LIMIT", v1)
+    monkeypatch.setattr(
+        check_local.os,
+        "sysconf",
+        lambda name: 4096 if name == "SC_PAGE_SIZE" else (32 * 1024**3) // 4096,
+        raising=False,
+    )
+
+    v2.write_text(f"{4 * 1024**3}\n")
+    assert check_local.browser_worker_count(env={}) == 1
+
+    v2.write_text("max\n")
+    v1.write_text(f"{4 * 1024**3}\n")
+    assert check_local.browser_worker_count(env={}) == 1
+
+    v1.write_text(f"{1 << 62}\n")
+    assert check_local.browser_worker_count(env={}) == 2
+
+
+def test_browser_worker_count_ignores_missing_cgroup_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_local, "CGROUP_V2_MEMORY_MAX", tmp_path / "missing-memory.max")
+    monkeypatch.setattr(check_local, "CGROUP_V1_MEMORY_LIMIT", tmp_path / "missing-memory.limit_in_bytes")
+    monkeypatch.setattr(
+        check_local.os,
+        "sysconf",
+        lambda name: 4096 if name == "SC_PAGE_SIZE" else (4 * 1024**3) // 4096,
+        raising=False,
+    )
+    assert check_local.browser_worker_count(env={}) == 1
+
+
+def test_run_browser_tests_uses_browser_worker_count(monkeypatch):
+    calls = []
+    monkeypatch.setattr(check_local, "browser_worker_count", lambda: 1)
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.run_browser_tests({BETA + "test_beta_movies.py"}, set())
+    _, browser = calls
+    idx = browser.index("-n")
+    assert browser[idx + 1] == "1"
+
+
+def test_ensure_frontend_dist_auto_build_guards(request, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    conftest_path = (ROOT / "tests/web/conftest.py").resolve()
+    web_conftest = next(
+        plugin
+        for plugin in request.config.pluginmanager.get_plugins()
+        if getattr(plugin, "__file__", None) and Path(plugin.__file__).resolve() == conftest_path
+    )
+    runs = []
+    monkeypatch.delenv("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD", raising=False)
+    monkeypatch.setattr(web_conftest, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(web_conftest.shutil, "which", lambda cmd: "/usr/bin/pnpm" if cmd == "pnpm" else None)
+    monkeypatch.setattr(web_conftest.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)))
+
+    web_conftest.pytest_configure(SimpleNamespace())
+    assert runs == []
+
+    (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+    (tmp_path / "frontend" / "package.json").write_text("{}\n")
+    (tmp_path / "frontend" / "node_modules" / ".modules.yaml").write_text("storeDir: /tmp\n")
+    web_conftest.pytest_configure(SimpleNamespace())
+    assert runs == [(["/usr/bin/pnpm", "--dir", "frontend", "run", "build"], {"cwd": tmp_path, "check": True})]
+
+    runs.clear()
+    web_conftest.pytest_configure(SimpleNamespace(workerinput={"workerid": "gw0"}))
+    assert runs == []
+
+    monkeypatch.setenv("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD", "1")
+    web_conftest.pytest_configure(SimpleNamespace())
+    assert runs == []
+    monkeypatch.delenv("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD")
+
+    monkeypatch.setattr(web_conftest.shutil, "which", lambda _cmd: None)
+    web_conftest.pytest_configure(SimpleNamespace())
+    assert runs == []
+
+    monkeypatch.setattr(web_conftest.shutil, "which", lambda cmd: "/usr/bin/pnpm" if cmd == "pnpm" else None)
+    (tmp_path / "downstream" / "web" / "dist").mkdir(parents=True)
+    (tmp_path / "downstream" / "web" / "dist" / "index.html").write_text("<!doctype html>\n")
+    web_conftest.pytest_configure(SimpleNamespace())
+    assert runs == [(["/usr/bin/pnpm", "--dir", "frontend", "run", "build"], {"cwd": tmp_path, "check": True})]
+
+    runs.clear()
+
+    class PopulateDuringLock:
+        def __init__(self, _path: str) -> None:
+            pass
+
+        def __enter__(self):
+            (tmp_path / "downstream" / "web" / "dist" / "manifest.json").write_text("{}\n")
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(web_conftest, "FileLock", PopulateDuringLock)
+    web_conftest.pytest_configure(SimpleNamespace())
+    assert runs == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected_mypy"),
+    [
+        ({"downstream/downloader/core/config.py"}, ("uv", "run", "mypy", "downstream/downloader")),
+        ({"downstream/web/profiles.py"}, ("uv", "run", "mypy", "downstream/web")),
+        ({"downstream/services/AMZN/pairing.py"}, ("uv", "run", "mypy", "downstream/services")),
+        (
+            {
+                "downstream/downloader/core/config.py",
+                "downstream/web/profiles.py",
+                "downstream/services/AMZN/pairing.py",
+            },
+            ("uv", "run", "mypy", "downstream/downloader", "downstream/web", "downstream/services"),
+        ),
+        ({"docs/guide.md"}, None),
+    ],
+)
+def test_lint_selects_matching_mypy_packages(monkeypatch, changes, expected_mypy):
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.lint(changes)
+    mypy_calls = [call for call in calls if call[:3] == ("uv", "run", "mypy")]
+    if expected_mypy is None:
+        assert mypy_calls == []
+    else:
+        assert mypy_calls == [expected_mypy]
+
+
+def test_lint_runs_frontend_typecheck_lint_and_test(tmp_path, monkeypatch):
+    (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+    (tmp_path / "frontend" / "package.json").write_text("{}\n")
+    monkeypatch.setattr(check_local, "ROOT", tmp_path)
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.lint({"frontend/src/App.tsx"})
+    assert ("pnpm", "--dir", "frontend", "run", "typecheck") in calls
+    assert ("pnpm", "--dir", "frontend", "run", "lint") in calls
+    assert ("pnpm", "--dir", "frontend", "run", "test") in calls

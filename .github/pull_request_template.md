@@ -18,10 +18,6 @@ Use one or more of ### Added, ### Changed, ### Fixed, ### Security and ### Remov
 For a breaking change, say what breaks and what to do.
 Write "None" if people using DownStream won't notice. A pull request with "None" doesn't start a release. -->
 
-## Validation
-
-<!-- The commands you ran and their results, and what you checked by hand. Name anything you skipped. -->
-
 ## Risk
 
 <!-- Migrations, compatibility, security, or anything hard to revert. "None" is fine. -->

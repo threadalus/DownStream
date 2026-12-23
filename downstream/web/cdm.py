@@ -1530,7 +1530,7 @@ def write_remote(yaml_file: Path, text: str, config: dict, entries: list[dict]) 
         return None
     lines = text.splitlines(keepends=True)
     top = next(
-        (i for i, l in enumerate(lines) if re.match(r"remote_cdm:\s*(#.*)?$", l.rstrip("\r\n"))),
+        (i for i, line in enumerate(lines) if re.match(r"remote_cdm:\s*(#.*)?$", line.rstrip("\r\n"))),
         None,
     )
     newline = "\r\n" if "\r\n" in text else "\n"

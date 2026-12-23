@@ -169,7 +169,7 @@ def radarr_answered(error: Exception) -> bool:
 def radarr_failure(error: Exception) -> str:
     """Why a request to Radarr failed, in words to act on, with no credentials in them."""
     if isinstance(error, RadarrKeyError):
-        return str(error)
+        return no_credentials(error)
     detail = no_credentials(error)
     if not radarr_answered(error):
         return (

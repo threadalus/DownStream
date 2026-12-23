@@ -1848,7 +1848,11 @@ async def saved_config(request):
             try:
                 backups = backups_info()
             except OSError as e:
-                backups = {"error": f"Can’t read the backups folder {coord.data_path('backups')}: {e.strerror or e}"}
+                backups = {
+                    "error": no_credentials(
+                        f"Can’t read the backups folder {coord.data_path('backups')}: {e.strerror or e}"
+                    )
+                }
             return _public_config_cached(coord), backups
 
     try:
@@ -10135,7 +10139,7 @@ def set_series_language(tvdb: int, name: str, *, coordinator: JobCoordinator | N
     serie = client.series_by_tvdb(target, {tvdb}).get(tvdb)
     if sonarr_sync.sonarr_target(coordinator=coord).connection_key != target.connection_key:
         raise web.HTTPConflict(text="Sonarr connection changed; try again")
-    lang = next((l for l in client.languages(target) if l.get("name") == name), None)
+    lang = next((item for item in client.languages(target) if item.get("name") == name), None)
     if not serie or not lang:
         raise web.HTTPNotFound(text=f"Sonarr has no {'language ' + name if serie else 'such series'}")
     full = client.series(target, serie["id"])
@@ -15463,7 +15467,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
                     ladder, show, config, bool(request.get("generate_dv"))
                 )  # as climb judges it
                 unchecked = getattr(listed, "unchecked", {})
-                for key, (serie_, show_, ladder_, e, track, step) in wanted.items():
+                for key, (_serie, show_, _ladder, e, track, step) in wanted.items():
                     if why := unchecked.get(key.split(".")[0]):
                         unanswered(serie, show, ladder, {key: wanted[key]}, why)
                         continue
@@ -16079,7 +16083,7 @@ def local_dirs(path: str) -> dict:
             key=str.lower,
         )
     except OSError as e:
-        raise web.HTTPBadRequest(text=f"{path}: {e.strerror or e}") from None
+        raise web.HTTPBadRequest(text=f"{path}: {no_credentials(e.strerror or e)}") from None
     return {
         "path": str(here),
         "parent": None if str(here) == "/" else str(here.parent),

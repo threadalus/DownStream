@@ -21,10 +21,21 @@ PRE_PUSH_COPY_MARKERS = (
     "tools/ci/check_local.py",
     "require_clean_head",
 )
+PRE_PUSH_INSTALL = """\
+hook=$(git rev-parse --git-path hooks/pre-push) &&
+  mkdir -p "$(dirname "$hook")" &&
+  cp -n tools/ci/pre-push "$hook" &&
+  chmod +x "$hook\""""
 PRE_PUSH_REFRESH = """\
 hook=$(git rev-parse --git-path hooks/pre-push) &&
   cp tools/ci/pre-push "$hook" &&
   chmod +x "$hook\""""
+LOW_RAM_BYTES = 10 * 1024**3
+MYPY_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("downstream/downloader/", "downstream/downloader"),
+    ("downstream/web/", "downstream/web"),
+    ("downstream/services/", "downstream/services"),
+)
 BETA = "tests/web/beta/"
 BUILD = {
     "pyproject.toml",
@@ -228,15 +239,81 @@ def lint(changes: set[str]) -> None:
             "medium",
             *source,
         )
-    if any(p.startswith("downstream/downloader/") for p in changes):
-        run("uv", "run", "mypy", "downstream/downloader")
+    mypy_targets = [target for prefix, target in MYPY_PACKAGES if any(p.startswith(prefix) for p in changes)]
+    if mypy_targets:
+        run("uv", "run", "mypy", *mypy_targets)
     if any(p.startswith("frontend/") for p in changes) and (ROOT / "frontend" / "package.json").is_file():
         if not (ROOT / "frontend" / "node_modules").is_dir():
             run("pnpm", "--dir", "frontend", "install", "--frozen-lockfile")
         run("pnpm", "--dir", "frontend", "run", "typecheck")
         run("pnpm", "--dir", "frontend", "run", "lint")
+        run("pnpm", "--dir", "frontend", "run", "test")
     if changes:
         run("uv", "run", "python", "tools/ci/check_zero_residue.py")
+
+
+CGROUP_V2_MEMORY_MAX = Path("/sys/fs/cgroup/memory.max")
+CGROUP_V1_MEMORY_LIMIT = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+_CGROUP_V1_UNLIMITED_THRESHOLD = 1 << 60
+
+
+def _cgroup_memory_limit_bytes() -> int | None:
+    for path, unlimited_threshold in (
+        (CGROUP_V2_MEMORY_MAX, None),
+        (CGROUP_V1_MEMORY_LIMIT, _CGROUP_V1_UNLIMITED_THRESHOLD),
+    ):
+        try:
+            raw = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not raw or raw == "max":
+            continue
+        try:
+            limit = int(raw)
+        except ValueError:
+            continue
+        if limit <= 0:
+            continue
+        if unlimited_threshold is not None and limit >= unlimited_threshold:
+            continue
+        return limit
+    return None
+
+
+def _total_memory_bytes() -> int | None:
+    host_mem: int | None = None
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        phys_pages = os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        pass
+    else:
+        if page_size > 0 and phys_pages > 0:
+            host_mem = page_size * phys_pages
+    cgroup_mem = _cgroup_memory_limit_bytes()
+    if host_mem is None:
+        return cgroup_mem
+    if cgroup_mem is None:
+        return host_mem
+    return min(host_mem, cgroup_mem)
+
+
+def browser_worker_count(mem_bytes: int | None = None, env: Mapping[str, str] | None = None) -> int:
+    environ = os.environ if env is None else env
+    override = environ.get("DOWNSTREAM_PLAYWRIGHT_WORKERS", "").strip()
+    if override:
+        try:
+            workers = int(override)
+        except ValueError:
+            workers = 0
+        if workers > 0:
+            return workers
+    if environ.get("CIRCLECI"):
+        return 2
+    total_mem = _total_memory_bytes() if mem_bytes is None else mem_bytes
+    if total_mem is not None and total_mem < LOW_RAM_BYTES:
+        return 1
+    return 2
 
 
 def run_browser_tests(tests: set[str], changes: set[str]) -> None:
@@ -245,7 +322,7 @@ def run_browser_tests(tests: set[str], changes: set[str]) -> None:
     pytest = ("uv", "run", "--group", "test", "pytest", "-c", "pyproject.toml", "-q")
     browser = ("-p", "no:asyncio", "-p", "no:aiohttp", "-o", "pythonpath=. tests/web/beta")
     run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", "chromium")
-    run(*pytest, *browser, "-n", "2", "--dist", "loadfile", *sorted(tests))
+    run(*pytest, *browser, "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests))
     late_answers = BETA + "test_beta_late_answers.py"
     routes = leaf_route_filters(changes)
     if routes and late_answers not in tests:
@@ -264,10 +341,18 @@ def installed_pre_push_path() -> Path | None:
 
 
 def warn_if_pre_push_drifted() -> None:
-    """Warn when a DownStream pre-push copy drifted. Never execute or replace the installed hook."""
     source = ROOT / "tools/ci/pre-push"
     installed = installed_pre_push_path()
-    if installed is None or not source.is_file() or not installed.is_file():
+    if installed is None or not source.is_file():
+        return
+    if not installed.is_file():
+        print(
+            "No pre-push hook is installed, so pushes will not run local lint checks before reaching CI. "
+            "Install the DownStream hook from the repository root:\n"
+            f"{PRE_PUSH_INSTALL}",
+            file=sys.stderr,
+            flush=True,
+        )
         return
     try:
         current = source.read_bytes()

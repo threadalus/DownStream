@@ -710,6 +710,7 @@ wheels = [
 name = "downstream"
 version = "2.5.1"
 source = { editable = "." }
+default-groups = ["dev", "test"]
 dependencies = [
     { name = "aiohttp" },
     { name = "aiohttp-swagger3" },

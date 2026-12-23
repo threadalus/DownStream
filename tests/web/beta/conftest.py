@@ -21,6 +21,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 import beta_harness as harness
 import downstream.web.sync as web_sync
 import downstream.web.web as web_mod
+from tools.ci.check_local import browser_worker_count
 from xdist_guard import guard_mixed_beta_xdist, guard_mixed_beta_xdist_args
 
 
@@ -50,6 +51,11 @@ ELSEWHERE = re.compile(r"^https?://(?!127\.0\.0\.1[:/])")  # any address but the
 def pytest_configure(config: pytest.Config) -> None:
     """Under xdist the controller never runs collection_modifyitems; catch mixed CLI args before workers spawn."""
     guard_mixed_beta_xdist_args(config, beta_root=HERE)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    return browser_worker_count()
 
 
 @pytest.hookimpl(trylast=True)  # after pytest's own reordering by parametrized fixtures (browser_name)

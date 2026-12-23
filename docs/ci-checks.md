@@ -41,4 +41,4 @@ It also builds and checks the wheel, on a pull request only when the wheel chang
 ## Rename a job
 
 The Release workflow waits for `ci/circleci: docker-publish`.
-If you rename that job, change [`release.yml`](../.github/workflows/release.yml) in the same pull request. `tests/web/test_release.py` fails if they differ.
+If you rename that job, change [`.github/workflows/release.yml`](../.github/workflows/release.yml) in the same pull request. `tests/web/test_release.py` fails if they differ.

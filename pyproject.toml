@@ -89,6 +89,9 @@ test = [
     "tzdata>=2025.2",
 ]
 
+[tool.uv]
+default-groups = ["dev", "test"]
+
 [tool.hatch.metadata]
 allow-direct-references = true
 
@@ -179,8 +182,8 @@ ignore = ["UP042"]
 "downstream/downloader/core/binaries.py" = ["F822"]
 "downstream/downloader/core/title_source.py" = ["B027"]
 "downstream/downloader/core/vault.py" = ["B027"]
-"downstream/web/**" = ["E401", "E402", "E731", "E741", "B007", "B011", "B023", "B904", "B905", "UP"]
-"tests/web/**" = ["E401", "E402", "E731", "E741", "B007", "B011", "B023", "B904", "B905", "UP"]
+"downstream/web/**" = ["E402", "E731", "B023", "B904", "B905", "UP"]
+"tests/web/**" = ["E401", "E402", "E731", "E741", "B023", "B905", "UP"]
 "downstream/services/**" = ["UP"]
 "tests/services/**" = ["UP"]
 "tools/corpus-capture.py" = ["E401", "B023"]
@@ -194,6 +197,63 @@ disallow_untyped_defs = true
 follow_imports = "silent"
 ignore_missing_imports = true
 no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = [
+    "downstream.web._arr_http",
+    "downstream.web.artwork",
+    "downstream.web.availability",
+    "downstream.web.catalogue",
+    "downstream.web.cdm",
+    "downstream.web.config_store",
+    "downstream.web.cookies",
+    "downstream.web.coordinator",
+    "downstream.web.episode_cache",
+    "downstream.web.files",
+    "downstream.web.jobs",
+    "downstream.web.movies",
+    "downstream.web.offsite",
+    "downstream.web.options",
+    "downstream.web.push",
+    "downstream.web.radarr",
+    "downstream.web.recheck",
+    "downstream.web.servicecheck",
+    "downstream.web.sonarr_events",
+    "downstream.web.sync",
+    "downstream.web.web",
+]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = [
+    "downstream.services.AMZN",
+    "downstream.services.ATVP",
+    "downstream.services.BINGE",
+    "downstream.services.DSNP",
+    "downstream.services.DSNP.bootstrap",
+    "downstream.services.HAYU",
+    "downstream.services.HAYU.pairing",
+    "downstream.services.HMAX",
+    "downstream.services.NF",
+    "downstream.services.NF.android",
+    "downstream.services.NF.msl",
+    "downstream.services.NF.playback",
+    "downstream.services.NINE",
+    "downstream.services.PMTP",
+    "downstream.services.PMTP.client",
+    "downstream.services.PMTP.pairing",
+    "downstream.services.SBS",
+    "downstream.services.SEVEN",
+    "downstream.services.STAN",
+    "downstream.services.STAN.auth",
+    "downstream.services.STAN.session",
+    "downstream.services.TEN",
+    "downstream.services._common.payloads",
+    "downstream.services._common.provider_http",
+    "downstream.services._common.retry_log_filter",
+    "downstream.services._common.windows_files",
+]
+ignore_errors = true
 
 [tool.bandit]
 exclude_dirs = ["tests", ".venv"]
