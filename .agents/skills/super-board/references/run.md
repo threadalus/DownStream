@@ -387,7 +387,10 @@ If a screenshot file is >5MB, downscale to ≤1920px wide before committing; Git
 2. **Gate 1** — scan PR threads and their replies. [PR author notes](pr-author-notes.md)
    alone are explanations, not findings. Human questions or change requests in those
    threads still follow the normal review/blocking flow; the marker exempts no replies.
-   Never auto-resolve them or bypass GitHub's conversation-resolution requirements.
+   Never auto-resolve any thread with human feedback or replies. Triage automated
+   review-bot threads before running the merge gate (bounce real defects; reply with a
+   written reason and resolve declined advisory threads); `super-board-merge-gate.sh`
+   resolves unreplied bot-authored author-note threads after verification passes.
    If ANY unresolved finding:
    - `[builder]` open → comment, move card Review → Ready.
    - `[qa]` open → comment, move card Review → QA.

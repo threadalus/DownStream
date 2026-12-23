@@ -308,7 +308,10 @@ See `.claude/skills/super-board/references/run.md` → Reviewer. Summary of the 
 2. **Gate 1 — thread scan.** Read threads and replies. [PR author notes](../super-board/references/pr-author-notes.md)
    alone are explanations, not findings or approval. Human questions or change requests
    in those threads still follow the normal review/blocking flow; the marker exempts no
-   replies. Never auto-resolve them or bypass GitHub's conversation-resolution requirements.
+   replies. Never auto-resolve any thread with human feedback or replies. Automated
+   review-bot threads (for example Kody or Sourcery) must be triaged during review:
+   bounce real defects to Build/QA, or reply with a concise written reason and resolve
+   advisory/declined threads before running the merge gate.
    If ANY unresolved finding:
    - `[builder]` open → comment, move card Review → Ready.
    - `[qa]` open → comment, move card Review → QA.
@@ -347,7 +350,14 @@ Builder opens PRs as **drafts**, and GitHub never auto-merges a draft. Skipping 
 two complete builds. In order, no shortcuts:
 
 1. `gh pr ready <PR>` — idempotent, safe on an already-ready PR.
-2. Merge through the gate, pinned to the head you reviewed (`merge_policy.default: "human"`
+2. **Triage open automated review-bot threads** (for example `plaintext-review` / Kody or
+   `sourcery-ai`) before calling the merge gate: if a thread identifies a real bug or gap,
+   bounce to Build/QA instead of merging; if it is advisory/declined, post a concise written
+   reply explaining why (no AI attribution) and resolve the thread via GraphQL
+   `resolveReviewThread`. Leave human threads untouched. `super-board-merge-gate.sh`
+   automatically resolves unreplied bot-authored `<!-- super-board:author-note` threads
+   after verification passes so repositories requiring conversation resolution can merge.
+3. Merge through the gate, pinned to the head you reviewed (`merge_policy.default: "human"`
    keeps a person on every merge — the gate returns exit 7 below):
    record `gh pr view <PR> --json headRefOid` when review passes, then
    `super-board-merge-gate.sh --config <cfg> --pr <PR> --expect-head <sha> --subject "<PR title>"
