@@ -2717,6 +2717,112 @@ def test_configured_services_includes_multi_source_series_and_source_season_page
     assert movies.configured_services(config, sync.COORDINATOR) == ["ATVP", "PMTP", "STAN"]
 
 
+def test_configured_services_reuses_shared_inputs_and_applies_movie_cookie_path_override(env, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from downstream.downloader.core.engine import EnginePaths
+    from downstream.web import eligibility
+
+    sync, movies, _, fake, _ = env
+    assert movies.ServiceInputs is eligibility.ServiceInputs
+
+    engine_cookies = tmp_path / "engine-cookies"
+    cookie_file(engine_cookies, "ENGINE_CK.txt", int(time.time()) + 86400)
+    fake.system._paths = replace(EnginePaths.under(tmp_path / "engine"), cookies=engine_cookies)
+
+    tv_cookie_dir = tmp_path / "tv-cookies"
+    tv_cookies = {
+        "TV_CK": [{"profile": "", "expired": False, "unreadable": False, "expires": 2500000000, "session": 0}],
+    }
+    catalogue = [
+        service("TV_CK"),
+        service("ENGINE_CK"),
+        service("RUN_ONLY"),
+        service("DURABLE"),
+        service("OPEN_AU", needs_auth=False, auth_methods=[], geofence=["AU"]),
+        service("OPEN_GB", needs_auth=False, auth_methods=[], geofence=["GB"]),
+    ]
+    shared = movies.ServiceInputs(
+        tv={
+            "all_services": catalogue,
+            "config": {},
+            "cookie_files": tv_cookies,
+            "auth_profiles": {},
+            "auth_status": {"RUN_ONLY": {"state": "validated", "needs_user_action": False}},
+            "used_services": [],
+            "country": "AU",
+            "service_name_fn": None,
+        },
+        validated_services={"DURABLE"},
+        cookie_folder=str(tv_cookie_dir),
+    )
+    config = {"service_defaults": {"REMOTE_W": {"worker": "nas"}}}
+
+    # 1. downloader_config_dir set without cookies_dir: engine cookie dir differs -> re-read engine cookies.
+    monkeypatch.setitem(sync.SETTINGS, "downloader_config_dir", str(tmp_path / "dl-cfg"))
+    monkeypatch.setitem(sync.SETTINGS, "cookies_dir", "")
+    assert movies.configured_services(config, sync.COORDINATOR, shared=shared) == [
+        "DURABLE",
+        "ENGINE_CK",
+        "OPEN_AU",
+        "REMOTE_W",
+    ]
+
+    # 2. When shared.cookie_folder already matches engine.system.paths().cookies, shared cookie_files are reused.
+    same_folder_shared = replace(shared, cookie_folder=str(engine_cookies))
+    assert movies.configured_services(config, sync.COORDINATOR, shared=same_folder_shared) == [
+        "DURABLE",
+        "OPEN_AU",
+        "REMOTE_W",
+        "TV_CK",
+    ]
+
+    # 3. When cookies_dir is explicitly set, shared cookie_files are kept without overriding.
+    monkeypatch.setitem(sync.SETTINGS, "cookies_dir", str(tv_cookie_dir))
+    assert movies.configured_services(config, sync.COORDINATOR, shared=shared) == [
+        "DURABLE",
+        "OPEN_AU",
+        "REMOTE_W",
+        "TV_CK",
+    ]
+
+    # 4. When downloader_config_dir is set without cookies_dir and paths() fails, cookies clear to empty.
+    monkeypatch.setitem(sync.SETTINGS, "cookies_dir", "")
+    monkeypatch.setattr(
+        fake.system, "paths", lambda: (_ for _ in ()).throw(EngineError(APIErrorCode.SERVICE_ERROR, "down"))
+    )
+    assert movies.configured_services(config, sync.COORDINATOR, shared=shared) == ["DURABLE", "OPEN_AU", "REMOTE_W"]
+
+
+def test_configured_services_resolves_coord_none_with_and_without_shared_inputs(env, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from downstream.downloader.core.engine import EnginePaths
+
+    sync, movies, _, fake, _ = env
+    engine_cookies = tmp_path / "engine-cookies"
+    cookie_file(engine_cookies, "ENGINE_CK.txt", int(time.time()) + 86400)
+    fake.system._paths = replace(EnginePaths.under(tmp_path / "engine"), cookies=engine_cookies)
+    fake.auth.profiles = {}
+    open_au = service("OPEN_AU", needs_auth=False, auth_methods=[], geofence=["AU"])
+    catalogue = [service("TV_CK"), service("ENGINE_CK"), open_au]
+    fake.catalogue.services = catalogue
+    monkeypatch.setitem(sync.SETTINGS, "downloader_config_dir", str(tmp_path / "dl-cfg"))
+    monkeypatch.setitem(sync.SETTINGS, "cookies_dir", "")
+    monkeypatch.setitem(sync.SETTINGS, "country", "")
+    config = {"service_defaults": {"REMOTE_W": {"worker": "nas"}}}
+
+    with sync.on_coordinator(sync.COORDINATOR):
+        assert movies.configured_services(config, None) == ["ENGINE_CK", "OPEN_AU", "REMOTE_W"]
+
+    tv_ck = [{"profile": "", "expired": False, "unreadable": False, "expires": 2500000000, "session": 0}]
+    tv_ctx = {"all_services": catalogue, "config": {}, "cookie_files": {"TV_CK": tv_ck}, "auth_profiles": {}}
+    shared = movies.ServiceInputs(
+        tv={**tv_ctx, "used_services": [], "country": ""}, validated_services=set(), cookie_folder=None
+    )
+    assert movies.configured_services(config, None, shared=shared) == ["ENGINE_CK", "OPEN_AU", "REMOTE_W"]
+
+
 def test_movie_request_resolves_proxy_precedence_and_explicit_empty_sentinels_via_resolve_dl_params(env):
     sync, movies, downloads, fake, _ = env
     assert not hasattr(sync, "_drop_yaml_proxy")

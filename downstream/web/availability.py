@@ -644,7 +644,7 @@ def configured_services(
     service_name_fn: Callable[[Mapping[str, Any]], str] | None = None,
 ) -> list[dict[str, Any]]:
     """Select installed services eligible for live availability probing, ordered by global priority."""
-    return eligibility.eligible_services(
+    return eligibility.configured_media_services(
         all_services,
         config=config,
         cookie_files=cookie_files,

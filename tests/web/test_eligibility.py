@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from downstream.web import eligibility
 
 
@@ -174,3 +176,62 @@ def test_series_and_movie_eligibility_share_rules_with_explicit_parameter_differ
     unknown_search = [{"tag": "BARE", "auth_methods": []}]
     assert [s["tag"] for s in eligibility.eligible_services(unknown_search, country="AU")] == ["BARE"]
     assert eligibility.eligible_services(unknown_search, country="AU", require_explicit_search=True) == []
+
+
+def test_configured_media_services_preserves_tv_and_movie_selection_flags(tmp_path):
+    catalogue = [
+        {"tag": "STAN", "name": "Stan", "has_search": True, "auth_methods": ["cookies"], "geofence": ["AU"]},
+        {"tag": "ATVP", "name": "Apple TV+", "has_search": True, "auth_methods": ["cookies"], "geofence": []},
+        {"tag": "NF", "name": "Netflix", "has_search": True, "auth_methods": ["cookies"], "geofence": []},
+        {"tag": "IVIEW", "name": "ABC iview", "has_search": True, "auth_methods": [], "geofence": ["AU"]},
+        {"tag": "BBC", "name": "BBC iPlayer", "has_search": True, "auth_methods": [], "geofence": ["GB"]},
+        {"tag": "PLAIN_DEF", "name": "Plain", "has_search": True, "auth_methods": ["cookies"]},
+        {"tag": "BARE", "name": "Bare", "auth_methods": []},
+    ]
+    config = {
+        "settings": {"service_priority": ["STAN", "ATVP"]},
+        "service_defaults": {
+            "PLAIN_DEF": {"options": {"--workers": 2}},
+            "WORK_ONLY": {"worker": "remote-box"},
+        },
+    }
+    cookie_files = {
+        "ATVP": [{"profile": "default", "expired": False, "unreadable": False, "expires": 2500000000, "session": 0}],
+    }
+    auth_profiles = {"STAN": ["default"]}
+    auth_status = {"NF": {"state": "validated", "needs_user_action": False}}
+
+    tv_selected = eligibility.configured_media_services(
+        catalogue,
+        config=config,
+        cookie_files=cookie_files,
+        auth_profiles=auth_profiles,
+        auth_status=auth_status,
+        country="AU",
+        include_service_defaults=True,
+        require_explicit_search=True,
+        order="priority",
+    )
+    assert [s["tag"] for s in tv_selected] == ["STAN", "ATVP", "IVIEW", "NF", "PLAIN_DEF"]
+
+    shared = eligibility.ServiceInputs(
+        tv={
+            "all_services": catalogue,
+            "config": config,
+            "cookie_files": cookie_files,
+            "auth_profiles": auth_profiles,
+            "auth_status": auth_status,
+            "used_services": [],
+            "country": "AU",
+            "service_name_fn": None,
+        },
+        validated_services=set(),
+        cookie_folder=str(tmp_path / "tv-cookies"),
+    )
+    movie_selected = eligibility.configured_media_services(shared=shared, include_worker_routed=True, order="tag")
+    assert [s["tag"] for s in movie_selected] == ["ATVP", "BARE", "IVIEW", "STAN", "WORK_ONLY"]
+
+
+def test_configured_media_services_requires_a_service_source():
+    with pytest.raises(ValueError, match="all_services, shared, or coord"):
+        eligibility.configured_media_services()
