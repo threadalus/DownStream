@@ -185,6 +185,15 @@ def test_rejects_broad_agent_scratch_root(isolated_home: Path) -> None:
         _denied(docs, env)
         assert guard.check("rm -f /etc/passwd", PROJECT, PROJECT, env) is not None
 
+    env = _env(isolated_home, str(isolated_home / "Documents"))
+    _denied(isolated_home / "Documents" / "tool" / "entry", env)
+    env = _env(isolated_home, "/x/scratch")
+    _denied("/x/scratch/tool/entry", env)
+    nested_home = isolated_home / "nest" / "scratch" / "home"
+    nested_home.mkdir(parents=True)
+    env = _env(nested_home, str(isolated_home / "nest" / "scratch"))
+    _denied(isolated_home / "nest" / "scratch" / "tool" / "entry", env)
+
 
 def test_denies_symlink_dotdot_escape(isolated_home: Path) -> None:
     env = _env(isolated_home)
@@ -232,6 +241,9 @@ def test_denies_find_exec_and_follow_escapes(isolated_home: Path) -> None:
 
     assert guard.check(f"find {entry} -type f -delete", PROJECT, PROJECT, env) is None
     assert guard.check(f"find {entry} -exec rm -rf /etc/passwd \\;", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"find {entry} -execdir rm -rf /etc/passwd \\;", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"find {entry} -ok rm -rf /etc/passwd \\;", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"find {entry} -okdir rm -rf /etc/passwd \\;", PROJECT, PROJECT, env) is not None
     assert guard.check(f"find {entry} -follow -type f -delete", PROJECT, PROJECT, env) is not None
     assert guard.check(f"find -L {entry} -type f -delete", PROJECT, PROJECT, env) is not None
     assert guard.check(f"find {entry} -exec rm {{}} \\;", PROJECT, PROJECT, env) is None
