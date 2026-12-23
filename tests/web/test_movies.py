@@ -584,6 +584,46 @@ def test_more_services_than_searched_at_once_are_all_searched(env):
     assert [m.service for m in report.matches] == tags and report.failures == ()
 
 
+def test_search_services_bounds_concurrency_with_search_slots_and_times_out_when_contended(env, monkeypatch):
+    sync, movies, _, fake, _ = env
+    tags = ["AA", "BB", "CC", "DD"]
+    on_services(fake, {tag: [video(1080)] for tag in tags})
+    known = dict(fake.catalogue.search_results)
+    monkeypatch.setattr(movies, "search_slots", threading.Semaphore(2))
+    lock, active, peak = threading.Lock(), 0, 0
+
+    def search(tag, query, **kw):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.04)
+            return type("R", (), {"results": known[(tag, query)]})()
+        finally:
+            with lock:
+                active -= 1
+
+    fake.on_call("catalogue.search", search)
+    matches, failures = movies.search_services(tags, {}, MATRIX, {}, None, sync.COORDINATOR)
+    assert [m.service for m in matches] == tags and failures == [] and peak <= 2
+
+    held, invoked = threading.Semaphore(1), []
+    assert held.acquire(blocking=False)
+    monkeypatch.setattr(movies, "search_slots", held)
+    monkeypatch.setattr(movies, "SEARCH_TIMEOUT", 0.1)
+    fake.on_call("catalogue.search", lambda tag, query, **kw: invoked.append(tag))
+    try:
+        c_matches, c_failures = movies.search_services(["AA", "BB"], {}, MATRIX, {}, None, sync.COORDINATOR)
+        assert c_matches == [] and invoked == [] and not held.acquire(blocking=False)
+        assert [(f.service, f.reason) for f in c_failures] == [
+            ("AA", "No answer within 0.1 s"),
+            ("BB", "No answer within 0.1 s"),
+        ]
+    finally:
+        held.release()
+
+
 @pytest.mark.parametrize("ladder, fit", [("off", True), ("4K first", False)])
 def test_a_match_whose_tracks_cant_be_read_is_kept_with_why(env, ladder, fit):
     sync, movies, _, fake, _ = env

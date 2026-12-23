@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import contextlib
+import threading
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from downstream.downloader.core.engine import EngineError, SyncEngine
 from downstream.web import cookies, sources, sync
 from downstream.web.config_store import entries_by_id
+from downstream.web.files import no_credentials
+
+S = TypeVar("S")
+R = TypeVar("R")
 
 
 def display_name(
@@ -389,3 +396,79 @@ def configured_media_services(
             service_name_fn=service_name_fn,
             order=order,
         )
+
+
+@dataclass(frozen=True)
+class ServiceFanoutFailure:
+    """One service's failure or timeout from ``bounded_service_fanout``."""
+
+    service: str
+    reason: str
+
+
+def bounded_service_fanout(
+    services: Sequence[S],
+    fn: Callable[[S], R],
+    *,
+    deadline: float | None = None,
+    max_workers: int = 8,
+    slots: threading.Semaphore | None = None,
+    timeout_label: str = "Timed out",
+    service_name: Callable[[S], str] | None = None,
+    format_error: Callable[[BaseException], str] | None = None,
+    thread_name_prefix: str = "service-fanout",
+) -> tuple[list[R], list[ServiceFanoutFailure]]:
+    """Run ``fn`` across ``services`` in parallel under one deadline and concurrency bound."""
+    if not services:
+        return [], []
+
+    def _name(item: S) -> str:
+        if service_name is not None:
+            return service_name(item)
+        if isinstance(item, Mapping):
+            return str(item.get("tag") or item.get("service") or "").strip()
+        return str(item).strip()
+
+    reason_of = format_error or (lambda err: no_credentials(err) or type(err).__name__)
+
+    def _run(item: S) -> R:
+        acquired = False
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (slots is not None and not (acquired := slots.acquire(timeout=remaining))):
+                raise TimeoutError(timeout_label)
+        elif slots is not None:
+            acquired = slots.acquire()
+        try:
+            return fn(item)
+        finally:
+            if acquired and slots is not None:
+                slots.release()
+
+    timed_out = False
+    pool = ThreadPoolExecutor(
+        max_workers=min(max(1, max_workers), len(services)), thread_name_prefix=thread_name_prefix
+    )
+    try:
+        asked = [(pool.submit(_run, item), item) for item in services]
+        done, not_done = wait(
+            [future for future, _ in asked],
+            timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
+        )
+        timed_out = bool(not_done)
+        for future in not_done:
+            future.cancel()
+    finally:
+        pool.shutdown(wait=not timed_out, cancel_futures=True)
+
+    successes: list[R] = []
+    failures: list[ServiceFanoutFailure] = []
+    for future, item in asked:
+        tag = _name(item)
+        if future not in done or future.cancelled():
+            failures.append(ServiceFanoutFailure(tag, timeout_label))
+        elif (error := future.exception()) is not None:
+            failures.append(ServiceFanoutFailure(tag, reason_of(error)))
+        else:
+            successes.append(future.result())
+    return successes, failures

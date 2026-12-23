@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -41,6 +41,7 @@ MAX_CANDIDATES = 5
 MAX_ERROR_CHARS = 200
 DEFAULT_SERVICE_TTL_HOURS = 24
 DEFAULT_QUALITY_TTL_DAYS = 7
+PROBE_TIMEOUT: float = 120
 
 
 def _coerce_utc(value: datetime | None) -> datetime:
@@ -1767,6 +1768,8 @@ def probe_series_availability(
     sanitize_error_fn: Callable[[Exception], str] | None = None,
     service_name_fn: Callable[[Mapping[str, Any]], str] | None = None,
     max_workers: int = 4,
+    timeout: float | None = None,
+    slots: threading.Semaphore | None = None,
     run_in_context: Callable[[Callable[[], list[dict[str, Any]]]], list[dict[str, Any]]] | None = None,
     cached_rows: Mapping[str, CachedRows] | None = None,
     cached_checked: str | None = None,
@@ -1842,13 +1845,55 @@ def probe_series_availability(
 
         return run_in_context(_call) if run_in_context is not None else _call()
 
-    rows: list[dict[str, Any]]
-    if not services:
-        rows = []
-    else:
-        worker_count = min(max(1, max_workers), max(1, len(services)))
-        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="downstream-avail") as pool:
-            rows = [row for group in pool.map(_probe_one, services) for row in group]
+    def _format_fanout_error(err: BaseException) -> str:
+        if isinstance(err, Exception):
+            return _sanitize_error(err, sanitize_error_fn)
+        return _URL_CREDENTIALS_RE.sub(r"\1***@", str(err) or type(err).__name__).strip()[:MAX_ERROR_CHARS]
+
+    effective_timeout = PROBE_TIMEOUT if timeout is None else timeout
+    deadline = time.monotonic() + effective_timeout if effective_timeout is not None else None
+    timeout_label = f"No answer within {effective_timeout} s" if effective_timeout is not None else "Timed out"
+
+    groups, failures = eligibility.bounded_service_fanout(
+        services,
+        _probe_one,
+        deadline=deadline,
+        max_workers=max_workers,
+        slots=slots,
+        timeout_label=timeout_label,
+        format_error=_format_fanout_error,
+        thread_name_prefix="downstream-avail",
+    )
+    rows = [row for group in groups for row in group]
+    if failures:
+        by_tag = {str(svc.get("tag") or "").strip(): svc for svc in services}
+        probed_at_iso = probe_now.isoformat()
+        for failure in failures:
+            svc = by_tag.get(failure.service, {"tag": failure.service})
+            tag, name = str(svc.get("tag") or "").strip(), _display_name(svc, service_name_fn)
+            displays = display_services.display_services_for_adapter(tag)
+            cached_all = _rows(cached_rows.get(tag) if cached_rows else None)
+            for attached in [s for s in saved if s["service"] == tag] or [None]:
+                configured = bool(attached and attached.get("title"))
+                url = str(attached["title"]) if configured and attached is not None else ""
+                base = {
+                    **dict.fromkeys(("title", "entitlement", "label", "channel"), ""),
+                    "service": tag,
+                    "name": name,
+                    "status": "error",
+                    "configured": configured,
+                    "url": url,
+                    "source_url": url,
+                    "probed_at": probed_at_iso,
+                    "error": failure.reason,
+                    "seasons": {},
+                    "candidates": [],
+                }
+                cached = [r for r in cached_all if r.get("url") and (not configured or r["url"] == url)]
+                if displays and cached:
+                    rows.extend({**row, **base, "url": row["url"], "name": row.get("name") or name} for row in cached)
+                else:
+                    rows.append(base)
 
     view = recompute_availability_view(
         rows,

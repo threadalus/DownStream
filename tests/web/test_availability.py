@@ -6,6 +6,7 @@ import importlib
 import json
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -387,6 +388,106 @@ def test_probe_series_availability_parallel_error_isolation_and_qualifier_retry(
     assert by_svc["PREAUTH"]["error"] == "Sign in required"
     assert "secretPass" not in by_svc["BINGE"]["error"]
     assert len(by_svc["BINGE"]["error"]) <= availability.MAX_ERROR_CHARS
+
+
+def test_probe_series_availability_timeout_slot_contention_and_failure_isolation():
+    serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
+    svcs = [{"tag": t, "name": t, "has_search": True} for t in ("STAN", "BINGE", "ATVP")]
+    part = _parts([{"height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8000}])
+    kw: dict[str, Any] = dict(
+        config=FBI_CONFIG,
+        ladder=FOUR_K_LADDER,
+        list_titles_fn=lambda _ps: _episode_list({1: 4}),
+        list_tracks_fn=lambda _ps, _k: part,
+        title_key_fn=_simple_title_key,
+    )
+
+    def hit(tag: str, _q: str = "") -> list[dict[str, Any]]:
+        return [{"id": f"{tag}-1", "title": "FBI", "url": f"https://{tag.lower()}.example/fbi"}]
+
+    # 1. Overall timeout isolates a hanging service while healthy services still win.
+    release, gave_up = threading.Event(), []
+    try:
+        res = availability.probe_series_availability(
+            svcs[:2],
+            serie,
+            search_fn=lambda t, _q: (gave_up.append(not release.wait(5.0)) or []) if t == "BINGE" else hit(t),
+            max_workers=2,
+            timeout=0.15,
+            **kw,
+        )
+        assert not gave_up
+    finally:
+        release.set()
+    by_svc = {r["service"]: r for r in res["services"]}
+    assert by_svc["STAN"]["status"] == "found" and res["winners"]["1"]["service"] == "STAN"
+    assert (by_svc["BINGE"]["status"], by_svc["BINGE"]["eligibility"], by_svc["BINGE"]["error"]) == (
+        "error",
+        "check_incomplete",
+        "No answer within 0.15 s",
+    )
+
+    # 2. Semaphore bounds concurrency and times out contended probes without invoking callbacks.
+    lock, active, peak = threading.Lock(), 0, 0
+
+    def tracked(tag: str, _q: str) -> list[dict[str, Any]]:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.04)
+            return hit(tag)
+        finally:
+            with lock:
+                active -= 1
+
+    bounded = availability.probe_series_availability(
+        svcs, serie, search_fn=tracked, max_workers=3, slots=threading.Semaphore(1), timeout=5.0, **kw
+    )
+    assert peak == 1 and {r["service"] for r in bounded["services"] if r["status"] == "found"} == {
+        "STAN",
+        "BINGE",
+        "ATVP",
+    }
+
+    held, called = threading.Semaphore(1), []
+    assert held.acquire(blocking=False)
+    try:
+        contended = availability.probe_series_availability(
+            svcs[:2],
+            serie,
+            search_fn=lambda t, _q: called.append(t) or [],
+            max_workers=2,
+            slots=held,
+            timeout=0.1,
+            **kw,
+        )
+        assert called == [] and not held.acquire(blocking=False)
+    finally:
+        held.release()
+    assert {r["service"]: (r["status"], r["error"]) for r in contended["services"]} == {
+        "STAN": ("error", "No answer within 0.1 s"),
+        "BINGE": ("error", "No answer within 0.1 s"),
+    }
+
+    # 3. Unhandled callback exception on one service is isolated and scrubbed of credentials.
+    calls = 0
+
+    def flaky_ctx(fn):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("Context failed for https://u:hunter2@worker.example/probe")
+        return fn()
+
+    iso_res = availability.probe_series_availability(
+        svcs[:2], serie, search_fn=hit, max_workers=1, run_in_context=flaky_ctx, timeout=5.0, **kw
+    )
+    iso = {r["service"]: r for r in iso_res["services"]}
+    assert iso["STAN"]["status"] == "found" and iso_res["winners"]["1"]["service"] == "STAN"
+    assert iso["BINGE"]["status"] == "error" and iso["BINGE"]["eligibility"] == "check_incomplete"
+    assert "Context failed" in iso["BINGE"]["error"] and "hunter2" not in iso["BINGE"]["error"]
 
 
 # ---- compute_season_winners (Ryan's exact FBI scenario) ----
