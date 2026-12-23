@@ -216,10 +216,28 @@ def test_denies_scratch_glob_and_brace_operands(isolated_home: Path) -> None:
     scratch = _scratch(isolated_home)
     (scratch / "cursor" / "task-909").mkdir(parents=True)
 
-    assert guard.check(f"rm -rf {scratch}/cursor/{{task-909,../..}}", PROJECT, PROJECT, env) is not None
+    nested = guard.check(f"rm -rf {scratch}/cursor/{{../{{a}},../..}}", PROJECT, PROJECT, env)
+    sequence = guard.check(f"rm -rf {scratch}/cursor/{{1..3}}", PROJECT, PROJECT, env)
+    comma = guard.check(f"rm -rf {scratch}/cursor/{{task-909,../..}}", PROJECT, PROJECT, env)
+    assert nested is not None and "brace" in nested
+    assert sequence is not None and "brace" in sequence
+    assert comma is not None and "brace" in comma
     assert guard.check(f"rm -rf {scratch}/cursor/{{task-909,{{a,../..}}}}", PROJECT, PROJECT, env) is not None
-    assert guard.check(f"rm -rf {scratch}/cursor/{{../{{a}},../..}}", PROJECT, PROJECT, env) is not None
     assert guard.check(f"rm -f {scratch}/cursor/*/secret", PROJECT, PROJECT, env) is not None
+    literal = scratch / "cursor" / "task-909" / "{notes}"
+    literal.mkdir()
+    assert guard.check(f"rm -rf {literal}", PROJECT, PROJECT, env) is None
+    braced_root = isolated_home / "{a,b}" / "scratch"
+    (braced_root / "cursor" / "task-909").mkdir(parents=True)
+    assert (
+        guard.check(
+            "rm -rf $AGENT_SCRATCH_ROOT/cursor/task-909",
+            PROJECT,
+            PROJECT,
+            _env(isolated_home, str(braced_root)),
+        )
+        is None
+    )
 
 
 def test_denies_scratch_root_even_inside_project(isolated_home: Path) -> None:

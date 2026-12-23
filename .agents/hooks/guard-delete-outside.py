@@ -29,7 +29,7 @@ TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
 SCRATCH_HOME_PARTS = ("Metisary", "Enviroment", "scratch")
 FIND_FOLLOW_FLAGS = {"-L", "-H", "-follow"}
 GLOB_META = re.compile(r"[*?\[]")
-BRACE_EXPANSION = re.compile(r"[{}]")
+PARAM_EXPANSION = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def segments(command):
@@ -77,6 +77,33 @@ def segments(command):
     if tokens:
         out.append(tokens)
     return out
+
+
+def _shell_brace_expansion(word):
+    """True when word still contains a brace form Bash would expand."""
+    if not word:
+        return False
+    s = PARAM_EXPANSION.sub("", word)
+    i, n = 0, len(s)
+    while i < n:
+        if s[i] != "{":
+            i += 1
+            continue
+        depth, j, expandable = 1, i + 1, False
+        while j < n and depth:
+            if s[j] == "{":
+                depth += 1
+            elif s[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1 and (s[j] == "," or s.startswith("..", j)):
+                expandable = True
+            j += 1
+        if depth or expandable:
+            return True
+        i = j + 1
+    return False
 
 
 def expand(word, env, local):
@@ -332,7 +359,7 @@ def check(command, cwd, project, env):
         why = None
         scratch = scratch_status(resolved, env)
         if scratch in ("allow", "deny") and (
-            (raw and GLOB_META.search(raw)) or BRACE_EXPANSION.search(resolved)
+            (raw and GLOB_META.search(raw)) or _shell_brace_expansion(raw)
         ):
             why = "uses an unexpanded glob or brace in a task scratch path"
         elif follow_find and cmd == "find" and scratch == "allow":
