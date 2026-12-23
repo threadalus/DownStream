@@ -80,7 +80,7 @@ def test_check_allows_tilde_and_home_scratch_entries(isolated_home: Path) -> Non
 
 
 def test_allows_agent_scratch_root_entries(isolated_home: Path) -> None:
-    custom = isolated_home / "custom-scratch"
+    custom = isolated_home / "alt" / "scratch"
     env = _env(isolated_home, str(custom))
     entry = custom / "codex" / "task-909" / "work"
     entry.mkdir(parents=True)
@@ -167,3 +167,78 @@ def test_still_allows_project_and_temp_targets(isolated_home: Path) -> None:
     _allowed(Path(env["TMPDIR"]) / "scratch-file", env)
     _denied("/tmp", env)
     _denied(env["TMPDIR"], env)
+
+
+def test_rejects_broad_agent_scratch_root(isolated_home: Path) -> None:
+    docs = isolated_home / "Documents" / "secret.txt"
+    docs.parent.mkdir()
+    docs.write_text("nope", encoding="utf-8")
+
+    for root in ("/", str(isolated_home), "/etc", "/tmp"):
+        env = _env(isolated_home, root)
+        _denied("/etc/passwd", env)
+        _denied(docs, env)
+        assert guard.check("rm -f /etc/passwd", PROJECT, PROJECT, env) is not None
+
+
+def test_denies_symlink_dotdot_escape(isolated_home: Path) -> None:
+    env = _env(isolated_home)
+    outside = isolated_home / "outside"
+    nested = outside / "nested"
+    nested.mkdir(parents=True)
+    secret = outside / "secret"
+    secret.write_text("nope", encoding="utf-8")
+    tool = _scratch(isolated_home) / "t3"
+    tool.mkdir(parents=True)
+    (tool / "link").symlink_to(nested)
+    raw = f"{tool}/link/../secret"
+
+    assert os.path.realpath(raw) == str(secret)
+    assert guard.check(f"rm -f {raw}", PROJECT, PROJECT, env) is not None
+
+
+def test_denies_scratch_glob_and_brace_operands(isolated_home: Path) -> None:
+    env = _env(isolated_home)
+    scratch = _scratch(isolated_home)
+    (scratch / "cursor" / "task-909").mkdir(parents=True)
+
+    assert guard.check(f"rm -rf {scratch}/cursor/{{task-909,../..}}", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"rm -f {scratch}/cursor/*/secret", PROJECT, PROJECT, env) is not None
+
+
+def test_denies_scratch_root_even_inside_project(isolated_home: Path) -> None:
+    env = _env(isolated_home)
+    scratch = _scratch(isolated_home)
+    tool = scratch / "t3"
+    tool.mkdir(parents=True)
+
+    assert guard.verdict(str(scratch), str(isolated_home), env) is not None
+    assert guard.verdict(str(tool), str(isolated_home), env) is not None
+    assert guard.verdict(str(tool / "task-909"), str(isolated_home), env) is None
+
+
+def test_denies_find_exec_and_follow_escapes(isolated_home: Path) -> None:
+    env = _env(isolated_home)
+    entry = _scratch(isolated_home) / "t3" / "task-909"
+    entry.mkdir(parents=True)
+    (entry / "link").symlink_to(isolated_home)
+
+    assert guard.check(f"find {entry} -type f -delete", PROJECT, PROJECT, env) is None
+    assert guard.check(f"find {entry} -exec rm -rf /etc/passwd \\;", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"find {entry} -follow -type f -delete", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"find -L {entry} -type f -delete", PROJECT, PROJECT, env) is not None
+    assert guard.check(f"find {entry} -exec rm {{}} \\;", PROJECT, PROJECT, env) is None
+
+
+def test_denies_cross_tool_symlink(isolated_home: Path) -> None:
+    env = _env(isolated_home)
+    scratch = _scratch(isolated_home)
+    secret = scratch / "cursor" / "task" / "secret"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("other-tool", encoding="utf-8")
+    alias = scratch / "t3" / "alias"
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to(secret.parent)
+
+    _denied(alias / "secret", env)
+    assert guard.check(f"rm -f {alias / 'secret'}", PROJECT, PROJECT, env) is not None
