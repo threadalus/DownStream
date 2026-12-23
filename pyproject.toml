@@ -165,6 +165,7 @@ skip_covered = true
 
 [tool.ruff]
 force-exclude = true
+extend-exclude = [".agents", ".claude"]
 line-length = 120
 
 [tool.ruff.lint]

@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "description": "DownStream autonomous board (Antigravity / Gemini 4 Neon)",
+  "project": {
+    "owner": "threadalus",
+    "title": "DownStream",
+    "number": 22
+  },
+  "worker_backend": "workflow",
+  "host": "agy",
+  "model_tier": "medium",
+  "agy": {
+    "model": "gemini-4-neon-high",
+    "ladder": {
+      "low": {
+        "low": "gemini-4-neon-low",
+        "medium": "gemini-4-neon-medium",
+        "high": "gemini-4-neon-high"
+      },
+      "medium": {
+        "low": "gemini-4-neon-medium",
+        "medium": "gemini-4-neon-high",
+        "high": "gemini-4-neon-xhigh"
+      },
+      "high": {
+        "low": "gemini-4-neon-high",
+        "medium": "gemini-4-neon-xhigh",
+        "high": "gemini-4-neon-xhigh"
+      }
+    },
+    "effort": null,
+    "timeout": "120m",
+    "router_model": "gemini-4-hydrogen-low"
+  },
+  "target": {
+    "type": "repo",
+    "url": null
+  },
+  "repo": {
+    "path": ".",
+    "remote": "https://github.com/threadalus/DownStream"
+  },
+  "base_branch": "main",
+  "timezone": "Australia/Melbourne",
+  "columns": [
+    "Backlog",
+    "Ready",
+    "Building",
+    "QA",
+    "Review",
+    "Blocked",
+    "Done"
+  ],
+  "labels": [
+    "qa",
+    "bug",
+    "feature"
+  ],
+  "paths": {
+    "project_md": null,
+    "pre_flight_md": "docs/super-board/pre-flight.md",
+    "runs_dir": "docs/super-board/runs"
+  },
+  "human_approves_merge": false,
+  "merge_policy": {
+    "default": "auto",
+    "auto_max_lines": 400,
+    "allow_auto_on_production": true
+  },
+  "migrations": {
+    "globs": [],
+    "allowed_envs": [
+      "test",
+      "staging"
+    ],
+    "target_env": "live",
+    "commands": {},
+    "checks": {},
+    "human_steps": []
+  },
+  "no_progress_cycles": 6,
+  "max_dispatches": 0,
+  "truth_gate": "non-trivial",
+  "truth_threshold": 70,
+  "usage_pause_pct": 95,
+  "usage_fallback": "none",
+  "verify_commands": [
+    "TZ=Australia/Melbourne TMPDIR=/tmp uv run --locked --python 3.13 --group dev --group test pytest -c pyproject.toml -n auto --dist loadfile tests/downloader tests/web tests/services --ignore=tests/web/beta -m 'not live and not slow and not process' -q",
+    "pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend run check"
+  ],
+  "max_workers": 0,
+  "rebuild_cap": 2,
+  "block_rate_alert_pct": 30,
+  "notifications": {
+    "channel": "session",
+    "chat_id": null,
+    "bot_identity": "threadalus"
+  }
+}
