@@ -335,6 +335,19 @@ async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radar
         assert missing_resp.status == 404, await missing_resp.text()
         assert upstream_calls == []
 
+        # A saved snapshot from a different Sonarr source must NOT be served while the lock is held.
+        original_source = tv_shelf.source
+        tv_shelf.current = None
+        tv_shelf.source = lambda: "different-source"
+        try:
+            async with tv_shelf.lock:
+                stale_resp = await client.get("/api/series/900001/availability")
+                assert stale_resp.status == 500
+                assert upstream_calls == ["sonarr.series_list"]
+        finally:
+            tv_shelf.source = original_source
+            upstream_calls.clear()
+
 
 async def test_contract_catches_live_sonarr_regression_on_warm_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

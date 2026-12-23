@@ -518,6 +518,25 @@ class Shelf:
     assert "self.lock" in hits[0]
 
 
+def test_guard_catches_shared_attr_lock_declared_in_another_file() -> None:
+    """Prove cross-file shared attribute locks (like coord.slots) are enforced outside coordinator.py."""
+    sample = """
+import requests
+
+def refresh(coord):
+    with coord.slots:
+        requests.get("https://example.invalid/status")
+"""
+    hits = find_lock_hygiene_violations(
+        sample,
+        "downstream/web/example.py",
+        shared_attr_locks=frozenset({"slots"}),
+    )
+    assert len(hits) == 1
+    assert "requests.get()" in hits[0]
+    assert "coord.slots" in hits[0]
+
+
 def test_guard_allows_dict_get_deferred_nested_defs_and_non_lock_names() -> None:
     """Ensure benign patterns like dict.get(), uninvoked closures, and `clock` names are not flagged."""
     sample = """
