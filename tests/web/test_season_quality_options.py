@@ -45,11 +45,16 @@ class Install:
         self.asked: list[str] = []  # "STAN S01E01", one for each season asked for its tracks
         self.down: set[str] = set()  # the same, a service, or "NF listing" / "nf-show listing": these fail
         self.after_answer = None  # run once, between a service's answer and its use
-        self.fake = FakeEngine(services=[{"tag": tag, "cli_params": []} for tag in ("STAN", "NF", "BINGE")])
+        self.fake = FakeEngine(services=[{"tag": tag, "cli_params": []} for tag in ("STAN", "NF", "BINGE", "ATVP")])
         self.fake.on_call("catalogue.list_tracks", self._tracks)
         self.fake.on_call("catalogue.list_titles", self._titles)
         sync.set_engine(self.fake)
-        self.listed = {"STAN": [1, 2], "NF": [1, 2], "BINGE": [1, 2]}  # a service's, or one of its pages'
+        self.listed = {
+            "STAN": [1, 2],
+            "NF": [1, 2],
+            "BINGE": [1, 2],
+            "ATVP": [1, 2],
+        }  # a service's, or one of its pages'
         episodes = [
             {"id": i, "seasonNumber": s, "episodeNumber": 1, "title": f"Episode {s}"} for s, i in EPISODES.items()
         ]
@@ -1340,3 +1345,25 @@ def test_the_page_asks_for_every_missing_season_once(install):
     app.ask_page()
     assert app.asked == ["STAN S01E01", "STAN S02E01"]
     assert app.hourly_pass(1) == []  # every season answered: as good as a pass
+
+
+def test_season_qualities_split_atvp_subscription_and_itunes_by_service(install):
+    show = {
+        "sources": [
+            {"service": "ATVP", "title": "apple-sub", "service_options": {"--catalog": "subscription"}},
+            {"service": "ATVP", "title": "apple-itunes", "service_options": {"--catalog": "itunes"}},
+        ]
+    }
+    app = install(show)
+    app.heights = {"apple-sub": 1080, "apple-itunes": 2160}
+    app.hourly_pass()
+    summary = app.get()["qualities"]["1"]
+    assert summary["service"] == "ATVP"
+    assert summary["display_service"] == "ITUNES"
+    assert summary["catalog"] == "itunes"
+    assert set(summary["by_service"]) == {"ATVP", "ITUNES"}
+    assert summary["by_service"]["ATVP"]["catalog"] == "subscription"
+    assert summary["by_service"]["ATVP"]["video"].startswith("1080p")
+    assert summary["by_service"]["ITUNES"]["display_service"] == "ITUNES"
+    assert summary["by_service"]["ITUNES"]["catalog"] == "itunes"
+    assert summary["by_service"]["ITUNES"]["video"].startswith("2160p")

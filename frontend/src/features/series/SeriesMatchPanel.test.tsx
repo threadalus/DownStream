@@ -2210,4 +2210,117 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     expect(result.episodes.get(2)?.services.map((offer) => offer.service)).toEqual(['ITUNES']);
     expect(result.seasons.get(1)?.winner).toBe('ITUNES');
   });
+
+  it('preserves catalog expansion for legacy multi-URL configs without --catalog', () => {
+    const result = seriesAvailability(
+      {
+        sources: [
+          { service: 'ATVP', title: 'https://tv.apple.com/show/a' },
+          { service: 'ATVP', title: 'https://tv.apple.com/show/b' },
+        ],
+      },
+      [{ id: 1, seasonNumber: 1, episodeNumber: 1, hasFile: false }],
+      {
+        sources: {
+          'ATVP:https://tv.apple.com/show/a': {
+            service: 'ATVP',
+            title: 'https://tv.apple.com/show/a',
+            available: { 1: { service: 'S01E01' } },
+          },
+        },
+      },
+      {
+        services: [
+          { service: 'ATVP', catalog: 'subscription', status: 'found', seasons: { 1: {} } },
+          { service: 'ATVP', catalog: 'itunes', display_service: 'ITUNES', status: 'found', seasons: { 1: {} } },
+        ],
+      },
+    );
+    expect(result.episodes.get(1)?.services.map((offer) => offer.service)).toEqual(['ATVP', 'ITUNES']);
+  });
+
+  it('marks only the confirmed listing aria-busy in EpisodeDetailView when two offers share Apple TV+', async () => {
+    const state = makeState({
+      service_names: { ATVP: 'Apple TV+', ITUNES: 'iTunes' },
+    });
+    const runtime = makeRuntime(state);
+    const episodes: SeriesEpisode[] = [
+      {
+        id: 201,
+        seasonNumber: 2,
+        episodeNumber: 1,
+        title: 'Hello, Ms. Cobel',
+        airDateUtc: '2025-01-17T00:00:00Z',
+        hasFile: false,
+        monitored: true,
+      },
+    ];
+    let resolveDownload!: (value: { job_id: string }) => void;
+    const downloadPromise = new Promise<{ job_id: string }>((resolve) => {
+      resolveDownload = resolve;
+    });
+
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      if (url === '/api/state') return Promise.resolve(state);
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      if (url === '/api/ui/download') return downloadPromise;
+      if (url.includes('/episodes')) return Promise.resolve(episodes);
+      if (url.includes('/availability')) {
+        return Promise.resolve({
+          episode: {
+            state: 'Available',
+            offers: [
+              { service: 'ATVP', catalog: 'subscription', code: 'S02E01', listing_id: 'apple-1', video: '2160p DV' },
+              { service: 'ATVP', catalog: 'subscription', code: 'S02E01', listing_id: 'apple-2', video: '1080p' },
+            ],
+            failures: [],
+          },
+          services: [
+            { service: 'ATVP', status: 'found', seasons: { '2': { quality: { video: '2160p DV', audio: 'ATMOS' } } } },
+          ],
+        });
+      }
+      if (url.includes('/upgrades')) return Promise.resolve({ items: [] });
+      if (url === '/api/probe/qualities') return Promise.resolve({ qualities: {}, titles: [] });
+      return Promise.resolve(null);
+    });
+
+    await mountInRouter(runtime, '/series/900001/episodes/201', () => (
+      <EpisodeDetailView tvdb="900001" episodeId="201" />
+    ));
+
+    await act(async () => {
+      appEl.querySelector<HTMLButtonElement>('[data-check]')?.click();
+      await Promise.resolve();
+    });
+
+    const offerButtons = () => [...appEl.querySelectorAll<HTMLButtonElement>('[data-offer-action]')];
+    expect(offerButtons()).toHaveLength(2);
+
+    act(() => {
+      offerButtons()[0]?.click();
+    });
+    const dialog = appEl.querySelector<HTMLDialogElement>('dialog.detail-dialog');
+    expect(dialog?.open).toBe(true);
+    act(() => {
+      dialog?.querySelector<HTMLButtonElement>('.board-actions button:last-child')?.click();
+    });
+
+    act(() => {
+      dialog?.querySelector<HTMLButtonElement>('[data-ep-confirm-download]')?.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(offerButtons().map((btn) => btn.getAttribute('aria-busy'))).toEqual(['true', null]);
+    expect(offerButtons().every((btn) => btn.disabled)).toBe(true);
+
+    await act(async () => {
+      resolveDownload({ job_id: 'job-1' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(offerButtons().map((btn) => btn.getAttribute('aria-busy'))).toEqual([null, null]);
+  });
 });

@@ -267,6 +267,38 @@ describe('series display-service helpers (ATVP vs ITUNES)', () => {
       ),
     ).toBe('Upgrade to 2160p on iTunes');
 
+    // Multi-source iTunes config with top-level or per-source ATVP season_pages keeps iTunes label
+    expect(
+      upgradeLabel(
+        { better: '2160p DV' },
+        {
+          sources: [{ service: 'ATVP', title: 'show', service_options: { '--catalog': 'itunes' } }],
+          season_pages: { '2': { service: 'ATVP', url: 'https://tv.apple.com/s2' } },
+        },
+        { seasonNumber: 2 },
+        svc,
+      ),
+    ).toBe('Upgrade to 2160p on iTunes');
+
+    expect(
+      upgradeLabel(
+        { better: '2160p DV' },
+        {
+          sources: [
+            { service: 'ATVP', title: 'show-sub' },
+            {
+              service: 'ATVP',
+              title: 'show-itunes',
+              service_options: { '--catalog': 'itunes' },
+              season_pages: { '2': { service: 'ATVP', url: 'https://tv.apple.com/s2' } },
+            },
+          ],
+        },
+        { seasonNumber: 2 },
+        svc,
+      ),
+    ).toBe('Upgrade to 2160p on iTunes');
+
     expect(
       replaceNote(
         {

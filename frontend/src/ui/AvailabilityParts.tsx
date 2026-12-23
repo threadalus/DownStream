@@ -211,6 +211,17 @@ function pageTag(source: SeriesSourceConfig, n: string | number): string {
     if (seasonPage.service === source.service) {
       return displayServiceTag(source);
     }
+    const matchingTags = [
+      ...new Set(
+        (source.sources ?? [])
+          .filter((src) => src.service === seasonPage.service)
+          .map((src) => displayServiceTag(src))
+          .filter(Boolean),
+      ),
+    ];
+    if (matchingTags.length === 1 && matchingTags[0]) {
+      return matchingTags[0];
+    }
     return displayServiceTag(seasonPage);
   }
   if (source.sources?.length === 1 && source.sources[0]) {
@@ -560,7 +571,13 @@ export function seriesAvailability(
   const hasExplicitCatalog = (config: SeriesSourceConfig): boolean =>
     Boolean(
       config.service_options?.['--catalog'] ||
-        (config.service && configs.filter((c) => c.service === config.service).length > 1),
+        (config.service &&
+          new Set(
+            configs
+              .filter((c) => c.service === config.service)
+              .map((c) => displayServiceTag(c))
+              .filter(Boolean),
+          ).size > 1),
     );
 
   for (const { config, listing } of attached) {

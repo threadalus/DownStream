@@ -379,15 +379,32 @@ export function upgradeLabel(
   e: { seasonNumber: number },
   svc: ServiceNameResolver,
 ): string {
-  const seasonPage = u.season_pages?.[String(e.seasonNumber)];
-  const fallback =
-    (seasonPage?.service
-      ? seasonPage.service === u.service
-        ? displayServiceTag(u)
-        : displayServiceTag(seasonPage)
-      : '') ||
-    displayUses(u)[0] ||
-    displayServiceTag(u);
+  const seasonKey = String(e.seasonNumber);
+  const topPage = u.season_pages?.[seasonKey];
+  const sourceOwner = topPage
+    ? undefined
+    : u.sources?.find((src) => Boolean(src.season_pages?.[seasonKey]));
+  const seasonPage = topPage ?? sourceOwner?.season_pages?.[seasonKey];
+  const matchingTags = seasonPage?.service
+    ? [
+        ...new Set(
+          (u.sources ?? [])
+            .filter((src) => src.service === seasonPage.service)
+            .map((src) => displayServiceTag(src))
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+  const seasonTag = seasonPage?.service
+    ? seasonPage.service === u.service
+      ? displayServiceTag(u)
+      : sourceOwner && seasonPage.service === sourceOwner.service
+        ? displayServiceTag(sourceOwner)
+        : matchingTags.length === 1
+          ? (matchingTags[0] ?? '')
+          : displayServiceTag(seasonPage)
+    : '';
+  const fallback = seasonTag || displayUses(u)[0] || displayServiceTag(u);
   return upgradeDescription(up, svc, fallback);
 }
 
