@@ -37,6 +37,7 @@ SENSITIVE_EXCEPTIONS = frozenset(
         "SubprocessError",
         "DownloadError",
         "JobFailed",
+        "JobError",
         "JobStoreError",
         "StateDBError",
         "WebPushException",
@@ -52,6 +53,8 @@ REDACTION_HELPERS = frozenset(
         "radarr_failure",
     }
 )
+
+CONTAINER_MUTATORS = frozenset({"append", "extend", "insert", "add", "update", "setdefault"})
 
 
 def _call_name(call: ast.Call) -> str:
@@ -229,6 +232,23 @@ def _always_exits(stmts: list[ast.stmt]) -> bool:
             if normal_exits and all(_always_exits(handler.body) for handler in stmt.handlers):
                 return True
     return False
+
+
+def _propagate_mutator_calls(node: ast.AST, tainted: set[str]) -> None:
+    if not tainted:
+        return
+    for sub in ast.walk(node):
+        if (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Attribute)
+            and sub.func.attr in CONTAINER_MUTATORS
+            and (
+                any(_has_unredacted_ref(arg, tainted) for arg in sub.args)
+                or any(_has_unredacted_ref(kw.value, tainted) for kw in sub.keywords)
+            )
+        ):
+            _, containers = _target_root_names(sub.func)
+            tainted.update(containers)
 
 
 def _check_expr_for_sinks(expr: ast.AST, tainted: set[str], filename: str, violations: list[str]) -> None:
@@ -434,6 +454,7 @@ def _scan_statements(
                 current = fallthrough_in
             continue
         _update_named_exprs(stmt, current)
+        _propagate_mutator_calls(stmt, current)
         _check_expr_for_sinks(stmt, current, filename, violations)
     return current
 
@@ -644,12 +665,24 @@ def handler():
         save_state()
     except sqlite3.Error as exc:
         return web.json_response({"error": str(exc)}, status=500)
+    try:
+        queue_job()
+    except jobs.JobError as exc:
+        items = []
+        items.append(str(exc))
+        payload = {}
+        payload.update({"error": str(exc)})
+        if a:
+            return web.json_response({"items": items}, status=500)
+        return web.json_response(payload, status=500)
 """
     violations = find_unredacted_http_exceptions(source, "sample.py")
-    assert len(violations) == 3
+    assert len(violations) == 5
     assert "sample.py:6" in violations[0]
     assert "sample.py:10" in violations[1]
     assert "sample.py:14" in violations[2]
+    assert "sample.py:23" in violations[3]
+    assert "sample.py:24" in violations[4]
 
 
 def test_guard_catches_leak_in_finally_after_return():
