@@ -28,6 +28,8 @@ downstream/web/dist/
 
 # Super Board local runtime state
 .claude/super-board/active
+.claude/super-board/cache/
+.claude/super-board/github-halt*.json
 .claude/super-board/inflight/
 .claude/super-board/backup/
 .claude/super-board/migrations/
