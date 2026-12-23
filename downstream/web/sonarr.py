@@ -109,7 +109,7 @@ def sonarr_answered(error: Exception) -> bool:
 def sonarr_failure(error: Exception) -> str:
     """Distinguish a rejected key or failed request from an unreachable Sonarr."""
     if isinstance(error, SonarrKeyError):
-        return str(error)
+        return no_credentials(error)
     detail = no_credentials(error)
     if not sonarr_answered(error):
         return f"Can't reach Sonarr. Check its address in Settings › Sonarr and that Sonarr is running, then try again. ({detail})"

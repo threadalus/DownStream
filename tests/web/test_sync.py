@@ -9566,7 +9566,7 @@ def test_a_proxy_that_fails_is_tried_again_then_its_job_pauses(tmp_path, monkeyp
     )
     try:
         sync.run_job_retrying({}, sleep=waits.append)
-        assert False, "it should give up"
+        raise AssertionError("it should give up")
     except sync.JobFailed as e:
         assert e.proxy_down and len(tries) == 1 + sync.PROXY_RETRIES
 

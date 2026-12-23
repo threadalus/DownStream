@@ -1386,7 +1386,7 @@ def _season_ladder(
     ladder: Mapping[str, Any] | None, show: Mapping[str, Any] | None, config: Mapping[str, Any] | None, season: str
 ) -> Mapping[str, Any] | None:
     if override := ((show or {}).get("season_ladders") or {}).get(str(season)):
-        ladder = next((l for l in (config or {}).get("quality_ladders", ()) if l["name"] == override), None)
+        ladder = next((item for item in (config or {}).get("quality_ladders", ()) if item["name"] == override), None)
     if ladder and "profile" in ladder and "_rules" not in ladder:
         return profiles.resolve(dict(ladder), config or {})
     return ladder

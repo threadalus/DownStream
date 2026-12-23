@@ -31,6 +31,11 @@ hook=$(git rev-parse --git-path hooks/pre-push) &&
   cp tools/ci/pre-push "$hook" &&
   chmod +x "$hook\""""
 LOW_RAM_BYTES = 10 * 1024**3
+MYPY_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("downstream/downloader/", "downstream/downloader"),
+    ("downstream/web/", "downstream/web"),
+    ("downstream/services/", "downstream/services"),
+)
 BETA = "tests/web/beta/"
 BUILD = {
     "pyproject.toml",
@@ -234,13 +239,15 @@ def lint(changes: set[str]) -> None:
             "medium",
             *source,
         )
-    if any(p.startswith("downstream/downloader/") for p in changes):
-        run("uv", "run", "mypy", "downstream/downloader")
+    mypy_targets = [target for prefix, target in MYPY_PACKAGES if any(p.startswith(prefix) for p in changes)]
+    if mypy_targets:
+        run("uv", "run", "mypy", *mypy_targets)
     if any(p.startswith("frontend/") for p in changes) and (ROOT / "frontend" / "package.json").is_file():
         if not (ROOT / "frontend" / "node_modules").is_dir():
             run("pnpm", "--dir", "frontend", "install", "--frozen-lockfile")
         run("pnpm", "--dir", "frontend", "run", "typecheck")
         run("pnpm", "--dir", "frontend", "run", "lint")
+        run("pnpm", "--dir", "frontend", "run", "test")
     if changes:
         run("uv", "run", "python", "tools/ci/check_zero_residue.py")
 

@@ -286,3 +286,43 @@ def test_ensure_frontend_dist_auto_build_guards(request, tmp_path, monkeypatch):
     (tmp_path / "downstream" / "web" / "dist" / "manifest.json").write_text("{}\n")
     web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
     assert runs == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected_mypy"),
+    [
+        ({"downstream/downloader/core/config.py"}, ("uv", "run", "mypy", "downstream/downloader")),
+        ({"downstream/web/profiles.py"}, ("uv", "run", "mypy", "downstream/web")),
+        ({"downstream/services/AMZN/pairing.py"}, ("uv", "run", "mypy", "downstream/services")),
+        (
+            {
+                "downstream/downloader/core/config.py",
+                "downstream/web/profiles.py",
+                "downstream/services/AMZN/pairing.py",
+            },
+            ("uv", "run", "mypy", "downstream/downloader", "downstream/web", "downstream/services"),
+        ),
+        ({"docs/guide.md"}, None),
+    ],
+)
+def test_lint_selects_matching_mypy_packages(monkeypatch, changes, expected_mypy):
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.lint(changes)
+    mypy_calls = [call for call in calls if call[:3] == ("uv", "run", "mypy")]
+    if expected_mypy is None:
+        assert mypy_calls == []
+    else:
+        assert mypy_calls == [expected_mypy]
+
+
+def test_lint_runs_frontend_typecheck_lint_and_test(tmp_path, monkeypatch):
+    (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+    (tmp_path / "frontend" / "package.json").write_text("{}\n")
+    monkeypatch.setattr(check_local, "ROOT", tmp_path)
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.lint({"frontend/src/App.tsx"})
+    assert ("pnpm", "--dir", "frontend", "run", "typecheck") in calls
+    assert ("pnpm", "--dir", "frontend", "run", "lint") in calls
+    assert ("pnpm", "--dir", "frontend", "run", "test") in calls
