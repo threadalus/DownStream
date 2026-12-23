@@ -29,12 +29,21 @@ TERMINAL_COMMANDS = {Path("DSNP/bootstrap.py")}
 REPO_DOCS = (
     REPO_ROOT / "README.md",
     REPO_ROOT / "AGENTS.md",
+    REPO_ROOT / "CONTRIBUTING.md",
     REPO_ROOT / "SECURITY.md",
+    REPO_ROOT / "SOURCERY.md",
+    REPO_ROOT / "GLOSSARY.md",
+    REPO_ROOT / "docs/error-messages.md",
+    REPO_ROOT / "docs/ci-checks.md",
     REPO_ROOT / "docs/agents/issue-tracker.md",
+    REPO_ROOT / "docs/agents/triage-labels.md",
+    REPO_ROOT / "docs/agents/domain.md",
+    REPO_ROOT / "docs/web/module-map.md",
     REPO_ROOT / "docs/web/design/beta-ui/README.md",
     REPO_ROOT / "docs/services/IMPOSSIBLE.md",
     REPO_ROOT / "docs/reference/stan-androidtv-contract.md",
 )
+RUNTIME_FILENAMES = frozenset({"downstream.yaml"})
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 # Nested paths under known roots, plus bare root filenames with a repo-file extension.
 BACKTICK_PATH_RE = re.compile(
@@ -44,6 +53,10 @@ BACKTICK_PATH_RE = re.compile(
     r"[A-Za-z0-9_-]+\.(?:md|toml|py|json|txt|lock|yml|yaml|cfg|ini|rst)"
     r")`"
 )
+
+
+def is_runtime_filename(rel: str) -> bool:
+    return rel in RUNTIME_FILENAMES
 
 
 def local_doc_path(target: str) -> str | None:
@@ -222,6 +235,14 @@ def test_backtick_path_re_matches_root_filenames() -> None:
     assert BACKTICK_PATH_RE.findall("`AGENTS.md` and `pyproject.toml`") == ["AGENTS.md", "pyproject.toml"]
     assert BACKTICK_PATH_RE.findall("`docs/netflix-4k.md`") == ["docs/netflix-4k.md"]
     assert BACKTICK_PATH_RE.findall("`idp.hayu.com` `disneyplus.com` `glt_...`") == []
+    assert BACKTICK_PATH_RE.findall("`downstream/web/web.py::build_app`") == []
+
+
+def test_runtime_filenames_are_not_repo_paths() -> None:
+    assert is_runtime_filename("downstream.yaml")
+    assert not is_runtime_filename("docs/downstream.yaml")
+    assert not is_runtime_filename("README.md")
+    assert not is_runtime_filename("docs/web/module-map.md")
 
 
 def test_local_doc_path_strips_query_and_fragment() -> None:
@@ -241,6 +262,8 @@ def test_repo_docs_reference_existing_paths(doc: Path) -> None:
         if rel and not (doc.parent / rel).exists():
             missing.append(rel)
     for rel in BACKTICK_PATH_RE.findall(text):
+        if is_runtime_filename(rel):
+            continue
         if not (REPO_ROOT / rel.rstrip("/")).exists():
             missing.append(rel)
     assert missing == [], f"{doc.relative_to(REPO_ROOT)} references missing repository paths: {missing}"

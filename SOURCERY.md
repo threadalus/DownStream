@@ -18,3 +18,9 @@
   Don't ask for more cases of behaviour another test already covers.
 - The release writes `CHANGELOG.md` and the version from the pull request.
   Don't ask a pull request to update them.
+- Never run blocking I/O, network requests or subprocess calls while holding a shared lock in `downstream/web/` or `downstream/services/`.
+  Report the lock and the blocking call together.
+- Pair every in-memory cache or snapshot invalidation with the state change that makes the cached values stale.
+  Report a state write that leaves a read path serving the old values.
+- Reserve `no_credentials()` for text from external exceptions, subprocesses or other servers.
+  Don't ask for it around local validation errors such as `ValueError`, `DirectRequestValidationError`, `NotNow` or `ConfigCorruptError`.
