@@ -89,6 +89,8 @@ DROPPED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/notifications/sent"): "notifications_push_inbox",
     # TasteLab schedule27 shows configured service logos instead of TMDB network badges.
     ("GET", "/api/networks"): "tastelab_redesign",
+    # TV show eye button toggles DownStream auto-downloads (managed) instead of Sonarr series monitoring.
+    ("PUT", r"/api/series/{tvdb:\d+}/monitored"): "tastelab_redesign",
 }
 
 DROPPED_SETTINGS: dict[str, str] = {
