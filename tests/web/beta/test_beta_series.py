@@ -2079,7 +2079,7 @@ def test_series_settings_keeps_edits_and_save_in_reach_after_a_server_failure(do
 def test_series_settings_escape_then_continue_keeps_the_draft_and_focus(downstream, tmp_path, screen):
     opened(downstream, tmp_path, screen, "/900001")
     series_action(screen, "Series Settings").click()
-    screen.get_by_text("Naming", exact=True).click()
+    on_screen(screen, "Naming", exact=True).click()
     pattern = screen.get_by_label("File Name Pattern")
     pattern.fill("My draft")
     screen.keyboard.press("Escape")
@@ -2088,7 +2088,7 @@ def test_series_settings_escape_then_continue_keeps_the_draft_and_focus(downstre
     screen.keyboard.press("Enter")
     expect(pattern).to_have_value("My draft")
     expect(pattern).to_be_focused()
-    naming = screen.get_by_text("Naming", exact=True)
+    naming = on_screen(screen, "Naming", exact=True)
     naming.click()
     expect(pattern).to_be_hidden()
     screen.get_by_role("button", name="Cancel", exact=True).click()
@@ -2137,7 +2137,7 @@ def held_series_saves(page: Page) -> list[Route]:
 
 def test_series_settings_back_can_be_interrupted_and_retried(downstream, tmp_path, page):
     series_settings_from_list(downstream, tmp_path, page)
-    page.get_by_text("Naming", exact=True).click()
+    on_screen(page, "Naming", exact=True).click()
     pattern = page.get_by_label("File Name Pattern")
     pattern.fill("Back draft")
     page.go_back()
@@ -2158,7 +2158,7 @@ def test_series_settings_back_can_be_interrupted_and_retried(downstream, tmp_pat
 
 def test_series_settings_save_before_back_writes_once_then_navigates(downstream, tmp_path, page):
     series_settings_from_list(downstream, tmp_path, page)
-    page.get_by_text("Naming", exact=True).click()
+    on_screen(page, "Naming", exact=True).click()
     pattern = page.get_by_label("File Name Pattern")
     pattern.fill("Saved pattern")
     saves = held_series_saves(page)
@@ -2183,10 +2183,10 @@ def test_series_settings_save_before_back_writes_once_then_navigates(downstream,
 def test_series_settings_validation_keeps_the_draft_on_the_series(downstream, tmp_path, page):
     opened(downstream, tmp_path, page, "/900001")
     series_action(page, "Series Settings").click()
-    page.get_by_text("Service Overrides", exact=True).click()
+    on_screen(page, "Service Overrides", exact=True).click()
     overrides = page.get_by_label("Service Options (--flag value)")
     overrides.fill("missing-dashes")
-    page.get_by_text("Service Overrides", exact=True).click()
+    on_screen(page, "Service Overrides", exact=True).click()
     page.evaluate("location.hash = '#/schedule'")
     page.get_by_role("button", name="Save Changes").click()
     message = "Use one distinct flag per line, starting with a dash."
@@ -2202,7 +2202,7 @@ def test_series_settings_validation_keeps_the_draft_on_the_series(downstream, tm
 
 def test_series_settings_back_waits_for_an_existing_save_and_keeps_a_failed_draft(downstream, tmp_path, page):
     series_settings_from_list(downstream, tmp_path, page)
-    page.get_by_text("Naming", exact=True).click()
+    on_screen(page, "Naming", exact=True).click()
     pattern = page.get_by_label("File Name Pattern")
     pattern.fill("Retry me")
     saves = held_series_saves(page)
@@ -2225,7 +2225,7 @@ def test_series_settings_back_waits_for_an_existing_save_and_keeps_a_failed_draf
 
 def test_series_settings_only_warn_on_unload_or_close_while_changed(downstream, tmp_path, page):
     settings = series_settings_from_list(downstream, tmp_path, page)
-    page.get_by_text("Broadcast Schedule", exact=True).click()
+    on_screen(page, "Broadcast Schedule", exact=True).click()
     cadence = page.get_by_label("Cadence")
     expect(cadence).to_have_value("weekly")
     warnings = []
@@ -2259,7 +2259,7 @@ def test_series_settings_only_warn_on_unload_or_close_while_changed(downstream, 
 def test_series_settings_partial_save_preserves_the_unsaved_schedule_choice(downstream, tmp_path, page):
     opened(downstream, tmp_path, page, "/900001")
     series_action(page, "Series Settings").click()
-    page.get_by_text("Naming", exact=True).click()
+    on_screen(page, "Naming", exact=True).click()
     pattern = page.get_by_label("File Name Pattern")
     pattern.fill("Saved before the schedule update")
     hide = page.get_by_role("switch", name="Hide from Schedule")
@@ -2288,7 +2288,7 @@ def test_series_settings_keeps_edits_made_while_the_save_is_pending(downstream, 
     page.route("**/api/series/900001/release", lambda r: r.fulfill(json=learned))
     pending = held(page, r"series/900001/release\?zone=Europe%2FParis")
     series_action(page, "Series Settings").click()
-    release = page.get_by_text("Release Schedule", exact=True)
+    release = on_screen(page, "Release Schedule", exact=True)
     release.click()
     at = page.get_by_label("Release Time", exact=True)
     at.fill("12:00")
@@ -2325,7 +2325,7 @@ def test_series_settings_continue_preserves_forward_without_navigation_api(downs
     expect(heading(page, "Schedule")).to_be_visible()
     page.go_back()
     series_action(page, "Series Settings").click()
-    page.get_by_text("Naming", exact=True).click()
+    on_screen(page, "Naming", exact=True).click()
     pattern = page.get_by_label("File Name Pattern")
     pattern.fill("Forward draft")
     page.go_forward()
@@ -2352,7 +2352,7 @@ def test_series_settings_repeated_back_still_asks_once_and_restores_the_original
     expect(page).to_have_url(re.compile(r"#/settings/quality$"))
     page.evaluate("location.hash = '#/series/900001'")
     series_action(page, "Series Settings").click()
-    page.get_by_text("Naming", exact=True).click()
+    on_screen(page, "Naming", exact=True).click()
     pattern = page.get_by_label("File Name Pattern")
     pattern.fill("Keep editing")
     page.go_back()
@@ -2384,7 +2384,7 @@ def test_a_learned_release_time_applied_after_typing_a_zone_is_on_that_zone_cloc
 
     page.route(re.compile(r"/api/series/900001/release(\?.*)?$"), learned)
     series_action(page, "Series Settings").click()
-    page.get_by_text("Release Schedule", exact=True).click()
+    on_screen(page, "Release Schedule", exact=True).click()
     apply, at = page.get_by_role("button", name="Apply", exact=True), page.get_by_label("Release Time", exact=True)
     apply.click()
     expect(at).to_have_value("14:00")
@@ -2404,7 +2404,7 @@ def test_a_learned_release_time_answered_after_its_zone_changed_is_not_applied(d
         lambda r: held.append(r) if "zone=" in r.request.url else r.fulfill(json=learned("14:00")),
     )
     series_action(page, "Series Settings").click()
-    page.get_by_text("Release Schedule", exact=True).click()
+    on_screen(page, "Release Schedule", exact=True).click()
     apply, zone = page.get_by_role("button", name="Apply", exact=True), page.get_by_label("Release Time Zone")
     at = page.get_by_label("Release Time", exact=True)
     zone.fill("Europe/Paris")

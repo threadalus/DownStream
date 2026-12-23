@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import expect
 from pytest_playwright import CreateContextCallback
 
+from beta_harness import on_screen
 from tools.ci import benchmark_observer as observer
 from tools.ci.benchmark_fixture import start_offline_server
 from tools.ci.benchmark_frontend import PROFILES
@@ -128,5 +129,5 @@ def test_other_catch_up_states_do_not_count_as_populated(library, catch_up, case
         if case == "no-art":
             page.locator(".sc-ph").first.wait_for()
         else:
-            page.get_by_text("Caught Up" if case == "empty" else "Can’t Load Missing Episodes", exact=True).wait_for()
+            on_screen(page, "Caught Up" if case == "empty" else "Can’t Load Missing Episodes", exact=True).wait_for()
         assert not page.evaluate(journey.ready_js())

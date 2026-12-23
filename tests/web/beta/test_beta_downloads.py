@@ -842,7 +842,7 @@ def test_waiting_to_import_sits_where_the_design_puts_it(downstream, tmp_path, s
     streams(screen, [LIVE[0]])
     answer(screen, "runs", [LIVE[0], FAILED])
     downloads(downstream, tmp_path, screen, seed=True)
-    waiting = screen.get_by_text("Ready to Import", exact=False).filter(visible=True).first
+    waiting = on_screen(screen, "Ready to Import", exact=False).filter(visible=True).first
     expect(waiting).to_be_visible()
     assert waiting.bounding_box()["y"] > screen.get_by_role("heading", name="Waiting for input").bounding_box()["y"]
 

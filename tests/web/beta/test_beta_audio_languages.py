@@ -78,7 +78,7 @@ def test_8_audio_and_languages(downstream, tmp_path, screen):
     expect(on_screen(screen, "English, French", exact=True)).to_be_visible()  # the names follow what is typed
     box(screen, "Preferred").fill("fr")
     expect(screen.get_by_role("heading", name="When French Is Missing")).to_be_visible()
-    screen.get_by_text("Add the Track").click()
+    on_screen(screen, "Add the Track").click()
     expect(screen.get_by_role("heading", name="Library Folders")).to_be_visible()
     screen.wait_for_function(SETTLED)
     assert_accessible(screen)
@@ -468,9 +468,9 @@ def test_a_poll_answered_after_stop_does_not_bring_the_check_back(downstream, tm
 
 def test_hidden_track_fields_are_not_saved(downstream, tmp_path, screen):
     open_at(downstream, tmp_path, screen, "settings/audio", **AUDIO)
-    screen.get_by_text("Add the Track").click()
+    on_screen(screen, "Add the Track").click()
     box(screen, "As Sonarr Sees It").fill("/tv")
-    screen.get_by_text("Download Again").click()  # its fields hidden: what they hold is not what Save sends
+    on_screen(screen, "Download Again").click()  # its fields hidden: what they hold is not what Save sends
     expect(screen.get_by_role("button", name="Save")).to_be_disabled()
 
 
