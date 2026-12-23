@@ -237,7 +237,11 @@ with tempfile.TemporaryDirectory(prefix='super-board-agy-') as temporary:
     card_file.write_text(json.dumps([card]), encoding='utf-8')
     pointer = (f"Read {brief.relative_to(root).as_posix()} and follow it exactly; it is your whole task. "
                "Return only the JSON the brief asks for, matching the schema.")
-    command = AGY + ['-p', pointer, '--output-format', 'json', '--json-schema', str(schema_path), '--print-timeout', timeout]
+    # agy 1.5.7+ defaults to --mode auto (macOS Seatbelt sandbox blocks ~/.config/gh and network
+    # inside Python subprocesses like super-board-github-read.py). accept-edits keeps permissions.deny
+    # and .agents/hooks.json guards active while allowing gh reads through the helper.
+    mode_args = [] if any(a == '--mode' or a.startswith('--mode=') for a in AGY) else ['--mode', 'accept-edits']
+    command = AGY + mode_args + ['-p', pointer, '--output-format', 'json', '--json-schema', str(schema_path), '--print-timeout', timeout]
     if model and model.strip():
         command += ['--model', model]
     if effort:

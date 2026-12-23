@@ -178,7 +178,8 @@ def grade(card):
             # agy takes the prompt as an argument and prints one JSON line; the grade is its structured_output.
             # Omit --effort when router_model already encodes an effort suffix (e.g. gemini-4-hydrogen-low).
             effort_args = [] if (router_model and re.search(r'-(low|medium|high|xhigh|max)$', router_model)) else ['--effort', 'low']
-            command = AGY + ['-p', prompt, '--output-format', 'json', '--json-schema', str(schema_path),
+            mode_args = [] if any(a == '--mode' or a.startswith('--mode=') for a in AGY) else ['--mode', 'accept-edits']
+            command = AGY + mode_args + ['-p', prompt, '--output-format', 'json', '--json-schema', str(schema_path),
                              '--print-timeout', '10m'] + effort_args + (['--model', router_model] if router_model else [])
         else:
             command = ['codex', 'exec', '-m', ROUTER_MODEL, '-C', str(root), '-c', 'approval_policy="never"',
