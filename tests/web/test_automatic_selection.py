@@ -50,6 +50,19 @@ def test_911_saved_listing_does_not_own_newer_season():
         ("DSNP", "original", {1: 2}, "en"),
         ("OTHER", "new", None, "en"),
     ]
+    # A title-less programmes source does not block a confident discovered listing on that service.
+    programmes_show = {"managed": True, "service": "iP", "programmes": True}
+    ip_discovered = {
+        "service": "iP",
+        "url": "https://www.bbc.co.uk/iplayer/episodes/brand",
+        "status": "found",
+        "match": "confident",
+    }
+    ip_joined = sources.series_sources(sources.selection_show(programmes_show, [ip_discovered]))
+    assert [(s["service"], s.get("title"), s.get("programmes")) for s in ip_joined] == [
+        ("iP", "", True),
+        ("iP", "https://www.bbc.co.uk/iplayer/episodes/brand", None),
+    ]
     assert saved == previous
 
 
