@@ -16,12 +16,11 @@ import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import {
   ServiceOfferList,
-  buildSignInHref,
+  buildServiceOfferItems,
   formatDiskPills,
   offerActionLabel,
-  offerTracks,
   type ServiceOfferActionKind,
-  type ServiceOfferItem,
+  type ServiceOfferInput,
 } from '../../ui/AvailabilityParts';
 import {
   Banner,
@@ -39,6 +38,7 @@ import {
   unseatFrom,
   when,
 } from '../../ui/index';
+import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 import { asAppState } from '../series/seriesHelpers';
 import {
   UNSEARCHED_FILE,
@@ -66,8 +66,6 @@ interface PendingMovieAction {
   readonly kind: ServiceOfferActionKind;
 }
 
-const AUTH_FAILURE_RE = /sign\s*in|auth|cookie|login|expired|credential/i;
-
 function formatCalendarDate(raw: string): string {
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
   const parsed = dateOnly
@@ -81,28 +79,6 @@ function formatCalendarDate(raw: string): string {
 
 function preferredReleaseDate(movie: MovieItem): string | null {
   return movie.digitalRelease || movie.physicalRelease || movie.inCinemas || null;
-}
-
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
 }
 
 function NoRadarrDetailView() {
@@ -183,13 +159,13 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     }
     if (!pendingAction) {
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       return undefined;
     }
     const returnFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openDialog(dialog);
+    openNativeDialog(dialog);
     seat();
     const onCancel = (event: Event) => {
       event.preventDefault();
@@ -199,7 +175,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     return () => {
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       if (returnFocus?.isConnected) {
         queueMicrotask(() => {
@@ -470,40 +446,9 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     : undefined;
 
   const returnHash = `#/movies/${String(movie.tmdbId)}`;
-
-  const authFailures = (search?.failures ?? []).filter(
-    (f) =>
-      Boolean(state?.authentication?.[f.service]?.needs_user_action) ||
-      AUTH_FAILURE_RE.test(f.reason),
-  );
-  const nonAuthFailures = (search?.failures ?? []).filter(
-    (f) =>
-      !state?.authentication?.[f.service]?.needs_user_action && !AUTH_FAILURE_RE.test(f.reason),
-  );
-
-  const seenOfferServices = new Set<string>();
-  const offerItems: ServiceOfferItem[] = [];
-
-  for (const [i, h] of (search?.matches ?? []).entries()) {
+  const movieOffers: ServiceOfferInput[] = (search?.matches ?? []).map((h, i) => {
     const tag = displayTag(h);
-    seenOfferServices.add(h.service);
-    const kind: ServiceOfferActionKind = !imported
-      ? 'download'
-      : isUpgradeHit(h)
-        ? 'upgrade'
-        : 'replace';
-    const needsSignIn = Boolean(state?.authentication?.[h.service]?.needs_user_action);
-    const qualityFact = h.quality
-      ? qualityName(h.quality)
-      : h.height
-        ? `${String(h.height)}p`
-        : '';
-    const tracks = offerTracks(h);
     const actionKey = `get-${String(i)}`;
-    const rowBusy = busyAction === actionKey;
-    const disabled =
-      busyAction !== null || movie.status === 'downloading' || Boolean(movie.waiting) || !h.ladder_fit || (imported && !movie.movieFileId) || !covered;
-
     const retryCheck = !h.ladder_fit && !!h.track_error && !h.track_error.startsWith('Outside quality ladder ');
     const extraContent = h.track_error ? null : h.decision ? (
       <DecisionView
@@ -520,51 +465,20 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
         {`Outside quality ladder ${search.ladder_name}`}
       </span>
     ) : null;
-
-    offerItems.push({
-      key: `${tag}-${String(i)}`,
-      tag: h.service,
-      displayTag: tag,
-      facts: [qualityFact, ...tracks.formats],
-      errorText: h.track_error ?? null,
-      extraContent: tracks.details ? <>{tracks.details}{extraContent}</> : extraContent,
-      needsSignIn,
-      signInHref: buildSignInHref(h.service, returnHash),
-      actionKind: kind,
-      actionDisabled: retryCheck ? busyAction !== null : disabled,
-      actionLabel: retryCheck ? 'Retry' : offerActionLabel(kind),
-      actionBusy: rowBusy,
-      actionAriaLabel: retryCheck
-        ? `Retry ${displayServiceName(tag, svc)}`
-        : `${offerActionLabel(kind)} from ${displayServiceName(tag, svc)}`,
-      onAction: retryCheck ? undefined : () => {
+    return {
+      key: `${tag}-${String(i)}`, tag: h.service, displayTag: tag, quality: h.quality, height: h.height,
+      tracks: h, errorText: h.track_error ?? null, extraContent, isUpgrade: isUpgradeHit(h),
+      disabled: !h.ladder_fit, busy: busyAction === actionKey, retry: retryCheck,
+      onAction: ({ kind }) => {
         setPendingAction({ key: actionKey, hit: h, kind, fileId: movie.movieFileId ?? null });
       },
-    });
-  }
-
-  for (const [idx, failure] of authFailures.entries()) {
-    if (seenOfferServices.has(failure.service)) {
-      continue;
-    }
-    seenOfferServices.add(failure.service);
-    offerItems.push({
-      key: `auth-${failure.service}-${String(idx)}`,
-      tag: failure.service,
-      facts: [failure.reason || 'Sign in to check availability'],
-      needsSignIn: true,
-      signInHref: buildSignInHref(failure.service, returnHash),
-    });
-  }
-
-  for (const failure of nonAuthFailures) {
-    if (seenOfferServices.has(failure.service)) continue;
-    seenOfferServices.add(failure.service);
-    offerItems.push({
-      key: failure.service, tag: failure.service, errorText: failure.reason || 'Check failed',
-      actionLabel: 'Retry', actionDisabled: busyAction !== null,
-    });
-  }
+    };
+  });
+  const offerItems = buildServiceOfferItems({
+    offers: movieOffers, failures: search?.failures, hasFile: imported, hasFileId: Boolean(movie.movieFileId),
+    actionsDisabled: busyAction !== null || movie.status === 'downloading' || Boolean(movie.waiting) || !covered,
+    retryDisabled: busyAction !== null, authentication: state?.authentication, returnHash, resolveServiceName: svc,
+  });
 
   const bestDate = preferredReleaseDate(movie);
   const subtitle = bestDate

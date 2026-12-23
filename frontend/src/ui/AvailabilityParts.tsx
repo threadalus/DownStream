@@ -1158,6 +1158,87 @@ export interface ServiceOfferItem {
   readonly onAction?: (() => void) | undefined;
 }
 
+const AUTH_FAILURE_RE = /sign\s*in|auth|cookie|login|expired|credential/i;
+
+export interface ServiceOfferActionContext {
+  readonly kind: ServiceOfferActionKind;
+  readonly displayTag: string;
+  readonly serviceName: string;
+  readonly qualityFact: string;
+}
+
+export interface ServiceOfferInput {
+  readonly key: string;
+  readonly tag: string;
+  readonly displayTag?: string | undefined;
+  readonly quality?: string | null | undefined;
+  readonly height?: number | null | undefined;
+  readonly extraFacts?: readonly (string | null | undefined)[] | undefined;
+  readonly tracks?: OfferTracks | null | undefined;
+  readonly extraContent?: ReactNode;
+  readonly errorText?: string | null | undefined;
+  readonly isUpgrade?: boolean | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly busy?: boolean | undefined;
+  readonly retry?: boolean | undefined;
+  readonly onAction?: ((context: ServiceOfferActionContext) => void) | undefined;
+}
+
+export interface BuildServiceOfferItemsOptions {
+  readonly offers: readonly ServiceOfferInput[];
+  readonly failures?: readonly { readonly service: string; readonly reason: string }[] | undefined;
+  readonly hasFile: boolean;
+  readonly hasFileId: boolean;
+  readonly actionsDisabled?: boolean | undefined;
+  readonly retryDisabled?: boolean | undefined;
+  readonly authentication?: Readonly<Record<string, { readonly needs_user_action?: boolean | null } | undefined>> | null | undefined;
+  readonly returnHash?: string | undefined;
+  readonly resolveServiceName?: ServiceNameResolver | undefined;
+  readonly onRetry?: (() => void) | undefined;
+}
+
+export function buildServiceOfferItems({
+  offers, failures = [], hasFile, hasFileId, actionsDisabled = false, retryDisabled = false,
+  authentication, returnHash, resolveServiceName = identityServiceName, onRetry,
+}: BuildServiceOfferItemsOptions): ServiceOfferItem[] {
+  const seen = new Set<string>();
+  const items: ServiceOfferItem[] = [];
+  const missingFileId = hasFile && !hasFileId;
+  for (const offer of offers) {
+    seen.add(offer.tag);
+    const displayTag = offer.displayTag || offer.tag;
+    const serviceName = displayServiceName(displayTag, resolveServiceName);
+    const kind: ServiceOfferActionKind = !hasFile ? 'download' : offer.isUpgrade ? 'upgrade' : 'replace';
+    const qualityFact = offer.quality ? qualityName(offer.quality) : offer.height ? `${String(offer.height)}p` : '';
+    const tracks = offer.tracks ? offerTracks(offer.tracks) : { formats: [], details: null };
+    const facts = [qualityFact, ...tracks.formats, ...(offer.extraFacts ?? [])].filter((f): f is string => Boolean(f));
+    const needsSignIn = Boolean(authentication?.[offer.tag]?.needs_user_action);
+    const retry = Boolean(offer.retry);
+    const actionLabel = retry ? 'Retry' : offerActionLabel(kind);
+    const extraContent = tracks.details && offer.extraContent ? <>{tracks.details}{offer.extraContent}</> : (tracks.details ?? offer.extraContent ?? null);
+    items.push({
+      key: offer.key, tag: offer.tag, displayTag, serviceName, facts, errorText: offer.errorText ?? null,
+      extraContent, needsSignIn, ...(needsSignIn || returnHash !== undefined ? { signInHref: buildSignInHref(offer.tag, returnHash) } : {}),
+      actionKind: kind, actionDisabled: retry ? retryDisabled : actionsDisabled || Boolean(offer.disabled) || missingFileId,
+      actionLabel, actionBusy: Boolean(offer.busy), actionAriaLabel: retry ? `Retry ${serviceName}` : `${actionLabel} from ${serviceName}`,
+      onAction: retry ? onRetry : offer.onAction ? () => { offer.onAction?.({ kind, displayTag, serviceName, qualityFact }); } : undefined,
+    });
+  }
+  const isAuth = (f: { readonly service: string; readonly reason: string }) =>
+    Boolean(authentication?.[f.service]?.needs_user_action) || AUTH_FAILURE_RE.test(f.reason);
+  for (const [idx, f] of failures.filter(isAuth).entries()) {
+    if (seen.has(f.service)) continue;
+    seen.add(f.service);
+    items.push({ key: `auth-${f.service}-${String(idx)}`, tag: f.service, facts: [f.reason || 'Sign in to check availability'], needsSignIn: true, signInHref: buildSignInHref(f.service, returnHash) });
+  }
+  for (const f of failures.filter((entry) => !isAuth(entry))) {
+    if (seen.has(f.service)) continue;
+    seen.add(f.service);
+    items.push({ key: f.service, tag: f.service, errorText: f.reason || 'Check failed', actionLabel: 'Retry', actionDisabled: retryDisabled, ...(onRetry ? { onAction: onRetry } : {}) });
+  }
+  return items;
+}
+
 export interface ServiceOfferRowProps {
   readonly onRetry?: (() => void) | undefined;
   readonly item: ServiceOfferItem;
