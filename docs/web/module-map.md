@@ -99,11 +99,20 @@ Hold a lock only to read or change the state that lock guards. Do blocking I/O, 
 | `downstream/web/web.py::_quality_stamp_lock` | Quality stamp keys |
 | `downstream/web/web.py::_DEFERRED_LOCK` | Deferred retry records |
 | `downstream/web/web.py::_unwritable_lock` | `downstream/web/web.py::_unwritable_cache` |
+| `downstream/web/web.py::_NEWS_LOCK` | News seen file (`downstream/web/web.py::NEWS_FILE`) |
+| `downstream/web/web.py::_LOOP_EXECUTORS_LOCK` | Per-loop executor registry (`downstream/web/web.py::_LOOP_EXECUTORS`) |
+| `downstream/web/web.py::_DEFAULT_APP_LOCK` | Default process app instance (`downstream/web/web.py::_DEFAULT_APP`) |
 | `downstream/web/sync.py::jobs_lock` | Queue membership on the coordinator |
 | `downstream/web/sync.py::capacity_lock` | Download capacity reservations |
 | `downstream/web/sync.py::authentication_lock` | Authentication observations and setups |
+| `downstream/web/sync.py::authentication_sessions_lock` | Per-session authentication lock table (`downstream/web/sync.py::authentication_session_locks`) |
+| `downstream/web/sync.py::_sonarr_series_lock` | Settings snapshot and Sonarr series cache |
+| `downstream/web/sync.py::work_claimed_lock` | Active download work folder claims (`downstream/web/sync.py::work_claimed`) |
+| `downstream/web/sync.py::title_matches_lock` | Cached title match results (`downstream/web/sync.py::title_matches`) |
 | `downstream/web/sync.py::sent_lock` | Sent notification records |
 | `downstream/web/sync.py::seen_lock` | Seen release records |
+| `downstream/web/sync.py::warned_lock` | Persisted warning records |
+| `downstream/web/sync.py::held_lock` | Held release bursts (`downstream/web/sync.py::held_bursts`) |
 | `downstream/web/sync.py::IMPORT_LOCK` | Sonarr imports of finished downloads |
 | `downstream/web/sync.py::PUBLISH_LOCKS_GUARD` | `downstream/web/sync.py::PUBLISH_LOCKS` |
 

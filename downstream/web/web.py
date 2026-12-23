@@ -1848,7 +1848,11 @@ async def saved_config(request):
             try:
                 backups = backups_info()
             except OSError as e:
-                backups = {"error": f"Can’t read the backups folder {coord.data_path('backups')}: {e.strerror or e}"}
+                backups = {
+                    "error": no_credentials(
+                        f"Can’t read the backups folder {coord.data_path('backups')}: {e.strerror or e}"
+                    )
+                }
             return _public_config_cached(coord), backups
 
     try:

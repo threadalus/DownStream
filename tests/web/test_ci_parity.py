@@ -227,6 +227,30 @@ def test_browser_worker_count_falls_back_to_two_when_sysconf_unavailable(monkeyp
         raise AttributeError("sysconf unavailable")
 
     monkeypatch.setattr(check_local.os, "sysconf", missing_sysconf, raising=False)
+    monkeypatch.setattr(check_local, "_cgroup_memory_limit_bytes", lambda: None)
+    assert check_local.browser_worker_count(env={}) == 2
+
+
+def test_browser_worker_count_respects_cgroup_v2_and_v1_limits(tmp_path, monkeypatch):
+    v2 = tmp_path / "memory.max"
+    v1 = tmp_path / "memory.limit_in_bytes"
+    monkeypatch.setattr(check_local, "CGROUP_V2_MEMORY_MAX", v2)
+    monkeypatch.setattr(check_local, "CGROUP_V1_MEMORY_LIMIT", v1)
+    monkeypatch.setattr(
+        check_local.os,
+        "sysconf",
+        lambda name: 4096 if name == "SC_PAGE_SIZE" else (32 * 1024**3) // 4096,
+        raising=False,
+    )
+
+    v2.write_text(f"{4 * 1024**3}\n")
+    assert check_local.browser_worker_count(env={}) == 1
+
+    v2.write_text("max\n")
+    v1.write_text(f"{4 * 1024**3}\n")
+    assert check_local.browser_worker_count(env={}) == 1
+
+    v1.write_text(f"{1 << 62}\n")
     assert check_local.browser_worker_count(env={}) == 2
 
 
@@ -251,40 +275,53 @@ def test_ensure_frontend_dist_auto_build_guards(request, tmp_path, monkeypatch):
     )
     runs = []
     monkeypatch.delenv("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD", raising=False)
+    monkeypatch.setattr(web_conftest, "_REPO_ROOT", tmp_path)
     monkeypatch.setattr(web_conftest.shutil, "which", lambda cmd: "/usr/bin/pnpm" if cmd == "pnpm" else None)
     monkeypatch.setattr(web_conftest.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)))
 
-    web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
+    web_conftest.pytest_configure(SimpleNamespace())
     assert runs == []
 
     (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
     (tmp_path / "frontend" / "package.json").write_text("{}\n")
     (tmp_path / "frontend" / "node_modules" / ".modules.yaml").write_text("storeDir: /tmp\n")
-    web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
+    web_conftest.pytest_configure(SimpleNamespace())
     assert runs == [(["/usr/bin/pnpm", "--dir", "frontend", "run", "build"], {"cwd": tmp_path, "check": True})]
 
     runs.clear()
-    web_conftest._ensure_frontend_dist(SimpleNamespace(workerinput={"workerid": "gw0"}), root=tmp_path)
+    web_conftest.pytest_configure(SimpleNamespace(workerinput={"workerid": "gw0"}))
     assert runs == []
 
     monkeypatch.setenv("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD", "1")
-    web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
+    web_conftest.pytest_configure(SimpleNamespace())
     assert runs == []
     monkeypatch.delenv("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD")
 
     monkeypatch.setattr(web_conftest.shutil, "which", lambda _cmd: None)
-    web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
+    web_conftest.pytest_configure(SimpleNamespace())
     assert runs == []
 
     monkeypatch.setattr(web_conftest.shutil, "which", lambda cmd: "/usr/bin/pnpm" if cmd == "pnpm" else None)
     (tmp_path / "downstream" / "web" / "dist").mkdir(parents=True)
     (tmp_path / "downstream" / "web" / "dist" / "index.html").write_text("<!doctype html>\n")
-    web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
+    web_conftest.pytest_configure(SimpleNamespace())
     assert runs == [(["/usr/bin/pnpm", "--dir", "frontend", "run", "build"], {"cwd": tmp_path, "check": True})]
 
     runs.clear()
-    (tmp_path / "downstream" / "web" / "dist" / "manifest.json").write_text("{}\n")
-    web_conftest._ensure_frontend_dist(SimpleNamespace(), root=tmp_path)
+
+    class PopulateDuringLock:
+        def __init__(self, _path: str) -> None:
+            pass
+
+        def __enter__(self):
+            (tmp_path / "downstream" / "web" / "dist" / "manifest.json").write_text("{}\n")
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(web_conftest, "FileLock", PopulateDuringLock)
+    web_conftest.pytest_configure(SimpleNamespace())
     assert runs == []
 
 

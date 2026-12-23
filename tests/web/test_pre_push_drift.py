@@ -87,6 +87,20 @@ def test_github_run_skips_the_missing_hook_warning(tmp_path, monkeypatch, capsys
     assert output.read_text() == "image=false\nwheel=false\n"
 
 
+def test_local_main_warns_when_hook_is_missing_and_still_lints(tmp_path, monkeypatch, capsys):
+    _, hook, _ = prepare_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["check_local.py"])
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"docs/guide.md"})
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    check_local.main()
+    err = capsys.readouterr().err
+    assert "No pre-push hook is installed" in err
+    assert INSTALL in err
+    assert not hook.exists()
+    assert calls == [("uv", "run", "python", "tools/ci/check_zero_residue.py")]
+
+
 def test_drifted_downstream_copy_warns_with_the_safe_refresh_command(tmp_path, monkeypatch, capsys):
     repo, hook, source = prepare_repo(tmp_path, monkeypatch, drifted_copy())
     before = hook.read_bytes()

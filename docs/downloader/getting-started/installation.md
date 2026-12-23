@@ -211,11 +211,11 @@ Run `downstream-dl env check` there.
     and use `uv tool uninstall downstream` to remove it.
 
 !!! note "Developer note"
-    Contributors will also want the development and test dependency groups. The
-    project defines `dev` (linters, type checkers) and `test` (pytest and
-    friends) groups in `pyproject.toml`. Install them with
-    `uv sync --group dev --group test` inside the clone. End users can ignore
-    these entirely.
+    `pyproject.toml` defines `dev` (linters, type checkers) and `test` (pytest
+    and friends) groups and includes both by default for contributors running
+    `uv sync` inside a clone. Use `uv sync --no-default-groups` for runtime
+    dependencies only. End users installing with `uv tool install` can ignore
+    these groups entirely.
 
 ## External tools on your PATH
 

@@ -252,15 +252,50 @@ def lint(changes: set[str]) -> None:
         run("uv", "run", "python", "tools/ci/check_zero_residue.py")
 
 
+CGROUP_V2_MEMORY_MAX = Path("/sys/fs/cgroup/memory.max")
+CGROUP_V1_MEMORY_LIMIT = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+_CGROUP_V1_UNLIMITED_THRESHOLD = 1 << 60
+
+
+def _cgroup_memory_limit_bytes() -> int | None:
+    for path, unlimited_threshold in (
+        (CGROUP_V2_MEMORY_MAX, None),
+        (CGROUP_V1_MEMORY_LIMIT, _CGROUP_V1_UNLIMITED_THRESHOLD),
+    ):
+        try:
+            raw = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not raw or raw == "max":
+            continue
+        try:
+            limit = int(raw)
+        except ValueError:
+            continue
+        if limit <= 0:
+            continue
+        if unlimited_threshold is not None and limit >= unlimited_threshold:
+            continue
+        return limit
+    return None
+
+
 def _total_memory_bytes() -> int | None:
+    host_mem: int | None = None
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
         phys_pages = os.sysconf("SC_PHYS_PAGES")
     except (AttributeError, OSError, ValueError):
-        return None
-    if page_size <= 0 or phys_pages <= 0:
-        return None
-    return page_size * phys_pages
+        pass
+    else:
+        if page_size > 0 and phys_pages > 0:
+            host_mem = page_size * phys_pages
+    cgroup_mem = _cgroup_memory_limit_bytes()
+    if host_mem is None:
+        return cgroup_mem
+    if cgroup_mem is None:
+        return host_mem
+    return min(host_mem, cgroup_mem)
 
 
 def browser_worker_count(mem_bytes: int | None = None, env: Mapping[str, str] | None = None) -> int:
