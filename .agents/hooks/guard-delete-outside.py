@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) guard: never delete files outside the project.
+"""PreToolUse(Bash) guard: never delete files outside the project, temp, or task scratch.
 
 Denies `rm`, `rmdir`, `unlink`, `find ... -delete` / `find ... -exec rm`, and `git clean`
 when a target resolves outside $CLAUDE_PROJECT_DIR, and always when it is `/` or the home
@@ -9,7 +9,10 @@ cannot be known before it runs (a `$(...)`, or a variable assigned earlier in th
 command) is allowed: the guard catches the literal mistakes, not every possible one.
 
 Temp roots stay deletable inside (not the roots themselves): /tmp, /private/tmp,
-/var/folders and $TMPDIR. `git clean` is denied only when it would run in a directory
+/var/folders and $TMPDIR. Canonical agent task scratch stays deletable for entries
+strictly inside a tool bucket (`$HOME/Metisary/Enviroment/scratch/<tool>/<entry>`, or
+`$AGENT_SCRATCH_ROOT/<tool>/<entry>` when set). The scratch root and each `<tool>`
+bucket stay blocked. `git clean` is denied only when it would run in a directory
 outside the project.
 
 Its own errors never block a tool call: anything unexpected exits 0 with no output.
@@ -21,6 +24,7 @@ import sys
 
 RM_CMDS = {"rm", "rmdir", "unlink", "trash"}
 TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+SCRATCH_HOME_PARTS = ("Metisary", "Enviroment", "scratch")
 
 
 def segments(command):
@@ -93,6 +97,70 @@ def under(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def scratch_roots(env):
+    """Canonical task-scratch roots: $HOME/.../scratch, plus AGENT_SCRATCH_ROOT when set."""
+    roots = []
+    home = env.get("HOME")
+    if home:
+        roots.append(os.path.normpath(os.path.join(home, *SCRATCH_HOME_PARTS)))
+    extra = env.get("AGENT_SCRATCH_ROOT")
+    if extra:
+        extra = os.path.normpath(extra)
+        if extra not in roots:
+            roots.append(extra)
+    return roots
+
+
+def _root_forms(root):
+    return {os.path.normpath(root), os.path.realpath(root)}
+
+
+def _rel_under(path, root):
+    """Path parts under root, () when path is root, or None when path is outside root."""
+    for candidate in _root_forms(root):
+        if path == candidate:
+            return ()
+        if under(path, candidate):
+            rel = os.path.relpath(path, candidate)
+            parts = tuple(part for part in rel.split(os.sep) if part not in ("", "."))
+            if parts and parts[0] != "..":
+                return parts
+    return None
+
+
+def _path_forms(path):
+    norm = os.path.normpath(path)
+    parent = os.path.dirname(norm) or os.sep
+    return {
+        path,
+        norm,
+        os.path.realpath(norm),
+        os.path.join(os.path.realpath(parent), os.path.basename(norm)),
+    }
+
+
+def scratch_status(path, env):
+    """'allow' for a task-scratch entry, 'deny' for the scratch/tool roots or an escape, else None."""
+    forms = _path_forms(path)
+    resolved = os.path.realpath(os.path.normpath(path))
+    saw_scratch = False
+    for form in forms:
+        for root in scratch_roots(env):
+            parts = _rel_under(form, root)
+            if parts is None:
+                continue
+            saw_scratch = True
+            if len(parts) < 2:
+                return "deny"
+    if not saw_scratch:
+        return None
+    for root in scratch_roots(env):
+        parts = _rel_under(resolved, root)
+        if parts is not None and len(parts) >= 2:
+            return "allow"
+    return "deny"
+
+
 def verdict(path, project, env):
     """None when the deletion target is fine, else why it is not."""
     home = os.path.normpath(env.get("HOME", "")) if env.get("HOME") else None
@@ -102,6 +170,11 @@ def verdict(path, project, env):
     roots = {project, os.path.realpath(project)}
     if any(under(p, r) for p in forms for r in roots):
         return None
+    scratch = scratch_status(path, env)
+    if scratch == "allow":
+        return None
+    if scratch == "deny":
+        return "is a task scratch root, tool bucket, or a path that escapes task scratch"
     temps = TEMP_ROOTS + ([os.path.normpath(env["TMPDIR"])] if env.get("TMPDIR") else [])
     if any(under(p, t) and p.rstrip(os.sep) != t.rstrip(os.sep) for p in forms for t in temps):
         return None
@@ -176,8 +249,10 @@ def check(command, cwd, project, env):
         if why:
             return (
                 'Blocked: %s target "%s" resolves to %s, which %s.\n'
-                "Deleting outside the project is never part of a task here. Delete inside the repo "
-                "(or a temp dir under /tmp or $TMPDIR), or ask the user to run it themselves."
+                "Deleting outside the project is never part of a task here. Delete inside the repo, "
+                "a temp dir under /tmp or $TMPDIR, or a canonical task scratch entry under "
+                "~/Metisary/Enviroment/scratch/<tool>/ (or $AGENT_SCRATCH_ROOT/<tool>/), "
+                "or ask the user to run it themselves."
                 % (cmd, raw, resolved, why)
             )
     return None
