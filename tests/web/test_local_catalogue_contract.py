@@ -320,6 +320,15 @@ async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radar
         assert cached_resp.status == 200, await cached_resp.text()
         assert upstream_calls == []
 
+        # Even if a background refresh holds the TV shelf lock before `current` is published,
+        # series_availability should still read the saved SQLite snapshot instead of calling Sonarr.
+        tv_shelf = app[web.catalogue.SHELVES]["tv"]
+        tv_shelf.current = None
+        async with tv_shelf.lock:
+            locked_resp = await client.get("/api/series/900001/availability")
+            assert locked_resp.status == 200, await locked_resp.text()
+            assert upstream_calls == []
+
 
 async def test_contract_catches_live_sonarr_regression_on_warm_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

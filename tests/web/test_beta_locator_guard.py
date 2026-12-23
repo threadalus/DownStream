@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BETA_DIR = ROOT / "tests" / "web" / "beta"
 PAGE_PARAM_NAMES = frozenset({"page", "screen"})
-PAGE_FACTORY_CALLS = frozenset({"new_page", "open_page"})
+BASE_PAGE_FACTORY_CALLS = frozenset({"new_page", "open_page"})
 
 
 def _is_page_annotation(annotation: ast.expr | None) -> bool:
@@ -32,16 +32,16 @@ def _is_page_annotation(annotation: ast.expr | None) -> bool:
     return False
 
 
-def _is_page_expr(expr: ast.expr | None, page_vars: set[str]) -> bool:
+def _is_page_expr(expr: ast.expr | None, page_vars: set[str], page_factories: frozenset[str]) -> bool:
     if expr is None:
         return False
     if isinstance(expr, ast.Name):
         return expr.id in page_vars
     if isinstance(expr, ast.Call):
         fn = expr.func
-        if isinstance(fn, ast.Name) and fn.id in PAGE_FACTORY_CALLS:
+        if isinstance(fn, ast.Name) and fn.id in page_factories:
             return True
-        if isinstance(fn, ast.Attribute) and fn.attr in PAGE_FACTORY_CALLS:
+        if isinstance(fn, ast.Attribute) and fn.attr in page_factories:
             return True
     return False
 
@@ -54,7 +54,41 @@ def _assigned_names(target: ast.expr) -> set[str]:
         for elt in target.elts:
             names.update(_assigned_names(elt))
         return names
+    if isinstance(target, ast.Starred):
+        return _assigned_names(target.value)
     return set()
+
+
+def _apply_assignment(
+    target: ast.expr,
+    value: ast.expr,
+    current: set[str],
+    page_factories: frozenset[str],
+) -> None:
+    if isinstance(target, ast.Name):
+        if _is_page_expr(value, current, page_factories):
+            current.add(target.id)
+        else:
+            current.discard(target.id)
+        return
+    if (
+        isinstance(target, ast.Tuple | ast.List)
+        and isinstance(value, ast.Tuple | ast.List)
+        and len(target.elts) == len(value.elts)
+        and not any(isinstance(elt, ast.Starred) for elt in target.elts)
+    ):
+        # Evaluate RHS against pre-assignment bindings so swaps like `a, b = b, a` stay accurate.
+        before = set(current)
+        for sub_target, sub_value in zip(target.elts, value.elts):
+            if isinstance(sub_target, ast.Name):
+                if _is_page_expr(sub_value, before, page_factories):
+                    current.add(sub_target.id)
+                else:
+                    current.discard(sub_target.id)
+            else:
+                _apply_assignment(sub_target, sub_value, current, page_factories)
+        return
+    current.difference_update(_assigned_names(target))
 
 
 def _check_expr(expr: ast.AST, page_vars: set[str], rel: str, violations: list[str]) -> None:
@@ -90,36 +124,56 @@ def _initial_page_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef, inherited: se
     return page_vars
 
 
-def _scan_statements(stmts: list[ast.stmt], page_vars: set[str], rel: str, violations: list[str]) -> set[str]:
+def _returns_or_yields_page(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if _is_page_annotation(fn.returns):
+        return True
+    page_params = _initial_page_vars(fn, set())
+    if not page_params:
+        return False
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Return | ast.Yield) and isinstance(node.value, ast.Name):
+            if node.value.id in page_params:
+                return True
+    return False
+
+
+def _collect_page_factories(tree: ast.AST) -> frozenset[str]:
+    factories = set(BASE_PAGE_FACTORY_CALLS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and _returns_or_yields_page(node):
+            factories.add(node.name)
+    return frozenset(factories)
+
+
+def _scan_statements(
+    stmts: list[ast.stmt],
+    page_vars: set[str],
+    rel: str,
+    violations: list[str],
+    page_factories: frozenset[str],
+) -> set[str]:
     current = set(page_vars)
     for stmt in stmts:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             for dec in stmt.decorator_list:
                 _check_expr(dec, current, rel, violations)
-            _scan_statements(stmt.body, _initial_page_vars(stmt, current), rel, violations)
+            _scan_statements(stmt.body, _initial_page_vars(stmt, current), rel, violations, page_factories)
             continue
         if isinstance(stmt, ast.ClassDef):
             for dec in stmt.decorator_list:
                 _check_expr(dec, current, rel, violations)
-            _scan_statements(stmt.body, set(), rel, violations)
+            _scan_statements(stmt.body, set(), rel, violations, page_factories)
             continue
         if isinstance(stmt, ast.Assign):
             _check_expr(stmt.value, current, rel, violations)
-            is_page = _is_page_expr(stmt.value, current)
             for target in stmt.targets:
-                if isinstance(target, ast.Name):
-                    if is_page:
-                        current.add(target.id)
-                    else:
-                        current.discard(target.id)
-                else:
-                    current.difference_update(_assigned_names(target))
+                _apply_assignment(target, stmt.value, current, page_factories)
             continue
         if isinstance(stmt, ast.AnnAssign):
             if stmt.value is not None:
                 _check_expr(stmt.value, current, rel, violations)
             if isinstance(stmt.target, ast.Name):
-                if _is_page_annotation(stmt.annotation) or _is_page_expr(stmt.value, current):
+                if _is_page_annotation(stmt.annotation) or _is_page_expr(stmt.value, current, page_factories):
                     current.add(stmt.target.id)
                 else:
                     current.discard(stmt.target.id)
@@ -130,39 +184,40 @@ def _scan_statements(stmts: list[ast.stmt], page_vars: set[str], rel: str, viola
                 _check_expr(item.context_expr, inner, rel, violations)
                 if item.optional_vars is not None:
                     if isinstance(item.optional_vars, ast.Name) and (
-                        item.optional_vars.id in PAGE_PARAM_NAMES or _is_page_expr(item.context_expr, inner)
+                        item.optional_vars.id in PAGE_PARAM_NAMES
+                        or _is_page_expr(item.context_expr, inner, page_factories)
                     ):
                         inner.add(item.optional_vars.id)
                     else:
                         inner.difference_update(_assigned_names(item.optional_vars))
-            _scan_statements(stmt.body, inner, rel, violations)
+            _scan_statements(stmt.body, inner, rel, violations, page_factories)
             continue
         if isinstance(stmt, ast.If):
             _check_expr(stmt.test, current, rel, violations)
-            _scan_statements(stmt.body, set(current), rel, violations)
-            _scan_statements(stmt.orelse, set(current), rel, violations)
+            _scan_statements(stmt.body, set(current), rel, violations, page_factories)
+            _scan_statements(stmt.orelse, set(current), rel, violations, page_factories)
             continue
         if isinstance(stmt, ast.For | ast.AsyncFor):
             _check_expr(stmt.iter, current, rel, violations)
             loop_vars = set(current)
             loop_vars.difference_update(_assigned_names(stmt.target))
-            _scan_statements(stmt.body, loop_vars, rel, violations)
-            _scan_statements(stmt.orelse, set(current), rel, violations)
+            _scan_statements(stmt.body, loop_vars, rel, violations, page_factories)
+            _scan_statements(stmt.orelse, set(current), rel, violations, page_factories)
             continue
         if isinstance(stmt, ast.While):
             _check_expr(stmt.test, current, rel, violations)
-            _scan_statements(stmt.body, set(current), rel, violations)
-            _scan_statements(stmt.orelse, set(current), rel, violations)
+            _scan_statements(stmt.body, set(current), rel, violations, page_factories)
+            _scan_statements(stmt.orelse, set(current), rel, violations, page_factories)
             continue
         if isinstance(stmt, ast.Try):
-            _scan_statements(stmt.body, set(current), rel, violations)
+            _scan_statements(stmt.body, set(current), rel, violations, page_factories)
             for handler in stmt.handlers:
                 handler_vars = set(current)
                 if handler.name:
                     handler_vars.discard(handler.name)
-                _scan_statements(handler.body, handler_vars, rel, violations)
-            _scan_statements(stmt.orelse, set(current), rel, violations)
-            _scan_statements(stmt.finalbody, set(current), rel, violations)
+                _scan_statements(handler.body, handler_vars, rel, violations, page_factories)
+            _scan_statements(stmt.orelse, set(current), rel, violations, page_factories)
+            _scan_statements(stmt.finalbody, set(current), rel, violations, page_factories)
             continue
         _check_expr(stmt, current, rel, violations)
     return current
@@ -171,7 +226,8 @@ def _scan_statements(stmts: list[ast.stmt], page_vars: set[str], rel: str, viola
 def find_unscoped_page_get_by_text(source: str, rel: str = "<snippet>") -> list[str]:
     tree = ast.parse(source, filename=rel)
     violations: list[str] = []
-    _scan_statements(tree.body, set(), rel, violations)
+    page_factories = _collect_page_factories(tree)
+    _scan_statements(tree.body, set(), rel, violations, page_factories)
     return violations
 
 
@@ -204,21 +260,27 @@ def test_downloads_error(page):
     assert "on_screen(page, ...)" in hits_896[0]
 
 
-def test_guard_catches_aliased_typed_and_context_manager_pages() -> None:
+def test_guard_catches_aliased_typed_unpacked_and_helper_pages() -> None:
     snippet = """
+def wide(page: Page) -> Page:
+    return page
+
 def helper(browser_tab: Page, open_page):
-    alias = browser_tab
+    alias, _label = browser_tab, "desktop"
     alias.get_by_text("Saved")
+    resized = wide(browser_tab)
+    resized.get_by_text("Wide")
     with open_page("desktop") as tab:
         tab.get_by_text("Caught Up").wait_for()
     with catch_up("desktop") as page:
         page.get_by_text("Caught Up").wait_for()
 """
     hits = find_unscoped_page_get_by_text(snippet, "test_beta_example.py")
-    assert len(hits) == 3
+    assert len(hits) == 4
     assert "on_screen(alias, ...)" in hits[0]
-    assert "on_screen(tab, ...)" in hits[1]
-    assert "on_screen(page, ...)" in hits[2]
+    assert "on_screen(resized, ...)" in hits[1]
+    assert "on_screen(tab, ...)" in hits[2]
+    assert "on_screen(page, ...)" in hits[3]
 
 
 def test_guard_allows_on_screen_scoped_locators_and_live_region() -> None:

@@ -53,7 +53,7 @@ Each PR runs every Python unit test and the browser tests for the screens it cha
 | --- | --- |
 | Warm browsing `GET` routes read the local catalogue, never live Sonarr/Radarr (ADR 0004) | `tests/web/test_local_catalogue_contract.py` |
 | Beta browser tests scope text locators via `on_screen(...)`, never raw `page.get_by_text` | `tests/web/test_beta_locator_guard.py` |
-| Never hold a shared lock across `await` or blocking HTTP/subprocess calls | `tests/web/test_lock_hygiene_guard.py` |
+| Never hold a synchronous lock across `await`, or any shared lock across blocking HTTP/subprocess calls | `tests/web/test_lock_hygiene_guard.py` |
 | Redact secrets, tokens, and tracebacks from HTTP errors and logs | `tests/web/test_error_redaction_guard.py` |
 | Keep `docs/web/module-map.md` landmarks aligned with `downstream/web/web.py` and `downstream/web/sync.py` | `tests/web/test_module_map.py` |
 | Follow service adapter conventions and keep repo doc paths valid | `tests/services/test_adapter_conventions.py`, `tests/services/test_session_lock_wiring.py` |
