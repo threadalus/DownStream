@@ -35,7 +35,6 @@ import shutil
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -725,18 +724,6 @@ def search_service(
         return judged_matches
 
 
-def _bounded_search(
-    service: str, entry: dict, movie: dict, config: dict, ladder: dict | None, coord, deadline: float
-) -> list[MovieCandidate]:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0 or not search_slots.acquire(timeout=remaining):
-        raise TimeoutError(f"No answer within {SEARCH_TIMEOUT} s")
-    try:
-        return search_service(service, entry, movie, config, ladder, coord, deadline=deadline)
-    finally:
-        search_slots.release()
-
-
 def search_services(
     services: list[str], entry: dict, movie: dict, config: dict, ladder: dict | None, coord
 ) -> tuple[list[MovieCandidate], list[ServiceSearchFailure]]:
@@ -744,24 +731,20 @@ def search_services(
     or never answers is told, and takes nothing from the others."""
     if not services:
         return [], []
-    matches, failures = [], []
     deadline = time.monotonic() + SEARCH_TIMEOUT
-    pool = ThreadPoolExecutor(max_workers=min(SEARCHES_AT_ONCE, len(services)), thread_name_prefix="movie-search")
-    try:
-        asked = {
-            pool.submit(_bounded_search, tag, entry, movie, config, ladder, coord, deadline): tag for tag in services
-        }
-        done, _ = wait(asked, timeout=max(0.0, deadline - time.monotonic()))
-    finally:
-        pool.shutdown(wait=False)
-    for future, tag in asked.items():
-        if future not in done:
-            failures.append(ServiceSearchFailure(tag, f"No answer within {SEARCH_TIMEOUT} s"))
-        elif error := future.exception():
-            failures.append(ServiceSearchFailure(tag, no_credentials(error) or type(error).__name__))
-        else:
-            matches.extend(future.result())
-    return matches, failures
+    groups, failures = eligibility.bounded_service_fanout(
+        services,
+        lambda tag: search_service(tag, entry, movie, config, ladder, coord, deadline=deadline),
+        deadline=deadline,
+        max_workers=SEARCHES_AT_ONCE,
+        slots=search_slots,
+        timeout_label=f"No answer within {SEARCH_TIMEOUT} s",
+        thread_name_prefix="movie-search",
+    )
+    return (
+        [match for group in groups for match in group],
+        [ServiceSearchFailure(failure.service, failure.reason) for failure in failures],
+    )
 
 
 def service_priority_map(config: Mapping) -> dict[str, int]:

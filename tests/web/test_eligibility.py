@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
 from downstream.web import eligibility
@@ -235,3 +238,37 @@ def test_configured_media_services_preserves_tv_and_movie_selection_flags(tmp_pa
 def test_configured_media_services_requires_a_service_source():
     with pytest.raises(ValueError, match="all_services, shared, or coord"):
         eligibility.configured_media_services()
+
+
+def test_bounded_service_fanout_contract_empty_order_cancellation_and_redaction():
+    assert eligibility.bounded_service_fanout([], lambda s: s) == ([], [])
+
+    release, started = threading.Event(), []
+    try:
+        q_ok, q_fail = eligibility.bounded_service_fanout(
+            ["SLOW", "QUEUED"],
+            lambda t: started.append(t) or (release.wait(5.0) if t == "SLOW" else t),
+            deadline=time.monotonic() + 0.1,
+            max_workers=1,
+            timeout_label="No answer within 0.1 s",
+        )
+    finally:
+        release.set()
+    assert q_ok == [] and started == ["SLOW"]
+    assert [(f.service, f.reason) for f in q_fail] == [
+        ("SLOW", "No answer within 0.1 s"),
+        ("QUEUED", "No answer within 0.1 s"),
+    ]
+
+    ok, fail = eligibility.bounded_service_fanout(
+        [{"tag": "AA"}, {"tag": "BAD"}, {"tag": "CC"}],
+        lambda i: (
+            (_ for _ in ()).throw(RuntimeError("Fail https://u:pw@host/?token=secret"))
+            if i["tag"] == "BAD"
+            else f"ok:{i['tag']}"
+        ),
+        deadline=time.monotonic() + 5.0,
+        max_workers=3,
+    )
+    assert ok == ["ok:AA", "ok:CC"] and len(fail) == 1 and fail[0].service == "BAD"
+    assert "pw" not in fail[0].reason and "secret" not in fail[0].reason
