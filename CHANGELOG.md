@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-24
+
+### Fixed
+
+- Served series availability lookups from the warm local TV catalogue cache before falling back to a live Sonarr request. (#911)
+
 ## [2.5.1] - 2026-12-23
 
 ### Changed
