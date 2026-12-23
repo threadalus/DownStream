@@ -44,10 +44,11 @@ def test_911_saved_listing_does_not_own_newer_season():
     old, new = sorted(rows, key=lambda r: r["service"])
     assert "10" not in old["seasons"]
     assert new["seasons"]["10"]["access"] == {"S10E01": "eligible", "S10E03": "payment_required"}
-    joined = sources.series_sources(sources.selection_show(saved, rows))
-    assert [(s["service"], s.get("season_map"), s["audio_accept"]) for s in joined] == [
-        ("DSNP", {1: 2}, "en"),
-        ("OTHER", None, "en"),
+    stale_dsnp = {"service": "DSNP", "url": "other-dsnp", "status": "found", "match": "confident"}
+    joined = sources.series_sources(sources.selection_show(saved, [*rows, stale_dsnp]))
+    assert [(s["service"], s["title"], s.get("season_map"), s["audio_accept"]) for s in joined] == [
+        ("DSNP", "original", {1: 2}, "en"),
+        ("OTHER", "new", None, "en"),
     ]
     assert saved == previous
 
