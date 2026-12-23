@@ -3,11 +3,12 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   ServiceOfferList,
+  buildServiceOfferItems,
   offerDisplayService,
-  offerTracks,
   qualityName,
   upgradeOffer,
   type ServiceOfferActionKind,
+  type ServiceOfferInput,
 } from '../../ui/AvailabilityParts';
 import {
   displayServiceName,
@@ -110,19 +111,11 @@ export function EpisodeOffers({
   const offers = report?.offers ?? [];
   const winner = offers[0];
   const target = episode.hasFile && upgradeOffer(upgrade, offers);
-  const items = offers.map((offer) => {
+  const episodeOffers: ServiceOfferInput[] = offers.map((offer) => {
     const tag = offer.service;
     const displayTag = offerDisplayService(offer);
     const listingId = offer.listing_id;
-    const serviceName = displayServiceName(offer, svc);
-    const targetQuality = qualityName(offer.video);
-    const tracks = offerTracks(offer);
     const isUpgrade = target === offer;
-    const kind: ServiceOfferActionKind = !episode.hasFile
-      ? 'download'
-      : isUpgrade
-        ? 'upgrade'
-        : 'replace';
     const actionBusy = Boolean(
       busyTag &&
         (busyTag === listingId ||
@@ -133,13 +126,12 @@ export function EpisodeOffers({
       key: listingId,
       tag,
       displayTag,
-      serviceName,
-      facts: [targetQuality, ...tracks.formats, offer.code],
-      extraContent: tracks.details,
-      actionKind: kind,
-      actionDisabled: Boolean(disabled || busyTag || (episode.hasFile && !episode.episodeFileId)),
-      actionBusy,
-      onAction: () => {
+      quality: offer.video,
+      extraFacts: [offer.code],
+      tracks: offer,
+      isUpgrade,
+      busy: actionBusy,
+      onAction: ({ kind, serviceName, qualityFact }) => {
         onSelect({
           fileId: episode.episodeFileId ?? null,
           audio: offer.audio ?? [],
@@ -147,12 +139,19 @@ export function EpisodeOffers({
           tag,
           serviceName,
           kind,
-          targetQuality,
+          targetQuality: qualityFact,
           listingId,
           upgrade: isUpgrade ? upgrade : null,
         });
       },
     };
+  });
+  const items = buildServiceOfferItems({
+    offers: episodeOffers,
+    hasFile: episode.hasFile,
+    hasFileId: Boolean(episode.episodeFileId),
+    actionsDisabled: Boolean(disabled || busyTag),
+    resolveServiceName: svc,
   });
   return (
     <>

@@ -21,6 +21,7 @@ import {
 import { queryKeys } from '../../query/index';
 import {
   ServiceOfferList,
+  buildServiceOfferItems,
   buildSignInHref,
   formatDiskPills,
   formatOfferTracks,
@@ -209,6 +210,45 @@ describe('ServiceOfferList and formatDiskPills', () => {
       signInBtn?.click();
     });
     expect(window.location.hash).toBe('#/services?signin=NF&return=%23%2Fmovies%2F550');
+  });
+});
+
+describe('buildServiceOfferItems', () => {
+  const resolve = (t: string) => ({ ATVP: 'Apple TV+', ITUNES: 'iTunes', NF: 'Netflix', AMZN: 'Prime Video', STAN: 'Stan' })[t] ?? t;
+  it('maps kinds, facts, tracks, failure splits, disabled/busy state, and callbacks', () => {
+    const onSelect = vi.fn();
+    const onRetry = vi.fn();
+    const items = buildServiceOfferItems({
+      offers: [
+        { key: 'atvp-0', tag: 'ATVP', displayTag: 'ITUNES', quality: '2160p DV', extraFacts: ['S01E01'], tracks: { audio: ['en'], subtitles: ['en'], audio_formats: [{ language: 'en', format: 'ATMOS' }] }, extraContent: <span>Rec</span>, isUpgrade: true, busy: true, onAction: onSelect },
+        { key: 'amzn-1', tag: 'AMZN', height: 1080, isUpgrade: false, onAction: onSelect },
+        { key: 'stan-2', tag: 'STAN', height: 720, errorText: 'Track check timed out', disabled: true, retry: true, onAction: onSelect },
+      ],
+      failures: [
+        { service: 'ATVP', reason: 'Duplicate' }, { service: 'NF', reason: 'Cookies expired' },
+        { service: 'BINGE', reason: 'Rate limited' }, { service: 'DISNEY', reason: 'Gateway timeout' }, { service: 'DISNEY', reason: 'Second' },
+      ],
+      hasFile: true, hasFileId: true, retryDisabled: false, authentication: { BINGE: { needs_user_action: true } }, returnHash: '#/movies/550', resolveServiceName: resolve, onRetry,
+    });
+    expect(items.map((i) => [i.key, i.actionKind, i.actionLabel, i.actionAriaLabel])).toEqual([
+      ['atvp-0', 'upgrade', 'Upgrade', 'Upgrade from iTunes'], ['amzn-1', 'replace', 'Replace', 'Replace from Prime Video'],
+      ['stan-2', 'replace', 'Retry', 'Retry Stan'], ['auth-NF-0', undefined, undefined, undefined],
+      ['auth-BINGE-1', undefined, undefined, undefined], ['DISNEY', undefined, 'Retry', undefined],
+    ]);
+    expect(items[0]).toMatchObject({ facts: ['2160p Dolby Vision', 'Atmos', 'S01E01'], actionBusy: true });
+    expect(items[0]?.extraContent).not.toBeNull();
+    expect(items[1]?.facts).toEqual(['1080p']);
+    expect(items[2]).toMatchObject({ errorText: 'Track check timed out', actionDisabled: false });
+    expect(items[3]).toMatchObject({ needsSignIn: true, facts: ['Cookies expired'], signInHref: '#/services?signin=NF&return=%23%2Fmovies%2F550' });
+    expect(items[4]).toMatchObject({ needsSignIn: true, facts: ['Rate limited'] });
+    expect(items[5]).toMatchObject({ errorText: 'Gateway timeout', actionLabel: 'Retry', actionDisabled: false });
+    items[0]?.onAction?.();
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'upgrade', displayTag: 'ITUNES', serviceName: 'iTunes', qualityFact: '2160p Dolby Vision' });
+    items[2]?.onAction?.();
+    items[5]?.onAction?.();
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    expect(buildServiceOfferItems({ offers: [{ key: 'a', tag: 'AMZN', height: 1080 }], hasFile: true, hasFileId: false, resolveServiceName: resolve })[0]).toMatchObject({ actionKind: 'replace', actionDisabled: true });
+    expect(buildServiceOfferItems({ offers: [{ key: 'a', tag: 'AMZN', height: 1080, isUpgrade: true }], hasFile: false, hasFileId: false, resolveServiceName: resolve })[0]).toMatchObject({ actionKind: 'download', actionLabel: 'Download', actionDisabled: false });
   });
 });
 
@@ -587,6 +627,28 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
           (r.body as Record<string, unknown>)['replace'] === true,
       ),
     ).toBe(true);
+  });
+
+  it('splits movie detail auth vs non-auth failures and retries failed checks', async () => {
+    const runtime = makeRuntime(makeState({ authentication: { NF: { needs_user_action: true } } }));
+    const payload = {
+      radarr: true, ended: 0,
+      movies: [{ id: 5, tmdbId: 550, movieFileId: null, title: 'Dune: Part Two', year: 2024, status: 'missing', search: {
+        searched: ['ATVP', 'NF', 'AMZN'], searched_at: 1_700_000_000,
+        matches: [{ service: 'ATVP', title: 'Dune: Part Two', height: 2160, ladder_fit: false, track_error: 'Track check failed' }],
+        failures: [{ service: 'NF', reason: 'Session expired' }, { service: 'AMZN', reason: 'Gateway timeout' }],
+      } }],
+    };
+    const requests: string[] = [];
+    vi.spyOn(runtime.http, 'request').mockImplementation((url, opts) => {
+      requests.push(`${opts?.method ?? 'GET'} ${url}`);
+      return Promise.resolve(url === '/api/movies' ? payload : url === '/api/movies/550/search' ? { matches: [] } : url.includes('/runs') || url.includes('/jobs') ? [] : {});
+    });
+    await mountInRouter(runtime, '/movies/550', () => <MovieDetailScreen tmdb="550" />);
+    expect(appEl.querySelector('[data-signin="NF"]')?.textContent).toBe('Sign in');
+    expect(appEl.querySelector<HTMLButtonElement>('[data-offer-action="ATVP"]')?.getAttribute('aria-label')).toBe('Retry Apple TV+');
+    await act(async () => { appEl.querySelector<HTMLButtonElement>('[data-offer-action="AMZN"]')?.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(requests).toContain('POST /api/movies/550/search');
   });
 
   async function returnToSeries(fromGlobalSearch?: GlobalSearchReturnState) {
@@ -2210,6 +2272,26 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     expect(itunesBtn?.getAttribute('aria-busy')).toBeNull();
     expect(itunesBtn?.textContent).toBe('Download');
     expect(appEl.textContent).toContain('iTunes · Payment required');
+  });
+
+  it('labels EpisodeOffers upgrade vs replace, passes episodeFileId, and disables without file id', async () => {
+    const runtime = makeRuntime(makeState({ service_names: { ATVP: 'Apple TV+', AMZN: 'Prime Video' } }));
+    vi.spyOn(runtime.http, 'request').mockResolvedValue({ episode: { state: 'Available', failures: [], offers: [
+      { service: 'ATVP', listing_id: 'a1', code: 'S01E01', video: '2160p DV', audio: ['en'], subtitles: ['en'], audio_formats: [{ language: 'en', format: 'ATMOS' }] },
+      { service: 'AMZN', listing_id: 'p1', code: 'S01E01', video: '1080p' },
+    ] } });
+    const onSelect = vi.fn();
+    const upgrade = { listing_id: 'a1', service: 'ATVP', episodeId: 1 };
+    const ep = { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: true, episodeFileId: 77, monitored: true };
+    mount(<AppRuntimeProvider runtime={runtime}><EpisodeOffers tvdb={900001} episode={ep} upgrade={upgrade} variant="list" onSelect={onSelect} /></AppRuntimeProvider>);
+    await act(async () => { await Promise.resolve(); });
+    expect(appEl.querySelector<HTMLButtonElement>('[data-offer-action="ATVP"]')?.textContent).toBe('Upgrade');
+    expect(appEl.querySelector<HTMLButtonElement>('[data-offer-action="AMZN"]')?.textContent).toBe('Replace');
+    expect(appEl.textContent).toContain('Audio & subtitles');
+    act(() => { appEl.querySelector<HTMLButtonElement>('[data-offer-action="ATVP"]')?.click(); });
+    expect(onSelect).toHaveBeenCalledWith({ fileId: 77, audio: ['en'], subtitles: ['en'], tag: 'ATVP', serviceName: 'Apple TV+', kind: 'upgrade', targetQuality: '2160p Dolby Vision', listingId: 'a1', upgrade });
+    act(() => { root?.render(<AppRuntimeProvider runtime={runtime}><EpisodeOffers tvdb={900001} episode={{ ...ep, episodeFileId: null }} upgrade={upgrade} variant="list" onSelect={onSelect} /></AppRuntimeProvider>); });
+    expect(appEl.querySelector<HTMLButtonElement>('[data-offer-action="ATVP"]')?.disabled).toBe(true);
   });
 
   it('labels Apple TV+ and iTunes separately in ProfileReportSection while still numbering duplicate listings', () => {

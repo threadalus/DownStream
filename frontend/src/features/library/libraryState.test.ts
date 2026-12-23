@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LIBRARY_SORT,
   MOVIE_STATUS_OPTIONS,
   SERIES_STATUS_OPTIONS,
   buildActiveFilterChips,
+  closeNativeDialog,
   filterAndSortLibrary,
   matchesReleaseDateBucket,
+  openNativeDialog,
   parseReleaseTimestamp,
   parseReleaseYear,
   readLibraryState,
@@ -278,5 +280,21 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
       selectedIds: [],
       scroll: 0,
     });
+  });
+});
+
+describe('openNativeDialog and closeNativeDialog', () => {
+  it('uses showModal and close when available and falls back to open attribute', () => {
+    const dialog = document.createElement('dialog');
+    const showModal = vi.fn(() => { dialog.setAttribute('open', ''); });
+    const close = vi.fn(() => { dialog.removeAttribute('open'); });
+    dialog.showModal = showModal;
+    dialog.close = close;
+    openNativeDialog(dialog); openNativeDialog(dialog); expect(showModal).toHaveBeenCalledTimes(1);
+    closeNativeDialog(dialog); closeNativeDialog(dialog); expect(close).toHaveBeenCalledTimes(1);
+    Object.defineProperty(dialog, 'showModal', { value: undefined, configurable: true });
+    Object.defineProperty(dialog, 'close', { value: undefined, configurable: true });
+    openNativeDialog(dialog); expect(dialog.hasAttribute('open')).toBe(true);
+    closeNativeDialog(dialog); expect(dialog.hasAttribute('open')).toBe(false);
   });
 });

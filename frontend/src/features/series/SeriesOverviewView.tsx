@@ -65,6 +65,7 @@ import type {
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
+import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
 
@@ -91,28 +92,6 @@ interface QuickPickerState {
 }
 
 type BatchModalMode = 'closed' | 'all-seasons' | 'review';
-
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 const EMPTY_CONFIG: SeriesConfigEntry = {};
 
@@ -789,11 +768,11 @@ export function SeriesOverviewView({
     }
     if (batchModal === 'closed') {
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       return undefined;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     seat();
     const onCancel = (event: Event) => {
       event.preventDefault();
@@ -803,7 +782,7 @@ export function SeriesOverviewView({
     return () => {
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
     };
   }, [batchModal]);
@@ -815,11 +794,11 @@ export function SeriesOverviewView({
     }
     if (!quickPicker) {
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       return undefined;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     seat();
     const onCancel = (event: Event) => {
       event.preventDefault();
@@ -829,7 +808,7 @@ export function SeriesOverviewView({
     return () => {
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
     };
   }, [quickPicker, closeQuickPicker]);
@@ -1110,7 +1089,7 @@ export function SeriesOverviewView({
             aria-haspopup="dialog"
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
-              if (actionsRef.current) openDialog(actionsRef.current);
+              if (actionsRef.current) openNativeDialog(actionsRef.current);
             }}
           >
             <RiMoreFill size={20} aria-hidden />
