@@ -254,6 +254,18 @@ def test_browser_worker_count_respects_cgroup_v2_and_v1_limits(tmp_path, monkeyp
     assert check_local.browser_worker_count(env={}) == 2
 
 
+def test_browser_worker_count_ignores_missing_cgroup_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_local, "CGROUP_V2_MEMORY_MAX", tmp_path / "missing-memory.max")
+    monkeypatch.setattr(check_local, "CGROUP_V1_MEMORY_LIMIT", tmp_path / "missing-memory.limit_in_bytes")
+    monkeypatch.setattr(
+        check_local.os,
+        "sysconf",
+        lambda name: 4096 if name == "SC_PAGE_SIZE" else (4 * 1024**3) // 4096,
+        raising=False,
+    )
+    assert check_local.browser_worker_count(env={}) == 1
+
+
 def test_run_browser_tests_uses_browser_worker_count(monkeypatch):
     calls = []
     monkeypatch.setattr(check_local, "browser_worker_count", lambda: 1)

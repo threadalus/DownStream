@@ -640,11 +640,16 @@ def handler():
         save_job()
     except jobs.JobStoreError as exc:
         return web.json_response({"error": str(exc)}, status=500)
+    try:
+        save_state()
+    except sqlite3.Error as exc:
+        return web.json_response({"error": str(exc)}, status=500)
 """
     violations = find_unredacted_http_exceptions(source, "sample.py")
-    assert len(violations) == 2
+    assert len(violations) == 3
     assert "sample.py:6" in violations[0]
     assert "sample.py:10" in violations[1]
+    assert "sample.py:14" in violations[2]
 
 
 def test_guard_catches_leak_in_finally_after_return():
