@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-23
+
+### Changed
+
+- Separated Apple TV+ subscription and purchased iTunes results across TV show screens, matching how movies display both services. (#897)
+
 ## [2.4.0] - 2026-12-23
 
 ### Added
