@@ -1921,12 +1921,16 @@ describe('SeriesDetailScreen save preservation', () => {
     expect(eyeOn).not.toBeNull();
     expect(eyeOn?.getAttribute('aria-pressed')).toBe('true');
 
+    const episodeRequestsBeforeToggle = requestedUrls.filter((u) => u.includes('/episodes')).length;
     act(() => {
       eyeOn?.click();
     });
     await flush();
 
     expect(savedEdits).toEqual([{ scope: 'series:900001', edits: { managed: false } }]);
+    expect(requestedUrls.filter((u) => u.includes('/episodes')).length).toBeGreaterThan(
+      episodeRequestsBeforeToggle,
+    );
     expect(requestedUrls.filter((u) => u.includes('/monitored'))).toEqual([]);
     expect(appEl.textContent).not.toContain('Not Monitored in Sonarr');
     const eyeOff = appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads off"]');
