@@ -576,7 +576,7 @@ def test_title_controls_stay_clear_while_scrolling(downstream, tmp_path, page: P
     page.evaluate("document.fonts.ready")
     scroll = page.locator(".scroll")
     back = page.get_by_role("link", name="TV Shows" if series else "Back to Movies", exact=True)
-    monitor = page.get_by_role("button", name="Monitored", exact=True)
+    monitor = page.get_by_role("button", name="Auto-downloads on" if series else "Monitored", exact=True)
     pinned = [back, monitor]
     if series:
         pinned.append(page.get_by_role("button", name="Series actions", exact=True))

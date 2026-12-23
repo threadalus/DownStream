@@ -1850,6 +1850,118 @@ describe('SeriesDetailScreen save preservation', () => {
     ]);
     expect(requestedUrls.filter((u) => u.includes('/api/probe/'))).toEqual(['/api/probe/900001']);
   });
+
+  it('toggles DownStream auto-downloads from the TV show eye button without changing Sonarr monitoring', async () => {
+    const initialSeries: SeriesItem = { ...SAMPLE_SERIES, monitored: true };
+    let currentState = makeState({ series: [initialSeries] });
+    const runtime = makeRuntime(currentState);
+    const requestedUrls: string[] = [];
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      requestedUrls.push(url);
+      if (url === '/api/state') return Promise.resolve(runtime.queryClient.getQueryData(queryKeys.state));
+      if (url.includes('/episodes')) {
+        return Promise.resolve([
+          {
+            id: 101,
+            seasonNumber: 1,
+            episodeNumber: 1,
+            title: 'Pilot',
+            airDateUtc: '2022-02-18T00:00:00Z',
+            hasFile: false,
+            monitored: true,
+          },
+        ]);
+      }
+      if (url.includes('/availability')) return Promise.resolve({ services: [], cached: true });
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    const savedEdits: Array<{ scope: string; edits: Record<string, unknown> }> = [];
+    let failNextSave = false;
+    let setViewState!: (next: AppStateData) => void;
+    vi.spyOn(runtime, 'saveConfig').mockImplementation((_cfg, scope, edits) => {
+      if (failNextSave) {
+        failNextSave = false;
+        return Promise.reject(new Error('DownStream could not save config.'));
+      }
+      savedEdits.push({ scope, edits: { ...edits } });
+      const existing = currentState.config.series?.['900001'] ?? {};
+      const nextSeriesConfig = { ...existing, ...edits } as SeriesConfigEntry;
+      const nextConfig = {
+        ...currentState.config,
+        series: { ...currentState.config.series, '900001': nextSeriesConfig },
+      };
+      currentState = { ...currentState, config: nextConfig };
+      runtime.queryClient.setQueryData(queryKeys.state, currentState);
+      setViewState(currentState);
+      return Promise.resolve(nextConfig);
+    });
+
+    function Harness() {
+      const [viewState, update] = useState<AppStateData>(currentState);
+      useEffect(() => {
+        setViewState = update;
+      }, []);
+      return (
+        <SeriesOverviewView
+          state={viewState}
+          series={initialSeries}
+          config={viewState.config.series?.['900001']}
+        />
+      );
+    }
+
+    await mountInRouter(runtime, '/series/900001', () => <Harness />);
+    await flush();
+
+    const eyeOn = appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads on"]');
+    expect(eyeOn).not.toBeNull();
+    expect(eyeOn?.getAttribute('aria-pressed')).toBe('true');
+
+    act(() => {
+      eyeOn?.click();
+    });
+    await flush();
+
+    expect(savedEdits).toEqual([{ scope: 'series:900001', edits: { managed: false } }]);
+    expect(requestedUrls.filter((u) => u.includes('/monitored'))).toEqual([]);
+    expect(appEl.textContent).not.toContain('Not Monitored in Sonarr');
+    const eyeOff = appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads off"]');
+    expect(eyeOff).not.toBeNull();
+    expect(eyeOff?.getAttribute('aria-pressed')).toBe('false');
+    expect(
+      [...appEl.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent === 'Start Managing'),
+    ).toBe(true);
+
+    failNextSave = true;
+    act(() => {
+      eyeOff?.click();
+    });
+    await flush();
+
+    expect(appEl.querySelector('.board-eye [role="alert"]')?.textContent).toBe(
+      'DownStream could not save config.',
+    );
+    expect(
+      appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads off"]')?.getAttribute('aria-pressed'),
+    ).toBe('false');
+
+    act(() => {
+      appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads off"]')?.click();
+    });
+    await flush();
+
+    expect(savedEdits).toEqual([
+      { scope: 'series:900001', edits: { managed: false } },
+      { scope: 'series:900001', edits: { managed: true } },
+    ]);
+    expect(appEl.querySelector('.board-eye [role="alert"]')).toBeNull();
+    expect(
+      appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads on"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
 });
 
 describe('Apple TV+ vs iTunes TV display-service separation', () => {
