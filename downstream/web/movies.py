@@ -271,7 +271,7 @@ def configured_services(config: Mapping, coord, *, shared: ServiceInputs | None 
     parallel search so an unreachable worker never stalls unrelated services."""
     selected = eligibility.configured_media_services(
         config=config,
-        coord=coord,
+        coord=sonarr_sync.current_coordinator(coord),
         shared=shared,
         override_shared_cookie_dir=True,
         include_worker_routed=True,
