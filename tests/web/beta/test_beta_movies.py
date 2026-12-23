@@ -1183,7 +1183,7 @@ def test_monitoring_is_persisted_per_title_and_an_episode_is_independent(downstr
     server = downstream(with_radarr(tmp_path))
     server.sonarr.radarr = [dict(FILM), dict(NOWHERE)]
     server.log_in(screen)
-    for path in ("movies/700001", "series/900001", "series/900001/episodes/1001"):
+    for path in ("movies/700001", "series/900001/episodes/1001"):
         screen.goto(f"{server.url}/#/{path}")
         eye = screen.get_by_role("button", name="Monitored", exact=True)
         eye.focus()
@@ -1193,9 +1193,18 @@ def test_monitoring_is_persisted_per_title_and_an_episode_is_independent(downstr
         expect(off).to_have_attribute("aria-pressed", "false")
         screen.reload()
         expect(off).to_be_visible()
+    screen.goto(f"{server.url}/#/series/900001")
+    eye = screen.get_by_role("button", name="Auto-downloads on", exact=True)
+    eye.focus()
+    expect(screen.get_by_role("tooltip")).to_have_text("Auto-downloads on")
+    eye.press("Space")
+    off = screen.get_by_role("button", name="Auto-downloads off", exact=True)
+    expect(off).to_have_attribute("aria-pressed", "false")
+    screen.reload()
+    expect(off).to_be_visible()
     assert not server.sonarr.radarr[0]["monitored"] and server.sonarr.radarr[1]["monitored"]
-    assert server.sonarr.series_edits == [{"seriesIds": [1], "monitored": False}]
-    assert not server.sonarr.series(1)["monitored"]
+    assert server.sonarr.series_edits == []
+    assert server.sonarr.series(1)["monitored"]
     assert server.sonarr.monitored == {1001: False}
 
 

@@ -1077,6 +1077,7 @@ def probe_service_availability_rows(
             return [auth]
         cached_error = next((r for r in rows if r["status"] == "error"), None)
 
+    known_catalogs = {(item[0], item[1]) for item in known_listings}
     for query in queries:
         try:
             results = search_fn(tag, query)
@@ -1085,6 +1086,10 @@ def probe_service_availability_rows(
         rows = []
         suggestions = []
         for display, bucket in display_services.partition_search_results(tag, results):
+            catalog = display_services.offer_catalog(tag, display)
+            if (tag, catalog) in known_catalogs:
+                # A saved source owns this service catalog; sibling catalogs still discover.
+                continue
             match, candidates = match_search_results(bucket, query, serie.get("year"), title_key_fn=title_key_fn)
             suggestions.extend(candidates)
             if match:
@@ -1097,10 +1102,6 @@ def probe_service_availability_rows(
                         editions[result["url"] or result["id"]] = (result, _result_year(raw))
                 year = _parse_year_value(serie.get("year"))
                 exact = [url for url, (_, y) in editions.items() if year and year == y]
-                catalog = display_services.offer_catalog(tag, display)
-                if any((tag, catalog, url) in known_listings for url in editions):
-                    # A correction disambiguates this catalog, never its siblings.
-                    continue
                 if len(editions) > 1 and len(exact) != 1:
                     rows.append(
                         {
@@ -1559,21 +1560,26 @@ def _mark_hayu_aliases(rows: list[dict], saved: dict[tuple[str, str, str], dict]
 
 
 def _drop_duplicate_listings(rows: list[dict], saved: dict[tuple[str, str, str], dict]) -> list[dict]:
-    """Collapse rows that list the same episodes on one service under different URLs.
+    """Drop unconfigured rows on saved catalogs and collapse duplicate unconfigured rows.
 
-    A saved link and today's search result often spell the same listing differently
-    (Binge show-detail vs title, Paramount+ www vs intl, Stan play vs app). Keep the
-    saved spelling so the user's match and numbering stay attached. Two saved
-    listings are the user's own choice, so they never collapse into each other.
+    When a user already saved a listing for a service catalog, stale or newly
+    discovered unconfigured rows on that same catalog are never shown alongside it
+    (while sibling catalogs such as Apple TV+ vs iTunes stay independent, and
+    multiple explicitly saved listings remain separate). Unconfigured rows that
+    describe the same episodes under two URL spellings still collapse to one.
     """
+    present_saved_catalogs = {key[:2] for row in rows if (key := _row_key(row)) in saved}
     kept: list[dict] = []
     by_signature: dict[tuple, int] = {}
     for row in rows:
+        row_key = _row_key(row)
+        if row_key not in saved and row_key[:2] in present_saved_catalogs:
+            continue
         signature = _episode_signature(row)
         if signature is None:
             kept.append(row)
             continue
-        key = (*_row_key(row)[:2], signature)
+        key = (*row_key[:2], signature)
         index = by_signature.get(key)
         if index is None:
             by_signature[key] = len(kept)
@@ -1581,9 +1587,9 @@ def _drop_duplicate_listings(rows: list[dict], saved: dict[tuple[str, str, str],
         elif probe_failed(kept[index]) != probe_failed(row):
             # A failed check and its verified twin stay separate so the winner can use the verified one.
             kept.append(row)
-        elif _row_key(kept[index]) in saved and _row_key(row) in saved:
+        elif _row_key(kept[index]) in saved and row_key in saved:
             kept.append(row)
-        elif _row_key(kept[index]) not in saved and _row_key(row) in saved:
+        elif _row_key(kept[index]) not in saved and row_key in saved:
             kept[index] = row
     return kept
 
@@ -1821,10 +1827,17 @@ def probe_series_availability(
                 if any(row.get("status") == "needs_auth" for row in group):
                     auth_refused = True
             if matches and discover and not auth_refused:
-                known = frozenset(offer_key(r) for r in rows)
-                for row in probe({}, known):
-                    if row["status"] != "not_found" and offer_key(row) not in known:
-                        rows.append(row)
+                known = frozenset(offer_key(r) for r in rows) | frozenset(sources.listing_key(m) for m in matches)
+                known_catalogs = {(item[0], item[1]) for item in known}
+                possible_catalogs = {
+                    (tag, display_services.offer_catalog(tag, ds))
+                    for ds in (None, *display_services.display_services_for_adapter(tag))
+                }
+                if possible_catalogs - known_catalogs:
+                    for row in probe({}, known):
+                        row_key = offer_key(row)
+                        if row["status"] != "not_found" and row_key not in known and row_key[:2] not in known_catalogs:
+                            rows.append(row)
             return rows
 
         return run_in_context(_call) if run_in_context is not None else _call()

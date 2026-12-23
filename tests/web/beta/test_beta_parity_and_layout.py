@@ -89,6 +89,8 @@ DROPPED_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/notifications/sent"): "notifications_push_inbox",
     # TasteLab schedule27 shows configured service logos instead of TMDB network badges.
     ("GET", "/api/networks"): "tastelab_redesign",
+    # TV show eye button toggles DownStream auto-downloads (managed) instead of Sonarr series monitoring.
+    ("PUT", r"/api/series/{tvdb:\d+}/monitored"): "tastelab_redesign",
 }
 
 DROPPED_SETTINGS: dict[str, str] = {
@@ -576,7 +578,7 @@ def test_title_controls_stay_clear_while_scrolling(downstream, tmp_path, page: P
     page.evaluate("document.fonts.ready")
     scroll = page.locator(".scroll")
     back = page.get_by_role("link", name="TV Shows" if series else "Back to Movies", exact=True)
-    monitor = page.get_by_role("button", name="Monitored", exact=True)
+    monitor = page.get_by_role("button", name="Auto-downloads on" if series else "Monitored", exact=True)
     pinned = [back, monitor]
     if series:
         pinned.append(page.get_by_role("button", name="Series actions", exact=True))

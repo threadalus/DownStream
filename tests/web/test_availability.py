@@ -2574,12 +2574,13 @@ def test_recompute_evaluates_each_season_once(monkeypatch):
     assert len(view["winners"]["1"]["alternatives"]) == 1
 
 
-def _found_row(url: str, titles: list[str]) -> dict:
+def _found_row(url: str, titles: list[str], service: str = "BINGE", **extra: Any) -> dict:
     return {
-        "service": "BINGE",
+        "service": service,
         "status": "found",
         "url": url,
         "seasons": {"1": {"episodes": len(titles), "episode_titles": titles, "quality": {"video": "1080p"}}},
+        **extra,
     }
 
 
@@ -2594,30 +2595,123 @@ def test_recompute_collapses_same_listing_under_two_urls() -> None:
     ):
         view = availability.recompute_availability_view(rows, ladder=None, show=show, config={})
         assert [row["url"] for row in view["services"]] == [saved_url]
-    # A listing carrying different episodes is a separate listing, not a duplicate.
+    # An unconfigured row on a saved service stays hidden even when its episodes, status, or quality differ.
     other = _found_row("https://binge.com.au/title/ArticleId:xyz", ["Other One"])
+    ambiguous = {"service": "BINGE", "status": "ambiguous", "match": "needs_confirmation", "url": "", "seasons": {}}
     view = availability.recompute_availability_view(
-        [_found_row(saved_url, seasons), other], ladder=None, show=show, config={}
+        [_found_row(saved_url, seasons), other, ambiguous], ladder=None, show=show, config={}
     )
-    assert len(view["services"]) == 2
+    assert [row["url"] for row in view["services"]] == [saved_url]
     # Two saved listings stay separate even when they list the same episodes.
     both_saved = {"sources": [{"service": "BINGE", "title": saved_url}, {"service": "BINGE", "title": found_url}]}
     view = availability.recompute_availability_view(
         [_found_row(saved_url, seasons), _found_row(found_url, seasons)], ladder=None, show=both_saved, config={}
     )
     assert sorted(row["url"] for row in view["services"]) == sorted([saved_url, found_url])
-    # A failed check and its verified twin stay separate, and malformed titles never group.
+    # Without a saved match on that service, distinct episodes, failed-vs-verified twins, and malformed titles stay separate.
+    view = availability.recompute_availability_view(
+        [_found_row(saved_url, seasons), other], ladder=None, show={"managed": True}, config={}
+    )
+    assert len(view["services"]) == 2
     failed = {**_found_row(saved_url, seasons), "probe_failed": True}
     view = availability.recompute_availability_view(
-        [failed, _found_row(found_url, seasons)], ladder=None, show=show, config={}
+        [failed, _found_row(found_url, seasons)], ladder=None, show={"managed": True}, config={}
     )
     assert len(view["services"]) == 2
     malformed = _found_row(saved_url, seasons)
     malformed["seasons"]["1"]["episode_titles"] = [1, 2]
     mixed_keys = _found_row(found_url, seasons)
     mixed_keys["seasons"] = {1: mixed_keys["seasons"]["1"], "2": {"episodes": 1, "episode_titles": ["Deck Three"]}}
-    view = availability.recompute_availability_view([malformed, mixed_keys], ladder=None, show=show, config={})
+    view = availability.recompute_availability_view(
+        [malformed, mixed_keys], ladder=None, show={"managed": True}, config={}
+    )
     assert len(view["services"]) == 2
+
+
+def test_discovery_does_not_add_second_listing_for_saved_service_catalog() -> None:
+    dsnp_saved = "https://www.disneyplus.com/browse/entity-1354618d-0e62-457f-9737-87274b1f16b1"
+    dsnp_other = "https://www.disneyplus.com/browse/entity-cc992c16-e126-4a2b-a039-0b1e7106b727"
+    hmax_saved = "https://play.hbomax.com/show/8931dfbf-d113-43de-8ee2-43bb594330d1"
+    hmax_other = "https://www.hbomax.com/show/8931dfbf-d113-43de-8ee2-43bb594330d1"
+    amzn_saved = "amzn1.dv.gti.9ab600aa-6625-b547-cfc0-190e3ad8a27d"
+    aubc_other = "https://iview.abc.net.au/show/spidey-and-his-amazing-friends"
+    searches: list[str] = []
+
+    def search(tag: str, query: str) -> list[dict[str, Any]]:
+        searches.append(tag)
+        if tag == "DSNP":
+            return [{"title": "Spidey and His Amazing Friends", "url": dsnp_other, "year": 2021}]
+        if tag == "HMAX":
+            return [{"title": "Spidey and His Amazing Friends", "url": hmax_other, "year": 2021}]
+        if tag == "AMZN":
+            return [
+                {"title": "Spidey and His Amazing Friends", "url": "https://www.primevideo.com/detail/A"},
+                {"title": "Spidey and His Amazing Friends", "url": "https://www.primevideo.com/detail/B"},
+            ]
+        if tag == "AUBC":
+            return [{"title": "Spidey and His Amazing Friends", "url": aubc_other, "year": 2021}]
+        return []
+
+    def list_titles(probe_show: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"type": "episode", "season": 1, "number": 1, "name": f"Ep from {probe_show['title']}"}]
+
+    show = {
+        "managed": True,
+        "sources": [
+            {"service": "DSNP", "title": dsnp_saved},
+            {"service": "HMAX", "title": hmax_saved},
+            {"service": "AMZN", "title": amzn_saved},
+        ],
+    }
+    result = availability.probe_series_availability(
+        [{"tag": "DSNP"}, {"tag": "HMAX"}, {"tag": "AMZN"}, {"tag": "AUBC"}],
+        {"tvdbId": 404491, "title": "Spidey and His Amazing Friends", "year": 2021},
+        show=show,
+        discover=True,
+        search_fn=search,
+        list_titles_fn=list_titles,
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert [(r["service"], r["url"], r["status"]) for r in result["services"]] == [
+        ("AMZN", amzn_saved, "found"),
+        ("AUBC", aubc_other, "found"),
+        ("DSNP", dsnp_saved, "found"),
+        ("HMAX", hmax_saved, "found"),
+    ]
+    assert searches == ["AUBC"]
+
+
+def test_discovery_keeps_sibling_catalog_for_pinned_apple_source() -> None:
+    saved_sub = "https://tv.apple.com/au/show/example/umc.cmc.saved"
+    other_sub = "https://tv.apple.com/au/show/example/umc.cmc.other"
+    itunes_url = "https://tv.apple.com/au/show/example/umc.cmc.itunes"
+
+    def search(tag: str, query: str) -> list[dict[str, Any]]:
+        return [
+            {"title": "Example", "url": other_sub, "catalog": "subscription"},
+            {"title": "Example", "url": "https://tv.apple.com/au/show/example/umc.cmc.dup", "catalog": "subscription"},
+            {"title": "Example", "url": itunes_url, "catalog": "itunes"},
+        ]
+
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": saved_sub, "service_options": {"--catalog": "subscription"}}],
+    }
+    result = availability.probe_series_availability(
+        [{"tag": "ATVP", "name": "Apple TV+"}],
+        {"tvdbId": 999, "title": "Example", "year": 2024},
+        show=show,
+        discover=True,
+        search_fn=search,
+        list_titles_fn=lambda probe_show: _episode_list({1: 1}),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert [(r["service"], r.get("catalog"), r["url"], r["status"]) for r in result["services"]] == [
+        ("ATVP", "subscription", saved_sub, "found"),
+        ("ATVP", "itunes", itunes_url, "found"),
+    ]
 
 
 def test_recomputed_winner_uses_refreshed_cached_match() -> None:

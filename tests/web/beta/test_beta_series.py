@@ -4226,3 +4226,36 @@ def test_episode_retries_availability_before_tracks_and_rejects_a_changed_file(d
     ):
         section.get_by_role("button", name="Review again").click()
     assert next(row["episodeFileId"] for row in latest.value.json() if row["id"] == 1001) == 9101
+
+
+def test_series_eye_button_toggles_auto_downloads_without_touching_sonarr(downstream, tmp_path, screen):
+    server = opened(downstream, tmp_path, screen, "/900001")
+    eye = screen.get_by_role("button", name="Auto-downloads on", exact=True)
+    eye.focus()
+    expect(screen.get_by_role("tooltip")).to_have_text("Auto-downloads on")
+    eye.click()
+
+    off = screen.get_by_role("button", name="Auto-downloads off", exact=True)
+    expect(off).to_have_attribute("aria-pressed", "false")
+    expect(screen.get_by_role("button", name="Start Managing", exact=True)).to_be_visible()
+    expect(screen.get_by_text("Not Monitored in Sonarr")).to_have_count(0)
+    assert server.sonarr.series_edits == []
+    assert server.sonarr.series(1)["monitored"] is True
+
+    screen.reload()
+    expect(off).to_be_visible()
+    expect(screen.get_by_text("Not Monitored in Sonarr")).to_have_count(0)
+
+    screen.route(
+        "**/api/ui/config",
+        lambda route: route.fulfill(status=502, content_type="text/plain", body="Config write failed"),
+        times=1,
+    )
+    off.click()
+    expect(screen.locator(".board-eye").get_by_role("alert")).to_contain_text("Config write failed")
+    expect(off).to_have_attribute("aria-pressed", "false")
+
+    off.click()
+    expect(screen.get_by_role("button", name="Auto-downloads on", exact=True)).to_have_attribute("aria-pressed", "true")
+    assert server.sonarr.series_edits == []
+    assert server.sonarr.series(1)["monitored"] is True

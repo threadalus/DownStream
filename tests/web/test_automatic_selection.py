@@ -44,10 +44,28 @@ def test_911_saved_listing_does_not_own_newer_season():
     old, new = sorted(rows, key=lambda r: r["service"])
     assert "10" not in old["seasons"]
     assert new["seasons"]["10"]["access"] == {"S10E01": "eligible", "S10E03": "payment_required"}
-    joined = sources.series_sources(sources.selection_show(saved, rows))
-    assert [(s["service"], s.get("season_map"), s["audio_accept"]) for s in joined] == [
-        ("DSNP", {1: 2}, "en"),
-        ("OTHER", None, "en"),
+    stale_dsnp = {"service": "DSNP", "url": "other-dsnp", "status": "found", "match": "confident"}
+    joined = sources.series_sources(sources.selection_show(saved, [*rows, stale_dsnp]))
+    assert [(s["service"], s["title"], s.get("season_map"), s["audio_accept"]) for s in joined] == [
+        ("DSNP", "original", {1: 2}, "en"),
+        ("OTHER", "new", None, "en"),
+    ]
+    # A saved Apple TV+ subscription listing keeps confident iTunes sibling discoveries in selection.
+    apple_show = {"service": "ATVP", "title": "subs", "service_options": {"--catalog": "subscription"}}
+    itunes_row = {"service": "ATVP", "url": "itu", "catalog": "itunes", "status": "found", "match": "confident"}
+    assert [s["title"] for s in sources.selection_show(apple_show, [itunes_row])["sources"]] == ["subs", "itu"]
+    # A title-less programmes source does not block a confident discovered listing on that service.
+    programmes_show = {"managed": True, "service": "iP", "programmes": True}
+    ip_discovered = {
+        "service": "iP",
+        "url": "https://www.bbc.co.uk/iplayer/episodes/brand",
+        "status": "found",
+        "match": "confident",
+    }
+    ip_joined = sources.series_sources(sources.selection_show(programmes_show, [ip_discovered]))
+    assert [(s["service"], s.get("title"), s.get("programmes")) for s in ip_joined] == [
+        ("iP", "", True),
+        ("iP", "https://www.bbc.co.uk/iplayer/episodes/brand", None),
     ]
     assert saved == previous
 
