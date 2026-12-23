@@ -1,0 +1,1 @@
+../../.agents/hooks/agy-hook-adapter.py
