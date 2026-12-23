@@ -9,7 +9,13 @@ import {
 } from 'react';
 import { localDayKey, releaseCalendarPath } from '../features/schedule/scheduleHelpers';
 import { queryKeys } from '../query/index';
-import { Icon, SafeImage, ServiceLogos, qualityName } from '../ui/index';
+import {
+  Icon,
+  SafeImage,
+  ServiceLogos,
+  displayServiceTag,
+  qualityName,
+} from '../ui/index';
 import { useAppRuntime, useAppState } from './AppRuntimeContext';
 import { useMovedOn, useNavigation } from './NavigationContext';
 
@@ -136,16 +142,27 @@ function collectSeriesServices(
     return [];
   }
   const tags: string[] = [];
-  const primary = asString(cfg['service']);
-  if (primary) {
-    tags.push(primary);
-  }
-  for (const src of asUnknownArray(cfg['sources'])) {
-    const rec = asRecord(src);
-    const tag = asString(rec?.['service']);
+  const addFrom = (rec: Record<string, unknown> | null) => {
+    if (!rec) {
+      return;
+    }
+    const tag = displayServiceTag({
+      service: asString(rec['service']),
+      display_service: asString(rec['display_service']),
+      catalog: asString(rec['catalog']),
+      service_options: asRecord(rec['service_options']),
+    });
     if (tag && !tags.includes(tag)) {
       tags.push(tag);
     }
+  };
+  const sources = asUnknownArray(cfg['sources']);
+  if (sources.length > 0) {
+    for (const src of sources) {
+      addFrom(asRecord(src));
+    }
+  } else {
+    addFrom(cfg);
   }
   return tags;
 }
@@ -348,7 +365,11 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
         let bestQuality = '';
         for (const m of matches) {
           const mRec = asRecord(m);
-          const tag = asString(mRec?.['display_service']) || asString(mRec?.['service']);
+          const tag = displayServiceTag({
+            service: asString(mRec?.['service']),
+            display_service: asString(mRec?.['display_service']),
+            catalog: asString(mRec?.['catalog']),
+          });
           if (tag && !tags.includes(tag)) {
             tags.push(tag);
           }

@@ -10,6 +10,7 @@ import {
   ServiceLogos,
   Skeleton,
   day,
+  displayServiceName,
   plural,
   posterHue,
   qualityName,
@@ -235,6 +236,8 @@ function MoviesShelfView() {
 
   const movies = payload?.radarr ? payload.movies : null;
 
+  const resolveDisplayName = useCallback((tag: string) => displayServiceName(tag, svc), [svc]);
+
   const records = useMemo<MovieLibraryRecord[]>(() => {
     if (!movies) {
       return [];
@@ -242,7 +245,7 @@ function MoviesShelfView() {
     return movies.map((m, idx) => {
       const matchTags = sortServiceTagsAlphabetically(
         (m.search?.matches ?? []).map((hit) => displayTag(hit)),
-        svc,
+        resolveDisplayName,
       );
       const badge = movieStatusSummary(m);
       const dateLabel = formatMovieDate(m);
@@ -284,7 +287,7 @@ function MoviesShelfView() {
         dateLabel,
       };
     });
-  }, [movies, svc]);
+  }, [movies, resolveDisplayName]);
 
   const recordByKey = useMemo(
     () => new Map<string, MovieLibraryRecord>(records.map((r) => [r.key, r])),
@@ -293,11 +296,11 @@ function MoviesShelfView() {
 
   const serviceOptions = useMemo(() => {
     const tags = records.flatMap((r) => r.services);
-    return sortServiceTagsAlphabetically(tags, svc).map((tag) => ({
+    return sortServiceTagsAlphabetically(tags, resolveDisplayName).map((tag) => ({
       value: tag,
-      label: svc(tag),
+      label: resolveDisplayName(tag),
     }));
-  }, [records, svc]);
+  }, [records, resolveDisplayName]);
 
   const getTitleByKey = useCallback(
     (key: string) => recordByKey.get(key)?.title,
@@ -364,9 +367,9 @@ function MoviesShelfView() {
     () =>
       buildActiveFilterChips(criteria, {
         statusOptions: MOVIE_STATUS_OPTIONS,
-        resolveServiceName: svc,
+        resolveServiceName: resolveDisplayName,
       }),
-    [criteria, svc],
+    [criteria, resolveDisplayName],
   );
 
   const batchItems = useMemo<BatchReviewItem[]>(() => {
@@ -385,7 +388,7 @@ function MoviesShelfView() {
       const targetSummary = downloading
         ? 'Already downloading'
         : hit
-          ? [svc(displayTag(hit)), qual].filter(Boolean).join(' · ')
+          ? [displayServiceName(displayTag(hit), svc), qual].filter(Boolean).join(' · ')
           : searchCoversFile(rec.movie)
             ? 'Check availability first'
             : 'Check availability for this file first';

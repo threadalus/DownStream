@@ -6,67 +6,27 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from . import options, quality
-
-
-@dataclass(frozen=True)
-class DisplayService:
-    tag: str
-    name: str
-    adapter: str
-    catalog: str
-
-
-DEFAULT_CATALOGS = {"ATVP": "subscription"}
-CATALOG_DISPLAY_SERVICES = {
-    ("ATVP", "itunes"): DisplayService(tag="ITUNES", name="iTunes", adapter="ATVP", catalog="itunes"),
-}
-DISPLAY_SERVICE_NAMES = {ds.tag: ds.name for ds in CATALOG_DISPLAY_SERVICES.values()}
-
-
-def search_result_catalog(service: str, result: Mapping[str, Any]) -> str:
-    catalog = result.get("catalog")
-    if isinstance(catalog, str) and catalog.strip():
-        return catalog.strip().lower()
-    # Older workers only identify purchases in the label.
-    if service == "ATVP" and re.search(r"\bpurchas(?:e|ed)\b", str(result.get("label") or ""), re.I):
-        return "itunes"
-    return ""
-
-
-def display_service_for(service: str, result: Mapping[str, Any]) -> DisplayService | None:
-    return CATALOG_DISPLAY_SERVICES.get((service, search_result_catalog(service, result)))
-
-
-def display_services_for_adapter(adapter: str) -> tuple[DisplayService, ...]:
-    return tuple(ds for ds in CATALOG_DISPLAY_SERVICES.values() if ds.adapter == adapter)
-
-
-def offer_catalog(service: str, display: DisplayService | None) -> str:
-    return display.catalog if display else DEFAULT_CATALOGS.get(service, "")
-
-
-def catalog_service_options(service: str, catalog: str | None) -> dict[str, str]:
-    if catalog is None:
-        return {}
-    if not isinstance(catalog, str) or (
-        catalog != DEFAULT_CATALOGS.get(service) and (service, catalog) not in CATALOG_DISPLAY_SERVICES
-    ):
-        raise ValueError("Invalid catalog for this service")
-    return {"--catalog": catalog}
-
-
-def partition_search_results(
-    service: str, results: Sequence[Mapping[str, Any]]
-) -> list[tuple[DisplayService | None, list[dict[str, Any]]]]:
-    buckets: dict[DisplayService | None, list[dict[str, Any]]] = {}
-    for result in results:
-        if isinstance(result, Mapping):
-            buckets.setdefault(display_service_for(service, result), []).append(dict(result))
-    return [(ds, buckets[ds]) for ds in (None, *display_services_for_adapter(service)) if ds in buckets]
+from .display_services import (
+    CATALOG_DISPLAY_SERVICES as CATALOG_DISPLAY_SERVICES,
+    DEFAULT_CATALOGS as DEFAULT_CATALOGS,
+    DISPLAY_SERVICE_NAMES as DISPLAY_SERVICE_NAMES,
+    DisplayService as DisplayService,
+    catalog_of as catalog_of,
+    catalog_service_options as catalog_service_options,
+    display_fields as display_fields,
+    display_key as display_key,
+    display_service_for as display_service_for,
+    display_service_for_entry as display_service_for_entry,
+    display_services_for_adapter as display_services_for_adapter,
+    display_sort_key as display_sort_key,
+    display_tag as display_tag,
+    offer_catalog as offer_catalog,
+    partition_search_results as partition_search_results,
+    search_result_catalog as search_result_catalog,
+)
 
 
 SERVICE_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -244,11 +204,9 @@ def managed(show: Mapping[str, Any] | None) -> bool:
 
 def listing_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
     service = str(entry.get("service") or "").strip()
-    catalog = entry.get("catalog") or (entry.get("service_options") or {}).get("--catalog")
-    if not catalog and entry.get("display_service") == "ITUNES":
-        catalog = "itunes"
+    catalog = catalog_of(entry, service=service)
     locator = entry.get("url") if "url" in entry else entry.get("title")
-    return service, str(catalog or DEFAULT_CATALOGS.get(service, "")), str(locator or "").strip()
+    return service, catalog, str(locator or "").strip()
 
 
 def listing_id(entry: Mapping[str, Any]) -> str:

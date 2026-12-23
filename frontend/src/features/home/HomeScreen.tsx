@@ -8,6 +8,7 @@ import {
   SafeImage,
   ServiceLogo,
   day,
+  displayServiceName,
   epLine,
   plural,
   posterHue,
@@ -18,6 +19,7 @@ import { epAtMs, releaseCalendarPath, type CalendarEpisode } from '../schedule/s
 import {
   asAppState,
   code,
+  displayUses,
   episodesPath,
   nextEp,
   nextReleaseMs,
@@ -28,7 +30,6 @@ import {
   release,
   soon,
   unmonitored,
-  uses,
 } from '../series/seriesHelpers';
 import type { SeriesEpisode, SeriesItem } from '../series/types';
 import { useLiveMergedRuns } from '../series/useLiveMergedRuns';
@@ -390,13 +391,12 @@ export function HomeScreen() {
       targetPath = '/downloads';
     } else if (kind === 'next') {
       kicker = rel ? `Upcoming · ${soon(rel)}` : 'Upcoming episode';
+      const primaryService = displayServiceName(displayUses(cfg)[0] || cfg, svc);
       subline = nextEpData
-        ? [epLine(code(nextEpData), nextEpData.title), cfg?.service ? svc(cfg.service) : '']
+        ? [epLine(code(nextEpData), nextEpData.title), primaryService]
             .filter(Boolean)
             .join(' · ')
-        : cfg?.service
-          ? svc(cfg.service)
-          : series.network || '';
+        : primaryService || series.network || '';
       if (nextEpData) {
         targetPath = `/series/${String(series.tvdbId)}/episodes/${String(nextEpData.id)}`;
         targetHash = `#${targetPath}`;
@@ -406,8 +406,8 @@ export function HomeScreen() {
       }
     } else {
       const missingNum = !unmonitored(series) ? (series.missing ?? 0) : 0;
-      const serviceList = uses(cfg)
-        .map((t) => svc(t))
+      const serviceList = displayUses(cfg)
+        .map((t) => displayServiceName(t, svc))
         .join(' · ');
       kicker = missingNum > 0 ? plural(missingNum, 'missing episode', 'missing episodes') : 'Managed';
       subline = serviceList || series.network || '';

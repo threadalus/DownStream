@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from downstream.web import eligibility, options, profiles, quality, sources, sync
+from downstream.web import display_services, eligibility, options, profiles, quality, sources, sync
 
 _log = logging.getLogger(__name__)
 TITLE_QUALIFIER = re.compile(r"\s*\((?:\d{4}|[A-Z]{2})\)\s*$")
@@ -110,9 +110,9 @@ def _by_adapter(rows: Sequence[Mapping[str, Any]]) -> RowsByAdapter:
         if (
             row.get("status") == "found"
             and not row.get("display_service")
-            and (display := sources.display_service_for(tag, row))
+            and (fields := display_services.display_fields(row, service=tag, include_name=True))
         ):
-            row = {**row, "display_service": display.tag, "name": display.name}
+            row = {**row, **fields}
         key = offer_key(row)
         if tag and key not in seen:
             grouped.setdefault(tag, []).append(dict(row))
@@ -225,7 +225,7 @@ def plan_availability_refresh(
             cached_entry
             and legacy_probe_signature
             and cached_entry.get("probe_signature") == legacy_probe_signature
-            and sources.display_services_for_adapter(tag)
+            and display_services.display_services_for_adapter(tag)
         )
 
     only_set = (
@@ -490,7 +490,9 @@ def merge_availability_cache_entry(
     )
     if legacy_full_match:
         for tag in existing_rows:
-            if existing.get("probe_signature") == legacy_probe_signature and sources.display_services_for_adapter(tag):
+            if existing.get(
+                "probe_signature"
+            ) == legacy_probe_signature and display_services.display_services_for_adapter(tag):
                 continue
             if tag in current_tag_set and tag not in existing_sigs and tag in service_signatures:
                 existing_sigs[tag] = str(service_signatures[tag])
@@ -929,7 +931,7 @@ def probe_service_availability_rows(
         "seasons": {},
         "candidates": [],
     }
-    displays = sources.display_services_for_adapter(tag)
+    displays = display_services.display_services_for_adapter(tag)
     cached = [r for r in _rows(cached_row) if r.get("url") and (not configured or r["url"] == configured_url)]
     details: dict[tuple[str, str], dict[str, Any]] = {}
     title = str(serie.get("title") or "").strip()
@@ -940,10 +942,8 @@ def probe_service_availability_rows(
             "error": _sanitize_error(err, sanitize_error_fn),
         }
 
-    def cached_display(row: Mapping[str, Any]) -> sources.DisplayService | None:
-        return next(
-            (ds for ds in displays if ds.tag == row.get("display_service")), sources.display_service_for(tag, row)
-        )
+    def cached_display(row: Mapping[str, Any]) -> display_services.DisplayService | None:
+        return display_services.display_service_for_entry(row, service=tag)
 
     def failed_rows(problem: dict) -> list[dict]:
         if not displays or not cached:
@@ -955,10 +955,12 @@ def probe_service_availability_rows(
 
     auth_failure: dict[str, Any] | None = None
 
-    def probe(url: str, match: Mapping[str, Any], candidates: list, display: sources.DisplayService | None) -> dict:
+    def probe(
+        url: str, match: Mapping[str, Any], candidates: list, display: display_services.DisplayService | None
+    ) -> dict:
         nonlocal auth_failure
         catalog = (
-            sources.offer_catalog(tag, display)
+            display_services.offer_catalog(tag, display)
             if match
             else ((attached or {}).get("service_options") or {}).get("--catalog", "")
         )
@@ -971,7 +973,7 @@ def probe_service_availability_rows(
                 if catalog:
                     probe_show["service_options"] = {
                         **(probe_show.get("service_options") or {}),
-                        **sources.catalog_service_options(tag, catalog),
+                        **display_services.catalog_service_options(tag, catalog),
                     }
                 previous = next(
                     (
@@ -1028,7 +1030,7 @@ def probe_service_availability_rows(
                 configured_url,
                 {},
                 [],
-                sources.display_service_for(tag, {"catalog": attached["service_options"]["--catalog"]}),
+                display_services.display_service_for(tag, {"catalog": attached["service_options"]["--catalog"]}),
             )
         ]
     if configured and displays:
@@ -1059,7 +1061,7 @@ def probe_service_availability_rows(
         if matches:
             return [
                 probe(configured_url, _clean_candidate(bucket[0]), [], display)
-                for display, bucket in sources.partition_search_results(tag, matches)
+                for display, bucket in display_services.partition_search_results(tag, matches)
             ]
         if any(cached_display(r) or r.get("catalog") for r in cached):
             return [reprobe(r) for r in cached]
@@ -1082,7 +1084,7 @@ def probe_service_availability_rows(
             return failed_rows(failure(err))
         rows = []
         suggestions = []
-        for display, bucket in sources.partition_search_results(tag, results):
+        for display, bucket in display_services.partition_search_results(tag, results):
             match, candidates = match_search_results(bucket, query, serie.get("year"), title_key_fn=title_key_fn)
             suggestions.extend(candidates)
             if match:
@@ -1095,7 +1097,7 @@ def probe_service_availability_rows(
                         editions[result["url"] or result["id"]] = (result, _result_year(raw))
                 year = _parse_year_value(serie.get("year"))
                 exact = [url for url, (_, y) in editions.items() if year and year == y]
-                catalog = sources.offer_catalog(tag, display)
+                catalog = display_services.offer_catalog(tag, display)
                 if any((tag, catalog, url) in known_listings for url in editions):
                     # A correction disambiguates this catalog, never its siblings.
                     continue
@@ -1106,7 +1108,7 @@ def probe_service_availability_rows(
                             "status": "ambiguous",
                             "match": "needs_confirmation",
                             "candidates": candidates,
-                            "catalog": sources.offer_catalog(tag, display),
+                            "catalog": catalog,
                             **({"display_service": display.tag, "name": display.name} if display else {}),
                         }
                     )
@@ -1462,12 +1464,15 @@ def sort_service_results(
 ) -> list[dict[str, Any]]:
     """Order service rows: found first (by effective priority), then needs_auth, empty, not_found, error."""
     rows = [dict(row) for row in service_results if isinstance(row, Mapping)]
+    priority = sources.effective_service_priority(show, config)
     rows.sort(
         key=lambda row: (
             STATUS_ORDER.get(str(row.get("status") or ""), len(STATUS_ORDER)),
-            sources.priority_rank(str(row.get("service") or ""), show, config),
-            str(row.get("service") or ""),
-            bool(row.get("display_service")),
+            *display_services.display_sort_key(
+                str(row.get("service") or ""),
+                row.get("display_service") if isinstance(row.get("display_service"), str) else "",
+                priority,
+            ),
             str(row.get("name") or "").casefold(),
         )
     )
@@ -1714,7 +1719,7 @@ def _evaluate_rows(
                 candidates.setdefault(key, []).append(
                     {
                         "service": tag,
-                        "display_service": str(row.get("display_service") or ""),
+                        "display_service": display_services.display_fields(row).get("display_service", ""),
                         "name": str(row.get("name") or tag),
                         "url": str(row.get("url") or ""),
                         "episodes": int(season_info.get("episodes") or 0),

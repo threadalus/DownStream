@@ -9,7 +9,11 @@ import {
   upgradeOffer,
   type ServiceOfferActionKind,
 } from '../../ui/AvailabilityParts';
-import type { UpgradeCandidate } from '../../ui/index';
+import {
+  displayServiceName,
+  displayServiceTag,
+  type UpgradeCandidate,
+} from '../../ui/index';
 import type { AvailabilityResponse, EpisodeCheck, SeriesEpisode } from './types';
 
 export interface EpisodeChoice extends TrackChoices {
@@ -110,7 +114,7 @@ export function EpisodeOffers({
     const tag = offer.service;
     const displayTag = offerDisplayService(offer);
     const listingId = offer.listing_id;
-    const serviceName = displayTag === 'ITUNES' ? 'iTunes' : svc(displayTag);
+    const serviceName = displayServiceName(offer, svc);
     const targetQuality = qualityName(offer.video);
     const tracks = offerTracks(offer);
     const isUpgrade = target === offer;
@@ -119,6 +123,12 @@ export function EpisodeOffers({
       : isUpgrade
         ? 'upgrade'
         : 'replace';
+    const actionBusy = Boolean(
+      busyTag &&
+        (busyTag === listingId ||
+          busyTag === displayTag ||
+          (!listingId && busyTag === tag)),
+    );
     return {
       key: listingId,
       tag,
@@ -128,7 +138,7 @@ export function EpisodeOffers({
       extraContent: tracks.details,
       actionKind: kind,
       actionDisabled: Boolean(disabled || busyTag || (episode.hasFile && !episode.episodeFileId)),
-      actionBusy: busyTag === tag,
+      actionBusy,
       onAction: () => {
         onSelect({
           fileId: episode.episodeFileId ?? null,
@@ -151,7 +161,7 @@ export function EpisodeOffers({
         <p role="status">
           {winner
             ? 'Available · ' +
-              (items[0]?.serviceName ?? winner.service) +
+              (items[0]?.serviceName ?? displayServiceName(winner, svc)) +
               ' · ' +
               qualityName(winner.video)
             : (report?.state ?? 'Checking episode access and quality')}
@@ -162,9 +172,9 @@ export function EpisodeOffers({
       {items.length > 0 && (
         <ServiceOfferList items={items} variant={variant} resolveServiceName={svc} />
       )}
-      {report?.failures.map(({ service, reason }, i) => (
-        <p key={service + String(i)}>
-          {svc(service)} · {reason}
+      {report?.failures.map((failure, i) => (
+        <p key={displayServiceTag(failure) + String(i)}>
+          {displayServiceName(failure, svc)} · {failure.reason}
         </p>
       ))}
       {!heading && check}

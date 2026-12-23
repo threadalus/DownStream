@@ -1,4 +1,9 @@
-import { language, type EpisodeFileInfo, type ProfileDecision } from '../../ui/index';
+import {
+  displayServiceTag,
+  language,
+  type EpisodeFileInfo,
+  type ProfileDecision,
+} from '../../ui/index';
 import type { OfferTracks } from '../../ui/AvailabilityParts';
 
 export interface MovieDecision extends ProfileDecision {
@@ -82,7 +87,7 @@ export function statusWord(m: MovieItem): string {
 }
 
 export function displayTag(h: MovieSearchMatch): string {
-  return h.display_service || h.service;
+  return displayServiceTag(h);
 }
 
 export function isUpgradeHit(hit: MovieSearchMatch | null | undefined): boolean {

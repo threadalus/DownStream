@@ -45,6 +45,14 @@ export {
 } from './ConfirmDialog';
 export { PasswordSheet, type PasswordSheetProps } from './PasswordSheet';
 export {
+  catalogOf,
+  compareDisplayServices,
+  displayServiceName,
+  displayServiceTag,
+  sameDisplayService,
+  type DisplayServiceRef,
+} from './displayService';
+export {
   AvailabilityBadge,
   AvailabilityLine,
   SeasonPills,

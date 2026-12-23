@@ -1621,7 +1621,9 @@ export function SeriesOverviewView({
               choices={quickPicker.preview} action={offerActionLabel(quickPicker.preview.kind)}
               confirmAttr="data-quick-confirm"
               review={<p>{quickPicker.preview.upgrade
-                ? upgradeDescription(quickPicker.preview.upgrade, svc, u?.service ?? '')
+                ? (u
+                    ? upgradeLabel(quickPicker.preview.upgrade, u, quickPicker.episode, svc)
+                    : upgradeDescription(quickPicker.preview.upgrade, svc))
                 : quickPicker.episode.hasFile
                   ? `Replace ${quickPickerDisk?.summary || 'file on disk'} with ${quickPicker.preview.targetQuality}`
                   : `Download ${quickPicker.preview.targetQuality}`}</p>}

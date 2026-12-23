@@ -8,6 +8,7 @@ import {
   Icon,
   ServiceLogos,
   Skeleton,
+  displayServiceName,
   plural,
   posterHue,
   say,
@@ -36,6 +37,7 @@ import {
 import {
   due,
   asAppState,
+  displayUses,
   episodesPath,
   held,
   isManaged,
@@ -142,12 +144,13 @@ function seriesStatusSummary(
   if (unmonitored(s)) {
     return { label: 'Unmonitored', tone: 'default', rank: 7, sub: 'Unmonitored' };
   }
+  const primaryService = displayServiceName(displayUses(config)[0] || config, svc);
   if (missingCount > 0) {
     return {
       label: `${String(missingCount)} missing`,
       tone: 'warn',
       rank: 3,
-      sub: nextLabel || (config?.service ? svc(config.service) : s.network || ''),
+      sub: nextLabel || primaryService || s.network || '',
     };
   }
   return {
@@ -155,7 +158,7 @@ function seriesStatusSummary(
     showQuality: true,
     tone: 'ok',
     rank: 6,
-    sub: nextLabel || (config?.service ? svc(config.service) : s.network || ''),
+    sub: nextLabel || primaryService || s.network || '',
   };
 }
 
@@ -213,6 +216,8 @@ export function SeriesScreen() {
     [cards],
   );
 
+  const resolveDisplayName = useCallback((tag: string) => displayServiceName(tag, svc), [svc]);
+
   const records = useMemo<SeriesLibraryRecord[]>(() => {
     if (!state) {
       return [];
@@ -221,7 +226,7 @@ export function SeriesScreen() {
       const entry = state.config.series?.[String(s.tvdbId)];
       const cfg = isManaged(entry) ? entry : undefined;
       const mine = cardsByTvdb.get(s.tvdbId) ?? [];
-      const serviceTags = sortServiceTagsAlphabetically(uses(cfg), svc);
+      const serviceTags = sortServiceTagsAlphabetically(displayUses(cfg), resolveDisplayName);
       const badge = seriesStatusSummary(state, s, cfg, mine, svc, now);
       const releaseYear = parseReleaseYear(s.year);
       const releaseTimestamp = parseReleaseTimestamp([s.firstAired, s.year, s.nextAiring]);
@@ -275,7 +280,7 @@ export function SeriesScreen() {
         quality,
       };
     });
-  }, [state, cardsByTvdb, promptedSet, svc, now]);
+  }, [state, cardsByTvdb, promptedSet, svc, resolveDisplayName, now]);
 
   const recordByKey = useMemo(
     () => new Map<string, SeriesLibraryRecord>(records.map((r) => [r.key, r])),
@@ -284,11 +289,11 @@ export function SeriesScreen() {
 
   const serviceOptions = useMemo(() => {
     const tags = records.flatMap((r) => r.services);
-    return sortServiceTagsAlphabetically(tags, svc).map((tag) => ({
+    return sortServiceTagsAlphabetically(tags, resolveDisplayName).map((tag) => ({
       value: tag,
-      label: svc(tag),
+      label: resolveDisplayName(tag),
     }));
-  }, [records, svc]);
+  }, [records, resolveDisplayName]);
 
   const getTitleByKey = useCallback(
     (key: string) => recordByKey.get(key)?.title,
@@ -355,9 +360,9 @@ export function SeriesScreen() {
     () =>
       buildActiveFilterChips(criteria, {
         statusOptions: SERIES_STATUS_OPTIONS,
-        resolveServiceName: svc,
+        resolveServiceName: resolveDisplayName,
       }),
-    [criteria, svc],
+    [criteria, resolveDisplayName],
   );
 
   const trimmedQuery = controller.query.trim();
