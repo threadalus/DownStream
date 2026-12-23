@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -289,3 +290,102 @@ def eligible_services(
             )
         )
     return selected
+
+
+@dataclass(frozen=True)
+class ServiceInputs:
+    """One recheck request's service discovery, with the durable login evidence movies use."""
+
+    tv: dict[str, Any]
+    validated_services: set[str]
+    cookie_folder: str | None
+
+
+def configured_media_services(
+    all_services: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    config: Mapping[str, Any] | None = None,
+    coord: Any = None,
+    shared: ServiceInputs | None = None,
+    cookie_files: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    auth_profiles: Mapping[str, Sequence[object]] | Iterable[str] | None = None,
+    auth_status: Mapping[str, Mapping[str, Any]] | None = None,
+    validated_services: Iterable[str] | None = None,
+    used_services: Iterable[str] | None = None,
+    country: str | None = None,
+    extra_services: Iterable[str] = (),
+    include_service_defaults: bool = False,
+    include_worker_routed: bool = False,
+    require_explicit_search: bool = False,
+    override_shared_cookie_dir: bool = False,
+    service_name_fn: Callable[[Mapping[str, Any]], str] | None = None,
+    order: Literal["priority", "tag"] = "priority",
+) -> list[dict[str, Any]]:
+    """Discover or reuse cookie/auth evidence and select configured services for movies or TV."""
+    if all_services is None and shared is None and coord is None:
+        raise ValueError("configured_media_services requires all_services, shared, or coord")
+
+    with sync.on_coordinator(coord) if coord is not None else contextlib.nullcontext() as active_coord:
+        settings: Mapping[str, Any] = active_coord.settings() if active_coord is not None else {}
+        if country is None:
+            if active_coord is not None:
+                country = str(settings.get("country") or "AU").upper()
+            elif shared is not None:
+                country = str(shared.tv.get("country") or "")
+            else:
+                country = ""
+
+        if shared is not None:
+            context = shared.tv
+            config = context.get("config") if config is None else config
+            all_services = context["all_services"] if all_services is None else all_services
+            auth_profiles = context["auth_profiles"] if auth_profiles is None else auth_profiles
+            used_services = context["used_services"] if used_services is None else used_services
+            validated_services = shared.validated_services if validated_services is None else validated_services
+            service_name_fn = context.get("service_name_fn") if service_name_fn is None else service_name_fn
+            if cookie_files is None:
+                cookie_files = context["cookie_files"]
+                if (
+                    override_shared_cookie_dir
+                    and active_coord is not None
+                    and settings.get("downloader_config_dir")
+                    and not settings.get("cookies_dir")
+                ):
+                    # The TV cookie path may be overridden by a separate downstream.yaml.
+                    try:
+                        folder = active_coord.engine.system.paths().cookies
+                        if str(folder) != shared.cookie_folder:
+                            cookie_files = read_cookie_files(active_coord.engine, folder)
+                    except (EngineError, OSError):
+                        cookie_files = {}
+        elif active_coord is not None:
+            engine = active_coord.engine
+            if cookie_files is None:
+                cookie_files = read_cookie_files(engine, settings.get("cookies_dir"))
+            if auth_profiles is None:
+                auth_profiles = read_auth_profiles(engine)
+            if validated_services is None:
+                validated_services = validated_observed_services(
+                    sync.read_authentication_observations(),
+                    sync.read_authentication_clears(),
+                    all_services_key=sync.ALL_SERVICES,
+                )
+            if all_services is None:
+                all_services = engine.catalogue.list_services().services
+
+        return eligible_services(
+            all_services or (),
+            config=config,
+            cookie_files=cookie_files,
+            auth_profiles=auth_profiles,
+            auth_status=auth_status,
+            validated_services=() if validated_services is None else validated_services,
+            used_services=used_services,
+            country=country,
+            extra_services=extra_services,
+            include_service_defaults=include_service_defaults,
+            include_worker_routed=include_worker_routed,
+            require_explicit_search=require_explicit_search,
+            service_name_fn=service_name_fn,
+            order=order,
+        )

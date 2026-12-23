@@ -262,57 +262,22 @@ def save_search_reports(coord, reports: dict[str, dict], *, snapshot_at: float) 
 # ---- The services searched ----
 
 
-@dataclass(frozen=True)
-class ServiceInputs:
-    """One recheck request's service discovery, with the durable login evidence movies use."""
-
-    tv: dict
-    validated_services: set[str]
-    cookie_folder: str | None
+ServiceInputs = eligibility.ServiceInputs
 
 
 def configured_services(config: Mapping, coord, *, shared: ServiceInputs | None = None) -> list[str]:
     """The services a movie is searched on: those set up here, wherever they play (a VPN or a worker may take them
     there), and those open to anyone in the settings' country. Worker-routed services are checked inside the bounded
     parallel search so an unreachable worker never stalls unrelated services."""
-    with sonarr_sync.on_coordinator(coord) as coord:
-        engine = coord.engine
-        settings = coord.settings()
-        country = str(settings.get("country") or "AU").upper()
-        if shared is None:
-            cookie_files = eligibility.read_cookie_files(engine, settings.get("cookies_dir"))
-            auth_profiles = eligibility.read_auth_profiles(engine)
-            validated = eligibility.validated_observed_services(
-                sonarr_sync.read_authentication_observations(),
-                sonarr_sync.read_authentication_clears(),
-                all_services_key=sonarr_sync.ALL_SERVICES,
-            )
-            services = engine.catalogue.list_services().services
-            used = None
-        else:
-            context, validated = shared.tv, shared.validated_services
-            services, auth_profiles = context["all_services"], context["auth_profiles"]
-            used, cookie_files = context["used_services"], context["cookie_files"]
-            if settings.get("downloader_config_dir") and not settings.get("cookies_dir"):
-                # The TV cookie path may be overridden by a separate downstream.yaml.
-                try:
-                    folder = engine.system.paths().cookies
-                    if str(folder) != shared.cookie_folder:
-                        cookie_files = eligibility.read_cookie_files(engine, folder)
-                except (EngineError, OSError):
-                    cookie_files = {}
-        selected = eligibility.eligible_services(
-            services,
-            config=config,
-            cookie_files=cookie_files,
-            auth_profiles=auth_profiles,
-            used_services=used,
-            validated_services=validated,
-            country=country,
-            include_worker_routed=True,
-            order="tag",
-        )
-        return [s["tag"] for s in selected]
+    selected = eligibility.configured_media_services(
+        config=config,
+        coord=coord,
+        shared=shared,
+        override_shared_cookie_dir=True,
+        include_worker_routed=True,
+        order="tag",
+    )
+    return [s["tag"] for s in selected]
 
 
 # ---- Matching: the film on its service ----
