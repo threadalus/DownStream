@@ -227,6 +227,8 @@ def test_denies_scratch_glob_and_brace_operands(isolated_home: Path) -> None:
     literal = scratch / "cursor" / "task-909" / "{notes}"
     literal.mkdir()
     assert guard.check(f"rm -rf {literal}", PROJECT, PROJECT, env) is None
+    later = guard.check(f"rm -rf {literal}/{{a,b}}", PROJECT, PROJECT, env)
+    assert later is not None and "brace" in later
     braced_root = isolated_home / "{a,b}" / "scratch"
     (braced_root / "cursor" / "task-909").mkdir(parents=True)
     assert (
