@@ -500,6 +500,24 @@ class Coordinator:
     assert any("`await`" in h and "self.slots" in h for h in hits)
 
 
+def test_guard_catches_blocking_io_under_async_lock() -> None:
+    """Prove `async with` locks still catch blocking I/O while allowing `await`."""
+    sample = """
+import asyncio
+import requests
+
+class Shelf:
+    async def refresh(self):
+        async with self.lock:
+            await asyncio.sleep(0)
+            requests.get("https://example.invalid/token")
+"""
+    hits = find_lock_hygiene_violations(sample, "downstream/web/example.py")
+    assert len(hits) == 1
+    assert "requests.get()" in hits[0]
+    assert "self.lock" in hits[0]
+
+
 def test_guard_allows_dict_get_deferred_nested_defs_and_non_lock_names() -> None:
     """Ensure benign patterns like dict.get(), uninvoked closures, and `clock` names are not flagged."""
     sample = """

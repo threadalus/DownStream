@@ -151,9 +151,10 @@ async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radar
     tomorrow = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
 
     profiles = web.stream_profiles.templates()
+    passphrase = f"test-{tmp_path.name}"
     config = {
         **profiles,
-        "auth": {"password": web.hash_password("contract-test-password")},
+        "auth": {"password": web.hash_password(passphrase)},
         "settings": {
             "sonarr_url": "https://sonarr.local",
             "sonarr_api_key": "sonarr-key",
@@ -266,7 +267,7 @@ async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radar
     async with TestClient(TestServer(app)) as client:
         login = await client.post(
             "/api/login",
-            json={"password": "contract-test-password"},
+            json={"password": passphrase},
             headers={"X-DownStream": "1"},
         )
         assert login.status == 200, await login.text()
@@ -329,6 +330,11 @@ async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radar
             assert locked_resp.status == 200, await locked_resp.text()
             assert upstream_calls == []
 
+        # An unknown series ID against a warm shelf must return 404 locally without hitting Sonarr.
+        missing_resp = await client.get("/api/series/999999/availability")
+        assert missing_resp.status == 404, await missing_resp.text()
+        assert upstream_calls == []
+
 
 async def test_contract_catches_live_sonarr_regression_on_warm_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -336,10 +342,11 @@ async def test_contract_catches_live_sonarr_regression_on_warm_route(
     """Prove the warm-route guard catches a real handler calling live Sonarr (as in #863, #888, #892)."""
     web = _reload_web(tmp_path, monkeypatch)
     profiles = web.stream_profiles.templates()
+    passphrase = f"test-{tmp_path.name}"
     web.write_config(
         {
             **profiles,
-            "auth": {"password": web.hash_password("contract-test-password")},
+            "auth": {"password": web.hash_password(passphrase)},
             "settings": {
                 "sonarr_url": "https://sonarr.local",
                 "sonarr_api_key": "sonarr-key",
@@ -358,7 +365,7 @@ async def test_contract_catches_live_sonarr_regression_on_warm_route(
     async with TestClient(TestServer(app)) as client:
         login = await client.post(
             "/api/login",
-            json={"password": "contract-test-password"},
+            json={"password": passphrase},
             headers={"X-DownStream": "1"},
         )
         assert login.status == 200

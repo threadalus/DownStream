@@ -4014,6 +4014,7 @@ async def series_availability(request):
 
     shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
     tv_shelf = shelves.get("tv") if isinstance(shelves, Mapping) else None
+    snapshot: Mapping[str, object] | None = None
     serie: dict | None = None
     if tv_shelf and (source := tv_shelf.source()):
         snapshot = await tv_shelf.read(cached_only=True)
@@ -4021,12 +4022,13 @@ async def series_availability(request):
             saved = await tv_shelf._saved_snapshot()
             if saved.get("source") == source and tv_shelf.source() == source:
                 snapshot = saved.get("data")
+        rows = snapshot.get("series") if isinstance(snapshot, Mapping) else None
         serie = next(
-            (s for s in (snapshot or {}).get("series") or () if int(s.get("tvdbId") or 0) == tvdb),
+            (s for s in (rows if isinstance(rows, Sequence) else ()) if int(s.get("tvdbId") or 0) == tvdb),
             None,
         )
 
-    if serie is None:
+    if serie is None and snapshot is None:
 
         def _lookup_serie() -> dict | None:
             with sonarr_sync.on_coordinator(coord):

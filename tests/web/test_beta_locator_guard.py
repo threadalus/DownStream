@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BETA_DIR = ROOT / "tests" / "web" / "beta"
-PAGE_PARAM_NAMES = frozenset({"page", "screen"})
+PAGE_PARAM_NAMES = frozenset({"page", "screen", "wide"})
 BASE_PAGE_FACTORY_CALLS = frozenset({"new_page", "open_page"})
 
 
@@ -265,6 +265,9 @@ def test_guard_catches_aliased_typed_unpacked_and_helper_pages() -> None:
 def wide(page: Page) -> Page:
     return page
 
+def test_wide_fixture(wide):
+    wide.get_by_text("Queue").wait_for()
+
 def helper(browser_tab: Page, open_page):
     alias, _label = browser_tab, "desktop"
     alias.get_by_text("Saved")
@@ -276,11 +279,12 @@ def helper(browser_tab: Page, open_page):
         page.get_by_text("Caught Up").wait_for()
 """
     hits = find_unscoped_page_get_by_text(snippet, "test_beta_example.py")
-    assert len(hits) == 4
-    assert "on_screen(alias, ...)" in hits[0]
-    assert "on_screen(resized, ...)" in hits[1]
-    assert "on_screen(tab, ...)" in hits[2]
-    assert "on_screen(page, ...)" in hits[3]
+    assert len(hits) == 5
+    assert "on_screen(wide, ...)" in hits[0]
+    assert "on_screen(alias, ...)" in hits[1]
+    assert "on_screen(resized, ...)" in hits[2]
+    assert "on_screen(tab, ...)" in hits[3]
+    assert "on_screen(page, ...)" in hits[4]
 
 
 def test_guard_allows_on_screen_scoped_locators_and_live_region() -> None:
