@@ -73,7 +73,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 
 WORKDIR /src
 COPY pyproject.toml uv.lock hatch_build.py README.md LICENSE THIRD_PARTY_NOTICES.md ./
-RUN uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-default-groups --no-install-project
 
 COPY CHANGELOG.md ./
 COPY downstream ./downstream

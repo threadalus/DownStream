@@ -21,10 +21,16 @@ PRE_PUSH_COPY_MARKERS = (
     "tools/ci/check_local.py",
     "require_clean_head",
 )
+PRE_PUSH_INSTALL = """\
+hook=$(git rev-parse --git-path hooks/pre-push) &&
+  mkdir -p "$(dirname "$hook")" &&
+  cp -n tools/ci/pre-push "$hook" &&
+  chmod +x "$hook\""""
 PRE_PUSH_REFRESH = """\
 hook=$(git rev-parse --git-path hooks/pre-push) &&
   cp tools/ci/pre-push "$hook" &&
   chmod +x "$hook\""""
+LOW_RAM_BYTES = 10 * 1024**3
 BETA = "tests/web/beta/"
 BUILD = {
     "pyproject.toml",
@@ -239,13 +245,42 @@ def lint(changes: set[str]) -> None:
         run("uv", "run", "python", "tools/ci/check_zero_residue.py")
 
 
+def _total_memory_bytes() -> int | None:
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        phys_pages = os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+    if page_size <= 0 or phys_pages <= 0:
+        return None
+    return page_size * phys_pages
+
+
+def browser_worker_count(mem_bytes: int | None = None, env: Mapping[str, str] | None = None) -> int:
+    environ = os.environ if env is None else env
+    override = environ.get("DOWNSTREAM_PLAYWRIGHT_WORKERS", "").strip()
+    if override:
+        try:
+            workers = int(override)
+        except ValueError:
+            workers = 0
+        if workers > 0:
+            return workers
+    if environ.get("CIRCLECI"):
+        return 2
+    total_mem = _total_memory_bytes() if mem_bytes is None else mem_bytes
+    if total_mem is not None and total_mem < LOW_RAM_BYTES:
+        return 1
+    return 2
+
+
 def run_browser_tests(tests: set[str], changes: set[str]) -> None:
     if not tests:
         return
     pytest = ("uv", "run", "--group", "test", "pytest", "-c", "pyproject.toml", "-q")
     browser = ("-p", "no:asyncio", "-p", "no:aiohttp", "-o", "pythonpath=. tests/web/beta")
     run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", "chromium")
-    run(*pytest, *browser, "-n", "2", "--dist", "loadfile", *sorted(tests))
+    run(*pytest, *browser, "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests))
     late_answers = BETA + "test_beta_late_answers.py"
     routes = leaf_route_filters(changes)
     if routes and late_answers not in tests:
@@ -264,10 +299,18 @@ def installed_pre_push_path() -> Path | None:
 
 
 def warn_if_pre_push_drifted() -> None:
-    """Warn when a DownStream pre-push copy drifted. Never execute or replace the installed hook."""
     source = ROOT / "tools/ci/pre-push"
     installed = installed_pre_push_path()
-    if installed is None or not source.is_file() or not installed.is_file():
+    if installed is None or not source.is_file():
+        return
+    if not installed.is_file():
+        print(
+            "No pre-push hook is installed, so pushes will not run local lint checks before reaching CI. "
+            "Install the DownStream hook from the repository root:\n"
+            f"{PRE_PUSH_INSTALL}",
+            file=sys.stderr,
+            flush=True,
+        )
         return
     try:
         current = source.read_bytes()

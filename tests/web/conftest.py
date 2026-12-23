@@ -1,11 +1,36 @@
 import atexit
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 
 import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _ensure_frontend_dist(config: pytest.Config, *, root: Path = _REPO_ROOT) -> None:
+    if hasattr(config, "workerinput") or os.environ.get("DOWNSTREAM_SKIP_FRONTEND_AUTO_BUILD") == "1":
+        return
+    dist_dir = root / "downstream" / "web" / "dist"
+    if (dist_dir / "index.html").is_file() and (dist_dir / "manifest.json").is_file():
+        return
+    frontend = root / "frontend"
+    if not (frontend / "package.json").is_file() or not (frontend / "node_modules" / ".modules.yaml").is_file():
+        return
+    pnpm = shutil.which("pnpm")
+    if pnpm is None:
+        return
+    subprocess.run([pnpm, "--dir", "frontend", "run", "build"], cwd=root, check=True)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    _ensure_frontend_dist(config)
+
 
 # Importing the app loads config.yaml from its data folder, by default this machine's install (#585): every test gets a
 # temporary one, and a test that needs its own sets DOWNSTREAM_DATA itself. A DOWNSTREAM_DATA exported in the shell

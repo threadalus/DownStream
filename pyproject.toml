@@ -89,6 +89,9 @@ test = [
     "tzdata>=2025.2",
 ]
 
+[tool.uv]
+default-groups = ["dev", "test"]
+
 [tool.hatch.metadata]
 allow-direct-references = true
 
