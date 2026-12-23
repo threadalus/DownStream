@@ -86,7 +86,7 @@
   "usage_fallback": "none",
   "verify_commands": [
     "pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend run check",
-    "TZ=Australia/Melbourne TMPDIR=/tmp uv run --locked --python 3.13 --group dev --group test pytest -c pyproject.toml -n auto --dist loadfile tests/downloader tests/web tests/services --ignore=tests/web/beta -m 'not live and not slow and not process' -q"
+    "TZ=Australia/Melbourne uv run --locked --python 3.13 --group dev --group test pytest -c pyproject.toml -n auto --dist loadfile tests/downloader tests/web tests/services --ignore=tests/web/beta -m 'not live and not slow and not process' -q"
   ],
   "max_workers": 0,
   "rebuild_cap": 2,
