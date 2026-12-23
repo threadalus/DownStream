@@ -987,7 +987,8 @@ def test_unreadable_earlier_cache_folder_warns_once_and_does_not_stop_other_fold
     assert len(warnings) == 1
     assert str(blocked) in warnings[0]
     assert "Permission denied" in warnings[0]
-    assert "old" not in warnings[0] and "987654321" not in warnings[0]
+    warning_without_tmp = warnings[0].replace(str(tmp_path), "")
+    assert "old" not in warning_without_tmp and "987654321" not in warning_without_tmp
 
 
 def test_folders_used_before_a_new_server_started_are_not_touched(

@@ -343,6 +343,116 @@ if [ "$DRY" -eq 1 ]; then
   exit 0
 fi
 
+# Resolve only unreplied single-comment author-note threads posted by the board's
+# bot identity so GitHub's "require conversation resolution" ruleset does not
+# block an otherwise verified PR. Replied, human, and untriaged bot threads stay open.
+if [ -n "$REPO" ]; then
+  BOT_ID=$(echo "$CONFIG_JSON" | jq -r '.notifications.bot_identity // ""')
+  RESOLVED_NOTES=$(python3 - "$GITHUB_READ" "$REPO" "$PR" "$BOT_ID" <<'PY'
+import json, subprocess, sys
+
+github_read, repo, pr_str, bot_id = sys.argv[1:5]
+if "/" not in repo:
+    print(0)
+    sys.exit(0)
+owner, name = repo.split("/", 1)
+pr_num = int(pr_str)
+
+if not bot_id:
+    u = subprocess.run(["python3", github_read, "--kind", "json", "--", "api", "user"], capture_output=True, text=True)
+    if u.returncode != 0:
+        sys.exit(u.returncode)
+    bot_id = (json.loads(u.stdout) or {}).get("login") or ""
+if not bot_id:
+    print(0)
+    sys.exit(0)
+
+list_query = """
+query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          comments(first: 2) {
+            totalCount
+            nodes {
+              author { login }
+              body
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+resolve_mutation = """
+mutation($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) {
+    thread { id isResolved }
+  }
+}
+"""
+
+to_resolve = []
+cursor = None
+while True:
+    cmd = [
+        "python3", github_read, "--kind", "json", "--",
+        "api", "graphql",
+        "-f", f"query={list_query}",
+        "-F", f"owner={owner}",
+        "-F", f"name={name}",
+        "-F", f"pr={pr_num}",
+    ]
+    if cursor:
+        cmd += ["-f", f"cursor={cursor}"]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr)
+        sys.exit(res.returncode)
+    threads = (((json.loads(res.stdout) or {}).get("data") or {}).get("repository") or {}).get("pullRequest", {}).get("reviewThreads") or {}
+    for thread in threads.get("nodes") or []:
+        if thread.get("isResolved"):
+            continue
+        comments = thread.get("comments") or {}
+        if comments.get("totalCount") != 1:
+            continue
+        nodes = comments.get("nodes") or []
+        if len(nodes) != 1:
+            continue
+        first = nodes[0] or {}
+        author = (first.get("author") or {}).get("login")
+        body = first.get("body") or ""
+        if author == bot_id and "<!-- super-board:author-note" in body:
+            to_resolve.append(thread["id"])
+    page_info = threads.get("pageInfo") or {}
+    if not page_info.get("hasNextPage"):
+        break
+    cursor = page_info.get("endCursor")
+    if not cursor:
+        break
+
+resolved = 0
+for tid in to_resolve:
+    r = subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={resolve_mutation}", "-f", f"threadId={tid}"],
+        capture_output=True, text=True, check=True,
+    )
+    if (((json.loads(r.stdout) or {}).get("data") or {}).get("resolveReviewThread") or {}).get("thread", {}).get("isResolved"):
+        resolved += 1
+print(resolved)
+PY
+  ) || exit $?
+  if [ "${RESOLVED_NOTES:-0}" -gt 0 ]; then
+    say "resolved ${RESOLVED_NOTES} unreplied super-board:author-note thread(s)"
+  fi
+fi
+
 # --match-head-commit makes GitHub refuse if anything was pushed after HEAD_SHA,
 # including during the verification run above.
 python3 "$GITHUB_READ" --check

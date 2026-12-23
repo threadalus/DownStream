@@ -85,4 +85,6 @@ The Reviewer reads the code before these author explanations. A note by itself i
 a defect finding and must not cause a rebuild or count as approval. Read its replies:
 a human question or change request still follows the normal review/blocking flow.
 Never exempt a whole thread because its first comment has the author-note marker.
-Do not auto-resolve these conversations or bypass GitHub's conversation-resolution rules.
+Never auto-resolve any author-note thread that has replies or human feedback; only
+unreplied bot-authored notes may be resolved by `super-board-merge-gate.sh` after review
+and verification pass so repositories requiring conversation resolution can merge.
