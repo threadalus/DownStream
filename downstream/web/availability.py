@@ -1836,11 +1836,7 @@ def probe_series_availability(
                 if possible_catalogs - known_catalogs:
                     for row in probe({}, known):
                         row_key = offer_key(row)
-                        if (
-                            row["status"] != "not_found"
-                            and row_key not in known
-                            and row_key[:2] not in known_catalogs
-                        ):
+                        if row["status"] != "not_found" and row_key not in known and row_key[:2] not in known_catalogs:
                             rows.append(row)
             return rows
 

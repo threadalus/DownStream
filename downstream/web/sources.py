@@ -298,7 +298,12 @@ def selection_show(show: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -
         tag, catalog, url = key = listing_key(row)
         if not tag or not url or url.startswith("-") or row.get("status") not in ("found", "empty"):
             continue
-        if row.get("match") != "confident" or row.get("configured") or key in entries or (tag, catalog) in saved_catalogs:
+        if (
+            row.get("match") != "confident"
+            or row.get("configured")
+            or key in entries
+            or (tag, catalog) in saved_catalogs
+        ):
             continue
         entries[key] = {
             "service": tag,

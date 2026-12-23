@@ -4256,8 +4256,6 @@ def test_series_eye_button_toggles_auto_downloads_without_touching_sonarr(downst
     expect(off).to_have_attribute("aria-pressed", "false")
 
     off.click()
-    expect(screen.get_by_role("button", name="Auto-downloads on", exact=True)).to_have_attribute(
-        "aria-pressed", "true"
-    )
+    expect(screen.get_by_role("button", name="Auto-downloads on", exact=True)).to_have_attribute("aria-pressed", "true")
     assert server.sonarr.series_edits == []
     assert server.sonarr.series(1)["monitored"] is True
