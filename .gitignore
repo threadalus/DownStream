@@ -25,3 +25,12 @@ downstream/web/dist/
 !.env.example
 *.wvd
 *.prd
+
+# Super Board local runtime state
+.claude/super-board/active
+.claude/super-board/inflight/
+.claude/super-board/backup/
+.claude/super-board/migrations/
+.claude/super-board/upgrade.json
+.claude/worktrees/
+
