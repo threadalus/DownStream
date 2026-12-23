@@ -125,24 +125,29 @@ def test_denies_scratch_and_tool_bucket_roots(isolated_home: Path) -> None:
 
 def test_denies_dotdot_traversal_out_of_scratch(isolated_home: Path) -> None:
     env = _env(isolated_home)
-    outside = isolated_home / "Documents" / "secret.txt"
+    env["TMPDIR"] = str(isolated_home / "tmpdir")
+    outside = Path(env["TMPDIR"]) / "secret.txt"
     outside.parent.mkdir()
     outside.write_text("nope", encoding="utf-8")
-    traversal = _scratch(isolated_home) / "t3" / "task-909" / ".." / ".." / ".." / "Documents" / "secret.txt"
+    traversal = _scratch(isolated_home) / "t3" / "task-909" / ".." / ".." / ".." / ".." / ".." / "tmpdir" / "secret.txt"
 
-    _denied(os.path.normpath(traversal), env)
+    reason = guard.verdict(str(traversal), PROJECT, env)
+    assert reason is not None and "escapes task scratch" in reason
     assert guard.check(f"rm -rf {traversal}", PROJECT, PROJECT, env) is not None
 
 
 def test_denies_symlink_escaping_tool_bucket(isolated_home: Path) -> None:
     env = _env(isolated_home)
-    secret = isolated_home / "secret.txt"
+    env["TMPDIR"] = str(isolated_home / "tmpdir")
+    secret = Path(env["TMPDIR"]) / "secret.txt"
+    secret.parent.mkdir()
     secret.write_text("nope", encoding="utf-8")
     entry = _scratch(isolated_home) / "t3" / "escape"
     entry.parent.mkdir(parents=True)
     entry.symlink_to(secret)
 
-    _denied(entry, env)
+    reason = guard.verdict(str(entry), PROJECT, env)
+    assert reason is not None and "escapes task scratch" in reason
     assert guard.check(f"rm -f {entry}", PROJECT, PROJECT, env) is not None
 
 

@@ -193,6 +193,8 @@ def scratch_status(path, env):
                     lexical_tools.add(os.path.realpath(os.path.join(root, tool)))
             parts = _rel_under(form, root)
             if parts is None:
+                if any(form == candidate or form.startswith(candidate.rstrip(os.sep) + os.sep) for candidate in _root_forms(root)):
+                    saw_scratch = True
                 continue
             saw_scratch = True
             if len(parts) < 2:
