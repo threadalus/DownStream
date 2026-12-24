@@ -278,6 +278,15 @@ describe('API boundary schemas', () => {
       expect(() =>
         parseConfigSnapshot({ versions: {}, movies: { '603': { skip_upgrades: 'yes' } } }),
       ).toThrow(PayloadValidationError);
+      expect(() =>
+        parseConfigSnapshot({ versions: {}, movies: { '603': { ladder: 42 } } }),
+      ).toThrow(PayloadValidationError);
+      expect(() =>
+        parseConfigSnapshot({ versions: {}, movies: { '603': { options: 'fast' } } }),
+      ).toThrow(PayloadValidationError);
+      expect(() =>
+        parseConfigSnapshot({ versions: {}, movies: { '603': { service_options: 'fast' } } }),
+      ).toThrow(PayloadValidationError);
       expect(() => parseConfigSnapshot({ versions: {}, movies: [] })).toThrow(PayloadValidationError);
     });
 
