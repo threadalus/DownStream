@@ -1,6 +1,11 @@
 import { QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { PayloadValidationError, createHttpClient } from '../api/index';
+import {
+  PayloadValidationError, createHttpClient,
+  parseBusyPayload, parseCountsPayload, parseInboxPayload, parseLeftoversPayload, parseMoviesPayload,
+  parseRunsListPayload, parseRunsLivePayload, parseServiceChecksPayload, parseServiceCookiesPayload,
+  parseServiceStatusPayload, parseSessionPayload, parseStatePayload, parseSyncLogPayload, parseUiConfigPayload,
+} from '../api/index';
 import {
   ROUTER_PRELOAD_STALE_TIME_MS,
   createAppQueryClient,
@@ -132,9 +137,12 @@ describe('query client, keys, and active sign-in lock', () => {
 
     expect(matchSharedQueryPath('/api/series/900001/episodes')).toBeNull();
     expect(matchSharedQueryPath('/api/runs?other=1')).toBeNull();
-    for (const p of ['/api/session', '/api/state', '/api/counts', '/api/busy', '/api/runs', '/api/runs?live=1', '/api/leftovers', '/api/movies', '/api/inbox', '/api/ui/config', '/api/log', '/api/status', '/api/status?auth=1', '/api/status?full=1', '/api/cookies', '/api/service-checks']) {
-      expect(matchSharedQueryPath(p)?.validate).toBeTypeOf('function');
-    }
+    for (const [p, fn] of [
+      ['/api/session', parseSessionPayload], ['/api/state', parseStatePayload], ['/api/counts', parseCountsPayload], ['/api/busy', parseBusyPayload],
+      ['/api/runs', parseRunsListPayload], ['/api/runs?live=1', parseRunsLivePayload], ['/api/leftovers', parseLeftoversPayload], ['/api/movies', parseMoviesPayload],
+      ['/api/inbox', parseInboxPayload], ['/api/ui/config', parseUiConfigPayload], ['/api/log', parseSyncLogPayload], ['/api/status', parseServiceStatusPayload],
+      ['/api/status?auth=1', parseServiceStatusPayload], ['/api/status?full=1', parseServiceStatusPayload], ['/api/cookies', parseServiceCookiesPayload], ['/api/service-checks', parseServiceChecksPayload],
+    ] as const) expect(matchSharedQueryPath(p)?.validate).toBe(fn);
   });
 
   it('validates /api/ui/config payloads through uiConfigQueryOptions', async () => {
@@ -164,10 +172,11 @@ describe('query client, keys, and active sign-in lock', () => {
     const release = lock.begin('ATVP');
     await invalidateQueriesSafely(client, lock, { refetchType: 'active' });
     await invalidateQueriesSafely(client, lock, { queryKey: queryKeys.busy, exact: true });
-    expect(calls).toEqual({ busy: 1, auth: 1, full: 1, def: 2, state: 2 });
+    await invalidateQueriesSafely(client, lock, { queryKey: queryKeys.services.all });
+    expect(calls).toEqual({ busy: 1, auth: 1, full: 1, def: 3, state: 2 });
     release();
     await invalidateQueriesSafely(client, lock, { refetchType: 'active', predicate: (q) => q.queryKey[0] !== 'state' });
-    expect(calls).toEqual({ busy: 2, auth: 2, full: 2, def: 3, state: 2 });
+    expect(calls).toEqual({ busy: 2, auth: 2, full: 2, def: 4, state: 2 });
     for (const unsub of unsubs) unsub();
   });
 });

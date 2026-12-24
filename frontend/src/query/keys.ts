@@ -64,7 +64,7 @@ export interface InboxPayload {
 }
 
 export interface ServiceStatusPayload {
-  downloader?: { ok: boolean; error?: string; proxy_refused?: number; [key: string]: unknown };
+  downloader?: { ok: boolean | null; error?: string; proxy_refused?: string | number | null; [key: string]: unknown };
   authentication?: Record<string, Record<string, unknown>>;
   authentication_methods?: Record<string, string[]>;
   [key: string]: unknown;

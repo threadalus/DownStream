@@ -12,7 +12,7 @@ const mapValues = <T>(raw: unknown, field: string, fn: (v: unknown, label: strin
 };
 const copyRec = (v: unknown, p: string) => ({ ...expectRecord(v, p) });
 type StateOut = { config?: ConfigSnapshot; series?: unknown[]; authentication?: Record<string, Record<string, unknown>>; service_names?: Record<string, string>; health?: Record<string, unknown>; [key: string]: unknown };
-type StatusOut = { downloader?: { ok: boolean; error?: string; proxy_refused?: number; [key: string]: unknown }; authentication?: Record<string, Record<string, unknown>>; authentication_methods?: Record<string, string[]>; [key: string]: unknown };
+type StatusOut = { downloader?: { ok: boolean | null; error?: string; proxy_refused?: string | number | null; [key: string]: unknown }; authentication?: Record<string, Record<string, unknown>>; authentication_methods?: Record<string, string[]>; [key: string]: unknown };
 
 export function parseStatePayload(raw: unknown): StateOut {
   const rec = expectRecord(raw, 'state'), out: StateOut = { ...rec };
@@ -33,8 +33,9 @@ export function parseMoviesPayload(raw: unknown) {
 }
 export function parseInboxPayload(raw: unknown) {
   const rec = expectRecord(raw, 'inbox');
-  checkFields(rec, 'inbox', { nextSync: 'string', read_at: 'string', unread: 'number' });
+  checkFields(rec, 'inbox', { nextSync: 'string', unread: 'number' });
   nullableStr(rec['lastSync'], 'inbox.lastSync');
+  nullableStr(rec['read_at'], 'inbox.read_at');
   return { ...rec, items: parseRecords(rec['items'], 'inbox.items', (item) => ({ ...item })) };
 }
 export const parseRunsListPayload = (raw: unknown) => parseRecords(raw, 'runs', (row, p) => { checkFields(row, p, { id: 'string' }, true); return { ...row, id: row['id'] as string }; });
@@ -52,10 +53,11 @@ export function parseServiceStatusPayload(raw: unknown): StatusOut {
   const rec = expectRecord(raw, 'status'), out: StatusOut = { ...rec };
   if (rec['downloader'] !== undefined) {
     const dl = expectRecord(rec['downloader'], 'status.downloader');
-    checkFields(dl, 'status.downloader', { ok: 'boolean' }, true);
-    checkFields(dl, 'status.downloader', { proxy_refused: 'number' });
+    if (typeof dl['ok'] !== 'boolean' && dl['ok'] !== null) throw new PayloadValidationError('status.downloader.ok must be a boolean or null');
+    const pr = dl['proxy_refused'];
+    if (pr !== undefined && pr !== null && typeof pr !== 'string' && !isFiniteNumber(pr)) throw new PayloadValidationError('status.downloader.proxy_refused must be a string, finite number, or null');
     nullableStr(dl['error'], 'status.downloader.error');
-    out.downloader = { ...dl, ok: dl['ok'] as boolean };
+    out.downloader = { ...dl, ok: dl['ok'] };
   }
   if (rec['authentication'] !== undefined) out.authentication = mapValues(rec['authentication'], 'status.authentication', copyRec);
   if (rec['authentication_methods'] !== undefined) out.authentication_methods = mapValues(rec['authentication_methods'], 'status.authentication_methods', expectStringArray);

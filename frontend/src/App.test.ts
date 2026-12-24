@@ -83,10 +83,10 @@ describe('frontend scaffold', () => {
         return Promise.resolve(jsonRes({}));
       }),
     });
-    const calls = watchKeys(runtime.queryClient, [['state', queryKeys.state], ['missing', [...queryKeys.missing, 7]], ['calendar', [...queryKeys.calendar, '2026-12-25']], ['movies', queryKeys.movies], ['runs', queryKeys.runs.list], ['busy', queryKeys.busy]]);
+    const calls = watchKeys(runtime.queryClient, [['state', queryKeys.state], ['missing', [...queryKeys.missing, 7]], ['calendar', [...queryKeys.calendar, '2026-12-25']], ['homeMissing', ['home', 'missing', 1]], ['homeCal', ['home', 'calendar', '2026-12-25']], ['searchMissing', ['search', 'missing']], ['searchCal', ['search', '/api/calendar?start=2026-12-25&days=7']], ['homeCdm', ['home', 'cdm']], ['movies', queryKeys.movies], ['runs', queryKeys.runs.list], ['busy', queryKeys.busy]]);
     await runtime.queryClient.query({ queryKey: [...queryKeys.missing, 30], queryFn: () => { inactive += 1; return Promise.resolve({ ok: true }); } });
     onTestFinished(() => { runtime.dispose(); vi.unstubAllGlobals(); });
-    await vi.waitFor(() => { expect(Object.values(calls)).toEqual([1, 1, 1, 1, 1, 1]); expect(runtime.queryClient.isFetching()).toBe(0); });
+    await vi.waitFor(() => { expect(Object.values(calls).every((n) => n === 1)).toBe(true); expect(runtime.queryClient.isFetching()).toBe(0); });
     runtime.session.enterApp();
     const busy = await runtime.live.askBusy();
     expect(runtime.queryClient.getQueryData(queryKeys.busy)).toEqual(busy);
@@ -99,7 +99,7 @@ describe('frontend scaffold', () => {
     await runtime.sync.triggerSync();
     expect(calls.state).toBe(2);
     await runtime.sync.checkSync();
-    await vi.waitFor(() => { expect(calls).toEqual({ state: 3, missing: 2, calendar: 2, movies: 2, runs: 2, busy: 1 }); });
+    await vi.waitFor(() => { expect(calls).toEqual({ state: 3, missing: 2, calendar: 2, homeMissing: 2, homeCal: 2, searchMissing: 2, searchCal: 2, homeCdm: 1, movies: 2, runs: 2, busy: 1 }); });
     expect(inactive).toBe(1);
     expect(runtime.queryClient.getQueryData(queryKeys.syncLog)).toEqual({ running: false, updated: '2026-12-25T00:02:00Z' });
     release();
