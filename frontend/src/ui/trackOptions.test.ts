@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  audioGroupKey, audioHaystack, defaultSelection, fmtBitrate, fmtBytes,
-  hasMedia, rangeCls, seasonLabel, subtitleHaystack, videoHaystack,
-} from './trackOptions';
+import type { SeasonTrackData as DlSeasonTrackData, TrackAudioItem as DlAudio, TrackSubtitleItem as DlSub, TrackVideoItem as DlVideo } from '../features/downloads/TrackPickerSheet';
+import type { SeasonTrackData as SeriesSeasonTrackData, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
+import { audioGroupKey, audioHaystack, defaultSelection, fmtBitrate, fmtBytes, hasMedia, rangeCls, seasonLabel, subtitleHaystack, videoHaystack } from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
   it('formats season labels including Specials for season 0', () => {
@@ -18,7 +17,9 @@ describe('trackOptions formatting helpers', () => {
     expect(fmtBytes(-10)).toBe('');
     expect(fmtBytes(500)).toBe('1 KB');
     expect(fmtBytes(1500)).toBe('2 KB');
+    expect(fmtBytes(1_000_000)).toBe('1 MB');
     expect(fmtBytes(2_400_000)).toBe('2 MB');
+    expect(fmtBytes(1_000_000_000)).toBe('1.0 GB');
     expect(fmtBytes(1_550_000_000)).toBe('1.6 GB');
   });
 
@@ -106,5 +107,20 @@ describe('trackOptions selection, grouping, and media presence', () => {
     expect(hasMedia({ sel: { ...empty, video: 'v1' } })).toBe(true);
     expect(hasMedia({ sel: { ...empty, audio: new Set(['a1']) } })).toBe(true);
     expect(hasMedia({ sel: { ...empty, subtitles: new Set(['s1']) } })).toBe(true);
+  });
+
+  it('accepts Series and Downloads track shapes without casts', () => {
+    const sV: SeriesVideo = { id: 'v1', codec: 'HEVC', range_badges: ['DV'], estimated_bytes: 1e6, bitrate: 1000 };
+    const sA: SeriesAudio = { id: 'a1', language: 'en', codec: 'EC3', channels: '5.1' };
+    const sS: SeriesSub = { id: 's1', language: 'en', forced: true };
+    const sD: SeriesSeasonTrackData = { video: [sV], audio: [sA], subtitles: [sS], defaults: { video: 'v1', audio: ['a1'], subtitles: ['s1'], chapters: true } };
+    const dV: DlVideo = { id: 'v2', codec: null, codec_display: 'AVC', range_badges: null, estimated_bytes: null, bitrate: null };
+    const dA: DlAudio = { id: 'a2', language: 'fr', codec: null, channels: 6, descriptive: true };
+    const dS: DlSub = { id: 's2', language: null, kind: 'SDH', sdh: true };
+    const dD: DlSeasonTrackData = { video: [dV], audio: [dA], subtitles: [dS], defaults: { video: null, audio: null, subtitles: ['s2'], chapters: false } };
+    expect([videoHaystack(sV), audioHaystack(sA), subtitleHaystack(sS), audioGroupKey(sA)]).toEqual(['hevc h.265 dv', 'en ec3 dolby digital+ 5.1', 'en forced', 'en|EC3|0']);
+    expect([videoHaystack(dV), audioHaystack(dA), subtitleHaystack(dS), audioGroupKey(dA)]).toEqual(['avc h.264', 'fr 6 ad descriptive', 'sdh sdh', 'fr||1']);
+    expect([fmtBytes(sV.estimated_bytes), fmtBitrate(sV.bitrate), fmtBytes(dV.estimated_bytes), fmtBitrate(dV.bitrate)]).toEqual(['1 MB', '1.0 Mbps', '', '']);
+    expect([hasMedia({ sel: defaultSelection(sD) }), hasMedia({ sel: defaultSelection(dD) })]).toEqual([true, true]);
   });
 });
