@@ -131,7 +131,7 @@ export function FloatingProgress() {
 
   const handleRetryConnection = () => {
     runtime.live.reconnectNow();
-    void runtime.queryClient.invalidateQueries({ refetchType: 'active' });
+    void runtime.invalidateQueries({ refetchType: 'active' });
   };
 
   return (

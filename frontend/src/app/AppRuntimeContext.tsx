@@ -1,4 +1,4 @@
-import { QueryClientProvider, useQuery, type QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider, useQuery, type InvalidateOptions, type InvalidateQueryFilters, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import {
   createContext,
   useCallback,
@@ -13,7 +13,9 @@ import {
   createLiveController,
   createSessionController,
   createSyncController,
+  parseMoviesPayload,
   parseSessionPayload,
+  parseStatePayload,
   type ConfigSnapshot,
   type CountsPayload,
   type HttpClient,
@@ -33,6 +35,7 @@ import {
   createAppQueryClient,
   createSetupDraftStore,
   createSignInLock,
+  invalidateQueriesSafely,
   queryKeys,
   stampSessionStorageIdentity,
   stateQueryOptions,
@@ -43,6 +46,12 @@ import {
   type StatePayload,
 } from '../query/index';
 import { say } from '../ui/announcer';
+
+const SYNC_REFRESH_ROOTS = new Set<unknown>([queryKeys.state[0], queryKeys.missing[0], queryKeys.calendar[0], queryKeys.movies[0], queryKeys.runs.all[0]]);
+const isSyncRefreshKey = (k: QueryKey): boolean =>
+  SYNC_REFRESH_ROOTS.has(k[0]) ||
+  (k[0] === 'home' && (k[1] === 'missing' || k[1] === 'calendar')) ||
+  (k[0] === 'search' && (k[1] === 'missing' || (typeof k[1] === 'string' && k[1].startsWith('/api/calendar'))));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -78,6 +87,7 @@ export interface AppRuntime {
   getSyncSnapshot(): SyncState;
   fetchState(signal?: AbortSignal): Promise<StatePayload>;
   fetchMovies(refresh?: boolean): Promise<MoviesPayload>;
+  invalidateQueries<TQueryKey extends QueryKey = QueryKey>(filters?: InvalidateQueryFilters<TQueryKey>, options?: InvalidateOptions): Promise<void>;
   updateSignIns(authentication: Record<string, Record<string, unknown>>): void;
   saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
     config: ConfigSnapshot,
@@ -197,9 +207,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
         void queryClient.invalidateQueries({ queryKey: queryKeys.runs.live, exact: true });
         void queryClient.invalidateQueries({ queryKey: queryKeys.counts, exact: true });
         void queryClient.invalidateQueries({ queryKey: queryKeys.leftovers, exact: true });
-        if (!signInLock.isActive()) {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.busy, exact: true });
-        }
+        void invalidateQueriesSafely(queryClient, signInLock, { queryKey: queryKeys.busy, exact: true });
       }
       if (promptChanged || runIdsChanged || queueChanged) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.inbox, exact: true });
@@ -232,6 +240,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
         queryClient.setQueryData(queryKeys.counts, nextCounts);
       }
     },
+    onBusy: (nextBusy) => { queryClient.setQueryData(queryKeys.busy, nextBusy); },
   });
 
   const sync = createSyncController({
@@ -242,6 +251,10 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     onChange: (next) => {
       cachedSyncState = next;
     },
+    onSyncLog: (log) => { queryClient.setQueryData(queryKeys.syncLog, log); },
+    onComplete: () => {
+      void invalidateQueriesSafely(queryClient, signInLock, { refetchType: 'active', predicate: (q) => isSyncRefreshKey(q.queryKey) });
+    },
   });
   cachedSyncState = sync.getState();
 
@@ -250,9 +263,9 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
 
   async function fetchState(signal?: AbortSignal): Promise<StatePayload> {
     const startedEpoch = signInsEpoch;
-    const data = await session.http.request<StatePayload>(
+    const data = await session.http.request(
       '/api/state',
-      signal === undefined ? undefined : { signal },
+      signal === undefined ? { validate: parseStatePayload } : { signal, validate: parseStatePayload },
     );
     if (latestSignIns !== null && signInsEpoch > startedEpoch) {
       return { ...data, authentication: latestSignIns };
@@ -269,8 +282,9 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     const newer = () =>
       mine < moviesSaved ? queryClient.getQueryData<MoviesPayload>(queryKeys.movies) : undefined;
     try {
-      const answer = await session.http.request<MoviesPayload>(
+      const answer = await session.http.request(
         refresh ? '/api/movies?refresh=1' : '/api/movies',
+        { validate: parseMoviesPayload },
       );
       const saved = newer();
       if (saved) {
@@ -324,6 +338,8 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     // Cancelled first: a refetch joins a first load still running instead of replacing it.
     void queryClient.cancelQueries({ queryKey: queryKeys.state, exact: true });
     void queryClient.invalidateQueries({ queryKey: queryKeys.state, exact: true });
+    void queryClient.cancelQueries({ queryKey: queryKeys.config, exact: true });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.config, exact: true });
   }
 
   function registerResetHook(hook: () => void): () => void {
@@ -439,6 +455,8 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     getSyncSnapshot: () => cachedSyncState,
     fetchState,
     fetchMovies,
+    invalidateQueries: (filters, invalidateOptions) =>
+      invalidateQueriesSafely(queryClient, signInLock, filters, invalidateOptions),
     updateSignIns,
     saveConfig,
     configRestored,

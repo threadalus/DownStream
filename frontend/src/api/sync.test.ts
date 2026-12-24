@@ -186,4 +186,25 @@ describe('sync polling controller', () => {
 
     sync.dispose();
   });
+
+  it('notifies onSyncLog and invokes onComplete only on syncing true -> false transitions', async () => {
+    const logs: unknown[] = [], completed: unknown[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(textResponse('Sonarr failed', 502))
+      .mockResolvedValueOnce(jsonResponse({ running: false, updated: '2026-12-25T00:00:00Z' }))
+      .mockResolvedValueOnce(jsonResponse({ running: true }))
+      .mockResolvedValueOnce(jsonResponse({ running: true, updated: '2026-12-25T00:01:00Z' }))
+      .mockResolvedValueOnce(jsonResponse({ running: false, updated: '2026-12-25T00:02:00Z' }));
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const sync = createSyncController({ session, onSyncLog: (l) => { logs.push(l); }, onComplete: (l) => { completed.push(l); } });
+    session.enterApp();
+    await sync.triggerSync();
+    expect(completed).toHaveLength(0);
+    expect(logs).toEqual([{ running: false, updated: '2026-12-25T00:00:00Z' }]);
+    await sync.triggerSync();
+    expect(completed).toHaveLength(0);
+    await sync.checkSync();
+    expect(completed).toEqual([{ running: false, updated: '2026-12-25T00:02:00Z' }]);
+    expect(logs).toHaveLength(3);
+    sync.dispose();
+  });
 });

@@ -1,5 +1,7 @@
 import {
   QueryClient,
+  type InvalidateOptions,
+  type InvalidateQueryFilters,
   type QueryExecuteOptions,
   type QueryKey,
 } from '@tanstack/react-query';
@@ -134,6 +136,20 @@ export function createSignInLock(): SignInLock {
       ownerTokens.clear();
     },
   };
+}
+
+export const isSignInExclusiveQueryKey = (queryKey: QueryKey): boolean =>
+  queryKey[0] === 'busy' ||
+  (queryKey[0] === 'services' && queryKey[1] === 'status' && (queryKey[2] === 'auth' || queryKey[2] === 'full'));
+
+export function invalidateQueriesSafely<TQueryKey extends QueryKey = QueryKey>(
+  queryClient: QueryClient, lock: SignInLock, filters: InvalidateQueryFilters<TQueryKey> = {}, options?: InvalidateOptions,
+): Promise<void> {
+  const callerPredicate = filters.predicate;
+  return queryClient.invalidateQueries({
+    ...filters,
+    predicate: (q) => (!lock.isActive() || !isSignInExclusiveQueryKey(q.queryKey)) && (callerPredicate ? callerPredicate(q) : true),
+  }, options);
 }
 
 export function speculativePrefetch<

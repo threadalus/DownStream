@@ -2,6 +2,7 @@ import { PayloadValidationError, isFiniteNumber, isRecord } from './schemas/prim
 
 export { PayloadValidationError };
 export * from './schemas/config';
+export * from './schemas/shared';
 export * from './schemas/uiConfig';
 
 export interface SessionApiKeyInfo {

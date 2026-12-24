@@ -1,13 +1,24 @@
+import { QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
-import { PayloadValidationError, createHttpClient } from '../api/index';
+import {
+  PayloadValidationError, createHttpClient,
+  parseBusyPayload, parseCountsPayload, parseInboxPayload, parseLeftoversPayload, parseMoviesPayload,
+  parseRunsListPayload, parseRunsLivePayload, parseServiceChecksPayload, parseServiceCookiesPayload,
+  parseServiceStatusPayload, parseSessionPayload, parseStatePayload, parseSyncLogPayload, parseUiConfigPayload,
+} from '../api/index';
 import {
   ROUTER_PRELOAD_STALE_TIME_MS,
   createAppQueryClient,
   createSignInLock,
   isSignInExclusivePath,
   speculativePrefetch,
+  invalidateQueriesSafely, isSignInExclusiveQueryKey,
 } from './client';
-import { matchSharedQueryPath, queryKeys, uiConfigQueryOptions } from './keys';
+import {
+  matchSharedQueryPath, queryKeys, uiConfigQueryOptions,
+  inboxQueryOptions, leftoversQueryOptions, moviesQueryOptions, runsListQueryOptions,
+  runsLiveQueryOptions, serviceChecksQueryOptions, serviceCookiesQueryOptions, serviceStatusQueryOptions, stateQueryOptions,
+} from './keys';
 
 describe('query client, keys, and active sign-in lock', () => {
   it('configures staleTime 0 and refetchOnMount always with retry disabled', () => {
@@ -126,6 +137,12 @@ describe('query client, keys, and active sign-in lock', () => {
 
     expect(matchSharedQueryPath('/api/series/900001/episodes')).toBeNull();
     expect(matchSharedQueryPath('/api/runs?other=1')).toBeNull();
+    for (const [p, fn] of [
+      ['/api/session', parseSessionPayload], ['/api/state', parseStatePayload], ['/api/counts', parseCountsPayload], ['/api/busy', parseBusyPayload],
+      ['/api/runs', parseRunsListPayload], ['/api/runs?live=1', parseRunsLivePayload], ['/api/leftovers', parseLeftoversPayload], ['/api/movies', parseMoviesPayload],
+      ['/api/inbox', parseInboxPayload], ['/api/ui/config', parseUiConfigPayload], ['/api/log', parseSyncLogPayload], ['/api/status', parseServiceStatusPayload],
+      ['/api/status?auth=1', parseServiceStatusPayload], ['/api/status?full=1', parseServiceStatusPayload], ['/api/cookies', parseServiceCookiesPayload], ['/api/service-checks', parseServiceChecksPayload],
+    ] as const) expect(matchSharedQueryPath(p)?.validate).toBe(fn);
   });
 
   it('validates /api/ui/config payloads through uiConfigQueryOptions', async () => {
@@ -133,5 +150,33 @@ describe('query client, keys, and active sign-in lock', () => {
       new Response(JSON.stringify({ config: { versions: { settings: 1 } } }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     );
     await expect(createAppQueryClient().query(uiConfigQueryOptions(createHttpClient({ fetchImpl: fetchMock })))).rejects.toThrow(PayloadValidationError);
+  });
+
+  it('rejects malformed payloads on shared query options and guards SignInLock-safe invalidation', async () => {
+    const http = createHttpClient({ fetchImpl: vi.fn<typeof fetch>().mockImplementation(() => Promise.resolve(new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } }))) });
+    const client = createAppQueryClient(), lock = createSignInLock();
+    for (const run of [
+      () => client.query(stateQueryOptions(http)), () => client.query(moviesQueryOptions(http)),
+      () => client.query(inboxQueryOptions(http)), () => client.query(runsListQueryOptions(http)),
+      () => client.query(runsLiveQueryOptions(http)), () => client.query(leftoversQueryOptions(http)),
+      () => client.query(serviceStatusQueryOptions(http)), () => client.query(serviceCookiesQueryOptions(http)),
+      () => client.query(serviceChecksQueryOptions(http)),
+    ]) await expect(run()).rejects.toThrow(PayloadValidationError);
+
+    expect([isSignInExclusiveQueryKey(queryKeys.busy), isSignInExclusiveQueryKey(queryKeys.services.status('auth')), isSignInExclusiveQueryKey(queryKeys.services.status('full')), isSignInExclusiveQueryKey(queryKeys.services.status('default')), isSignInExclusiveQueryKey(queryKeys.state)]).toEqual([true, true, true, false, false]);
+    const calls: Record<string, number> = { busy: 0, auth: 0, full: 0, def: 0, state: 0 };
+    const unsubs = ([['busy', queryKeys.busy], ['auth', queryKeys.services.status('auth')], ['full', queryKeys.services.status('full')], ['def', queryKeys.services.status('default')], ['state', queryKeys.state]] as const).map(([n, k]) =>
+      new QueryObserver(client, { queryKey: k, queryFn: () => { calls[n] = (calls[n] ?? 0) + 1; return Promise.resolve({ ok: true }); } }).subscribe(() => {}),
+    );
+    await vi.waitFor(() => { expect(Object.values(calls)).toEqual([1, 1, 1, 1, 1]); expect(client.isFetching()).toBe(0); });
+    const release = lock.begin('ATVP');
+    await invalidateQueriesSafely(client, lock, { refetchType: 'active' });
+    await invalidateQueriesSafely(client, lock, { queryKey: queryKeys.busy, exact: true });
+    await invalidateQueriesSafely(client, lock, { queryKey: queryKeys.services.all });
+    expect(calls).toEqual({ busy: 1, auth: 1, full: 1, def: 3, state: 2 });
+    release();
+    await invalidateQueriesSafely(client, lock, { refetchType: 'active', predicate: (q) => q.queryKey[0] !== 'state' });
+    expect(calls).toEqual({ busy: 2, auth: 2, full: 2, def: 4, state: 2 });
+    for (const unsub of unsubs) unsub();
   });
 });

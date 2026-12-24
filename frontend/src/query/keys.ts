@@ -5,6 +5,8 @@ import {
   parseSessionPayload,
   parseSyncLogPayload,
   parseUiConfigPayload,
+  parseInboxPayload, parseLeftoversPayload, parseMoviesPayload, parseRunsListPayload, parseRunsLivePayload,
+  parseServiceChecksPayload, parseServiceCookiesPayload, parseServiceStatusPayload, parseStatePayload,
   type BusyPayload,
   type ConfigSnapshot,
   type CountsPayload,
@@ -62,7 +64,7 @@ export interface InboxPayload {
 }
 
 export interface ServiceStatusPayload {
-  downloader?: { ok: boolean; error?: string; proxy_refused?: number; [key: string]: unknown };
+  downloader?: { ok: boolean | null; error?: string; proxy_refused?: string | number | null; [key: string]: unknown };
   authentication?: Record<string, Record<string, unknown>>;
   authentication_methods?: Record<string, string[]>;
   [key: string]: unknown;
@@ -84,6 +86,8 @@ export interface ServiceChecksPayload {
 export const queryKeys = {
   session: ['session'] as const,
   state: ['state'] as const,
+  missing: ['missing'] as const,
+  calendar: ['calendar'] as const,
   counts: ['counts'] as const,
   busy: ['busy'] as const,
   runs: {
@@ -120,7 +124,7 @@ export function sessionQueryOptions(http: HttpClient) {
 export function stateQueryOptions(http: HttpClient) {
   return queryOptions<StatePayload>({
     queryKey: queryKeys.state,
-    queryFn: ({ signal }) => http.request<StatePayload>('/api/state', { signal }),
+    queryFn: ({ signal }) => http.request('/api/state', { signal, validate: parseStatePayload }),
     staleTime: 0,
   });
 }
@@ -152,7 +156,7 @@ export function busyQueryOptions(http: HttpClient) {
 export function runsListQueryOptions(http: HttpClient) {
   return queryOptions<RunHistoryRow[]>({
     queryKey: queryKeys.runs.list,
-    queryFn: ({ signal }) => http.request<RunHistoryRow[]>('/api/runs', { signal }),
+    queryFn: ({ signal }) => http.request('/api/runs', { signal, validate: parseRunsListPayload }),
     staleTime: 0,
   });
 }
@@ -160,7 +164,7 @@ export function runsListQueryOptions(http: HttpClient) {
 export function runsLiveQueryOptions(http: HttpClient) {
   return queryOptions<LiveRunCard[]>({
     queryKey: queryKeys.runs.live,
-    queryFn: ({ signal }) => http.request<LiveRunCard[]>('/api/runs?live=1', { signal }),
+    queryFn: ({ signal }) => http.request('/api/runs?live=1', { signal, validate: parseRunsLivePayload }),
     staleTime: 0,
   });
 }
@@ -168,7 +172,7 @@ export function runsLiveQueryOptions(http: HttpClient) {
 export function leftoversQueryOptions(http: HttpClient) {
   return queryOptions<LeftoversPayload>({
     queryKey: queryKeys.leftovers,
-    queryFn: ({ signal }) => http.request<LeftoversPayload>('/api/leftovers', { signal }),
+    queryFn: ({ signal }) => http.request('/api/leftovers', { signal, validate: parseLeftoversPayload }),
     staleTime: 0,
   });
 }
@@ -176,7 +180,7 @@ export function leftoversQueryOptions(http: HttpClient) {
 export function moviesQueryOptions(http: HttpClient) {
   return queryOptions<MoviesPayload>({
     queryKey: queryKeys.movies,
-    queryFn: ({ signal }) => http.request<MoviesPayload>('/api/movies', { signal }),
+    queryFn: ({ signal }) => http.request('/api/movies', { signal, validate: parseMoviesPayload }),
     staleTime: 0,
   });
 }
@@ -184,7 +188,7 @@ export function moviesQueryOptions(http: HttpClient) {
 export function inboxQueryOptions(http: HttpClient) {
   return queryOptions<InboxPayload>({
     queryKey: queryKeys.inbox,
-    queryFn: ({ signal }) => http.request<InboxPayload>('/api/inbox', { signal }),
+    queryFn: ({ signal }) => http.request('/api/inbox', { signal, validate: parseInboxPayload }),
     staleTime: 0,
   });
 }
@@ -226,7 +230,7 @@ export function serviceStatusPath(mode: ServiceStatusMode = 'default'): string {
 export function serviceStatusQueryOptions(http: HttpClient, mode: ServiceStatusMode = 'default') {
   return queryOptions<ServiceStatusPayload>({
     queryKey: queryKeys.services.status(mode),
-    queryFn: ({ signal }) => http.request<ServiceStatusPayload>(serviceStatusPath(mode), { signal }),
+    queryFn: ({ signal }) => http.request(serviceStatusPath(mode), { signal, validate: parseServiceStatusPayload }),
     staleTime: 0,
   });
 }
@@ -234,7 +238,7 @@ export function serviceStatusQueryOptions(http: HttpClient, mode: ServiceStatusM
 export function serviceCookiesQueryOptions(http: HttpClient) {
   return queryOptions<ServiceCookiesPayload>({
     queryKey: queryKeys.services.cookies,
-    queryFn: ({ signal }) => http.request<ServiceCookiesPayload>('/api/cookies', { signal }),
+    queryFn: ({ signal }) => http.request('/api/cookies', { signal, validate: parseServiceCookiesPayload }),
     staleTime: 0,
   });
 }
@@ -242,7 +246,7 @@ export function serviceCookiesQueryOptions(http: HttpClient) {
 export function serviceChecksQueryOptions(http: HttpClient) {
   return queryOptions<ServiceChecksPayload>({
     queryKey: queryKeys.services.checks,
-    queryFn: ({ signal }) => http.request<ServiceChecksPayload>('/api/service-checks', { signal }),
+    queryFn: ({ signal }) => http.request('/api/service-checks', { signal, validate: parseServiceChecksPayload }),
     staleTime: 0,
   });
 }
@@ -271,31 +275,31 @@ export function matchSharedQueryPath(path: string): MatchedSharedQuery | null {
     };
   }
   if (pathname === '/api/state' && paramCount === 0) {
-    return { queryKey: queryKeys.state };
+    return { queryKey: queryKeys.state, validate: parseStatePayload };
   }
   if (pathname === '/api/counts' && paramCount === 0) {
     return { queryKey: queryKeys.counts, validate: parseCountsPayload };
   }
   if (pathname === '/api/busy' && paramCount === 0) {
-    return { queryKey: queryKeys.busy };
+    return { queryKey: queryKeys.busy, validate: parseBusyPayload };
   }
   if (pathname === '/api/runs') {
     if (paramCount === 0) {
-      return { queryKey: queryKeys.runs.list };
+      return { queryKey: queryKeys.runs.list, validate: parseRunsListPayload };
     }
     if (paramCount === 1 && searchParams.get('live') === '1') {
-      return { queryKey: queryKeys.runs.live };
+      return { queryKey: queryKeys.runs.live, validate: parseRunsLivePayload };
     }
     return null;
   }
   if (pathname === '/api/leftovers' && paramCount === 0) {
-    return { queryKey: queryKeys.leftovers };
+    return { queryKey: queryKeys.leftovers, validate: parseLeftoversPayload };
   }
   if (pathname === '/api/movies' && paramCount === 0) {
-    return { queryKey: queryKeys.movies };
+    return { queryKey: queryKeys.movies, validate: parseMoviesPayload };
   }
   if (pathname === '/api/inbox' && paramCount === 0) {
-    return { queryKey: queryKeys.inbox };
+    return { queryKey: queryKeys.inbox, validate: parseInboxPayload };
   }
   if (pathname === '/api/ui/config' && paramCount === 0) {
     return { queryKey: queryKeys.config, validate: parseUiConfigPayload };
@@ -305,21 +309,21 @@ export function matchSharedQueryPath(path: string): MatchedSharedQuery | null {
   }
   if (pathname === '/api/status') {
     if (paramCount === 0) {
-      return { queryKey: queryKeys.services.status('default') };
+      return { queryKey: queryKeys.services.status('default'), validate: parseServiceStatusPayload };
     }
     if (paramCount === 1 && searchParams.get('auth') === '1') {
-      return { queryKey: queryKeys.services.status('auth') };
+      return { queryKey: queryKeys.services.status('auth'), validate: parseServiceStatusPayload };
     }
     if (paramCount === 1 && searchParams.get('full') === '1') {
-      return { queryKey: queryKeys.services.status('full') };
+      return { queryKey: queryKeys.services.status('full'), validate: parseServiceStatusPayload };
     }
     return null;
   }
   if (pathname === '/api/cookies' && paramCount === 0) {
-    return { queryKey: queryKeys.services.cookies };
+    return { queryKey: queryKeys.services.cookies, validate: parseServiceCookiesPayload };
   }
   if (pathname === '/api/service-checks' && paramCount === 0) {
-    return { queryKey: queryKeys.services.checks };
+    return { queryKey: queryKeys.services.checks, validate: parseServiceChecksPayload };
   }
   return null;
 }

@@ -51,6 +51,7 @@ export interface LiveControllerOptions {
   canProbeBusy?: () => boolean;
   onRuns?: LiveListener;
   onCounts?: CountsListener;
+  onBusy?: (busy: BusyPayload) => void;
   onConnectionChange?: ConnectionListener;
 }
 
@@ -109,6 +110,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
   let queue = '';
   let counts: CountsPayload | null = null;
   let activityRequest = 0;
+  let busyRequest = 0;
   let queueRequest = 0;
   let inboxRequest = 0;
   let unreadRequest = 0;
@@ -173,6 +175,7 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     runs = null;
     queue = '';
     counts = null;
+    busyRequest = 0;
     queueRequest = 0;
     inboxRequest = 0;
     unreadRequest = 0;
@@ -305,6 +308,10 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     else delete answer.audio_questions;
     if (latest.inbox_error) answer.inbox_error = latest.inbox_error;
     else delete answer.inbox_error;
+    if (request >= busyRequest) {
+      busyRequest = request;
+      options.onBusy?.(answer);
+    }
     return answer;
   }
 
