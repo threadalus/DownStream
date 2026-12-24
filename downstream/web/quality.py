@@ -837,7 +837,6 @@ def candidate_rank_key(
     priority: int = 0,
     has_error: bool = False,
     tie_breaker: str = "",
-    priority_before_bitrate: bool = True,
 ) -> tuple[int | str, ...]:
     """Canonical quality-first, then priority sort key (smaller tuple is better).
 
@@ -860,9 +859,7 @@ def candidate_rank_key(
         return (unknown, step, int(has_error), priority, -height, -hdr, -bitrate, tie_breaker)
 
     unknown = 0 if (track is not None and not has_error) else 1
-    if priority_before_bitrate:
-        return (unknown, int(has_error), -height, -hdr, priority, -bitrate, tie_breaker)
-    return (unknown, int(has_error), -height, -hdr, -bitrate, priority, tie_breaker)
+    return (unknown, int(has_error), -height, -hdr, priority, -bitrate, tie_breaker)
 
 
 def rank_candidates(

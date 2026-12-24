@@ -430,12 +430,95 @@ def test_global_service_priority_breaks_same_ladder_step_ties_without_outranking
     matches = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches
     assert [m.service for m in matches] == ["AA", "BB", "DD", "CC"]
 
-    # Without a ladder, better picture (including higher bitrate) wins first and service_priority breaks equal-picture ties.
+    # Without a ladder, resolution and dynamic range win first, then service_priority beats bitrate (ADR 0001 / 0002).
     set_config(sync, quality_ladders=[LADDER], settings={"service_priority": ["BB", "AA"]})
     on_services(fake, {"AA": [video(1080, "SDR", 8000)], "BB": [video(1080, "SDR", 8000)]})
     assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == ["BB", "AA"]
     on_services(fake, {"AA": [video(1080, "SDR", 12000)], "BB": [video(1080, "SDR", 2500)]})
+    assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == ["BB", "AA"]
+    on_services(
+        fake,
+        {
+            "AA": [video(1080, "HDR10", 2500)],  # better dynamic range beats higher priority
+            "BB": [video(1080, "SDR", 12000)],  # priority 0 beats unlisted services at same 1080p SDR
+            "CC": [video(1080, "SDR", 5000)],  # unlisted, lower bitrate
+            "DD": [video(1080, "SDR", 15000)],  # unlisted, higher bitrate beats CC
+        },
+    )
+    assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == [
+        "AA",
+        "BB",
+        "DD",
+        "CC",
+    ]
+
+
+def test_movie_ladder_outranks_picture_and_priority_while_unset_ladder_puts_picture_before_priority(env):
+    sync, movies, _, fake, _ = env
+    hd_first = {
+        "name": "1080p first",
+        "steps": [
+            {"codec": "", "range": "", "min": 1080, "max": 1080},
+            {"codec": "", "range": "", "min": 2160, "max": 0},
+        ],
+    }
+    offers = {
+        "CC": [video(2160, "DV", 24000)],  # step 2, priority 0: best picture & priority, still behind step 1
+        "BB": [video(1080, "SDR", 2500)],  # step 1, priority 1: beats DD at step 1 despite SDR and lower bitrate
+        "DD": [video(1080, "HDR10", 12000)],  # step 1, priority 2: beats unlisted AA at step 1
+        "AA": [video(1080, "SDR", 15000)],  # step 1, unlisted: beats CC despite lower picture & priority
+    }
+    set_config(
+        sync,
+        quality_ladders=[hd_first],
+        settings={"movie_quality_ladder": "1080p first", "service_priority": ["CC", "BB", "DD"]},
+    )
+    on_services(fake, offers)
+    ladder_report = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX)
+    assert ladder_report.ladder_name == "1080p first"
+    assert [(m.service, m.ladder_step) for m in ladder_report.matches] == [
+        ("BB", 1),
+        ("DD", 1),
+        ("AA", 1),
+        ("CC", 2),
+    ]
+
+    # Turning the movie ladder off flips the same offers to resolution -> dynamic range -> Service priority -> bitrate.
+    set_config(
+        sync,
+        quality_ladders=[hd_first],
+        settings={"movie_quality_ladder": "off", "service_priority": ["CC", "BB", "DD"]},
+    )
+    unset_report = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX)
+    assert unset_report.ladder_name == ""
+    assert [m.service for m in unset_report.matches] == ["CC", "DD", "BB", "AA"]
+
+    # Without a ladder, higher resolution also beats a higher-priority service with better dynamic range and bitrate.
+    set_config(sync, quality_ladders=[hd_first], settings={"service_priority": ["BB", "AA"]})
+    on_services(fake, {"AA": [video(2160, "SDR", 2000)], "BB": [video(1080, "DV", 25000)]})
     assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == ["AA", "BB"]
+
+
+def test_unset_ladder_priority_change_invalidates_pre_change_cached_report(env):
+    sync, movies, _, fake, _ = env
+    set_config(sync, settings={"service_priority": ["BB", "AA"]})
+    on_services(fake, {"AA": [video(1080, "SDR", 12000)], "BB": [video(1080, "SDR", 2500)]})
+    fresh = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).to_public()
+    assert [m["service"] for m in fresh["matches"]] == ["BB", "AA"]
+    cfg = sync.read_file()
+    assert movies.last_search({"search": fresh}, {}, cfg, MATRIX) == fresh
+
+    # Pre-change fingerprint for unset ladder + service_priority=["BB", "AA"] before priority-first unset ranking.
+    pre_change = {**fresh, "ladder_stamp": "287c3858af87", "matches": list(reversed(fresh["matches"]))}
+    assert movies.last_search({"search": pre_change}, {}, cfg, MATRIX) is None
+
+    # Unprioritized unset-ladder and ladder-configured fingerprints stay unchanged.
+    assert movies.ladder_fingerprint(None, {"settings": {}}) == ""
+    ladder_cfg = {
+        "quality_ladders": [LADDER],
+        "settings": {"movie_quality_ladder": "4K first", "service_priority": ["BB", "AA"]},
+    }
+    assert movies.ladder_fingerprint(LADDER, ladder_cfg) == "4667b4836d64"
 
 
 def test_without_a_ladder_the_better_picture_comes_first_resolution_then_range_then_bitrate(env):
