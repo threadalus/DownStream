@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildTrackOptions as downloadsIndexBuildTrackOptions,
   formatEpisodeSpans as downloadsIndexFormatEpisodeSpans,
   parseRangeExpr as downloadsIndexParseRangeExpr,
 } from '../features/downloads/index';
 import {
+  buildTrackOptions as downloadsSheetBuildTrackOptions,
   formatEpisodeSpans as downloadsSheetFormatEpisodeSpans,
   parseRangeExpr as downloadsSheetParseRangeExpr,
   type SeasonTrackData as DlSeasonTrackData,
   type SelectableEpisode,
   type TrackAudioItem as DlAudio,
+  type TrackSelection as DlTrackSelection,
   type TrackSubtitleItem as DlSub,
   type TrackVideoItem as DlVideo,
 } from '../features/downloads/TrackPickerSheet';
@@ -282,11 +285,14 @@ describe('trackOptions video and audio option builders', () => {
 describe('trackOptions buildTrackOptions', () => {
   const emptySel: TrackSelection = { video: null, audio: new Set(), subtitles: new Set(), chapters: false };
 
-  it('handles null and undefined track data and re-exports identically from seriesHelpers', () => {
+  it('handles null and undefined track data and re-exports identically from series and downloads', () => {
     const sel: SeriesTrackSelection = emptySel;
+    const dlSel: DlTrackSelection = emptySel;
     expect(buildTrackOptions(sel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
-    expect(buildTrackOptions(sel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
+    expect(buildTrackOptions(dlSel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
     expect(seriesBuildTrackOptions).toBe(buildTrackOptions);
+    expect(downloadsSheetBuildTrackOptions).toBe(buildTrackOptions);
+    expect(downloadsIndexBuildTrackOptions).toBe(buildTrackOptions);
   });
 
   it('builds subtitle IDs, forced-only, mixed forced, SDH/CC modes, and chapter flags', () => {
