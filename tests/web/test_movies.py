@@ -735,13 +735,13 @@ def test_the_last_search_is_kept_for_the_page_until_the_movies_ladder_changes(en
     movies.change_state(coord, 603, failed={"why": "Licence refused", "at": 1})
     before = time.time()
     movies.search_movie(603, coord)  # the movie read from Radarr
-    (listed,) = movies.listing(URL, KEY, coord)
+    (listed,) = movies.listing(URL, KEY, coord, allow_live=True)
     assert listed["why"] == "Licence refused"  # what the state held already is kept
     assert listed["search"]["searched_at"] >= before
     assert [(m["service"], m["title"]) for m in listed["search"]["matches"]] == [("AA", "AA-603")]
     assert "hunter2" not in json.dumps(movies.read_state(coord))
     set_config(sync, movies={603: {"ladder": "4K first"}})  # what fitted then says nothing of this ladder
-    assert movies.listing(URL, KEY, coord)[0]["search"] is None
+    assert movies.listing(URL, KEY, coord, allow_live=True)[0]["search"] is None
 
 
 # ---- The sync and the download ----
@@ -1041,7 +1041,9 @@ def test_an_import_radarr_ended_without_the_file_is_told_and_left_to_the_person(
     assert told[0][2] == why
     radarr_list([{**MATRIX, "hasFile": False}])
     assert movies.sync_movies() == 0 and fake.recorded("jobs.start") == []  # not downloaded again and again
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, sync.COORDINATOR)] == [("missing", why)]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)] == [
+        ("missing", why)
+    ]
 
 
 @responses.activate
@@ -1323,7 +1325,7 @@ def test_listing_shows_only_the_current_radarr_files_display_details(env):
         },
     }
     radarr_list([{**MATRIX, "hasFile": True, "movieFile": file}, {**THING, "hasFile": False, "movieFile": file}])
-    matrix, thing = movies.listing(URL, KEY, sync.COORDINATOR)
+    matrix, thing = movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)
     assert len(responses.calls) == 1
     assert "private" not in json.dumps(matrix) and "film.mkv" not in json.dumps(matrix)
     assert thing.get("file") is None
@@ -1344,7 +1346,7 @@ def test_listing_uses_dimensions_and_average_bitrate_and_skips_unknown_details(e
             {**THING, "hasFile": True, "movieFile": {"id": 3, "mediaInfo": None}},
         ]
     )
-    matrix, thing = movies.listing(URL, KEY, sync.COORDINATOR)
+    matrix, thing = movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)
     assert matrix["file"]["height"] == 1080
     assert matrix["file"]["averageBitrate"] == 10_000_000
     assert thing["status"] == "imported" and thing.get("file") is None
@@ -1367,7 +1369,7 @@ def test_movie_release_dates_keep_radarrs_calendar_day_or_are_unknown(env):
     )
     assert {
         m["tmdbId"]: (m["inCinemas"], m["digitalRelease"], m["physicalRelease"])
-        for m in movies.listing(URL, KEY, sync.COORDINATOR)
+        for m in movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)
     } == {603: ("2024-02-29", "2024-03-01", "2024-12-31"), 1091: (None, None, None), 604: (None, None, None)}
 
 
@@ -1391,7 +1393,7 @@ def test_the_page_lists_each_movie_where_it_stands_without_its_options(env, monk
     )
     movies.change_state(sync.COORDINATOR, 606, failed={"why": f"Radarr said {KEY}", "at": 1})
     monkeypatch.setattr(movies, "active_movies", lambda coord: {605})
-    listed = {m["tmdbId"]: m for m in movies.listing(URL, KEY, sync.COORDINATOR)}
+    listed = {m["tmdbId"]: m for m in movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)}
     assert {t: (m["status"], m["why"]) for t, m in listed.items()} == {
         603: ("imported", ""),
         604: ("missing", ""),
@@ -1413,7 +1415,7 @@ def test_a_failed_import_whose_file_waits_offers_a_retry(env):
     set_config(sync, movies={603: {"ladder": "off", "audio": "en", "subtitles": "fr"}})
     radarr_list([{**MATRIX, "hasFile": False}])
     waiting_file(downloads)
-    assert [(m["status"], m["why"], m["setup"]) for m in movies.listing(URL, KEY, coord)] == [
+    assert [(m["status"], m["why"], m["setup"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
         ("downloading", "", {"ladder": "off"})  # waits for Radarr's import
     ]
     responses.get(f"{URL}/api/v3/movie/1", json={**MATRIX, "hasFile": False})
@@ -1422,12 +1424,12 @@ def test_a_failed_import_whose_file_waits_offers_a_retry(env):
     assert movies.import_and_tell(MATRIX, downloads, URL, KEY, coord) is True
     assert movies.waiting(603, downloads)
     why = "Radarr's import failed: Permission denied"
-    assert [(m["status"], m["why"], m["waiting"]) for m in movies.listing(URL, KEY, coord)] == [
+    assert [(m["status"], m["why"], m["waiting"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
         ("missing", why, True)  # a Retry of the import
     ]
     movies.importing.add(603)  # the next sync hands it to Radarr again: downloading, not failed, meanwhile
     try:
-        assert [m["status"] for m in movies.listing(URL, KEY, coord)] == ["downloading"]
+        assert [m["status"] for m in movies.listing(URL, KEY, coord, allow_live=True)] == ["downloading"]
     finally:
         movies.importing.discard(603)
 
@@ -1458,11 +1460,13 @@ def test_a_download_that_failed_before_any_video_shows_failed_with_its_cause_and
     radarr_list([{**MATRIX, "hasFile": False}])
     movies.change_state(coord, 603, failed={"why": "Radarr's import failed: Permission denied", "at": 1})  # older
     failed_job(sync, movies, downloads, fake, cause=f"Licence refused by {KEY}")
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
         ("missing", "Licence refused by •••")  # the newer failure, Radarr's key never shown: a Retry
     ]
     movies.change_state(coord, 603, failed={"why": "Radarr's import failed: later", "at": time.time() + 60})
-    assert [m["why"] for m in movies.listing(URL, KEY, coord)] == ["Radarr's import failed: later"]  # told since
+    assert [m["why"] for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
+        "Radarr's import failed: later"
+    ]  # told since
 
 
 @responses.activate
@@ -1472,9 +1476,11 @@ def test_an_import_radarr_may_still_be_doing_outranks_an_older_failed_download(e
     radarr_list([{**MATRIX, "hasFile": False}])
     failed_job(sync, movies, downloads, fake, cause="Licence refused")
     movies.change_state(coord, 603, pending={"old": None, "at": time.time(), "url": URL})
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("downloading", "")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [("downloading", "")]
     movies.change_state(coord, 603, pending=None)  # Radarr refused the scan: the failure shows, with its Retry
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("missing", "Licence refused")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
+        ("missing", "Licence refused")
+    ]
 
 
 @responses.activate
@@ -1486,7 +1492,9 @@ def test_a_run_card_whose_batch_is_no_id_is_passed_over(env):
     sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     card = {"id": "20990102-000000-000000-direct-y", "batch": {"id": "x"}, "outcome": "failed", "cause": "odd"}
     (sync.RUNS_DIR / f"{card['id']}.json").write_text(json.dumps(card), encoding="utf-8")
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("missing", "The download failed")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
+        ("missing", "The download failed")
+    ]
 
 
 @responses.activate
@@ -1495,16 +1503,18 @@ def test_a_failed_download_without_its_cause_still_shows_failed_until_imported_o
     coord = sync.COORDINATOR
     job = failed_job(sync, movies, downloads, fake)
     radarr_list([{**MATRIX, "hasFile": False}])
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("missing", "The download failed")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
+        ("missing", "The download failed")
+    ]
     responses.replace(responses.GET, f"{URL}/api/v3/movie", json=[{**MATRIX, "hasFile": True}])
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("imported", "")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [("imported", "")]
     responses.replace(responses.GET, f"{URL}/api/v3/movie", json=[{**MATRIX, "hasFile": False}])
     waiting_file(downloads)  # a video it left after all: handed to Radarr, not a failed download
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("downloading", "")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [("downloading", "")]
     for f in downloads.rglob("*.mkv"):
         f.unlink()
     assert isinstance(sync.job_store().admit(job.request), jobs.Added)  # a newer download of it runs
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("downloading", "")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [("downloading", "")]
 
 
 @responses.activate
@@ -1528,11 +1538,13 @@ def test_an_import_whose_poll_lost_radarr_after_it_started_shows_downloading_unt
     state = movies.read_state(coord)["603"]
     assert state["pending"] and state["failed"]["why"]
     # Radarr may still be importing it: downloading, not a failure to Retry
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("downloading", "")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [("downloading", "")]
 
     # past the import wait without a file: the failure stands, with its Retry
     movies.change_state(coord, 603, pending={**state["pending"], "at": 1})
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("missing", state["failed"]["why"])]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
+        ("missing", state["failed"]["why"])
+    ]
 
 
 @responses.activate
@@ -1547,14 +1559,16 @@ def test_a_scan_radarr_refused_or_may_have_queued_shows_failed_or_downloading(en
     state = movies.read_state(coord)["603"]
     # Radarr queued nothing: no scan to check, the failure shown with its Retry
     assert not state.get("pending")
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("missing", state["failed"]["why"])]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [
+        ("missing", state["failed"]["why"])
+    ]
 
     responses.remove(refused)
     responses.post(f"{URL}/api/v3/command", body=requests.Timeout("read timed out"))
     assert movies.import_and_tell(MATRIX, downloads, URL, KEY, coord) is True
     # Radarr may have queued the scan before the reply was lost: checked, never sent twice
     assert movies.read_state(coord)["603"]["pending"]
-    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord)] == [("downloading", "")]
+    assert [(m["status"], m["why"]) for m in movies.listing(URL, KEY, coord, allow_live=True)] == [("downloading", "")]
 
 
 @responses.activate
@@ -2841,7 +2855,7 @@ def test_where_and_listing_handle_on_disk_states_stale_replace_and_expired_pendi
     changed = {**movie, "movieFile": {"id": 99}}
     movies.change_state(sync.COORDINATOR, 603, replace=active_rep, failed={"why": "Permission denied", "at": 20.0})
     radarr_list([changed])
-    listed = movies.listing(URL, KEY, sync.COORDINATOR)
+    listed = movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)
     assert [(m["status"], m["why"], m["waiting"]) for m in listed] == [("imported", "", False)]
 
     # Expired pending scan from a previously Missing movie does NOT leave On Disk stuck on Downloading
@@ -4020,7 +4034,9 @@ def test_a_search_saved_without_its_file_still_downloads_a_missing_movie_but_rep
     with pytest.raises(movies.NotNow) as refused:
         replacing(movies, sync, 5)
     assert str(refused.value) == UNSEARCHED and len(sent) == 1
-    assert [m["service"] for m in movies.listing(URL, KEY, sync.COORDINATOR)[0]["search"]["matches"]] == ["AA"]
+    assert [
+        m["service"] for m in movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)[0]["search"]["matches"]
+    ] == ["AA"]
     movies.search_movie(603, sync.COORDINATOR)
     replacing(movies, sync, 5)
     assert len(sent) == 2
@@ -4273,3 +4289,35 @@ def test_recheck_retains_legacy_failed_match_without_probe_failed_key(env, monke
     aa_row = next(row for row in report["matches"] if row["service"] == "AA")
     assert aa_row["probe_failed"] is True
     assert movies.search_incomplete(report) is True
+
+
+def test_listing_requires_preloaded_library_unless_allow_live_is_explicit(env, monkeypatch):
+    sync, movies, *_ = env
+    coord = sync.COORDINATOR
+    live_calls: list[tuple[str, str]] = []
+
+    def fake_radarr_movies(url: str, key: str):
+        live_calls.append((url, key))
+        return [{**MATRIX, "hasFile": False}]
+
+    monkeypatch.setattr(movies.radarr, "radarr_movies", fake_radarr_movies)
+
+    with pytest.raises(ValueError, match="allow_live"):
+        movies.listing(URL, KEY, coord)
+    with pytest.raises(ValueError, match="allow_live"):
+        movies.listing(URL, KEY, coord, library=None)
+    assert live_calls == []
+
+    # allow_live must be keyword-only.
+    with pytest.raises(TypeError):
+        movies.listing(URL, KEY, coord, None, True)
+    assert live_calls == []
+
+    # An empty preloaded list is valid and must not call live Radarr.
+    assert movies.listing(URL, KEY, coord, library=[]) == []
+    assert live_calls == []
+
+    # Explicit allow_live=True permits the live Radarr call.
+    listed = movies.listing(URL, KEY, coord, allow_live=True)
+    assert [m["tmdbId"] for m in listed] == [603]
+    assert live_calls == [(URL, KEY)]

@@ -1895,8 +1895,17 @@ def _release_date(value: object) -> str | None:
         return None
 
 
-def listing(url: str, key: str, coord, *, library: list[dict] | None = None) -> list[dict]:
+def listing(
+    url: str,
+    key: str,
+    coord,
+    *,
+    library: list[dict] | None = None,
+    allow_live: bool = False,
+) -> list[dict]:
     """Every movie Radarr has, with its art, its preferences, its last search and where it stands, by title."""
+    if library is None and not allow_live:
+        raise ValueError("movies.listing requires a preloaded library unless allow_live=True")
     with sonarr_sync.on_coordinator(coord) as coord:
         config = coord.config_store.read_raw()
         entries = movie_entries(config)

@@ -92,6 +92,10 @@ class _PoisonedSonarr:
     def __init__(self, calls: list[str]) -> None:
         self._calls = calls
 
+    def reconfigure(self, apply_fn, *, connection_changed: bool = False):
+        """Local in-process settings/cache callback (not a live Sonarr RPC)."""
+        return apply_fn()
+
     def __getattr__(self, name: str):
         def _fail(*_args, **_kwargs):
             self._calls.append(f"sonarr.{name}")
@@ -618,3 +622,201 @@ async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and
         assert [item["episodeId"] for item in await cal_no_cal.json()] == [1002]
         assert queued_calls == [{"2", "3", "4"}]
         assert cache.ready.is_set()
+
+
+async def test_save_config_release_change_wakes_tv_shelf_without_live_sonarr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _reload_web(tmp_path, monkeypatch)
+    passphrase = f"test-{tmp_path.name}"
+    web.write_config(
+        {
+            **web.stream_profiles.templates(),
+            "auth": {"password": web.hash_password(passphrase)},
+            "settings": {
+                "sonarr_url": "https://sonarr.local",
+                "sonarr_api_key": "sonarr-key",
+                "downloads": str(tmp_path / "downloads"),
+                "timezone": "Australia/Melbourne",
+            },
+            "series": {
+                900001: {
+                    "managed": True,
+                    "service": "ATVP",
+                    "title": "harbor-lights",
+                    "since": "2026-01-01",
+                    "ladder": "1080p Balanced",
+                }
+            },
+        }
+    )
+    series = [{"id": 1, "tvdbId": 900001, "title": "Harbor Lights", "monitored": True}]
+    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=series, episodes=[]))
+    web.sonarr_sync.set_engine(FakeEngine(services=[{"tag": "ATVP"}]))
+    monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+    monkeypatch.setattr(web, "_watch_managed_refresh", AsyncMock())
+
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post("/api/login", json={"password": passphrase}, headers={"X-DownStream": "1"})
+        assert login.status == 200
+
+        tv_shelf = app[web.catalogue.SHELVES]["tv"]
+        await tv_shelf.read()
+        tv_shelf.wake.clear()
+
+        upstream_calls: list[str] = []
+        web.sonarr_sync.set_sonarr(_PoisonedSonarr(upstream_calls))
+
+        loaded = (await (await client.get("/api/ui/config")).json())["config"]
+
+        # Unrelated settings save must not wake the TV shelf or hit live Sonarr.
+        other_resp = await client.put(
+            "/api/ui/config",
+            json={
+                "settings": {**loaded["settings"], "history_days": 45},
+                "changed": ["settings"],
+                "base": loaded["versions"],
+            },
+            headers={"X-DownStream": "1"},
+        )
+        assert other_resp.status == 200, await other_resp.text()
+        assert not tv_shelf.wake.is_set()
+        assert upstream_calls == []
+
+        loaded = (await (await client.get("/api/ui/config")).json())["config"]
+        show = loaded["series"]["900001"]
+
+        # Changing release settings must return 200 immediately, wake the TV shelf, and make zero live Sonarr calls.
+        resp = await client.put(
+            "/api/ui/config",
+            json={
+                "series": {"900001": {**show, "release_time": "21:30"}},
+                "changed": ["series:900001"],
+                "base": loaded["versions"],
+            },
+            headers={"X-DownStream": "1"},
+        )
+        assert resp.status == 200, await resp.text()
+        saved = await resp.json()
+        assert saved["series"]["900001"]["release_time"] == "21:30"
+        assert tv_shelf.wake.is_set()
+        assert upstream_calls == []
+
+
+async def test_movie_list_uses_shelf_without_allow_live_and_refreshes_on_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _reload_web(tmp_path, monkeypatch)
+    passphrase = f"test-{tmp_path.name}"
+    web.write_config(
+        {
+            **web.stream_profiles.templates(),
+            "auth": {"password": web.hash_password(passphrase)},
+            "settings": {
+                "radarr_url": "https://radarr.local",
+                "radarr_api_key": "radarr-key",
+                "downloads": str(tmp_path / "downloads"),
+            },
+            "series": {},
+        }
+    )
+    matrix = {
+        "id": 10,
+        "tmdbId": 603,
+        "title": "The Matrix",
+        "titleSlug": "the-matrix-603",
+        "year": 1999,
+        "monitored": True,
+        "hasFile": False,
+        "status": "released",
+        "isAvailable": True,
+        "images": [],
+    }
+    thing = {
+        "id": 11,
+        "tmdbId": 1091,
+        "title": "The Thing",
+        "titleSlug": "the-thing-1091",
+        "year": 1982,
+        "monitored": True,
+        "hasFile": False,
+        "status": "released",
+        "isAvailable": True,
+        "images": [],
+    }
+    radarr_payload = [matrix]
+    radarr_calls: list[str] = []
+
+    def fake_radarr_call(method: str, _url: str, _key: str, path: str, **_kw):
+        radarr_calls.append(f"{method}:{path}")
+        if method == "GET" and path == "movie":
+            return list(radarr_payload)
+        return {}
+
+    web.sonarr_sync.set_engine(FakeEngine())
+    monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
+    monkeypatch.setattr(web.radarr, "_call", fake_radarr_call)
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+
+    listing_calls: list[dict[str, object]] = []
+    real_listing = web.movies.listing
+
+    def spy_listing(*args, **kwargs):
+        listing_calls.append(dict(kwargs))
+        return real_listing(*args, **kwargs)
+
+    monkeypatch.setattr(web.movies, "listing", spy_listing)
+
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post("/api/login", json={"password": passphrase}, headers={"X-DownStream": "1"})
+        assert login.status == 200
+
+        movie_shelf = app[web.catalogue.SHELVES]["movies"]
+        await movie_shelf.read()
+        radarr_calls.clear()
+
+        # Warm GET /api/movies serves from the local shelf with zero live Radarr calls and no allow_live=True.
+        warm_resp = await client.get("/api/movies")
+        assert warm_resp.status == 200, await warm_resp.text()
+        warm_body = await warm_resp.json()
+        assert [m["tmdbId"] for m in warm_body["movies"]] == [603]
+        assert radarr_calls == []
+        assert len(listing_calls) == 1
+        assert "allow_live" not in listing_calls[-1]
+        assert isinstance(listing_calls[-1]["library"], list)
+
+        # Explicit GET /api/movies?refresh=1 refreshes the shelf from live Radarr, still without allow_live=True.
+        radarr_payload.append(thing)
+        refresh_resp = await client.get("/api/movies?refresh=1")
+        assert refresh_resp.status == 200, await refresh_resp.text()
+        refresh_body = await refresh_resp.json()
+        assert {m["tmdbId"] for m in refresh_body["movies"]} == {603, 1091}
+        assert radarr_calls == ["GET:movie"]
+        assert len(listing_calls) == 2
+        assert "allow_live" not in listing_calls[-1]
+        assert isinstance(listing_calls[-1]["library"], list)
+
+        # Even if a mounted shelf somehow held library=None, movie_list must never silently call live Radarr
+        # or misreport the local shelf state as a Radarr outage.
+        radarr_calls.clear()
+        movie_shelf.current["data"] = {**movie_shelf.current["data"], "movies": None}
+        corrupt_resp = await client.get("/api/movies")
+        corrupt_text = await corrupt_resp.text()
+        assert corrupt_resp.status == 503, corrupt_text
+        assert "DownStream" in corrupt_text
+        assert "radarr" not in corrupt_text.lower()
+        assert radarr_calls == []
+
+        # Legacy bare app with no shelves mounted passes allow_live=True explicitly.
+        listing_calls.clear()
+        bare_resp = await web.movie_list(SimpleNamespace(app={}, query={}))
+        assert bare_resp.status == 200
+        bare_body = json.loads(bare_resp.text)
+        assert {m["tmdbId"] for m in bare_body["movies"]} == {603, 1091}
+        assert radarr_calls == ["GET:movie"]
+        assert listing_calls == [{"allow_live": True}]
