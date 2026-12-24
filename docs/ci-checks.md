@@ -1,7 +1,6 @@
 # CI checks
 
-[CircleCI](https://app.circleci.com/pipelines/circleci/9LLaSr9J5M7kVFoeQ1Ma6a/8MwhN1XPkaGpa1ChmNvXjx) runs every test and publishes every image, from [`.circleci/config.yml`](../.circleci/config.yml).
-GitHub Actions runs only the [Release](releasing.md) workflow.
+GitHub Actions runs every test and publishes every image from [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), and cuts releases from [`.github/workflows/release.yml`](../.github/workflows/release.yml) ([Releasing](releasing.md)).
 
 ## What runs when
 
@@ -13,7 +12,7 @@ GitHub Actions runs only the [Release](releasing.md) workflow.
 | `docker-build-and-smoke` | When the image changes | No | No |
 | `docker-publish` | No | Publishes `sha-<commit>`, and `latest` unless it is already at a newer commit | Publishes the version and `sha-<commit>` |
 
-A job with nothing to do stops early and counts as passed, so a green check doesn't mean that its tests ran.
+Jobs whose trigger condition is false are skipped on that run.
 
 `lint-and-security` runs the frontend checks, Ruff, mypy, Bandit, Gitleaks and a search for names DownStream no longer uses.
 It also builds and checks the wheel, on a pull request only when the wheel changes.
@@ -24,15 +23,13 @@ It also builds and checks the wheel, on a pull request only when the wheel chang
 
 | Check | From |
 | --- | --- |
-| `ci/circleci: <job>` | One for each CircleCI job |
-| `ci - <id>` | The CircleCI workflow as a whole |
+| `lint-and-security`, `test-unit`, `test-playwright`, `docker-build-and-smoke`, `docker-publish` | Jobs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | `Kody Code Review` | A GitHub App that reviews the change |
 | `Sourcery review` | A GitHub App that reviews the change, with [SOURCERY.md](../SOURCERY.md) |
 
 ## Settings outside Git
 
-- **CircleCI:** the `downstream-ghcr` context holds `GHCR_TOKEN`, and only `docker-publish` reads it.
-  CircleCI can refuse a context to a push from a bot, so the release pushes with a deploy key.
+- **GitHub Packages (GHCR):** `docker-publish` signs in with the workflow's built-in `GITHUB_TOKEN`, and only `docker-publish` grants `packages: write`.
 - **GitHub ruleset `main`:** changes need a pull request with every review thread resolved, and nobody can delete or force-push `main`.
   It doesn't require any check to pass before a merge.
   Deploy keys bypass it. Otherwise it would block the release commit.
@@ -40,5 +37,5 @@ It also builds and checks the wheel, on a pull request only when the wheel chang
 
 ## Rename a job
 
-The Release workflow waits for `ci/circleci: docker-publish`.
-If you rename that job, change [`.github/workflows/release.yml`](../.github/workflows/release.yml) in the same pull request. `tests/web/test_release.py` fails if they differ.
+The Release workflow waits for `docker-publish` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+If you rename that job or workflow file, change [`.github/workflows/release.yml`](../.github/workflows/release.yml) in the same pull request. `tests/web/test_release.py` fails if they differ.

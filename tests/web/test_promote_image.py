@@ -1,4 +1,4 @@
-"""Run the CircleCI publish step against local Git history and a fake registry."""
+"""Run the GitHub Actions publish step against local Git history and a fake registry."""
 
 import os
 import subprocess
@@ -11,7 +11,7 @@ import yaml
 from tools.ci import promote_image
 
 ROOT = Path(__file__).resolve().parents[2]
-STEPS = yaml.safe_load((ROOT / ".circleci/config.yml").read_text())["jobs"]["docker-publish"]["steps"]
+STEPS = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["docker-publish"]["steps"]
 IMAGE = "ghcr.io/example/downstream"
 DIGEST = "sha256:" + "a" * 64
 
@@ -75,16 +75,13 @@ def publish(tmp_path):
     docker.write_text(DOCKER)
     docker.chmod(0o755)
     (tmp_path / "tools").symlink_to(ROOT / "tools")
-    command = next(
-        step["run"]["command"] for step in STEPS if "run" in step and "docker push" in step["run"]["command"]
-    )
+    command = next(step["run"] for step in STEPS if "run" in step and "docker push" in step["run"])
 
-    def run(commit="new", latest="old", tag="", failures=0, result=DIGEST):
+    def run(commit="new", latest="old", tag="", failures=0, result=DIGEST, ref=None):
         env.update(
-            IMAGE_OWNER="Example",
-            CIRCLE_SHA1=revisions[commit],
-            CI_MODE="tag" if tag else "main",
-            CIRCLE_TAG=tag,
+            GITHUB_REPOSITORY_OWNER="Example",
+            GITHUB_SHA=revisions[commit],
+            GITHUB_REF=ref if ref is not None else (f"refs/tags/{tag}" if tag else "refs/heads/main"),
             REVISION=revisions.get(latest, latest),
             DIGEST=DIGEST,
             RESULT=result,
@@ -99,7 +96,17 @@ def publish(tmp_path):
 
 
 def test_publish_checks_out_full_history():
-    assert {"checkout": {"method": "full"}} in STEPS
+    checkout = next(step for step in STEPS if "actions/checkout" in str(step.get("uses", "")))
+    assert checkout["with"]["fetch-depth"] == 0
+    assert checkout["with"]["persist-credentials"] is False
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/feature", "refs/tags/v"])
+def test_unsupported_ref_fails_without_promoting(publish, ref):
+    proc, calls = publish(ref=ref)
+    assert proc.returncode != 0
+    assert "unsupported ref" in proc.stderr
+    assert not any("imagetools create" in call for call in calls)
 
 
 def test_old_main_keeps_its_sha_without_replacing_a_newer_latest(publish):
@@ -167,9 +174,8 @@ def test_a_stalled_registry_call_is_stopped(tmp_path, monkeypatch, tag, stalled,
     docker.write_text(f'#!/bin/bash\ncase "$*" in *{stalled}*) exec sleep 30 ;; esac\n')
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-    monkeypatch.setenv("CI_MODE", "tag" if tag else "main")
-    monkeypatch.setenv("CIRCLE_TAG", tag)
-    monkeypatch.setenv("CIRCLE_SHA1", "a" * 40)
+    monkeypatch.setenv("GITHUB_REF", f"refs/tags/{tag}" if tag else "refs/heads/main")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     limits = []
     run = subprocess.run
 

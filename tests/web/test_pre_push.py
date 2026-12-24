@@ -133,13 +133,15 @@ def test_rejects_failed_or_stale_checks(tmp_path, script):
     assert git("ls-remote", "origin").stdout == ""
 
 
-def test_ci_python_pin_matches_circleci_and_the_hook():
+def test_ci_python_pin_matches_workflow_and_the_hook():
     assigned = re.search(r'^CI_PYTHON = "([^"]+)"$', HOOK.read_text(), re.M)
     assert assigned is not None
     assert assigned.group(1) == CI_PYTHON
-    circle = (ROOT / ".circleci/config.yml").read_text()
-    pins = re.findall(r"(?m)^(?!\s*#).*uv sync --locked --python (\S+)", circle)
-    assert pins == [CI_PYTHON]
+    setup_action = (ROOT / ".github/actions/setup/action.yml").read_text()
+    setup_pins = re.findall(r'(?m)^(?!\s*#).*python-version:\s*"([^"]+)"', setup_action)
+    sync_pins = re.findall(r"(?m)^(?!\s*#).*uv sync --locked --python (\S+)", setup_action)
+    assert setup_pins == [CI_PYTHON]
+    assert sync_pins == [CI_PYTHON]
 
 
 def test_hook_selects_ci_python_without_leaking_the_host_interpreter(tmp_path, monkeypatch):

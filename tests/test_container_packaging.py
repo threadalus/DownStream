@@ -259,25 +259,39 @@ def test_dev_scripts_reference_current_paths_and_keep_offline_mode_offline() -> 
         assert "--offline" in text
 
 
-def test_ci_only_the_publish_job_touches_the_registry_token() -> None:
-    ci = yaml.safe_load((ROOT / ".circleci" / "config.yml").read_text(encoding="utf-8"))
+def test_ci_only_the_publish_job_has_packages_write() -> None:
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert ci["permissions"] == {"contents": "read"}
     jobs = ci["jobs"]
-    publish_steps = json.dumps(jobs["docker-publish"]["steps"])
-    assert "GHCR_TOKEN" in publish_steps
-    assert "--password-stdin" in publish_steps
-    for name, job in jobs.items():
-        if name != "docker-publish":
-            assert "GHCR_TOKEN" not in json.dumps(job), f"{name} must not read the registry token"
+    smoke_job = jobs["docker-build-and-smoke"]
+    assert smoke_job["permissions"] == {"contents": "read"}
 
-    workflow = ci["workflows"]["ci"]
-    entries = {name: opts for job in workflow["jobs"] for name, opts in job.items()}
-    publish = entries["docker-publish"]
-    assert publish["context"] == "downstream-ghcr"
-    assert all("context" not in opts for name, opts in entries.items() if name != "docker-publish")
-    assert publish["serial-group"].endswith("/<< pipeline.git.tag >>/ghcr-publish")  # main can't make it drop a release
-    assert publish["requires"] == ["lint-and-security", "test-unit", "test-playwright"]
-    assert publish["filters"]["branches"] == {"only": "main"}
-    assert publish["filters"]["tags"] == {"only": "/^v.*/"}
+    publish_job = jobs["docker-publish"]
+    assert publish_job["permissions"] == {"contents": "read", "packages": "write"}
+    assert publish_job["concurrency"] == {
+        "group": "ghcr-publish-${{ github.ref }}",
+        "cancel-in-progress": False,
+    }
+    assert publish_job["needs"] == ["lint-and-security", "test-unit", "test-playwright"]
+    assert "github.event_name == 'push'" in publish_job["if"]
+    assert "github.ref == 'refs/heads/main'" in publish_job["if"]
+    assert "startsWith(github.ref, 'refs/tags/v')" in publish_job["if"]
+    assert "!contains(needs.*.result, 'failure')" in publish_job["if"]
+    assert "!contains(needs.*.result, 'cancelled')" in publish_job["if"]
+
+    publish_steps = json.dumps(publish_job["steps"])
+    assert "docker/login-action" in publish_steps
+    assert "secrets.GITHUB_TOKEN" in publish_steps
+
+    for name, job in jobs.items():
+        checkout = next((s for s in job["steps"] if "actions/checkout" in str(s.get("uses", ""))), None)
+        assert checkout is not None, f"{name} missing checkout step"
+        assert (checkout.get("with") or {}).get("persist-credentials") is False, (
+            f"{name} checkout must set persist-credentials: false"
+        )
+        if name != "docker-publish":
+            assert "packages" not in (job.get("permissions") or {}), f"{name} must not grant packages permission"
+            assert "docker/login-action" not in json.dumps(job), f"{name} must not log in to GHCR"
 
 
 def test_private_ip_regex_controls() -> None:

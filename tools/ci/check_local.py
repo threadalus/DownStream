@@ -44,7 +44,8 @@ BUILD = {
     "Dockerfile",
     ".dockerignore",
     "docker-compose.yml",
-    ".circleci/config.yml",
+    ".github/workflows/ci.yml",
+    ".github/actions/setup/action.yml",
 }
 BACKEND_SHARED_UI = {
     "downstream/web/web.py",
@@ -195,7 +196,7 @@ def select_tests(changes: set[str]) -> set[str]:
 
 
 def command_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Environment for a check command, pinned to CircleCI's Python minor."""
+    """Environment for a check command, pinned to CI's Python minor."""
     env = dict(os.environ if base is None else base)
     env["TZ"] = "Australia/Melbourne"
     env["UV_PYTHON"] = CI_PYTHON
@@ -308,7 +309,7 @@ def browser_worker_count(mem_bytes: int | None = None, env: Mapping[str, str] | 
             workers = 0
         if workers > 0:
             return workers
-    if environ.get("CIRCLECI"):
+    if environ.get("GITHUB_ACTIONS"):
         return 2
     total_mem = _total_memory_bytes() if mem_bytes is None else mem_bytes
     if total_mem is not None and total_mem < LOW_RAM_BYTES:

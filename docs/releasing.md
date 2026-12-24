@@ -7,9 +7,9 @@ Every merge to `main` that people using DownStream would notice becomes a releas
 The [Release workflow](../.github/workflows/release.yml) does this:
 
 1. It picks the next version from the pull requests merged since the last release. If none calls for one, it stops.
-2. It waits for CircleCI to pass on the merge.
+2. It waits for GitHub Actions CI to pass on the merge.
 3. It writes the version and the release notes to the files, commits them to `main` and tags the commit `vX.Y.Z`.
-4. It waits for CircleCI to run every test on the tag and publish `ghcr.io/threadalus/downstream:X.Y.Z`.
+4. It waits for GitHub Actions CI to run every test on the tag and publish `ghcr.io/threadalus/downstream:X.Y.Z`.
 5. It publishes the GitHub Release.
 
 Releases run one at a time. Merges that land during one go out together in the next.
@@ -58,16 +58,16 @@ When it merges, the workflow sees a version without a tag and releases it as it 
 
 | Stopped at | Do this |
 | --- | --- |
-| Waiting for CircleCI on the merge | Fix `main`. The next merge releases both. If the failure was a fluke, rerun the job in CircleCI, then choose **Re-run failed jobs** in GitHub. |
+| Waiting for CI on the merge | Fix `main`. The next merge releases both. If the failure was a fluke, rerun the failed job in GitHub Actions, then choose **Re-run failed jobs** on the Release run. |
 | Pushing the commit and tag | Check the deploy key below, then choose **Re-run failed jobs**. |
-| Waiting for the image | The tag exists without a release. Rerun the failed job in CircleCI, then choose **Re-run failed jobs** in GitHub. If the code is at fault, fix it: the next merge releases a newer version. |
+| Waiting for the image | The tag exists without a release. Rerun the failed CI job on the tag in GitHub Actions, then choose **Re-run failed jobs** on the Release run. If the code is at fault, fix it: the next merge releases a newer version. |
 
 You can also run the workflow by hand from **Actions › Release**. It releases nothing if there is nothing new.
 
 ## The deploy key
 
 The workflow pushes with `RELEASE_DEPLOY_KEY`, a write deploy key stored in the `release` environment, which only `main` can use.
-GitHub credits a push with a deploy key to the person who added it. A bot's push would risk CircleCI refusing the token that publishes the image.
+Pushes with `GITHUB_TOKEN` cannot bypass the `main` ruleset and do not trigger GitHub Actions workflows on the new release tag; pushing with the deploy key does both.
 
 To replace it:
 
