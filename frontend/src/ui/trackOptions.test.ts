@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { SeasonTrackData as DlSeasonTrackData, SelectableEpisode, TrackAudioItem as DlAudio, TrackSubtitleItem as DlSub, TrackVideoItem as DlVideo } from '../features/downloads/TrackPickerSheet';
+import {
+  formatEpisodeSpans as downloadsIndexFormatEpisodeSpans,
+  parseRangeExpr as downloadsIndexParseRangeExpr,
+} from '../features/downloads/index';
+import {
+  formatEpisodeSpans as downloadsSheetFormatEpisodeSpans,
+  parseRangeExpr as downloadsSheetParseRangeExpr,
+  type SeasonTrackData as DlSeasonTrackData,
+  type SelectableEpisode,
+  type TrackAudioItem as DlAudio,
+  type TrackSubtitleItem as DlSub,
+  type TrackVideoItem as DlVideo,
+} from '../features/downloads/TrackPickerSheet';
 import {
   cmpPos as seriesCmpPos,
   formatEpisodeSpans as seriesFormatEpisodeSpans,
@@ -180,7 +192,7 @@ describe('trackOptions episode range helpers', () => {
     expect(formatEpisodeSpans(many)).toBe('S01E01, S01E03, S01E05, S01E07 … +2 more');
   });
 
-  it('accepts SeriesEpisode and SelectableEpisode without casts and matches seriesHelpers re-exports', () => {
+  it('accepts SeriesEpisode and SelectableEpisode without casts and matches series and downloads re-exports', () => {
     const seriesEps: SeriesEpisode[] = [
       { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored: true },
       { id: 2, seasonNumber: 1, episodeNumber: 2, title: 'Next', hasFile: false, monitored: true },
@@ -192,6 +204,10 @@ describe('trackOptions episode range helpers', () => {
     expect(seriesCmpPos).toBe(cmpPos);
     expect(seriesParseRangeExpr).toBe(parseRangeExpr);
     expect(seriesFormatEpisodeSpans).toBe(formatEpisodeSpans);
+    expect(downloadsSheetParseRangeExpr).toBe(parseRangeExpr);
+    expect(downloadsSheetFormatEpisodeSpans).toBe(formatEpisodeSpans);
+    expect(downloadsIndexParseRangeExpr).toBe(parseRangeExpr);
+    expect(downloadsIndexFormatEpisodeSpans).toBe(formatEpisodeSpans);
   });
 });
 
