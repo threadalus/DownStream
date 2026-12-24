@@ -33,6 +33,7 @@ export {
   type SyncLogPayload,
 } from './schemas';
 export * from './schemas/config';
+export * from './schemas/shared';
 export * from './schemas/uiConfig';
 
 export {

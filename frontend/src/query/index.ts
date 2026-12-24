@@ -2,7 +2,9 @@ export {
   ROUTER_PRELOAD_STALE_TIME_MS,
   createAppQueryClient,
   createSignInLock,
+  invalidateQueriesSafely,
   isSignInExclusivePath,
+  isSignInExclusiveQueryKey,
   speculativePrefetch,
   type SignInLock,
 } from './client';

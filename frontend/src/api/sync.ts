@@ -18,6 +18,8 @@ export interface SyncControllerOptions {
   getTurn?: () => number;
   onAnnounce?: (message: string) => void;
   onChange?: (state: SyncState) => void;
+  onSyncLog?: (log: SyncLogPayload) => void;
+  onComplete?: (log: SyncLogPayload) => void;
 }
 
 export interface SyncController {
@@ -104,10 +106,11 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
     if (!session.isCurrent(gen) || !isAuthenticated()) {
       return;
     }
-    if (seq < syncSeq || syncPosting || syncing === log.running) {
-      return;
-    }
-    if (syncing) {
+    if (seq < syncSeq || syncPosting) return;
+    options.onSyncLog?.(log);
+    if (syncing === log.running) return;
+    const finished = syncing;
+    if (finished) {
       synced = true;
       options.onAnnounce?.('Synced');
       clearSyncedTimer();
@@ -125,6 +128,7 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
       err = '';
     }
     emit();
+    if (finished) options.onComplete?.(log);
   }
 
   function checkSync(): Promise<void> {

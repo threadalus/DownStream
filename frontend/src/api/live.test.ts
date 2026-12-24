@@ -831,4 +831,24 @@ describe('session-scoped live SSE and counts controller', () => {
     unsub();
     live.dispose();
   });
+
+  it('publishes parsed busy payloads to onBusy while ignoring stale out-of-order or previous-session replies', async () => {
+    const first = holdResponse(), staleSession = holdResponse(), seen: unknown[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValueOnce(first.delayed)
+      .mockResolvedValueOnce(jsonResponse({ running: 2, queued: 1, approvals: [], audio_questions: 0 })).mockReturnValueOnce(staleSession.delayed);
+    const session = createSessionController({ fetchImpl: fetchMock });
+    const live = createLiveController({ session, createEventSource: (url) => new FakeEventSource(url), onBusy: (b) => { seen.push(b); } });
+    session.enterApp();
+    const older = live.askBusy();
+    await live.askBusy();
+    expect(seen).toEqual([expect.objectContaining({ running: 2, queued: 1 })]);
+    first.finish(jsonResponse({ running: 9, queued: 9, approvals: [], audio_questions: 0 }));
+    await older;
+    const oldSessionCall = live.askBusy();
+    session.enterSignIn(); session.enterApp();
+    staleSession.finish(jsonResponse({ running: 5, queued: 0, approvals: [], audio_questions: 0 }));
+    await expect(oldSessionCall).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen).toHaveLength(1);
+    live.dispose();
+  });
 });

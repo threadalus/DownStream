@@ -8,6 +8,8 @@ import {
   parseSessionPayload,
   parseSyncLogPayload,
   parseUiConfigPayload,
+  parseInboxPayload, parseLeftoversPayload, parseMoviesPayload, parseRunsListPayload, parseRunsLivePayload,
+  parseServiceChecksPayload, parseServiceCookiesPayload, parseServiceStatusPayload, parseStatePayload,
 } from './schemas';
 
 describe('API boundary schemas', () => {
@@ -333,6 +335,31 @@ describe('API boundary schemas', () => {
         { config: validConfig, backups: { saved: [] }, dl_options: [], services: [1], service_names: {} },
         { config: validConfig, backups: { saved: [] }, dl_options: [], services: [], service_names: { ATVP: 1 } },
       ]) expect(() => parseUiConfigPayload(badEnv)).toThrow(PayloadValidationError);
+    });
+  });
+
+  describe('shared query payload parsers', () => {
+    it('validates valid shared payloads and rejects malformed responses', () => {
+      const state = parseStatePayload(JSON.parse('{"config":{"versions":{"settings":"v1"}},"series":[{"tvdbId":1}],"authentication":{"__proto__":{"signed_in":true}},"service_names":{"ATVP":"Apple TV+"},"health":{"sonarr":{"ok":true}},"services":["ATVP"],"downloader_error":null}'));
+      expect(state.service_names?.['ATVP']).toBe('Apple TV+');
+      expect(Object.hasOwn(state.authentication ?? {}, '__proto__')).toBe(true);
+      expect(Object.getPrototypeOf(state.authentication)).toBe(Object.prototype);
+      expect(parseMoviesPayload({ radarr: true, ended: 2, movies: [{ tmdbId: 603 }] }).movies).toHaveLength(1);
+      expect(parseInboxPayload({ lastSync: null, nextSync: '2026-12-25T00:00:00Z', read_at: '', unread: 0, items: [{ id: 'i1' }] }).items).toHaveLength(1);
+      expect(parseRunsListPayload([{ id: 'r1' }])[0]?.id).toBe('r1');
+      expect(parseRunsLivePayload([{ id: 'r1', prompt: { id: 'p1', service: 'ATVP', text: 'Code' } }])[0]?.id).toBe('r1');
+      expect(parseLeftoversPayload({ items: [{ folder: 'a' }], days: 7 }).items).toHaveLength(1);
+      expect(parseServiceStatusPayload({ downloader: { ok: true, proxy_refused: 0 }, authentication: { ATVP: { ok: true } }, authentication_methods: { ATVP: ['qr'] } }).downloader?.ok).toBe(true);
+      expect(parseServiceCookiesPayload({ used: ['ATVP'], files: { ATVP: [{ name: 'c.txt' }] }, folder: null, wants: ['ATVP'] }).used).toEqual(['ATVP']);
+      expect(parseServiceChecksPayload({ running: false, services: { ATVP: { ok: true } }, last_run: null }).running).toBe(false);
+      for (const run of [
+        () => parseStatePayload(null), () => parseStatePayload({ config: { versions: { settings: 1 } } }), () => parseStatePayload({ series: 'bad' }), () => parseStatePayload({ authentication: { ATVP: 'bad' } }),
+        () => parseStatePayload({ service_names: { ATVP: 1 } }), () => parseStatePayload({ health: [] }), () => parseMoviesPayload({ radarr: 'yes', movies: [] }), () => parseMoviesPayload({ radarr: true, movies: [null] }),
+        () => parseMoviesPayload({ radarr: true, movies: [], ended: '1' }), () => parseInboxPayload({ items: 'bad' }), () => parseInboxPayload({ items: [123] }), () => parseInboxPayload({ items: [], lastSync: 42 }),
+        () => parseRunsListPayload({}), () => parseRunsListPayload([{ id: 1 }]), () => parseRunsLivePayload([{ id: 'r1', prompt: { id: 1 } }]), () => parseLeftoversPayload({ items: {} }),
+        () => parseLeftoversPayload({ items: [], days: '7' }), () => parseServiceStatusPayload([]), () => parseServiceStatusPayload({ downloader: { ok: 'yes' } }), () => parseServiceStatusPayload({ authentication_methods: { ATVP: [1] } }),
+        () => parseServiceCookiesPayload({ used: 'ATVP', files: {} }), () => parseServiceCookiesPayload({ used: [], files: { ATVP: 'bad' } }), () => parseServiceChecksPayload({ running: 'no', services: {} }), () => parseServiceChecksPayload({ running: false, services: [] }),
+      ]) expect(run).toThrow(PayloadValidationError);
     });
   });
 });
