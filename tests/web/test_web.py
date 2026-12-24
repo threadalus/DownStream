@@ -7170,6 +7170,52 @@ def test_a_restore_reads_series_numbers_written_as_text(tmp_path, monkeypatch):
     assert refused.value.text == "Its series entry '²' is not in the format DownStream writes"
 
 
+def test_checked_config_routes_series_and_movies_through_normalise_title_entry(tmp_path, monkeypatch):
+    import yaml
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    seen: list[tuple[str, object]] = []
+    real_normalise = web.normalise_title_entry
+    monkeypatch.setattr(
+        web,
+        "normalise_title_entry",
+        lambda kind, entry, config, **kw: (
+            seen.append((kind, kw.get("key"))),
+            real_normalise(kind, entry, config, **kw),
+        )[1],
+    )
+    base = {
+        **web.read_config(),
+        "movies": {
+            603: {"ladder": "off", "options": {"--proxy": "http://proxy:8080"}, "custom": "kept"},
+            "0700": {"service_options": {"--catalog": "itunes"}},
+        },
+    }
+    saved = web.checked_config(
+        {"series": {123: {"service": "TF1", "title": "https://tf1/show", "ladder": "off"}}}, base, None
+    )
+    assert seen == [("series", 123), ("movies", 603), ("movies", "0700")]
+    assert saved["series"][123]["service"] == "TF1" and saved["series"][123]["ladder"] == "off"
+    assert saved["movies"][603] == {"ladder": "off", "options": {"--proxy": "http://proxy:8080"}, "custom": "kept"}
+    assert "service" not in saved["movies"][603] and saved["movies"]["0700"] == {
+        "service_options": {"--catalog": "itunes"}
+    }
+
+    for bad_movie, expected in [
+        ({"options": {"--unknown-flag": "1"}}, "Unknown option --unknown-flag in movie 603"),
+        ({"service_options": {"bad": "1"}}, "Invalid option bad in movie 603"),
+        ({"ladder": "Missing"}, "movie 603 uses the quality ladder Missing, which is not in Settings › Quality"),
+    ]:
+        with pytest.raises(web.web.HTTPBadRequest) as refused:
+            web.backup_data(yaml.safe_dump({"movies": {603: bad_movie}}))
+        assert expected in refused.value.text
+
+    restored = web.backup_data(
+        yaml.safe_dump({"movies": {"603": {"ladder": "off", "options": {"--generate-dv": False}, "extra": 1}}})
+    )
+    assert restored["movies"] == {603: {"ladder": "off", "options": {"--generate-dv": False}, "extra": 1}}
+
+
 def test_obsolete_sonarr_settings_are_never_exported_or_restored(tmp_path, monkeypatch):
     import yaml
 

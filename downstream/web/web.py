@@ -37,7 +37,7 @@ from contextlib import ExitStack, nullcontext, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 import apprise
@@ -1711,6 +1711,8 @@ def check_options(opts: dict, specs: list[dict] | None, where: str, free: bool =
     by_flag = {s["flag"]: s for s in specs} if specs is not None else None
     checked: dict[str, object] = {}
     for flag, value in opts.items():
+        if not isinstance(flag, str):
+            raise web.HTTPBadRequest(text=f"Invalid option {flag} in {where}")
         shape = r"-{1,2}[A-Za-z0-9][A-Za-z0-9-]*" if free else r"--[a-z0-9][a-z0-9-]*"
         if by_flag is not None and flag not in by_flag and not free:
             raise web.HTTPBadRequest(text=f"Unknown option {flag} in {where}")
@@ -2022,33 +2024,65 @@ async def save_config(request):
     return web.json_response(saved)
 
 
-def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
-    """The config a Save writes: the page's, merged and unmasked, each value checked (400 on the first bad one)."""
-    dl_specs = options.dl_specs()
-    try:
-        rules = stream_profiles.checked_rules(body.get("scoring_rules", previous.get("scoring_rules", [])))
-    except ValueError as e:
-        raise web.HTTPBadRequest(text=str(e)) from None
-    ladders = check_ladders(body.get("quality_ladders"), rules)
-    films = copy.deepcopy(previous.get("movies") or {})
-    if rename := body.get("rename_ladder"):
-        if not isinstance(rename, list) or len(rename) != 2 or not all(isinstance(n, str) for n in rename):
-            raise web.HTTPBadRequest(text="Invalid profile rename")
-        old, new = rename
-        if old not in {x["name"] for x in sonarr_sync.ladders(previous)} or old in {x["name"] for x in ladders}:
-            raise web.HTTPConflict(text="Profile changed. Reload before renaming.")
-        check_ladder_name(new, ladders, "Rename")
-        changes = {
-            key: {**film, "ladder": new} if new else {k: v for k, v in film.items() if k != "ladder"}
-            for key, film in entries_by_id(films).items()
-            if isinstance(film, dict) and film.get("ladder") == old
-        }
-        films = _replace_edited_movies(films, changes)
-    settings = check_settings(body.get("settings") or {}, previous["settings"])
-    series = {}
-    for key, show in (body.get("series") or {}).items():
-        if type(tvdb := entry_id(key)) is not int:
-            continue
+_MOVIE_VALIDATED_KEYS = frozenset({"options", "service_options", "ladder"})
+
+
+def _normalise_movie_entry(
+    entry: Any,
+    config: Mapping[str, Any],
+    *,
+    key: Any = "",
+    dl_specs: list[dict] | None = None,
+) -> dict:
+    """Validate and normalise one movie config entry while preserving unknown top-level keys."""
+    where = f"movie {key}" if key != "" else "movie"
+    if not isinstance(entry, Mapping):
+        raise web.HTTPBadRequest(
+            text=f"Movie {key} must be a mapping" if key != "" else "Movie entry must be a mapping"
+        )
+    active_dl_specs = dl_specs if dl_specs is not None else options.dl_specs()
+    ladders = config.get("quality_ladders") or []
+    raw_opts = entry.get("options")
+    if raw_opts is not None and not isinstance(raw_opts, Mapping):
+        raise web.HTTPBadRequest(text=f"Options of {where} must be a mapping")
+    raw_svc_opts = entry.get("service_options")
+    if raw_svc_opts is not None and not isinstance(raw_svc_opts, Mapping):
+        raise web.HTTPBadRequest(text=f"Service options of {where} must be a mapping")
+    opts = check_options(dict(raw_opts) if raw_opts else {}, active_dl_specs, where)
+    svc_opts = check_options(dict(raw_svc_opts) if raw_svc_opts else {}, None, where, free=True)
+    ladder = check_ladder_name(entry.get("ladder"), ladders, where)
+    out = {k: copy.deepcopy(v) for k, v in entry.items() if k not in _MOVIE_VALIDATED_KEYS}
+    if ladder:
+        out["ladder"] = ladder
+    if opts:
+        out["options"] = opts
+    if svc_opts:
+        out["service_options"] = svc_opts
+    return out
+
+
+def normalise_title_entry(
+    kind: str,
+    entry: Any,
+    config: Mapping[str, Any],
+    *,
+    key: Any = "",
+    known: dict | None = None,
+    dl_specs: list[dict] | None = None,
+) -> dict:
+    """Validate and normalise one library title entry by dispatching on library kind."""
+    if kind in ("movies", "movie"):
+        return _normalise_movie_entry(entry, config, key=key, dl_specs=dl_specs)
+    if kind in ("series", "tv"):
+        show = entry
+        if not isinstance(show, Mapping):
+            raise web.HTTPBadRequest(
+                text=f"Series {key} must be a mapping" if key != "" else "Series entry must be a mapping"
+            )
+        dl_specs = dl_specs if dl_specs is not None else options.dl_specs()
+        ladders = config.get("quality_ladders") or []
+        settings = config.get("settings") or {}
+        tvdb = entry_id(key)
         series_prio: list[str] = []
         if "service_priority" in show and show["service_priority"] is not None:
             series_prio = check_service_priority(show["service_priority"], str(key))
@@ -2074,31 +2108,43 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         service_specs = None if unlinked else check_service(service, known, str(key))
         if title.startswith("-"):
             raise web.HTTPBadRequest(text=f"The URL of {key} cannot start with '-'")
-        series[tvdb] = {
+        raw_opts = show.get("options")
+        if raw_opts is not None and not isinstance(raw_opts, Mapping):
+            raise web.HTTPBadRequest(text=f"Options of {key} must be a mapping")
+        raw_svc_opts = show.get("service_options")
+        if raw_svc_opts is not None and not isinstance(raw_svc_opts, Mapping):
+            raise web.HTTPBadRequest(text=f"Service options of {key} must be a mapping")
+        out: dict[str, Any] = {
             "service": service,
             "title": title,
-            "options": check_options(show.get("options") or {}, dl_specs, str(key)),
-            "service_options": check_options(show.get("service_options") or {}, service_specs, str(key), free=True),
+            "options": check_options(dict(raw_opts) if raw_opts else {}, dl_specs, str(key)),
+            "service_options": check_options(
+                dict(raw_svc_opts) if raw_svc_opts else {}, service_specs, str(key), free=True
+            ),
         }
         if "managed" in show:
-            series[tvdb]["managed"] = show["managed"]
+            out["managed"] = show["managed"]
         if checked_sources:
-            series[tvdb]["service_options"] = primary.get("service_options", {})
+            out["service_options"] = primary.get("service_options", {})
         if excluded := check_service_priority(show.get("excluded_services"), str(key)):
-            series[tvdb]["excluded_services"] = excluded
-        series[tvdb].update(check_numbering(show, str(key)))
-        if any(series[tvdb].get(k) for k in sonarr_sync.FALLBACK_NUMBERING) or any(
+            out["excluded_services"] = excluded
+        out.update(check_numbering(show, str(key)))
+        if any(out.get(k) for k in sonarr_sync.FALLBACK_NUMBERING) or any(
             s.get(k) for s in checked_sources for k in sources.SOURCE_NUMBERING_KEYS
         ):  # the order its numbering was set for
             given = str(show.get("sonarr_order") or "")
-            series[tvdb]["sonarr_order"] = given if re.fullmatch(r"[a-z]{1,24}", given) else known_order(tvdb, settings)
+            out["sonarr_order"] = (
+                given
+                if re.fullmatch(r"[a-z]{1,24}", given)
+                else (known_order(tvdb, settings) if type(tvdb) is int else "")
+            )
         # The automatic sync only takes episodes aired from here on: see sonarr_sync.wanted_automatically.
         since = str(show.get("since") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
         try:
             sonarr_sync.parse_time(since)
         except ValueError:
             raise web.HTTPBadRequest(text=f"The start date of {key} must be a date, like 2026-10-01") from None
-        series[tvdb]["since"] = since
+        out["since"] = since
         try:  # the day the service publishes, from the day it airs: 1 after, -N days before (up to two weeks)
             day = int(show.get("release_day") or 0)
         except (TypeError, ValueError):
@@ -2110,13 +2156,13 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         if release_time := str(show.get("release_time") or "").strip():
             if not CLOCK_TIME.fullmatch(release_time):
                 raise web.HTTPBadRequest(text=f"The release time of {key} must look like 23:30")
-            series[tvdb]["release_time"] = release_time
+            out["release_time"] = release_time
         if zone := str(show.get("release_zone") or "").strip():  # the clock its release time is on: a service abroad
             if zone not in sonarr_sync.release_zones():
                 raise web.HTTPBadRequest(
                     text=f"The release time zone of {key} must be a time zone name, like Europe/Paris"
                 )
-            series[tvdb]["release_zone"] = zone
+            out["release_zone"] = zone
         try:  # minutes between two episodes of the same evening
             gap = int(show.get("release_gap") or 0)
         except (TypeError, ValueError):
@@ -2127,60 +2173,99 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             raise web.HTTPBadRequest(text=f"The gap between episodes of {key} must be from 0 to 600 minutes")
         timed = sonarr_sync.release_time(show)  # its own, else its broadcast's: the gap and the day count from it
         if gap and timed:
-            series[tvdb]["release_gap"] = gap
+            out["release_gap"] = gap
         if day and (timed or day < 0):  # the day after means nothing without a time; days before do
-            series[tvdb]["release_day"] = day
+            out["release_day"] = day
         if show.get("broadcast"):
-            series[tvdb]["broadcast"] = check_broadcast(show["broadcast"], str(key))
+            out["broadcast"] = check_broadcast(show["broadcast"], str(key))
         if accept := check_audio_accept(show.get("audio_accept"), str(key)):
-            series[tvdb]["audio_accept"] = accept
+            out["audio_accept"] = accept
         if subs := check_audio_accept(show.get("subs_accept"), str(key), "subtitles"):
-            series[tvdb]["subs_accept"] = subs
+            out["subs_accept"] = subs
         if prefer := check_prefer(show.get("audio_prefer"), str(key)):
-            series[tvdb]["audio_prefer"] = prefer
+            out["audio_prefer"] = prefer
         profiles = [p for p in re.split(r"[,\s]+", str(show.get("fallback_profiles") or "")) if p]
         if bad := [p for p in profiles if not cookies.NAME.fullmatch(p)]:
             raise web.HTTPBadRequest(text=f"The fallback profiles of {key}: {bad[0]!r} is not a profile name")
         if profiles:
-            series[tvdb]["fallback_profiles"] = ", ".join(dict.fromkeys(profiles))
+            out["fallback_profiles"] = ", ".join(dict.fromkeys(profiles))
         if (alt := show.get("fallback") or {}) and (alt.get("service") or alt.get("title")):
-            series[tvdb]["fallback"] = check_fallback(alt, known, dl_specs, str(key))
+            out["fallback"] = check_fallback(alt, known, dl_specs, str(key))
         if show.get("notify") in (
             "failures",
             "none",
         ):  # absent: every notification, as the settings say
-            series[tvdb]["notify"] = show["notify"]
+            out["notify"] = show["notify"]
         if isinstance(show.get("spoiler_free"), bool):  # absent: the settings say
-            series[tvdb]["spoiler_free"] = show["spoiler_free"]
+            out["spoiler_free"] = show["spoiler_free"]
         if isinstance(show.get("download_only"), bool):  # absent: the settings say
-            series[tvdb]["download_only"] = show["download_only"]
+            out["download_only"] = show["download_only"]
         if ladder := check_ladder_name(show.get("ladder"), ladders, str(key)):
-            series[tvdb]["ladder"] = ladder
+            out["ladder"] = ladder
         seasons = show.get("season_ladders", {})
         if not isinstance(seasons, dict) or not all(re.fullmatch(r"0|[1-9][0-9]{0,4}", str(n)) for n in seasons):
             raise web.HTTPBadRequest(text="Season overrides need season numbers")
         if seasons:
-            series[tvdb]["season_ladders"] = {
+            out["season_ladders"] = {
                 str(n): check_ladder_name(v, ladders, f"Season {n}") for n, v in seasons.items() if v
             }
         if show.get("skip_upgrades") is True:  # left out of Activity, Upgrades
-            series[tvdb]["skip_upgrades"] = True
+            out["skip_upgrades"] = True
         if (
             show.get("programmes") is True
         ):  # each episode its own programme on the service: see sonarr_sync.programme_for
-            series[tvdb]["programmes"] = True
+            out["programmes"] = True
         if pasted := check_programme_map(show.get("programme_map"), str(key)):
-            series[tvdb]["programme_map"] = pasted
+            out["programme_map"] = pasted
         if pages := check_season_pages(show.get("season_pages"), str(key), known):
-            series[tvdb]["season_pages"] = pages
+            out["season_pages"] = pages
         if checked_sources:
-            series[tvdb]["sources"] = checked_sources
+            out["sources"] = checked_sources
         if show.get("service_priority") is not None:
-            series[tvdb]["service_priority"] = series_prio
+            out["service_priority"] = series_prio
         if "upgrade_by_service_priority" in show and show["upgrade_by_service_priority"] is not None:
             if not isinstance(show["upgrade_by_service_priority"], bool):
                 raise web.HTTPBadRequest(text=f"upgrade_by_service_priority of {key} must be true or false")
-            series[tvdb]["upgrade_by_service_priority"] = show["upgrade_by_service_priority"]
+            out["upgrade_by_service_priority"] = show["upgrade_by_service_priority"]
+        return out
+    raise ValueError(f"Unsupported title-entry kind: {kind!r}")
+
+
+def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
+    """The config a Save writes: the page's, merged and unmasked, each value checked (400 on the first bad one)."""
+    dl_specs = options.dl_specs()
+    try:
+        rules = stream_profiles.checked_rules(body.get("scoring_rules", previous.get("scoring_rules", [])))
+    except ValueError as e:
+        raise web.HTTPBadRequest(text=str(e)) from None
+    ladders = check_ladders(body.get("quality_ladders"), rules)
+    films = copy.deepcopy(previous.get("movies") or {})
+    if rename := body.get("rename_ladder"):
+        if not isinstance(rename, list) or len(rename) != 2 or not all(isinstance(n, str) for n in rename):
+            raise web.HTTPBadRequest(text="Invalid profile rename")
+        old, new = rename
+        if old not in {x["name"] for x in sonarr_sync.ladders(previous)} or old in {x["name"] for x in ladders}:
+            raise web.HTTPConflict(text="Profile changed. Reload before renaming.")
+        check_ladder_name(new, ladders, "Rename")
+        changes = {
+            key: {**film, "ladder": new} if new else {k: v for k, v in film.items() if k != "ladder"}
+            for key, film in entries_by_id(films).items()
+            if isinstance(film, dict) and film.get("ladder") == old
+        }
+        films = _replace_edited_movies(films, changes)
+    settings = check_settings(body.get("settings") or {}, previous["settings"])
+    entry_config = {"quality_ladders": ladders, "settings": settings}
+    series = {
+        tvdb: normalise_title_entry("series", show, entry_config, key=key, known=known, dl_specs=dl_specs)
+        for key, show in (body.get("series") or {}).items()
+        if type(tvdb := entry_id(key)) is int
+    }
+    films = {
+        key: film
+        if isinstance(key, bool) or type(entry_id(key)) is not int
+        else normalise_title_entry("movies", film, entry_config, key=key, known=known, dl_specs=dl_specs)
+        for key, film in films.items()
+    }
     notifications = body.get("notifications") or {}
     targets = check_targets(
         notifications,
@@ -2502,7 +2587,9 @@ def check_ladders(given, rules=()) -> list[dict]:
 
 def check_ladder_name(name, ladders: list[dict], where: str) -> str:
     """A ladder picked by name: one of them, off (none), or empty (the level before decides)."""
-    name = str(name or "")
+    if name is not None and not isinstance(name, str):
+        raise web.HTTPBadRequest(text=f"The quality ladder of {where} must be a quality ladder name")
+    name = name or ""
     if name and name != "off" and name not in {lad["name"] for lad in ladders}:
         raise web.HTTPBadRequest(text=f"{where} uses the quality ladder {name}, which is not in Settings › Quality")
     return name

@@ -1890,6 +1890,80 @@ def test_deleting_a_ladder_removes_the_quoted_movie_and_leaves_the_boolean_key(p
     assert next(iter(saved["movies"])) is True
 
 
+def test_checked_config_validates_movie_options_service_options_and_ladder(page):
+    web, _ = page
+    base = {**web.read_config(), "quality_ladders": [LADDER]}
+
+    def check_movie(movies_map, body=None):
+        return web.checked_config(body or {"quality_ladders": [LADDER]}, {**base, "movies": movies_map}, None)
+
+    valid_entry = {
+        "ladder": LADDER["name"],
+        "options": {"--proxy": PROXY},
+        "service_options": {"--catalog": "itunes", "-B": "1"},
+        "audio": ["en"],
+        "custom_meta": {"kept": True},
+    }
+    saved = check_movie(
+        {
+            603: valid_entry,
+            "0700": {"ladder": "", "options": {}, "service_options": {}, "subtitles": "fr"},
+            "the-matrix": {"service": "RTLP"},
+            True: {"audio": "de"},
+        }
+    )
+    assert saved["movies"][603] == valid_entry
+    assert not ({"service", "title", "since"} & saved["movies"][603].keys())
+    assert saved["movies"]["0700"] == {"subtitles": "fr"}
+    assert saved["movies"]["the-matrix"] == {"service": "RTLP"}
+    assert saved["movies"][True] == {"audio": "de"} and any(k is True for k in saved["movies"])
+
+    bad_cases = [
+        (603, {"options": {"--not-a-flag": "1"}}, "Unknown option --not-a-flag in movie 603"),
+        ("0603", {"options": {"--proxy": ["http://p"]}}, "Invalid option --proxy in movie 0603"),
+        (603, {"options": ["--proxy"]}, "Options of movie 603 must be a mapping"),
+        (603, {"options": {123: "x"}}, "Invalid option 123 in movie 603"),
+        (603, {"options": {"--quality": "not-a-height"}}, "in movie 603"),
+        (603, {"service_options": {"profile": "kids"}}, "Invalid option profile in movie 603"),
+        ("603", {"service_options": {"--catalog": ["itunes"]}}, "Invalid option --catalog in movie 603"),
+        (603, {"service_options": {"--catalog": {"clear": True}}}, "Invalid option --catalog in movie 603"),
+        (603, {"service_options": "--catalog=itunes"}, "Service options of movie 603 must be a mapping"),
+        (603, {"ladder": "Ghost"}, "movie 603 uses the quality ladder Ghost, which is not in Settings › Quality"),
+        ("0603", {"ladder": False}, "The quality ladder of movie 0603 must be a quality ladder name"),
+        ("0603", {"ladder": 123}, "The quality ladder of movie 0603 must be a quality ladder name"),
+        (603, "not-a-mapping", "Movie 603 must be a mapping"),
+    ]
+    for key, entry, expected in bad_cases:
+        with pytest.raises(web.web.HTTPBadRequest) as err:
+            check_movie({key: entry})
+        assert expected in err.value.text
+
+    kept_on_delete = check_movie(
+        {"603": {"ladder": LADDER["name"], "audio": ["en"], "options": {"--proxy": PROXY}}},
+        {"quality_ladders": [], "rename_ladder": [LADDER["name"], ""]},
+    )
+    assert kept_on_delete["movies"] == {603: {"audio": ["en"], "options": {"--proxy": PROXY}}}
+
+    with pytest.raises(web.web.HTTPBadRequest) as err:
+        check_movie(
+            {"603": {"ladder": LADDER["name"], "options": {"--bogus": "1"}}},
+            {"quality_ladders": [{**LADDER, "name": "Cinema"}], "rename_ladder": [LADDER["name"], "Cinema"]},
+        )
+    assert "Unknown option --bogus in movie 603" in err.value.text
+
+
+def test_normalise_title_entry_dispatches_movies_without_series_fields(page):
+    web, _ = page
+    cfg = {"quality_ladders": [LADDER], "settings": {}}
+    movie = web.normalise_title_entry(
+        "movie", {"ladder": LADDER["name"], "options": {"--proxy": PROXY}, "extra_key": "keep"}, cfg, key=603
+    )
+    assert movie == {"ladder": LADDER["name"], "options": {"--proxy": PROXY}, "extra_key": "keep"}
+    assert not ({"service", "title", "since"} & movie.keys())
+    with pytest.raises(ValueError, match="Unsupported title-entry kind"):
+        web.normalise_title_entry("music", {}, cfg, key=1)
+
+
 @pytest.mark.parametrize("alias", ["603", "000000000603", "12345678901"])
 def test_a_plain_movie_wins_in_lookups_settings_and_restores(page, alias):
     web, _ = page
