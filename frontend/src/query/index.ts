@@ -51,11 +51,3 @@ export {
   type StatePayload,
   type UiConfigPayload,
 } from './keys';
-
-export {
-  createQueryBridge,
-  type QueryBridge,
-  type QueryBridgeOptions,
-  type ResetSessionOptions,
-  type SharedFetchOptions,
-} from './bridge';

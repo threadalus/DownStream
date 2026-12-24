@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.3] - 2026-12-24
+
+### Fixed
+
+- Internal agent-review tooling fix; no user-facing changes. (#946)
+- **ELI5:** Reviewers were checking an old GitHub branch-protection URL that returns 404 on this repo and stops the queue. This tells them to check the GitHub Rulesets URL instead. (#946)
+
 ## [2.5.2] - 2026-12-24
 
 ### Fixed

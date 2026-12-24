@@ -103,14 +103,7 @@ export interface HttpClientOptions {
 
 export interface HttpClient {
   request<T = unknown>(path: string, options?: RequestOptions<T>): Promise<T>;
-  legacyApi<T = unknown>(path: string, body?: unknown, method?: HttpMethod): Promise<T>;
   saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
-    config: ConfigSnapshot,
-    unit: string | Record<string, unknown>,
-    edits?: unknown,
-    extra?: Record<string, unknown>,
-  ): Promise<T>;
-  legacySaveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
     config: ConfigSnapshot,
     unit: string | Record<string, unknown>,
     edits?: unknown,
@@ -199,7 +192,6 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
   async function execute<T>(
     path: string,
     requestOptions: RequestOptions<T> | undefined,
-    legacyMode: boolean,
   ): Promise<T> {
     const body = requestOptions?.body;
     const method: HttpMethod = requestOptions?.method ?? (body === undefined ? 'GET' : 'POST');
@@ -213,9 +205,6 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
     const callerSignal = requestOptions?.signal;
 
     if (sessionSignal?.aborted) {
-      if (legacyMode) {
-        return new Promise<T>(() => {});
-      }
       const reason: unknown = sessionSignal.reason;
       throw reason instanceof Error ? reason : createAbortError();
     }
@@ -243,9 +232,6 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       text = await response.text();
     } catch (error: unknown) {
       if (sessionSignal?.aborted) {
-        if (legacyMode) {
-          return await new Promise<T>(() => {});
-        }
         const reason: unknown = sessionSignal.reason;
         throw reason instanceof Error ? reason : createAbortError();
       }
@@ -262,9 +248,6 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
     }
 
     if (sessionSignal?.aborted) {
-      if (legacyMode) {
-        return new Promise<T>(() => {});
-      }
       const reason: unknown = sessionSignal.reason;
       throw reason instanceof Error ? reason : createAbortError();
     }
@@ -272,9 +255,6 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
     if (response.status === 401 && path !== '/api/login') {
       const error = new UnauthorizedError(extractTextError(response, text));
       session?.onUnauthorized(error, generation);
-      if (legacyMode) {
-        return new Promise<T>(() => {});
-      }
       throw error;
     }
 
@@ -297,12 +277,7 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
 
   return {
     request<T = unknown>(path: string, requestOptions?: RequestOptions<T>): Promise<T> {
-      return execute(path, requestOptions, false);
-    },
-
-    legacyApi<T = unknown>(path: string, body?: unknown, method?: HttpMethod): Promise<T> {
-      const resolvedMethod: HttpMethod = method ?? (body === undefined ? 'GET' : 'POST');
-      return execute<T>(path, { method: resolvedMethod, body }, true);
+      return execute(path, requestOptions);
     },
 
     saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
@@ -312,17 +287,7 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       extra: Record<string, unknown> = {},
     ): Promise<T> {
       const body = buildSaveConfigBody(config, unit, edits, extra);
-      return execute<T>('/api/ui/config', { method: 'PUT', body }, false);
-    },
-
-    legacySaveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
-      config: ConfigSnapshot,
-      unit: string | Record<string, unknown>,
-      edits?: unknown,
-      extra: Record<string, unknown> = {},
-    ): Promise<T> {
-      const body = buildSaveConfigBody(config, unit, edits, extra);
-      return execute<T>('/api/ui/config', { method: 'PUT', body }, true);
+      return execute<T>('/api/ui/config', { method: 'PUT', body });
     },
   };
 }
