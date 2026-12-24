@@ -382,7 +382,7 @@ def test_watch_sonarr_events_runs_on_daemon_thread_and_cancels_cleanly_when_bloc
         await real_sleep(0)
 
     def blocked_process(_coord):
-        observed_daemon.append(threading.current_thread().daemon)
+        observed_daemon.append((threading.current_thread().daemon, threading.current_thread().name))
         entered.set()
         unblock.wait(timeout=5)
         return False
@@ -401,7 +401,7 @@ def test_watch_sonarr_events_runs_on_daemon_thread_and_cancels_cleanly_when_bloc
             unblock.set()
 
     asyncio.run(go())
-    assert observed_daemon == [True]
+    assert observed_daemon == [(True, "sonarr-events")]
 
 
 def test_configure_preserves_pending_work_when_address_changes(tmp_path):

@@ -250,3 +250,25 @@ async def test_search_unknown_service_raises_invalid_service() -> None:
     with pytest.raises(APIError) as exc:
         await EmbeddedEngine().catalogue.search("NOPE_THIS_IS_NOT_REAL_", "x")
     assert exc.value.error_code == APIErrorCode.INVALID_SERVICE
+
+
+async def test_remote_search_propagates_system_exit_for_external_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from downstream.downloader.core.api import relay_pool
+    from downstream.downloader.core.api.key_policy import KeyPolicy
+
+    def fake_remote_server(data: dict[str, object], policy: KeyPolicy) -> tuple[str, dict[str, str]]:
+        return ("relay-1", {"tag": "FAKE"})
+
+    def failing_remote_search(data: dict[str, object], server: str, query: str, policy: KeyPolicy) -> dict[str, object]:
+        raise SystemExit(2)
+
+    monkeypatch.setattr(relay_pool, "remote_server", fake_remote_server)
+    monkeypatch.setattr(relay_pool, "remote_search", failing_remote_search)
+
+    ext_policy = KeyPolicy(entry={}, serve={}, caller_key="rest-client", is_internal=False)
+    with pytest.raises(SystemExit) as exc:
+        await EmbeddedEngine().catalogue.search("FAKE", "dune", remote="relay-1", policy=ext_policy)
+    assert exc.value.code == 2
+
+    with pytest.raises(APIError):
+        await EmbeddedEngine().catalogue.search("FAKE", "dune", remote="relay-1", policy=KeyPolicy.internal())

@@ -644,6 +644,7 @@ def test_the_scheduled_check_runs_in_a_thread_that_shutdown_does_not_wait_for(ch
 
     def due():
         ran["daemon"] = threading.current_thread().daemon
+        ran["name"] = threading.current_thread().name
         return 5.0
 
     async def sleep(seconds):
@@ -658,7 +659,31 @@ def test_the_scheduled_check_runs_in_a_thread_that_shutdown_does_not_wait_for(ch
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(web.watch_service_checks())
 
-    assert ran == {"daemon": True}
+    assert ran == {"daemon": True, "name": "service-check"}
+    assert not hasattr(web, "in_daemon_thread")
+
+
+def test_run_in_daemon_thread_supports_custom_name_and_propagates_errors():
+    from downstream.web import web
+
+    async def run():
+        default_thread = await web._run_in_daemon_thread(
+            lambda: (threading.current_thread().daemon, threading.current_thread().name)
+        )
+        named_thread = await web._run_in_daemon_thread(
+            lambda label: (threading.current_thread().daemon, threading.current_thread().name, label),
+            "ok",
+            name="service-check",
+        )
+        return default_thread, named_thread
+
+    assert asyncio.run(run()) == ((True, "sonarr-events"), (True, "service-check", "ok"))
+
+    def boom():
+        raise RuntimeError("check failed")
+
+    with pytest.raises(RuntimeError, match="check failed"):
+        asyncio.run(web._run_in_daemon_thread(boom, name="service-check"))
 
 
 def test_a_service_only_a_season_page_uses_is_checked_too(check, tmp_path):

@@ -155,14 +155,7 @@ class EmbeddedCatalogue:
             )
             if remote_match:
                 data = {**data, "service": remote_match[1]["tag"]}
-                try:
-                    payload = await asyncio.to_thread(
-                        relay_pool.remote_search, data, remote_match[0], query, eff_policy
-                    )
-                except SystemExit:
-                    if not eff_policy.is_internal:
-                        raise
-                    raise
+                payload = await asyncio.to_thread(relay_pool.remote_search, data, remote_match[0], query, eff_policy)
                 return SearchResult(results=list(payload["results"]), count=int(payload["count"]))
 
             normalized_service = auth_policy.validate_service(service, eff_policy)
