@@ -3324,6 +3324,76 @@ def test_movie_upgrades_scan_radarr_alone_and_reuse_a_complete_check(page, env, 
 
 
 @responses.activate
+def test_upgrade_scope_targets_movies_and_mixed_series(page, env, monkeypatch):
+    web, _ = page
+    _, _, _, fake, _ = env
+    monkeypatch.setattr(web, "UPGRADE_PAUSE", 0)
+    on_services(fake, {"AA": [video(1080)]})
+    fake.catalogue.search_results[("AA", "The Thing")] = [{"title": "The Thing", "id": "AA-1091"}]
+    fake.catalogue.titles[("AA", "AA-1091")] = [{"type": "movie", "name": "The Thing", "year": 1982}]
+    fake.catalogue.tracks[("AA", "AA-1091")] = {"video": [video(1080)], "audio": [], "subtitles": []}
+    thing = {**THING, "hasFile": True, "movieFile": {"id": 43, "mediaInfo": {"resolution": "1280x720"}}}
+    radarr_list([matrix_on_disk(), thing])
+    old = "2026-01-01T00:00:00+00:00"
+    ep1, ep2 = {"episodeId": 101, "tvdbId": 1, "sxxeyy": "S01E01"}, {"episodeId": 201, "tvdbId": 2, "sxxeyy": "S01E01"}
+    old_mv = {"kind": "movie", "tmdbId": 1091, "movieFileId": 43, "service": "AA", "title_id": "old"}
+    web.UPGRADES_FILE.write_text(json.dumps({"checked": old, "items": [ep1, ep2, old_mv], "scanned": [1, 2]}))
+    no_sonarr = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("no sonarr"))
+    monkeypatch.setattr(web, "upgrade_candidates", no_sonarr)
+    assert web.scan_upgrades({web.UpgradeTarget("movie", 603)})
+    d = json.loads(web.UPGRADES_FILE.read_text())
+    assert d["checked"] == old and [i["episodeId"] for i in d["items"] if i.get("kind") != "movie"] == [101, 201]
+    assert {i["tmdbId"]: i["title_id"] for i in d["items"] if i.get("kind") == "movie"} == {603: "AA-603", 1091: "old"}
+    seen, fresh = [], {"episodeId": 102, "tvdbId": 1, "sxxeyy": "S01E02"}
+    ep_scan = lambda only, *_a: (seen.append(only), web._EpisodeUpgrades({1}, [fresh], set(), {}, False))[1]
+    monkeypatch.setattr(web, "_scan_episode_upgrades", ep_scan)
+    assert web.scan_upgrades({web.UpgradeTarget("series", 1), web.UpgradeTarget("movie", 1091)})
+    d = json.loads(web.UPGRADES_FILE.read_text())
+    assert seen == [{1}] and d["checked"] == old and list(d["series_checked"]) == ["1"]
+    assert [i["episodeId"] for i in d["items"] if i.get("kind") != "movie"] == [201, 102]
+    mvs = {i["tmdbId"]: i["title_id"] for i in d["items"] if i.get("kind") == "movie"}
+    assert mvs == {603: "AA-603", 1091: "AA-1091"}
+
+
+@responses.activate
+def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page, env):
+    web, run = page
+    sync, _, _, _, _ = env
+    config = sync.read_file()
+    config["movies"] = {603: {"skip_upgrades": True}}
+    config["series"] = {900001: {"managed": True, "skip_upgrades": True}, 900002: {"skip_upgrades": True}}
+    web.write_config(config)
+    radarr_list([matrix_on_disk(), THING])
+    s1 = {"id": 1, "tvdbId": 900001, "title": "Harbor Lights", "images": []}
+    s2 = {"id": 2, "tvdbId": 900002, "title": "Unmanaged", "images": []}
+    fake_sonarr = web.sonarr.FakeSonarr(series=[s1, s2])
+    sync.set_sonarr(fake_sonarr)
+
+    async def steps(web, browser, _script):
+        await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        await browser.app[web.catalogue.SHELVES]["tv"].read()
+        lib = await (await browser.get("/api/movies")).json()
+        calls = len(responses.calls)
+        fake_sonarr.calls.clear()
+        payload = await (await browser.get("/api/upgrades")).json()
+        assert len(responses.calls) == calls and fake_sonarr.calls == []
+        poster = lib["movies"][0]["poster"]
+        assert payload["notChecked"] == [
+            {"kind": "series", "id": 900001, "title": "Harbor Lights", "poster": None, "reason": "Upgrades Off"},
+            {
+                "kind": "movie",
+                "id": 603,
+                "title": "The Matrix",
+                "year": 1999,
+                "poster": poster,
+                "reason": "Upgrades Off",
+            },
+        ]
+
+    run(steps)
+
+
+@responses.activate
 def test_movie_upgrades_refuse_a_changed_file_without_a_profile(page, env, monkeypatch):
     web, run = page
     on_services(env[3], {"AA": [video(1080)]})

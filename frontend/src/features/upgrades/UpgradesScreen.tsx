@@ -60,9 +60,11 @@ function itemKey(item: UpgradeItem): string {
   return item.kind === 'movie' ? `movie:${String(item.tmdbId)}` : `ep:${String(item.episodeId)}`;
 }
 
-function movieTitle(item: MovieUpgradeItem): string {
+function movieTitle(item: { title: string; year?: number | null }): string {
   return item.year ? `${item.title} (${String(item.year)})` : item.title;
 }
+
+interface NotCheckedItem { kind: 'series' | 'movie'; id: number; title: string; year?: number | null; poster?: string | null; reason?: string }
 
 interface UpgradeScanState {
   running: boolean;
@@ -75,6 +77,7 @@ interface UpgradeScanState {
 
 interface UpgradesPayload {
   items: UpgradeItem[];
+  notChecked?: NotCheckedItem[];
   checked?: string | null;
   stopped?: boolean;
   errors?: number;
@@ -278,13 +281,13 @@ export function UpgradesScreen() {
     return map;
   }, [seriesList]);
 
-  const skippedSeries = useMemo(() => {
+  const notChecked = useMemo<NotCheckedItem[]>(() => {
+    if (Array.isArray(data?.notChecked)) return data.notChecked;
     const seriesMap = appState?.config?.series;
-    return seriesList.filter((series) => {
-      const config = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined;
-      return isManaged(config) && config?.skip_upgrades;
-    });
-  }, [appState?.config, seriesList]);
+    return seriesList
+      .filter((series) => { const c = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined; return isManaged(c) && c?.skip_upgrades; })
+      .map((s) => ({ kind: 'series', id: s.tvdbId, title: s.title, poster: s.poster ?? null, reason: 'Upgrades Off' }));
+  }, [appState?.config, data, seriesList]);
 
   const hasProfileLadder = useMemo(() => {
     const ladders = appState?.config?.quality_ladders;
@@ -937,25 +940,25 @@ export function UpgradesScreen() {
       </div>
 
       <div data-k="skipped">
-        {skippedSeries.length > 0 ? (
+        {notChecked.length > 0 ? (
           <section aria-labelledby="up-sk">
             <div className="sec">
               <h2 id="up-sk">
-                Not Checked <span className="n num">{skippedSeries.length}</span>
+                Not Checked <span className="n num">{notChecked.length}</span>
               </h2>
             </div>
             <div className="group">
-              {skippedSeries.map((s) => (
-                <a className="cell lead go" href="#/settings/quality" key={s.tvdbId}>
+              {notChecked.map((s) => (
+                <a className="cell lead go" href={s.kind === 'movie' ? `#/movies/${String(s.id)}` : '#/settings/quality'} key={`${s.kind}:${String(s.id)}`}>
                   <span
                     className={`thumb mini${s.poster ? '' : ' none'}`}
                     aria-hidden={s.poster ? undefined : 'true'}
                   >
-                    {s.poster ? <SafeImage src={s.poster} alt="" /> : <Icon name="series" />}
+                    {s.poster ? <SafeImage src={s.poster} alt="" /> : <Icon name={s.kind === 'movie' ? 'play' : 'series'} />}
                   </span>
                   <div>
-                    <div className="t ell">{s.title}</div>
-                    <div className="s">Upgrades Off</div>
+                    <div className="t ell">{s.kind === 'movie' ? movieTitle(s) : s.title}</div>
+                    <div className="s">{s.reason || 'Upgrades Off'}</div>
                   </div>
                   <Icon name="chev" className="chev" />
                 </a>

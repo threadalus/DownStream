@@ -11576,9 +11576,11 @@ def test_upgrades_are_checked_by_themselves_their_answers_spread_and_a_new_serie
     assert web.upgrade_check_due(now + timedelta(days=6)) is None
     assert web.upgrade_check_due(now + timedelta(days=7)) == set()
     web.upgrade_pending.add(42)
-    assert web.upgrade_check_due(now) == {42}
+    assert web.upgrade_check_due(now) == {web.UpgradeTarget("series", 42)}
+    web.upgrade_pending.add(web.UpgradeTarget("movie", 603))
+    expected_pending = {web.UpgradeTarget("series", 42), web.UpgradeTarget("movie", 603)}
     monkeypatch.setitem(sync.SETTINGS, "upgrade_check_days", 0)
-    assert web.upgrade_check_due(now + timedelta(days=99)) == {42}
+    assert web.upgrade_check_due(now + timedelta(days=99)) == expected_pending
 
     scans = []
     monkeypatch.setattr(
@@ -11590,7 +11592,7 @@ def test_upgrades_are_checked_by_themselves_their_answers_spread_and_a_new_serie
         ),
     )
     web.run_scheduled_upgrades(now)
-    assert scans == [{42}] and not web.upgrade_pending
+    assert scans == [expected_pending] and not web.upgrade_pending
     web.run_scheduled_upgrades(now)
     assert len(scans) == 1  # nothing due, nothing asked
 
@@ -11906,29 +11908,43 @@ def test_a_series_upgrade_check_only_scans_the_requested_series(tmp_path, monkey
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
     scans = []
-    monkeypatch.setattr(web, "scan_upgrades", lambda only=None: scans.append(only))
+    monkeypatch.setattr(
+        web, "scan_upgrades", lambda only=None: (scans.append(only), web.upgrade_scan.update(running=False))
+    )
     web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
 
     async def go():
         async with TestClient(TestServer(web.app)) as client:
             h = {"X-DownStream": "1"}
             unset = await client.post("/api/upgrades/check", json={"sonarr": "sonarr-nl"}, headers=h)
+            bad_kind = await client.post(
+                "/api/upgrades/check", json={"targets": [{"kind": "episode", "id": 1}]}, headers=h
+            )
+            bad_id = await client.post(
+                "/api/upgrades/check", json={"targets": [{"kind": "movie", "id": True}]}, headers=h
+            )
             assert not web.upgrade_scan["running"]  # a refused check claims nothing
-            named = await client.post(
+            named = await client.post("/api/upgrades/check", json={"series": [121361]}, headers=h)
+            for _ in range(200):
+                if len(scans) >= 1 and not web.upgrade_scan["running"]:
+                    break
+                await asyncio.sleep(0.01)
+            mixed = await client.post(
                 "/api/upgrades/check",
-                json={"series": [121361]},
+                json={"targets": [{"kind": "series", "id": 121361}, {"kind": "movie", "id": 603}]},
                 headers=h,
             )
-            return unset.status, named.status
+            return unset.status, bad_kind.status, bad_id.status, named.status, mixed.status
 
-    unset, named = asyncio.run(go())
-    assert unset == 400
-    assert named == 200
+    assert asyncio.run(go()) == (400, 400, 400, 200, 200)
     for _ in range(200):  # the scan runs in its own thread
-        if scans:
+        if len(scans) >= 2:
             break
         time.sleep(0.01)
-    assert scans == [{121361}]
+    assert scans == [
+        {web.UpgradeTarget("series", 121361)},
+        {web.UpgradeTarget("series", 121361), web.UpgradeTarget("movie", 603)},
+    ]
 
 
 def test_a_scheduled_upgrades_check_and_a_clicked_one_together_start_one_scan(tmp_path, monkeypatch):
