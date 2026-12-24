@@ -134,3 +134,114 @@ export function audioGroupKey(t: TrackAudioFields): string {
 export function hasMedia(st: TrackMediaState): boolean {
   return Boolean(st.sel.video) || st.sel.audio.size > 0 || st.sel.subtitles.size > 0;
 }
+
+export interface EpisodePosition {
+  seasonNumber: number;
+  episodeNumber: number;
+}
+
+export interface EpisodeRangeItem extends EpisodePosition {
+  id: number;
+}
+
+export function cmpPos(aS: number, aE: number, bS: number, bE: number): number {
+  return aS - bS || aE - bE;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+const RANGE_RULES: ReadonlyArray<readonly [RegExp, (n: number[]) => (e: EpisodePosition) => boolean]> = [
+  [/^(?:all|\*)$/i, () => () => true],
+  [/^S(\d+)E(\d+)\s*[-–]\s*S(\d+)E(\d+)$/i, ([s1 = 0, e1 = 0, s2 = 0, e2 = 0]) => {
+    const [aS, aE, bS, bE] = cmpPos(s1, e1, s2, e2) > 0 ? [s2, e2, s1, e1] : [s1, e1, s2, e2];
+    return (e) => cmpPos(e.seasonNumber, e.episodeNumber, aS, aE) >= 0 && cmpPos(e.seasonNumber, e.episodeNumber, bS, bE) <= 0;
+  }],
+  [/^S(\d+)E(\d+)\s*[-–]\s*E?(\d+)$/i, ([s1 = 0, e1 = 0, e2 = 0]) => {
+    const [lo, hi] = [Math.min(e1, e2), Math.max(e1, e2)];
+    return (e) => e.seasonNumber === s1 && e.episodeNumber >= lo && e.episodeNumber <= hi;
+  }],
+  [/^S(\d+)E(\d+)\s*[-–]$/i, ([s1 = 0, e1 = 0]) => (e) => cmpPos(e.seasonNumber, e.episodeNumber, s1, e1) >= 0],
+  [/^S(\d+)E(\d+)$/i, ([s1 = 0, e1 = 0]) => (e) => e.seasonNumber === s1 && e.episodeNumber === e1],
+  [/^S(\d+)\s*[-–]\s*S?(\d+)$/i, ([s1 = 0, s2 = 0]) => {
+    const [lo, hi] = [Math.min(s1, s2), Math.max(s1, s2)];
+    return (e) => e.seasonNumber >= lo && e.seasonNumber <= hi;
+  }],
+  [/^S(\d+)\s*[-–]$/i, ([s1 = 0]) => (e) => e.seasonNumber >= s1],
+  [/^S(\d+)$/i, ([s1 = 0]) => (e) => e.seasonNumber === s1],
+  [/^E(\d+)\s*[-–]\s*E?(\d+)$/i, ([e1 = 0, e2 = 0]) => {
+    const [lo, hi] = [Math.min(e1, e2), Math.max(e1, e2)];
+    return (e) => e.episodeNumber >= lo && e.episodeNumber <= hi;
+  }],
+  [/^E(\d+)\s*[-–]$/i, ([e1 = 0]) => (e) => e.episodeNumber >= e1],
+  [/^E(\d+)$/i, ([e1 = 0]) => (e) => e.episodeNumber === e1],
+];
+
+function matchRangeToken(body: string): ((e: EpisodePosition) => boolean) | null {
+  for (const [re, build] of RANGE_RULES) {
+    const m = re.exec(body);
+    if (m) return build(m.slice(1).map(Number));
+  }
+  return null;
+}
+
+export function parseRangeExpr(
+  text: string | null | undefined,
+  selectableEps: readonly EpisodeRangeItem[] | null | undefined,
+): Set<number> | null {
+  const raw = (text ?? '').trim();
+  if (!raw) return null;
+  const parts = raw.split(',').map((p) => p.trim());
+  if (parts.some((p) => !p)) return null;
+  const tokens: Array<{ exclude: boolean; match: (e: EpisodePosition) => boolean }> = [];
+  for (const part of parts) {
+    const exclude = /^[-!]/.test(part);
+    const body = (exclude ? part.slice(1) : part).trim();
+    const match = body ? matchRangeToken(body) : null;
+    if (!match) return null;
+    tokens.push({ exclude, match });
+  }
+  const eps = selectableEps ?? [];
+  const inc = tokens.filter((t) => !t.exclude);
+  const exc = tokens.filter((t) => t.exclude);
+  const res = inc.length ? new Set<number>() : new Set<number>(eps.map((e) => e.id));
+  for (const { match } of inc) {
+    for (const e of eps) {
+      if (match(e)) res.add(e.id);
+    }
+  }
+  for (const { match } of exc) {
+    for (const e of eps) {
+      if (match(e)) res.delete(e.id);
+    }
+  }
+  return res;
+}
+
+export function formatEpisodeSpans(
+  selectedEps: readonly EpisodePosition[] | null | undefined,
+): string {
+  if (!selectedEps?.length) return '';
+  const sorted = [...selectedEps].sort((a, b) =>
+    cmpPos(a.seasonNumber, a.episodeNumber, b.seasonNumber, b.episodeNumber),
+  );
+  const runs: Array<{ s: number; start: number; end: number }> = [];
+  for (const e of sorted) {
+    const cur = runs[runs.length - 1];
+    if (cur && cur.s === e.seasonNumber && e.episodeNumber === cur.end) continue;
+    if (cur && cur.s === e.seasonNumber && e.episodeNumber === cur.end + 1) {
+      cur.end = e.episodeNumber;
+    } else {
+      runs.push({ s: e.seasonNumber, start: e.episodeNumber, end: e.episodeNumber });
+    }
+  }
+  const spans = runs.map((r) =>
+    r.start === r.end
+      ? `S${pad2(r.s)}E${pad2(r.start)}`
+      : `S${pad2(r.s)}E${pad2(r.start)}–E${pad2(r.end)}`,
+  );
+  return spans.length <= 4
+    ? spans.join(', ')
+    : `${spans.slice(0, 4).join(', ')} … +${String(spans.length - 4)} more`;
+}
