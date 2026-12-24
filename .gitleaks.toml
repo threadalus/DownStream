@@ -60,11 +60,8 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "False-positive generic-api-key match on QA report prose in issue #906 (#925)"
+description = "False-positive generic-api-key match on plain/quoted prose in #906 QA report (commit 8316b6891)"
 condition = "AND"
-commits = [
-    "8316b68910796199ba10859d6f06950a5d4d0c9f",
-]
 paths = [
     '''^docs/super-board/runs/issue-906-qa-v1/REPORT\.md$''',
 ]
