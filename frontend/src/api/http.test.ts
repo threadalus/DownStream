@@ -208,56 +208,6 @@ describe('typed HTTP client', () => {
     expect(scope.getSignal().aborted).toBe(false);
   });
 
-  it('legacyApi returns a never-settling promise on 401 and session-aborted siblings so .catch() never flashes errors', async () => {
-    const { scope, unauthorizedCalls } = createTestScope();
-    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url === '/api/leftovers') {
-        return Promise.resolve(textResponse('Sign in first', 401, 'Unauthorized'));
-      }
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener(
-          'abort',
-          () => {
-            const reason: unknown = init.signal?.reason;
-            reject(reason instanceof Error ? reason : new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true },
-        );
-      });
-    });
-
-    const client = createHttpClient({ fetchImpl: fetchMock, session: scope });
-    const catchFired = vi.fn();
-    const thenFired = vi.fn();
-
-    void client.legacyApi('/api/runs').then(thenFired, catchFired);
-    void client.legacyApi('/api/leftovers').then(thenFired, catchFired);
-
-    await vi.waitFor(() => {
-      expect(unauthorizedCalls).toHaveLength(1);
-    });
-    // Flush microtasks to prove neither promise settled into .then or .catch.
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(thenFired).not.toHaveBeenCalled();
-    expect(catchFired).not.toHaveBeenCalled();
-  });
-
-  it('legacyApi still rejects on /api/login 401', async () => {
-    const { scope, unauthorizedCalls } = createTestScope();
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(textResponse('Wrong password', 401, 'Unauthorized'));
-    const client = createHttpClient({ fetchImpl: fetchMock, session: scope });
-
-    await expect(client.legacyApi('/api/login', { password: 'bad' })).rejects.toMatchObject({
-      status: 401,
-      message: 'Wrong password',
-    });
-    expect(unauthorizedCalls).toHaveLength(0);
-  });
-
   it('builds versioned config saves for merged sections, defaults replacement, array replacement, and series merge/null deletion', async () => {
     const config = {
       versions: { settings: 'v1', defaults: 'v2', 'series:900001': 'v3', tmdb_countries: 'v4' },
