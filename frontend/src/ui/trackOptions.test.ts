@@ -336,22 +336,46 @@ describe('trackOptions buildTrackOptions', () => {
       video: [{ id: 'v1', height: null, eq_height: 1080, codec: null, range: 'SDR', bitrate: null }],
       audio: [{ id: 'a1', language: 'en', codec: null, channels: 2 }],
       subtitles: [
+        { id: 's-ok', id_placeholder: false, language: 'en', forced: false, sdh: false, cc: false },
         { id: 's-ph', id_placeholder: true, language: 'en', forced: false, sdh: false, cc: false },
         { id: '--bad', language: 'fr', forced: true, sdh: false, cc: false },
       ],
       chapters: [],
       defaults: null,
     };
-    expect(
-      buildTrackOptions({ video: 'v1', audio: new Set(['a1']), subtitles: new Set(['s-ph', '--bad']), chapters: false }, dlData, { bulk: false }),
-    ).toEqual({
-      '--quality': '1080',
-      '--range': 'SDR',
-      '--video-ids': 'v1',
-      '--audio-ids': 'a1',
-      '--s-lang': 'en',
-      '--forced-subs': true,
-      '--forced-s-lang': 'fr',
+    const pickDl = (subtitles: string[], flags?: { bulk?: boolean; singleEpisode?: boolean }) =>
+      buildTrackOptions({ video: 'v1', audio: new Set(['a1']), subtitles: new Set(subtitles), chapters: false }, dlData, flags);
+
+    expect(pickDl(['s-ok'])).toEqual({
+      '--quality': '1080', '--range': 'SDR', '--video-ids': 'v1', '--audio-ids': 'a1', '--subtitle-ids': 's-ok',
     });
+    expect(pickDl(['s-ok'], { bulk: true, singleEpisode: true })).toEqual({
+      '--quality': '1080', '--range': 'SDR', '--a-lang': 'en', '--s-lang': 'en',
+    });
+    expect(pickDl(['s-ok', 's-ph'], { bulk: false })).toEqual({
+      '--quality': '1080', '--range': 'SDR', '--video-ids': 'v1', '--audio-ids': 'a1', '--s-lang': 'en',
+    });
+    expect(pickDl(['s-ok', '--bad'], { bulk: false })).toEqual({
+      '--quality': '1080', '--range': 'SDR', '--video-ids': 'v1', '--audio-ids': 'a1',
+      '--s-lang': 'en', '--forced-subs': true, '--forced-s-lang': 'fr',
+    });
+    expect(buildTrackOptions(emptySel, { video: null, audio: null, subtitles: null, chapters: null, defaults: null })).toEqual({
+      '--no-video': true, '--no-audio': true, '--no-subs': true,
+    });
+  });
+
+  it('keeps --sdh-mode fallback when selected non-forced subtitles have no language', () => {
+    const noLangData: DlSeasonTrackData = {
+      subtitles: [
+        { id: 's-plain', language: null, forced: false, sdh: false, cc: false },
+        { id: 's-sdh', language: null, forced: false, sdh: true, cc: false },
+      ],
+    };
+    const pick = (subtitles: string[]) =>
+      buildTrackOptions({ video: null, audio: new Set(), subtitles: new Set(subtitles), chapters: false }, noLangData, { bulk: true });
+
+    expect(pick(['s-sdh'])).toEqual({ '--no-video': true, '--no-audio': true, '--sdh-mode': 'instead' });
+    expect(pick(['s-plain'])).toEqual({ '--no-video': true, '--no-audio': true, '--sdh-mode': 'off' });
+    expect(pick(['s-plain', 's-sdh'])).toEqual({ '--no-video': true, '--no-audio': true, '--sdh-mode': 'in_addition' });
   });
 });
