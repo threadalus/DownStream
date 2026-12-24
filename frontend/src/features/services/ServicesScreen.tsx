@@ -428,7 +428,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
           ? Promise.resolve(initialNames)
           : runtime.http
               .request<UiConfigPayload>('/api/ui/config')
-              .then((c) => c.service_names ?? {}, () => ({}));
+              .then((c) => c.service_names, () => ({}));
       }
 
       let status: ServiceStatusPayload;

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PayloadValidationError, createHttpClient } from '../api/index';
 import {
   ROUTER_PRELOAD_STALE_TIME_MS,
   createAppQueryClient,
@@ -6,7 +7,7 @@ import {
   isSignInExclusivePath,
   speculativePrefetch,
 } from './client';
-import { matchSharedQueryPath, queryKeys } from './keys';
+import { matchSharedQueryPath, queryKeys, uiConfigQueryOptions } from './keys';
 
 describe('query client, keys, and active sign-in lock', () => {
   it('configures staleTime 0 and refetchOnMount always with retry disabled', () => {
@@ -107,6 +108,7 @@ describe('query client, keys, and active sign-in lock', () => {
     expect(matchSharedQueryPath('/api/movies')?.queryKey).toEqual(queryKeys.movies);
     expect(matchSharedQueryPath('/api/inbox')?.queryKey).toEqual(queryKeys.inbox);
     expect(matchSharedQueryPath('/api/ui/config')?.queryKey).toEqual(queryKeys.config);
+    expect(matchSharedQueryPath('/api/ui/config')?.validate).toBeTypeOf('function');
     expect(matchSharedQueryPath('/api/log')?.queryKey).toEqual(queryKeys.syncLog);
     expect(matchSharedQueryPath('/api/status')?.queryKey).toEqual(
       queryKeys.services.status('default'),
@@ -124,5 +126,12 @@ describe('query client, keys, and active sign-in lock', () => {
 
     expect(matchSharedQueryPath('/api/series/900001/episodes')).toBeNull();
     expect(matchSharedQueryPath('/api/runs?other=1')).toBeNull();
+  });
+
+  it('validates /api/ui/config payloads through uiConfigQueryOptions', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ config: { versions: { settings: 1 } } }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+    await expect(createAppQueryClient().query(uiConfigQueryOptions(createHttpClient({ fetchImpl: fetchMock })))).rejects.toThrow(PayloadValidationError);
   });
 });

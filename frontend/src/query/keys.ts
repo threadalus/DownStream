@@ -4,6 +4,7 @@ import {
   parseCountsPayload,
   parseSessionPayload,
   parseSyncLogPayload,
+  parseUiConfigPayload,
   type BusyPayload,
   type ConfigSnapshot,
   type CountsPayload,
@@ -11,11 +12,14 @@ import {
   type LiveRunCard,
   type SessionPayload,
   type SyncLogPayload,
+  type UiConfigPayload,
 } from '../api/index';
+
+export type { UiConfigPayload };
 
 export type ServiceStatusMode = 'default' | 'auth' | 'full';
 
-export type StateConfig = ConfigSnapshot & {
+export type StateConfig = Omit<ConfigSnapshot, 'quality_ladders'> & {
   settings?: Record<string, unknown>;
   series?: Record<string, Record<string, unknown> | undefined>;
   quality_ladders?: unknown[];
@@ -54,13 +58,6 @@ export interface InboxPayload {
   read_at?: string;
   unread?: number;
   items: Array<Record<string, unknown>>;
-  [key: string]: unknown;
-}
-
-export interface UiConfigPayload {
-  config: ConfigSnapshot;
-  dl_options?: unknown[];
-  service_names?: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -195,7 +192,11 @@ export function inboxQueryOptions(http: HttpClient) {
 export function uiConfigQueryOptions(http: HttpClient) {
   return queryOptions<UiConfigPayload>({
     queryKey: queryKeys.config,
-    queryFn: ({ signal }) => http.request<UiConfigPayload>('/api/ui/config', { signal }),
+    queryFn: ({ signal }) =>
+      http.request('/api/ui/config', {
+        signal,
+        validate: parseUiConfigPayload,
+      }),
     staleTime: 0,
   });
 }
@@ -297,7 +298,7 @@ export function matchSharedQueryPath(path: string): MatchedSharedQuery | null {
     return { queryKey: queryKeys.inbox };
   }
   if (pathname === '/api/ui/config' && paramCount === 0) {
-    return { queryKey: queryKeys.config };
+    return { queryKey: queryKeys.config, validate: parseUiConfigPayload };
   }
   if (pathname === '/api/log' && paramCount === 0) {
     return { queryKey: queryKeys.syncLog, validate: parseSyncLogPayload };

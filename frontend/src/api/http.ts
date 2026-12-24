@@ -1,3 +1,7 @@
+import { parseConfigSnapshot, type ConfigSnapshot } from './schemas/config';
+
+export type { ConfigSnapshot };
+
 export const NO_ANSWER_MESSAGE =
   'DownStream stopped answering. Check that it is running, then try again.';
 export const UNREADABLE_ANSWER_MESSAGE =
@@ -26,12 +30,6 @@ export class UnauthorizedError extends HttpError {
     super(message, 401, options);
     this.name = 'UnauthorizedError';
   }
-}
-
-export interface ConfigSnapshot {
-  versions: Record<string, unknown>;
-  series?: Record<string, Record<string, unknown> | undefined>;
-  [section: string]: unknown;
 }
 
 export function buildSaveConfigBody(
@@ -287,7 +285,11 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       extra: Record<string, unknown> = {},
     ): Promise<T> {
       const body = buildSaveConfigBody(config, unit, edits, extra);
-      return execute<T>('/api/ui/config', { method: 'PUT', body });
+      return execute<T>('/api/ui/config', {
+        method: 'PUT',
+        body,
+        validate: (payload) => parseConfigSnapshot(payload) as T,
+      });
     },
   };
 }

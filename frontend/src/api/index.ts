@@ -32,6 +32,8 @@ export {
   type SessionSetupInfo,
   type SyncLogPayload,
 } from './schemas';
+export * from './schemas/config';
+export * from './schemas/uiConfig';
 
 export {
   createSessionController,
