@@ -1831,6 +1831,22 @@ def upgrade_listing(coord: JobCoordinator, library: list[dict], stored: list[dic
     return sorted(out, key=lambda item: (str(item.get("title") or "").casefold(), item["tmdbId"]))
 
 
+def skipped_upgrades(config: Mapping, library: list[dict]) -> list[dict]:
+    """Movies whose config sets skip_upgrades, for Upgrades' Not Checked list."""
+    entries = movie_entries(dict(config))
+    out = []
+    for m in library:
+        tmdb = m.get("tmdbId")
+        if not isinstance(tmdb, int) or isinstance(tmdb, bool) or not entries.get(tmdb, {}).get("skip_upgrades"):
+            continue
+        art = {i.get("coverType"): i.get("remoteUrl") for i in m.get("images") or [] if isinstance(i, dict)}
+        title, year, poster = str(m.get("title") or ""), m.get("year") or None, art.get("poster")
+        out.append(
+            {"kind": "movie", "id": tmdb, "title": title, "year": year, "poster": poster, "reason": "Upgrades Off"}
+        )
+    return sorted(out, key=lambda item: (item["title"].casefold(), item["id"]))
+
+
 def _file_summary(file: dict) -> dict | None:
     info = file.get("mediaInfo")
     if not isinstance(info, dict):

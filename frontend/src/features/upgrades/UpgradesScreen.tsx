@@ -60,9 +60,11 @@ function itemKey(item: UpgradeItem): string {
   return item.kind === 'movie' ? `movie:${String(item.tmdbId)}` : `ep:${String(item.episodeId)}`;
 }
 
-function movieTitle(item: MovieUpgradeItem): string {
+function movieTitle(item: { title: string; year?: number | null }): string {
   return item.year ? `${item.title} (${String(item.year)})` : item.title;
 }
+
+interface NotCheckedItem { kind: 'series' | 'movie'; id: number; title: string; year?: number | null; poster?: string | null; reason?: string }
 
 interface UpgradeScanState {
   running: boolean;
@@ -75,6 +77,8 @@ interface UpgradeScanState {
 
 interface UpgradesPayload {
   items: UpgradeItem[];
+  notChecked?: NotCheckedItem[];
+  notCheckedIncomplete?: boolean;
   checked?: string | null;
   stopped?: boolean;
   errors?: number;
@@ -134,6 +138,7 @@ export function UpgradesScreen() {
   const isMounted = useCallback(() => mountedRef.current, []);
   const askedRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const notCheckedRetriesRef = useRef(0);
   const dataRef = useRef<UpgradesPayload | null>(null);
   const sentRef = useRef<Set<string>>(new Set());
   const runningRef = useRef(new Set<number>());
@@ -160,6 +165,27 @@ export function UpgradesScreen() {
   }, []);
 
   const loadRef = useRef<() => Promise<void>>(async () => {});
+
+  const scheduleRefresh = useCallback((answer: UpgradesPayload) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (answer.scan.running) {
+      notCheckedRetriesRef.current = 0;
+      timerRef.current = window.setTimeout(() => {
+        void loadRef.current();
+      }, 1500);
+    } else if (answer.notCheckedIncomplete) {
+      const attempt = notCheckedRetriesRef.current++;
+      const delay = attempt < 3 ? 400 : attempt < 6 ? 1500 : 30_000;
+      timerRef.current = window.setTimeout(() => {
+        void loadRef.current();
+      }, delay);
+    } else {
+      notCheckedRetriesRef.current = 0;
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const mine = ++askedRef.current;
@@ -194,11 +220,8 @@ export function UpgradesScreen() {
         return next;
       });
 
-      if (answer.scan.running) {
-        timerRef.current = window.setTimeout(() => {
-          void loadRef.current();
-        }, 1500);
-      } else if (wasRunning) {
+      scheduleRefresh(answer);
+      if (!answer.scan.running && wasRunning) {
         say(
           answer.stopped
             ? 'Check stopped'
@@ -220,7 +243,7 @@ export function UpgradesScreen() {
         setErr(message);
       }
     }
-  }, [runtime.http]);
+  }, [runtime.http, scheduleRefresh]);
 
   useEffect(() => {
     loadRef.current = load;
@@ -237,11 +260,7 @@ export function UpgradesScreen() {
         dataRef.current = answer;
         setData(answer);
         setLoadError(null);
-        if (answer.scan.running) {
-          timerRef.current = window.setTimeout(() => {
-            void loadRef.current();
-          }, 1500);
-        }
+        scheduleRefresh(answer);
       },
       (caught: unknown) => {
         if (!active || !isMounted() || mine !== askedRef.current) {
@@ -253,7 +272,7 @@ export function UpgradesScreen() {
     return () => {
       active = false;
     };
-  }, [isMounted, runtime.http]);
+  }, [isMounted, runtime.http, scheduleRefresh]);
 
   // A movie can finish importing after its download leaves the live runs.
   useEffect(() => {
@@ -278,13 +297,21 @@ export function UpgradesScreen() {
     return map;
   }, [seriesList]);
 
-  const skippedSeries = useMemo(() => {
+  const notChecked = useMemo<NotCheckedItem[]>(() => {
     const seriesMap = appState?.config?.series;
-    return seriesList.filter((series) => {
-      const config = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined;
-      return isManaged(config) && config?.skip_upgrades;
-    });
-  }, [appState?.config, seriesList]);
+    const clientSeries: NotCheckedItem[] = seriesList
+      .filter((series) => {
+        const c = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined;
+        return isManaged(c) && c?.skip_upgrades;
+      })
+      .map((s) => ({ kind: 'series', id: s.tvdbId, title: s.title, poster: s.poster ?? null, reason: 'Upgrades Off' }));
+    if (!Array.isArray(data?.notChecked)) return clientSeries;
+    if (!data.notCheckedIncomplete) return data.notChecked;
+    const seen = new Set(data.notChecked.filter((item) => item.kind === 'series').map((item) => item.id));
+    return [...data.notChecked, ...clientSeries.filter((s) => !seen.has(s.id))].sort(
+      (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) || a.kind.localeCompare(b.kind) || a.id - b.id,
+    );
+  }, [appState?.config, data, seriesList]);
 
   const hasProfileLadder = useMemo(() => {
     const ladders = appState?.config?.quality_ladders;
@@ -937,25 +964,25 @@ export function UpgradesScreen() {
       </div>
 
       <div data-k="skipped">
-        {skippedSeries.length > 0 ? (
+        {notChecked.length > 0 ? (
           <section aria-labelledby="up-sk">
             <div className="sec">
               <h2 id="up-sk">
-                Not Checked <span className="n num">{skippedSeries.length}</span>
+                Not Checked <span className="n num">{notChecked.length}</span>
               </h2>
             </div>
             <div className="group">
-              {skippedSeries.map((s) => (
-                <a className="cell lead go" href="#/settings/quality" key={s.tvdbId}>
+              {notChecked.map((s) => (
+                <a className="cell lead go" href={s.kind === 'movie' ? `#/movies/${String(s.id)}` : '#/settings/quality'} key={`${s.kind}:${String(s.id)}`}>
                   <span
                     className={`thumb mini${s.poster ? '' : ' none'}`}
                     aria-hidden={s.poster ? undefined : 'true'}
                   >
-                    {s.poster ? <SafeImage src={s.poster} alt="" /> : <Icon name="series" />}
+                    {s.poster ? <SafeImage src={s.poster} alt="" /> : <Icon name={s.kind === 'movie' ? 'play' : 'series'} />}
                   </span>
                   <div>
-                    <div className="t ell">{s.title}</div>
-                    <div className="s">Upgrades Off</div>
+                    <div className="t ell">{s.kind === 'movie' ? movieTitle(s) : s.title}</div>
+                    <div className="s">{s.reason || 'Upgrades Off'}</div>
                   </div>
                   <Icon name="chev" className="chev" />
                 </a>
