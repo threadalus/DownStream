@@ -73,8 +73,8 @@ jobs:
             read -r run_id run_status run_conclusion <<< "$run"
             if [[ "$run_status" == "completed" ]]; then
               if [[ "$run_conclusion" == "cancelled" ]]; then
-                git fetch --quiet origin main
-                if [[ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]]; then
+                git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+                if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
                   echo "::notice::CI for $GITHUB_SHA was cancelled after main moved on. The run for its newest commit releases this one too."
                   exit 0
                 fi
