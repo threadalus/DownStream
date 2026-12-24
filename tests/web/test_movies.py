@@ -499,6 +499,28 @@ def test_movie_ladder_outranks_picture_and_priority_while_unset_ladder_puts_pict
     assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == ["AA", "BB"]
 
 
+def test_unset_ladder_priority_change_invalidates_pre_change_cached_report(env):
+    sync, movies, _, fake, _ = env
+    set_config(sync, settings={"service_priority": ["BB", "AA"]})
+    on_services(fake, {"AA": [video(1080, "SDR", 12000)], "BB": [video(1080, "SDR", 2500)]})
+    fresh = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).to_public()
+    assert [m["service"] for m in fresh["matches"]] == ["BB", "AA"]
+    cfg = sync.read_file()
+    assert movies.last_search({"search": fresh}, {}, cfg, MATRIX) == fresh
+
+    # Pre-change fingerprint for unset ladder + service_priority=["BB", "AA"] before priority-first unset ranking.
+    pre_change = {**fresh, "ladder_stamp": "287c3858af87", "matches": list(reversed(fresh["matches"]))}
+    assert movies.last_search({"search": pre_change}, {}, cfg, MATRIX) is None
+
+    # Unprioritized unset-ladder and ladder-configured fingerprints stay unchanged.
+    assert movies.ladder_fingerprint(None, {"settings": {}}) == ""
+    ladder_cfg = {
+        "quality_ladders": [LADDER],
+        "settings": {"movie_quality_ladder": "4K first", "service_priority": ["BB", "AA"]},
+    }
+    assert movies.ladder_fingerprint(LADDER, ladder_cfg) == "4667b4836d64"
+
+
 def test_without_a_ladder_the_better_picture_comes_first_resolution_then_range_then_bitrate(env):
     sync, movies, _, fake, _ = env
     on_services(

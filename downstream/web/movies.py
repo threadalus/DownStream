@@ -124,13 +124,16 @@ def ladder_fingerprint(ladder: dict | None, config: Mapping | None = None) -> st
     if ladder and "profile" in ladder:
         settings = (config or {}).get("settings") or {}
         ladder = {**ladder, "movie_languages": [settings.get("movie_audio"), settings.get("movie_subtitles")]}
+    payload: list[object] = [
+        ladder.get("name") if ladder else "",
+        ladder if ladder and "profile" in ladder else ladder.get("steps") if ladder else [],
+        bool(ladder.get("blind")) if ladder else False,
+        sorted(priority.items(), key=lambda kv: kv[1]),
+    ]
+    if not ladder and priority:
+        payload.append("unset-priority-first")
     raw = json.dumps(
-        [
-            ladder.get("name") if ladder else "",
-            ladder if ladder and "profile" in ladder else ladder.get("steps") if ladder else [],
-            bool(ladder.get("blind")) if ladder else False,
-            sorted(priority.items(), key=lambda kv: kv[1]),
-        ],
+        payload,
         sort_keys=True,
         default=dict,  # frozen mappings in the read-only listing snapshot
     )
