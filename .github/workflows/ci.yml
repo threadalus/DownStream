@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -27,6 +27,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          semver_re='^[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+          if ! [[ "${version}" =~ ${semver_re} ]] || (( ${#version} > 128 )); then
+            echo "Refusing to publish tag ${GITHUB_REF_NAME}: must be OCI-valid SemVer >= v1.0.0 and <= 128 chars (e.g. v1.6.0)" >&2
+            exit 1
+          fi
+          git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null ||
+            git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
+            echo "Refusing to publish tag ${GITHUB_REF_NAME}: commit ${GITHUB_SHA} is not on main" >&2
+            exit 1
+          fi
       - uses: ./.github/actions/setup
         with:
           groups: --group dev --group test
@@ -183,9 +198,16 @@ jobs:
       - name: Validate release tag version (>= v1.0.0)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          semver_re='^v[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
-          if ! [[ "${GITHUB_REF_NAME}" =~ ${semver_re} ]]; then
-            echo "Refusing to publish tag ${GITHUB_REF_NAME}: must be OCI-valid SemVer >= v1.0.0 (e.g. v1.6.0)" >&2
+          version="${GITHUB_REF_NAME#v}"
+          semver_re='^[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
+          if ! [[ "${version}" =~ ${semver_re} ]] || (( ${#version} > 128 )); then
+            echo "Refusing to publish tag ${GITHUB_REF_NAME}: must be OCI-valid SemVer >= v1.0.0 and <= 128 chars (e.g. v1.6.0)" >&2
+            exit 1
+          fi
+          git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null ||
+            git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
+            echo "Refusing to publish tag ${GITHUB_REF_NAME}: commit ${GITHUB_SHA} is not on main" >&2
             exit 1
           fi
       - name: Build unified linux/amd64 image

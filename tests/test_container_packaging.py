@@ -282,6 +282,10 @@ def test_ci_only_the_publish_job_has_packages_write() -> None:
     publish_steps = json.dumps(publish_job["steps"])
     assert "docker/login-action" in publish_steps
     assert "secrets.GITHUB_TOKEN" in publish_steps
+    for gate_job in ("lint-and-security", "docker-publish"):
+        gate_steps = json.dumps(jobs[gate_job]["steps"])
+        assert "git merge-base --is-ancestor" in gate_steps, f"{gate_job} must verify release tags descend from main"
+        assert "${#version} > 128" in gate_steps, f"{gate_job} must enforce OCI 128-char tag limit"
 
     for name, job in jobs.items():
         checkout = next((s for s in job["steps"] if "actions/checkout" in str(s.get("uses", ""))), None)
