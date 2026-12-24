@@ -1,4 +1,4 @@
-import { notifyManager } from '@tanstack/react-query';
+import { QueryClient, notifyManager } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -25,11 +25,11 @@ const makeUiConfig = (config: ConfigSnapshot = makeConfig()): UiConfigPayload =>
   config, backups: { saved: [] }, dl_options: [], services: ['ATVP'], service_names: { ATVP: 'Apple TV+' },
 });
 
-async function mountUnit<TDraft = undefined>(fetchImpl: typeof fetch, options?: UseConfigUnitOptions<TDraft>) {
+async function mountUnit<TDraft = undefined>(fetchImpl: typeof fetch, options?: UseConfigUnitOptions<TDraft>, queryClient?: QueryClient) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('EventSource', class { onmessage: unknown = null; onerror: unknown = null; close = vi.fn(); });
   notifyManager.setBatchNotifyFunction((cb) => { act(cb); });
-  const runtime = createAppRuntime({ fetchImpl });
+  const runtime = createAppRuntime(queryClient ? { fetchImpl, queryClient } : { fetchImpl });
   runtime.session.enterApp();
   const container = document.createElement('div');
   document.body.append(container);
@@ -42,14 +42,14 @@ async function mountUnit<TDraft = undefined>(fetchImpl: typeof fetch, options?: 
     vi.unstubAllGlobals();
   });
   let latest: UseConfigUnitResult<TDraft> | null = null;
-  function Harness() {
-    latest = useConfigUnit(runtime, options);
+  function Harness({ opts }: { opts: UseConfigUnitOptions<TDraft> | undefined }) {
+    latest = useConfigUnit(runtime, opts);
     return createElement('output', { 'data-dirty': String(latest.isDirty), 'data-conflict': String(latest.isConflict) });
   }
   const flush = () => act(async () => { await new Promise<void>((r) => { setTimeout(r, 0); }); });
-  const render = async (show: boolean) => {
+  const render = async (show: boolean, nextOptions = options) => {
     await act(async () => {
-      root.render(createElement(AppRuntimeProvider, { runtime, autoBoot: false, children: show ? createElement(Harness) : null }));
+      root.render(createElement(AppRuntimeProvider, { runtime, autoBoot: false, children: show ? createElement(Harness, { opts: nextOptions }) : null }));
       await new Promise<void>((r) => { setTimeout(r, 0); });
     });
     if (show) await vi.waitFor(() => { expect(latest?.isFetching).toBe(false); });
@@ -58,7 +58,7 @@ async function mountUnit<TDraft = undefined>(fetchImpl: typeof fetch, options?: 
   return {
     runtime, flush,
     unit: (): UseConfigUnitResult<TDraft> => { if (!latest) throw new Error('Harness did not render'); return latest; },
-    remount: async () => { await render(false); await render(true); },
+    remount: async (nextOptions = options) => { await render(false, nextOptions); await render(true, nextOptions); },
   };
 }
 
@@ -180,5 +180,51 @@ describe('useConfigUnit', () => {
     await act(async () => { await h.unit().save({ unit: 'settings', edits: { audio_accept: 'es' } }); });
     await h.flush();
     expect([puts, h.unit().isConflict, h.unit().isDirty]).toEqual([4, false, false]);
+  });
+
+  it('enforces staleTime:0, refetchOnMount:always, retry:false, enabled:false, and pre-load guard over QueryClient defaults', async () => {
+    let gets = 0, puts = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input, init) => {
+      if (urlOf(input) === '/api/ui/config' && init?.method === 'PUT') { puts += 1; return Promise.resolve(jsonRes({ error: 'stale' }, 409)); }
+      if (urlOf(input) === '/api/ui/config') { gets += 1; return Promise.resolve(jsonRes(makeUiConfig(makeConfig({ versions: { settings: `v${String(gets)}` } })))); }
+      return Promise.resolve(jsonRes({}));
+    });
+    const cachingClient = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, refetchOnMount: false }, mutations: { retry: 2 } } });
+    const h = await mountUnit(fetchMock, { enabled: false }, cachingClient);
+    expect(gets).toBe(0);
+    await expect(h.unit().save({ unit: 'settings', edits: { audio_accept: 'fr' } })).rejects.toThrow('Config has not loaded yet.');
+    expect(puts).toBe(0);
+    await h.remount({});
+    expect([gets, h.unit().config?.versions['settings']]).toEqual([1, 'v1']);
+    await h.remount({});
+    expect([gets, h.unit().config?.versions['settings']]).toEqual([2, 'v2']);
+    await act(async () => { await expect(h.unit().save({ unit: 'settings', edits: { audio_accept: 'fr' } })).rejects.toThrow(HttpError); });
+    await h.flush();
+    expect([puts, h.unit().isConflict, isConfigConflictError(new Error('409')), isConfigConflictError(new HttpError('err', 500))]).toEqual([1, true, false, false]);
+  });
+
+  it('keeps draft dirty when an earlier overlapping save settles first or markDirty fires in flight', async () => {
+    const pending: Array<(res: Response) => void> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input, init) => {
+      if (urlOf(input) === '/api/ui/config' && init?.method === 'PUT') return new Promise<Response>((r) => { pending.push(r); });
+      return Promise.resolve(urlOf(input) === '/api/ui/config' ? jsonRes(makeUiConfig()) : jsonRes({}));
+    });
+    const h = await mountUnit(fetchMock, { fromConfig: (p) => String(p.config.settings?.audio_accept ?? '') });
+    act(() => { h.unit().edit('fr'); });
+    let s1!: Promise<ConfigSnapshot>, s2!: Promise<ConfigSnapshot>, s3!: Promise<ConfigSnapshot>;
+    act(() => { s1 = h.unit().save({ unit: 'settings', edits: { audio_accept: 'fr' } }); s2 = h.unit().save({ unit: 'settings', edits: { audio_accept: 'fr' } }); });
+    await h.flush();
+    await act(async () => { pending[0]?.(jsonRes(makeConfig({ versions: { settings: 'v2' }, settings: { audio_accept: 'fr' } }))); await s1; });
+    await h.flush();
+    expect([h.unit().isDirty, h.unit().draft]).toEqual([true, 'fr']);
+    await act(async () => { pending[1]?.(textRes('conflict', 409, 'Conflict')); await expect(s2).rejects.toThrow(HttpError); });
+    await h.flush();
+    expect([h.unit().isConflict, h.unit().isDirty, h.unit().draft]).toEqual([true, true, 'fr']);
+    act(() => { s3 = h.unit().save({ unit: 'settings', edits: { audio_accept: 'fr' } }); });
+    await h.flush();
+    act(() => { h.unit().markDirty(); });
+    await act(async () => { pending[2]?.(jsonRes(makeConfig({ versions: { settings: 'v3' }, settings: { audio_accept: 'fr' } }))); await s3; });
+    await h.flush();
+    expect(h.unit().isDirty).toBe(true);
   });
 });
