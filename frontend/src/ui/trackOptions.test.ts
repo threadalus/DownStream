@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { SeasonTrackData as DlSeasonTrackData, TrackAudioItem as DlAudio, TrackSubtitleItem as DlSub, TrackVideoItem as DlVideo } from '../features/downloads/TrackPickerSheet';
-import type { SeasonTrackData as SeriesSeasonTrackData, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
-import { audioGroupKey, audioHaystack, defaultSelection, fmtBitrate, fmtBytes, hasMedia, rangeCls, seasonLabel, subtitleHaystack, videoHaystack } from './trackOptions';
+import type { SeasonTrackData as DlSeasonTrackData, SelectableEpisode, TrackAudioItem as DlAudio, TrackSubtitleItem as DlSub, TrackVideoItem as DlVideo } from '../features/downloads/TrackPickerSheet';
+import {
+  cmpPos as seriesCmpPos,
+  formatEpisodeSpans as seriesFormatEpisodeSpans,
+  parseRangeExpr as seriesParseRangeExpr,
+} from '../features/series/seriesHelpers';
+import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
+import { audioGroupKey, audioHaystack, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack } from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
   it('formats season labels including Specials for season 0', () => {
@@ -122,5 +127,70 @@ describe('trackOptions selection, grouping, and media presence', () => {
     expect([videoHaystack(dV), audioHaystack(dA), subtitleHaystack(dS), audioGroupKey(dA)]).toEqual(['avc h.264', 'fr 6 ad descriptive', 'sdh sdh', 'fr||1']);
     expect([fmtBytes(sV.estimated_bytes), fmtBitrate(sV.bitrate), fmtBytes(dV.estimated_bytes), fmtBitrate(dV.bitrate)]).toEqual(['1 MB', '1.0 Mbps', '', '']);
     expect([hasMedia({ sel: defaultSelection(sD) }), hasMedia({ sel: defaultSelection(dD) })]).toEqual([true, true]);
+  });
+});
+
+describe('trackOptions episode range helpers', () => {
+  const eps: SelectableEpisode[] = [
+    { id: 101, seasonNumber: 1, episodeNumber: 1 },
+    { id: 102, seasonNumber: 1, episodeNumber: 2 },
+    { id: 103, seasonNumber: 1, episodeNumber: 3 },
+    { id: 201, seasonNumber: 2, episodeNumber: 1 },
+    { id: 202, seasonNumber: 2, episodeNumber: 2 },
+    { id: 301, seasonNumber: 3, episodeNumber: 1 },
+  ];
+
+  it('compares season/episode positions by season then episode', () => {
+    expect(cmpPos(1, 2, 1, 2)).toBe(0);
+    expect(cmpPos(1, 2, 1, 3)).toBeLessThan(0);
+    expect(cmpPos(2, 1, 1, 9)).toBeGreaterThan(0);
+  });
+
+  it('parses range expressions across all tokens, exclusions, and nullable inputs', () => {
+    for (const bad of [null, undefined, '   ', 'S1,', '-', 'bogus']) {
+      expect(parseRangeExpr(bad, eps)).toBeNull();
+    }
+    expect([parseRangeExpr('S1', null), parseRangeExpr('all', undefined)]).toEqual([new Set(), new Set()]);
+    const cases: ReadonlyArray<readonly [string, number[]]> = [
+      ['*', [101, 102, 103, 201, 202, 301]],
+      ['S1E2–S2E1', [102, 103, 201]],
+      ['S2E1-S1E2', [102, 103, 201]],
+      ['S1E3-E2', [102, 103]],
+      ['S2E2-', [202, 301]],
+      ['S1E2', [102]],
+      ['S2-S1', [101, 102, 103, 201, 202]],
+      ['S2-', [201, 202, 301]],
+      ['S2', [201, 202]],
+      ['E2-1', [101, 102, 201, 202, 301]],
+      ['E2-', [102, 103, 202]],
+      ['E3', [103]],
+      ['S1, -S1E2', [101, 103]],
+      ['!S1, -S3', [201, 202]],
+    ];
+    for (const [expr, ids] of cases) expect(parseRangeExpr(expr, eps)).toEqual(new Set(ids));
+  });
+
+  it('formats compact episode spans with sorting, deduplication, truncation, and nullable inputs', () => {
+    expect(formatEpisodeSpans(null)).toBe('');
+    expect(formatEpisodeSpans(undefined)).toBe('');
+    expect(formatEpisodeSpans([])).toBe('');
+    const [s1e1, s1e2, s1e3, , s2e2] = eps;
+    expect(formatEpisodeSpans(s1e1 && s1e2 && s1e3 && s2e2 ? [s1e3, s1e1, s1e2, s1e2, s2e2] : [])).toBe('S01E01–E03, S02E02');
+    const many = [1, 3, 5, 7, 9, 11].map((e) => ({ id: e, seasonNumber: 1, episodeNumber: e }));
+    expect(formatEpisodeSpans(many)).toBe('S01E01, S01E03, S01E05, S01E07 … +2 more');
+  });
+
+  it('accepts SeriesEpisode and SelectableEpisode without casts and matches seriesHelpers re-exports', () => {
+    const seriesEps: SeriesEpisode[] = [
+      { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored: true },
+      { id: 2, seasonNumber: 1, episodeNumber: 2, title: 'Next', hasFile: false, monitored: true },
+    ];
+    expect(parseRangeExpr('S1E1-E2', seriesEps)).toEqual(new Set([1, 2]));
+    expect(formatEpisodeSpans(seriesEps)).toBe('S01E01–E02');
+    expect(parseRangeExpr('S1E1', eps)).toEqual(new Set([101]));
+    expect(formatEpisodeSpans(eps.slice(0, 1))).toBe('S01E01');
+    expect(seriesCmpPos).toBe(cmpPos);
+    expect(seriesParseRangeExpr).toBe(parseRangeExpr);
+    expect(seriesFormatEpisodeSpans).toBe(formatEpisodeSpans);
   });
 });
