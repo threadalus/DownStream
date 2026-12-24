@@ -4111,6 +4111,9 @@ async def series_availability(request):
             saved = await tv_shelf._saved_snapshot()
             if saved.get("source") == source and tv_shelf.source() == source:
                 snapshot = saved.get("data")
+        if snapshot is None and cached_only:
+            tv_shelf.wake.set()
+            return web.json_response({"tvdb_id": tvdb, "cached": True, "services": []})
         rows = snapshot.get("series") if isinstance(snapshot, Mapping) else None
         serie = next(
             (s for s in (rows if isinstance(rows, Sequence) else ()) if int(s.get("tvdbId") or 0) == tvdb),
@@ -9089,14 +9092,17 @@ def _local_episode_source(
     plan_sids: set[str],
     win_start_utc: datetime,
     win_end_utc: datetime,
-) -> tuple[dict[str, list[dict]], dict[str, list[dict]]] | None:
+) -> tuple[dict[str, list[dict]], dict[str, list[dict]], set[str]]:
     versions = snapshot["versions"]
-    cached = cache.cached_with_saved(target, {sid: versions.get(sid) for sid in candidate_sids | plan_sids})
-    if any(sid not in cached for sid in plan_sids):
-        return None
+    needed_sids = candidate_sids | plan_sids
+    cached = cache.cached_with_saved(target, {sid: versions.get(sid) for sid in needed_sids})
+    missing_sids = needed_sids - cached.keys()
     cal = cache.calendar_snapshot(target)
     cal_covers = False
+    cal_by_sid: dict[str, list[dict]] = {}
     if cal is not None:
+        for ep in cal["episodes"]:
+            cal_by_sid.setdefault(str(ep["seriesId"]), []).append(ep)
         cal_start = episode_cache._iso_ts(cal["start"])
         cal_end = episode_cache._iso_ts(cal["end"])
         cal_covers = (
@@ -9105,12 +9111,7 @@ def _local_episode_source(
             and cal_start <= win_start_utc.timestamp()
             and win_end_utc.timestamp() <= cal_end
         )
-    if not cal_covers and any(sid not in cached for sid in candidate_sids):
-        return None
     if cal_covers and cal is not None:
-        cal_by_sid: dict[str, list[dict]] = {}
-        for ep in cal["episodes"]:
-            cal_by_sid.setdefault(str(ep["seriesId"]), []).append(ep)
         cal_saved = cal["saved"]
         plan_rows = {
             sid: (
@@ -9119,15 +9120,16 @@ def _local_episode_source(
                 else _overlay_calendar_rows(cached[sid][0], cal_by_sid.get(sid, []))
             )
             for sid in plan_sids
+            if sid in cached
         }
         candidate_rows = {
             sid: (cached[sid][0] if sid in cached and cached[sid][2] >= cal_saved else cal_by_sid.get(sid, []))
             for sid in candidate_sids
         }
     else:
-        plan_rows = {sid: cached[sid][0] for sid in plan_sids}
-        candidate_rows = {sid: cached[sid][0] for sid in candidate_sids}
-    return candidate_rows, plan_rows
+        plan_rows = {sid: cached[sid][0] for sid in plan_sids if sid in cached}
+        candidate_rows = {sid: (cached[sid][0] if sid in cached else cal_by_sid.get(sid, [])) for sid in candidate_sids}
+    return candidate_rows, plan_rows, missing_sids
 
 
 def _local_plans_for_shows(
@@ -9162,7 +9164,7 @@ def _local_schedule_items(
     now: datetime,
     runs: dict,
     coord: JobCoordinator,
-) -> list[dict] | None:
+) -> tuple[list[dict], set[str]]:
     window_start = now - timedelta(days=coord.auto_days() + 1)
     shows = config.get("series") or {}
     series_by_sid: dict[str, dict] = {}
@@ -9186,10 +9188,9 @@ def _local_schedule_items(
         if show.get("broadcast") or _show_release_gap(show):
             plan_sids.add(sid)
 
-    loaded = _local_episode_source(snapshot, cache, target, candidate_sids, plan_sids, window_start, now)
-    if loaded is None:
-        return None
-    candidate_rows, plan_rows = loaded
+    candidate_rows, plan_rows, missing_sids = _local_episode_source(
+        snapshot, cache, target, candidate_sids, plan_sids, window_start, now
+    )
     plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord)
     dated = sonarr_sync.broadcast_dated(plans)
     start_utc = window_start.astimezone(timezone.utc)
@@ -9221,7 +9222,7 @@ def _local_schedule_items(
             d := describe_episode(ep, config, now, runs=runs, plan=plan)
         ):
             out.append(d)
-    return out
+    return out, missing_sids
 
 
 def _local_calendar_items(
@@ -9234,7 +9235,7 @@ def _local_calendar_items(
     now: datetime,
     runs: dict,
     coord: JobCoordinator,
-) -> list[dict] | None:
+) -> tuple[list[dict], set[str]]:
     shows = config.get("series") or {}
     series_by_sid: dict[str, dict] = {}
     series_by_tvdb: dict[int, dict] = {}
@@ -9259,10 +9260,9 @@ def _local_calendar_items(
 
     start_utc = start.astimezone(timezone.utc)
     end_utc = end.astimezone(timezone.utc)
-    loaded = _local_episode_source(snapshot, cache, target, candidate_sids, plan_sids, start_utc, end_utc)
-    if loaded is None:
-        return None
-    candidate_rows, plan_rows = loaded
+    candidate_rows, plan_rows, missing_sids = _local_episode_source(
+        snapshot, cache, target, candidate_sids, plan_sids, start_utc, end_utc
+    )
     plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord)
     own = {serie["tvdbId"] for serie, _, _ in plans}
     episodes: list[dict] = []
@@ -9288,7 +9288,7 @@ def _local_calendar_items(
         tvdb = ep["series"]["tvdbId"]
         if d := describe_episode(ep, config, now, all_series=True, runs=runs, plan=release_plans.get(tvdb)):
             out.append(d)
-    return out
+    return out, missing_sids
 
 
 async def schedule(request):
@@ -9304,13 +9304,14 @@ async def schedule(request):
         target = coord.sonarr_target()
         snapshot = await shelf.read(cached_only=True)
         if target.url and snapshot and "versions" in snapshot:
-            local_missing = await asyncio.to_thread(
+            local_missing, missing_sids = await asyncio.to_thread(
                 on_coordinator, coord, _local_schedule_items, snapshot, cache, target, config, now, runs, coord
             )
             if coord.sonarr_target().connection_key != target.connection_key:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
-            if local_missing is not None:
-                return web.json_response({"nextSync": next_sync(now).isoformat(), "missing": local_missing})
+            if missing_sids:
+                cache.queue_refresh(target, missing_sids)
+            return web.json_response({"nextSync": next_sync(now).isoformat(), "missing": local_missing})
 
     def wanted():
         plans = sonarr_sync.broadcast_plans(config)
@@ -9363,7 +9364,7 @@ async def calendar(request):
         target = coord.sonarr_target()
         snapshot = await shelf.read(cached_only=True)
         if target.url and snapshot and "versions" in snapshot:
-            local_items = await asyncio.to_thread(
+            local_items, missing_sids = await asyncio.to_thread(
                 on_coordinator,
                 coord,
                 _local_calendar_items,
@@ -9379,8 +9380,9 @@ async def calendar(request):
             )
             if coord.sonarr_target().connection_key != target.connection_key:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
-            if local_items is not None:
-                return web.json_response(local_items)
+            if missing_sids:
+                cache.queue_refresh(target, missing_sids)
+            return web.json_response(local_items)
 
     try:
         plans = await asyncio.to_thread(on_coordinator, coord, sonarr_sync.broadcast_plans, config)

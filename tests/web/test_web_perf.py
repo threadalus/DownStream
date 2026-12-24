@@ -2613,8 +2613,9 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
         assert cal_half[0]["managed"] is False
         assert cal_half[0]["finale"] == "season"
         assert fake.calls == []
+        assert unmanaged_key in cache.refresh_requested
 
-        # Mid-read Sonarr connection change aborts with 503 and never serves old rows.
+        # Mid-read Sonarr connection change aborts with 503 and never serves old rows or queues stale refreshes.
         original_target = coord.sonarr_target
         switched = web.sonarr.SonarrTarget("https://switched", "k-next")
         current_target = [original_target()]
@@ -2627,11 +2628,13 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
             return result
 
         monkeypatch.setattr(cache, "cached_with_saved", switch_mid_read)
+        cache.refresh_requested.clear()
         with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
             await web.schedule(SimpleNamespace(query={}, app=app))
         current_target[0] = original_target()
         with pytest.raises(aiohttp.web.HTTPServiceUnavailable):
             await web.calendar(SimpleNamespace(query={"start": "2026-10-05", "days": "1"}, app=app))
+        assert cache.refresh_requested == set()
         monkeypatch.setattr(cache, "cached_with_saved", orig_cached)
         monkeypatch.setattr(coord, "sonarr_target", original_target)
 

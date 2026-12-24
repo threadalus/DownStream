@@ -14,10 +14,13 @@ Every GET route in `downstream.web.web.UI_ROUTES` must be classified below:
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
@@ -388,3 +391,222 @@ async def test_contract_catches_live_sonarr_regression_on_warm_route(
         resp = await client.get("/api/series/900001/availability")
         assert resp.status == 500
         assert calls == ["sonarr.series_list"]
+
+
+async def test_cached_series_availability_on_cold_tv_shelf_wakes_shelf_without_live_sonarr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _reload_web(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc)
+    passphrase = f"test-{tmp_path.name}"
+    web.write_config(
+        {
+            **web.stream_profiles.templates(),
+            "auth": {"password": web.hash_password(passphrase)},
+            "settings": {
+                "sonarr_url": "https://sonarr.local",
+                "sonarr_api_key": "sonarr-key",
+                "downloads": str(tmp_path / "downloads"),
+            },
+            "series": {
+                900001: {
+                    "managed": True,
+                    "service": "ATVP",
+                    "title": "harbor-lights",
+                    "since": "2026-01-01",
+                    "ladder": "1080p Balanced",
+                }
+            },
+        }
+    )
+    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=[], episodes=[]))
+    web.sonarr_sync.set_engine(FakeEngine())
+    monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post("/api/login", json={"password": passphrase}, headers={"X-DownStream": "1"})
+        assert login.status == 200
+
+        # Seed a cached availability entry so ?cached=1 passes the empty-cache fast path.
+        web._merge_availability_cache(
+            web.sonarr_sync.COORDINATOR,
+            "900001",
+            probed_rows=(),
+            kept_rows={},
+            current_tags=[],
+            service_signatures={},
+            full_probe_signature="",
+            probe_started=1,
+            checked=now.isoformat(),
+            membership_started=1,
+        )
+
+        tv_shelf = app[web.catalogue.SHELVES]["tv"]
+        assert not tv_shelf.wake.is_set()
+
+        calls: list[str] = []
+        web.sonarr_sync.set_sonarr(_PoisonedSonarr(calls))
+
+        resp = await client.get("/api/series/900001/availability?cached=1")
+        assert resp.status == 200, await resp.text()
+        assert await resp.json() == {"tvdb_id": 900001, "cached": True, "services": []}
+        assert tv_shelf.wake.is_set()
+        assert calls == []
+
+        # Legacy bare app without a mounted TV shelf keeps its existing live Sonarr fallback.
+        bare_req = SimpleNamespace(app={}, match_info={"tvdb": "900001"}, query={"cached": "1"})
+        with pytest.raises(AssertionError, match=r"sonarr\.series_list"):
+            await web.series_availability(bare_req)
+        assert calls == ["sonarr.series_list"]
+
+
+async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and_queue_on_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = _reload_web(tmp_path, monkeypatch)
+    mel = ZoneInfo("Australia/Melbourne")
+    now = datetime.now(timezone.utc)
+    two_days_ago = (now - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    tomorrow = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    today_str = now.astimezone(mel).date().isoformat()
+    two_days_ago_str = (now - timedelta(days=2)).astimezone(mel).date().isoformat()
+    tomorrow_str = (now + timedelta(days=1)).astimezone(mel).date().isoformat()
+
+    def _ep(eid: int, sid: int, num: int, title: str, air_date: str, air_utc: str) -> dict:
+        return {
+            "id": eid,
+            "seriesId": sid,
+            "seasonNumber": 1,
+            "episodeNumber": num,
+            "title": title,
+            "airDate": air_date,
+            "airDateUtc": air_utc,
+            "hasFile": False,
+            "monitored": True,
+        }
+
+    passphrase = f"test-{tmp_path.name}"
+    base_show = {"managed": True, "service": "ATVP", "since": "2020-01-01", "ladder": "1080p Balanced"}
+    web.write_config(
+        {
+            **web.stream_profiles.templates(),
+            "auth": {"password": web.hash_password(passphrase)},
+            "settings": {
+                "sonarr_url": "https://sonarr.local",
+                "sonarr_api_key": "sonarr-key",
+                "downloads": str(tmp_path / "downloads"),
+                "timezone": "Australia/Melbourne",
+            },
+            "series": {
+                900001: {**base_show, "title": "cached-show"},
+                900002: {**base_show, "title": "gap-show", "release_time": "21:00", "release_gap": 15},
+                900003: {
+                    **base_show,
+                    "title": "broadcast-show",
+                    "broadcast": {"from": "S01E01", "start": today_str, "time": "20:30"},
+                },
+            },
+        }
+    )
+
+    series = [
+        {"id": 1, "tvdbId": 900001, "title": "Cached Show", "monitored": True},
+        {"id": 2, "tvdbId": 900002, "title": "Gap Show", "monitored": True},
+        {"id": 3, "tvdbId": 900003, "title": "Broadcast Show", "monitored": True},
+        {"id": 4, "tvdbId": 900004, "title": "Unmanaged Show", "monitored": True},
+    ]
+    episodes = [
+        _ep(1001, 1, 1, "Cached Late", two_days_ago_str, two_days_ago),
+        _ep(1002, 1, 2, "Cached Upcoming", tomorrow_str, tomorrow),
+        _ep(2000, 2, 1, "Gap Late", two_days_ago_str, two_days_ago),
+        _ep(2001, 2, 2, "Gap Upcoming", tomorrow_str, tomorrow),
+        _ep(3001, 3, 5, "Broadcast Episode", tomorrow_str, tomorrow),
+        _ep(4001, 4, 1, "Unmanaged Upcoming", tomorrow_str, tomorrow),
+    ]
+
+    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=series, episodes=episodes))
+    web.sonarr_sync.set_engine(FakeEngine())
+    monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
+
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post("/api/login", json={"password": passphrase}, headers={"X-DownStream": "1"})
+        assert login.status == 200
+
+        await app[web.catalogue.SHELVES]["tv"].read()
+        cache = app[web.episode_cache.CACHE]
+        await cache.refresh()
+        await cache.refresh_calendar(force=True)
+
+        # Evict series 2 (gap plan + candidate), 3 (broadcast plan), and 4 (unmanaged candidate) from episodes.v2.
+        db = web.sonarr_sync.COORDINATOR.state_db()
+        target = web.sonarr_sync.COORDINATOR.sonarr_target()
+        for sid in (2, 3, 4):
+            key = cache.key(target, sid)
+            db.delete_cache_entry(web.episode_cache.ROWS, key)
+            db.delete_cache_entry(web.episode_cache.INDEX, key)
+
+        upstream_calls: list[str] = []
+        web.sonarr_sync.set_sonarr(_PoisonedSonarr(upstream_calls))
+
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.current_thread()
+        queued_calls: list[set[str]] = []
+        orig_queue_refresh = cache.queue_refresh
+
+        def _spy_queue_refresh(t, series_ids):
+            # Must run strictly on the async event loop, never inside asyncio.to_thread.
+            assert asyncio.get_running_loop() is loop
+            assert threading.current_thread() is loop_thread
+            queued_calls.append({str(s) for s in series_ids})
+            return orig_queue_refresh(t, series_ids)
+
+        monkeypatch.setattr(cache, "queue_refresh", _spy_queue_refresh)
+
+        # Case 1: calendar.v1 covers the requested window.
+        cache.ready.clear()
+        cache.refresh_requested.clear()
+        sch_resp = await client.get("/api/schedule")
+        assert sch_resp.status == 200, await sch_resp.text()
+        assert upstream_calls == []
+        assert {item["episodeId"] for item in (await sch_resp.json())["missing"]} == {1001, 2000}
+        assert queued_calls == [{"2", "3"}]
+        assert cache.ready.is_set()
+        assert {cache.key(target, 2), cache.key(target, 3)} <= cache.refresh_requested
+
+        queued_calls.clear()
+        cache.ready.clear()
+        cache.refresh_requested.clear()
+        cal_resp = await client.get(f"/api/calendar?start={today_str}&days=7")
+        assert cal_resp.status == 200, await cal_resp.text()
+        assert upstream_calls == []
+        # Series 1 (cached) + Series 2 & 4 (calendar.v1); uncached broadcast Series 3 is not misdated.
+        assert {item["episodeId"] for item in await cal_resp.json()} == {1002, 2001, 4001}
+        assert queued_calls == [{"2", "3", "4"}]
+        assert cache.ready.is_set()
+        assert {cache.key(target, 2), cache.key(target, 3), cache.key(target, 4)} <= cache.refresh_requested
+
+        # Case 2: calendar.v1 is absent (partial episode-cache miss without calendar coverage).
+        db.delete_cache_entry(web.episode_cache.CALENDAR, cache.calendar_key(target))
+        queued_calls.clear()
+        cache.ready.clear()
+        sch_no_cal = await client.get("/api/schedule")
+        assert sch_no_cal.status == 200, await sch_no_cal.text()
+        assert upstream_calls == []
+        assert [item["episodeId"] for item in (await sch_no_cal.json())["missing"]] == [1001]
+        assert queued_calls == [{"2", "3"}]
+        assert cache.ready.is_set()
+
+        queued_calls.clear()
+        cache.ready.clear()
+        cal_no_cal = await client.get(f"/api/calendar?start={today_str}&days=7")
+        assert cal_no_cal.status == 200, await cal_no_cal.text()
+        assert upstream_calls == []
+        assert [item["episodeId"] for item in await cal_no_cal.json()] == [1002]
+        assert queued_calls == [{"2", "3", "4"}]
+        assert cache.ready.is_set()
