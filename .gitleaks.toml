@@ -58,3 +58,13 @@ paths = [
 regexes = [
     '''probe_signature=probe_signature''',
 ]
+
+[[allowlists]]
+description = "False-positive generic-api-key match on plain/quoted prose in #906 QA report (commit 8316b6891)"
+condition = "AND"
+paths = [
+    '''^docs/super-board/runs/issue-906-qa-v1/REPORT\.md$''',
+]
+regexes = [
+    '''^plain/quoted$''',
+]
