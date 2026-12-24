@@ -5,7 +5,7 @@ export class PayloadValidationError extends Error {
   }
 }
 
-export type FieldKind = 'string' | 'boolean' | 'number' | 'record' | 'string[]';
+export type FieldKind = 'string' | 'boolean' | 'number' | 'record' | 'string[]' | 'string|boolean' | 'string|number';
 
 export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -26,11 +26,14 @@ export function expectStringArray(raw: unknown, field: string): string[] {
     return item;
   });
 }
+export function defineOwn<T>(target: Partial<Record<string, T>>, key: string, value: T): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
 export function expectStringRecord(raw: unknown, field: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(expectRecord(raw, field))) {
     if (typeof v !== 'string') throw new PayloadValidationError(`${field}["${k}"] must be a string`);
-    out[k] = v;
+    defineOwn(out, k, v);
   }
   return out;
 }
@@ -46,5 +49,7 @@ export function checkFields(rec: Record<string, unknown>, prefix: string, specs:
     else if (kind === 'number' && !isFiniteNumber(val)) throw new PayloadValidationError(`${label} must be a finite number`);
     else if (kind === 'record' && !isRecord(val)) throw new PayloadValidationError(`${label} must be an object`);
     else if (kind === 'string[]') expectStringArray(val, label);
+    else if (kind === 'string|boolean' && typeof val !== 'string' && typeof val !== 'boolean') throw new PayloadValidationError(`${label} must be a string or boolean`);
+    else if (kind === 'string|number' && typeof val !== 'string' && !isFiniteNumber(val)) throw new PayloadValidationError(`${label} must be a string or finite number`);
   }
 }

@@ -219,6 +219,7 @@ describe('API boundary schemas', () => {
       settings: {
         sonarr_api_key_set: true, radarr_api_key_set: false, tmdb_api_key_set: true,
         backup_remote_secret_set: false, backup_passphrase_set: false, downloader_api_key_set: false,
+        audio_accept: 'en', audio_prefer: false, subs_accept: true, upgrade_days: 30,
         workers: [{ name: 'nas', url: 'http://nas:8788', api_key_set: true, custom_worker_flag: 7 }],
         custom_yaml_key: 'keep-me',
       },
@@ -248,12 +249,36 @@ describe('API boundary schemas', () => {
       };
       expect(parseUiConfigPayload(env).service_names['ATVP']).toBe('Apple TV+');
       expect(parseUiConfigPayload({ ...env, backups: { error: 'Cannot read backups' } }).backups).toEqual({ error: 'Cannot read backups' });
+      expect(parseConfigSnapshot({ versions: {}, settings: { upgrade_days: '14' } }).settings?.upgrade_days).toBe('14');
+    });
+
+    it('preserves own __proto__ keys without mutating prototypes across dynamic-key maps', () => {
+      const raw: unknown = JSON.parse(
+        '{"config":{"versions":{"__proto__":"v1"},"series":{"__proto__":{"managed":true}},"notifications":{"events":{"__proto__":true}}},"backups":{"saved":[]},"dl_options":[],"services":[],"service_names":{"__proto__":"Custom"}}',
+      );
+      const parsed = parseUiConfigPayload(raw);
+      expect(Object.hasOwn(parsed.config.versions, '__proto__')).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(parsed.config.versions, '__proto__')?.value).toBe('v1');
+      expect(Object.hasOwn(parsed.config.series ?? {}, '__proto__')).toBe(true);
+      expect(Object.getPrototypeOf(parsed.config.series)).toBe(Object.prototype);
+      expect('managed' in (parsed.config.series ?? {})).toBe(false);
+      expect(Object.hasOwn(parsed.config.notifications?.events ?? {}, '__proto__')).toBe(true);
+      expect(Object.getPrototypeOf(parsed.config.notifications?.events)).toBe(Object.prototype);
+      expect(Object.hasOwn(parsed.service_names, '__proto__')).toBe(true);
+      expect(Object.getPrototypeOf(parsed.service_names)).toBe(Object.prototype);
+      expect(JSON.stringify(parsed.config.series)).toBe('{"__proto__":{"managed":true}}');
     });
 
     it('rejects malformed ConfigSnapshot and UiConfigPayload shapes', () => {
       for (const bad of [
         null, { versions: { settings: 123 } }, { ...validConfig, settings: { sonarr_api_key_set: 'yes' } },
         { ...validConfig, settings: { workers: [{ name: 'nas', url: 'http://x', api_key_set: 'yes' }] } },
+        { ...validConfig, settings: { audio_accept: 123 } },
+        { ...validConfig, settings: { audio_prefer: {} } },
+        { ...validConfig, settings: { subs_accept: [] } },
+        { ...validConfig, settings: { upgrade_days: true } },
+        { ...validConfig, settings: { upgrade_days: Number.NaN } },
+        { ...validConfig, settings: { upgrade_days: Number.POSITIVE_INFINITY } },
         { ...validConfig, notifications: { targets: [], quiet: { from: true } } },
         { ...validConfig, tmdb_countries: [123] }, { ...validConfig, hidden_series: ['900002'] },
         { ...validConfig, quality_ladders: [{ name: 42 }] },

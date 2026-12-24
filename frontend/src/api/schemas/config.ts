@@ -1,5 +1,5 @@
 import {
-  PayloadValidationError, checkFields, expectArray, expectRecord, expectStringArray,
+  PayloadValidationError, checkFields, defineOwn, expectArray, expectRecord, expectStringArray,
   expectStringRecord, isFiniteNumber, isRecord, parseRecords, type FieldKind,
 } from './primitives';
 
@@ -40,6 +40,7 @@ const SETTINGS_SPECS: Readonly<Record<string, FieldKind>> = {
   sonarr_api_key_set: 'boolean', radarr_api_key_set: 'boolean', tmdb_api_key_set: 'boolean',
   backup_remote_secret_set: 'boolean', backup_passphrase_set: 'boolean', downloader_api_key_set: 'boolean',
   service_priority: 'string[]',
+  audio_accept: 'string|boolean', audio_prefer: 'string|boolean', subs_accept: 'string|boolean', upgrade_days: 'string|number',
 };
 
 function parseSettings(raw: unknown): ConfigSettings {
@@ -64,7 +65,7 @@ function parseEntryMap<T extends Record<string, unknown>>(
     const p = `config.${section}["${k}"]`, entry = expectRecord(v, p);
     checkFields(entry, p, specs);
     if (allowSources && entry['sources'] !== undefined) expectArray(entry['sources'], `${p}.sources`);
-    out[k] = { ...entry } as T;
+    defineOwn(out, k, { ...entry } as T);
   }
   return out;
 }
@@ -95,7 +96,7 @@ function parseNotifications(raw: unknown): ConfigNotifications {
     for (const [k, v] of Object.entries(expectRecord(rec['events'], 'config.notifications.events'))) {
       if (v !== undefined) {
         if (typeof v !== 'boolean') throw new PayloadValidationError(`config.notifications.events["${k}"] must be a boolean`);
-        events[k] = v;
+        defineOwn(events, k, v);
       }
     }
     out.events = events;
