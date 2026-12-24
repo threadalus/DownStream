@@ -1,9 +1,8 @@
-export class PayloadValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'PayloadValidationError';
-  }
-}
+import { PayloadValidationError, isFiniteNumber, isRecord } from './schemas/primitives';
+
+export { PayloadValidationError };
+export * from './schemas/config';
+export * from './schemas/uiConfig';
 
 export interface SessionApiKeyInfo {
   set: boolean;
@@ -81,14 +80,6 @@ export interface BusyPayload {
   authentication?: SignInObservation[];
   authentication_setups?: unknown[];
   [key: string]: unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
 }
 
 function checkActivityError(value: unknown, field: string): void {

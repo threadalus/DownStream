@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   PayloadValidationError,
   parseBusyPayload,
+  parseConfigSnapshot,
   parseCountsPayload,
   parseLiveRunsFrame,
   parseSessionPayload,
   parseSyncLogPayload,
+  parseUiConfigPayload,
 } from './schemas';
 
 describe('API boundary schemas', () => {
@@ -208,6 +210,62 @@ describe('API boundary schemas', () => {
       expect(() =>
         parseBusyPayload({ ...parsed, authentication: [{ service: 'ATVP', observation: { state: 123 } }] }),
       ).toThrow(PayloadValidationError);
+    });
+  });
+
+  describe('parseConfigSnapshot & parseUiConfigPayload', () => {
+    const validConfig = {
+      versions: { settings: 'a1b2c3', defaults: 'd4e5f6', 'series:900001': '112233' },
+      settings: {
+        sonarr_api_key_set: true, radarr_api_key_set: false, tmdb_api_key_set: true,
+        backup_remote_secret_set: false, backup_passphrase_set: false, downloader_api_key_set: false,
+        workers: [{ name: 'nas', url: 'http://nas:8788', api_key_set: true, custom_worker_flag: 7 }],
+        custom_yaml_key: 'keep-me',
+      },
+      defaults: { '--lang': 'en', custom_default: true },
+      service_defaults: { ATVP: { ladder: '1080p', options: { '--v': '1' }, extra_svc: 'ok' } },
+      series: { '900001': { managed: true, service: 'ATVP', title: 'Show', custom_series: 'keep' } },
+      movies: { '603': { ladder: '4K', skip_upgrades: false, custom_movie: 42 } },
+      notifications: { targets: [{ url: 'https://hooks.example/***#abc', levels: ['error'] }], quiet: { from: 1380, to: '08:00' }, events: { down: true }, custom_notify: 'stay' },
+      tmdb_countries: ['AU', 'US'], hidden_series: [900002],
+      quality_ladders: [{ name: '1080p', steps: [{ codec: 'AVC', min: 1080 }], custom_ladder: 1 }],
+      scoring_rules: [{ id: 'r1', name: 'Atmos', field: 'atmos', value: true, points: 10 }],
+      custom_top_section: { preserved: true },
+    };
+
+    it('parses ConfigSnapshot and /api/ui/config envelopes while preserving unknown YAML keys', () => {
+      expect(parseConfigSnapshot(validConfig)).toMatchObject({
+        versions: validConfig.versions, custom_top_section: { preserved: true },
+        settings: { custom_yaml_key: 'keep-me', workers: [{ api_key_set: true, custom_worker_flag: 7 }] },
+        defaults: { custom_default: true }, service_defaults: { ATVP: { extra_svc: 'ok' } },
+        series: { '900001': { custom_series: 'keep' } }, movies: { '603': { custom_movie: 42 } },
+        notifications: { quiet: { from: 1380, to: '08:00' }, custom_notify: 'stay' },
+      });
+      const env = {
+        config: validConfig, services: ['ATVP'], service_names: { ATVP: 'Apple TV+' },
+        backups: { count: 1, folder: '/data/backups', latest: '2026-12-01T00:00:00Z', saved: [{ name: 'b1.bak', at: '2026-12-01T00:00:00Z', size: 128 }], offsite: { ok: true } },
+        dl_options: [{ flag: '--lang', short: '', help: 'Language', is_flag: false, choices: ['en'], kind: 'text', explicit_empty: false }],
+      };
+      expect(parseUiConfigPayload(env).service_names['ATVP']).toBe('Apple TV+');
+      expect(parseUiConfigPayload({ ...env, backups: { error: 'Cannot read backups' } }).backups).toEqual({ error: 'Cannot read backups' });
+    });
+
+    it('rejects malformed ConfigSnapshot and UiConfigPayload shapes', () => {
+      for (const bad of [
+        null, { versions: { settings: 123 } }, { ...validConfig, settings: { sonarr_api_key_set: 'yes' } },
+        { ...validConfig, settings: { workers: [{ name: 'nas', url: 'http://x', api_key_set: 'yes' }] } },
+        { ...validConfig, notifications: { targets: [], quiet: { from: true } } },
+        { ...validConfig, tmdb_countries: [123] }, { ...validConfig, hidden_series: ['900002'] },
+        { ...validConfig, quality_ladders: [{ name: 42 }] },
+        { ...validConfig, scoring_rules: [{ id: 'r1', name: 'Bad', field: 'atmos', value: {} }] },
+      ]) expect(() => parseConfigSnapshot(bad)).toThrow(PayloadValidationError);
+      for (const badEnv of [
+        null, { config: { versions: {} }, backups: {}, dl_options: [], services: [], service_names: {} },
+        { config: validConfig, backups: { error: '' }, dl_options: [], services: [], service_names: {} },
+        { config: validConfig, backups: { saved: [] }, dl_options: [{ flag: 1 }], services: [], service_names: {} },
+        { config: validConfig, backups: { saved: [] }, dl_options: [], services: [1], service_names: {} },
+        { config: validConfig, backups: { saved: [] }, dl_options: [], services: [], service_names: { ATVP: 1 } },
+      ]) expect(() => parseUiConfigPayload(badEnv)).toThrow(PayloadValidationError);
     });
   });
 });
