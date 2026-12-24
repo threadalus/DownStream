@@ -124,13 +124,16 @@ def ladder_fingerprint(ladder: dict | None, config: Mapping | None = None) -> st
     if ladder and "profile" in ladder:
         settings = (config or {}).get("settings") or {}
         ladder = {**ladder, "movie_languages": [settings.get("movie_audio"), settings.get("movie_subtitles")]}
+    payload: list[object] = [
+        ladder.get("name") if ladder else "",
+        ladder if ladder and "profile" in ladder else ladder.get("steps") if ladder else [],
+        bool(ladder.get("blind")) if ladder else False,
+        sorted(priority.items(), key=lambda kv: kv[1]),
+    ]
+    if not ladder and priority:
+        payload.append("unset-priority-first")
     raw = json.dumps(
-        [
-            ladder.get("name") if ladder else "",
-            ladder if ladder and "profile" in ladder else ladder.get("steps") if ladder else [],
-            bool(ladder.get("blind")) if ladder else False,
-            sorted(priority.items(), key=lambda kv: kv[1]),
-        ],
+        payload,
         sort_keys=True,
         default=dict,  # frozen mappings in the read-only listing snapshot
     )
@@ -497,7 +500,7 @@ class MovieCandidate:
         )
 
     def rank_for(self, priority: dict[str, int], *, has_ladder: bool) -> tuple[int | str, ...]:
-        """Best first: ladder step, then settings.service_priority at the same step, then picture."""
+        """Best first: ADR 0001 / 0002 order (with ladder, or resolution, dynamic range, priority, bitrate)."""
         prio = priority.get(self.service, len(priority)) if priority else 0
         return profiles.rank(self.decision) + quality.candidate_rank_key(
             ladder_step=self.ladder_step,
@@ -506,7 +509,6 @@ class MovieCandidate:
             priority=prio,
             has_error=bool(self.track_error),
             tie_breaker=self.display_tag,
-            priority_before_bitrate=False,
         )
 
     def to_public(self) -> dict:
