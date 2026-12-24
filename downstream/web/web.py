@@ -9137,6 +9137,7 @@ def _local_plans_for_shows(
     series_by_tvdb: dict[int, dict],
     plan_rows: dict[str, list[dict]],
     coord: JobCoordinator,
+    candidate_rows: Mapping[str, list[dict]] | None = None,
 ) -> tuple[list[tuple[dict, list[dict], dict[int, datetime]]], dict[int, sonarr_sync.ReleasePlan]]:
     plans: list[tuple[dict, list[dict], dict[int, datetime]]] = []
     release_plans: dict[int, sonarr_sync.ReleasePlan] = {}
@@ -9149,7 +9150,8 @@ def _local_plans_for_shows(
             plans.append((serie, eps, sonarr_sync.broadcast_dates(show, eps)))
             release_plans[tvdb] = sonarr_sync.ReleasePlan(show, eps, coordinator=coord)
         elif _show_release_gap(show) and serie is not None:
-            eps = plan_rows.get(str(serie["id"]), [])
+            sid = str(serie["id"])
+            eps = plan_rows[sid] if sid in plan_rows else (candidate_rows or {}).get(sid, [])
             release_plans[tvdb] = sonarr_sync.ReleasePlan(show, eps, coordinator=coord)
         else:
             release_plans[tvdb] = sonarr_sync.ReleasePlan(show, [], coordinator=coord)
@@ -9191,13 +9193,15 @@ def _local_schedule_items(
     candidate_rows, plan_rows, missing_sids = _local_episode_source(
         snapshot, cache, target, candidate_sids, plan_sids, window_start, now
     )
-    plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord)
+    plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord, candidate_rows)
     dated = sonarr_sync.broadcast_dated(plans)
     start_utc = window_start.astimezone(timezone.utc)
     end_utc = now.astimezone(timezone.utc)
     non_broadcast: list[dict] = []
     for sid in candidate_sids:
         serie = series_by_sid[sid]
+        if sid in missing_sids and (shows.get(serie.get("tvdbId")) or {}).get("broadcast"):
+            continue
         for ep in candidate_rows.get(sid, ()):
             if ep["id"] in dated or ep.get("hasFile") or ep.get("monitored") is False:
                 continue
@@ -9263,7 +9267,7 @@ def _local_calendar_items(
     candidate_rows, plan_rows, missing_sids = _local_episode_source(
         snapshot, cache, target, candidate_sids, plan_sids, start_utc, end_utc
     )
-    plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord)
+    plans, release_plans = _local_plans_for_shows(config, series_by_tvdb, plan_rows, coord, candidate_rows)
     own = {serie["tvdbId"] for serie, _, _ in plans}
     episodes: list[dict] = []
     for sid in candidate_sids:

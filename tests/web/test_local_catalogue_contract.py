@@ -474,6 +474,7 @@ async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and
     today_str = now.astimezone(mel).date().isoformat()
     two_days_ago_str = (now - timedelta(days=2)).astimezone(mel).date().isoformat()
     tomorrow_str = (now + timedelta(days=1)).astimezone(mel).date().isoformat()
+    next_week_str = (now + timedelta(days=7)).astimezone(mel).date().isoformat()
 
     def _ep(eid: int, sid: int, num: int, title: str, air_date: str, air_utc: str) -> dict:
         return {
@@ -506,7 +507,7 @@ async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and
                 900003: {
                     **base_show,
                     "title": "broadcast-show",
-                    "broadcast": {"from": "S01E01", "start": today_str, "time": "20:30"},
+                    "broadcast": {"from": "S01E01", "start": next_week_str, "time": "20:30"},
                 },
             },
         }
@@ -522,8 +523,10 @@ async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and
         _ep(1001, 1, 1, "Cached Late", two_days_ago_str, two_days_ago),
         _ep(1002, 1, 2, "Cached Upcoming", tomorrow_str, tomorrow),
         _ep(2000, 2, 1, "Gap Late", two_days_ago_str, two_days_ago),
-        _ep(2001, 2, 2, "Gap Upcoming", tomorrow_str, tomorrow),
+        _ep(2001, 2, 2, "Gap Upcoming 1", tomorrow_str, tomorrow),
+        _ep(2002, 2, 3, "Gap Upcoming 2", tomorrow_str, tomorrow),
         _ep(3001, 3, 5, "Broadcast Episode", tomorrow_str, tomorrow),
+        _ep(3002, 3, 1, "Broadcast Past Sonarr Air", two_days_ago_str, two_days_ago),
         _ep(4001, 4, 1, "Unmanaged Upcoming", tomorrow_str, tomorrow),
     ]
 
@@ -586,7 +589,12 @@ async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and
         assert cal_resp.status == 200, await cal_resp.text()
         assert upstream_calls == []
         # Series 1 (cached) + Series 2 & 4 (calendar.v1); uncached broadcast Series 3 is not misdated.
-        assert {item["episodeId"] for item in await cal_resp.json()} == {1002, 2001, 4001}
+        cal_items = await cal_resp.json()
+        assert {item["episodeId"] for item in cal_items} == {1002, 2001, 2002, 4001}
+        cal_by_id = {item["episodeId"]: item for item in cal_items}
+        assert datetime.fromisoformat(cal_by_id[2002]["release"]) - datetime.fromisoformat(
+            cal_by_id[2001]["release"]
+        ) == timedelta(minutes=15)
         assert queued_calls == [{"2", "3", "4"}]
         assert cache.ready.is_set()
         assert {cache.key(target, 2), cache.key(target, 3), cache.key(target, 4)} <= cache.refresh_requested
