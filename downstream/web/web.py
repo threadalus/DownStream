@@ -3188,19 +3188,25 @@ async def movie_list(request):
         return web.json_response({"radarr": False, "movies": [], "ended": await _movie_import_marker(request)})
     # ended: read before Radarr is asked, so an import that ends while it answers still differs from the stream (#257)
     ended = movies.imports_ended
-    try:
-        shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
-        if shelves:
+    shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
+    if shelves:
+        try:
             snapshot = await shelves["movies"].read(refresh=request.query.get("refresh") == "1")
-            shelf = shelves["movies"]
-            if not snapshot or shelf.current["source"] != catalogue.fingerprint((url, key)):
-                raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
-            ended = shelf.published
-            found = await asyncio.to_thread(movies.listing, url, key, coord, library=snapshot["movies"])
-        else:
+        except (requests.RequestException, ValueError) as e:
+            raise web.HTTPBadGateway(text=radarr.radarr_failure(e))
+        shelf = shelves["movies"]
+        if not snapshot or shelf.current["source"] != catalogue.fingerprint((url, key)):
+            raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
+        library = snapshot.get("movies")
+        if library is None:
+            raise web.HTTPServiceUnavailable(text="DownStream's local movie library is not ready. Reload the page.")
+        ended = shelf.published
+        found = await asyncio.to_thread(movies.listing, url, key, coord, library=library)
+    else:
+        try:
             found = await asyncio.to_thread(movies.listing, url, key, coord, allow_live=True)
-    except (requests.RequestException, ValueError) as e:
-        raise web.HTTPBadGateway(text=radarr.radarr_failure(e))
+        except (requests.RequestException, ValueError) as e:
+            raise web.HTTPBadGateway(text=radarr.radarr_failure(e))
     return web.json_response({"radarr": True, "movies": found, "ended": ended})
 
 

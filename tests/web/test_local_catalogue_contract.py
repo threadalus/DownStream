@@ -801,11 +801,15 @@ async def test_movie_list_uses_shelf_without_allow_live_and_refreshes_on_query(
         assert "allow_live" not in listing_calls[-1]
         assert isinstance(listing_calls[-1]["library"], list)
 
-        # Even if a mounted shelf somehow held library=None, movie_list must never silently call live Radarr.
+        # Even if a mounted shelf somehow held library=None, movie_list must never silently call live Radarr
+        # or misreport the local shelf state as a Radarr outage.
         radarr_calls.clear()
         movie_shelf.current["data"] = {**movie_shelf.current["data"], "movies": None}
         corrupt_resp = await client.get("/api/movies")
-        assert corrupt_resp.status == 502
+        corrupt_text = await corrupt_resp.text()
+        assert corrupt_resp.status == 503, corrupt_text
+        assert "DownStream" in corrupt_text
+        assert "radarr" not in corrupt_text.lower()
         assert radarr_calls == []
 
         # Legacy bare app with no shelves mounted passes allow_live=True explicitly.
