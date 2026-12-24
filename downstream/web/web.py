@@ -16411,34 +16411,64 @@ async def _movie_upgrade_items(request: web.Request, stored: list[dict]) -> list
     return await _run_ui_sync(movies.upgrade_listing, coord, snapshot["movies"], stored, url)
 
 
-async def _not_checked_items(request: web.Request) -> list[dict]:
+async def _cached_shelf_snapshot(shelf: catalogue.Shelf | None, expected_source: str | None = None) -> dict | None:
+    if not shelf:
+        return None
+    source = expected_source if expected_source is not None else shelf.source()
+    if not source:
+        return None
+    snapshot = await shelf.read(cached_only=True)
+    if snapshot is not None:
+        if expected_source is None or (shelf.current and shelf.current["source"] == expected_source):
+            return snapshot
+        return None
+    if shelf.lock.locked():
+        saved = await shelf._saved_snapshot()
+        if saved.get("source") == source and shelf.source() == source:
+            return saved.get("data")
+    return None
+
+
+async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, list[catalogue.Shelf]]:
     coord = _coordinator(request)
     shelves = getattr(request, "app", {}).get(catalogue.SHELVES) or {}
     if not shelves:
-        return []
+        return [], False, []
     cfg = await _run_ui_sync(_read_config_readonly, coord)
+    cfg_dict = dict(cfg)
+    series_map = series_by_id(cfg_dict).get("series") or {}
+    skipped_tv = {
+        tvdb
+        for tvdb, show in series_map.items()
+        if isinstance(show, Mapping) and sources.managed(show) and show.get("skip_upgrades")
+    }
+    skipped_movies = {
+        tmdb
+        for tmdb, entry in movies.movie_entries(cfg_dict).items()
+        if isinstance(entry, Mapping) and entry.get("skip_upgrades")
+    }
     out: list[dict] = []
-    if (tv_shelf := shelves.get("tv")) and coord.sonarr_target().url:
-        if snapshot := await tv_shelf.read(cached_only=True):
-            series_map = series_by_id(dict(cfg)).get("series") or {}
+    incomplete = False
+    wakes: list[catalogue.Shelf] = []
+    if skipped_tv and (tv_shelf := shelves.get("tv")) and coord.sonarr_target().url:
+        if snapshot := await _cached_shelf_snapshot(tv_shelf):
             for s in snapshot.get("series") or ():
-                if isinstance(tvdb := s.get("tvdbId"), int) and not isinstance(tvdb, bool):
-                    show = series_map.get(tvdb)
-                    if show and sources.managed(show) and show.get("skip_upgrades"):
-                        title, poster = str(s.get("title") or ""), s.get("poster")
-                        out.append(
-                            {"kind": "series", "id": tvdb, "title": title, "poster": poster, "reason": "Upgrades Off"}
-                        )
+                if isinstance(tvdb := s.get("tvdbId"), int) and not isinstance(tvdb, bool) and tvdb in skipped_tv:
+                    title, poster = str(s.get("title") or ""), s.get("poster")
+                    out.append(
+                        {"kind": "series", "id": tvdb, "title": title, "poster": poster, "reason": "Upgrades Off"}
+                    )
         else:
-            tv_shelf.wake.set()
+            incomplete = True
+            wakes.append(tv_shelf)
     url, key = movies.radarr_setup(coord)
-    if (movie_shelf := shelves.get("movies")) and url:
-        snapshot = await movie_shelf.read(cached_only=True)
-        if snapshot and movie_shelf.current and movie_shelf.current["source"] == catalogue.fingerprint((url, key)):
+    if skipped_movies and (movie_shelf := shelves.get("movies")) and url:
+        if snapshot := await _cached_shelf_snapshot(movie_shelf, catalogue.fingerprint((url, key))):
             out.extend(movies.skipped_upgrades(cfg, snapshot["movies"]))
         else:
-            movie_shelf.wake.set()
-    return sorted(out, key=lambda item: (item["title"].casefold(), item["kind"], item["id"]))
+            incomplete = True
+            wakes.append(movie_shelf)
+    return sorted(out, key=lambda item: (item["title"].casefold(), item["kind"], item["id"])), incomplete, wakes
 
 
 async def upgrades(request):
@@ -16484,8 +16514,10 @@ async def upgrades(request):
                 "scanned": tvdb in (last.get("scanned") or []) or str(tvdb) in (last.get("series_checked") or {}),
             }
         )
+    not_checked, not_checked_incomplete, wakes = await _not_checked_items(request)
     items.extend(await _movie_upgrade_items(request, last.get("items") or []))
-    not_checked = await _not_checked_items(request)
+    for shelf in wakes:
+        shelf.wake.set()
     if upgrade_scan["running"]:  # and one started since is said, else the page would stop reading
         scan = dict(upgrade_scan)
     return web.json_response(
@@ -16497,6 +16529,7 @@ async def upgrades(request):
             "checked": last.get("checked"),
             "items": items,
             "notChecked": not_checked,
+            "notCheckedIncomplete": not_checked_incomplete,
             "stopped": bool(last.get("stopped")),
             "errors": errors,
             "seriesChecked": last.get("series_checked") or {},

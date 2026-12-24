@@ -16,8 +16,8 @@ vi.mock('../../app/index', () => ({
 }));
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }));
 
-async function mount(payload: unknown) {
-  request.mockResolvedValueOnce(payload);
+async function mount(...payloads: unknown[]) {
+  for (const payload of payloads) request.mockResolvedValueOnce(payload);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const el = document.createElement('div');
   document.body.append(el);
@@ -56,4 +56,29 @@ it('renders mixed movie and TV upgrade rows and falls back to skipped series whe
   expect(el.textContent).toContain('The Matrix (1999)');
   expect(el.textContent).toContain('1080p on disk');
   expect(Array.from(el.querySelectorAll('[data-k="skipped"] a')).map((a) => a.getAttribute('href'))).toEqual(['#/settings/quality']);
+});
+
+it('merges skipped series while shelves warm and refreshes until complete', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const el = await mount(
+    { scan: { running: false }, checked: null, items: [], notChecked: [], notCheckedIncomplete: true },
+    {
+      scan: { running: false }, checked: null, items: [], notCheckedIncomplete: false,
+      notChecked: [
+        { kind: 'series', id: 900001, title: 'Harbor Lights', poster: null, reason: 'Upgrades Off' },
+        { kind: 'movie', id: 603, title: 'The Matrix', year: null, poster: null, reason: 'Upgrades Off' },
+      ],
+    },
+  );
+  expect(Array.from(el.querySelectorAll('[data-k="skipped"] a')).map((a) => a.getAttribute('href'))).toEqual(['#/settings/quality']);
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(el.querySelector('[data-k="skipped"] section')?.textContent).toContain('Not Checked 2');
+  expect(Array.from(el.querySelectorAll('[data-k="skipped"] a')).map((a) => [a.getAttribute('href'), a.textContent.trim()])).toEqual([
+    ['#/settings/quality', 'Harbor LightsUpgrades Off'],
+    ['#/movies/603', 'The MatrixUpgrades Off'],
+  ]);
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(request).toHaveBeenCalledTimes(2);
 });

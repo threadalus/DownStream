@@ -462,6 +462,21 @@ def test_upgrades_lists_all_managed_series_with_upgrades_off(downstream, tmp_pat
     expect(page.get_by_role("link", name="The Long Field Upgrades Off")).to_be_visible()
 
 
+def test_upgrades_lists_skipped_movies_and_series_on_cold_open(downstream, tmp_path, page):
+    config = with_radarr(tmp_path)
+    config["series"][900001] = {"managed": True, "skip_upgrades": True}
+    config["movies"][FILM["tmdbId"]]["skip_upgrades"] = True
+    server = downstream(config)
+    server.sonarr.radarr = [{**FILM, "hasFile": True, "movieFile": {"id": 5, "mediaInfo": {"height": 720}}}]
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads/upgrades")
+    expect(page.get_by_role("region", name=re.compile(r"^Not Checked 2"))).to_be_visible(timeout=SLOW)
+    expect(page.get_by_role("link", name="Harbor Lights Upgrades Off")).to_have_attribute("href", "#/settings/quality")
+    expect(page.get_by_role("link", name=f"{FILM['title']} ({FILM['year']}) Upgrades Off")).to_have_attribute(
+        "href", f"#/movies/{FILM['tmdbId']}"
+    )
+
+
 def test_quality_holds_its_form_while_saving_and_keeps_focus(downstream, tmp_path, page):
     opened(downstream, tmp_path, page, "settings/quality")
     held = []

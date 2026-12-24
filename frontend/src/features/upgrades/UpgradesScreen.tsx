@@ -78,6 +78,7 @@ interface UpgradeScanState {
 interface UpgradesPayload {
   items: UpgradeItem[];
   notChecked?: NotCheckedItem[];
+  notCheckedIncomplete?: boolean;
   checked?: string | null;
   stopped?: boolean;
   errors?: number;
@@ -137,6 +138,7 @@ export function UpgradesScreen() {
   const isMounted = useCallback(() => mountedRef.current, []);
   const askedRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const notCheckedRetriesRef = useRef(0);
   const dataRef = useRef<UpgradesPayload | null>(null);
   const sentRef = useRef<Set<string>>(new Set());
   const runningRef = useRef(new Set<number>());
@@ -163,6 +165,27 @@ export function UpgradesScreen() {
   }, []);
 
   const loadRef = useRef<() => Promise<void>>(async () => {});
+
+  const scheduleRefresh = useCallback((answer: UpgradesPayload) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (answer.scan.running) {
+      notCheckedRetriesRef.current = 0;
+      timerRef.current = window.setTimeout(() => {
+        void loadRef.current();
+      }, 1500);
+    } else if (answer.notCheckedIncomplete) {
+      const attempt = notCheckedRetriesRef.current++;
+      const delay = attempt < 3 ? 400 : attempt < 6 ? 1500 : 30_000;
+      timerRef.current = window.setTimeout(() => {
+        void loadRef.current();
+      }, delay);
+    } else {
+      notCheckedRetriesRef.current = 0;
+    }
+  }, []);
 
   const load = useCallback(async () => {
     const mine = ++askedRef.current;
@@ -197,11 +220,8 @@ export function UpgradesScreen() {
         return next;
       });
 
-      if (answer.scan.running) {
-        timerRef.current = window.setTimeout(() => {
-          void loadRef.current();
-        }, 1500);
-      } else if (wasRunning) {
+      scheduleRefresh(answer);
+      if (!answer.scan.running && wasRunning) {
         say(
           answer.stopped
             ? 'Check stopped'
@@ -223,7 +243,7 @@ export function UpgradesScreen() {
         setErr(message);
       }
     }
-  }, [runtime.http]);
+  }, [runtime.http, scheduleRefresh]);
 
   useEffect(() => {
     loadRef.current = load;
@@ -240,11 +260,7 @@ export function UpgradesScreen() {
         dataRef.current = answer;
         setData(answer);
         setLoadError(null);
-        if (answer.scan.running) {
-          timerRef.current = window.setTimeout(() => {
-            void loadRef.current();
-          }, 1500);
-        }
+        scheduleRefresh(answer);
       },
       (caught: unknown) => {
         if (!active || !isMounted() || mine !== askedRef.current) {
@@ -256,7 +272,7 @@ export function UpgradesScreen() {
     return () => {
       active = false;
     };
-  }, [isMounted, runtime.http]);
+  }, [isMounted, runtime.http, scheduleRefresh]);
 
   // A movie can finish importing after its download leaves the live runs.
   useEffect(() => {
@@ -282,11 +298,19 @@ export function UpgradesScreen() {
   }, [seriesList]);
 
   const notChecked = useMemo<NotCheckedItem[]>(() => {
-    if (Array.isArray(data?.notChecked)) return data.notChecked;
     const seriesMap = appState?.config?.series;
-    return seriesList
-      .filter((series) => { const c = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined; return isManaged(c) && c?.skip_upgrades; })
+    const clientSeries: NotCheckedItem[] = seriesList
+      .filter((series) => {
+        const c = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined;
+        return isManaged(c) && c?.skip_upgrades;
+      })
       .map((s) => ({ kind: 'series', id: s.tvdbId, title: s.title, poster: s.poster ?? null, reason: 'Upgrades Off' }));
+    if (!Array.isArray(data?.notChecked)) return clientSeries;
+    if (!data.notCheckedIncomplete) return data.notChecked;
+    const seen = new Set(data.notChecked.filter((item) => item.kind === 'series').map((item) => item.id));
+    return [...data.notChecked, ...clientSeries.filter((s) => !seen.has(s.id))].sort(
+      (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) || a.kind.localeCompare(b.kind) || a.id - b.id,
+    );
   }, [appState?.config, data, seriesList]);
 
   const hasProfileLadder = useMemo(() => {

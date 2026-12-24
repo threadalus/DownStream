@@ -3356,8 +3356,12 @@ def test_upgrade_scope_targets_movies_and_mixed_series(page, env, monkeypatch):
 
 
 @responses.activate
-def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page, env):
+def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page, env, monkeypatch):
+    from unittest.mock import AsyncMock
+
     web, run = page
+    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
+    monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
     sync, _, _, _, _ = env
     config = sync.read_file()
     config["movies"] = {603: {"skip_upgrades": True}}
@@ -3371,12 +3375,19 @@ def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page
 
     async def steps(web, browser, _script):
         await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
-        await browser.app[web.catalogue.SHELVES]["tv"].read()
+        tv_shelf = browser.app[web.catalogue.SHELVES]["tv"]
+        movie_shelf = browser.app[web.catalogue.SHELVES]["movies"]
+        cold = await (await browser.get("/api/upgrades")).json()
+        assert cold["notCheckedIncomplete"] is True and tv_shelf.wake.is_set() and movie_shelf.wake.is_set()
+        await tv_shelf.read()
         lib = await (await browser.get("/api/movies")).json()
         calls = len(responses.calls)
         fake_sonarr.calls.clear()
-        payload = await (await browser.get("/api/upgrades")).json()
+        tv_shelf.current = None
+        async with tv_shelf.lock:
+            payload = await (await browser.get("/api/upgrades")).json()
         assert len(responses.calls) == calls and fake_sonarr.calls == []
+        assert payload["notCheckedIncomplete"] is False
         poster = lib["movies"][0]["poster"]
         assert payload["notChecked"] == [
             {"kind": "series", "id": 900001, "title": "Harbor Lights", "poster": None, "reason": "Upgrades Off"},
@@ -3389,6 +3400,22 @@ def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page
                 "reason": "Upgrades Off",
             },
         ]
+
+    run(steps)
+
+
+@responses.activate
+def test_upgrades_cold_payload_skips_tv_wake_without_skipped_series(page, env):
+    web, run = page
+    radarr_list([matrix_on_disk()])
+
+    async def steps(web, browser, _script):
+        await browser.post("/api/login", headers=PAGE, json={"password": "pw-for-tests"})
+        tv_shelf = browser.app[web.catalogue.SHELVES]["tv"]
+        tv_shelf.wake.clear()
+        payload = await (await browser.get("/api/upgrades")).json()
+        assert payload["notChecked"] == [] and payload["notCheckedIncomplete"] is False
+        assert not tv_shelf.wake.is_set()
 
     run(steps)
 
