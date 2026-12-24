@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from downstream.web import quality
@@ -233,3 +235,27 @@ def test_canonical_candidate_ranker_and_upgrade_decision_share_1_indexed_steps()
         candidate_priority=0,
         allow_service_priority_upgrade=False,
     ) == (False, "")
+
+
+def test_candidate_rank_key_unset_ladder_ranks_priority_before_bitrate_and_drops_toggle():
+    assert "priority_before_bitrate" not in inspect.signature(quality.candidate_rank_key).parameters
+    with pytest.raises(TypeError):
+        quality.candidate_rank_key(
+            ladder_step=None,
+            track={"height": 1080, "range": "SDR", "bitrate": 8000},
+            priority_before_bitrate=False,  # type: ignore[call-arg]
+        )
+
+    higher_priority_lower_bitrate = quality.candidate_rank_key(
+        ladder_step=None,
+        has_ladder=False,
+        track={"height": 1080, "range": "SDR", "bitrate": 2500},
+        priority=0,
+    )
+    lower_priority_higher_bitrate = quality.candidate_rank_key(
+        ladder_step=None,
+        has_ladder=False,
+        track={"height": 1080, "range": "SDR", "bitrate": 12000},
+        priority=1,
+    )
+    assert higher_priority_lower_bitrate < lower_priority_higher_bitrate

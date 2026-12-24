@@ -497,7 +497,7 @@ class MovieCandidate:
         )
 
     def rank_for(self, priority: dict[str, int], *, has_ladder: bool) -> tuple[int | str, ...]:
-        """Best first: ladder step, then settings.service_priority at the same step, then picture."""
+        """Best first: ADR 0001 / 0002 order (with ladder, or resolution, dynamic range, priority, bitrate)."""
         prio = priority.get(self.service, len(priority)) if priority else 0
         return profiles.rank(self.decision) + quality.candidate_rank_key(
             ladder_step=self.ladder_step,
@@ -506,7 +506,6 @@ class MovieCandidate:
             priority=prio,
             has_error=bool(self.track_error),
             tie_breaker=self.display_tag,
-            priority_before_bitrate=False,
         )
 
     def to_public(self) -> dict:
