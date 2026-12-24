@@ -205,14 +205,16 @@ describe('trackOptions video and audio option builders', () => {
 
   it('validates safe and usable track IDs', () => {
     expect(isSafeTrackId('vid_1080-a')).toBe(true);
-    for (const bad of [null, undefined, '', '-flag', 'a,b', 'a b', 'a\x1fb', 'a\x7fb', 'x'.repeat(257)]) {
+    expect(isSafeTrackId('x'.repeat(256))).toBe(true);
+    for (const bad of [null, undefined, '', '-flag', 'a,b', 'a b', 'a\tb', 'a\nb', 'a\x00b', 'a\x1fb', 'a\x7fb', 'x'.repeat(257)]) {
       expect(isSafeTrackId(bad)).toBe(false);
     }
     expect([
       hasUsableTrackId({ id: 'v1', id_placeholder: false }),
+      hasUsableTrackId({ id: 'v1', id_placeholder: null }),
       hasUsableTrackId({ id: 'v1', id_placeholder: true }),
       hasUsableTrackId({ id: '--bad' }),
-    ]).toEqual([true, false, false]);
+    ]).toEqual([true, true, false, false]);
   });
 
   it('builds video flags across IDs, HDR10+, bulk/single bitrates, HYBRID, and Downloads shapes', () => {
@@ -232,6 +234,13 @@ describe('trackOptions video and audio option builders', () => {
     expect(runVideo('v-dv-lo', videos, { video: 'v-dv-lo', video_range: 'HYBRID' }, { bulk: false, useIds: true })).toEqual({ '--quality': '2160', '--vcodec': 'HEVC', '--range': 'HYBRID', '--vbitrate-range': '0-12600' });
     const dlVideos: DlVideo[] = [{ id: 'dv1', height: null, eq_height: 1080, codec: null, range: 'SDR', bitrate: null }];
     expect(runVideo('dv1', dlVideos, { video: null, video_range: null, video_max_kbps: null }, { bulk: false, useIds: true })).toEqual({ '--quality': '1080', '--range': 'SDR', '--video-ids': 'dv1' });
+    const guardVideos: DlVideo[] = [
+      { id: '--bad', height: 1080, codec: 'HEVC', range: 'SDR', bitrate: 4000 },
+      { id: 'v-ph', id_placeholder: true, height: 1080, codec: 'HEVC', range: 'SDR', bitrate: 4000 },
+      { id: 'v-hi2', height: 1080, codec: 'HEVC', range: 'SDR', bitrate: 8000 },
+    ];
+    expect(runVideo('--bad', guardVideos, undefined, { bulk: false, useIds: true })).toEqual({ '--quality': '1080', '--vcodec': 'HEVC', '--range': 'SDR', '--vbitrate': 4000 });
+    expect(runVideo('v-ph', guardVideos, undefined, { bulk: false, useIds: true })).toEqual({ '--quality': '1080', '--vcodec': 'HEVC', '--range': 'SDR', '--vbitrate': 4000 });
   });
 
   it('builds audio flags across IDs, descriptive, atmos, codecs, numeric/string channels, and bitrates', () => {
@@ -247,5 +256,7 @@ describe('trackOptions video and audio option builders', () => {
     expect(runAudio(new Set(['a-en-lo']), dlAudios, { bulk: true, useIds: false })).toEqual({ '--a-lang': 'en', '--noatmos': true, '--acodec': 'AAC', '--channels': 2, '--abitrate-range': '0-135' });
     expect(runAudio(new Set(['a-ad']), dlAudios, { bulk: false, useIds: false })).toEqual({ '--a-lang': 'en', '--audio-description-only': true, '--noatmos': true, '--acodec': 'AAC', '--channels': 2 });
     expect(runAudio(new Set(['a-en-hi', 'a-ad']), dlAudios, { bulk: false, useIds: false })).toEqual({ '--a-lang': 'en', '--audio-description': true, '--acodec': 'EC3,AAC' });
+    expect(runAudio(new Set(['a-en-hi', '--bad']), [...dlAudios, { id: '--bad', language: 'en', codec: 'AAC', channels: 2 }], { bulk: false, useIds: true })).toEqual({ '--a-lang': 'en', '--acodec': 'EC3,AAC' });
+    expect(runAudio(new Set(['a-en-hi', 'a-ph']), [...dlAudios, { id: 'a-ph', id_placeholder: true, language: 'en', codec: 'AAC', channels: 2 }], { bulk: false, useIds: true })).toEqual({ '--a-lang': 'en', '--acodec': 'EC3,AAC' });
   });
 });
