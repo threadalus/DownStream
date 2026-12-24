@@ -384,6 +384,27 @@ def test_a_conversion_run_removes_its_rpus_so_the_next_base_makes_its_own(
     assert not (tmp_path / "RPU.bin").exists() and not (tmp_path / "RPU_L6.bin").exists()
 
 
+def test_hybrid_returns_early_when_output_already_exists_without_status_call(
+    quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    base = tmp_path / "base.mkv"
+    base.write_bytes(b"")
+    (tmp_path / "HDR10-DV.hevc").write_bytes(b"already-injected")
+    extracted: list[str] = []
+
+    def fail_status(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("console.status should not be called")
+
+    monkeypatch.setattr(config.directories, "temp", tmp_path)
+    monkeypatch.setattr(hybrid_mod.console, "status", fail_status)
+    monkeypatch.setattr(Hybrid, "check_base", lambda self, base_v, dv_v: None)
+    monkeypatch.setattr(Hybrid, "extract_stream", lambda self, path, type_: extracted.append(type_))
+
+    Hybrid([hybrid_track(base, Video.Range.HDR10P)], "TEST")
+
+    assert extracted == []
+
+
 @pytest.mark.parametrize("range_, tool", [(Video.Range.HDR10, "hdr10plus_tool"), (Video.Range.HDR10P, None)])
 def test_a_base_without_usable_hdr10plus_is_measured_inside_its_crop(
     range_: Video.Range, tool: str | None, quiet: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

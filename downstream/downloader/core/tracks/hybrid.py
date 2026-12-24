@@ -229,7 +229,6 @@ class Hybrid:
             If no DV track is available, it makes the DV from the HDR10+ metadata, or from the
             decoded video when there is no HDR10+ or no hdr10plus_tool.
             """
-        global directories
         from downstream.downloader.core.tracks.video import HYBRID_BASE_RANGES, Video
 
         self.videos = videos
@@ -280,7 +279,6 @@ class Hybrid:
                 self.log.warning("hdr10plus_tool not found, measuring the decoded video instead of HDR10+")
 
         if os.path.isfile(config.directories.temp / self.hevc_file):
-            console.status("Already Injected")
             return
 
         try:
