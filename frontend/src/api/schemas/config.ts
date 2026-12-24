@@ -15,6 +15,7 @@ export interface ConfigSettings {
 export interface ConfigServiceDefaultEntry { worker?: string; ladder?: string; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; [key: string]: unknown }
 export interface ConfigSeriesEntry { managed?: boolean; service?: string; title?: string; ladder?: string; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; sources?: unknown[]; [key: string]: unknown }
 export interface ConfigMovieEntry { ladder?: string; skip_upgrades?: boolean; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; [key: string]: unknown }
+export type ConfigMovieValue = ConfigMovieEntry | null | string | number | boolean | unknown[];
 export type ConfigNotificationTarget = { url: string; levels?: string[] };
 export type ConfigQuietHours = { from?: string | number | null; to?: string | number | null };
 export interface ConfigNotifications {
@@ -29,7 +30,7 @@ export interface ConfigSnapshot {
   settings?: ConfigSettings; defaults?: ConfigOptionsMap;
   service_defaults?: Record<string, ConfigServiceDefaultEntry | undefined>;
   series?: Record<string, ConfigSeriesEntry | undefined>;
-  movies?: Record<string, ConfigMovieEntry | undefined>;
+  movies?: Record<string, ConfigMovieValue | undefined>;
   notifications?: ConfigNotifications; tmdb_countries?: string[]; hidden_series?: number[];
   quality_ladders?: ConfigQualityLadder[]; scoring_rules?: ConfigScoringRule[];
   [section: string]: unknown;
@@ -66,6 +67,20 @@ function parseEntryMap<T extends Record<string, unknown>>(
     checkFields(entry, p, specs);
     if (allowSources && entry['sources'] !== undefined) expectArray(entry['sources'], `${p}.sources`);
     defineOwn(out, k, { ...entry } as T);
+  }
+  return out;
+}
+
+function parseMovies(raw: unknown): Record<string, ConfigMovieValue | undefined> {
+  const out: Record<string, ConfigMovieValue | undefined> = {};
+  const specs: Readonly<Record<string, FieldKind>> = { ...OPTION_FIELDS, skip_upgrades: 'boolean' };
+  for (const [k, v] of Object.entries(expectRecord(raw, 'config.movies'))) {
+    if (isRecord(v)) {
+      checkFields(v, `config.movies["${k}"]`, specs);
+      defineOwn<ConfigMovieValue | undefined>(out, k, { ...v });
+    } else {
+      defineOwn<ConfigMovieValue | undefined>(out, k, v as ConfigMovieValue | undefined);
+    }
   }
   return out;
 }
@@ -136,7 +151,7 @@ export function parseConfigSnapshot(raw: unknown): ConfigSnapshot {
   if (rec['defaults'] !== undefined) out.defaults = { ...expectRecord(rec['defaults'], 'config.defaults') };
   if (rec['service_defaults'] !== undefined) out.service_defaults = parseEntryMap<ConfigServiceDefaultEntry>(rec['service_defaults'], 'service_defaults', { ...OPTION_FIELDS, worker: 'string' });
   if (rec['series'] !== undefined) out.series = parseEntryMap<ConfigSeriesEntry>(rec['series'], 'series', { ...OPTION_FIELDS, managed: 'boolean', service: 'string', title: 'string' }, true);
-  if (rec['movies'] !== undefined) out.movies = parseEntryMap<ConfigMovieEntry>(rec['movies'], 'movies', { ...OPTION_FIELDS, skip_upgrades: 'boolean' });
+  if (rec['movies'] !== undefined) out.movies = parseMovies(rec['movies']);
   if (rec['notifications'] !== undefined) out.notifications = parseNotifications(rec['notifications']);
   if (rec['tmdb_countries'] !== undefined) out.tmdb_countries = expectStringArray(rec['tmdb_countries'], 'config.tmdb_countries');
   if (rec['hidden_series'] !== undefined) out.hidden_series = expectArray(rec['hidden_series'], 'config.hidden_series').map((v, i) => {

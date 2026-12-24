@@ -225,7 +225,15 @@ describe('API boundary schemas', () => {
       },
       defaults: { '--lang': 'en', custom_default: true },
       service_defaults: { ATVP: { ladder: '1080p', options: { '--v': '1' }, extra_svc: 'ok' } },
-      series: { '900001': { managed: true, service: 'ATVP', title: 'Show', custom_series: 'keep' } },
+      series: {
+        '900001': {
+          managed: true,
+          service: 'ATVP',
+          title: 'Show',
+          sources: [{ service: 'ATVP' }],
+          custom_series: 'keep',
+        },
+      },
       movies: { '603': { ladder: '4K', skip_upgrades: false, custom_movie: 42 } },
       notifications: { targets: [{ url: 'https://hooks.example/***#abc', levels: ['error'] }], quiet: { from: 1380, to: '08:00' }, events: { down: true }, custom_notify: 'stay' },
       tmdb_countries: ['AU', 'US'], hidden_series: [900002],
@@ -239,7 +247,8 @@ describe('API boundary schemas', () => {
         versions: validConfig.versions, custom_top_section: { preserved: true },
         settings: { custom_yaml_key: 'keep-me', workers: [{ api_key_set: true, custom_worker_flag: 7 }] },
         defaults: { custom_default: true }, service_defaults: { ATVP: { extra_svc: 'ok' } },
-        series: { '900001': { custom_series: 'keep' } }, movies: { '603': { custom_movie: 42 } },
+        series: { '900001': { sources: [{ service: 'ATVP' }], custom_series: 'keep' } },
+        movies: { '603': { custom_movie: 42 } },
         notifications: { quiet: { from: 1380, to: '08:00' }, custom_notify: 'stay' },
       });
       const env = {
@@ -250,6 +259,26 @@ describe('API boundary schemas', () => {
       expect(parseUiConfigPayload(env).service_names['ATVP']).toBe('Apple TV+');
       expect(parseUiConfigPayload({ ...env, backups: { error: 'Cannot read backups' } }).backups).toEqual({ error: 'Cannot read backups' });
       expect(parseConfigSnapshot({ versions: {}, settings: { upgrade_days: '14' } }).settings?.upgrade_days).toBe('14');
+    });
+
+    it('passes through non-object movies entries verbatim while validating object movie entries', () => {
+      const raw: unknown = JSON.parse(
+        '{"versions":{"movies":"v1"},"movies":{"603":null,"604":{"ladder":"4K","skip_upgrades":true,"custom_movie":42},"custom_note":"keep-me","extra_list":[1,2],"__proto__":"kept"}}',
+      );
+      const parsed = parseConfigSnapshot(raw);
+      expect(parsed.movies).toMatchObject({
+        '603': null,
+        '604': { ladder: '4K', skip_upgrades: true, custom_movie: 42 },
+        custom_note: 'keep-me',
+        extra_list: [1, 2],
+      });
+      expect(Object.hasOwn(parsed.movies ?? {}, '__proto__')).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(parsed.movies, '__proto__')?.value).toBe('kept');
+      expect(Object.getPrototypeOf(parsed.movies)).toBe(Object.prototype);
+      expect(() =>
+        parseConfigSnapshot({ versions: {}, movies: { '603': { skip_upgrades: 'yes' } } }),
+      ).toThrow(PayloadValidationError);
+      expect(() => parseConfigSnapshot({ versions: {}, movies: [] })).toThrow(PayloadValidationError);
     });
 
     it('preserves own __proto__ keys without mutating prototypes across dynamic-key maps', () => {
@@ -272,6 +301,7 @@ describe('API boundary schemas', () => {
     it('rejects malformed ConfigSnapshot and UiConfigPayload shapes', () => {
       for (const bad of [
         null, { versions: { settings: 123 } }, { ...validConfig, settings: { sonarr_api_key_set: 'yes' } },
+        { ...validConfig, settings: { workers: [{ url: 'http://nas:8788' }] } },
         { ...validConfig, settings: { workers: [{ name: 'nas', url: 'http://x', api_key_set: 'yes' }] } },
         { ...validConfig, settings: { audio_accept: 123 } },
         { ...validConfig, settings: { audio_prefer: {} } },
@@ -279,6 +309,9 @@ describe('API boundary schemas', () => {
         { ...validConfig, settings: { upgrade_days: true } },
         { ...validConfig, settings: { upgrade_days: Number.NaN } },
         { ...validConfig, settings: { upgrade_days: Number.POSITIVE_INFINITY } },
+        { ...validConfig, service_defaults: { ATVP: null } },
+        { ...validConfig, series: { '900001': null } },
+        { ...validConfig, series: { '900001': { sources: 'ATVP' } } },
         { ...validConfig, notifications: { targets: [], quiet: { from: true } } },
         { ...validConfig, tmdb_countries: [123] }, { ...validConfig, hidden_series: ['900002'] },
         { ...validConfig, quality_ladders: [{ name: 42 }] },

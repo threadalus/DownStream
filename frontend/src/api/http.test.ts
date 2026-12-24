@@ -284,13 +284,19 @@ describe('typed HTTP client', () => {
 
   it('preserves unknown YAML keys across parse/buildSaveConfigBody and validates PUT /api/ui/config', async () => {
     const parsed = parseConfigSnapshot({
-      versions: { settings: 'v1', 'series:900001': 'v2' },
+      versions: { settings: 'v1', 'series:900001': 'v2', movies: 'v3' },
       settings: { sonarr_url: 'http://sonarr', custom_setting: 'keep' },
       series: { '900001': { service: 'ATVP', custom_series_flag: true } },
+      movies: { '603': null, custom_note: 'keep-me' },
     });
-    const body = buildSaveConfigBody(parsed, { settings: { sonarr_url: 'http://sonarr-2' }, 'series:900001': { title: 'Updated' } });
+    const body = buildSaveConfigBody(parsed, {
+      settings: { sonarr_url: 'http://sonarr-2' },
+      'series:900001': { title: 'Updated' },
+      movies: { '604': { ladder: '4K' } },
+    });
     expect(body['settings']).toEqual({ sonarr_url: 'http://sonarr-2', custom_setting: 'keep' });
     expect(body['series']).toEqual({ '900001': { service: 'ATVP', title: 'Updated', custom_series_flag: true } });
+    expect(body['movies']).toEqual({ '603': null, custom_note: 'keep-me', '604': { ladder: '4K' } });
 
     const client = createHttpClient({ fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ versions: { settings: 42 } })) });
     await expect(saveConfig(client, parsed, 'settings', { sonarr_url: 'http://sonarr-2' })).rejects.toThrow(PayloadValidationError);
