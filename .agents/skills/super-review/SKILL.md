@@ -397,7 +397,11 @@ two complete builds. In order, no shortcuts:
    the merge commit sha.
 5. Merge refused (failing checks, conflicts, branch protection) → card Review →
    **Blocked** with the §4 Block template naming the blocker. Never leave it in Review;
-   a card left in Review gets re-picked and re-reviewed indefinitely.
+   a card left in Review gets re-picked and re-reviewed indefinitely. When inspecting
+   branch rules through `super-board-github-read.py`, query
+   `repos/<o>/<r>/rules/branches/<base>` rather than `/branches/<base>/protection`
+   (repos using GitHub Rulesets return HTTP 404 on `/protection`, which halts the wave
+   with exit 79).
 
 **Invariant:** a card in `Done` has its code on the base branch. The run loop's
 landed-work halt gate reads `Done` as its definition of progress, so a card marked Done
