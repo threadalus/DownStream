@@ -2017,10 +2017,7 @@ async def save_config(request):
     if refresh_managed:
         coord.managed_refresh.set()
     if refresh_releases and (shelves := getattr(request, "app", {}).get(catalogue.SHELVES)):
-        try:
-            await shelves["tv"].read(refresh=True)
-        except (*sonarr.SONARR_ERRORS, OSError, web.HTTPServiceUnavailable):
-            shelves["tv"].wake.set()
+        shelves["tv"].wake.set()
     return web.json_response(saved)
 
 
@@ -3193,16 +3190,15 @@ async def movie_list(request):
     ended = movies.imports_ended
     try:
         shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
-        snapshot = None
         if shelves:
             snapshot = await shelves["movies"].read(refresh=request.query.get("refresh") == "1")
             shelf = shelves["movies"]
             if not snapshot or shelf.current["source"] != catalogue.fingerprint((url, key)):
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
             ended = shelf.published
-        found = await asyncio.to_thread(
-            movies.listing, url, key, coord, library=snapshot["movies"] if snapshot else None
-        )
+            found = await asyncio.to_thread(movies.listing, url, key, coord, library=snapshot["movies"])
+        else:
+            found = await asyncio.to_thread(movies.listing, url, key, coord, allow_live=True)
     except (requests.RequestException, ValueError) as e:
         raise web.HTTPBadGateway(text=radarr.radarr_failure(e))
     return web.json_response({"radarr": True, "movies": found, "ended": ended})

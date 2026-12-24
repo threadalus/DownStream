@@ -1829,11 +1829,11 @@ def test_movie_listing_skips_absent_folders_and_reuses_unchanged_state(tmp_path,
     monkeypatch.setattr(db, "get_all_movies_in", count_read)
     monkeypatch.setattr(type(path), "stat", count_stat)
     for _ in range(2):
-        rows = {row["tmdbId"]: row for row in movies.listing("url", "key", coord)}
+        rows = {row["tmdbId"]: row for row in movies.listing("url", "key", coord, allow_live=True)}
         assert rows[1]["why"] == "before"
         assert rows[2]["waiting"] and rows[2]["status"] == "downloading"
     movies.change_state(coord, 1, failed={"why": "after"})
-    assert movies.listing("url", "key", coord)[0]["why"] == "after"
+    assert movies.listing("url", "key", coord, allow_live=True)[0]["why"] == "after"
     assert len(requests) == 3
     assert len(reads) == 2
     assert stats == []
