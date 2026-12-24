@@ -3,6 +3,23 @@ import { createPortal } from 'react-dom';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { codecName } from '../../ui/codecs';
 import { Icon, attachSheetDrag, plural, say, seat, unseatFrom } from '../../ui/index';
+import {
+  audioGroupKey,
+  audioHaystack,
+  cmpPos,
+  defaultSelection,
+  fmtBitrate,
+  fmtBytes,
+  formatEpisodeSpans,
+  hasMedia,
+  parseRangeExpr,
+  rangeCls,
+  seasonLabel,
+  subtitleHaystack,
+  videoHaystack,
+} from '../../ui/trackOptions';
+
+export { formatEpisodeSpans, parseRangeExpr };
 
 export interface SelectableEpisode {
   id: number;
@@ -120,172 +137,6 @@ export interface TrackPickerSheetProps {
   selectedEps: readonly SelectableEpisode[];
   onConfirm: (plans: TrackDownloadPlan[]) => void;
   onClose: () => void;
-}
-
-function cmpPos(aS: number, aE: number, bS: number, bE: number): number {
-  return aS - bS || aE - bE;
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-function episodeCode(e: SelectableEpisode): string {
-  return `S${pad2(e.seasonNumber)}E${pad2(e.episodeNumber)}`;
-}
-
-function seasonLabel(n: number): string {
-  return n ? `Season ${String(n)}` : 'Specials';
-}
-
-function matchRangeToken(body: string): ((e: SelectableEpisode) => boolean) | null {
-  if (/^(?:all|\*)$/i.test(body)) {
-    return () => true;
-  }
-  let m = /^S(\d+)E(\d+)\s*[-–]\s*S(\d+)E(\d+)$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    const e1 = Number(m[2]);
-    const s2 = Number(m[3]);
-    const e2 = Number(m[4]);
-    const rev = cmpPos(s1, e1, s2, e2) > 0;
-    const [aS, aE, bS, bE] = rev ? [s2, e2, s1, e1] : [s1, e1, s2, e2];
-    return (e) =>
-      cmpPos(e.seasonNumber, e.episodeNumber, aS, aE) >= 0 &&
-      cmpPos(e.seasonNumber, e.episodeNumber, bS, bE) <= 0;
-  }
-  m = /^S(\d+)E(\d+)\s*[-–]\s*E?(\d+)$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    const e1 = Number(m[2]);
-    const e2 = Number(m[3]);
-    const lo = Math.min(e1, e2);
-    const hi = Math.max(e1, e2);
-    return (e) => e.seasonNumber === s1 && e.episodeNumber >= lo && e.episodeNumber <= hi;
-  }
-  m = /^S(\d+)E(\d+)\s*[-–]$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    const e1 = Number(m[2]);
-    return (e) => cmpPos(e.seasonNumber, e.episodeNumber, s1, e1) >= 0;
-  }
-  m = /^S(\d+)E(\d+)$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    const e1 = Number(m[2]);
-    return (e) => e.seasonNumber === s1 && e.episodeNumber === e1;
-  }
-  m = /^S(\d+)\s*[-–]\s*S?(\d+)$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    const s2 = Number(m[2]);
-    const lo = Math.min(s1, s2);
-    const hi = Math.max(s1, s2);
-    return (e) => e.seasonNumber >= lo && e.seasonNumber <= hi;
-  }
-  m = /^S(\d+)\s*[-–]$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    return (e) => e.seasonNumber >= s1;
-  }
-  m = /^S(\d+)$/i.exec(body);
-  if (m) {
-    const s1 = Number(m[1]);
-    return (e) => e.seasonNumber === s1;
-  }
-  m = /^E(\d+)\s*[-–]\s*E?(\d+)$/i.exec(body);
-  if (m) {
-    const e1 = Number(m[1]);
-    const e2 = Number(m[2]);
-    const lo = Math.min(e1, e2);
-    const hi = Math.max(e1, e2);
-    return (e) => e.episodeNumber >= lo && e.episodeNumber <= hi;
-  }
-  m = /^E(\d+)\s*[-–]$/i.exec(body);
-  if (m) {
-    const e1 = Number(m[1]);
-    return (e) => e.episodeNumber >= e1;
-  }
-  m = /^E(\d+)$/i.exec(body);
-  if (m) {
-    const e1 = Number(m[1]);
-    return (e) => e.episodeNumber === e1;
-  }
-  return null;
-}
-
-export function parseRangeExpr(
-  text: string | null | undefined,
-  selectableEps: readonly SelectableEpisode[] | null | undefined,
-): Set<number> | null {
-  const raw = (text ?? '').trim();
-  if (!raw) {
-    return null;
-  }
-  const parts = raw.split(',').map((p) => p.trim());
-  if (parts.some((p) => !p)) {
-    return null;
-  }
-  const tokens: Array<{ exclude: boolean; match: (e: SelectableEpisode) => boolean }> = [];
-  for (const part of parts) {
-    const exclude = /^[-!]/.test(part);
-    const body = (exclude ? part.slice(1) : part).trim();
-    const match = body ? matchRangeToken(body) : null;
-    if (!match) {
-      return null;
-    }
-    tokens.push({ exclude, match });
-  }
-  const eps = selectableEps ?? [];
-  const inc = tokens.filter((t) => !t.exclude);
-  const exc = tokens.filter((t) => t.exclude);
-  const res = inc.length ? new Set<number>() : new Set<number>(eps.map((e) => e.id));
-  for (const { match } of inc) {
-    for (const e of eps) {
-      if (match(e)) {
-        res.add(e.id);
-      }
-    }
-  }
-  for (const { match } of exc) {
-    for (const e of eps) {
-      if (match(e)) {
-        res.delete(e.id);
-      }
-    }
-  }
-  return res;
-}
-
-export function formatEpisodeSpans(
-  selectedEps: readonly SelectableEpisode[] | null | undefined,
-): string {
-  if (!selectedEps?.length) {
-    return '';
-  }
-  const sorted = [...selectedEps].sort((a, b) =>
-    cmpPos(a.seasonNumber, a.episodeNumber, b.seasonNumber, b.episodeNumber),
-  );
-  const runs: Array<{ s: number; start: number; end: number }> = [];
-  for (const e of sorted) {
-    const cur = runs[runs.length - 1];
-    if (cur && cur.s === e.seasonNumber && e.episodeNumber === cur.end) {
-      continue;
-    }
-    if (cur && cur.s === e.seasonNumber && e.episodeNumber === cur.end + 1) {
-      cur.end = e.episodeNumber;
-    } else {
-      runs.push({ s: e.seasonNumber, start: e.episodeNumber, end: e.episodeNumber });
-    }
-  }
-  const spans = runs.map((r) =>
-    r.start === r.end
-      ? `S${pad2(r.s)}E${pad2(r.start)}`
-      : `S${pad2(r.s)}E${pad2(r.start)}–E${pad2(r.end)}`,
-  );
-  return spans.length <= 4
-    ? spans.join(', ')
-    : `${spans.slice(0, 4).join(', ')} … +${String(spans.length - 4)} more`;
 }
 
 const TRACK_ID_MAX_LEN = 256;
@@ -520,99 +371,6 @@ export function buildTrackOptions(
   return opts;
 }
 
-function fmtBytes(bytes: number | null | undefined): string {
-  if (!bytes || bytes <= 0) {
-    return '';
-  }
-  if (bytes >= 1e9) {
-    return `${(bytes / 1e9).toFixed(1)} GB`;
-  }
-  if (bytes >= 1e6) {
-    return `${String(Math.round(bytes / 1e6))} MB`;
-  }
-  return `${String(Math.ceil(bytes / 1e3))} KB`;
-}
-
-function fmtBitrate(kbps: number | null | undefined, mbps = false): string {
-  if (!kbps || kbps <= 0) {
-    return '';
-  }
-  return mbps || kbps >= 1000
-    ? `${(kbps / 1000).toFixed(1)} Mbps`
-    : `${String(Math.round(kbps))} kbps`;
-}
-
-function rangeCls(b: string): string {
-  if (b === 'DV' || b === 'Hybrid') {
-    return 'trk-b-dv';
-  }
-  return /HDR|HLG/i.test(b) ? 'trk-b-hdr' : '';
-}
-
-function videoHaystack(t: TrackVideoItem): string {
-  return [
-    t.label,
-    t.resolution,
-    t.codec,
-    t.codec_display,
-    codecName(t.codec_display || t.codec),
-    t.range,
-    t.range_display,
-    ...(t.range_badges ?? []),
-    t.drm,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
-function audioHaystack(t: TrackAudioItem): string {
-  return [
-    t.language,
-    t.language_name,
-    t.codec,
-    t.codec_display,
-    codecName(t.codec_display || t.codec),
-    t.channels != null ? String(t.channels) : '',
-    t.atmos ? 'atmos' : '',
-    t.descriptive ? 'ad descriptive' : '',
-    t.is_original ? 'original' : '',
-    t.track_name,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
-function subtitleHaystack(t: TrackSubtitleItem): string {
-  return [
-    t.language,
-    t.language_name,
-    t.kind,
-    t.codec,
-    t.forced ? 'forced' : '',
-    t.sdh ? 'sdh' : '',
-    t.cc ? 'cc' : '',
-    t.track_name,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
-function defaultSelection(d: SeasonTrackData | null | undefined): TrackSelection {
-  return {
-    video: d?.defaults?.video ?? null,
-    audio: new Set(d?.defaults?.audio ?? []),
-    subtitles: new Set(d?.defaults?.subtitles ?? []),
-    chapters: Boolean(d?.defaults?.chapters),
-  };
-}
-
-function audioGroupKey(t: TrackAudioItem): string {
-  return `${t.language ?? ''}|${t.codec ?? ''}|${t.descriptive ? '1' : '0'}`;
-}
-
 interface SeasonState {
   season: number;
   eps: SelectableEpisode[];
@@ -621,10 +379,6 @@ interface SeasonState {
   error: string;
   data: SeasonTrackData | null;
   sel: TrackSelection;
-}
-
-function hasMedia(st: SeasonState): boolean {
-  return Boolean(st.sel.video) || st.sel.audio.size > 0 || st.sel.subtitles.size > 0;
 }
 
 type MediaTab = 'video' | 'audio' | 'subtitles' | 'all';
@@ -938,7 +692,7 @@ function TrackPickerContent({
 
   const repCode =
     currentSeason.data?.episode ??
-    (currentSeason.eps[0] ? episodeCode(currentSeason.eps[0]) : '');
+    (currentSeason.eps[0] ? formatEpisodeSpans([currentSeason.eps[0]]) : '');
   const svcName =
     services.find((x) => x.tag === currentSeason.service)?.name ??
     (currentSeason.service ? svc(currentSeason.service) : '');
