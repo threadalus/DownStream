@@ -13,18 +13,12 @@ import {
   type ServiceNameResolver,
   type UpgradeCandidate,
 } from '../../ui/index';
-import {
-  applyAudioTrackOptions,
-  applyVideoTrackOptions,
-  hasUsableTrackId,
-} from '../../ui/trackOptions';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import type {
   AppStateData,
   MergedRunCard,
   ProbeResult,
   ProbeTitleEntry,
-  SeasonTrackData,
   SeriesConfigEntry,
   SeriesEpisode,
   SeriesItem,
@@ -577,80 +571,10 @@ export function fmtKV(obj: Record<string, unknown> | null | undefined): string {
     .join('\n');
 }
 
-export { cmpPos, formatEpisodeSpans, parseRangeExpr } from '../../ui/trackOptions';
-
-/* ---------- Track-to-flag translator (ported from tracks.js) ---------- */
-
-export interface TrackSelection {
-  video: string | null;
-  audio: Set<string>;
-  subtitles: Set<string>;
-  chapters: boolean;
-}
-
-export function buildTrackOptions(
-  sel: TrackSelection,
-  data: SeasonTrackData | null,
-  { bulk = false, singleEpisode = !bulk }: { bulk?: boolean; singleEpisode?: boolean } = {},
-): Record<string, unknown> {
-  const opts: Record<string, unknown> = {};
-  const videos = data?.video ?? [];
-  const audios = data?.audio ?? [];
-  const subs = data?.subtitles ?? [];
-  const useIds = singleEpisode && !bulk;
-
-  applyVideoTrackOptions(opts, sel.video, videos, data?.defaults, { bulk, useIds });
-  applyAudioTrackOptions(opts, sel.audio, audios, { bulk, useIds });
-
-  const pickedSubs = subs.filter((t) => sel.subtitles.has(t.id));
-  if (!pickedSubs.length) {
-    opts['--no-subs'] = true;
-  } else if (useIds && pickedSubs.every(hasUsableTrackId)) {
-    opts['--subtitle-ids'] = pickedSubs.map((t) => t.id).join(',');
-  } else {
-    const forced = pickedSubs.filter((t) => t.forced);
-    const nonForced = pickedSubs.filter((t) => !t.forced);
-    const fLangs = [
-      ...new Set(forced.map((t) => t.language).filter((l): l is string => Boolean(l))),
-    ];
-    const nfLangs = [
-      ...new Set(nonForced.map((t) => t.language).filter((l): l is string => Boolean(l))),
-    ];
-    if (!nonForced.length) {
-      opts['--forced-subs-only'] = true;
-      if (fLangs.length) {
-        opts['--forced-s-lang'] = fLangs.join(',');
-      }
-    } else {
-      if (nfLangs.length) {
-        opts['--s-lang'] = nfLangs.join(',');
-      }
-      if (forced.length) {
-        opts['--forced-subs'] = true;
-        const same = fLangs.length === nfLangs.length && fLangs.every((l) => nfLangs.includes(l));
-        if (fLangs.length && !same) {
-          opts['--forced-s-lang'] = fLangs.join(',');
-        }
-      }
-      const nfSet = new Set(nfLangs);
-      const nfPool = subs.filter((t) => !t.forced && (!nfSet.size || (t.language && nfSet.has(t.language))));
-      if (nfPool.some((t) => t.sdh || t.cc) && nfPool.some((t) => !t.sdh && !t.cc)) {
-        const pickedSdh = nonForced.some((t) => t.sdh || t.cc);
-        const pickedPlain = nonForced.some((t) => !t.sdh && !t.cc);
-        if (pickedSdh && !pickedPlain) {
-          opts['--sdh-mode'] = 'instead';
-        } else if (!pickedSdh && pickedPlain) {
-          opts['--sdh-mode'] = 'off';
-        } else if (pickedSdh && pickedPlain) {
-          opts['--sdh-mode'] = 'in_addition';
-        }
-      }
-    }
-  }
-
-  if ((data?.chapters ?? []).length > 0 && !sel.chapters) {
-    opts['--no-chapters'] = true;
-  }
-
-  return opts;
-}
+export {
+  buildTrackOptions,
+  cmpPos,
+  formatEpisodeSpans,
+  parseRangeExpr,
+  type TrackSelection,
+} from '../../ui/trackOptions';

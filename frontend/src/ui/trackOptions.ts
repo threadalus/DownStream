@@ -274,6 +274,21 @@ export interface TrackAudioOptionItem extends TrackIdItem {
   bitrate?: number | null | undefined;
 }
 
+export interface TrackSubtitleOptionItem extends TrackIdItem {
+  language?: string | null | undefined;
+  forced?: boolean | null | undefined;
+  sdh?: boolean | null | undefined;
+  cc?: boolean | null | undefined;
+}
+
+export interface TrackOptionsData {
+  video?: readonly TrackVideoOptionItem[] | null | undefined;
+  audio?: readonly TrackAudioOptionItem[] | null | undefined;
+  subtitles?: readonly TrackSubtitleOptionItem[] | null | undefined;
+  chapters?: readonly unknown[] | null | undefined;
+  defaults?: TrackVideoDefaults | null | undefined;
+}
+
 export interface TrackOptionMode {
   bulk?: boolean;
   useIds?: boolean;
@@ -387,4 +402,57 @@ export function applyAudioTrackOptions(
       else opts['--abitrate'] = Math.round(singleBr);
     }
   }
+}
+
+export function buildTrackOptions(
+  sel: TrackSelection,
+  data: TrackOptionsData | null | undefined,
+  { bulk = false, singleEpisode = !bulk }: { bulk?: boolean | undefined; singleEpisode?: boolean | undefined } = {},
+): Record<string, unknown> {
+  const opts: Record<string, unknown> = {};
+  const videos = data?.video ?? [];
+  const audios = data?.audio ?? [];
+  const subs = data?.subtitles ?? [];
+  const useIds = singleEpisode && !bulk;
+
+  applyVideoTrackOptions(opts, sel.video, videos, data?.defaults, { bulk, useIds });
+  applyAudioTrackOptions(opts, sel.audio, audios, { bulk, useIds });
+
+  const pickedSubs = subs.filter((t) => sel.subtitles.has(t.id));
+  if (!pickedSubs.length) {
+    opts['--no-subs'] = true;
+  } else if (useIds && pickedSubs.every(hasUsableTrackId)) {
+    opts['--subtitle-ids'] = pickedSubs.map((t) => t.id).join(',');
+  } else {
+    const forced = pickedSubs.filter((t) => t.forced);
+    const nonForced = pickedSubs.filter((t) => !t.forced);
+    const fLangs = uniqStrings(forced.map((t) => t.language));
+    const nfLangs = uniqStrings(nonForced.map((t) => t.language));
+    if (!nonForced.length) {
+      opts['--forced-subs-only'] = true;
+      if (fLangs.length) opts['--forced-s-lang'] = fLangs.join(',');
+    } else {
+      if (nfLangs.length) opts['--s-lang'] = nfLangs.join(',');
+      if (forced.length) {
+        opts['--forced-subs'] = true;
+        const same = fLangs.length === nfLangs.length && fLangs.every((l) => nfLangs.includes(l));
+        if (fLangs.length && !same) opts['--forced-s-lang'] = fLangs.join(',');
+      }
+      const nfSet = new Set(nfLangs);
+      const nfPool = subs.filter((t) => !t.forced && (!nfSet.size || (t.language ? nfSet.has(t.language) : false)));
+      if (nfPool.some((t) => t.sdh || t.cc) && nfPool.some((t) => !t.sdh && !t.cc)) {
+        const pickedSdh = nonForced.some((t) => t.sdh || t.cc);
+        const pickedPlain = nonForced.some((t) => !t.sdh && !t.cc);
+        if (pickedSdh && !pickedPlain) opts['--sdh-mode'] = 'instead';
+        else if (!pickedSdh && pickedPlain) opts['--sdh-mode'] = 'off';
+        else if (pickedSdh && pickedPlain) opts['--sdh-mode'] = 'in_addition';
+      }
+    }
+  }
+
+  if ((data?.chapters?.length ?? 0) > 0 && !sel.chapters) {
+    opts['--no-chapters'] = true;
+  }
+
+  return opts;
 }

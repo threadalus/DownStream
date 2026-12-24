@@ -13,12 +13,14 @@ import {
   type TrackVideoItem as DlVideo,
 } from '../features/downloads/TrackPickerSheet';
 import {
+  buildTrackOptions as seriesBuildTrackOptions,
   cmpPos as seriesCmpPos,
   formatEpisodeSpans as seriesFormatEpisodeSpans,
   parseRangeExpr as seriesParseRangeExpr,
+  type TrackSelection as SeriesTrackSelection,
 } from '../features/series/seriesHelpers';
 import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
-import { applyAudioTrackOptions, applyVideoTrackOptions, audioGroupKey, audioHaystack, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, hasUsableTrackId, isSafeTrackId, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack } from './trackOptions';
+import { applyAudioTrackOptions, applyVideoTrackOptions, audioGroupKey, audioHaystack, buildTrackOptions, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, hasUsableTrackId, isSafeTrackId, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack, type TrackSelection } from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
   it('formats season labels including Specials for season 0', () => {
@@ -274,5 +276,82 @@ describe('trackOptions video and audio option builders', () => {
     expect(runAudio(new Set(['a-en-hi', 'a-ad']), dlAudios, { bulk: false, useIds: false })).toEqual({ '--a-lang': 'en', '--audio-description': true, '--acodec': 'EC3,AAC' });
     expect(runAudio(new Set(['a-en-hi', '--bad']), [...dlAudios, { id: '--bad', language: 'en', codec: 'AAC', channels: 2 }], { bulk: false, useIds: true })).toEqual({ '--a-lang': 'en', '--acodec': 'EC3,AAC' });
     expect(runAudio(new Set(['a-en-hi', 'a-ph']), [...dlAudios, { id: 'a-ph', id_placeholder: true, language: 'en', codec: 'AAC', channels: 2 }], { bulk: false, useIds: true })).toEqual({ '--a-lang': 'en', '--acodec': 'EC3,AAC' });
+  });
+});
+
+describe('trackOptions buildTrackOptions', () => {
+  const emptySel: TrackSelection = { video: null, audio: new Set(), subtitles: new Set(), chapters: false };
+
+  it('handles null and undefined track data and re-exports identically from seriesHelpers', () => {
+    const sel: SeriesTrackSelection = emptySel;
+    expect(buildTrackOptions(sel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
+    expect(buildTrackOptions(sel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
+    expect(seriesBuildTrackOptions).toBe(buildTrackOptions);
+  });
+
+  it('builds subtitle IDs, forced-only, mixed forced, SDH/CC modes, and chapter flags', () => {
+    const data: SeriesSeasonTrackData = {
+      video: [{ id: 'v1', height: 1080, codec: 'HEVC', range: 'SDR' }],
+      audio: [{ id: 'a1', language: 'en', codec: 'EC3', channels: '5.1' }],
+      subtitles: [
+        { id: 's-en-plain', language: 'en', forced: false, sdh: false, cc: false },
+        { id: 's-en-sdh', language: 'en', forced: false, sdh: true, cc: false },
+        { id: 's-en-cc', language: 'en', forced: false, sdh: false, cc: true },
+        { id: 's-en-forced', language: 'en', forced: true, sdh: false, cc: false },
+        { id: 's-fr-forced', language: 'fr', forced: true, sdh: false, cc: false },
+        { id: 's-ja-plain', language: 'ja', forced: false, sdh: false, cc: false },
+        { id: 's-nolang-forced', forced: true },
+      ],
+      chapters: [{ timestamp: '00:00:00.000', name: 'Intro' }],
+    };
+
+    const pick = (subtitles: string[], chapters = true, flags = { bulk: true }): Record<string, unknown> =>
+      buildTrackOptions({ video: 'v1', audio: new Set(['a1']), subtitles: new Set(subtitles), chapters }, data, flags);
+
+    expect(pick(['s-en-plain', 's-en-forced'], true, { bulk: false })).toEqual({
+      '--quality': '1080', '--vcodec': 'HEVC', '--range': 'SDR', '--video-ids': 'v1',
+      '--audio-ids': 'a1', '--subtitle-ids': 's-en-plain,s-en-forced',
+    });
+    expect(pick([], false)).toMatchObject({ '--no-subs': true, '--no-chapters': true });
+    expect(pick(['s-en-forced', 's-fr-forced'])).toMatchObject({ '--forced-subs-only': true, '--forced-s-lang': 'en,fr' });
+    expect(pick(['s-nolang-forced'])['--forced-subs-only']).toBe(true);
+    expect(pick(['s-nolang-forced'])['--forced-s-lang']).toBeUndefined();
+
+    const sameForced = pick(['s-en-plain', 's-en-forced']);
+    expect(sameForced).toMatchObject({ '--s-lang': 'en', '--forced-subs': true, '--sdh-mode': 'off' });
+    expect(sameForced['--forced-s-lang']).toBeUndefined();
+
+    expect(pick(['s-en-sdh', 's-fr-forced'])).toMatchObject({
+      '--s-lang': 'en', '--forced-subs': true, '--forced-s-lang': 'fr', '--sdh-mode': 'instead',
+    });
+    expect(pick(['s-en-cc'])).toMatchObject({ '--s-lang': 'en', '--sdh-mode': 'instead' });
+    expect(pick(['s-en-plain', 's-en-sdh'])).toMatchObject({ '--s-lang': 'en', '--sdh-mode': 'in_addition' });
+    expect(pick(['s-ja-plain'])['--sdh-mode']).toBeUndefined();
+    expect(pick(['s-ja-plain'], false)['--no-chapters']).toBe(true);
+    expect(pick(['s-ja-plain'], true)['--no-chapters']).toBeUndefined();
+  });
+
+  it('falls back from subtitle IDs on placeholder or unsafe IDs and accepts Downloads SeasonTrackData', () => {
+    const dlData: DlSeasonTrackData = {
+      video: [{ id: 'v1', height: null, eq_height: 1080, codec: null, range: 'SDR', bitrate: null }],
+      audio: [{ id: 'a1', language: 'en', codec: null, channels: 2 }],
+      subtitles: [
+        { id: 's-ph', id_placeholder: true, language: 'en', forced: false, sdh: false, cc: false },
+        { id: '--bad', language: 'fr', forced: true, sdh: false, cc: false },
+      ],
+      chapters: [],
+      defaults: null,
+    };
+    expect(
+      buildTrackOptions({ video: 'v1', audio: new Set(['a1']), subtitles: new Set(['s-ph', '--bad']), chapters: false }, dlData, { bulk: false }),
+    ).toEqual({
+      '--quality': '1080',
+      '--range': 'SDR',
+      '--video-ids': 'v1',
+      '--audio-ids': 'a1',
+      '--s-lang': 'en',
+      '--forced-subs': true,
+      '--forced-s-lang': 'fr',
+    });
   });
 });
