@@ -50,6 +50,7 @@ from downstream.downloader.core.temp import low_free_space
 from downstream.downloader.core.tracks.segment_store import SegmentStore
 from downstream.downloader.core.utilities import language_name, log_event
 from downstream.downloader.core.utils import run_proxy
+from downstream.downloader.core.utils.redact import redact_all
 from downstream.downloader.core.utils.subprocess import run_tool
 
 DRM_PREFERENCE_TYPES: dict[str, type[Widevine] | type[PlayReady]] = {
@@ -269,23 +270,59 @@ def has_mp4_only_audio_entry(path: Path) -> bool:
     return False
 
 
-def moof_still_encrypted(moof: bytes) -> bool:
+def _iter_validated_boxes(
+    data: bytes, start: int, end: int
+) -> tuple[list[tuple[bytes, int, int]], tuple[str, int, str] | None]:
+    boxes: list[tuple[bytes, int, int]] = []
+    offset = start
+    while offset + 8 <= end:
+        size, box_type, header = int.from_bytes(data[offset : offset + 4], "big"), data[offset + 4 : offset + 8], 8
+        if size == 1:
+            if offset + 16 > end:
+                return boxes, ("truncated largesize nested box header", offset, "truncated_header")
+            size, header = int.from_bytes(data[offset + 8 : offset + 16], "big"), 16
+        elif size == 0:
+            size = end - offset
+        if box_type == b"uuid":
+            header += 16
+        if size < header or offset + size > end:
+            return boxes, ("malformed nested box size", offset, "malformed_box")
+        boxes.append((box_type, offset + header, offset + size))
+        offset += size
+    return (boxes, ("truncated trailing nested box", offset, "truncated_header")) if offset < end else (boxes, None)
+
+
+def _inspect_moof(moof: bytes) -> tuple[bool, tuple[str, int, str] | None]:
     # senc only: a decrypter detaches just the atom it consumed, so a PIFF uuid can
     # outlive a good decrypt. ISM arrives as senc via piff_senc_to_cenc.
     # structural walk: a 4CC byte scan collides with trun payload
-    from downstream.downloader.core.manifests.ism_init import iter_boxes
-
-    body = 16 if int.from_bytes(moof[:4], "big") == 1 else 8
-    for box_type, _, traf_body, traf_end in iter_boxes(moof, body, len(moof)):
+    body = 16 if len(moof) >= 4 and int.from_bytes(moof[:4], "big") == 1 else 8
+    if len(moof) < body:
+        return False, ("truncated moof box header", 0, "truncated_header")
+    encrypted = False
+    children, first_error = _iter_validated_boxes(moof, body, len(moof))
+    for box_type, traf_body, traf_end in children:
         if box_type != b"traf":
             continue
-        for child, _usertype, child_body, child_end in iter_boxes(moof, traf_body, traf_end):
-            if child == b"senc" and senc_protects_samples(moof, child_body, child_end):
-                return True
-    return False
+        traf_children, traf_error = _iter_validated_boxes(moof, traf_body, traf_end)
+        first_error = first_error or traf_error
+        if any(c == b"senc" and senc_protects_samples(moof, b, e) for c, b, e in traf_children):
+            encrypted = True
+    return encrypted, first_error
 
 
-def assert_fragments_decrypted(path: Path) -> None:
+def moof_still_encrypted(moof: bytes) -> bool:
+    return _inspect_moof(moof)[0]
+
+
+class DecryptionCheck(Enum):
+    """Result of checking decrypted MP4 fragments for surviving ``senc`` boxes."""
+
+    CLEAN = "clean"
+    UNPARSEABLE = "unparseable"
+
+
+def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
     """Raise if any fragment survived decryption still carrying a sample-encryption box.
 
     mp4decrypt strips senc from every fragment it processes and leaves it on the ones it
@@ -302,50 +339,78 @@ def assert_fragments_decrypted(path: Path) -> None:
     only as good as the decrypter's own behaviour. shaka-packager (the default
     `decryption` backend) remuxes into a single fragment and drops senc whether or not it
     decrypted, so this cannot fire on shaka output. The walk does not use a buffer and reads
-    only box headers. It seeks over mdat and never reads it. A malformed box size aborts the
-    walk with a warning and returns normally, so a file this function cannot parse is
-    never escalated into a raise. The logged warning is the only signal of that. A caller
-    sees the same silent return it gets from a verified clean file.
+    only box headers. It seeks over mdat and never reads it. A malformed box or read error
+    fails open with a ``decrypt_fragments_unparseable`` warning and ``DecryptionCheck.UNPARSEABLE``.
     """
     surviving = 0
     total = 0
     first_offset = None
+    unparseable = False
+
+    def fail_open(detail: str, **fields: Any) -> None:
+        nonlocal unparseable
+        if unparseable:
+            return
+        safe_name = redact_all(path.name) or "unknown"
+        safe_message = redact_all(detail) or "fragment decryption check could not parse file"
+        logging.getLogger("track").warning(f"{safe_name}: {safe_message}")
+        log_event("decrypt_fragments_unparseable", level="WARNING", message=safe_message, file=safe_name, **fields)
+        unparseable = True
+
+    def fail_open_box(kind: str, offset: int, reason: str) -> None:
+        msg = f"{kind} at offset {offset}; cannot verify the remaining fragments were decrypted."
+        fail_open(msg, reason=reason, offset=offset)
+
     try:
         file_size = path.stat().st_size
         with path.open("rb", buffering=0) as f:
+            if file_size == 0:
+                fail_open_box("empty file", 0, "empty_file")
             start = 0
             while start + 8 <= file_size:
                 f.seek(start)
                 header = f.read(8)
                 if len(header) < 8:
+                    fail_open_box("truncated box header", start, "truncated_header")
                     break
                 size = int.from_bytes(header[:4], "big")
                 box_header = 8
                 if size == 1:
                     large = f.read(8)
                     if len(large) < 8:
+                        fail_open_box("truncated largesize box header", start, "truncated_header")
                         break
                     size = int.from_bytes(large, "big")
                     box_header = 16
                 elif size == 0:
                     size = file_size - start
+                if header[4:8] == b"uuid":
+                    box_header += 16
                 if size < box_header or start + size > file_size:
-                    logging.getLogger("track").warning(
-                        f"{path.name}: malformed box size at offset {start}; cannot verify the "
-                        "remaining fragments were decrypted."
-                    )
+                    fail_open_box("malformed box size", start, "malformed_box")
                     break
                 if header[4:8] == b"moof":
                     total += 1
                     f.seek(start)
-                    if moof_still_encrypted(f.read(size)):
+                    moof_data = f.read(size)
+                    if len(moof_data) < size:
+                        fail_open_box("truncated moof box", start, "truncated_box")
+                        break
+                    encrypted, nested_err = _inspect_moof(moof_data)
+                    if nested_err is not None:
+                        fail_open_box(nested_err[0], start + nested_err[1], nested_err[2])
+                    if encrypted:
                         surviving += 1
                         if first_offset is None:
                             first_offset = start
                 start += size
+            if not unparseable and start < file_size:
+                fail_open_box("truncated trailing box", start, "truncated_header")
     except Exception as e:
-        logging.getLogger("track").warning(f"{path.name}: fragment decryption check did not complete ({e}).")
-        return
+        detail = redact_all(str(e)) or type(e).__name__
+        fail_open(
+            f"fragment decryption check did not complete ({detail}).", reason="read_error", error_type=type(e).__name__
+        )
     if surviving:
         log_event(
             "decrypt_fragments_still_encrypted",
@@ -359,6 +424,7 @@ def assert_fragments_decrypted(path: Path) -> None:
         raise ValueError(
             f"{path.name}: {surviving}/{total} fragment(s) still encrypted after decryption, first at byte {first_offset}"
         )
+    return DecryptionCheck.UNPARSEABLE if unparseable else DecryptionCheck.CLEAN
 
 
 SAMPLE_PROBE_BYTES = 64 * 1024
@@ -1136,12 +1202,10 @@ class Track:
 
         content_length = maximum_size
 
-        if byte_range:
-            if not isinstance(byte_range, str):
-                raise TypeError(f"Expected byte_range to be a str, not {byte_range!r}")
-            if not re.match(r"^\d+-\d+$", byte_range):
+        if byte_range is not None:
+            if not re.fullmatch(r"[0-9]+-[0-9]+", byte_range):
                 raise ValueError(f"The value of byte_range is unrecognized: '{byte_range}'")
-            start, end = byte_range.split("-")
+            start, end = map(int, byte_range.split("-"))
             if start > end:
                 raise ValueError(f"The start range cannot be greater than the end range: {start}>{end}")
         else:
@@ -1273,4 +1337,4 @@ class Track:
         return bsf_applied
 
 
-__all__ = ("Track", "DownloadContext")
+__all__ = ("Track", "DownloadContext", "DecryptionCheck", "assert_fragments_decrypted")
