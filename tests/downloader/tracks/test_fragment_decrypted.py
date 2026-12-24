@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 
 from downstream.downloader.core.manifests.ism_init import PIFF_SENC_UUID
-from downstream.downloader.core.tracks import track as track_module
 from downstream.downloader.core.tracks.track import DecryptionCheck, assert_fragments_decrypted
 from downstream.downloader.core.utilities import close_debug_logger, init_debug_logger
 
@@ -31,8 +30,9 @@ def debug_log(tmp_path: Path):
     close_debug_logger()
 
 
-def read_log_entries(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+def log_events(path: Path, op: str | None = None) -> list[dict[str, Any]]:
+    entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return entries if op is None else [e for e in entries if e.get("operation") == op]
 
 
 def box(fmt: bytes, payload: bytes = b"") -> bytes:
@@ -137,13 +137,10 @@ def test_undersized_largesize_box_does_not_desync_walk(
     runt = struct.pack(">I", 1) + b"free" + struct.pack(">Q", 12)
     f = write(tmp_path, "runt.mp4", FTYP, MOOV, runt, moof(senc()), MDAT, moof(senc()), MDAT)
     with caplog.at_level("WARNING"):
-        result = assert_fragments_decrypted(f)
-    assert result is DecryptionCheck.UNPARSEABLE
+        assert assert_fragments_decrypted(f) is DecryptionCheck.UNPARSEABLE
     assert "malformed box size" in caplog.text
-    events = [e for e in read_log_entries(debug_log) if e.get("operation") == "decrypt_fragments_unparseable"]
-    assert len(events) == 1
-    assert events[0]["level"] == "WARNING"
-    assert events[0]["file"] == "runt.mp4"
+    events = log_events(debug_log, "decrypt_fragments_unparseable")
+    assert [(e["level"], e["file"]) for e in events] == [("WARNING", "runt.mp4")]
 
 
 def test_largesize_and_zero_size_boxes_walked(tmp_path: Path) -> None:
@@ -162,78 +159,90 @@ def test_malformed_box_size_warns_and_does_not_raise(
     overrun = struct.pack(">I", 1 << 30) + b"free" + b"\x00" * 8
     f = write(tmp_path, "overrun.mp4", FTYP, MOOV, overrun, moof(senc()), MDAT)
     with caplog.at_level("WARNING"):
-        result = assert_fragments_decrypted(f)
-    assert result is DecryptionCheck.UNPARSEABLE
+        assert assert_fragments_decrypted(f) is DecryptionCheck.UNPARSEABLE
     assert "malformed box size" in caplog.text
-    events = [e for e in read_log_entries(debug_log) if e.get("operation") == "decrypt_fragments_unparseable"]
-    assert len(events) == 1
-    assert events[0]["level"] == "WARNING"
-    assert events[0]["file"] == "overrun.mp4"
-    assert events[0]["reason"] == "malformed_box"
+    events = log_events(debug_log, "decrypt_fragments_unparseable")
+    assert [(e["level"], e["file"], e["reason"]) for e in events] == [("WARNING", "overrun.mp4", "malformed_box")]
 
 
-def test_surviving_senc_before_malformed_box_still_raises(tmp_path: Path, debug_log: Path) -> None:
-    overrun = struct.pack(">I", 1 << 30) + b"free" + b"\x00" * 8
-    f = write(tmp_path, "mixed.mp4", FTYP, MOOV, moof(senc()), MDAT, overrun)
-    with pytest.raises(ValueError, match=r"1/1 fragment"):
-        assert_fragments_decrypted(f)
-    ops = [e.get("operation") for e in read_log_entries(debug_log)]
-    assert "decrypt_fragments_unparseable" in ops
-    assert "decrypt_fragments_still_encrypted" in ops
+def raw_box(size: int, fmt: bytes, tail: bytes = b"") -> bytes:
+    return struct.pack(">I", size) + fmt + tail
 
 
-def test_truncated_box_header_returns_unparseable_and_logs_event(tmp_path: Path, debug_log: Path) -> None:
-    truncated_large = struct.pack(">I", 1) + b"free" + b"\x00\x00"
-    f = write(tmp_path, "trunc_large.mp4", FTYP, MOOV, truncated_large)
-    assert assert_fragments_decrypted(f) is DecryptionCheck.UNPARSEABLE
-    short_tail = write(tmp_path, "short_tail.mp4", FTYP, MOOV, b"\x00\x00\x00")
-    assert assert_fragments_decrypted(short_tail) is DecryptionCheck.UNPARSEABLE
-    events = [e for e in read_log_entries(debug_log) if e.get("operation") == "decrypt_fragments_unparseable"]
-    assert len(events) == 2
-    assert all(e["level"] == "WARNING" for e in events)
+def wrap_moof(body: bytes) -> tuple[bytes, ...]:
+    return (FTYP, MOOV, box(b"moof", body), MDAT)
 
 
-def test_missing_or_bogus_file_returns_unparseable_and_logs_event(tmp_path: Path, debug_log: Path) -> None:
-    assert assert_fragments_decrypted(tmp_path / "nope.mp4") is DecryptionCheck.UNPARSEABLE
-    assert assert_fragments_decrypted(write(tmp_path, "bogus.bin", b"\x00\x01\x02\x03not-an-mp4")) is (
-        DecryptionCheck.UNPARSEABLE
-    )
-    truncated = write(tmp_path, "cut.mp4", FTYP, MOOV, moof(senc())[:20])
-    assert assert_fragments_decrypted(truncated) is DecryptionCheck.UNPARSEABLE
+@pytest.mark.parametrize(
+    ("name", "payload", "reason"),
+    [
+        ("nope.mp4", None, "read_error"),
+        ("empty.mp4", (b"",), "empty_file"),
+        ("trunc_large.mp4", (FTYP, MOOV, raw_box(1, b"free", b"\x00\x00")), "truncated_header"),
+        ("short_tail.mp4", (FTYP, MOOV, b"\x00\x00\x00"), "truncated_header"),
+        ("bogus.bin", (b"\x00\x01\x02\x03not-an-mp4",), "malformed_box"),
+        ("cut.mp4", (FTYP, MOOV, moof(senc())[:20]), "malformed_box"),
+        ("corrupt_moof.mp4", wrap_moof(raw_box(4, b"free", box(b"traf", senc()))), "malformed_box"),
+        ("overrun_moof.mp4", wrap_moof(raw_box(1 << 20, b"free", box(b"traf", senc()))), "malformed_box"),
+        ("trunc_moof.mp4", wrap_moof(box(b"mfhd", b"\x00" * 8) + b"\x00\x00\x00\x00"), "truncated_header"),
+        ("trunc_large_moof.mp4", wrap_moof(raw_box(1, b"free", b"\x00\x00")), "truncated_header"),
+        ("runt_large_moof.mp4", wrap_moof(raw_box(1, b"free", struct.pack(">Q", 12))), "malformed_box"),
+        ("corrupt_traf.mp4", wrap_moof(box(b"traf", raw_box(4, b"free", senc()))), "malformed_box"),
+        ("overrun_traf.mp4", wrap_moof(box(b"traf", raw_box(1 << 20, b"free", senc()))), "malformed_box"),
+        (
+            "trunc_traf.mp4",
+            wrap_moof(box(b"traf", box(b"tfhd", b"\x00" * 8) + b"\x00\x00\x00\x00")),
+            "truncated_header",
+        ),
+        ("trunc_large_traf.mp4", wrap_moof(box(b"traf", raw_box(1, b"free", b"\x00\x00"))), "truncated_header"),
+    ],
+)
+def test_unparseable_files_return_unparseable_and_log_event(
+    tmp_path: Path, debug_log: Path, name: str, payload: tuple[bytes, ...] | None, reason: str
+) -> None:
+    path = tmp_path / name if payload is None else write(tmp_path, name, *payload)
+    assert assert_fragments_decrypted(path) is DecryptionCheck.UNPARSEABLE
+    events = log_events(debug_log, "decrypt_fragments_unparseable")
+    assert [(e["level"], e["file"], e["reason"]) for e in events] == [("WARNING", name, reason)]
 
-    events = [e for e in read_log_entries(debug_log) if e.get("operation") == "decrypt_fragments_unparseable"]
-    assert len(events) == 3
-    assert [e["file"] for e in events] == ["nope.mp4", "bogus.bin", "cut.mp4"]
-    assert all(e["level"] == "WARNING" for e in events)
+
+@pytest.mark.parametrize(
+    ("name", "tail"),
+    [
+        ("senc_before_overrun", (moof(senc()), MDAT, raw_box(1 << 30, b"free", b"\x00" * 8))),
+        ("senc_then_bad_child", (box(b"moof", box(b"traf", senc() + raw_box(4, b"free"))),)),
+        ("bad_traf_then_senc_traf", (box(b"moof", box(b"traf", b"\x00\x00\x00\x00") + box(b"traf", senc())),)),
+        ("bad_moof_then_senc_moof", (box(b"moof", b"\x00\x00\x00\x00"), MDAT, moof(senc()), MDAT)),
+    ],
+)
+def test_surviving_senc_with_malformed_box_still_raises(
+    tmp_path: Path, debug_log: Path, name: str, tail: tuple[bytes, ...]
+) -> None:
+    with pytest.raises(ValueError, match=r"1/\d+ fragment"):
+        assert_fragments_decrypted(write(tmp_path, f"{name}.mp4", FTYP, MOOV, *tail))
+    ops = {e.get("operation") for e in log_events(debug_log)}
+    assert {"decrypt_fragments_unparseable", "decrypt_fragments_still_encrypted"} <= ops
 
 
 def test_read_error_redacts_secrets_in_warning_and_log_event(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, debug_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    f = write(tmp_path, "secret_read.mp4", FTYP, MOOV)
-    captured: list[tuple[str, dict[str, Any]]] = []
-    monkeypatch.setattr(track_module, "log_event", lambda op, **kw: captured.append((op, kw)))
-    home_dir = str(Path.home())
+    f, home_dir = write(tmp_path, "secret_read.mp4", FTYP, MOOV), str(Path.home())
+    msg = (
+        f"failed reading {home_dir}/private/seg.mp4 "
+        "https://user:supersecret@cdn.example/seg.mp4?token=mysecret Authorization: Bearer topsecret999"
+    )
+    real_open = Path.open
 
     def fail_open(self: Path, *args: Any, **kwargs: Any) -> Any:
-        raise OSError(
-            f"failed reading {home_dir}/private/seg.mp4 "
-            "https://user:supersecret@cdn.example/seg.mp4?token=mysecret "
-            "Authorization: Bearer topsecret999"
-        )
+        if self == f:
+            raise OSError(msg)
+        return real_open(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", fail_open)
-
     with caplog.at_level("WARNING"):
-        result = assert_fragments_decrypted(f)
-
-    assert result is DecryptionCheck.UNPARSEABLE
-    assert len(captured) == 1
-    op, kwargs = captured[0]
-    assert op == "decrypt_fragments_unparseable"
-    assert kwargs["level"] == "WARNING"
-    assert kwargs["file"] == "secret_read.mp4"
-    assert kwargs["reason"] == "read_error"
-    combined = f"{caplog.text}\n{kwargs}"
-    for secret in ("supersecret", "mysecret", "topsecret999", home_dir):
-        assert secret not in combined
+        assert assert_fragments_decrypted(f) is DecryptionCheck.UNPARSEABLE
+    events = log_events(debug_log, "decrypt_fragments_unparseable")
+    assert [(e["level"], e["file"], e["reason"]) for e in events] == [("WARNING", "secret_read.mp4", "read_error")]
+    combined = f"{caplog.text}\n{events[0]}"
+    assert all(secret not in combined for secret in ("supersecret", "mysecret", "topsecret999", home_dir))

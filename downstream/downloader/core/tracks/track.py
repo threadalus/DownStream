@@ -270,20 +270,51 @@ def has_mp4_only_audio_entry(path: Path) -> bool:
     return False
 
 
-def moof_still_encrypted(moof: bytes) -> bool:
+def _iter_validated_boxes(
+    data: bytes, start: int, end: int
+) -> tuple[list[tuple[bytes, int, int]], tuple[str, int, str] | None]:
+    boxes: list[tuple[bytes, int, int]] = []
+    offset = start
+    while offset + 8 <= end:
+        size, box_type, header = int.from_bytes(data[offset : offset + 4], "big"), data[offset + 4 : offset + 8], 8
+        if size == 1:
+            if offset + 16 > end:
+                return boxes, ("truncated largesize nested box header", offset, "truncated_header")
+            size, header = int.from_bytes(data[offset + 8 : offset + 16], "big"), 16
+        elif size == 0:
+            size = end - offset
+        if size < header or offset + size > end:
+            return boxes, ("malformed nested box size", offset, "malformed_box")
+        if box_type == b"uuid":
+            if offset + header + 16 > offset + size:
+                return boxes, ("truncated nested uuid box", offset, "malformed_box")
+            header += 16
+        boxes.append((box_type, offset + header, offset + size))
+        offset += size
+    return (boxes, ("truncated trailing nested box", offset, "truncated_header")) if offset < end else (boxes, None)
+
+
+def _inspect_moof(moof: bytes) -> tuple[bool, tuple[str, int, str] | None]:
     # senc only: a decrypter detaches just the atom it consumed, so a PIFF uuid can
     # outlive a good decrypt. ISM arrives as senc via piff_senc_to_cenc.
     # structural walk: a 4CC byte scan collides with trun payload
-    from downstream.downloader.core.manifests.ism_init import iter_boxes
-
-    body = 16 if int.from_bytes(moof[:4], "big") == 1 else 8
-    for box_type, _, traf_body, traf_end in iter_boxes(moof, body, len(moof)):
+    body = 16 if len(moof) >= 4 and int.from_bytes(moof[:4], "big") == 1 else 8
+    if len(moof) < body:
+        return False, ("truncated moof box header", 0, "truncated_header")
+    encrypted = False
+    children, first_error = _iter_validated_boxes(moof, body, len(moof))
+    for box_type, traf_body, traf_end in children:
         if box_type != b"traf":
             continue
-        for child, _usertype, child_body, child_end in iter_boxes(moof, traf_body, traf_end):
-            if child == b"senc" and senc_protects_samples(moof, child_body, child_end):
-                return True
-    return False
+        traf_children, traf_error = _iter_validated_boxes(moof, traf_body, traf_end)
+        first_error = first_error or traf_error
+        if any(c == b"senc" and senc_protects_samples(moof, b, e) for c, b, e in traf_children):
+            encrypted = True
+    return encrypted, first_error
+
+
+def moof_still_encrypted(moof: bytes) -> bool:
+    return _inspect_moof(moof)[0]
 
 
 class DecryptionCheck(Enum):
@@ -291,19 +322,6 @@ class DecryptionCheck(Enum):
 
     CLEAN = "clean"
     UNPARSEABLE = "unparseable"
-
-
-def _warn_unparseable_fragments(path: Path, message: str, **fields: Any) -> None:
-    safe_name = redact_all(path.name) or "unknown"
-    safe_message = redact_all(message) or "fragment decryption check could not parse file"
-    logging.getLogger("track").warning(f"{safe_name}: {safe_message}")
-    log_event(
-        "decrypt_fragments_unparseable",
-        level="WARNING",
-        message=safe_message,
-        file=safe_name,
-        **fields,
-    )
 
 
 def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
@@ -324,9 +342,7 @@ def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
     `decryption` backend) remuxes into a single fragment and drops senc whether or not it
     decrypted, so this cannot fire on shaka output. The walk does not use a buffer and reads
     only box headers. It seeks over mdat and never reads it. A malformed box or read error
-    fails open without raising, emits a structured ``decrypt_fragments_unparseable`` warning,
-    and returns ``DecryptionCheck.UNPARSEABLE`` so callers can distinguish an unverified file
-    from ``DecryptionCheck.CLEAN``.
+    fails open with a ``decrypt_fragments_unparseable`` warning and ``DecryptionCheck.UNPARSEABLE``.
     """
     surviving = 0
     total = 0
@@ -335,19 +351,23 @@ def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
 
     def fail_open(detail: str, **fields: Any) -> None:
         nonlocal unparseable
-        _warn_unparseable_fragments(path, detail, **fields)
+        if unparseable:
+            return
+        safe_name = redact_all(path.name) or "unknown"
+        safe_message = redact_all(detail) or "fragment decryption check could not parse file"
+        logging.getLogger("track").warning(f"{safe_name}: {safe_message}")
+        log_event("decrypt_fragments_unparseable", level="WARNING", message=safe_message, file=safe_name, **fields)
         unparseable = True
 
     def fail_open_box(kind: str, offset: int, reason: str) -> None:
-        fail_open(
-            f"{kind} at offset {offset}; cannot verify the remaining fragments were decrypted.",
-            reason=reason,
-            offset=offset,
-        )
+        msg = f"{kind} at offset {offset}; cannot verify the remaining fragments were decrypted."
+        fail_open(msg, reason=reason, offset=offset)
 
     try:
         file_size = path.stat().st_size
         with path.open("rb", buffering=0) as f:
+            if file_size == 0:
+                fail_open_box("empty file", 0, "empty_file")
             start = 0
             while start + 8 <= file_size:
                 f.seek(start)
@@ -376,7 +396,10 @@ def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
                     if len(moof_data) < size:
                         fail_open_box("truncated moof box", start, "truncated_box")
                         break
-                    if moof_still_encrypted(moof_data):
+                    encrypted, nested_err = _inspect_moof(moof_data)
+                    if nested_err is not None:
+                        fail_open_box(nested_err[0], start + nested_err[1], nested_err[2])
+                    if encrypted:
                         surviving += 1
                         if first_offset is None:
                             first_offset = start
@@ -386,9 +409,7 @@ def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
     except Exception as e:
         detail = redact_all(str(e)) or type(e).__name__
         fail_open(
-            f"fragment decryption check did not complete ({detail}).",
-            reason="read_error",
-            error_type=type(e).__name__,
+            f"fragment decryption check did not complete ({detail}).", reason="read_error", error_type=type(e).__name__
         )
     if surviving:
         log_event(
