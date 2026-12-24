@@ -1,3 +1,4 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
@@ -17,6 +18,7 @@ import {
   useSession,
   type ThemePreference,
 } from '../../app/index';
+import { serviceStatusQueryOptions, sessionQueryOptions, uiConfigQueryOptions } from '../../query/index';
 import {
   FailedScreen,
   Field,
@@ -60,9 +62,11 @@ import {
   PART_FIELDS,
   TESTED_FIELDS,
   TEST_URLS,
+  asSettingsUiConfig,
   computeWorkerRoutes,
   normField,
   prioOf,
+  toSettingsHealth,
   toStr,
   type LibrarySpec,
   type PendingSettingsSave,
@@ -70,7 +74,6 @@ import {
   type RechecksMap,
   type SettingsConfig,
   type SettingsDraft,
-  type SettingsHealth,
   type SettingsPart,
   type SettingsSaveResult,
   type SettingsScreenProps,
@@ -80,6 +83,7 @@ import {
 } from './types';
 
 const RECHECKS_URL = '/api/availability/rechecks';
+const RECHECKS_KEY = ['availability', 'rechecks'] as const;
 
 type FormFieldMap = Record<string, string | boolean | string[]>;
 type TestedService = 'sonarr' | 'radarr' | 'downloader';
@@ -340,7 +344,7 @@ function deriveServices(
     return tags;
   });
   const known = [
-    ...(saved.services ?? []),
+    ...saved.services,
     ...Object.keys(cfg.service_defaults ?? {}),
     ...fromSeries,
     ...(cfg.settings.service_priority ?? []),
@@ -415,7 +419,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     initialBoot.warm
       ? deriveServices(
           initialBoot.warm.saved,
-          initialBoot.warm.saved.service_names ?? {},
+          initialBoot.warm.saved.service_names,
         )
       : [],
   );
@@ -436,7 +440,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
     const svcs = deriveServices(
       initialBoot.warm.saved,
-      initialBoot.warm.saved.service_names ?? {},
+      initialBoot.warm.saved.service_names,
     );
     return readRoutesFromConfig(initialBoot.warm.saved.config, svcs);
   });
@@ -493,13 +497,42 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   const inFlightSaveRef = useRef<PendingSettingsSave | null>(null);
   const loadSeqRef = useRef(0);
-  const recheckRevRef = useRef(0);
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rechecksSeededRef = useRef(false);
+  const pendingLoadRef = useRef<{ warm: SettingsWarmCache | null } | null>({ warm: initialBoot.warm });
   const testSeqRef = useRef<Record<TestedService, number>>({
     sonarr: 0,
     radarr: 0,
     downloader: 0,
   });
+
+  const uiConfigQuery = useQuery({ ...uiConfigQueryOptions(runtime.http), refetchOnMount: 'always' });
+  const sessionQuery = useQuery({ ...sessionQueryOptions(runtime.http), enabled: needsSession, refetchOnMount: 'always' });
+  const statusQuery = useQuery({ ...serviceStatusQueryOptions(runtime.http, 'default'), enabled: needsHealth, refetchOnMount: 'always' });
+  const rechecksQuery = useQuery({
+    queryKey: RECHECKS_KEY,
+    queryFn: async ({ signal }): Promise<RechecksMap> => {
+      const seeded = rechecksSeededRef.current;
+      const latest = await runtime.http.request<RechecksMap>(seeded ? RECHECKS_URL : `${RECHECKS_URL}?services=1`, { signal });
+      rechecksSeededRef.current = true;
+      const prev = seeded ? runtime.queryClient.getQueryData<RechecksMap>(RECHECKS_KEY) : undefined;
+      if (!prev) return latest;
+      const merged: RechecksMap = { ...prev };
+      for (const [id, entry] of Object.entries(latest)) merged[id] = { ...(prev[id] ?? {}), ...entry };
+      return merged;
+    },
+    enabled: part === 'availability',
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchInterval: (q) => (q.state.data ? (Object.values(q.state.data).some((s) => Boolean(s.running)) ? 1000 : 15000) : false),
+  });
+  const { refetch: refetchConfig } = uiConfigQuery, { refetch: refetchSession } = sessionQuery;
+  const { refetch: refetchStatus } = statusQuery, { refetch: refetchRechecks } = rechecksQuery;
+  const { mutateAsync: mutateSaveDraft } = useMutation({ mutationFn: (v: { draft: SettingsDraft; extra?: Record<string, unknown>; onSend?: (base: SettingsConfig) => void }) => store.saveDraft(v.draft, v.extra, v.onSend) });
+  const { mutateAsync: mutateTestConn } = useMutation({ mutationFn: (v: { what: TestedService; payload: Record<string, string> }) => runtime.http.request<{ version?: string | null; services?: number }>(TEST_URLS[v.what], { method: 'POST', body: v.payload }) });
+  const deleteKeyMut = useMutation({ mutationFn: () => runtime.http.request('/api/api-key/delete', { method: 'POST', body: {} }) });
+  const signOutOthersMut = useMutation({ mutationFn: () => runtime.http.request('/api/logout-others', { method: 'POST', body: {} }) });
+  const newsSeenMut = useMutation({ mutationFn: (ids: string[]) => runtime.http.request('/api/news/seen', { method: 'POST', body: { ids } }) });
+  const forceRecheckMut = useMutation({ mutationFn: (v: { library: 'movies' | 'tv'; mode: 'full' | 'partial' }) => runtime.http.request<RecheckLibraryState>(RECHECKS_URL, { method: 'POST', body: v }) });
 
   useEffect(() => {
     configRef.current = config;
@@ -561,7 +594,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     (data: SettingsWarmCache, keptDraft: SettingsDraft | null, completed?: SettingsSaveResult | null) => {
       const retained = keptDraft && completed ? advanceDraft(keptDraft, completed) : keptDraft;
       const cfg = data.saved.config;
-      const names = data.saved.service_names ?? {};
+      const names = data.saved.service_names;
       const svcs = deriveServices(data.saved, names);
 
       setConfig(cfg);
@@ -653,117 +686,77 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [applyRefusals, part, store],
   );
 
-  // Recheck polling for Availability part
-  const scheduleRecheckPoll = useCallback(
-    (currentRechecks: RechecksMap) => {
-      const queueNext = (map: RechecksMap) => {
-        if (pollTimerRef.current !== null) {
-          globalThis.clearTimeout(pollTimerRef.current);
-          pollTimerRef.current = null;
-        }
-        if (partRef.current !== 'availability' || !mountedRef.current) {
-          return;
-        }
-        const anyRunning = Object.values(map).some((s) => Boolean(s.running));
-        const delay = anyRunning ? 1000 : 15000;
-        pollTimerRef.current = globalThis.setTimeout(() => {
-          const mine = ++recheckRevRef.current;
-          void runtime.http
-            .request<RechecksMap>(RECHECKS_URL)
-            .then((latest) => {
-              if (!mountedRef.current || mine !== recheckRevRef.current) {
-                return;
-              }
-              setPageError(null);
-              setRechecks((prev) => {
-                const merged: RechecksMap = { ...prev };
-                for (const [id, entry] of Object.entries(latest)) {
-                  merged[id] = { ...(prev[id] ?? {}), ...entry };
-                }
-                queueNext(merged);
-                return merged;
-              });
-            })
-            .catch((caught: unknown) => {
-              if (!mountedRef.current || mine !== recheckRevRef.current) {
-                return;
-              }
-              setPageError(caught instanceof Error ? caught.message : String(caught));
-              queueNext({});
-            });
-        }, delay);
-      };
-      queueNext(currentRechecks);
-    },
-    [runtime],
-  );
-
-  // Load settings data
+  // Load settings data via TanStack Query refetch
   const loadData = useCallback(
-    async (warm: SettingsWarmCache | null, keptOverride?: SettingsDraft | null) => {
+    async (cancelRefetch = true, keptOverride?: SettingsDraft | null) => {
       const mine = ++loadSeqRef.current;
+      if (part === 'availability') rechecksSeededRef.current = false;
+      pendingLoadRef.current = null;
       const completed = part ? store.completedSave(part) : null;
       try {
-        const [saved, me, statusHealth, runs] = await Promise.all([
-          runtime.http.request<SettingsUiConfigResponse>('/api/ui/config'),
-          needsSession
-            ? runtime.http.request<SessionPayload>('/api/session')
-            : Promise.resolve(null),
-          needsHealth
-            ? runtime.http.request<SettingsHealth>('/api/status')
-            : Promise.resolve(null),
-          part === 'availability'
-            ? runtime.http.request<RechecksMap>(`${RECHECKS_URL}?services=1`)
-            : Promise.resolve(null),
+        const [savedRes, meRes, statusRes, runsRes] = await Promise.all([
+          refetchConfig({ cancelRefetch, throwOnError: true }),
+          needsSession ? refetchSession({ cancelRefetch, throwOnError: true }) : Promise.resolve(null),
+          needsHealth ? refetchStatus({ cancelRefetch, throwOnError: true }) : Promise.resolve(null),
+          part === 'availability' ? refetchRechecks({ cancelRefetch, throwOnError: true }) : Promise.resolve(null),
         ]);
-        if (!mountedRef.current || mine !== loadSeqRef.current) {
-          return;
-        }
-        if (warm && warm !== store.getWarmCache()) {
+        if (!mountedRef.current || mine !== loadSeqRef.current || !savedRes.data) {
           return;
         }
         const prevCache = store.getWarmCache();
         const fresh: SettingsWarmCache = {
-          saved,
-          me: me ?? prevCache?.me ?? null,
-          health: statusHealth ?? prevCache?.health ?? null,
-          runs: runs ?? prevCache?.runs ?? null,
+          saved: asSettingsUiConfig(savedRes.data),
+          me: meRes?.data ?? prevCache?.me ?? null,
+          health: statusRes?.data ? toSettingsHealth(statusRes.data) : (prevCache?.health ?? null),
+          runs: runsRes?.data ?? prevCache?.runs ?? null,
         };
         store.setWarmCache(fresh);
-
-        const formFocused = Boolean(formRef.current?.contains(document.activeElement));
-        const isClean = !touchedRef.current && !formFocused;
-        const hasSaving = inFlightSaveRef.current !== null;
-        const hasPending = Boolean(store.getPending());
-
-        if (
-          !warm ||
-          (isClean &&
-            !hasSaving &&
-            !hasPending &&
-            JSON.stringify(warm) !== JSON.stringify(fresh))
-        ) {
-          present(fresh, keptOverride === undefined ? hubDraftRef.current : keptOverride, completed);
-        }
-        if (part === 'availability' && fresh.runs) {
-          scheduleRecheckPoll(fresh.runs);
-        }
+        present(fresh, keptOverride === undefined ? hubDraftRef.current : keptOverride, completed);
       } catch (caught: unknown) {
         if (!mountedRef.current || mine !== loadSeqRef.current) {
           return;
         }
         store.setWarmCache(null);
         const message = caught instanceof Error ? caught.message : String(caught);
-        if (warm) {
-          setPageError(message);
-        } else {
-          setLoading(false);
-          setLoadError(message);
-        }
+        setLoading(false);
+        setLoadError(message);
       }
     },
-    [needsHealth, needsSession, part, present, runtime, scheduleRecheckPoll, store],
+    [needsHealth, needsSession, part, present, refetchConfig, refetchRechecks, refetchSession, refetchStatus, store],
   );
+
+  const reqFetching = uiConfigQuery.isFetching || (needsSession && sessionQuery.isFetching)
+    || (needsHealth && statusQuery.isFetching) || (part === 'availability' && rechecksQuery.isFetching);
+  const reqError = uiConfigQuery.error ?? (needsSession ? sessionQuery.error : null)
+    ?? (needsHealth ? statusQuery.error : null) ?? (part === 'availability' ? rechecksQuery.error : null);
+
+  useEffect(() => {
+    const pending = pendingLoadRef.current;
+    if (!pending || reqFetching) return;
+    if (reqError) {
+      pendingLoadRef.current = null;
+      store.setWarmCache(null);
+      if (pending.warm) setPageError(reqError.message);
+      else { setLoading(false); setLoadError(reqError.message); }
+      return;
+    }
+    if (!uiConfigQuery.data || (needsSession && !sessionQuery.data) || (needsHealth && !statusQuery.data) || (part === 'availability' && !rechecksQuery.data)) return;
+    const { warm } = pending;
+    pendingLoadRef.current = null;
+    if (warm && warm !== store.getWarmCache()) return;
+    const prevCache = store.getWarmCache();
+    const fresh: SettingsWarmCache = {
+      saved: asSettingsUiConfig(uiConfigQuery.data),
+      me: (needsSession ? sessionQuery.data : null) ?? prevCache?.me ?? null,
+      health: (needsHealth && statusQuery.data ? toSettingsHealth(statusQuery.data) : null) ?? prevCache?.health ?? null,
+      runs: (part === 'availability' ? rechecksQuery.data : null) ?? prevCache?.runs ?? null,
+    };
+    store.setWarmCache(fresh);
+    const isClean = !touchedRef.current && !formRef.current?.contains(document.activeElement);
+    if (!warm || (isClean && inFlightSaveRef.current === null && !store.getPending() && JSON.stringify(warm) !== JSON.stringify(fresh))) {
+      present(fresh, hubDraftRef.current, part ? store.completedSave(part) : null);
+    }
+  }, [needsHealth, needsSession, part, present, rechecksQuery.data, reqError, reqFetching, sessionQuery.data, statusQuery.data, store, uiConfigQuery.data]);
 
   // Commit changes to server
   const commitSave = useCallback(
@@ -794,9 +787,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const draft = advanceDraft(edits, previous);
       const mineEra = store.getEra();
       let requestBase: SettingsConfig | undefined;
-      const result = store.saveDraft(draft, extra, (base) => {
-        requestBase = base;
-      });
+      const result = mutateSaveDraft({ draft, extra, onSend: (base) => { requestBase = base; } });
       const saving = { part: activePart, sent: draft, result };
       inFlightSaveRef.current = saving;
       let answer: SettingsSaveResult | undefined;
@@ -867,7 +858,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
       say('Saved');
     },
-    [store],
+    [mutateSaveDraft, store],
   );
 
   // Build current draft snapshot (matching settings.js read())
@@ -942,7 +933,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           setHubDraft(merged);
           hubDraftRef.current = merged;
           if (!activePart && currentConfig) {
-            void loadData(null, merged);
+            void loadData(true, merged);
           }
           return;
         }
@@ -1002,7 +993,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         hubDraftRef.current = null;
         setRestDraft(null);
         restDraftRef.current = null;
-        await loadData(null, null);
+        await loadData(false, null);
       },
     };
     store.setReader(myReader);
@@ -1011,11 +1002,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     const warm = initialWarmRef.current;
     if (warm) {
       present(warm, hubDraftRef.current);
-      if (part === 'availability' && warm.runs) {
-        scheduleRecheckPoll(warm.runs);
-      }
     }
-    void loadData(warm);
 
     return () => {
       if (store.getReader() === myReader) {
@@ -1028,12 +1015,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
       }
       mountedRef.current = false;
-      if (pollTimerRef.current !== null) {
-        globalThis.clearTimeout(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
     };
-  }, [applyRefusals, loadData, part, present, readCurrentDraft, scheduleRecheckPoll, store]);
+  }, [applyRefusals, loadData, part, present, readCurrentDraft, store]);
 
   // Derived edited state for current part
   const { fields: currentEdits, routes: currentRouted } = part && config
@@ -1098,13 +1081,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       }
       setTestStates((prev) => ({ ...prev, [what]: { status: 'testing' } }));
       try {
-        const answer = await runtime.http.request<{ version?: string | null; services?: number }>(
-          TEST_URLS[what],
-          {
-            method: 'POST',
-            body: payload,
-          },
-        );
+        const answer = await mutateTestConn({ what, payload });
         if (!mountedRef.current || seq !== testSeqRef.current[what]) {
           return;
         }
@@ -1140,7 +1117,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         say(msg);
       }
     },
-    [runtime, testStates],
+    [mutateTestConn, testStates],
   );
 
   // Form submit handler
@@ -1187,7 +1164,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         return;
       }
       const previous = store.completedSave();
-      const answer = await store.saveDraft({ ...changes, baseConfig: currentConfig, fieldErrors: [] });
+      const answer = await mutateSaveDraft({ draft: { ...changes, baseConfig: currentConfig, fieldErrors: [] } });
       if (!answer || !mountedRef.current) {
         return;
       }
@@ -1210,9 +1187,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setConfig(saved);
       configRef.current = saved;
       say(announcement);
-      await loadData(null, keep);
+      await loadData(true, keep);
     },
-    [loadData, readCurrentDraft, store],
+    [loadData, mutateSaveDraft, readCurrentDraft, store],
   );
 
   // Account renew session (preserving focus on active action button or heading)
@@ -1223,8 +1200,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         ? activeEl.dataset['act']
         : undefined;
     try {
-      const me = await runtime.http.request<SessionPayload>('/api/session');
-      if (!mountedRef.current) {
+      const me = (await refetchSession({ throwOnError: true })).data;
+      if (!mountedRef.current || !me) {
         return;
       }
       setPageError(null);
@@ -1249,7 +1226,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       }
       setPageError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [runtime, store]);
+  }, [refetchSession, store]);
 
   const handleDeleteApiKey = async () => {
     if (deletingKey) {
@@ -1261,7 +1238,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
     setDeletingKey(true);
     try {
-      await runtime.http.request('/api/api-key/delete', { method: 'POST', body: {} });
+      await deleteKeyMut.mutateAsync();
       say('API key deleted');
       await renewSession();
       headingRef.current?.focus();
@@ -1286,7 +1263,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
     setSigningOutOthers(true);
     try {
-      await runtime.http.request('/api/logout-others', { method: 'POST', body: {} });
+      await signOutOthersMut.mutateAsync();
       say('Other devices signed out');
     } catch (caught: unknown) {
       setPageError(caught instanceof Error ? caught.message : String(caught));
@@ -1324,15 +1301,13 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   const handleOpenWhatsNew = async () => {
     try {
-      const data = await runtime.http.request<ChangelogData>('/api/changelog');
+      const data = await runtime.queryClient.query({ queryKey: ['changelog'], queryFn: ({ signal }) => runtime.http.request<ChangelogData>('/api/changelog', { signal }), staleTime: 0 });
       if (!mountedRef.current) {
         return;
       }
       const firstVersion = data.releases?.[0]?.version;
       if (firstVersion) {
-        void runtime.http
-          .request('/api/news/seen', { method: 'POST', body: { ids: [firstVersion] } })
-          .catch(() => undefined);
+        newsSeenMut.mutate([firstVersion]);
       }
       setWhatsNewData(data);
     } catch (caught: unknown) {
@@ -1343,21 +1318,15 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   };
 
   const handleForceRecheck = async (libraryId: 'movies' | 'tv', mode: 'full' | 'partial') => {
-    if (pollTimerRef.current !== null) {
-      globalThis.clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    recheckRevRef.current += 1;
+    void runtime.queryClient.cancelQueries({ queryKey: RECHECKS_KEY, exact: true });
     setStartingRechecks((prev) => new Set([...prev, libraryId]));
     try {
-      const nextState = await runtime.http.request<RecheckLibraryState>(RECHECKS_URL, {
-        method: 'POST',
-        body: { library: libraryId, mode },
-      });
+      const nextState = await forceRecheckMut.mutateAsync({ library: libraryId, mode });
       if (!mountedRef.current) {
         return;
       }
       setPageError(null);
+      runtime.queryClient.setQueryData<RechecksMap>(RECHECKS_KEY, (prev) => ({ ...(prev ?? {}), [libraryId]: { ...(prev?.[libraryId] ?? {}), ...nextState } }));
       setRechecks((prev) => ({
         ...prev,
         [libraryId]: { ...(prev[libraryId] ?? {}), ...nextState },
@@ -1373,7 +1342,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           next.delete(libraryId);
           return next;
         });
-        scheduleRecheckPoll({ [libraryId]: { running: { mode, checked: 0, skipped: 0, failed: 0, total: 1 } } });
       }
     }
   };
@@ -1520,8 +1488,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     );
   };
 
+  const activeRechecks = part === 'availability' ? (rechecksQuery.data ?? rechecks) : rechecks;
+  const shownPageError = pageError ?? (part === 'availability' && !loading && rechecksQuery.error ? rechecksQuery.error.message : null);
+
   const renderLibrarySection = (lib: LibrarySpec) => {
-    const state = rechecks[lib.id];
+    const state = activeRechecks[lib.id];
     const eligible = state?.services ?? [];
     const selected = prioOf(formFields[lib.services]);
     const allTags = [...new Set([...eligible, ...selected])];
@@ -1691,7 +1662,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         onRetry={() => {
           setLoadError(null);
           setLoading(true);
-          void loadData(null);
+          void loadData(true);
         }}
       />
     );
@@ -1775,7 +1746,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     const workers = config.settings.workers ?? [];
     const hasWorkers =
       workers.length > 0 ||
-      Object.values(config.service_defaults ?? {}).some((entry) => Boolean(entry.worker));
+      Object.values(config.service_defaults ?? {}).some((entry) => Boolean(entry?.worker));
 
     const workerOptions = (current: string): Array<readonly [string, string]> => {
       const opts: Array<readonly [string, string]> = [
@@ -2557,10 +2528,10 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     <>
       {header}
       <p className="fnote bad" data-err="" role="alert">
-        {pageError ? (
+        {shownPageError ? (
           <>
             <Icon name="alert" />
-            {pageError}
+            {shownPageError}
           </>
         ) : null}
       </p>

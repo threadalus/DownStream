@@ -1,4 +1,5 @@
-import type { ConfigSnapshot, SessionPayload } from '../../api/index';
+import type { ConfigQualityLadder, ConfigServiceDefaultEntry, ConfigSettings, ConfigSnapshot, ConfigWorkerEntry, SessionPayload, UiConfigPayload } from '../../api/index';
+import type { ServiceStatusPayload } from '../../query/index';
 
 export type SettingsPart =
   | 'connections'
@@ -13,31 +14,11 @@ export interface SettingsScreenProps {
   part?: SettingsPart;
 }
 
-export interface WorkerEntry {
-  name: string;
-  url: string;
-  api_key?: string;
-  api_key_set?: boolean;
-  downloads?: string;
-  max_concurrent?: number;
-  enabled?: boolean;
-}
+export type WorkerEntry = ConfigWorkerEntry;
+export type ServiceDefaultEntry = ConfigServiceDefaultEntry;
+export type QualityLadderSummary = ConfigQualityLadder;
 
-export interface ServiceDefaultEntry {
-  worker?: string;
-  ladder?: string;
-  options?: Record<string, unknown>;
-  service_options?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-
-export interface QualityLadderSummary {
-  name: string;
-  profile?: unknown;
-  [key: string]: unknown;
-}
-
-export interface SettingsValues {
+export interface SettingsValues extends ConfigSettings {
   sonarr_url?: string;
   sonarr_api_key?: string;
   sonarr_api_key_set?: boolean;
@@ -66,7 +47,7 @@ export interface SettingsValues {
   movie_audio?: string;
   movie_subtitles?: string;
   quality_ladder?: string;
-  audio_accept?: string;
+  audio_accept?: string | boolean;
   service_priority?: string[];
   sync_every_hours?: number;
   auto_days?: number;
@@ -100,19 +81,10 @@ export interface SettingsValues {
 
 export interface SettingsConfig extends ConfigSnapshot {
   settings: SettingsValues;
-  defaults?: Record<string, unknown>;
-  service_defaults?: Record<string, ServiceDefaultEntry>;
-  series?: Record<string, Record<string, unknown> | undefined>;
-  quality_ladders?: QualityLadderSummary[];
 }
 
-export interface SettingsUiConfigResponse {
+export interface SettingsUiConfigResponse extends UiConfigPayload {
   config: SettingsConfig;
-  services?: string[];
-  service_names?: Record<string, string>;
-  dl_options?: unknown[];
-  backups?: { error?: string; [key: string]: unknown };
-  [key: string]: unknown;
 }
 
 export interface HealthItem {
@@ -127,6 +99,24 @@ export interface SettingsHealth {
   radarr?: HealthItem;
   downloader?: HealthItem;
   [key: string]: HealthItem | undefined;
+}
+
+export const asSettingsConfig = (config: ConfigSnapshot): SettingsConfig => ({ ...config, settings: config.settings ?? {} });
+export const asSettingsUiConfig = (payload: UiConfigPayload): SettingsUiConfigResponse => ({ ...payload, config: asSettingsConfig(payload.config) });
+
+export function toSettingsHealth(status: ServiceStatusPayload): SettingsHealth {
+  const out: SettingsHealth = {};
+  for (const key of ['sonarr', 'radarr', 'downloader'] as const) {
+    const raw = status[key];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const r = raw as Record<string, unknown>, item: HealthItem = {};
+    if (typeof r['ok'] === 'boolean') item.ok = r['ok'];
+    if (typeof r['version'] === 'string' || r['version'] === null) item.version = r['version'];
+    if (typeof r['services'] === 'number') item.services = r['services'];
+    if (typeof r['error'] === 'string') item.error = r['error'];
+    out[key] = item;
+  }
+  return out;
 }
 
 export interface RecheckRunInfo {

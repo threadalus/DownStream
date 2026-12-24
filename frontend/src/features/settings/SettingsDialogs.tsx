@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useAppRuntime } from '../../app/index';
 import {
@@ -79,6 +80,11 @@ function WorkerSheetContent({
     setTestState({ status: 'idle' });
   };
 
+  const testWorker = useMutation({
+    mutationFn: (body: { name: string; url: string; api_key: string; downloads: string }) =>
+      runtime.http.request<{ ok?: boolean; errors?: string[]; services?: unknown[]; storage_identity?: string }>('/api/workers/test', { method: 'POST', body }),
+  });
+
   const handleTest = async () => {
     if (testState.status === 'testing') {
       return;
@@ -87,19 +93,11 @@ function WorkerSheetContent({
     const snap = { name, url, apiKey, downloads };
     setTestState({ status: 'testing' });
     try {
-      const ans = await runtime.http.request<{
-        ok?: boolean;
-        errors?: string[];
-        services?: unknown[];
-        storage_identity?: string;
-      }>('/api/workers/test', {
-        method: 'POST',
-        body: {
-          name: snap.name.trim(),
-          url: snap.url.trim(),
-          api_key: snap.apiKey.trim(),
-          downloads: snap.downloads.trim(),
-        },
+      const ans = await testWorker.mutateAsync({
+        name: snap.name.trim(),
+        url: snap.url.trim(),
+        api_key: snap.apiKey.trim(),
+        downloads: snap.downloads.trim(),
       });
       if (!mountedRef.current || seq !== testSeqRef.current) {
         return;
@@ -155,7 +153,7 @@ function WorkerSheetContent({
     const was = index >= 0 && cur.name !== item.name ? (cur.name ?? '') : '';
     if (was) {
       for (const [tag, entry] of Object.entries(config.service_defaults ?? {})) {
-        if (entry.worker === was) {
+        if (entry?.worker === was) {
           routes[tag] = item.name;
         }
       }
@@ -168,7 +166,7 @@ function WorkerSheetContent({
       return;
     }
     const used = Object.values(config.service_defaults ?? {}).some(
-      (entry) => entry.worker === cur.name,
+      (entry) => entry?.worker === cur.name,
     );
     const note = used ? 'Services using it will switch back to Built-in.' : undefined;
     const ok = await confirm({
@@ -185,7 +183,7 @@ function WorkerSheetContent({
       const routes: Record<string, string> = {};
       const workers = list.filter((_, idx) => idx !== index);
       for (const [tag, entry] of Object.entries(config.service_defaults ?? {})) {
-        if (entry.worker === cur.name) {
+        if (entry?.worker === cur.name) {
           routes[tag] = '';
         }
       }
@@ -364,11 +362,10 @@ function InstantUpdatesSheetContent({ onClose }: Omit<InstantUpdatesSheetProps, 
     typeof location !== 'undefined' ? location.origin : '',
   );
 
+  const connect = useMutation({ mutationFn: (body: { url: string }) => runtime.http.request('/api/sonarr/connect', { method: 'POST', body }) });
+
   const handleSubmit = async () => {
-    await runtime.http.request('/api/sonarr/connect', {
-      method: 'POST',
-      body: { url: url.trim() },
-    });
+    await connect.mutateAsync({ url: url.trim() });
     say('Instant updates connected');
   };
 
@@ -419,11 +416,10 @@ function ChangePasswordSheetContent({
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
 
+  const changePw = useMutation({ mutationFn: (body: { current: string; new: string }) => runtime.http.request('/api/password', { method: 'POST', body }) });
+
   const handleSubmit = async () => {
-    await runtime.http.request('/api/password', {
-      method: 'POST',
-      body: { current, new: next },
-    });
+    await changePw.mutateAsync({ current, new: next });
     say('Password changed');
     onChanged();
   };
@@ -487,6 +483,8 @@ function NewApiKeySheetContent({
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const keyInputRef = useRef<HTMLInputElement | null>(null);
 
+  const createKey = useMutation({ mutationFn: (body: { password: string }) => runtime.http.request<{ key: string }>('/api/api-key/new', { method: 'POST', body }) });
+
   if (createdKey !== null) {
     return (
       <Sheet
@@ -538,10 +536,7 @@ function NewApiKeySheetContent({
       actionDisabled={!password}
       onClose={onClose}
       onSubmit={async () => {
-        const res = await runtime.http.request<{ key: string }>('/api/api-key/new', {
-          method: 'POST',
-          body: { password },
-        });
+        const res = await createKey.mutateAsync({ password });
         setPassword('');
         setCreatedKey(res.key);
         return false;
@@ -580,6 +575,7 @@ export interface DownloadBackupSheetProps {
 function DownloadBackupSheetContent({ onClose }: Omit<DownloadBackupSheetProps, 'open'>) {
   const runtime = useAppRuntime();
   const [password, setPassword] = useState('');
+  const downloadBackup = useMutation({ mutationFn: (body: { password: string }) => runtime.http.request<{ name: string; text: string }>('/api/backup', { method: 'POST', body }) });
   const [busy, setBusy] = useState(false);
 
   const handleSubmit = async () => {
@@ -588,13 +584,7 @@ function DownloadBackupSheetContent({ onClose }: Omit<DownloadBackupSheetProps, 
     }
     setBusy(true);
     try {
-      const { name, text } = await runtime.http.request<{ name: string; text: string }>(
-        '/api/backup',
-        {
-          method: 'POST',
-          body: { password },
-        },
-      );
+      const { name, text } = await downloadBackup.mutateAsync({ password });
       const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }));
       const link = document.createElement('a');
       link.href = url;
@@ -717,6 +707,7 @@ function RestoreBackupSheetContent({
     }
   };
 
+  const restoreBackup = useMutation({ mutationFn: (body: { password: string; passphrase?: string; text: string }) => runtime.http.request('/api/restore', { method: 'POST', body }) });
   const canSubmit = Boolean(chosenFile && password && (!needsPassphrase || passphrase));
 
   const handleSubmit = async () => {
@@ -725,13 +716,10 @@ function RestoreBackupSheetContent({
     }
     setSubmitError(null);
     try {
-      await runtime.http.request('/api/restore', {
-        method: 'POST',
-        body: {
-          password,
-          ...(needsPassphrase ? { passphrase } : {}),
-          text: chosenFile.text,
-        },
+      await restoreBackup.mutateAsync({
+        password,
+        ...(needsPassphrase ? { passphrase } : {}),
+        text: chosenFile.text,
       });
     } catch (caught: unknown) {
       const msg = caught instanceof Error ? caught.message : String(caught);
