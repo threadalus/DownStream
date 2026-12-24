@@ -283,12 +283,10 @@ def _iter_validated_boxes(
             size, header = int.from_bytes(data[offset + 8 : offset + 16], "big"), 16
         elif size == 0:
             size = end - offset
+        if box_type == b"uuid":
+            header += 16
         if size < header or offset + size > end:
             return boxes, ("malformed nested box size", offset, "malformed_box")
-        if box_type == b"uuid":
-            if offset + header + 16 > offset + size:
-                return boxes, ("truncated nested uuid box", offset, "malformed_box")
-            header += 16
         boxes.append((box_type, offset + header, offset + size))
         offset += size
     return (boxes, ("truncated trailing nested box", offset, "truncated_header")) if offset < end else (boxes, None)
@@ -386,6 +384,8 @@ def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
                     box_header = 16
                 elif size == 0:
                     size = file_size - start
+                if header[4:8] == b"uuid":
+                    box_header += 16
                 if size < box_header or start + size > file_size:
                     fail_open_box("malformed box size", start, "malformed_box")
                     break
@@ -1205,8 +1205,7 @@ class Track:
         if byte_range is not None:
             if not re.fullmatch(r"[0-9]+-[0-9]+", byte_range):
                 raise ValueError(f"The value of byte_range is unrecognized: '{byte_range}'")
-            start_s, end_s = byte_range.split("-")
-            start, end = int(start_s), int(end_s)
+            start, end = map(int, byte_range.split("-"))
             if start > end:
                 raise ValueError(f"The start range cannot be greater than the end range: {start}>{end}")
         else:

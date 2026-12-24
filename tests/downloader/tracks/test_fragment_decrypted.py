@@ -189,12 +189,13 @@ def wrap_moof(body: bytes) -> tuple[bytes, ...]:
         ("runt_large_moof.mp4", wrap_moof(raw_box(1, b"free", struct.pack(">Q", 12))), "malformed_box"),
         ("corrupt_traf.mp4", wrap_moof(box(b"traf", raw_box(4, b"free", senc()))), "malformed_box"),
         ("overrun_traf.mp4", wrap_moof(box(b"traf", raw_box(1 << 20, b"free", senc()))), "malformed_box"),
-        (
-            "trunc_traf.mp4",
-            wrap_moof(box(b"traf", box(b"tfhd", b"\x00" * 8) + b"\x00\x00\x00\x00")),
-            "truncated_header",
-        ),
+        ("trunc_traf.mp4", wrap_moof(box(b"traf", box(b"tfhd", b"\x00" * 8) + b"\x00" * 4)), "truncated_header"),
         ("trunc_large_traf.mp4", wrap_moof(box(b"traf", raw_box(1, b"free", b"\x00\x00"))), "truncated_header"),
+        ("trunc_uuid.mp4", (FTYP, MOOV, raw_box(12, b"uuid", b"\x00" * 4)), "malformed_box"),
+        ("trunc_lg_uuid.mp4", (FTYP, MOOV, raw_box(1, b"uuid", struct.pack(">Q", 20) + b"\x00" * 4)), "malformed_box"),
+        ("trunc_eof_uuid.mp4", (FTYP, MOOV, raw_box(0, b"uuid", b"\x00" * 4)), "malformed_box"),
+        ("trunc_moof_uuid.mp4", wrap_moof(raw_box(12, b"uuid", b"\x00" * 4)), "malformed_box"),
+        ("trunc_traf_uuid.mp4", wrap_moof(box(b"traf", raw_box(12, b"uuid", b"\x00" * 4))), "malformed_box"),
     ],
 )
 def test_unparseable_files_return_unparseable_and_log_event(
@@ -204,6 +205,12 @@ def test_unparseable_files_return_unparseable_and_log_event(
     assert assert_fragments_decrypted(path) is DecryptionCheck.UNPARSEABLE
     events = log_events(debug_log, "decrypt_fragments_unparseable")
     assert [(e["level"], e["file"], e["reason"]) for e in events] == [("WARNING", name, reason)]
+
+
+def test_valid_top_level_uuid_boxes_pass(tmp_path: Path) -> None:
+    lg = raw_box(1, b"uuid", struct.pack(">Q", 32) + PIFF_SENC_UUID)
+    f = write(tmp_path, "top_uuid.mp4", FTYP, box(b"uuid", PIFF_SENC_UUID), lg, MOOV, raw_box(0, b"uuid", b"\x00" * 16))
+    assert assert_fragments_decrypted(f) is DecryptionCheck.CLEAN
 
 
 @pytest.mark.parametrize(
