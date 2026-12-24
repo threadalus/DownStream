@@ -218,6 +218,8 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
       if (movieChanged) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
       }
+    } else if (nextRunIds !== '' || queue !== '') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs.live, exact: true });
     }
 
     hasSeenLiveFrame = true;
