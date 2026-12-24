@@ -41,7 +41,7 @@ uv run pytest -c pyproject.toml -n auto --dist loadfile tests/web --ignore=tests
 pnpm --dir frontend run check
 ```
 
-CircleCI runs the rest on your pull request. [docs/ci-checks.md](docs/ci-checks.md) lists every check.
+GitHub Actions runs the rest on your pull request. [docs/ci-checks.md](docs/ci-checks.md) lists every check.
 
 ## Open the pull request
 

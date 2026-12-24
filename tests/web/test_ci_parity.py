@@ -115,6 +115,14 @@ def test_ci_writes_outputs_and_runs_only_the_browser_tests_a_change_reaches(monk
     assert output.read_text() == "image=false\nwheel=true\n"
     assert not calls
 
+    for path in (".github/workflows/ci.yml", ".github/actions/setup/action.yml"):
+        changes.clear()
+        changes.add(path)
+        output.write_text("")
+        check_local.main()
+        assert output.read_text() == "image=true\nwheel=true\n"
+        assert not calls
+
     changes.clear()
     changes.add("frontend/src/features/detail/DetailPage.tsx")
     output.write_text("")
@@ -159,10 +167,10 @@ def test_run_uses_ci_python_when_the_host_prefers_another_minor(tmp_path, monkey
 
 
 def test_check_local_script_imports_ci_python_without_the_package():
-    """pre-push and CircleCI run this file as a script, so tools.ci is not on sys.path."""
+    """pre-push and GitHub Actions run this file as a script, so tools.ci is not on sys.path."""
     # -S skips the installed project, so this is the script path pre-push uses.
     listed = subprocess.run(
-        [sys.executable, "-S", "tools/ci/check_local.py", "--list"],
+        [sys.executable, "-S", "tools/ci/check_local.py", "--list", "--base", "HEAD"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -209,10 +217,10 @@ def test_a_push_only_lints_the_changed_files(monkeypatch):
         (10 * 1024**3 - 1, {}, 1),
         (10 * 1024**3, {}, 2),
         (16 * 1024**3, {}, 2),
-        (8 * 1024**3, {"CIRCLECI": "true"}, 2),
+        (8 * 1024**3, {"GITHUB_ACTIONS": "true"}, 2),
         (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "3"}, 3),
         (16 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "1"}, 1),
-        (8 * 1024**3, {"CIRCLECI": "true", "DOWNSTREAM_PLAYWRIGHT_WORKERS": "4"}, 4),
+        (8 * 1024**3, {"GITHUB_ACTIONS": "true", "DOWNSTREAM_PLAYWRIGHT_WORKERS": "4"}, 4),
         (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "0"}, 1),
         (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "-2"}, 1),
         (8 * 1024**3, {"DOWNSTREAM_PLAYWRIGHT_WORKERS": "invalid"}, 1),

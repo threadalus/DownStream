@@ -1,6 +1,6 @@
 name: Release
 
-# Releases main once CircleCI has passed on it. See docs/releasing.md.
+# Releases main once CI has passed on it. See docs/releasing.md.
 
 on:
   push:
@@ -35,30 +35,71 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # each merged pull request's release notes
-      statuses: read # CircleCI's results
+      actions: read # CI workflow run and job conclusions
     outputs:
       version: ${{ steps.push.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          # CircleCI can refuse its registry token to a bot's push. GitHub credits a push with this key to the
-          # person who added it, and one with github.token to a bot.
+          # Pushing with github.token cannot bypass the main ruleset and will not trigger CI on the release tag.
+          # Pushing with this deploy key does both.
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Choose the version and write the changelog
         id: next
         run: python3 tools/ci/release.py prepare | tee -a "$GITHUB_OUTPUT"
 
-      - name: Wait for CircleCI to pass on this commit
+      - name: Wait for CI to pass on this commit
+        id: wait
         if: steps.next.outputs.version
         run: |
+          run_api_errors=0
+          jobs_api_errors=0
+          max_api_errors=5
           while true; do
-            states="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/status?per_page=100" \
-              --jq '.statuses[] | select(.context | startswith("ci/circleci: ")) | "\(.context) \(.state)"')" || states=""
-            if grep -qx 'ci/circleci: docker-publish success' <<< "$states"; then break; fi
-            if grep -E ' (failure|error)$' <<< "$states"; then
-              echo "::error::CircleCI failed on $GITHUB_SHA, so nothing was released."
+            if ! run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | select(.) | "\(.id) \(.status) \(.conclusion // "")"')"; then
+              run_api_errors=$((run_api_errors + 1))
+              echo "::warning::Failed to query CI workflow run ($run_api_errors/$max_api_errors)."
+              if (( run_api_errors >= max_api_errors )); then
+                echo "::error::Failed to query GitHub Actions API after $max_api_errors consecutive attempts, so nothing was released."
+                exit 1
+              fi
+              sleep 30
+              continue
+            fi
+            run_api_errors=0
+            read -r run_id run_status run_conclusion <<< "$run"
+            if [[ "$run_status" == "completed" ]]; then
+              if [[ "$run_conclusion" == "cancelled" ]]; then
+                git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+                if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
+                  echo "::notice::CI for $GITHUB_SHA was cancelled after main moved on. The run for its newest commit releases this one too."
+                  exit 0
+                fi
+              fi
+              if [[ "$run_conclusion" != "success" ]]; then
+                echo "::error::CI failed on $GITHUB_SHA ($run_conclusion), so nothing was released."
+                exit 1
+              fi
+              if ! jobs="$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" \
+                --jq '.jobs[] | "\(.name) \(.conclusion // "")"')"; then
+                jobs_api_errors=$((jobs_api_errors + 1))
+                echo "::warning::Failed to query CI run $run_id jobs ($jobs_api_errors/$max_api_errors)."
+                if (( jobs_api_errors >= max_api_errors )); then
+                  echo "::error::Failed to query GitHub Actions API after $max_api_errors consecutive attempts, so nothing was released."
+                  exit 1
+                fi
+                sleep 30
+                continue
+              fi
+              jobs_api_errors=0
+              if grep -qx 'docker-publish success' <<< "$jobs"; then
+                echo "ready=true" >> "$GITHUB_OUTPUT"
+                break
+              fi
+              echo "::error::CI completed on $GITHUB_SHA without docker-publish succeeding, so nothing was released."
               exit 1
             fi
             sleep 30
@@ -66,7 +107,7 @@ jobs:
 
       - name: Push the release commit and its tag
         id: push
-        if: steps.next.outputs.version
+        if: steps.wait.outputs.ready == 'true'
         env:
           VERSION: ${{ steps.next.outputs.version }}
         run: |
@@ -105,7 +146,7 @@ jobs:
           ref: v${{ needs.tag.outputs.version }}
           persist-credentials: false
 
-      - name: Wait for CircleCI to publish the image
+      - name: Wait for CI to publish the image
         run: |
           until docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; do sleep 60; done
 

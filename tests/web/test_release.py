@@ -156,8 +156,13 @@ def test_the_release_finds_the_version_in_every_file():
     }
 
 
-def test_the_release_waits_for_the_circleci_job_that_publishes():
-    """The workflow names a CircleCI job in a shell command, so renaming the job would leave it waiting."""
-    jobs = yaml.safe_load((ROOT / ".circleci" / "config.yml").read_text())["jobs"]
+def test_the_release_waits_for_the_ci_job_that_publishes():
+    """The workflow names a CI job and workflow path in a shell command, so renaming either would leave it waiting."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert "docker-publish" in jobs
-    assert "ci/circleci: docker-publish success" in (ROOT / ".github/workflows/release.yml").read_text()
+    assert jobs["docker-publish"].get("name", "docker-publish") == "docker-publish"
+    release_text = (ROOT / ".github/workflows/release.yml").read_text()
+    release_workflow = yaml.safe_load(release_text)
+    assert release_workflow["jobs"]["tag"]["permissions"]["actions"] == "read"
+    assert "actions/workflows/ci.yml/runs" in release_text
+    assert "docker-publish success" in release_text

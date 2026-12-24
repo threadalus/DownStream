@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-# Keep in sync with tools/ci/constants.py CI_PYTHON and CircleCI's --python.
+# Keep in sync with tools/ci/constants.py CI_PYTHON and .github/actions/setup/action.yml.
 # Set inside the sanitized environment; never copy UV_PYTHON from the pushing shell.
 CI_PYTHON = "3.13"
 

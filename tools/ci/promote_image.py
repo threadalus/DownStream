@@ -43,13 +43,16 @@ def can_advance(latest: str, candidate: str) -> bool:
 
 
 def promote(image: str, digest: str) -> None:
-    if os.environ["CI_MODE"] == "main":
+    ref = os.environ["GITHUB_REF"]
+    if ref == "refs/heads/main":
         tag = f"{image}:latest"
-        if not can_advance(tag, os.environ["CIRCLE_SHA1"]):
+        if not can_advance(tag, os.environ["GITHUB_SHA"]):
             print(f"Kept {tag} at its newer revision.")
             return
+    elif ref.startswith("refs/tags/v") and len(ref) > len("refs/tags/v"):
+        tag = f"{image}:{ref.removeprefix('refs/tags/v')}"
     else:
-        tag = f"{image}:{os.environ['CIRCLE_TAG'].removeprefix('v')}"
+        sys.exit(f"Refusing to promote image for unsupported ref {ref!r}.")
 
     source = f"{image}@{digest}"
     for attempt in range(1, ATTEMPTS + 1):
