@@ -58,3 +58,14 @@ paths = [
 regexes = [
     '''probe_signature=probe_signature''',
 ]
+
+[[allowlists]]
+description = "False-positive generic-api-key match on QA report prose in issue #906 (#925)"
+condition = "AND"
+regexTarget = "line"
+paths = [
+    '''^docs/super-board/runs/issue-906-qa-v1/REPORT\.md$''',
+]
+regexes = [
+    '''unknown-key preservation, plain/quoted keys''',
+]
