@@ -4,6 +4,18 @@ import { useAppRuntime, useAppState } from '../../app/index';
 import { codecName } from '../../ui/codecs';
 import { Icon, attachSheetDrag, plural, say, seat, unseatFrom } from '../../ui/index';
 import {
+  audioGroupKey,
+  audioHaystack,
+  defaultSelection,
+  fmtBitrate,
+  fmtBytes,
+  hasMedia,
+  rangeCls,
+  seasonLabel,
+  subtitleHaystack,
+  videoHaystack,
+} from '../../ui/trackOptions';
+import {
   buildTrackOptions,
   cmpPos,
   code,
@@ -21,103 +33,6 @@ import type {
   TrackVideoItem,
 } from './types';
 
-function seasonLabel(n: number): string {
-  return n ? `Season ${String(n)}` : 'Specials';
-}
-
-function fmtBytes(bytes: number | undefined): string {
-  if (!bytes || bytes <= 0) {
-    return '';
-  }
-  if (bytes >= 1e9) {
-    return `${(bytes / 1e9).toFixed(1)} GB`;
-  }
-  if (bytes >= 1e6) {
-    return `${String(Math.round(bytes / 1e6))} MB`;
-  }
-  return `${String(Math.ceil(bytes / 1e3))} KB`;
-}
-
-function fmtBitrate(kbps: number | undefined, mbps = false): string {
-  if (!kbps || kbps <= 0) {
-    return '';
-  }
-  return mbps || kbps >= 1000
-    ? `${(kbps / 1000).toFixed(1)} Mbps`
-    : `${String(Math.round(kbps))} kbps`;
-}
-
-function rangeCls(b: string): string {
-  if (b === 'DV' || b === 'Hybrid') {
-    return 'trk-b-dv';
-  }
-  return /HDR|HLG/i.test(b) ? 'trk-b-hdr' : '';
-}
-
-function videoHaystack(t: TrackVideoItem): string {
-  return [
-    t.label,
-    t.resolution,
-    t.codec,
-    t.codec_display,
-    codecName(t.codec_display || t.codec),
-    t.range,
-    t.range_display,
-    ...(t.range_badges ?? []),
-    t.drm,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
-function audioHaystack(t: TrackAudioItem): string {
-  return [
-    t.language,
-    t.language_name,
-    t.codec,
-    t.codec_display,
-    codecName(t.codec_display || t.codec),
-    t.channels,
-    t.atmos ? 'atmos' : '',
-    t.descriptive ? 'ad descriptive' : '',
-    t.is_original ? 'original' : '',
-    t.track_name,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
-function subtitleHaystack(t: TrackSubtitleItem): string {
-  return [
-    t.language,
-    t.language_name,
-    t.kind,
-    t.codec,
-    t.forced ? 'forced' : '',
-    t.sdh ? 'sdh' : '',
-    t.cc ? 'cc' : '',
-    t.track_name,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
-function defaultSel(data: SeasonTrackData | null): TrackSelection {
-  return {
-    video: data?.defaults?.video ?? null,
-    audio: new Set(data?.defaults?.audio ?? []),
-    subtitles: new Set(data?.defaults?.subtitles ?? []),
-    chapters: Boolean(data?.defaults?.chapters),
-  };
-}
-
-function audioGroupKey(t: TrackAudioItem): string {
-  return `${t.language ?? ''}|${t.codec ?? ''}|${t.descriptive ? '1' : '0'}`;
-}
-
 interface SeasonTrackState {
   season: number;
   eps: SeriesEpisode[];
@@ -127,10 +42,6 @@ interface SeasonTrackState {
   data: SeasonTrackData | null;
   sel: TrackSelection;
   seq: number;
-}
-
-function hasMedia(st: SeasonTrackState): boolean {
-  return Boolean(st.sel.video) || st.sel.audio.size > 0 || st.sel.subtitles.size > 0;
 }
 
 type TrackTab = 'video' | 'audio' | 'subtitles' | 'all';
@@ -181,7 +92,7 @@ function TrackPickerContent({
         loading: true,
         error: '',
         data: null,
-        sel: defaultSel(null),
+        sel: defaultSelection(null),
         seq: 0,
       });
     }
@@ -281,7 +192,7 @@ function TrackPickerContent({
               data: sData,
               service: sData.service || cur.service,
               error: sData.error ?? '',
-              sel: defaultSel(sData),
+              sel: defaultSelection(sData),
             });
           }
           return next;
@@ -987,7 +898,7 @@ function TrackPickerContent({
             data-trk-reset=""
             disabled={!ready}
             onClick={() => {
-              updateCurrentSeason((cur) => ({ ...cur, sel: defaultSel(cur.data) }));
+              updateCurrentSeason((cur) => ({ ...cur, sel: defaultSelection(cur.data) }));
               say('Tracks reset to defaults');
             }}
           >
