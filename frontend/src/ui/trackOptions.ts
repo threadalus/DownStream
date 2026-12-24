@@ -245,3 +245,146 @@ export function formatEpisodeSpans(
     ? spans.join(', ')
     : `${spans.slice(0, 4).join(', ')} … +${String(spans.length - 4)} more`;
 }
+
+export interface TrackIdItem {
+  id: string;
+  id_placeholder?: boolean | null | undefined;
+}
+
+export interface TrackVideoOptionItem extends TrackIdItem {
+  height?: number | null | undefined;
+  eq_height?: number | null | undefined;
+  codec?: string | null | undefined;
+  range?: string | null | undefined;
+  bitrate?: number | null | undefined;
+}
+
+export interface TrackVideoDefaults {
+  video?: string | null | undefined;
+  video_range?: string | null | undefined;
+  video_max_kbps?: number | null | undefined;
+}
+
+export interface TrackAudioOptionItem extends TrackIdItem {
+  language?: string | null | undefined;
+  codec?: string | null | undefined;
+  channels?: string | number | null | undefined;
+  atmos?: boolean | null | undefined;
+  descriptive?: boolean | null | undefined;
+  bitrate?: number | null | undefined;
+}
+
+export interface TrackOptionMode {
+  bulk?: boolean;
+  useIds?: boolean;
+}
+
+const TRACK_ID_MAX_LEN = 256;
+const HDR_RANGES = new Set(['HDR10', 'HDR10P', 'HDR10+', 'HLG']);
+
+export function isSafeTrackId(id: string | null | undefined): id is string {
+  if (!id || id.length > TRACK_ID_MAX_LEN || id.startsWith('-')) return false;
+  for (let i = 0; i < id.length; i += 1) {
+    const ch = id[i] ?? '';
+    const code = id.charCodeAt(i);
+    if (ch === ',' || /\s/.test(ch) || code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+export function hasUsableTrackId(track: TrackIdItem): boolean {
+  return !track.id_placeholder && isSafeTrackId(track.id);
+}
+
+const uniqStrings = (vals: Array<string | null | undefined>): string[] => [
+  ...new Set(vals.filter((v): v is string => Boolean(v))),
+];
+const normChannel = (ch: string | number | null | undefined): string => String(ch ?? '').trim();
+
+export function applyVideoTrackOptions(
+  opts: Record<string, unknown>,
+  videoId: string | null,
+  videos: readonly TrackVideoOptionItem[],
+  defaults: TrackVideoDefaults | null | undefined,
+  { bulk = false, useIds = !bulk }: TrackOptionMode = {},
+): void {
+  if (!videoId) { opts['--no-video'] = true; return; }
+  const v = videos.find((t) => t.id === videoId);
+  if (!v) return;
+  const normH = (t: TrackVideoOptionItem): number =>
+    bulk ? t.eq_height || t.height || 0 : t.height || t.eq_height || 0;
+  const qH = normH(v);
+  if (qH > 0) opts['--quality'] = String(qH);
+  if (v.codec) opts['--vcodec'] = v.codec;
+  const isHybrid = Boolean(defaults && videoId === defaults.video && defaults.video_range === 'HYBRID');
+  if (isHybrid) opts['--range'] = 'HYBRID';
+  else if (v.range) opts['--range'] = v.range === 'HDR10P' ? 'HDR10+' : v.range;
+  if (useIds && !isHybrid && hasUsableTrackId(v)) { opts['--video-ids'] = v.id; return; }
+  const sameCodec = (t: TrackVideoOptionItem) => normH(t) === qH && (t.codec || '') === (v.codec || '');
+  const peers = videos.filter((t) => sameCodec(t) && (t.range || '') === (v.range || ''));
+  const vBitrate = v.bitrate ?? 0;
+  if (isHybrid) {
+    const hybridMax = Number(defaults?.video_max_kbps) || 0;
+    if (hybridMax > 0) {
+      opts['--vbitrate-range'] = `0-${String(Math.round(hybridMax))}`;
+    } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
+      const isDv = (v.range ?? '').toUpperCase() === 'DV';
+      const comps = videos.filter(
+        (t) => sameCodec(t) && (isDv ? HDR_RANGES.has((t.range ?? '').toUpperCase()) : (t.range ?? '').toUpperCase() === 'DV'),
+      );
+      const compBrs = comps.map((t) => Number(t.bitrate) || 0).filter((b) => b > 0);
+      let cap = Math.ceil(vBitrate * 1.05);
+      if (compBrs.length && !compBrs.some((b) => b <= cap)) cap = Math.ceil(Math.min(...compBrs) * 1.05);
+      if (peers.some((p) => (p.bitrate ?? 0) > cap)) opts['--vbitrate-range'] = `0-${String(cap)}`;
+    }
+  } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
+    if (bulk) opts['--vbitrate-range'] = `0-${String(Math.ceil(vBitrate * 1.05))}`;
+    else opts['--vbitrate'] = Math.round(vBitrate);
+  }
+}
+
+export function applyAudioTrackOptions(
+  opts: Record<string, unknown>,
+  selectedIds: ReadonlySet<string>,
+  audios: readonly TrackAudioOptionItem[],
+  { bulk = false, useIds = !bulk }: TrackOptionMode = {},
+): void {
+  const pickedAudio = audios.filter((t) => selectedIds.has(t.id));
+  if (!pickedAudio.length) { opts['--no-audio'] = true; return; }
+  if (useIds && pickedAudio.every(hasUsableTrackId)) {
+    opts['--audio-ids'] = pickedAudio.map((t) => t.id).join(',');
+    return;
+  }
+  const langs = uniqStrings(pickedAudio.map((t) => t.language));
+  if (langs.length) opts['--a-lang'] = langs.join(',');
+  const descCount = pickedAudio.filter((t) => t.descriptive).length;
+  if (descCount === pickedAudio.length) opts['--audio-description-only'] = true;
+  else if (descCount > 0) opts['--audio-description'] = true;
+  const langSet = new Set(langs);
+  const langPool = langSet.size ? audios.filter((t) => (t.language ? langSet.has(t.language) : false)) : audios;
+  if (langPool.some((t) => t.atmos) && !pickedAudio.some((t) => t.atmos)) opts['--noatmos'] = true;
+  const pickedCodecs = uniqStrings(pickedAudio.map((t) => t.codec));
+  const poolCodecs = new Set(langPool.map((t) => t.codec).filter(Boolean));
+  if (pickedCodecs.length > 1) opts['--acodec'] = pickedCodecs.join(',');
+  else if (pickedCodecs.length === 1 && poolCodecs.size > 1 && pickedCodecs[0]) opts['--acodec'] = pickedCodecs[0];
+  const pickedCh = uniqStrings(pickedAudio.map((t) => normChannel(t.channels)));
+  const poolCh = new Set(langPool.map((t) => normChannel(t.channels)).filter(Boolean));
+  if (pickedCh.length === 1 && poolCh.size > 1 && pickedCh[0] && /^\d+(?:\.\d+)?$/.test(pickedCh[0])) {
+    const chNum = Number(pickedCh[0]);
+    if (Number.isFinite(chNum) && chNum > 0) opts['--channels'] = chNum;
+  }
+  const pickedBrs = [...new Set(pickedAudio.map((t) => Number(t.bitrate) || 0))];
+  const singleBr = pickedBrs[0];
+  if (pickedBrs.length === 1 && singleBr !== undefined && singleBr > 0) {
+    const samePeer = (p: TrackAudioOptionItem, t: TrackAudioOptionItem) =>
+      (p.language || '') === (t.language || '') &&
+      (p.codec || '') === (t.codec || '') &&
+      normChannel(p.channels) === normChannel(t.channels) &&
+      Boolean(p.atmos) === Boolean(t.atmos) &&
+      Boolean(p.descriptive) === Boolean(t.descriptive);
+    if (pickedAudio.some((t) => audios.some((p) => samePeer(p, t) && (Number(p.bitrate) || 0) > singleBr))) {
+      if (bulk) opts['--abitrate-range'] = `0-${String(Math.ceil(singleBr * 1.05))}`;
+      else opts['--abitrate'] = Math.round(singleBr);
+    }
+  }
+}

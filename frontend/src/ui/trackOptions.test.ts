@@ -6,7 +6,7 @@ import {
   parseRangeExpr as seriesParseRangeExpr,
 } from '../features/series/seriesHelpers';
 import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
-import { audioGroupKey, audioHaystack, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack } from './trackOptions';
+import { applyAudioTrackOptions, applyVideoTrackOptions, audioGroupKey, audioHaystack, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, hasUsableTrackId, isSafeTrackId, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack } from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
   it('formats season labels including Specials for season 0', () => {
@@ -192,5 +192,60 @@ describe('trackOptions episode range helpers', () => {
     expect(seriesCmpPos).toBe(cmpPos);
     expect(seriesParseRangeExpr).toBe(parseRangeExpr);
     expect(seriesFormatEpisodeSpans).toBe(formatEpisodeSpans);
+  });
+});
+
+describe('trackOptions video and audio option builders', () => {
+  const runVideo = (...args: Parameters<typeof applyVideoTrackOptions> extends [Record<string, unknown>, ...infer R] ? R : never) => {
+    const opts: Record<string, unknown> = {}; applyVideoTrackOptions(opts, ...args); return opts;
+  };
+  const runAudio = (...args: Parameters<typeof applyAudioTrackOptions> extends [Record<string, unknown>, ...infer R] ? R : never) => {
+    const opts: Record<string, unknown> = {}; applyAudioTrackOptions(opts, ...args); return opts;
+  };
+
+  it('validates safe and usable track IDs', () => {
+    expect(isSafeTrackId('vid_1080-a')).toBe(true);
+    for (const bad of [null, undefined, '', '-flag', 'a,b', 'a b', 'a\x1fb', 'a\x7fb', 'x'.repeat(257)]) {
+      expect(isSafeTrackId(bad)).toBe(false);
+    }
+    expect([
+      hasUsableTrackId({ id: 'v1', id_placeholder: false }),
+      hasUsableTrackId({ id: 'v1', id_placeholder: true }),
+      hasUsableTrackId({ id: '--bad' }),
+    ]).toEqual([true, false, false]);
+  });
+
+  it('builds video flags across IDs, HDR10+, bulk/single bitrates, HYBRID, and Downloads shapes', () => {
+    expect(runVideo(null, [], null, { bulk: false, useIds: true })).toEqual({ '--no-video': true });
+    const videos: SeriesVideo[] = [
+      { id: 'v-hi', height: 1080, eq_height: 1080, codec: 'HEVC', range: 'HDR10P', bitrate: 9000 },
+      { id: 'v-lo', height: 800, eq_height: 1080, codec: 'HEVC', range: 'HDR10P', bitrate: 5000 },
+      { id: 'v-dv-hi', height: 2160, eq_height: 2160, codec: 'HEVC', range: 'DV', bitrate: 18000 },
+      { id: 'v-dv-lo', height: 2160, eq_height: 2160, codec: 'HEVC', range: 'DV', bitrate: 10000 },
+      { id: 'v-hdr', height: 2160, eq_height: 2160, codec: 'HEVC', range: 'HDR10', bitrate: 12000 },
+    ];
+    const [vHi, vLo] = videos;
+    expect(runVideo('v-lo', videos, undefined, { bulk: false, useIds: true })).toEqual({ '--quality': '800', '--vcodec': 'HEVC', '--range': 'HDR10+', '--video-ids': 'v-lo' });
+    expect(runVideo('v-lo', videos, undefined, { bulk: true, useIds: false })).toEqual({ '--quality': '1080', '--vcodec': 'HEVC', '--range': 'HDR10+', '--vbitrate-range': '0-5250' });
+    expect(runVideo('v-lo', vHi && vLo ? [vHi, { ...vLo, height: 1080 }] : [], undefined, { bulk: false, useIds: false })).toEqual({ '--quality': '1080', '--vcodec': 'HEVC', '--range': 'HDR10+', '--vbitrate': 5000 });
+    expect(runVideo('v-dv-lo', videos, { video: 'v-dv-lo', video_range: 'HYBRID', video_max_kbps: 14999.6 }, { bulk: false, useIds: true })).toEqual({ '--quality': '2160', '--vcodec': 'HEVC', '--range': 'HYBRID', '--vbitrate-range': '0-15000' });
+    expect(runVideo('v-dv-lo', videos, { video: 'v-dv-lo', video_range: 'HYBRID' }, { bulk: false, useIds: true })).toEqual({ '--quality': '2160', '--vcodec': 'HEVC', '--range': 'HYBRID', '--vbitrate-range': '0-12600' });
+    const dlVideos: DlVideo[] = [{ id: 'dv1', height: null, eq_height: 1080, codec: null, range: 'SDR', bitrate: null }];
+    expect(runVideo('dv1', dlVideos, { video: null, video_range: null, video_max_kbps: null }, { bulk: false, useIds: true })).toEqual({ '--quality': '1080', '--range': 'SDR', '--video-ids': 'dv1' });
+  });
+
+  it('builds audio flags across IDs, descriptive, atmos, codecs, numeric/string channels, and bitrates', () => {
+    expect(runAudio(new Set(), [], { bulk: false, useIds: true })).toEqual({ '--no-audio': true });
+    const dlAudios: DlAudio[] = [
+      { id: 'a-en-hi', language: 'en', codec: 'EC3', channels: 6, atmos: true, descriptive: false, bitrate: 768 },
+      { id: 'a-en-lo', language: 'en', codec: 'AAC', channels: 2, atmos: false, descriptive: false, bitrate: 128 },
+      { id: 'a-en-mid', language: 'en', codec: 'AAC', channels: 2, atmos: false, descriptive: false, bitrate: 256 },
+      { id: 'a-ad', language: 'en', codec: 'AAC', channels: '2.0', atmos: false, descriptive: true, bitrate: 128 },
+    ];
+    expect(runAudio(new Set(['a-en-hi', 'a-en-lo']), dlAudios, { bulk: false, useIds: true })).toEqual({ '--audio-ids': 'a-en-hi,a-en-lo' });
+    expect(runAudio(new Set(['a-en-lo']), dlAudios, { bulk: false, useIds: false })).toEqual({ '--a-lang': 'en', '--noatmos': true, '--acodec': 'AAC', '--channels': 2, '--abitrate': 128 });
+    expect(runAudio(new Set(['a-en-lo']), dlAudios, { bulk: true, useIds: false })).toEqual({ '--a-lang': 'en', '--noatmos': true, '--acodec': 'AAC', '--channels': 2, '--abitrate-range': '0-135' });
+    expect(runAudio(new Set(['a-ad']), dlAudios, { bulk: false, useIds: false })).toEqual({ '--a-lang': 'en', '--audio-description-only': true, '--noatmos': true, '--acodec': 'AAC', '--channels': 2 });
+    expect(runAudio(new Set(['a-en-hi', 'a-ad']), dlAudios, { bulk: false, useIds: false })).toEqual({ '--a-lang': 'en', '--audio-description': true, '--acodec': 'EC3,AAC' });
   });
 });
