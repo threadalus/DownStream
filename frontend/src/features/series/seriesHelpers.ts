@@ -13,6 +13,11 @@ import {
   type ServiceNameResolver,
   type UpgradeCandidate,
 } from '../../ui/index';
+import {
+  applyAudioTrackOptions,
+  applyVideoTrackOptions,
+  hasUsableTrackId,
+} from '../../ui/trackOptions';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import type {
   AppStateData,
@@ -583,26 +588,6 @@ export interface TrackSelection {
   chapters: boolean;
 }
 
-const TRACK_ID_MAX_LEN = 256;
-
-function isSafeTrackId(id: string | null | undefined): id is string {
-  if (!id || id.length > TRACK_ID_MAX_LEN || id.startsWith('-')) {
-    return false;
-  }
-  for (let i = 0; i < id.length; i += 1) {
-    const ch = id[i] ?? '';
-    const code = id.charCodeAt(i);
-    if (ch === ',' || /\s/.test(ch) || code < 0x20 || code === 0x7f) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function hasUsableTrackId(track: { id: string; id_placeholder?: boolean }): boolean {
-  return !track.id_placeholder && isSafeTrackId(track.id);
-}
-
 export function buildTrackOptions(
   sel: TrackSelection,
   data: SeasonTrackData | null,
@@ -614,139 +599,8 @@ export function buildTrackOptions(
   const subs = data?.subtitles ?? [];
   const useIds = singleEpisode && !bulk;
 
-  if (!sel.video) {
-    opts['--no-video'] = true;
-  } else {
-    const v = videos.find((t) => t.id === sel.video);
-    if (v) {
-      const normH = (t: typeof v) => (bulk ? t.eq_height || t.height || 0 : t.height || t.eq_height || 0);
-      const qH = normH(v);
-      if (qH > 0) {
-        opts['--quality'] = String(qH);
-      }
-      if (v.codec) {
-        opts['--vcodec'] = v.codec;
-      }
-      const defaults = data?.defaults;
-      const isHybrid = Boolean(defaults && sel.video === defaults.video && defaults.video_range === 'HYBRID');
-      if (isHybrid) {
-        opts['--range'] = 'HYBRID';
-      } else if (v.range) {
-        opts['--range'] = v.range === 'HDR10P' ? 'HDR10+' : v.range;
-      }
-      if (useIds && !isHybrid && hasUsableTrackId(v)) {
-        opts['--video-ids'] = v.id;
-      } else {
-        const peers = videos.filter(
-          (t) =>
-            normH(t) === qH &&
-            (t.codec || '') === (v.codec || '') &&
-            (t.range || '') === (v.range || ''),
-        );
-        const vBitrate = v.bitrate ?? 0;
-        if (isHybrid) {
-          const hybridMax = Number(defaults?.video_max_kbps) || 0;
-          if (hybridMax > 0) {
-            opts['--vbitrate-range'] = `0-${String(Math.round(hybridMax))}`;
-          } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
-            const isDv = (v.range ?? '').toUpperCase() === 'DV';
-            const hdrSet = new Set(['HDR10', 'HDR10P', 'HDR10+', 'HLG']);
-            const comps = videos.filter(
-              (t) =>
-                normH(t) === qH &&
-                (t.codec || '') === (v.codec || '') &&
-                (isDv
-                  ? hdrSet.has((t.range ?? '').toUpperCase())
-                  : (t.range ?? '').toUpperCase() === 'DV'),
-            );
-            const compBrs = comps.map((t) => Number(t.bitrate) || 0).filter((b) => b > 0);
-            let cap = Math.ceil(vBitrate * 1.05);
-            if (compBrs.length && !compBrs.some((b) => b <= cap)) {
-              cap = Math.ceil(Math.min(...compBrs) * 1.05);
-            }
-            if (peers.some((p) => (p.bitrate ?? 0) > cap)) {
-              opts['--vbitrate-range'] = `0-${String(cap)}`;
-            }
-          }
-        } else if (vBitrate > 0 && peers.some((p) => (p.bitrate ?? 0) > vBitrate)) {
-          if (bulk) {
-            opts['--vbitrate-range'] = `0-${String(Math.ceil(vBitrate * 1.05))}`;
-          } else {
-            opts['--vbitrate'] = Math.round(vBitrate);
-          }
-        }
-      }
-    }
-  }
-
-  const pickedAudio = audios.filter((t) => sel.audio.has(t.id));
-  if (!pickedAudio.length) {
-    opts['--no-audio'] = true;
-  } else if (useIds && pickedAudio.every(hasUsableTrackId)) {
-    opts['--audio-ids'] = pickedAudio.map((t) => t.id).join(',');
-  } else {
-    const langs = [...new Set(pickedAudio.map((t) => t.language).filter((l): l is string => Boolean(l)))];
-    if (langs.length) {
-      opts['--a-lang'] = langs.join(',');
-    }
-    const descCount = pickedAudio.filter((t) => t.descriptive).length;
-    if (descCount === pickedAudio.length) {
-      opts['--audio-description-only'] = true;
-    } else if (descCount > 0) {
-      opts['--audio-description'] = true;
-    }
-    const langSet = new Set(langs);
-    const langPool = langSet.size ? audios.filter((t) => t.language && langSet.has(t.language)) : audios;
-    if (langPool.some((t) => t.atmos) && !pickedAudio.some((t) => t.atmos)) {
-      opts['--noatmos'] = true;
-    }
-    const pickedCodecs = [
-      ...new Set(pickedAudio.map((t) => t.codec).filter((c): c is string => Boolean(c))),
-    ];
-    const poolCodecs = new Set(langPool.map((t) => t.codec).filter(Boolean));
-    if (pickedCodecs.length > 1) {
-      opts['--acodec'] = pickedCodecs.join(',');
-    } else if (pickedCodecs.length === 1 && poolCodecs.size > 1 && pickedCodecs[0]) {
-      opts['--acodec'] = pickedCodecs[0];
-    }
-    const pickedCh = [
-      ...new Set(pickedAudio.map((t) => (t.channels ?? '').trim()).filter(Boolean)),
-    ];
-    const poolCh = new Set(langPool.map((t) => (t.channels ?? '').trim()).filter(Boolean));
-    if (
-      pickedCh.length === 1 &&
-      poolCh.size > 1 &&
-      pickedCh[0] &&
-      /^\d+(?:\.\d+)?$/.test(pickedCh[0])
-    ) {
-      const chNum = Number(pickedCh[0]);
-      if (Number.isFinite(chNum) && chNum > 0) {
-        opts['--channels'] = chNum;
-      }
-    }
-    const pickedBrs = [...new Set(pickedAudio.map((t) => Number(t.bitrate) || 0))];
-    const singleBr = pickedBrs[0];
-    if (pickedBrs.length === 1 && singleBr !== undefined && singleBr > 0) {
-      const hasHigherPeer = pickedAudio.some((t) =>
-        audios.some(
-          (p) =>
-            (p.language || '') === (t.language || '') &&
-            (p.codec || '') === (t.codec || '') &&
-            (p.channels ?? '').trim() === (t.channels ?? '').trim() &&
-            Boolean(p.atmos) === Boolean(t.atmos) &&
-            Boolean(p.descriptive) === Boolean(t.descriptive) &&
-            (Number(p.bitrate) || 0) > singleBr,
-        ),
-      );
-      if (hasHigherPeer) {
-        if (bulk) {
-          opts['--abitrate-range'] = `0-${String(Math.ceil(singleBr * 1.05))}`;
-        } else {
-          opts['--abitrate'] = Math.round(singleBr);
-        }
-      }
-    }
-  }
+  applyVideoTrackOptions(opts, sel.video, videos, data?.defaults, { bulk, useIds });
+  applyAudioTrackOptions(opts, sel.audio, audios, { bulk, useIds });
 
   const pickedSubs = subs.filter((t) => sel.subtitles.has(t.id));
   if (!pickedSubs.length) {
