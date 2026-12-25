@@ -207,6 +207,13 @@ def test_the_release_starts_when_ci_finishes_instead_of_waiting_for_it():
         "types": ["completed"],
         "branches": ["main", "v*"],
     }
+    steps = workflow["jobs"]["tag"]["steps"]
+    assert [step["if"] for step in steps if "if" in step] == [
+        "steps.next.outputs.version",
+        "steps.ci.outputs.ready == 'true'",
+    ]
+    assert "git push --atomic" in steps[-1]["run"]
+    assert steps[-1]["if"] == "steps.ci.outputs.ready == 'true'"
     # Without this a newer run replaces one still waiting to publish.
     assert workflow["concurrency"]["queue"] == "max"
     for job in workflow["jobs"].values():
@@ -233,7 +240,12 @@ def test_the_release_starts_when_ci_finishes_instead_of_waiting_for_it():
     ],
 )
 def test_the_release_only_tags_a_commit_whose_ci_passed(tmp_path, run_id, found, jobs, code, ready):
-    gh = 'case "$2" in *workflows*) echo "$FOUND";; *) [ "$JOBS" = "api down" ] && exit 1; echo "$JOBS";; esac'
+    # Any other request fails, so the step must ask about this commit and this run.
+    gh = """case "$2" in
+*/ci.yml/runs?*head_sha=abc*) echo "$FOUND";;
+*/actions/runs/7/jobs?*) [ "$JOBS" = "api down" ] && exit 1; echo "$JOBS";;
+*) exit 1;;
+esac"""
     returncode, output = _run_step(
         _release_step("ci"),
         tmp_path,
