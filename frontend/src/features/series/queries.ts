@@ -104,14 +104,7 @@ export const seriesAvailabilityQueryOptions = (http: HttpClient, tvdbId: number,
   queryOptions<AvailabilityResponse>({
     queryKey: seriesQueryKeys.availability(tvdbId, p),
     queryFn: ({ signal }) => fetchSeriesAvailability(http, tvdbId, p, signal),
-    staleTime: 0,
-  });
-
-export const seriesProbeQueryOptions = (http: HttpClient, tvdbId: number) =>
-  queryOptions<ProbeResult | null>({
-    queryKey: seriesQueryKeys.probe(tvdbId),
-    queryFn: ({ signal }) => fetchSeriesProbe(http, tvdbId, signal),
-    staleTime: 0,
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
 
 export const useProbeMutation = (http: HttpClient) =>

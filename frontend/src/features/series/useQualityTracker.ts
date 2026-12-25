@@ -115,7 +115,7 @@ export function useQualityTracker({
   const availabilityQuery = useQuery<AvailabilityResponse>({
     queryKey: seriesQueryKeys.availability(series.tvdbId, availabilityParams),
     enabled: !deferRefresh,
-    staleTime: 0,
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
     queryFn: async ({ signal }) => {
       const mine = ++lookupRef.current;
       const requested = availabilityParams;
@@ -210,7 +210,7 @@ export function useQualityTracker({
   const probeQuery = useQuery<ProbeResult | null>({
     queryKey: seriesQueryKeys.probe(series.tvdbId),
     enabled: managed && !deferRefresh,
-    staleTime: 0,
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
     queryFn: async ({ signal }) => {
       const mine = ++listingSeqRef.current;
       const before = probeRef.current;

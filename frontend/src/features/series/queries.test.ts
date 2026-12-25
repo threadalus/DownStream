@@ -4,7 +4,6 @@ import {
   parseSeriesAvailabilityQuery,
   seriesAvailabilityPath,
   seriesAvailabilityQueryOptions,
-  seriesProbeQueryOptions,
   seriesQueryKeys,
 } from './queries';
 
@@ -41,10 +40,8 @@ describe('series query keys and helpers', () => {
     const http = { request } as unknown as HttpClient;
     const signal = new AbortController().signal;
     const avail = seriesAvailabilityQueryOptions(http, 900001, { mode: 'cached' });
+    expect([avail.refetchOnWindowFocus, avail.refetchOnReconnect]).toEqual([false, false]);
     await avail.queryFn?.({ signal, queryKey: avail.queryKey, meta: undefined, client: {} as never });
-    const probe = seriesProbeQueryOptions(http, 900001);
-    await probe.queryFn?.({ signal, queryKey: probe.queryKey, meta: undefined, client: {} as never });
     expect(request).toHaveBeenCalledWith('/api/series/900001/availability?cached=1', { signal });
-    expect(request).toHaveBeenCalledWith('/api/probe/900001', { signal });
   });
 });

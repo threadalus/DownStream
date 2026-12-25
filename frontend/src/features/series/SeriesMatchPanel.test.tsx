@@ -1,3 +1,4 @@
+import { focusManager, onlineManager } from '@tanstack/react-query';
 import { Activity, act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
@@ -150,6 +151,7 @@ afterEach(() => {
   activeRuntime?.dispose();
   activeRuntime = null;
   resetAnnouncer();
+  focusManager.setFocused(undefined); onlineManager.setOnline(true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -2532,7 +2534,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     const runtime = makeRuntime(makeState({ series: [{ ...SAMPLE_SERIES, title: 'Old Title' }] }));
     let resolveStale!: (value: StatePayload) => void;
     let resolveStaleProbe!: (value: unknown) => void;
-    let stateCalls = 0;
+    let stateCalls = 0, probeReads = 0, blockNextAvail = false;
     const availUrls: string[] = [];
 
     const fetchStateSpy = vi.spyOn(runtime, 'fetchState').mockImplementation(() => {
@@ -2543,6 +2545,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
       if (url.includes('/episodes')) return Promise.resolve([{ id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: false, monitored: true }]);
       if (url.includes('/availability')) {
         availUrls.push(url);
+        if (blockNextAvail) return new Promise(() => {});
         return Promise.resolve({
           checked: '2026-12-20T00:00:00Z', cached: url.includes('cached=1'), priority: ['ATVP'],
           services: [{ service: 'ATVP', status: 'found', eligibility: 'eligible', seasons: { '1': { quality: { video: '1080p' } } } }],
@@ -2550,7 +2553,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
           episode: { state: 'Available', offers: [{ service: 'ATVP', catalog: 'subscription', listing_id: 'a1', code: 'S01E01', video: url.includes('refresh=1') ? '2160p' : '1080p' }], failures: [] },
         });
       }
-      if (url === '/api/probe/900001') return new Promise((resolve) => { resolveStaleProbe = resolve; });
+      if (url === '/api/probe/900001') { probeReads += 1; return new Promise((resolve) => { resolveStaleProbe = resolve; }); }
       if (url === '/api/probe') return Promise.resolve({ titles: [{ key: 'S01E01' }], available: { '101': { service: 'ATVP' } } });
       if (url === '/api/probe/qualities') return Promise.resolve({ titles: [{ key: 'S01E01' }], qualities: { '1': { service: 'ATVP', video: '2160p DV' } } });
       if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
@@ -2584,6 +2587,11 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).not.toContain('720p');
 
+    const pulseFocusReconnect = async () => { focusManager.setFocused(false); focusManager.setFocused(true); onlineManager.setOnline(false); onlineManager.setOnline(true); await flushQuery(); };
+    const [availBeforeFocus, probeBeforeFocus] = [availUrls.length, probeReads];
+    await pulseFocusReconnect();
+    expect([availUrls.length, probeReads]).toEqual([availBeforeFocus, probeBeforeFocus]);
+
     act(() => { root?.unmount(); root = null; });
     availUrls.length = 0;
     mount(
@@ -2599,6 +2607,10 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     expect(availUrls).toEqual(['/api/series/900001/availability?episode=201', '/api/series/900001/availability?episode=201&refresh=1']);
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.availability(900001, { mode: 'episode', episodeId: 201 }))).toBeDefined();
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.availability(900001, { mode: 'episode', episodeId: 201, refresh: true }))).toBeDefined();
+    blockNextAvail = true;
+    await pulseFocusReconnect();
+    expect([availUrls.length, appEl.querySelector('[data-check]')?.getAttribute('aria-busy')]).toEqual([2, null]);
+    expect(appEl.textContent).toContain('Available · Apple TV+ · 2160p');
   });
 
   it('cancels a hung first-load /api/state with no cached data via fetchState so stale state cannot win', async () => {
