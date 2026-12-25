@@ -11,14 +11,14 @@ after_download_url, Apprise notification targets/webhooks, and proxy credentials
 
 from __future__ import annotations
 
-import importlib
 import secrets
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
+
+from tests.test_unified_route_auth_matrix import _reload_web
 
 
 def _make_canary_sentinels() -> dict[str, str]:
@@ -55,19 +55,10 @@ def _make_canary_sentinels() -> dict[str, str]:
 CANARY_SENTINELS: dict[str, str] = _make_canary_sentinels()
 
 
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
-
-
 async def test_canary_backups_export_zero_secrets_and_restore_preserves_local_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
 
     # Plant engine config, CDM, and Cookie files in separate config dir.
     cfg_dir = tmp_path / "engine_config"
@@ -309,7 +300,7 @@ async def test_canary_backups_export_zero_secrets_and_restore_preserves_local_st
 async def test_the_page_sees_a_movies_proxy_masked_and_a_save_keeps_the_movies_unmasked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     password = CANARY_SENTINELS["ui_password_secret"]
     proxy = f"http://erin:{CANARY_SENTINELS['movie_proxy_cred']}@film-proxy.example.invalid:3128"
     movies = {603: {"service": "NF", "title": "https://www.netflix.com/title/20557937", "options": {"--proxy": proxy}}}

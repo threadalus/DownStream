@@ -17,7 +17,6 @@ Covers Phase 4 DoD criteria:
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import os
 import secrets
@@ -34,6 +33,7 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
+from tests.test_unified_route_auth_matrix import _reload_web
 from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.api.job_channel import WorkerProcess
@@ -48,15 +48,6 @@ async def close_test_manager():
 
     yield
     await shutdown_download_manager(None)
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
 
 
 def _child_serve_processes(pid: int) -> list[str]:
@@ -79,7 +70,7 @@ async def test_single_process_zero_serve_subprocesses_and_zero_self_http_loopbac
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Unified server runs in-process with zero serve daemon subprocesses and zero loopback self-HTTP."""
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     password = secrets.token_hex(12)
     web_mod.write_config(
         {
@@ -238,7 +229,7 @@ async def test_worker_process_killpg_kills_sigterm_ignoring_grandchild_through_u
 
 async def test_downstream_dl_remote_cli_against_unified_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Real `downstream-dl search --remote` CLI command talks to the unified server's /api/* endpoints."""
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     dl_secret = "unified-remote-cli-secret-key"
     app = create_app(
         ui_routes=web_mod.UI_ROUTES,
@@ -258,8 +249,7 @@ async def test_downstream_dl_remote_cli_against_unified_server(tmp_path: Path, m
         svcs = (await r_services.json())["services"]
         assert len(svcs) == 14
 
-        # Configure an isolated client config pointing remote_services at the live unified server
-        # and run the real `downstream-dl` CLI entrypoint in a child process (`dl --remote --list-services` / `search --remote`).
+        # Point an isolated CLI config at the unified server.
         client_cfg_dir = tmp_path / "cli_cfg"
         client_cfg_dir.mkdir()
         client_yaml = client_cfg_dir / "downstream.yaml"
@@ -277,9 +267,7 @@ async def test_downstream_dl_remote_cli_against_unified_server(tmp_path: Path, m
             encoding="utf-8",
         )
 
-        # Invoke the real `downstream-dl` CLI entrypoint (`python -m downstream.downloader.core`)
-        # with `--remote --server unified` against the live unified server so CLI option parsing,
-        # remote config loading, and /api/services discovery are all exercised end-to-end.
+        # Search help discovers the remote services through /api/services.
         cli_env = {
             **os.environ,
             "DOWNSTREAM_CONFIG_DIR": str(client_cfg_dir),
@@ -309,7 +297,7 @@ async def test_lifecycle_prompt_answer_and_health_p95_under_blocking_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Prove enqueue -> interactive prompt/answer -> completion + cancellation + shutdown & p95 < 200 ms."""
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     dl_secret = "lifecycle-secret-key"
 
     # Interactive stub worker: prompts via progress file, reads stdin answer via job_channel.read_answer,
@@ -431,7 +419,7 @@ async def test_in_process_engine_errors_policy_and_atomic_reload_keeps_remote_re
     """Verify typed EngineError validation, zero-disk-I/O KeyPolicy.internal(), and atomic reload without wedging relay."""
     from downstream.downloader.core import config as core_config_mod
 
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     cfg_dir = tmp_path / "engine_cfg"
     cfg_dir.mkdir()
     cfg_file = cfg_dir / "downstream.yaml"
@@ -549,7 +537,7 @@ async def test_legacy_config_stripped_non_destructively_and_separate_dirs(
     from downstream.downloader.core import config as core_config_mod
 
     # 1. Upgraded installs with legacy downloader_mode/downloader_url/backends/DOWNSTREAM_DL_URL load cleanly via strip_legacy_web_keys().
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     monkeypatch.setenv("DOWNSTREAM_DL_URL", "http://nas.invalid:8786")
     loaded = web_mod.sonarr_sync.load_settings(
         {
@@ -567,7 +555,7 @@ async def test_legacy_config_stripped_non_destructively_and_separate_dirs(
     assert loaded["country"] == "AU"
 
     # 2. Legacy web config is read by BOTH sync.read_file() and web.read_config(); writes go to canonical only.
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     legacy_web = tmp_path / "legacy_web_config.yaml"
     legacy_web.write_text(
         "auth:\n  password: hashed-legacy\nsettings:\n  sonarr_url: http://legacy.lan:8989\nseries: {}\n",
@@ -688,7 +676,7 @@ async def test_in_process_sign_in_auth_only_loads_server_cookies_and_credentials
         lambda session: verified_proxies.append(dict(session.proxies)) or {"country": "AU", "ip": "203.0.113.1"},
     )
 
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     sync_mod = web_mod.sonarr_sync
 
     # Register an isolated test service that requires server cookies and credentials to authenticate.
@@ -914,18 +902,13 @@ async def test_in_process_sign_in_auth_only_loads_server_cookies_and_credentials
 @pytest.mark.asyncio
 async def test_engine_autoreview_regressions(monkeypatch: pytest.MonkeyPatch):
     """Cover Engine seam concurrency, validation order, cache generation, and injected-engine wiring."""
-    import threading
     from types import SimpleNamespace
-
-    from aiohttp.test_utils import TestClient, TestServer
 
     from downstream.downloader.core import remote_service
     from downstream.downloader.core.api import relay_pool
-    from downstream.downloader.core.api.errors import EngineError
     from downstream.downloader.core.engine import EmbeddedEngine, FakeEngine
     from downstream.downloader.core.engine.types import RelayServices
     from downstream.downloader.core.remote_protocol import APIErrorCode
-    from downstream.server import create_app
     from downstream.web import sync as web_sync
 
     # 1. list_tracks rejects dict `wanted` instead of coercing keys via list().
@@ -1030,8 +1013,6 @@ async def test_engine_autoreview_regressions(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.asyncio
 async def test_reload_cancellation_holds_lock_and_drain_until_worker_exits(monkeypatch: pytest.MonkeyPatch):
     """Cancelling Engine.system.reload() during service discovery keeps lock + drain until worker exits."""
-    import threading
-
     from downstream.downloader.core import config as core_config_mod
     from downstream.downloader.core import services as services_mod
     from downstream.downloader.core.api.download_manager import get_download_manager
@@ -1073,12 +1054,9 @@ async def test_reload_cancellation_holds_lock_and_drain_until_worker_exits(monke
 async def test_devin_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Cover PR #133 Devin Review findings: busy Relay reset, external proxy_refused isolation,
     structured EngineError retries, and remote test_downloader rejection."""
-    import threading
     from types import SimpleNamespace
 
     from downstream.downloader.core.api import relay_pool
-    from downstream.downloader.core.api.errors import EngineError
-    from downstream.downloader.core.api.key_policy import KeyPolicy
     from downstream.downloader.core.engine import EmbeddedEngine
     from downstream.downloader.core.remote_protocol import APIErrorCode
     from downstream.web import sync as web_sync
@@ -1173,7 +1151,7 @@ async def test_devin_review_regressions(tmp_path: Path, monkeypatch: pytest.Monk
     assert len(sleeps) == 2
 
     # 4. /api/downloader/test rejects remote mode / downloader_url instead of reporting local services.
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     app = web_mod.app
     async with TestClient(TestServer(app)) as client:
         headers = {"X-DownStream": "1"}
@@ -1226,7 +1204,7 @@ async def test_unified_reload_validates_serve_config_and_evicts_revoked_key_cach
     from downstream.downloader.core.remote_protocol import APIErrorCode
     from downstream.downloader.core.server_runtime import MaskAccessKey, install_access_key_mask
 
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     cfg_dir = tmp_path / "reload_parity_cfg"
     cache_dir = tmp_path / "reload_parity_cache"
     cfg_dir.mkdir()
@@ -1393,8 +1371,6 @@ async def test_reload_resolves_newly_added_service_alias_in_server_accounts_atom
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Issue #136: single downstream.yaml edit adding directories.services + serve.server_accounts.<alias> reloads cleanly without mutating live Services on failure."""
-    import sys
-
     import downstream.services as services_pkg
     from downstream.downloader.core import config as core_config_mod
     from downstream.downloader.core import services as services_mod
@@ -1402,7 +1378,7 @@ async def test_reload_resolves_newly_added_service_alias_in_server_accounts_atom
     from downstream.downloader.core.engine import EmbeddedEngine
     from downstream.downloader.core.remote_protocol import APIErrorCode
 
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     cfg_dir = tmp_path / "alias_reload_cfg"
     cfg_dir.mkdir()
     cfg_file = cfg_dir / "downstream.yaml"
@@ -1775,28 +1751,28 @@ async def test_reload_stages_new_git_service_repo_before_validation_and_promotes
             sys.modules.pop(name, None)
 
 
-@pytest.mark.asyncio
-async def test_reload_fails_and_keeps_the_running_config_when_a_staged_repo_cannot_be_promoted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """A clone edited between staging and promotion fails the reload: the validated revision never goes
-    live, the previous config stays active, and the clone keeps its edit."""
-    import copy
-
+def _stale_service_clone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    service: str,
+    *,
+    profile: str,
+    force: bool = False,
+    local_edit: str | None = None,
+) -> tuple[Path, str]:
+    """Clone a service, then advance its upstream by one commit without refreshing the clone."""
     from downstream.downloader.core import binaries, service_repo
     from downstream.downloader.core import config as core_config_mod
     from downstream.downloader.core import services as services_mod
     from downstream.downloader.core.api.download_manager import get_download_manager
     from downstream.downloader.core.api.session_store import get_session_store
-    from downstream.downloader.core.engine import EmbeddedEngine
-    from downstream.downloader.core.remote_protocol import APIErrorCode
 
     if not binaries.Git:
         pytest.skip("git not found")
-    upstream = tmp_path / "dirty-svcs.git"
-    init = upstream / "DIRTYSVC" / "__init__.py"
+    upstream = tmp_path / f"{service.lower()}.git"
+    init = upstream / service / "__init__.py"
     init.parent.mkdir(parents=True)
-    init.write_text("class DIRTYSVC:\n    ALIASES = ('fresh',)\n")
+    init.write_text(f"class {service}:\n    ALIASES = ('fresh',)\n")
 
     def git(*args: str) -> None:
         subprocess.run(
@@ -1816,19 +1792,23 @@ async def test_reload_fails_and_keeps_the_running_config_when_a_staged_repo_cann
     dest = repos / service_repo.parse_spec(spec)[2]
     service_repo.shallow_clone(spec, None, dest)  # live and stale: it has no fetch stamp
     old = service_repo.head(dest)
-    init.write_text("class DIRTYSVC:\n    ALIASES = ('fresh',)\n    X = 2\n")
+    assert old
+    if local_edit is not None:
+        (dest / service / "__init__.py").write_text(local_edit)
+    init.write_text(f"class {service}:\n    ALIASES = ('fresh',)\n    X = 2\n")
     git("commit", "-qam", "newer")
+    newer = service_repo.head(upstream)
+    assert newer and newer != old
+
     cfg_file = tmp_path / "downstream.yaml"
-    cfg_file.write_text(
-        yaml.safe_dump(
-            {
-                "directories": {"services": [str(local_dir), spec], "cache": str(tmp_path / "cache")},
-                "credentials": {"DIRTYSVC": {"p1": "u:p"}},
-                "serve": {"server_accounts": {"fresh": {"p1": "us"}}},
-            }
-        ),
-        encoding="utf-8",
-    )
+    settings: dict[str, Any] = {
+        "directories": {"services": [str(local_dir), spec], "cache": str(tmp_path / "cache")},
+        "credentials": {service: {"p1": "u:p"}},
+        "serve": {"server_accounts": {"fresh": {profile: "us"}}},
+    }
+    if force:
+        settings["services_repo_force"] = True
+    cfg_file.write_text(yaml.safe_dump(settings), encoding="utf-8")
 
     for name in ("SERVICES", "SHADOWED", "LOAD_ERRORS", "DIRTY_REPOS"):
         monkeypatch.setattr(services_mod, name, list(getattr(services_mod, name)))
@@ -1837,6 +1817,24 @@ async def test_reload_fails_and_keeps_the_running_config_when_a_staged_repo_cann
     monkeypatch.setattr(core_config_mod, "get_config_path", lambda: cfg_file)
     monkeypatch.setattr(get_download_manager(), "list_jobs", lambda: [])
     monkeypatch.setattr(get_session_store(), "list", lambda: [])
+    return dest, old
+
+
+@pytest.mark.asyncio
+async def test_reload_fails_and_keeps_the_running_config_when_a_staged_repo_cannot_be_promoted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A clone edited between staging and promotion fails the reload: the validated revision never goes
+    live, the previous config stays active, and the clone keeps its edit."""
+    import copy
+
+    from downstream.downloader.core import service_repo
+    from downstream.downloader.core import config as core_config_mod
+    from downstream.downloader.core import services as services_mod
+    from downstream.downloader.core.engine import EmbeddedEngine
+    from downstream.downloader.core.remote_protocol import APIErrorCode
+
+    dest, old = _stale_service_clone(tmp_path, monkeypatch, "DIRTYSVC", profile="p1")
     real_stage = service_repo.StagedServiceRepos.stage
 
     def stage_then_edit_live_clone(self, *args, **kwargs):
@@ -1858,7 +1856,7 @@ async def test_reload_fails_and_keeps_the_running_config_when_a_staged_repo_cann
         assert service_repo.head(dest) == old
         assert (dest / "DIRTYSVC" / "__init__.py").read_text() == "class DIRTYSVC:\n    ALIASES = ('mine',)\n"
         assert not service_repo.stamp_for(dest).exists()
-        assert list(repos.glob(".staging-*")) == []
+        assert list(dest.parent.glob(".staging-*")) == []
         assert services_mod.SERVICES == before_services
         assert "DIRTYSVC" not in services_mod.MODULES
     finally:
@@ -1872,63 +1870,15 @@ async def test_rejected_forced_reload_keeps_local_edits_in_a_stale_clone(
 ):
     """With services_repo_force, a reload whose config is rejected never reaches the hard reset, so the
     stale live clone keeps its uncommitted edit and its HEAD."""
-    from downstream.downloader.core import binaries, service_repo
+    from downstream.downloader.core import service_repo
     from downstream.downloader.core import config as core_config_mod
-    from downstream.downloader.core import services as services_mod
-    from downstream.downloader.core.api.download_manager import get_download_manager
-    from downstream.downloader.core.api.session_store import get_session_store
     from downstream.downloader.core.engine import EmbeddedEngine
     from downstream.downloader.core.remote_protocol import APIErrorCode
 
-    if not binaries.Git:
-        pytest.skip("git not found")
-    upstream = tmp_path / "forced-svcs.git"
-    init = upstream / "FORCEDSVC" / "__init__.py"
-    init.parent.mkdir(parents=True)
-    init.write_text("class FORCEDSVC:\n    ALIASES = ('fresh',)\n")
-
-    def git(*args: str) -> None:
-        subprocess.run(
-            [str(binaries.Git), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
-            cwd=upstream,
-            check=True,
-            capture_output=True,
-        )
-
-    git("init", "-q", "-b", "main")
-    git("add", "-A")
-    git("commit", "-qm", "init")
-    spec = f"file://{upstream}"
-    local_dir = tmp_path / "local_services"
-    local_dir.mkdir()
-    repos = local_dir / "_repos"
-    dest = repos / service_repo.parse_spec(spec)[2]
-    service_repo.shallow_clone(spec, None, dest)  # live and stale: it has no fetch stamp
-    old = service_repo.head(dest)
     local_edit = "class FORCEDSVC:\n    ALIASES = ('fresh',)\n    MINE = True\n"
-    (dest / "FORCEDSVC" / "__init__.py").write_text(local_edit)
-    init.write_text("class FORCEDSVC:\n    ALIASES = ('fresh',)\n    X = 2\n")
-    git("commit", "-qam", "newer")
-    cfg_file = tmp_path / "downstream.yaml"
-    cfg_file.write_text(
-        yaml.safe_dump(
-            {
-                "directories": {"services": [str(local_dir), spec], "cache": str(tmp_path / "cache")},
-                "credentials": {"DIRTYSVC": {"p1": "u:p"}},
-                "services_repo_force": True,
-                "serve": {"server_accounts": {"fresh": {"ghost": "us"}}},
-            }
-        ),
-        encoding="utf-8",
+    dest, old = _stale_service_clone(
+        tmp_path, monkeypatch, "FORCEDSVC", profile="ghost", force=True, local_edit=local_edit
     )
-
-    for name in ("SERVICES", "SHADOWED", "LOAD_ERRORS", "DIRTY_REPOS"):
-        monkeypatch.setattr(services_mod, name, list(getattr(services_mod, name)))
-    for name in ("MODULES", "ALIASES", "LOADED_COMMITS"):
-        monkeypatch.setattr(services_mod, name, dict(getattr(services_mod, name)))
-    monkeypatch.setattr(core_config_mod, "get_config_path", lambda: cfg_file)
-    monkeypatch.setattr(get_download_manager(), "list_jobs", lambda: [])
-    monkeypatch.setattr(get_session_store(), "list", lambda: [])
     orig_cfg = dict(core_config_mod.config.__dict__)
     eng = EmbeddedEngine()
     try:
@@ -1939,7 +1889,7 @@ async def test_rejected_forced_reload_keeps_local_edits_in_a_stale_clone(
         assert service_repo.head(dest) == old
         assert (dest / "FORCEDSVC" / "__init__.py").read_text() == local_edit
         assert not service_repo.stamp_for(dest).exists()
-        assert list(repos.glob(".staging-*")) == []
+        assert list(dest.parent.glob(".staging-*")) == []
     finally:
         core_config_mod.config.__dict__.clear()
         core_config_mod.config.__dict__.update(orig_cfg)
@@ -2000,7 +1950,7 @@ async def test_unified_config_reload_seam_preserves_cdm_maps_evicts_keys_and_mat
     #    - evicts revoked API keys off-loop,
     #    - works while downloads are active (light reload),
     #    - reports restart_required only on startup-only topology changes.
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     cfg_dir = tmp_path / "seam_cfg"
     cache_dir = tmp_path / "seam_cache"
     wvds_dir = tmp_path / "seam_wvds"
@@ -2151,7 +2101,7 @@ async def test_ui_http_handlers_first_cdm_service_dirs_and_malformed_cdm_save(
     from downstream.downloader.core import services as services_mod
     from downstream.downloader.core.engine import EmbeddedEngine
 
-    web_mod = _reload_web(tmp_path, monkeypatch)
+    web_mod = _reload_web(tmp_path / "data", monkeypatch)
     cfg_dir = tmp_path / "r1_cfg"
     wvds_dir = tmp_path / "r1_wvds"
     prds_dir = tmp_path / "r1_prds"
