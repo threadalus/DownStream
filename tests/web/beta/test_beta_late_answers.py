@@ -14,7 +14,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from beta_harness import FAILED_RUN, FILM, PASSWORD, configured, on_screen, seed_downloads
 from test_beta_movies import answer as answer_movies
-from test_beta_movies import movies_url, status_on, waiting_on_radarr
+from test_beta_movies import import_ends, movies_url, status_on, waiting_on_radarr
 
 ROUTE_META = Path(__file__).resolve().parents[3] / "frontend" / "src" / "app" / "routeMeta.ts"
 # a param's value where the route takes more than a plain word: Harbor Lights, managed in configured(); the failed run
@@ -353,16 +353,21 @@ def expect_saved(page: Page, held: list, status: str) -> None:
 
 @pytest.mark.parametrize("older", ["downloading", None], ids=["answered", "failed"])
 @pytest.mark.parametrize("asker", ["home", "search"])
-def test_a_late_movie_answer_never_replaces_a_newer_one(downstream, tmp_path, page, asker, older):
+def test_a_late_movie_answer_never_replaces_a_newer_one(downstream, tmp_path, page, monkeypatch, asker, older):
     server, held = movies_held(downstream, tmp_path, page)
     ask_from(server, page, asker)
     until(page, lambda: len(held) == 1)
-    go(page, "#/movies")  # search stays open over it
+    go(page, "#/movies")  # search stays open over it; shares the in-flight queryKeys.movies fetch
+    assert len(held) == 1
+    answer_movies(server, page, held[0], "downloading")
+    import_ends(server, monkeypatch)
     until(page, lambda: len(held) == 2)
-    answer_movies(server, page, held[1], "imported")
+    import_ends(server, monkeypatch)
+    until(page, lambda: len(held) == 3)
+    answer_movies(server, page, held[2], "imported")
     expect(status_on(page, "shelf", "On disk")).to_be_visible()
 
-    answer_movies(server, page, held[0], older)
+    answer_movies(server, page, held[1], older)
     if asker == "search":
         expect(film_in(page, asker)).to_contain_text("On Disk")
         page.keyboard.press("Escape")
@@ -372,17 +377,22 @@ def test_a_late_movie_answer_never_replaces_a_newer_one(downstream, tmp_path, pa
 @pytest.mark.parametrize("older", ["downloading", None], ids=["answered", "failed"])
 @pytest.mark.parametrize("screen_of", ["shelf", "movie"])
 def test_a_late_answer_on_the_movies_screens_never_replaces_the_one_search_got(
-    downstream, tmp_path, page, screen_of, older
+    downstream, tmp_path, page, monkeypatch, screen_of, older
 ):
     server, held = movies_held(downstream, tmp_path, page)
     page.goto(movies_url(server, screen_of))
     until(page, lambda: len(held) == 1)
     page.get_by_role("button", name="Search everything").click()
+    assert len(held) == 1  # Search shares the in-flight queryKeys.movies request
+    answer_movies(server, page, held[0], "downloading")
+    import_ends(server, monkeypatch)
     until(page, lambda: len(held) == 2)
-    answer_movies(server, page, held[1], "imported")
+    import_ends(server, monkeypatch)
+    until(page, lambda: len(held) == 3)
+    answer_movies(server, page, held[2], "imported")
     expect(film_in(page, "search")).to_contain_text("On Disk")
 
-    answer_movies(server, page, held[0], older)
+    answer_movies(server, page, held[1], older)
     page.keyboard.press("Escape")
     expect(status_on(page, screen_of, "On disk")).to_be_visible()
 
@@ -410,27 +420,28 @@ def test_a_failed_refresh_on_home_keeps_the_last_good_list(downstream, tmp_path,
     expect_saved(page, held, "On disk")
 
 
-def test_a_movie_changed_while_home_was_asking_stays_changed(downstream, tmp_path, page):
+def test_a_movie_changed_while_home_was_asking_stays_changed(downstream, tmp_path, page, monkeypatch):
     server, held = movies_held(downstream, tmp_path, page)
     before = page.request.get(f"{server.url}/api/movies", headers={"X-DownStream": "1"}).json()
     ask_from(server, page, "home")
     until(page, lambda: len(held) == 1)
+    held[0].fulfill(json=before)
+    import_ends(server, monkeypatch)
+    until(page, lambda: len(held) == 2)  # Home's refresh is still in flight
     go(page, f"#/movies/{FILM['tmdbId']}")
-    until(page, lambda: len(held) == 2)
-    held[1].continue_()
     page.get_by_role("button", name="Monitored", exact=True).click()
     until(page, lambda: len(held) == 3)
     held[2].continue_()
     changed = page.get_by_role("button", name="Unmonitored", exact=True)
     expect(changed).to_be_visible()
 
-    with page.expect_response(lambda r: r.request == held[0].request):
-        held[0].fulfill(json=before)
+    with page.expect_response(lambda r: r.request == held[1].request):
+        held[1].fulfill(json=before)
     go(page, "#/movies")
     until(page, lambda: len(held) == 4)
     go(page, f"#/movies/{FILM['tmdbId']}")
-    until(page, lambda: len(held) == 5)
     expect(changed).to_be_visible()
+    assert len(held) == 4
 
 
 def test_a_movie_answer_from_before_signing_out_is_dropped_after_signing_in(downstream, tmp_path, page):
