@@ -1,14 +1,11 @@
 """Cancel/abort hardening for the downloader.
 
-Pins three teardown-safety invariants:
+Pins two teardown-safety invariants:
 
 - ``dispatch_parts`` must NOT finalize when the process-global ``DOWNLOAD_CANCELLED``
   fires mid-download: part workers return silently keeping partials, so every future
   completes without error, and finalizing would strip the ``.!dev`` control file and
   pass off a hole-filled pre-truncated file as complete on the next run.
-- A worker parked in the retry backoff wait (which can reach MAX_BACKOFF) must wake and
-  exit as soon as the batch abort is set, instead of sleeping out the full delay and
-  stalling shutdown or the merge.
 - A segment batch that starts with a cross-track cancel set, or meets one mid-flight, must
   end by raising ``DownloadCancelled`` in adaptive mode as well as fixed. Adaptive's tail
   window holds back boost candidates, and the cancel keeps ``seg_done`` short, so without
@@ -34,11 +31,6 @@ BODY = b"x" * 4096
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         server = self.server
-        if server.always_status:
-            self.send_response(server.always_status)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
         rng = self.headers.get("Range")
         if rng:
             start, end = (int(x) for x in rng.removeprefix("bytes=").split("-"))
@@ -73,7 +65,6 @@ class _Server(ThreadingHTTPServer):
 @pytest.fixture
 def server():
     srv = _Server(("127.0.0.1", 0), _Handler)
-    srv.always_status = 0
     srv.gate = None
     srv.started = threading.Event()
     thread = threading.Thread(target=srv.serve_forever, daemon=True)

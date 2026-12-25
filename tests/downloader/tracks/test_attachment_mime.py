@@ -13,7 +13,6 @@ from downstream.downloader.core.tracks.attachment import Attachment
 
 downloader = importlib.import_module("downstream.downloader.core.downloaders.requests")
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(32)
-JPEG = b"\xff\xd8\xff\xe0" + bytes(32)
 
 
 def test_a_png_saved_as_jpg_is_image_png(tmp_path: Path) -> None:

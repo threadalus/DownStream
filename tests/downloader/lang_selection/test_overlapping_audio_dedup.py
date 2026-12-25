@@ -31,20 +31,6 @@ COLLAPSING_PAIRS = [
     ("de", "de-DE"),
     ("it", "it-IT"),
 ]
-# Pairs CLDR rates at distance >0, which exact matching already separates. Never collapsed.
-# Includes two-regional splits (no bare base) as services more commonly ship them.
-DISTINCT_PAIRS = [
-    ("es", "es-419"),
-    ("fr", "fr-CA"),
-    ("fr-FR", "fr-CA"),
-    ("pt-PT", "pt-BR"),
-    ("es-ES", "es-419"),
-    ("en-US", "en-GB"),
-    ("de-DE", "de-AT"),
-    ("it-IT", "it-CH"),
-    ("es-419", "es-AR"),
-    ("no", "nn"),
-]
 
 # A full real-world audio language set for one title, the kind of mix a streaming manifest ships,
 # which must resolve 1:1 with no collision or loss. Tags include regional and script variants.

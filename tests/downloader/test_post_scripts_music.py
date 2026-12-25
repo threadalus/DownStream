@@ -44,18 +44,6 @@ def song(**kwargs):
     return FakeSong(**{**defaults, "id": "s1", **kwargs})
 
 
-class FakeEpisode(SimpleNamespace):
-    """An Episode as the post-script sees it: a show title, a season, and a number."""
-
-    def build_template_context(self, media_info, show_service=True):
-        return {"title": self.title, "season": f"{self.season:02}", "audio": "EAC3", "video": "H.265"}
-
-
-def episode(**kwargs):
-    defaults = dict(title="Some Show", season=1, number=5, name="Pilot", year=2024, id="e1")
-    return FakeEpisode(**{**defaults, **kwargs})
-
-
 def test_song_context_has_music_fields_and_blank_episode_fields():
     context = build_context(
         song(),

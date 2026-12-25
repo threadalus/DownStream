@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from tests.downloader.tracks.test_encrypted_sample_entry import FTYP, box, write
 from downstream.downloader.core.manifests.ism_init import PIFF_SENC_UUID
 from downstream.downloader.core.tracks.track import DecryptionCheck, assert_fragments_decrypted
 from downstream.downloader.core.utilities import close_debug_logger, init_debug_logger
@@ -35,10 +36,6 @@ def log_events(path: Path, op: str | None = None) -> list[dict[str, Any]]:
     return entries if op is None else [e for e in entries if e.get("operation") == op]
 
 
-def box(fmt: bytes, payload: bytes = b"") -> bytes:
-    return struct.pack(">I", 8 + len(payload)) + fmt + payload
-
-
 def senc(sample_count: int = 4) -> bytes:
     return box(b"senc", b"\x00" * 4 + struct.pack(">I", sample_count) + b"\x00" * (8 * sample_count))
 
@@ -53,17 +50,10 @@ def moof(*children: bytes, sdi: int = 1) -> bytes:
     return box(b"moof", box(b"mfhd", b"\x00" * 8) + box(b"traf", tfhd + b"".join(children)))
 
 
-FTYP = box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2")
 MOOV = box(b"moov", box(b"mvex", box(b"trex", b"\x00" * 24)))
 MDAT = box(b"mdat", b"\x00" * 64)
 # a compressed payload can contain anything, including plausible-looking box runs
 STRAY = box(b"mdat", struct.pack(">I", 64) + b"senc" + b"\xbe\xef" * 8 + PIFF_SENC_UUID)
-
-
-def write(tmp_path: Path, name: str, *boxes: bytes) -> Path:
-    f = tmp_path / name
-    f.write_bytes(b"".join(boxes))
-    return f
 
 
 def test_all_fragments_decrypted_passes(tmp_path: Path) -> None:

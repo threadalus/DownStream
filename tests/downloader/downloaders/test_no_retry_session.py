@@ -6,10 +6,6 @@
 empty pool: one TCP connection and one TLS handshake each. That is invisible on Linux and
 costs a native Windows host roughly 7x the wall time and 4x the CPU on a manifest of a few
 thousand segments.
-
-The second test pins the reason sharing one pool between the two adapters is safe:
-``HTTPAdapter.send`` passes ``retries=self.max_retries`` per call, so the view's ``Retry(0)``
-travels with the view and never reaches the caller's own session.
 """
 
 from requests import Session

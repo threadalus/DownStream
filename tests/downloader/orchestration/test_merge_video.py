@@ -38,7 +38,6 @@ HEVC = Video.Codec.HEVC
 AVC = Video.Codec.AVC
 SDR = Video.Range.SDR
 HDR10 = Video.Range.HDR10
-DV = Video.Range.DV
 
 
 def test_merge_collapses_language_only() -> None:

@@ -58,7 +58,6 @@ def test_bare_variable_expanding_to_a_flag_is_refused(caplog, hostile_value):
 def test_flag_prefixed_variable_is_not_refused(caplog):
     """--opt={var} is the user's own flag; the value in the middle can never forge one."""
     calls = []
-    import downstream.downloader.core.utils.post_scripts as ps
 
     original = ps.subprocess.Popen
     ps.subprocess.Popen = lambda argv, **kw: calls.append(argv) or original(["true"])

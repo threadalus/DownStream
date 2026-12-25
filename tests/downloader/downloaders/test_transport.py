@@ -42,20 +42,10 @@ class _Raw(io.BytesIO):
         return super().read1(size)
 
 
-class _Session:
-    def __init__(self, response=None):
-        self.calls: list[dict] = []
-        self.response = response or _Response()
-
-    def get(self, url, **kwargs):
-        self.calls.append(kwargs)
-        return self.response
-
-
 def test_each_session_kind_gets_its_transport():
-    assert isinstance(dl.transport_for(RnetSession()), dl.RnetTransport)
+    transport = dl.transport_for(RnetSession())
+    assert isinstance(transport, dl.RnetTransport)
     assert isinstance(dl.transport_for(rq.Session()), dl.RequestsTransport)
-    transport = dl.RnetTransport(_Session())
     assert dl.transport_for(transport) is transport
 
 

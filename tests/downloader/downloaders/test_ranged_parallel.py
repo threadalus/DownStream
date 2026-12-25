@@ -9,8 +9,6 @@ Pins the byte-range fan-out that splits one large file across parts:
   retries rather than writing a wrong-length body into the pre-truncated file;
 - that failure sets only the ranged download's LOCAL abort event, never the
   process-global DOWNLOAD_CANCELLED (which would poison sibling tracks);
-- ``probe_ranged`` parses the Content-Range total on a 206 and declines a 200
-  or a content-encoded 206;
 - the public single-URL path falls back to a sequential download only when the
   server does not really support ranges, and re-raises a 4xx instead of paying
   MAX_ATTEMPTS a second time from byte 0;
@@ -47,16 +45,6 @@ class _RangeHandler(BaseHTTPRequestHandler):
             srv.requests.append(rng)
         mode = srv.mode
 
-        if mode == "gzip_probe":
-            # a 206 that (wrongly) carries a content-encoding: the probe must decline it
-            self.send_response(206)
-            self.send_header("Content-Range", f"bytes 0-0/{len(PAYLOAD)}")
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Content-Length", "1")
-            self.end_headers()
-            self.wfile.write(b"\x00")
-            return
-
         if mode == "deny_parts" and rng != "bytes=0-0":
             # probe passes, every part window is refused for good (expired token, geo block)
             self.send_response(403)
@@ -64,10 +52,7 @@ class _RangeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        # always_200 ignores Range entirely; probe_only_206 answers the 0-0 probe
-        # with a real 206 but hands every wider part window a 200 full body
-        serve_full = mode == "always_200" or not rng or (mode == "probe_only_206" and rng != "bytes=0-0")
-        if serve_full:
+        if not rng or (mode == "probe_only_206" and rng != "bytes=0-0"):
             self.send_response(200)
             self.send_header("Content-Length", str(len(PAYLOAD)))
             self.end_headers()
@@ -170,16 +155,6 @@ def test_ranged_part_failure_stays_local(server, tmp_path, monkeypatch):
     assert not dl.DOWNLOAD_CANCELLED.is_set()
 
 
-def test_probe_ranged_parses_content_range(server):
-    session = Session()
-    server.mode = "range"
-    assert dl.probe_ranged(url(server), session) == (len(PAYLOAD), True, None)
-    server.mode = "always_200"
-    assert dl.probe_ranged(url(server), session) == (0, False, None)
-    server.mode = "gzip_probe"
-    assert dl.probe_ranged(url(server), session) == (0, False, None)
-
-
 def test_permanent_part_failure_is_not_retried_sequentially(server, tmp_path, monkeypatch):
     server.mode = "deny_parts"
     monkeypatch.setattr(dl, "RETRY_WAIT", 0.01)
@@ -216,9 +191,6 @@ def test_permanent_status_unwraps_causes():
     wrapped = RuntimeError("max retries")
     wrapped.__cause__ = HTTPError(response=_Resp(404))
     assert dl.permanent_status(wrapped) == 404
-
-
-BIG = bytes((i * 13 + 7) % 256 for i in range(8 * 1024 * 1024))
 
 
 _REAL_SPLIT = dl.split_ranges

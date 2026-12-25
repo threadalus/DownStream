@@ -76,11 +76,6 @@ class _Server:
                     self.send_206(conn, BODY[5:], f"bytes 5-{len(BODY) - 1}/{len(BODY)}")
                 elif self.mode == "resume_missing_content_range":
                     self.send_206(conn, BODY)
-                elif self.mode == "range_clamped_206":
-                    # RFC 9110: a range end at or past the last byte clamps to it, so the whole slice arrives
-                    start, _, end = headers["range"].removeprefix("bytes=").partition("-")
-                    start, end = int(start), min(int(end), len(BODY) - 1)
-                    self.send_206(conn, BODY[start : end + 1], f"bytes {start}-{end}/{len(BODY)}")
                 elif self.mode == "range_capped_206":
                     # honors the requested start but caps the span, as size-capping CDNs do
                     start, _, end = headers["range"].removeprefix("bytes=").partition("-")
