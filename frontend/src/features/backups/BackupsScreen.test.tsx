@@ -181,5 +181,6 @@ describe('BackupsScreen', () => {
     await submitPassword(container, 'admin-pw');
     expect([container.querySelector('[data-refused]')?.textContent.includes('Passphrase must be at least 12 characters.'), container.querySelector('[data-reload]')]).toEqual([true, null]);
     expect(must(container.querySelector<HTMLInputElement>('input[name="backup_remote_url"]')).value).toBe('https://dav.example/backups');
+    expect(JSON.stringify(runtime.queryClient.getMutationCache().getAll().map((m) => ({ v: m.state.variables, d: m.state.data })))).not.toMatch(/admin-pw|short/);
   });
 });
