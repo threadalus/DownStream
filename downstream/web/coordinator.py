@@ -263,22 +263,6 @@ class LoopSupervisor:
     def active_count(self) -> int:
         return sum(1 for task in self._active_tasks if not task.done())
 
-    def aiohttp_cleanup_ctx(self, *, stop_timeout: float = 2.0):
-        """Return an aiohttp ``cleanup_ctx`` async generator managing all registered loops.
-
-        Each ``AppRunner`` / ``TestServer`` should use its own ``Application`` (via ``build_app()``)
-        so aiohttp's per-application cleanup stack stops only that server's ``LoopRun``.
-        """
-
-        async def _context(_app: Any):
-            run = self.start_run()
-            try:
-                yield
-            finally:
-                await run.stop(timeout=stop_timeout)
-
-        return _context
-
 
 @dataclass(frozen=True)
 class RunSummary:
@@ -659,17 +643,6 @@ class JobCoordinator:
             return
         with contextlib.suppress(Exception):
             get_default_loop_bridge().run(client.close(), timeout=2.0)
-
-    def worker_configs(self) -> dict[str, dict[str, Any]]:
-        """Return all configured remote worker entries keyed by stripped name."""
-        raw = self.settings_snapshot().values.get("workers") or ()
-        configs: dict[str, dict[str, Any]] = {}
-        for entry in raw:
-            if isinstance(entry, Mapping):
-                worker_name = str(entry.get("name") or "").strip()
-                if worker_name:
-                    configs[worker_name] = dict(entry)
-        return configs
 
     def worker_config(
         self,
@@ -1105,23 +1078,6 @@ class JobCoordinator:
         with self.capacity_lock:
             self._release_reserved_start_locked(batch)
 
-    def reserve_slots(
-        self,
-        batches: Collection[str],
-        *,
-        limit: int | None = None,
-        deadline: float | None = None,
-        cancel_event: threading.Event | None = None,
-    ) -> Literal["ok", "capacity", "timeout"]:
-        """Atomically reserve capacity slots for one or more batches."""
-        with self.capacity_lock:
-            return self._reserve_slots_locked(
-                batches,
-                limit=limit,
-                deadline=deadline,
-                cancel_event=cancel_event,
-            )
-
     def _has_worker(self, batch: str) -> bool:
         return batch in self.running_jobs or bool(self.batch_jobs.get(batch)) or batch in self.audio_passes
 
@@ -1514,15 +1470,10 @@ class JobCoordinator:
             self.whole_syncs[:] = [t for t in self.whole_syncs if t.is_alive()]
             return bool(self.whole_syncs)
 
-    def has_active_downloads(self) -> bool:
-        with self.slots:
-            return bool(self.slot_active)
-
     def running_download_count(self) -> int:
         """Thread-safe count of downloads currently holding active slots."""
         with self.slots:
-            active = self.slot_active
-            return sum(active.values()) if isinstance(active, dict) else len(active)
+            return sum(self.slot_active.values())
 
     def run_approvals(self) -> list[dict[str, str]]:
         """Return active in-memory approval notices for runs owned by this coordinator."""
@@ -2092,14 +2043,6 @@ class JobCoordinator:
                 audio_pass_batches=frozenset(self.audio_passes),
                 active_slot_batches=frozenset(self.slot_active),
             )
-
-    def active_batches(self) -> frozenset[str]:
-        snap = self.queue_snapshot()
-        return snap.running_batches | snap.reserved_batches | snap.audio_pass_batches
-
-    def background_cleanup_ctx(self, *, stop_timeout: float = 2.0):
-        """Return an aiohttp ``cleanup_ctx`` hook supervising all registered background loops."""
-        return self.loops.aiohttp_cleanup_ctx(stop_timeout=stop_timeout)
 
     def background_lifecycle(self, *, stop_timeout: float = 2.0):
         """Return ``(on_startup, cleanup_ctx)`` so loops start after ``restore_queue`` and stop first."""
