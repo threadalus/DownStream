@@ -661,7 +661,7 @@ async def test_series_tracks_endpoint_multi_service_episode_override_and_validat
             },
         }
     }
-    web_mod.SERVICE_LISTS.write_text(json.dumps(service_lists_payload), encoding="utf-8")
+    web_mod.COORDINATOR.data_path("service_lists.json").write_text(json.dumps(service_lists_payload), encoding="utf-8")
 
     app = web_mod.build_app(
         engine=fake,
@@ -1542,7 +1542,7 @@ async def test_series_tracks_programmes_series_and_episode_id_lists(tmp_path: Pa
 
     # Seed service_lists.json so only ep 452 is available on ATVP for series 44445.
     show_45 = cfg["series"][44445]
-    web_mod.SERVICE_LISTS.write_text(
+    web_mod.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 "44445": {

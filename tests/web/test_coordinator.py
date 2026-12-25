@@ -701,7 +701,7 @@ def test_service_list_handles_frozen_nested_numbering_mappings(tmp_path: Path, m
         "titles": [],
         "available": {},
     }
-    web.SERVICE_LISTS.write_text(__import__("json").dumps({"7": hit}), encoding="utf8")
+    web.COORDINATOR.data_path("service_lists.json").write_text(__import__("json").dumps({"7": hit}), encoding="utf8")
 
     req = SimpleNamespace(match_info={"tvdb": "7"}, app={"_coordinator": web.COORDINATOR})
     resp = asyncio.run(web.service_list(req))
