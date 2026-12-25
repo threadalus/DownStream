@@ -249,20 +249,3 @@ def test_a_short_explicit_iv_decrypts(tmp_path: Path) -> None:
     ClearKey.from_m3u_key(iv_key("0x1")).decrypt(seg)
 
     assert seg.read_bytes() == plaintext
-
-
-SEQ_PLAYLIST = """#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:6
-#EXT-X-MEDIA-SEQUENCE:100
-#EXT-X-KEY:METHOD=AES-128,URI="skd://key"
-#EXTINF:6.0,
-seg0.ts
-#EXTINF:6.0,
-seg1.ts
-#EXTINF:6.0,
-seg2.ts
-#EXTINF:6.0,
-seg3.ts
-#EXT-X-ENDLIST
-"""

@@ -184,10 +184,6 @@ def test_named_query_passes_a_query_error_on_unchanged() -> None:
         pick_proxy([Strict()], "us150", "strict")
 
 
-class Gluetun(Alpha):
-    pass
-
-
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

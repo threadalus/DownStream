@@ -23,10 +23,6 @@ def record(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> list[dict
     return calls
 
 
-def names(module: Any, name: str) -> set[str]:
-    return {param.name for param in getattr(module, name).params if param.name}
-
-
 def files(folder: Path, *names: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     for name in names:

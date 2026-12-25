@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -24,26 +24,15 @@ pytestmark = pytest.mark.unit
 
 KID_A, KID_B, KID_C = (UUID(c * 32) for c in "abc")
 KEYS = {KID_A: "aa" * 16, KID_B: "bb" * 16, KID_C: "cc" * 16}
-DEADLINE = 10
-
-
-class Licences(list):
-    """The thread name of each licence. A licence returns every content key of the title."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.second_track_looked_up = threading.Event()
 
 
 @pytest.fixture
-def licences(monkeypatch: pytest.MonkeyPatch) -> Licences:
-    """The first licence returns only once the other track has asked the vaults, so the tracks overlap."""
-    calls = Licences()
+def licences(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Record the thread that requests each licence and return all keys for the title."""
+    calls: list[str] = []
 
     def get_content_keys(self: Widevine, **_: Any) -> None:
         calls.append(threading.current_thread().name)
-        if threading.current_thread().name == "track-0":
-            calls.second_track_looked_up.wait(DEADLINE)
         self.content_keys = dict(KEYS)
 
     monkeypatch.setattr(Widevine, "get_content_keys", get_content_keys)
@@ -69,7 +58,7 @@ def prepare(
     )
 
 
-def test_a_track_waiting_for_its_turn_sends_no_licence_after_a_failure(licences: Licences) -> None:
+def test_a_track_waiting_for_its_turn_sends_no_licence_after_a_failure(licences: list[str]) -> None:
     DOWNLOAD_CANCELLED.set()
 
     with pytest.raises(DownloadCancelled):
@@ -103,7 +92,7 @@ def test_an_all_zero_licence_key_is_dropped(
     assert ContentKeyResolver.LICENSE_KEY_CACHE == {KID_A: KEYS[KID_A]}
 
 
-def test_vaults_only_stops_at_the_first_kid_no_vault_holds(licences: Licences) -> None:
+def test_vaults_only_stops_at_the_first_kid_no_vault_holds(licences: list[str]) -> None:
     empty = MemoryVault()
 
     with pytest.raises(Widevine.Exceptions.CEKNotFound, match=KID_A.hex):
@@ -153,7 +142,7 @@ def test_a_licence_that_the_user_cancelled_shows_no_error(
     assert list(table.columns[0].cells) == [""]
 
 
-def test_a_held_track_key_needs_no_licence(licences: Licences) -> None:
+def test_a_held_track_key_needs_no_licence(licences: list[str]) -> None:
     keys = resolver()
     ContentKeyResolver.LICENSE_KEY_CACHE[KID_A] = KEYS[KID_A]
     drm = widevine(KID_A, KID_B)
@@ -164,7 +153,7 @@ def test_a_held_track_key_needs_no_licence(licences: Licences) -> None:
     assert drm.content_keys == {KID_A: KEYS[KID_A]}
 
 
-def test_require_all_kids_licenses_missing_secondary_key_when_track_kid_is_cached(licences: Licences) -> None:
+def test_require_all_kids_licenses_missing_secondary_key_when_track_kid_is_cached(licences: list[str]) -> None:
     keys = resolver()
     ContentKeyResolver.LICENSE_KEY_CACHE[KID_A] = KEYS[KID_A]
     drm = widevine(KID_A, KID_B)
@@ -201,7 +190,7 @@ def test_require_all_kids_raises_when_licence_omits_secondary_key(
         prepare(keys, widevine(KID_A, KID_B), KID_A, key_table(), require_all_kids=True)
 
 
-def test_force_licenses_a_held_track_key_again(licences: Licences) -> None:
+def test_force_licenses_a_held_track_key_again(licences: list[str]) -> None:
     keys = resolver(cdm_only=True)
     ContentKeyResolver.LICENSE_KEY_CACHE[KID_A] = KEYS[KID_A]
 

@@ -18,7 +18,7 @@ from downstream.downloader.commands import dl as dl_module
 from downstream.downloader.core import login
 from downstream.downloader.core.config import config
 from downstream.downloader.core.credential import Credential
-from downstream.downloader.core.drm import ClearKeyCTR, PlayReady, Widevine
+from downstream.downloader.core.drm import PlayReady, Widevine
 from downstream.downloader.core.drm.cenc import drm_stub
 from downstream.downloader.core.import_service import ImportService
 from downstream.downloader.core.service import Service
@@ -197,10 +197,6 @@ class KeyedSource(FakeService):
 
     def close(self) -> None:
         self.closed += 1
-
-
-def ctr() -> ClearKeyCTR:
-    return ClearKeyCTR(licence=None, iv=bytes(16), magic=b"EX")
 
 
 def test_dl_saves_the_login_cookies_of_a_service(

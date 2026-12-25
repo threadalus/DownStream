@@ -118,9 +118,6 @@ def test_a_fact_is_text_and_not_markup(field: str) -> None:
     assert "[red]x[/y] :cd:" in out.get().lower()
 
 
-NOT_MARKUP = pytest.mark.parametrize("name", ["Live [red]set[/red]", "Live [/x]", "Live :cd:", "Live \\"])
-
-
 @pytest.mark.parametrize(
     ("label", "hires"),
     [

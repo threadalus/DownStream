@@ -337,10 +337,6 @@ def stitched(*inits: str, keyed_from: int = 1, clear_from: int | None = None) ->
     return f"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n{body}#EXT-X-ENDLIST\n"
 
 
-def read_init(manifest: m3u8.M3U8, session: Session) -> Any:
-    return HLS.init_reader(manifest, session)
-
-
 class InitServer(Session):
     """A session that serves a clear lead and a main init with an all-zero tenc by name, and the given ``files``.
 
@@ -427,9 +423,9 @@ def test_the_key_id_of_two_keys_comes_from_the_init_after_a_method_none_lead(tmp
     manifest = m3u8.loads(text, "https://example.test/media.m3u8")
     session = InitServer(real=encrypted_init(KID))
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == [
-        KID
-    ]
+    assert HLS.get_bridge_kids(
+        manifest, manifest.segments, hls_video(tmp_path, ""), HLS.init_reader(manifest, session)
+    ) == [KID]
     assert session.requests == ["real.mp4"]
 
 
@@ -496,7 +492,10 @@ def test_a_first_encrypted_init_with_no_key_id_stops_the_reads(tmp_path: Path) -
     manifest = m3u8.loads(stitched("lead.mp4", "init.mp4", "tail.mp4"), "https://example.test/media.m3u8")
     session = InitServer(init=encrypted_init(ZERO_KID), tail=ZERO_INIT)
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == []
+    assert (
+        HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), HLS.init_reader(manifest, session))
+        == []
+    )
     assert session.requests == ["init.mp4"]
 
 
@@ -506,16 +505,19 @@ def test_an_all_zero_key_id_from_ffprobe_reads_the_pssh(tmp_path: Path, monkeypa
     manifest = m3u8.loads(stitched("lead.mp4", "init.mp4", "lead.mp4"), "https://example.test/media.m3u8")
     session = InitServer()
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == [
-        KID
-    ]
+    assert HLS.get_bridge_kids(
+        manifest, manifest.segments, hls_video(tmp_path, ""), HLS.init_reader(manifest, session)
+    ) == [KID]
 
 
 def test_a_first_init_segment_that_cannot_be_read_stops_the_reads(tmp_path: Path) -> None:
     session = InitServer(init=None)
     manifest = m3u8.loads(stitched("lead.mp4", "init.mp4", "tail.mp4"), "https://example.test/media.m3u8")
 
-    assert HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), read_init(manifest, session)) == []
+    assert (
+        HLS.get_bridge_kids(manifest, manifest.segments, hls_video(tmp_path, ""), HLS.init_reader(manifest, session))
+        == []
+    )
     assert session.requests == ["init.mp4"]
 
 
