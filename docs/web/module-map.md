@@ -103,7 +103,7 @@ Hold a lock only to read or change the state that lock guards. Do blocking I/O, 
 | `downstream/web/web.py::_LOOP_EXECUTORS_LOCK` | Per-loop executor registry (`downstream/web/web.py::_LOOP_EXECUTORS`) |
 | `downstream/web/web.py::_DEFAULT_APP_LOCK` | Default process app instance (`downstream/web/web.py::_DEFAULT_APP`) |
 | `downstream/web/sync.py::jobs_lock` | Queue membership on the coordinator |
-| `downstream/web/sync.py::capacity_lock` | Download capacity reservations |
+| `downstream/web/coordinator.py::JobCoordinator` | Download capacity reservations (`capacity_lock`) |
 | `downstream/web/sync.py::authentication_lock` | Authentication observations and setups |
 | `downstream/web/sync.py::authentication_sessions_lock` | Per-session authentication lock table (`downstream/web/sync.py::authentication_session_locks`) |
 | `downstream/web/sync.py::_sonarr_series_lock` | Settings snapshot and Sonarr series cache |

@@ -18,7 +18,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.engine import FakeEngine
 from downstream.downloader.core.engine.types import EnginePaths
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import availability
+from downstream.web import availability, quality
 from downstream.web.coordinator import JobCoordinator
 
 FOUR_K_LADDER: dict[str, Any] = {
@@ -494,7 +494,7 @@ def test_probe_series_availability_timeout_slot_contention_and_failure_isolation
 
 
 def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
-    stan_4k_quality = availability.extract_season_quality(
+    stan_4k_quality = quality.extract_season_quality(
         _parts(
             [
                 {"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV", "bitrate": 16000},
@@ -504,7 +504,7 @@ def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
         ladder=FOUR_K_LADDER,
         generate_dv=False,
     )
-    hd_1080_quality = availability.extract_season_quality(
+    hd_1080_quality = quality.extract_season_quality(
         _parts([{"height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8500}]),
         ladder=FOUR_K_LADDER,
         generate_dv=False,
@@ -1630,12 +1630,12 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
     t_8d = t0 + timedelta(days=8)
     serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
 
-    q_4k = availability.extract_season_quality(
+    q_4k = quality.extract_season_quality(
         _parts([{"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV", "bitrate": 16000}]),
         ladder=FOUR_K_LADDER,
         generate_dv=False,
     )
-    q_1080 = availability.extract_season_quality(
+    q_1080 = quality.extract_season_quality(
         _parts([{"height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8500}]),
         ladder=FOUR_K_LADDER,
         generate_dv=False,
@@ -2135,8 +2135,12 @@ def test_merge_availability_cache_entry_concurrent_disjoint_and_stale_rejection(
 def test_plan_availability_refresh_handles_needs_auth_revalidation_and_timestamps():
     now = datetime(2026, 6, 2, 12, 0, 0, tzinfo=timezone.utc)
     # Z suffix and naive ISO timestamps are both parsed as UTC, and effective timestamp picks min.
-    assert availability._parse_utc_timestamp("2026-06-02T10:00:00Z") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
-    assert availability._parse_utc_timestamp("2026-06-02T10:00:00") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    from downstream.web import sync as web_sync
+
+    assert web_sync.parse_utc_timestamp("2026-06-02T10:00:00Z") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    assert web_sync.parse_utc_timestamp("2026-06-02T10:00:00z") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    assert web_sync.parse_utc_timestamp("2026-06-02T10:00:00") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    assert web_sync.parse_utc_timestamp(None) is None
     assert availability._effective_timestamp("2026-06-02T11:00:00Z", "2026-06-01T10:00:00+00:00") == datetime(
         2026, 6, 1, 10, 0, tzinfo=timezone.utc
     )

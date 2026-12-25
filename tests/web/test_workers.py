@@ -773,7 +773,7 @@ def test_atomic_direct_staging_publish_and_rollback(tmp_path, monkeypatch):
                 ["part1.mkv", "part2.srt"],
                 str(staging_rb),
                 require_video=True,
-                overwrite=True,
+                policy="replace",
             )
         assert first_dst.read_bytes() == b"old-part1"
         assert not (out_rb / "part2.srt").exists()

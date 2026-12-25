@@ -52,25 +52,8 @@ def _coerce_utc(value: datetime | None) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _parse_utc_timestamp(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith(("Z", "z")):
-        text = f"{text[:-1]}+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
 def _effective_timestamp(*values: object) -> datetime | None:
-    valid = [ts for value in values if (ts := _parse_utc_timestamp(value)) is not None]
+    valid = [ts for value in values if (ts := sync.parse_utc_timestamp(value)) is not None]
     return min(valid) if valid else None
 
 
@@ -97,10 +80,6 @@ def _rows(value: CachedRows | None) -> list[Mapping[str, Any]]:
     return []
 
 
-def offer_key(row: Mapping[str, Any]) -> tuple[str, str, str]:
-    return sources.listing_key(row)
-
-
 def _by_adapter(rows: Sequence[Mapping[str, Any]]) -> RowsByAdapter:
     grouped: RowsByAdapter = {}
     seen = set()
@@ -114,7 +93,7 @@ def _by_adapter(rows: Sequence[Mapping[str, Any]]) -> RowsByAdapter:
             and (fields := display_services.display_fields(row, service=tag, include_name=True))
         ):
             row = {**row, **fields}
-        key = offer_key(row)
+        key = sources.listing_key(row)
         if tag and key not in seen:
             grouped.setdefault(tag, []).append(dict(row))
             seen.add(key)
@@ -255,9 +234,9 @@ def plan_availability_refresh(
             row_ts = _effective_timestamp(row.get("probed_at"), entry_checked)
             if row.get("status") == "needs_auth":
                 info = sync.probe_authentication(tag, auth_map, config)
-                validated = _parse_utc_timestamp(info.get("validated_at"))
+                validated = sync.parse_utc_timestamp(info.get("validated_at"))
                 cleared = (
-                    _parse_utc_timestamp(sync.probe_authentication_cleared_at(tag, config, auth_clears))
+                    sync.parse_utc_timestamp(sync.probe_authentication_cleared_at(tag, config, auth_clears))
                     if auth_clears
                     else None
                 )
@@ -348,10 +327,10 @@ def _preserve_auth_refusal_rows(incoming: list[dict[str, Any]], previous: list[d
             }
             for prev in prev_with_seasons
         ]
-    prev_by_key = {offer_key(row): row for row in prev_with_seasons}
+    prev_by_key = {sources.listing_key(row): row for row in prev_with_seasons}
     preserved: list[dict[str, Any]] = []
     for row in incoming:
-        prev = prev_by_key.get(offer_key(row)) if row.get("status") == "needs_auth" else None
+        prev = prev_by_key.get(sources.listing_key(row)) if row.get("status") == "needs_auth" else None
         if prev is None:
             preserved.append(row)
             continue
@@ -451,7 +430,7 @@ def merge_availability_cache_entry(
             existing_rows = _by_adapter(raw_services)
             for group in existing_rows.values():
                 for row in group:
-                    row_ts = _parse_utc_timestamp(row.get("probed_at"))
+                    row_ts = sync.parse_utc_timestamp(row.get("probed_at"))
                     eff_ts = _effective_timestamp(row.get("probed_at"), existing_checked)
                     if eff_ts is not None and (row_ts is None or eff_ts < row_ts):
                         row["probed_at"] = eff_ts.isoformat()
@@ -526,12 +505,14 @@ def merge_availability_cache_entry(
             if previous and not is_older_than_existing:
                 incoming = _preserve_auth_refusal_rows(incoming, previous)
             if previous and prev_sig is not None and prev_sig == service_signatures.get(tag):
-                found = {offer_key(row): row for row in previous if row.get("status") == "found"}
-                kept_previous = all(row.get("status") == "error" and offer_key(row) in found for row in incoming)
+                found = {sources.listing_key(row): row for row in previous if row.get("status") == "found"}
+                kept_previous = all(
+                    row.get("status") == "error" and sources.listing_key(row) in found for row in incoming
+                )
                 incoming = [
-                    {**found[offer_key(row)], "probe_failed": True}
-                    if row.get("status") == "error" and offer_key(row) in found
-                    else _keep_episode_quality(row, found.get(offer_key(row)))
+                    {**found[sources.listing_key(row)], "probe_failed": True}
+                    if row.get("status") == "error" and sources.listing_key(row) in found
+                    else _keep_episode_quality(row, found.get(sources.listing_key(row)))
                     for row in incoming
                 ]
             if is_older_than_existing or kept_previous:
@@ -580,8 +561,8 @@ def merge_availability_cache_entry(
         merged_probe_signature = ""
 
     if any_probed_accepted:
-        checked_ts = _parse_utc_timestamp(checked)
-        existing_ts = _parse_utc_timestamp(existing_checked)
+        checked_ts = sync.parse_utc_timestamp(checked)
+        existing_ts = sync.parse_utc_timestamp(existing_checked)
         if checked_ts is not None and existing_ts is not None and existing_ts > checked_ts:
             merged_checked = existing_checked
         else:
@@ -802,16 +783,6 @@ def match_search_results(
     if best_match is not None and best_match not in top_candidates:
         top_candidates = [best_match, *top_candidates[: MAX_CANDIDATES - 1]]
     return best_match, top_candidates
-
-
-def extract_season_quality(
-    parts: Sequence[Mapping[str, Any]],
-    *,
-    ladder: Mapping[str, Any] | None,
-    generate_dv: bool = False,
-) -> dict[str, Any]:
-    """Summarize best video/audio quality, matched ladder step, and compact video tracks for a season."""
-    return quality.extract_season_quality(parts, ladder=ladder, generate_dv=generate_dv)
 
 
 def _error_code(err: Exception) -> str:
@@ -1242,7 +1213,7 @@ def _probe_seasons(
                 if parts:
                     if sample := groups.get(_episode_number(rep_ep)):
                         coverage["access"][rep_key] = sources.checked_episode_access(sample, parts)
-                    season_quality = extract_season_quality(
+                    season_quality = quality.extract_season_quality(
                         parts,
                         ladder=ladder,
                         generate_dv=generate_dv,
@@ -1368,7 +1339,7 @@ def _season_estimate(
     tag = str(row["service"])
     pages = [src for src in sources.series_sources(show) if src["service"] == tag]
     if pages:
-        page = next((src for src in pages if offer_key(src) == offer_key(row)), pages[0])
+        page = next((src for src in pages if sources.listing_key(src) == sources.listing_key(row)), pages[0])
     else:
         page = {"service": tag}
         if show and not ladder:
@@ -1830,7 +1801,9 @@ def probe_series_availability(
                 if any(row.get("status") == "needs_auth" for row in group):
                     auth_refused = True
             if matches and discover and not auth_refused:
-                known = frozenset(offer_key(r) for r in rows) | frozenset(sources.listing_key(m) for m in matches)
+                known = frozenset(sources.listing_key(r) for r in rows) | frozenset(
+                    sources.listing_key(m) for m in matches
+                )
                 known_catalogs = {(item[0], item[1]) for item in known}
                 possible_catalogs = {
                     (tag, display_services.offer_catalog(tag, ds))
@@ -1838,7 +1811,7 @@ def probe_series_availability(
                 }
                 if possible_catalogs - known_catalogs:
                     for row in probe({}, known):
-                        row_key = offer_key(row)
+                        row_key = sources.listing_key(row)
                         if row["status"] != "not_found" and row_key not in known and row_key[:2] not in known_catalogs:
                             rows.append(row)
             return rows
