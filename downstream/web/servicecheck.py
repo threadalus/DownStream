@@ -192,6 +192,8 @@ def check_service(
     ring: list[int],
     config: dict,
     now: datetime,
+    *,
+    backend: str = "",
 ) -> dict:
     """A service's result from its picked series: the first whose listing and tracks pass stands for it; a sign-in
     failure ends the tries (it is the session, not the title) and its stages stand; else the first series' stages
@@ -205,16 +207,16 @@ def check_service(
         first = first or (tvdb, stages)
         stands = {**first[1], **{stage: stages[stage] for stage in ("list", "tracks")}}
         if stages["list"]["ok"] and stages["tracks"]["ok"]:
-            return result_of(now, tvdb, tried, stands, backend="")
+            return result_of(now, tvdb, tried, stands, backend=backend)
         if any(stage.get("code") in SIGNED_OUT for stage in stages.values()):
-            return result_of(now, tvdb, tried, stands, probe=tvdb, backend="")
+            return result_of(now, tvdb, tried, stands, probe=tvdb, backend=backend)
     return result_of(
         now,
         first[0],
         tried,
         first[1],
         probe=ring[(ring.index(tvdb) + 1) % len(ring)],
-        backend="",
+        backend=backend,
     )
 
 
@@ -309,9 +311,12 @@ def picked_controls(config: dict, before: dict) -> dict[str, tuple[list[tuple[in
     programmes = []
     series = config.get("series") or {}
     for tvdb, show in series.items() if isinstance(series, dict) else []:
-        if isinstance(show, dict) and show.get("programmes") is True and show.get("service"):
-            every.setdefault(show["service"], [])  # checked through a programme pasted for it, else one kept
-            programmes.append((tvdb, show))
+        if not isinstance(show, dict):
+            continue
+        for entry in sync._configured_source_entries(show):
+            if entry.get("programmes") is True and entry.get("service"):
+                every.setdefault(entry["service"], [])  # checked through a programme pasted for it, else one kept
+                programmes.append((tvdb, entry))
     for tvdb, control in sync.configured_controls(config):
         tag = control.get("service")
         if not tag:
@@ -432,25 +437,21 @@ def run_check(now: datetime | None = None, reserved: bool = False) -> dict | Non
         before = read_results().get("services") or {}
         results = {}
         for tag, (picks, ring, why) in picked_controls(config, before).items():
-            try:
-                results[tag] = (
-                    check_service(tag, sync.current_coordinator().engine, picks, ring, config, now)
-                    if picks
-                    else skipped(now, why, "")
-                )
-            except Exception as e:  # one service's unexpected failure must not stop the others or the save
-                # a service with no series to try stays skipped: nothing of it ran, so nothing of it failed
-                results[tag] = (
-                    result_of(
+            backend = sync.probe_backend(tag, config)
+            if not picks:
+                results[tag] = skipped(now, why, backend)
+            else:
+                try:
+                    backend, engine = sync.resolve_worker(tag, config)
+                    results[tag] = check_service(tag, engine, picks, ring, config, now, backend=backend)
+                except Exception as e:  # one service's unexpected failure must not stop the others or the save
+                    results[tag] = result_of(
                         now,
                         picks[0][0],
                         0,
                         dict.fromkeys(STAGES, failure(e)),
-                        backend="",
+                        backend=backend,
                     )
-                    if picks
-                    else skipped(now, why, "")
-                )
             results[tag] = settled(before.get(tag) or {}, results[tag])
         done = {"last_run": now.isoformat(), "services": results}
         try:
