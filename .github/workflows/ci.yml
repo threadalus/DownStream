@@ -46,7 +46,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DISPATCH_BROWSER_SUITE: ${{ inputs.browser_suite || 'all' }}
         run: |
-          if [[ "$REF_NAME" == refs/tags/v* ]] || [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_BROWSER_SUITE" == "all" ]]; then
+          if [[ "$REF_NAME" == refs/tags/v* ]]; then
             python3 tools/ci/check_local.py --github-plan --all-browser
           elif [[ "$EVENT_NAME" == "pull_request" ]]; then
             if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
@@ -57,9 +57,19 @@ jobs:
             fi
             python3 tools/ci/check_local.py --github-plan --base "$BASE"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            BASE="HEAD^"
-            git rev-parse --verify --quiet "$BASE" >/dev/null || BASE="HEAD"
-            python3 tools/ci/check_local.py --github-plan --base "$BASE"
+            if [[ "$REF_NAME" != "refs/heads/main" ]]; then
+              git fetch --quiet --no-tags --unshallow 2>/dev/null || true
+              git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+              BASE="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || git rev-parse --verify --quiet HEAD^ || echo HEAD)"
+            else
+              BASE="HEAD^"
+              git rev-parse --verify --quiet "$BASE" >/dev/null || BASE="HEAD"
+            fi
+            if [[ "$DISPATCH_BROWSER_SUITE" == "all" ]]; then
+              python3 tools/ci/check_local.py --github-plan --all-browser --base "$BASE"
+            else
+              python3 tools/ci/check_local.py --github-plan --base "$BASE"
+            fi
           else
             {
               echo "image=false"
