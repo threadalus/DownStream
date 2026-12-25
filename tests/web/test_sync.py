@@ -11816,6 +11816,58 @@ def test_audio_add_closes_episode_run_on_fallback_and_job_store_error(tmp_path, 
     runs = [card for _, card in coord.state_db().list_runs_by_episode_with_ids(111, "S02E05", ascending=True)]
     assert runs[-1]["ended"] and runs[-1]["outcome"] == "failed"
 
+    # 3. JobStoreError in finally (durable_child fails) keeps output folder intact and does not mask fallback.
+    monkeypatch.setattr(sync.EpisodeRun, "__init__", vanish_after_init)
+    monkeypatch.setattr(
+        sync.EpisodeRun,
+        "durable_child",
+        lambda self: (_ for _ in ()).throw(jobs.JobStoreError("store unavailable")),
+    )
+    lib_file.write_bytes(b"video")
+    assert sync.add_track_outcome(205, "fr") == "fallback"
+    assert sync.episode_folder(ep).exists()
+    assert not coord.active_runs
+
+    # 4. Stopped durable child when file is missing finishes stopped and returns "handled" (no fallback).
+    monkeypatch.undo()
+    sync = load(tmp_path, monkeypatch)
+    lib_file.parent.mkdir(parents=True, exist_ok=True)
+    lib_file.write_bytes(b"video")
+    sync.SETTINGS.update(library_sonarr_root="/tv", library_local_root=str(tmp_path / "lib"))
+    monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [ep])
+    monkeypatch.setattr(
+        sync,
+        "sonarr_get",
+        lambda path, **params: {
+            "path": "/tv/Show/Season 02/Show - S02E05.mkv",
+            "sceneName": "Show.S02E05.1080p.RTLP.WEB-DL",
+        },
+    )
+    store = sync.job_store()
+    batch = "20261021-121219-44e7e1"
+    item = jobs.episode_item(ep["id"])
+    store.admit(
+        jobs.NormalizedJobRequest(None, None, (item,), {"kind": "audio_add", "audio": "fr"}),
+        job_id=batch,
+    )
+    orig_init_2 = sync.EpisodeRun.__init__
+
+    def stop_and_vanish(self, *args, **kwargs):
+        orig_init_2(self, *args, **kwargs)
+        store.stop_child(batch, item.id)
+        lib_file.unlink(missing_ok=True)
+
+    monkeypatch.setattr(sync.EpisodeRun, "__init__", stop_and_vanish)
+    sync.current.audio_batch = batch
+    try:
+        assert sync.add_track_outcome(205, "fr") == "handled"
+    finally:
+        del sync.current.audio_batch
+    coord2 = sync.current_coordinator()
+    assert not coord2.active_runs
+    runs2 = [card for _, card in coord2.state_db().list_runs_by_episode_with_ids(111, "S02E05", ascending=True)]
+    assert runs2 and runs2[-1]["outcome"] == "stopped"
+
 
 @pytest.mark.parametrize("has_card", [True, False])
 def test_remove_partial_merges_keeps_retained_audio_attempt_until_resume(tmp_path, monkeypatch, has_card):

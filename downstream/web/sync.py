@@ -2344,8 +2344,24 @@ def _configured_source_entries(show: dict) -> list[dict]:
             has_title = isinstance(title, str) and bool(title.strip())
             if has_title or raw.get("programmes") is True:
                 seen.add(key)
+                inherited = {
+                    k: v
+                    for k, v in show.items()
+                    if k
+                    not in (
+                        "sources",
+                        "fallback",
+                        "service",
+                        "title",
+                        "url",
+                        "season_pages",
+                        "programmes",
+                        "programme_map",
+                        "service_options",
+                    )
+                }
                 merged = {
-                    **{k: v for k, v in show.items() if k not in ("sources", "fallback")},
+                    **inherited,
                     **raw,
                     "service": service,
                 }
@@ -6857,6 +6873,14 @@ def add_track_outcome(episode_id: int, want: str, anyway: bool = False) -> Audio
                     need_submit = False
             while not have.is_file():
                 if not batch or not coord.durable_work_pending(batch, episode_id):
+                    current_child = coord.durable_child(batch, episode_id) if batch else None
+                    if current_child is not None:
+                        if current_child.state in ("stopped", "cancelled"):
+                            run.say(f"\r\n{label}: stopped")
+                            run.finish(current_child.state)
+                        else:
+                            run.finish("stale", f"{have} is out of reach here")
+                        return "handled"
                     reason = f"{have} is out of reach here, the episode is downloaded again"
                     run.say(f"Add the audio: {reason}")
                     run.finish("stale", reason)
@@ -6982,7 +7006,8 @@ def add_track_outcome(episode_id: int, want: str, anyway: bool = False) -> Audio
             return "handled"
         except jobs.JobStoreError as error:
             if not run.card.get("ended"):
-                run.finish("failed", no_credentials(error))
+                outcome = "failed" if (not batch or run.attempt_generation is not None) else "stale"
+                run.finish(outcome, no_credentials(error))
             raise
         except (
             RuntimeError,

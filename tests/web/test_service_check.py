@@ -1372,3 +1372,23 @@ def test_remote_worker_unavailable_fails_only_that_service_with_backend(check, t
     assert results["RTLP"]["ok"] is True and results["RTLP"]["backend"] == ""
     assert results["MLT"]["ok"] is False and results["MLT"]["backend"] == "eu"
     assert results["MLT"]["stages"]["list"]["code"] == "WORKER_DISABLED"
+
+
+def test_programmes_only_source_in_sources_does_not_inherit_parent_title(check, tmp_path):
+    write_atomic(
+        tmp_path / "config.yaml",
+        "series:\n"
+        "  111:\n"
+        "    service: RTLP\n"
+        "    title: show-1\n"
+        "    sources:\n"
+        "      - {service: RTLP, title: show-1}\n"
+        "      - {service: IP, programmes: true}\n"
+        "notifications: {urls: []}\n",
+    )
+
+    results = check.run_check(NOW)["services"]
+
+    assert results["RTLP"]["ok"] is True
+    assert results["IP"]["skipped"] == "programmes"
+    assert all(p.get("service") != "IP" for _, p in check.serve.calls)
