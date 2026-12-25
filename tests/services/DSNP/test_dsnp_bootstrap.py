@@ -5,20 +5,17 @@ from __future__ import annotations
 import json
 import logging
 import stat
-import sys
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3] / "downstream" / "services"
-if str(REPOSITORY_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPOSITORY_ROOT))
+from downstream.downloader.core.service import TimeoutSession
+from downstream.services._common.session_files import SessionFileBusyError, SessionStore
+from downstream.services.DSNP import bootstrap
 
-from downstream.services.DSNP import bootstrap  # noqa: E402
-from downstream.services._common.session_files import SessionFileBusyError, SessionStore  # noqa: E402
-from downstream.downloader.core.service import TimeoutSession  # noqa: E402
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3] / "downstream" / "services"
 
 
 def test_bootstrap_pairs_to_a_temporary_path_then_replaces_the_output(tmp_path: Path) -> None:

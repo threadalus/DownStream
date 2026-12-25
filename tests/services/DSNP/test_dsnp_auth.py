@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-from requests.cookies import RequestsCookieJar
+from dsnp_helpers import FakeResponse, FakeSession, session_file_config
 
 from downstream.services.DSNP.auth import DsnpAuth
 from downstream.services._common.payloads import JsonObject
@@ -54,59 +54,9 @@ GRAPHQL_URL = "https://disney.api.edge.bamgrid.com/v1/public/graphql"
 HOME_TEXT = '{"clientId":"disney-web","clientApiKey":"public-test-value"}'
 
 
-class FakeResponse:
-    def __init__(
-        self,
-        *,
-        payload: dict[str, Any] | None = None,
-        text: str = "",
-        status_code: int = 200,
-        headers: dict[str, str] | None = None,
-    ) -> None:
-        self.payload = payload
-        self.text = text
-        self.status_code = status_code
-        self.headers = headers or {}
-        self.ok = status_code < 400
-
-    def raise_for_status(self) -> None:
-        if not self.ok:
-            raise requests.HTTPError(response=SimpleNamespace(status_code=self.status_code))
-
-    def json(self) -> dict[str, Any]:
-        if self.payload is None:
-            raise AssertionError("No JSON payload configured")
-        return self.payload
-
-
 class UnreadableResponse(FakeResponse):
     def json(self) -> dict[str, Any]:
         raise requests.JSONDecodeError("Expecting value", "<html>", 0)
-
-
-class FakeSession:
-    def __init__(self, responses: dict[tuple[str, str], FakeResponse | list[FakeResponse]]) -> None:
-        self.responses = responses
-        self.cookies = RequestsCookieJar()
-        self.headers: dict[str, str] = {}
-        self.proxies: dict[str, str] = {}
-        self.calls: list[tuple[str, str, dict[str, Any]]] = []
-
-    def _response(self, method: str, url: str) -> FakeResponse:
-        response = self.responses[(method, url)]
-        if isinstance(response, list):
-            if not response:
-                raise AssertionError(f"No response left for {method} {url}")
-            return response.pop(0)
-        return response
-
-    def get(self, url: str, **kwargs: Any) -> FakeResponse:
-        self.calls.append(("GET", url, kwargs))
-        return self._response("GET", url)
-
-    def post(self, url: str, **kwargs: Any) -> FakeResponse:
-        self.calls.append(("POST", url, kwargs))
-        return self._response("POST", url)
 
 
 def sdk_payload(access_token: str, refresh_token: str, *, expires_in: int = 14_400) -> dict[str, Any]:
@@ -124,12 +74,6 @@ def sdk_payload(access_token: str, refresh_token: str, *, expires_in: int = 14_4
             }
         },
     }
-
-
-def session_file_config(session_file: Path, content: Mapping[str, object]) -> Path:
-    session_file.write_text(json.dumps(content), encoding="utf-8")
-    os.chmod(session_file, 0o600)
-    return session_file
 
 
 def make_auth(
@@ -212,7 +156,6 @@ def test_configured_profile_index_selects_that_unlocked_profile(tmp_path: Path) 
     )
     session_file = tmp_path / "dsnp-session.json"
     auth = make_auth(session, session_file=session_file)
-    auth.config["preferences"] = {"profile": 1}
 
     with patch.object(auth, "_configured_profile_index", side_effect=[1, 0]) as profile_preference:
         auth.authenticate(credential=Credential("viewer@example.test", "secret"))
@@ -1474,13 +1417,11 @@ def test_login_without_a_user_or_credential_does_not_register_a_device() -> None
     with (
         patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
         patch.object(auth, "_set_bamsdk_headers"),
-        patch.object(auth, "_restore_session", return_value=None),
         patch.object(
             auth,
             "_graphql_response",
             side_effect=lambda *_args, **_kwargs: events.append("register") or ({}, "AU"),
         ),
-        patch.object(auth, "_access_token", return_value="device-access"),
         pytest.raises(RuntimeError, match=NO_USER_MESSAGE),
     ):
         auth.authenticate()
@@ -1489,7 +1430,6 @@ def test_login_without_a_user_or_credential_does_not_register_a_device() -> None
 
 
 def test_concurrent_headers_renew_rotating_refresh_token_once(tmp_path: Path) -> None:
-    import threading
     import time
 
     session_file = session_file_config(
@@ -1543,7 +1483,6 @@ def test_concurrent_headers_renew_rotating_refresh_token_once(tmp_path: Path) ->
 
 
 def test_authenticate_and_renew_token_use_consistent_lock_order(tmp_path: Path) -> None:
-    import threading
     import time
 
     session_file = session_file_config(
