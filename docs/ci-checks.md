@@ -6,10 +6,11 @@ GitHub Actions runs every test and publishes every image from [`.github/workflow
 
 | Job | Pull request | `main` | `v*` tag |
 | --- | --- | --- | --- |
-| `lint-and-security` | Yes, with the browser tests for the screens it changes | Yes, with the route and backup secret tests | Yes, with the route and backup secret tests |
-| `test-unit` | Yes | No | Yes |
-| `test-playwright` (every browser test) | No | No | Yes |
-| `docker-build-and-smoke` | When the image changes | No | No |
+| `changes` | Plans affected browser, wheel, and image jobs | Marks push outputs | Schedules all 6 Playwright shards |
+| `lint-and-security` | Yes (frontend, Ruff, mypy, Bandit, Gitleaks in parallel) | Yes, with the route and backup secret tests | Yes, with the route and backup secret tests |
+| `test-unit` (7 parallel shards) | Yes | No | Yes |
+| `test-playwright` (1–6 parallel shards) | Changed screens, sharded across 1–4 runners | No | Full suite across 6 runners |
+| `docker-build-and-smoke` | In parallel when the image changes | No | No |
 | `docker-publish` | No | Publishes `sha-<commit>`, and `latest` unless it is already at a newer commit | Publishes the version and `sha-<commit>` |
 
 Jobs whose trigger condition is false are skipped on that run.
