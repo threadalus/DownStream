@@ -10,10 +10,10 @@ on:
       browser_suite:
         description: Browser test scope for manual runs
         type: choice
-        default: affected
+        default: all
         options:
-          - affected
           - all
+          - affected
 
 permissions:
   contents: read
@@ -44,7 +44,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          DISPATCH_BROWSER_SUITE: ${{ inputs.browser_suite || 'affected' }}
+          DISPATCH_BROWSER_SUITE: ${{ inputs.browser_suite || 'all' }}
         run: |
           if [[ "$REF_NAME" == refs/tags/v* ]] || [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_BROWSER_SUITE" == "all" ]]; then
             python3 tools/ci/check_local.py --github-plan --all-browser
