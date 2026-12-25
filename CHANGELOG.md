@@ -6,6 +6,17 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.5] - 2026-12-26
+
+### Fixed
+
+- Fixed Paramount+ URL parsing for `/shows/<slug>/video/<id>`, `/movies/<slug>/<id>`, and query strings containing `/video/`. (#1012)
+- Fixed SQLite vault hyphenated KID lookups and prevented empty or invalid `add_keys` calls from creating empty SQLite/MySQL tables. (#1012)
+- Fixed MySQL vault permission checks to scope to the target database and preserve dots inside quoted grant identifiers. (#1012)
+- Fixed letterbox crop calculation in `util crop` (`aspect_w / aspect_h`). (#1012)
+- Fixed HLS SPS resolution probing with emulation-prevention bytes, `EXT-X-MAP` byte-range offset advancement, and `TRACK_DECRYPTED` event segment paths for AES-128 tracks. (#1012)
+- Fixed `Attachment` empty-URL validation, `Video.Codec.from_mime` VVC (`vvc1`/`vvi1`) detection, `Chapter` float timestamp rounding and 100+ hour parsing, and SQLite connection cleanup on Firefox cookie query errors. (#1012)
+
 ## [2.5.4] - 2026-12-26
 
 ### Fixed
