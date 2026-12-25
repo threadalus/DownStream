@@ -815,7 +815,7 @@ export function DevicesScreen() {
   ];
   const wvPool = [...wvNames, ...otherNames];
   const prPool = [...prNames, ...otherNames];
-  const activeRoutes = routesQuery.data?.routes ?? data.routes;
+  const activeRoutes = routesQuery.isError ? data.routes : routesQuery.data.routes ?? data.routes;
   const routeTags = ['default', ...[...data.services].sort((a, b) => svc(a).localeCompare(svc(b)))];
 
   const renderTestStatus = (d: LocalDevice, busyNow: string | undefined) => {

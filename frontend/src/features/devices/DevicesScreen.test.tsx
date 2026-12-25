@@ -209,4 +209,23 @@ describe('DevicesScreen query and mutation integration', () => {
     expect(runtime.queryClient.getQueryData(devicesQueryKeys.routes)).toBeUndefined();
     expect(container.querySelector<HTMLSelectElement>('select[data-r-wv="ATVP"]')?.value).toBe('');
   });
+
+  it('uses the fresh CDM route when a cached route fails to refresh', async () => {
+    runtime = createAppRuntime({
+      fetchImpl: (input) => {
+        const url = urlOf(input);
+        if (url === '/api/cdm') return Promise.resolve(json(makeCdm()));
+        if (url === '/api/cdm/routes') return Promise.resolve(text('Routes down', 503));
+        return Promise.resolve(json(STATE));
+      },
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.queryClient.setQueryData(devicesQueryKeys.routes, {
+      routes: { ATVP: { playready: 'shield_pr', preferred: 'playready' } },
+    });
+    runtime.session.enterApp();
+    mount(runtime, <DevicesScreen />); await flush();
+
+    expect(container.querySelector<HTMLSelectElement>('select[data-r-wv="ATVP"]')?.value).toBe('pixel_l3');
+  });
 });

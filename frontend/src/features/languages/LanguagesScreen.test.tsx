@@ -212,4 +212,44 @@ describe('LanguagesScreen query and mutation integration', () => {
     expect(container.querySelector('input[data-pick="1001"]')).toBeNull();
     expect(container.querySelector('input[data-pick="1002"]')).not.toBeNull();
   });
+
+  it('keeps Stop and one-second polling when reopened during the Check refresh', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let resolveRead!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resolveRead = resolve; });
+    const running = makeLangs({ scan: { running: true, done: 1, total: 2, series: 'Harbor Lights' } });
+    runtime = createAppRuntime({
+      fetchImpl: (input) => {
+        const url = urlOf(input);
+        if (url === '/api/state') return Promise.resolve(json(STATE));
+        if (url === '/api/inbox') return Promise.resolve(json(makeInbox(false)));
+        if (url === '/api/ui/config') return Promise.resolve(json(UI_CONFIG));
+        if (url === '/api/runs?live=1') return Promise.resolve(json([]));
+        if (url === '/api/languages') {
+          reads += 1;
+          if (reads === 2) return pending;
+          return Promise.resolve(json(reads === 1 ? makeLangs() : running));
+        }
+        return Promise.resolve(json({}));
+      },
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.session.enterApp();
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    mount(runtime, <LanguagesScreen />);
+    await advance(10);
+    act(() => { container.querySelector<HTMLButtonElement>('button[data-check]')?.click(); });
+    await advance(10);
+    expect(reads).toBe(2);
+
+    act(() => { root?.unmount(); });
+    mount(runtime, <LanguagesScreen />);
+    resolveRead(json(running));
+    await advance(10);
+    expect(container.querySelector('button[data-stop]')).not.toBeNull();
+    const beforePoll = reads;
+    await advance(1000);
+    expect(reads).toBe(beforePoll + 1);
+  });
 });

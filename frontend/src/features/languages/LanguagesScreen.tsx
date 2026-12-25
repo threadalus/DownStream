@@ -240,7 +240,7 @@ export function LanguagesScreen() {
   const configQuery = useQuery(uiConfigQueryOptions(runtime.http));
   const languagesQuery = useQuery<LanguagesPayload>({
     queryKey: languagesQueryKeys.list,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const mine = ++loadsRef.current;
       const trigger = pendingTriggerRef.current;
       pendingTriggerRef.current = {};
@@ -251,7 +251,7 @@ export function LanguagesScreen() {
         document.activeElement instanceof HTMLElement &&
         document.activeElement.matches('[data-stop]');
       try {
-        const got = await runtime.http.request<LanguagesPayload>('/api/languages');
+        const got = await runtime.http.request<LanguagesPayload>('/api/languages', { signal });
         const finished = wasRunning && !got.scan.running;
         const going = finished && mine === loadsRef.current ? await readGoing() : null;
         if (!mountedRef.current || mine !== loadsRef.current) return dataRef.current ?? got;
