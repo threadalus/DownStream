@@ -87,7 +87,8 @@ FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefee
 
 ARG APT_CACHE_EPOCH="0"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN : "${APT_CACHE_EPOCH}" \
+    && apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates ffmpeg git libmediainfo0v5 mkvtoolnix tini tzdata \
     && rm -rf /var/lib/apt/lists/*
 
