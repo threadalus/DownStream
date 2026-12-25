@@ -318,6 +318,7 @@ def test_two_sonarr_episodes_in_one_service_episode_share_one_file(tmp_path, mon
 
     responses.add_callback(responses.GET, re.compile(re.escape(SONARR) + r"/api/v5/episode/\d+$"), callback=imported)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
     sonarr_sees_folder()
 
     def dl(out, wanted):
@@ -7209,6 +7210,7 @@ def test_an_import_sonarr_does_not_answer_is_asked_again(tmp_path, monkeypatch):
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
     out = tmp_path / "downloader-111-S02E05"
     out.mkdir()
     folder = sync.seen_by("sonarr_downloads", out)
@@ -8718,6 +8720,7 @@ def test_an_import_sonarr_said_it_did_but_moved_nothing_is_asked_once_more(tmp_p
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
     out = tmp_path / "downloader-111-S00E45"
     out.mkdir()
     (out / "Show.S00E45.mkv").write_bytes(b"x")
@@ -14342,6 +14345,7 @@ def test_combined_import_checks_every_file(tmp_path, monkeypatch, case):
     )
     responses.get(f"{SONARR}/api/v5/qualityprofile/1", json={"items": [{"quality": {"id": 3}}, {"quality": {"id": 4}}]})
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
 
     def run():
         sync.import_episode(first, out, replace=case == "changed", covered=[first, second])

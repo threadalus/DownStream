@@ -46,6 +46,15 @@ SETTINGS_ENV = (
 
 HERE = Path(__file__).parent
 ELSEWHERE = re.compile(r"^https?://(?!127\.0\.0\.1[:/])")  # any address but the app under test
+_BETA_PASSWORD_HASH: tuple[str, str] | None = None
+
+
+def _cached_beta_password_hash(web: ModuleType, password: str) -> str:
+    """Compute the scrypt password hash once per worker process for the fixed test password."""
+    global _BETA_PASSWORD_HASH
+    if _BETA_PASSWORD_HASH is None or _BETA_PASSWORD_HASH[0] != password:
+        _BETA_PASSWORD_HASH = (password, web.hash_password(password))
+    return _BETA_PASSWORD_HASH[1]
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -216,7 +225,7 @@ def downstream(tmp_path, monkeypatch, request):
             (web.BACKUPS_DIR / f"downstream-{harness.NOW:%Y-%m-%d-%H%M}.yaml").write_text(web.backup_text(backup))
         if config is not None:
             auth = {
-                "password": web.hash_password(harness.PASSWORD),
+                "password": _cached_beta_password_hash(web, harness.PASSWORD),
                 "secret": "beta" * 16,
                 "changed": harness.NOW.isoformat(),
             }

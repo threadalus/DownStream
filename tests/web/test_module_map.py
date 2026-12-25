@@ -65,15 +65,25 @@ def class_members(node: ast.ClassDef) -> set[str]:
     return names
 
 
-def symbol_exists(source: str, symbol: str) -> bool:
+def _parsed_file_symbols(source: str) -> tuple[set[str], dict[str, set[str]]]:
     tree = ast.parse(source)
-    if "." not in symbol:
-        return symbol in top_level_symbols(tree)
-    class_name, member = symbol.split(".", 1)
+    classes: dict[str, set[str]] = {}
     for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == class_name:
-            return member in class_members(node)
-    return False
+        if isinstance(node, ast.ClassDef):
+            classes[node.name] = class_members(node)
+    return top_level_symbols(tree), classes
+
+
+def _symbol_in_index(index: tuple[set[str], dict[str, set[str]]], symbol: str) -> bool:
+    top_level, classes = index
+    if "." not in symbol:
+        return symbol in top_level
+    class_name, member = symbol.split(".", 1)
+    return member in classes.get(class_name, set())
+
+
+def symbol_exists(source: str, symbol: str) -> bool:
+    return _symbol_in_index(_parsed_file_symbols(source), symbol)
 
 
 def citation_resolves(repo_root: Path, rel_path: str, symbol: str) -> bool:
@@ -86,9 +96,15 @@ def citation_resolves(repo_root: Path, rel_path: str, symbol: str) -> bool:
 def test_module_map_citations_resolve() -> None:
     citations = parse_citations(MODULE_MAP.read_text(encoding="utf-8"))
     assert citations, "docs/web/module-map.md cites no path::symbol symbols"
-    failures = [
-        f"{rel_path}::{symbol}" for rel_path, symbol in citations if not citation_resolves(REPO_ROOT, rel_path, symbol)
-    ]
+    parsed_cache: dict[str, tuple[set[str], dict[str, set[str]]] | None] = {}
+    failures: list[str] = []
+    for rel_path, symbol in citations:
+        if rel_path not in parsed_cache:
+            path = REPO_ROOT / rel_path
+            parsed_cache[rel_path] = _parsed_file_symbols(path.read_text(encoding="utf-8")) if path.is_file() else None
+        index = parsed_cache[rel_path]
+        if index is None or not _symbol_in_index(index, symbol):
+            failures.append(f"{rel_path}::{symbol}")
     assert failures == [], f"module map citations that do not resolve: {failures}"
 
 
