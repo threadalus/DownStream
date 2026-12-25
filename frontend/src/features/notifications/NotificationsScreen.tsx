@@ -1,3 +1,4 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   useCallback,
@@ -6,8 +7,9 @@ import {
   useState,
   type SyntheticEvent,
 } from 'react';
-import type { ConfigSnapshot, HttpClient } from '../../api/index';
+import type { ConfigNotificationTarget, ConfigNotifications, HttpClient, UiConfigPayload } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
+import { isConfigConflictError, useConfigUnit } from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -38,30 +40,8 @@ const EVENTS: ReadonlyArray<readonly [EventKey, string]> = [
 ];
 
 const ALL_LEVELS: readonly LevelKey[] = LEVELS.map(([k]) => k);
-
-interface NotificationTarget {
-  url: string;
-  levels?: LevelKey[];
-}
-
-interface QuietHours {
-  from?: string | number | null;
-  to?: string | number | null;
-}
-
-interface NotificationsSettings {
-  targets: NotificationTarget[];
-  success?: boolean;
-  warning?: boolean;
-  error?: boolean;
-  quiet?: QuietHours | null;
-  events?: Partial<Record<EventKey, boolean>>;
-  [key: string]: unknown;
-}
-
-interface NotificationsConfig extends ConfigSnapshot {
-  notifications: NotificationsSettings;
-}
+const LEVEL_SET = new Set<string>(ALL_LEVELS);
+const isLevelKey = (value: string): value is LevelKey => LEVEL_SET.has(value);
 
 interface TargetTestResult {
   ok: boolean;
@@ -81,12 +61,24 @@ const PUSH_SAID: Partial<Record<PushStatusKind, string>> = {
   blocked: 'Blocked in Browser Settings',
 };
 
+const fetchPushKey = (http: HttpClient) => http.request<{ key: string; devices?: number }>('/api/push/key');
+const fetchPushStatus = (http: HttpClient, endpoint: string, signal?: AbortSignal) =>
+  http.request<{ subscribed: boolean; devices?: number }>('/api/push/status', { method: 'POST', body: { endpoint }, ...(signal ? { signal } : {}) });
+const subscribePush = (http: HttpClient, body: { subscription: PushSubscriptionJSON; label: string }) =>
+  http.request<{ devices?: number }>('/api/push/subscribe', { method: 'POST', body });
+const unsubscribePush = (http: HttpClient, endpoint: string) =>
+  http.request<{ devices?: number }>('/api/push/unsubscribe', { method: 'POST', body: { endpoint } });
+const sendPushTest = (http: HttpClient, endpoint: string) =>
+  http.request<{ sent?: number }>('/api/push/test', { method: 'POST', body: { endpoint } });
+const testNotificationTargets = (http: HttpClient, urls: string[]) =>
+  http.request<{ results: TargetTestResult[] }>('/api/notifications/test', { method: 'POST', body: { urls } });
+
 function shownUrl(url: string): string {
   return url.replace(/#\w+$/, '');
 }
 
-function targetLevels(target: NotificationTarget | undefined): LevelKey[] {
-  return Array.isArray(target?.levels) ? target.levels : [...ALL_LEVELS];
+function targetLevels(target: ConfigNotificationTarget | undefined): LevelKey[] {
+  return Array.isArray(target?.levels) ? target.levels.filter(isLevelKey) : [...ALL_LEVELS];
 }
 
 function hhmm(value: string | number | null | undefined): string {
@@ -149,7 +141,7 @@ function registerPushWorker(): Promise<ServiceWorkerRegistration> {
   return navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
 }
 
-async function readPushState(http: HttpClient): Promise<PushInfo> {
+async function readPushState(http: HttpClient, signal?: AbortSignal): Promise<PushInfo> {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return { state: 'unsupported' };
   }
@@ -172,10 +164,7 @@ async function readPushState(http: HttpClient): Promise<PushInfo> {
   if (!sub) {
     return { state: 'off' };
   }
-  const { subscribed } = await http.request<{ subscribed: boolean }>('/api/push/status', {
-    method: 'POST',
-    body: { endpoint: sub.endpoint },
-  });
+  const { subscribed } = await fetchPushStatus(http, sub.endpoint, signal);
   return { state: subscribed ? 'on' : 'off', sub };
 }
 
@@ -185,7 +174,7 @@ async function turnPushOn(http: HttpClient): Promise<void> {
   }
   await registerPushWorker();
   const reg = await navigator.serviceWorker.ready;
-  const { key } = await http.request<{ key: string }>('/api/push/key');
+  const { key } = await fetchPushKey(http);
   const want = decodeBase64Url(key);
   let sub = await reg.pushManager.getSubscription();
   const subOpts: Partial<PushSubscriptionOptions> | undefined = sub?.options;
@@ -198,10 +187,7 @@ async function turnPushOn(http: HttpClient): Promise<void> {
     userVisibleOnly: true,
     applicationServerKey: want,
   });
-  await http.request('/api/push/subscribe', {
-    method: 'POST',
-    body: { subscription: sub.toJSON(), label: deviceLabel() },
-  });
+  await subscribePush(http, { subscription: sub.toJSON(), label: deviceLabel() });
 }
 
 async function turnPushOff(http: HttpClient, existingSub?: PushSubscription): Promise<void> {
@@ -209,10 +195,7 @@ async function turnPushOff(http: HttpClient, existingSub?: PushSubscription): Pr
   if (!sub) {
     return;
   }
-  await http.request('/api/push/unsubscribe', {
-    method: 'POST',
-    body: { endpoint: sub.endpoint },
-  });
+  await unsubscribePush(http, sub.endpoint);
   await sub.unsubscribe();
 }
 
@@ -221,8 +204,8 @@ async function turnPushOff(http: HttpClient, existingSub?: PushSubscription): Pr
 interface DestinationSheetProps {
   open: boolean;
   index: number;
-  targets: readonly NotificationTarget[];
-  onSaveTargets: (next: NotificationTarget[]) => Promise<void>;
+  targets: readonly ConfigNotificationTarget[];
+  onSaveTargets: (next: ConfigNotificationTarget[]) => Promise<void>;
   onClose: () => void;
 }
 
@@ -251,7 +234,7 @@ function DestinationSheetContent({
       throw new Error('Enter the destination’s Apprise URL.');
     }
     const chosenLevels = LEVELS.map(([k]) => k).filter((k) => levels[k]);
-    const entry: NotificationTarget = { url: resolvedUrl, levels: chosenLevels };
+    const entry: ConfigNotificationTarget = { url: resolvedUrl, levels: chosenLevels };
     const next = existing
       ? targets.map((t, idx) => (idx === index ? entry : t))
       : [...targets, entry];
@@ -352,7 +335,7 @@ interface MessagesFormState {
   events: Record<EventKey, boolean>;
 }
 
-function messagesFromConfig(n: NotificationsSettings): MessagesFormState {
+function messagesFromConfig(n: ConfigNotifications): MessagesFormState {
   const quiet = n.quiet ?? {};
   const events = n.events ?? {};
   return {
@@ -364,124 +347,71 @@ function messagesFromConfig(n: NotificationsSettings): MessagesFormState {
     quietFrom: hhmm(quiet.from),
     quietTo: hhmm(quiet.to),
     events: {
-      down: events.down !== false,
-      cookies: events.cookies !== false,
-      cdm: events.cdm !== false,
-      precheck: events.precheck !== false,
-      disk: events.disk !== false,
+      down: events['down'] !== false,
+      cookies: events['cookies'] !== false,
+      cdm: events['cdm'] !== false,
+      precheck: events['precheck'] !== false,
+      disk: events['disk'] !== false,
     },
   };
 }
 
+function messagesFromPayload(payload: UiConfigPayload): MessagesFormState {
+  return messagesFromConfig(payload.config.notifications ?? {});
+}
+
 export function NotificationsScreen() {
   const runtime = useAppRuntime();
+  const unit = useConfigUnit<MessagesFormState>(runtime, { fromConfig: messagesFromPayload });
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [config, setConfig] = useState<NotificationsConfig | null>(null);
-  const [push, setPush] = useState<PushInfo>({ state: '' });
   const [pushBusy, setPushBusy] = useState(false);
-  const [pushTesting, setPushTesting] = useState(false);
-
-  const [testingAll, setTestingAll] = useState(false);
   const [testResults, setTestResults] = useState<Record<number, TargetTestResult>>({});
   const [destIdx, setDestIdx] = useState<number | null>(null);
-
-  const [msgForm, setMsgForm] = useState<MessagesFormState | null>(null);
-  const [msgDirty, setMsgDirty] = useState(false);
   const [savingMsg, setSavingMsg] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
 
   const mountedRef = useRef(true);
   const editsRef = useRef(0);
-  const configRef = useRef(config);
+  const lastPushErrRef = useRef<Error | null>(null);
 
-  useEffect(() => {
-    configRef.current = config;
-  }, [config]);
+  const pushQuery = useQuery<PushInfo>({ queryKey: ['notifications', 'push'] as const, queryFn: ({ signal }) => readPushState(runtime.http, signal), staleTime: 0, refetchOnMount: 'always', retry: false, refetchOnWindowFocus: false });
+  const pushToggleMutation = useMutation({ mutationFn: ({ checked, sub }: { checked: boolean; sub?: PushSubscription }) => (checked ? turnPushOn(runtime.http) : turnPushOff(runtime.http, sub)) });
+  const pushTestMutation = useMutation({ mutationFn: (endpoint: string) => sendPushTest(runtime.http, endpoint) });
+  const testAllMutation = useMutation({ mutationFn: (urls: string[]) => testNotificationTargets(runtime.http, urls) });
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const showRefusal = useCallback((msg: string | null) => {
-    setRefusal(msg);
+  const showRefusal = useCallback((msg: string | null, isConflict = false) => {
+    setRefusal(msg ? { message: msg, isConflict } : null);
     if (msg) {
       say(msg);
     }
   }, []);
 
-  const refreshPush = useCallback(async () => {
-    try {
-      const next = await readPushState(runtime.http);
-      if (!mountedRef.current) {
-        return;
-      }
-      setPush(next);
-    } catch (caught: unknown) {
-      if (!mountedRef.current) {
-        return;
-      }
-      setPush({ state: 'off' });
-      showRefusal(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [runtime, showRefusal]);
-
-  const [reloadTick, setReloadTick] = useState(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    const clear = () => { editsRef.current += 1; setRefusal(null); setTestResults({}); };
+    const unsubReset = runtime.registerResetHook(clear);
+    const unsubRestore = runtime.registerConfigRestoreHook(clear);
+    return () => {
+      mountedRef.current = false;
+      unsubReset();
+      unsubRestore();
+    };
+  }, [runtime]);
 
   useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      runtime.http.request<{ config: NotificationsConfig }>('/api/ui/config'),
-      readPushState(runtime.http).then(
-        (info): { info: PushInfo; err: string | null } => ({ info, err: null }),
-        (caught: unknown): { info: PushInfo; err: string | null } => ({
-          info: { state: 'off' },
-          err: caught instanceof Error ? caught.message : String(caught),
-        }),
-      ),
-    ])
-      .then(([answer, pushResult]) => {
-        if (cancelled) {
-          return;
-        }
-        const cfg = answer.config;
-        const q = cfg.notifications.quiet;
-        const normalizedConfig: NotificationsConfig =
-          q && (q.from != null || q.to != null)
-            ? {
-                ...cfg,
-                notifications: {
-                  ...cfg.notifications,
-                  quiet: { from: hhmm(q.from), to: hhmm(q.to) },
-                },
-              }
-            : cfg;
+    if (pushQuery.error && pushQuery.error !== lastPushErrRef.current) { lastPushErrRef.current = pushQuery.error; showRefusal(pushQuery.error.message, false); }
+    else if (!pushQuery.error) lastPushErrRef.current = null;
+  }, [pushQuery.error, showRefusal]);
 
-        setConfig(normalizedConfig);
-        configRef.current = normalizedConfig;
-        setPush(pushResult.info);
-        setMsgForm(messagesFromConfig(normalizedConfig.notifications));
-        setMsgDirty(false);
-        setLoading(false);
-        if (pushResult.err !== null) {
-          showRefusal(pushResult.err);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setLoading(false);
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadTick, runtime, showRefusal]);
+  const { refetch: refetchPush } = pushQuery;
+  const refreshPush = useCallback(async () => {
+    const result = await refetchPush();
+    if (mountedRef.current && result.error) { lastPushErrRef.current = result.error; showRefusal(result.error.message, false); }
+  }, [refetchPush, showRefusal]);
+
+  const { config, draft: msgForm } = unit;
+  const push: PushInfo = pushQuery.data ?? { state: pushQuery.isError ? 'off' : '' };
+  const pushTesting = pushTestMutation.isPending, testingAll = testAllMutation.isPending;
 
   const handlePushToggle = async (checked: boolean) => {
     if (pushBusy) {
@@ -489,11 +419,7 @@ export function NotificationsScreen() {
     }
     setPushBusy(true);
     try {
-      if (checked) {
-        await turnPushOn(runtime.http);
-      } else {
-        await turnPushOff(runtime.http, push.sub);
-      }
+      await pushToggleMutation.mutateAsync({ checked, ...(push.sub ? { sub: push.sub } : {}) });
       if (mountedRef.current) {
         showRefusal(null);
         say(checked ? 'Notifications on for this device' : 'Notifications off for this device');
@@ -513,12 +439,8 @@ export function NotificationsScreen() {
     if (pushTesting || !push.sub) {
       return;
     }
-    setPushTesting(true);
     try {
-      await runtime.http.request('/api/push/test', {
-        method: 'POST',
-        body: { endpoint: push.sub.endpoint },
-      });
+      await pushTestMutation.mutateAsync(push.sub.endpoint);
       if (mountedRef.current) {
         say('Test sent to this device');
       }
@@ -527,45 +449,38 @@ export function NotificationsScreen() {
         showRefusal(caught instanceof Error ? caught.message : String(caught));
         await refreshPush();
       }
-    } finally {
-      if (mountedRef.current) {
-        setPushTesting(false);
-      }
     }
   };
 
-  const handleSaveTargets = async (nextTargets: NotificationTarget[]) => {
-    const curConfig = configRef.current;
-    if (!curConfig) {
+  const handleSaveTargets = async (nextTargets: ConfigNotificationTarget[]) => {
+    if (!config) {
       return;
     }
-    const saved = await runtime.saveConfig<NotificationsConfig>(curConfig, 'notifications', {
+    const q = config.notifications?.quiet;
+    const edits: Partial<ConfigNotifications> = {
       targets: nextTargets,
-    });
+      ...(q && (q.from != null || q.to != null) ? { quiet: { from: hhmm(q.from), to: hhmm(q.to) } } : {}),
+    };
+    try {
+      await unit.save({ unit: 'notifications', edits, preserveDraft: true });
+    } catch (caught: unknown) {
+      if (mountedRef.current && isConfigConflictError(caught)) showRefusal(caught instanceof Error ? caught.message : String(caught), true);
+      throw caught;
+    }
     if (!mountedRef.current) {
       return;
     }
-    setConfig(saved);
-    configRef.current = saved;
     setTestResults({});
     showRefusal(null);
     say('Saved');
   };
 
   const handleTestAll = async () => {
-    const curConfig = configRef.current;
-    if (!curConfig || testingAll) {
+    if (!config || testingAll) {
       return;
     }
-    setTestingAll(true);
     try {
-      const { results } = await runtime.http.request<{ results: TargetTestResult[] }>(
-        '/api/notifications/test',
-        {
-          method: 'POST',
-          body: { urls: curConfig.notifications.targets.map((t) => t.url) },
-        },
-      );
+      const { results } = await testAllMutation.mutateAsync((config.notifications?.targets ?? []).map((t) => t.url));
       if (!mountedRef.current) {
         return;
       }
@@ -580,23 +495,19 @@ export function NotificationsScreen() {
       if (mountedRef.current) {
         showRefusal(caught instanceof Error ? caught.message : String(caught));
       }
-    } finally {
-      if (mountedRef.current) {
-        setTestingAll(false);
-      }
     }
   };
 
   const markMsgEdited = (updater: (prev: MessagesFormState) => MessagesFormState) => {
     editsRef.current += 1;
-    setMsgDirty(true);
-    setMsgForm((prev) => (prev ? updater(prev) : prev));
+    setRefusal(null);
+    unit.clearSaveError();
+    unit.edit(updater);
   };
 
   const handleMessagesSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const curConfig = configRef.current;
-    if (!curConfig || !msgForm || savingMsg) {
+    if (!config || !msgForm || savingMsg) {
       return;
     }
     const from = msgForm.quietFrom;
@@ -608,26 +519,26 @@ export function NotificationsScreen() {
     const at = editsRef.current;
     setSavingMsg(true);
     try {
-      const saved = await runtime.saveConfig<NotificationsConfig>(curConfig, 'notifications', {
-        success: msgForm.levels.success,
-        warning: msgForm.levels.warning,
-        error: msgForm.levels.error,
-        quiet: from ? { from, to } : null,
-        events: { ...msgForm.events },
+      await unit.save({
+        unit: 'notifications',
+        edits: {
+          success: msgForm.levels.success,
+          warning: msgForm.levels.warning,
+          error: msgForm.levels.error,
+          quiet: from ? { from, to } : null,
+          events: { ...msgForm.events },
+        },
       });
       if (!mountedRef.current) {
         return;
       }
-      setConfig(saved);
-      configRef.current = saved;
       showRefusal(null);
       if (editsRef.current === at) {
         say('Saved');
-        setMsgDirty(false);
       }
     } catch (caught: unknown) {
       if (mountedRef.current) {
-        showRefusal(caught instanceof Error ? caught.message : String(caught));
+        showRefusal(caught instanceof Error ? caught.message : String(caught), isConfigConflictError(caught));
       }
     } finally {
       if (mountedRef.current) {
@@ -645,16 +556,15 @@ export function NotificationsScreen() {
     </div>
   );
 
-  if (loadError !== null) {
+  if (!config && unit.loadError !== null && !unit.isFetching) {
     return (
       <FailedScreen
         label="Notifications"
         title="Can’t Load Notifications"
-        message={loadError}
+        message={unit.loadError.message}
         onRetry={() => {
-          setLoading(true);
-          setLoadError(null);
-          setReloadTick((n) => n + 1);
+          void unit.refetch();
+          void refetchPush();
         }}
       />
     );
@@ -671,7 +581,7 @@ export function NotificationsScreen() {
     </>
   );
 
-  if (loading || !config || !msgForm) {
+  if (unit.isPending || pushQuery.isPending || !config || !msgForm) {
     return (
       <>
         {header}
@@ -700,14 +610,14 @@ export function NotificationsScreen() {
     );
   }
 
-  const targets = config.notifications.targets;
+  const targets = config.notifications?.targets ?? [];
   const pushUnavailable = PUSH_SAID[push.state];
 
   return (
     <>
       {header}
       <div data-refused="">
-        {refusal ? <Banner tone="bad" icon="x" title="Not Done" text={refusal} /> : null}
+        {refusal ? <Banner tone="bad" icon="x" title="Not Done" text={refusal.message} action={refusal.isConflict ? <button className="btn sm" type="button" data-reload="" onClick={() => { window.location.reload(); }}>Reload</button> : undefined} /> : null}
       </div>
 
       <div className="two">
@@ -922,7 +832,7 @@ export function NotificationsScreen() {
               <button
                 className="btn primary"
                 type="submit"
-                disabled={!msgDirty && !savingMsg}
+                disabled={!unit.isDirty && !savingMsg}
                 aria-busy={savingMsg ? 'true' : undefined}
                 aria-label={savingMsg ? 'Saving' : undefined}
               >

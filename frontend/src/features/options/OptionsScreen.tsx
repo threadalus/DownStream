@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   useCallback,
@@ -7,8 +8,9 @@ import {
   useState,
   type SyntheticEvent,
 } from 'react';
-import type { ConfigSnapshot } from '../../api/index';
+import type { ConfigServiceDefaultEntry, HttpClient } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
+import { useConfigUnit } from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -30,24 +32,6 @@ import {
   type OptionSpec,
 } from './explicitEmpty';
 
-interface ServiceDefaultOptions {
-  options?: Record<string, unknown>;
-  service_options?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-
-interface OptionsConfig extends ConfigSnapshot {
-  defaults?: Record<string, unknown>;
-  service_defaults?: Record<string, ServiceDefaultOptions>;
-}
-
-interface UiConfigPayload {
-  config: OptionsConfig;
-  dl_options?: unknown[];
-  services?: string[];
-  service_names?: Record<string, string>;
-}
-
 interface GlobalDraft {
   text: string;
   ee: ExplicitEmptyMap;
@@ -59,10 +43,13 @@ interface ServiceDraft {
   own: string;
 }
 
-interface ServiceHints {
-  flags: string[];
-  profiles: string[];
-}
+interface OptionsDraft { def: GlobalDraft | null; svc: Record<string, ServiceDraft> }
+const EMPTY_OPTIONS_DRAFT: OptionsDraft = { def: null, svc: {} };
+const initialOptionsDraft = (): OptionsDraft => EMPTY_OPTIONS_DRAFT;
+const fetchServiceOptions = (http: HttpClient, tag: string, signal?: AbortSignal) =>
+  http.request<Array<{ flag: string; [key: string]: unknown }>>(`/api/services/${encodeURIComponent(tag)}`, signal ? { signal } : undefined);
+const fetchServiceProfiles = (http: HttpClient, tag: string, signal?: AbortSignal) =>
+  http.request<{ profiles?: string[] }>(`/api/profiles/${encodeURIComponent(tag)}`, signal ? { signal } : undefined);
 
 interface ExplicitEmptyFieldsProps {
   prefix: 'def' | 'svc';
@@ -145,131 +132,73 @@ function ExplicitEmptyControls({
 export function OptionsScreen() {
   const runtime = useAppRuntime();
   const { state: appState } = useAppState();
-
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [config, setConfig] = useState<OptionsConfig | null>(null);
-  const [dlOpts, setDlOpts] = useState<unknown[]>([]);
-  const [extraServices, setExtraServices] = useState<string[]>([]);
-  const [serviceNames, setServiceNames] = useState<Record<string, string>>({});
+  const unit = useConfigUnit<OptionsDraft>(runtime, { fromConfig: initialOptionsDraft });
 
   const [tag, setTag] = useState('');
-  const [hints, setHints] = useState<ServiceHints>({ flags: [], profiles: [] });
-  const [draftDef, setDraftDef] = useState<GlobalDraft | null>(null);
-  const [draftSvc, setDraftSvc] = useState<Record<string, ServiceDraft>>({});
-  const [dirtySvc, setDirtySvc] = useState<Set<string>>(() => new Set());
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const screenRevRef = useRef(0);
   const defRevRef = useRef(0);
   const svcRevRef = useRef<Record<string, number>>({});
-  const tagSeqRef = useRef(0);
-  const configRef = useRef(config);
-  const draftDefRef = useRef(draftDef);
-  const draftSvcRef = useRef(draftSvc);
-  const dirtySvcRef = useRef(dirtySvc);
-
-  useEffect(() => {
-    configRef.current = config;
-  }, [config]);
-  useEffect(() => {
-    draftDefRef.current = draftDef;
-  }, [draftDef]);
-  useEffect(() => {
-    draftSvcRef.current = draftSvc;
-  }, [draftSvc]);
-  useEffect(() => {
-    dirtySvcRef.current = dirtySvc;
-  }, [dirtySvc]);
 
   useEffect(() => {
     mountedRef.current = true;
+    const clear = () => { screenRevRef.current += 1; defRevRef.current += 1; svcRevRef.current = {}; setValidationError(null); };
+    const unsubReset = runtime.registerResetHook(clear);
+    const unsubRestore = runtime.registerConfigRestoreHook(clear);
     return () => {
       mountedRef.current = false;
+      unsubReset();
+      unsubRestore();
     };
-  }, []);
+  }, [runtime]);
+
+  const { data, config, draft } = unit;
 
   const svc = useCallback(
-    (t: string) => serviceNames[t] ?? appState?.service_names?.[t] ?? t,
-    [appState?.service_names, serviceNames],
+    (t: string) => data?.service_names[t] ?? appState?.service_names?.[t] ?? t,
+    [appState?.service_names, data?.service_names],
   );
 
   const eeSpecs = useMemo(() => {
     const raw =
-      dlOpts.length > 0
-        ? dlOpts
+      data && data.dl_options.length > 0
+        ? data.dl_options
         : (appState as { dl_options?: unknown[] } | undefined)?.dl_options;
     return explicitEmptySpecs(raw);
-  }, [appState, dlOpts]);
+  }, [appState, data]);
 
   const skipFlags = useMemo(() => new Set(eeSpecs.map((s) => s.flag)), [eeSpecs]);
 
-  const [reloadTick, setReloadTick] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      runtime.http.request<UiConfigPayload>('/api/ui/config'),
-      appState
-        ? Promise.resolve(appState)
-        : runtime.http
-            .request<{
-              services?: string[];
-              service_names?: Record<string, string>;
-              dl_options?: unknown[];
-            }>('/api/state')
-            .catch(() => null),
-    ])
-      .then(([ans, st]) => {
-        if (cancelled) {
-          return;
-        }
-        setConfig(ans.config);
-        configRef.current = ans.config;
-        if (Array.isArray(ans.dl_options)) {
-          setDlOpts(ans.dl_options);
-        } else if (Array.isArray((st as { dl_options?: unknown[] } | null)?.dl_options)) {
-          setDlOpts((st as { dl_options?: unknown[] }).dl_options ?? []);
-        }
-        const stServices = (st as { services?: string[] } | null)?.services ?? [];
-        setExtraServices(ans.services ?? stServices);
-        setServiceNames(ans.service_names ?? st?.service_names ?? {});
-        setLoading(false);
-      })
-      .catch((caught: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setLoading(false);
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [appState, reloadTick, runtime]);
+  const serviceOptionsQuery = useQuery({ queryKey: ['options', 'service-options', tag] as const, queryFn: ({ signal }) => fetchServiceOptions(runtime.http, tag, signal), enabled: Boolean(tag), retry: false, refetchOnWindowFocus: false });
+  const serviceProfilesQuery = useQuery({ queryKey: ['options', 'service-profiles', tag] as const, queryFn: ({ signal }) => fetchServiceProfiles(runtime.http, tag, signal), enabled: Boolean(tag), retry: false, refetchOnWindowFocus: false });
+  const hints = useMemo(() => ({
+    flags: tag && Array.isArray(serviceOptionsQuery.data) ? serviceOptionsQuery.data.slice(0, 10).map((o) => o.flag) : [],
+    profiles: tag ? (serviceProfilesQuery.data?.profiles ?? []) : [],
+  }), [serviceOptionsQuery.data, serviceProfilesQuery.data, tag]);
 
   const services = useMemo(() => {
     const fromState = (appState as { services?: string[] } | undefined)?.services ?? [];
     const fromConfig = Object.keys(config?.service_defaults ?? {});
-    return [...new Set([...fromState, ...extraServices, ...fromConfig])].sort((a, b) =>
+    return [...new Set([...fromState, ...(data?.services ?? []), ...fromConfig])].sort((a, b) =>
       svc(a).localeCompare(svc(b)),
     );
-  }, [appState, config?.service_defaults, extraServices, svc]);
+  }, [appState, config?.service_defaults, data?.services, svc]);
 
   // Derived current displayed values (reading from draft if edited, otherwise from saved config)
+  const draftDef = draft?.def ?? null;
   const currentDefText = draftDef ? draftDef.text : fmtOpts(config?.defaults, skipFlags);
   const currentDefEe = useMemo(
     () => (draftDef ? draftDef.ee : eeStateFromOptions(config?.defaults, eeSpecs)),
     [config?.defaults, draftDef, eeSpecs],
   );
 
-  const curSvcConfig = (tag && config?.service_defaults?.[tag]) || {
+  const curSvcConfig: ConfigServiceDefaultEntry = (tag && config?.service_defaults?.[tag]) || {
     options: {},
     service_options: {},
   };
-  const activeSvcDraft = tag ? draftSvc[tag] : undefined;
+  const activeSvcDraft = tag ? draft?.svc[tag] : undefined;
   const currentSvcOpt = activeSvcDraft
     ? activeSvcDraft.opt
     : fmtOpts(curSvcConfig.options, skipFlags);
@@ -284,157 +213,72 @@ export function OptionsScreen() {
     ? activeSvcDraft.own
     : fmtOpts(curSvcConfig.service_options);
 
-  const handleSelectService = (nextTag: string) => {
-    const seq = ++tagSeqRef.current;
-    setTag(nextTag);
-    setHints({ flags: [], profiles: [] });
-    if (!nextTag) {
-      return;
-    }
-    void Promise.all([
-      runtime.http
-        .request<Array<{ flag: string }>>(`/api/services/${encodeURIComponent(nextTag)}`)
-        .catch(() => []),
-      runtime.http
-        .request<{ profiles?: string[] }>(`/api/profiles/${encodeURIComponent(nextTag)}`)
-        .catch(() => ({ profiles: [] })),
-    ]).then(([sp, pr]) => {
-      if (!mountedRef.current || seq !== tagSeqRef.current) {
-        return;
-      }
-      const flags = (Array.isArray(sp) ? sp : []).slice(0, 10).map((o) => o.flag);
-      const profiles = pr.profiles ?? [];
-      setHints({ flags, profiles });
-    });
-  };
-
   const updateDef = (updater: (prev: GlobalDraft) => GlobalDraft) => {
-    defRevRef.current += 1;
-    setDirty(true);
-    setSaveError(null);
-    setDraftDef((prev) => {
-      const base: GlobalDraft = prev ?? {
-        text: fmtOpts(configRef.current?.defaults, skipFlags),
-        ee: eeStateFromOptions(configRef.current?.defaults, eeSpecs),
-      };
-      const next = updater(base);
-      draftDefRef.current = next;
-      return next;
-    });
+    screenRevRef.current += 1; defRevRef.current += 1; setValidationError(null); unit.clearSaveError();
+    unit.edit((prev) => ({ ...prev, def: updater(prev.def ?? { text: fmtOpts(config?.defaults, skipFlags), ee: eeStateFromOptions(config?.defaults, eeSpecs) }) }));
   };
-
   const updateSvc = (targetTag: string, updater: (prev: ServiceDraft) => ServiceDraft) => {
-    svcRevRef.current[targetTag] = (svcRevRef.current[targetTag] ?? 0) + 1;
-    setDirty(true);
-    setSaveError(null);
-    setDirtySvc((prev) => {
-      const next = new Set(prev);
-      next.add(targetTag);
-      dirtySvcRef.current = next;
-      return next;
-    });
-    setDraftSvc((prev) => {
-      const savedEntry = configRef.current?.service_defaults?.[targetTag];
-      const base: ServiceDraft = prev[targetTag] ?? {
-        opt: fmtOpts(savedEntry?.options, skipFlags),
-        ee: eeStateFromOptions(savedEntry?.options, eeSpecs),
-        own: fmtOpts(savedEntry?.service_options),
-      };
-      const next = { ...prev, [targetTag]: updater(base) };
-      draftSvcRef.current = next;
-      return next;
+    screenRevRef.current += 1; svcRevRef.current[targetTag] = (svcRevRef.current[targetTag] ?? 0) + 1; setValidationError(null); unit.clearSaveError();
+    unit.edit((prev) => {
+      const savedEntry = config?.service_defaults?.[targetTag];
+      const base = prev.svc[targetTag] ?? { opt: fmtOpts(savedEntry?.options, skipFlags), ee: eeStateFromOptions(savedEntry?.options, eeSpecs), own: fmtOpts(savedEntry?.service_options) };
+      return { ...prev, svc: { ...prev.svc, [targetTag]: updater(base) } };
     });
   };
 
   const handleSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const curConfig = configRef.current;
-    if (!curConfig || !dirty || saving) {
+    if (!config || !draft || !unit.isDirty || unit.isSaving) {
       return;
     }
-
+    const screenSent = screenRevRef.current;
     const defSent = defRevRef.current;
     const svcSent = { ...svcRevRef.current };
-    const snapDef: GlobalDraft = draftDefRef.current ?? {
-      text: fmtOpts(curConfig.defaults, skipFlags),
-      ee: eeStateFromOptions(curConfig.defaults, eeSpecs),
-    };
-    const snapDirtyTags = [...dirtySvcRef.current];
-    const snapDraftSvc = { ...draftSvcRef.current };
-
-    let units: Record<string, unknown>;
+    const snapDef = draft.def;
+    const snapSvcEntries = Object.entries(draft.svc);
+    setValidationError(null);
+    unit.clearSaveError();
+    const units: Record<string, unknown> = {};
     try {
-      const defaultsMerged = mergeOpts(snapDef.text, snapDef.ee, eeSpecs);
-      units = { defaults: defaultsMerged };
-      if (snapDirtyTags.length > 0) {
-        const nextMap: Record<string, ServiceDefaultOptions> = {};
-        for (const t of snapDirtyTags) {
-          const d = snapDraftSvc[t];
-          const prev = curConfig.service_defaults?.[t] ?? {};
-          if (d) {
-            nextMap[t] = {
-              ...prev,
-              options: mergeOpts(d.opt, d.ee, eeSpecs),
-              service_options: parseOpts(d.own),
-            };
-          }
+      if (snapDef !== null) units['defaults'] = mergeOpts(snapDef.text, snapDef.ee, eeSpecs);
+      if (snapSvcEntries.length > 0) {
+        const nextMap: Record<string, ConfigServiceDefaultEntry> = {};
+        for (const [t, d] of snapSvcEntries) {
+          const prev = config.service_defaults?.[t] ?? {};
+          nextMap[t] = {
+            ...prev,
+            options: mergeOpts(d.opt, d.ee, eeSpecs),
+            service_options: parseOpts(d.own),
+          };
         }
-        if (Object.keys(nextMap).length > 0) {
-          units['service_defaults'] = nextMap;
-        }
+        units['service_defaults'] = nextMap;
       }
     } catch (caught: unknown) {
       const msg = caught instanceof Error ? caught.message : String(caught);
-      setSaveError(msg);
+      setValidationError(msg);
       say(msg);
       return;
     }
-
-    setSaving(true);
-    setSaveError(null);
+    if (Object.keys(units).length === 0) return;
     try {
-      const saved = await runtime.saveConfig<OptionsConfig>(curConfig, units);
+      await unit.save({ units });
       if (!mountedRef.current) {
         return;
       }
-      setConfig(saved);
-      configRef.current = saved;
-
-      // Clear only drafts that were NOT modified again while save was in-flight
-      if (defRevRef.current === defSent) {
-        setDraftDef(null);
-        draftDefRef.current = null;
-      }
-      const nextDirtySvc = new Set(dirtySvcRef.current);
-      const removedTags = new Set<string>();
-      for (const t of snapDirtyTags) {
-        if ((svcRevRef.current[t] ?? 0) === (svcSent[t] ?? 0)) {
-          nextDirtySvc.delete(t);
-          removedTags.add(t);
+      if (screenRevRef.current !== screenSent) {
+        const pruneDef = snapDef !== null && defRevRef.current === defSent;
+        const pruneSet = new Set(snapSvcEntries.map(([t]) => t).filter((t) => (svcRevRef.current[t] ?? 0) === (svcSent[t] ?? 0)));
+        if (pruneDef || pruneSet.size > 0) {
+          unit.edit((prev) => ({ def: pruneDef ? null : prev.def, svc: Object.fromEntries(Object.entries(prev.svc).filter(([k]) => !pruneSet.has(k))) }));
         }
       }
-      const nextDraftSvc: Record<string, ServiceDraft> = Object.fromEntries(
-        Object.entries(draftSvcRef.current).filter(([k]) => !removedTags.has(k)),
-      );
-      setDirtySvc(nextDirtySvc);
-      dirtySvcRef.current = nextDirtySvc;
-      setDraftSvc(nextDraftSvc);
-      draftSvcRef.current = nextDraftSvc;
-
-      const stillDirty = defRevRef.current !== defSent || nextDirtySvc.size > 0;
-      setDirty(stillDirty);
       say('Saved');
     } catch (caught: unknown) {
       if (!mountedRef.current) {
         return;
       }
       const msg = caught instanceof Error ? caught.message : String(caught);
-      setSaveError(msg);
       say(msg);
-    } finally {
-      if (mountedRef.current) {
-        setSaving(false);
-      }
     }
   };
 
@@ -447,18 +291,16 @@ export function OptionsScreen() {
     </div>
   );
 
-  if (loadError !== null) {
+  if (!config && unit.loadError !== null && !unit.isFetching) {
     return (
       <>
         {backNav}
         <FailedScreen
           label="Download Options"
           title="Can’t Load Options"
-          message={loadError}
+          message={unit.loadError.message}
           onRetry={() => {
-            setLoading(true);
-            setLoadError(null);
-            setReloadTick((n) => n + 1);
+            void unit.refetch();
           }}
         />
       </>
@@ -476,17 +318,17 @@ export function OptionsScreen() {
           className="btn primary"
           type="submit"
           form="f-opts"
-          disabled={!dirty || saving}
-          aria-busy={saving ? 'true' : undefined}
-          aria-label={saving ? 'Saving' : undefined}
+          disabled={!unit.isDirty || unit.isSaving}
+          aria-busy={unit.isSaving ? 'true' : undefined}
+          aria-label={unit.isSaving ? 'Saving' : undefined}
         >
-          {saving ? <span className="spin" /> : 'Save'}
+          {unit.isSaving ? <span className="spin" /> : 'Save'}
         </button>
       </div>
     </>
   );
 
-  if (loading || !config) {
+  if (unit.isPending || !config || !draft) {
     return (
       <>
         {header}
@@ -499,11 +341,15 @@ export function OptionsScreen() {
   }
 
   const hasHints = hints.flags.length > 0 || hints.profiles.length > 0;
+  const errorText = validationError ?? unit.saveError?.message ?? null;
+  const showReload = validationError === null && unit.isConflict;
 
   return (
     <>
       {header}
-      {saveError ? <Banner tone="bad" icon="x" title="Not Saved" text={saveError} /> : null}
+      <div data-refused="">
+        {errorText ? <Banner tone="bad" icon="x" title="Not Saved" text={errorText} action={showReload ? <button className="btn sm" type="button" data-reload="" onClick={() => { window.location.reload(); }}>Reload</button> : undefined} /> : null}
+      </div>
       <form
         id="f-opts"
         className="two"
@@ -570,7 +416,7 @@ export function OptionsScreen() {
                   name="service"
                   value={tag}
                   onChange={(e) => {
-                    handleSelectService(e.target.value);
+                    setTag(e.target.value);
                   }}
                 >
                   <option value="">Choose a service</option>
