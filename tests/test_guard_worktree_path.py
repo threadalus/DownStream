@@ -155,3 +155,10 @@ def test_denies_unresolved_worktree_targets(guard, repo: Path, isolated_home: Pa
     reason = _check(guard, "git worktree add $UNKNOWN/feat -b feat", repo, env)
     assert reason is not None
     assert "cannot be resolved" in reason
+
+
+def test_denies_agent_root_without_home(guard, repo: Path, isolated_home: Path) -> None:
+    env: dict[str, str] = {}
+    target = _agent_root(isolated_home) / "claude" / "feat"
+    assert _check(guard, f"git worktree add {target} -b feat", repo, env) is not None
+    assert _check(guard, "git worktree add .claude/worktrees/feat -b feat", repo, env) is None
