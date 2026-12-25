@@ -6,6 +6,22 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.4] - 2026-12-26
+
+### Fixed
+
+- Fixed downloader init-segment byte-range checks so multi-digit ranges such as `20-100` succeed and reversed or malformed ranges fail fast. (#941)
+- Added structured warning logging when post-decryption fragment verification encounters unparseable MP4 boxes or read errors. (#941)
+- Ranked unset-ladder movie sources by configured Service priority before bitrate when resolution and dynamic range tie. (#942)
+- None (#976)
+- ELI5: Six screens used to run their own 3-second download timers, and Movies and Schedule each kept separate copies of the movie list. Now they all share one cached live-runs query, one shared Movies cache, and typed mutations so changes in one screen update every other screen automatically. (#976)
+- Diagnostic bundles now omit private worker URLs, download paths, and API keys, and background error logs redact credentials consistently. (#1010)
+- The `/api/v1/downloads` endpoint now accepts episode requests for automatically managed series without a legacy top-level service field. (#1010)
+- Audio-track upgrades no longer leave stuck active runs when a library file becomes unreachable or the job store errors. (#1010)
+- Geo-block failure hints and notifications now name the fallback service that refused the video files. (#1010)
+- Quality profile comparisons now recognize SDR files from Sonarr and Radarr instead of treating them as unknown video format. (#1010)
+- Daily service checks now cover secondary sources on multi-source series and run against configured remote workers. (#1010)
+
 ## [2.5.3] - 2026-12-24
 
 ### Fixed
