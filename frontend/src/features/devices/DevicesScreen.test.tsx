@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -144,5 +145,30 @@ describe('DevicesScreen query and mutation integration', () => {
     act(() => { resolvers[1]?.(); }); await flush();
     expect(container.textContent).toContain('4 keys'); expect(container.textContent).toContain('2 keys');
     expect(runtime.queryClient.getQueryState(['home', 'cdm'])?.isInvalidated).toBe(true);
+  });
+
+  it('causes a Home ["home", "cdm"] consumer with 30 s staleTime to refetch immediately after a CDM mutation', async () => {
+    let cdmState = makeCdm();
+    let cdmGets = 0;
+    const rt = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input) => {
+        const url = urlOf(input);
+        if (url === '/api/state') return Promise.resolve(json(STATE));
+        if (url === '/api/cdm') { cdmGets += 1; return Promise.resolve(json(cdmState)); }
+        if (url === '/api/cdm/routes') return Promise.resolve(json({ routes: cdmState.routes }));
+        if (url === '/api/cdm/remote-delete') { cdmState = { ...cdmState, remote: [] }; return Promise.resolve(json(cdmState)); }
+        return Promise.resolve(json({}));
+      }),
+    });
+    runtime = rt; rt.queryClient.setQueryData(queryKeys.state, STATE); rt.session.enterApp();
+    function HomeCdmProbe() {
+      const q = useQuery({ queryKey: ['home', 'cdm'], queryFn: () => rt.http.request<{ devices: unknown[]; remote: unknown[] }>('/api/cdm'), staleTime: 30_000, refetchOnMount: true, retry: false });
+      return <div data-home-count="">{q.data ? q.data.devices.length + q.data.remote.length : 'loading'}</div>;
+    }
+    const show = (el: ReactNode) => { act(() => { root ??= createRoot(container); root.render(<AppRuntimeProvider runtime={rt} autoBoot={false}><ConfirmProvider routeKey="/services/devices">{el}</ConfirmProvider></AppRuntimeProvider>); }); };
+    show(<HomeCdmProbe />); await flush(); expect(container.querySelector('[data-home-count]')?.textContent).toBe('3');
+    show(<DevicesScreen />); await flush(); clickBtn('button[data-remdel="0"]'); await flush(); clickDialog('Delete'); await flush();
+    const before = cdmGets; show(<HomeCdmProbe />); await flush();
+    expect(cdmGets).toBeGreaterThan(before); expect(container.querySelector('[data-home-count]')?.textContent).toBe('2');
   });
 });

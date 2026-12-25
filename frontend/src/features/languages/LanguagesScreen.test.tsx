@@ -65,6 +65,7 @@ describe('LanguagesScreen query and mutation integration', () => {
           if (langCalls === 1) return Promise.resolve(json(makeLangs()));
           if (langCalls === 2) return Promise.resolve(json(makeLangs({ scan: { running: true, done: 1, total: 2, series: 'Harbor Lights' }, checked: null })));
           if (langCalls === 3) return new Promise<Response>((r) => { stalePollResolve = r; });
+          if (langCalls === 4) return Promise.resolve(json(makeLangs({ scan: { running: true, done: 1, total: 2, series: 'Harbor Lights' }, checked: null, items: [ACCEPTED, { ...PREFERRED, waiting: true }] })));
           return Promise.resolve(json(makeLangs({ items: [ACCEPTED, { ...PREFERRED, waiting: true }], stopped: true })));
         }
         return Promise.resolve(json({ running: 0, queued: 0, approvals: [], audio_questions: 0 }));
@@ -104,7 +105,11 @@ describe('LanguagesScreen query and mutation integration', () => {
     expect(container.textContent).toContain('Watching');
 
     const stopBtn = container.querySelector<HTMLButtonElement>('button[data-stop]');
-    if (stopBtn) { act(() => { stopBtn.click(); }); await flush(); expect(posts).toContain('/api/languages/stop'); }
+    expect(stopBtn).not.toBeNull();
+    act(() => { stopBtn?.click(); }); await flush();
+    expect(posts).toContain('/api/languages/stop');
+    expect(container.querySelector('button[data-stop]')).toBeNull();
+    expect(container.textContent).toContain('Stopped');
   });
 
   it('preserves 1000 ms scan.running polling across 503 errors and reads /api/runs?live=1 on completion', async () => {
