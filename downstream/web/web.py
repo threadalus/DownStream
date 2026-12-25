@@ -3564,11 +3564,10 @@ def _checked_updated_at(entry: object) -> str:
     return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
 
 
-def _tmdb_cache_target(
-    store: str,
-    filename: str,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
+def _cache_target(
+    store: str, target: JobCoordinator | state_db.StateDB | Path | None
 ) -> tuple[state_db.StateDB, str, Path]:
+    filename = f"{store}.json"
     if target is None:
         target = sonarr_sync.current_coordinator()
     if isinstance(target, JobCoordinator):
@@ -3582,7 +3581,7 @@ def _tmdb_cache_target(
     return db, scoped_store, resolved
 
 
-def _ensure_tmdb_cache_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
+def _ensure_cache_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
     db.ensure_store_migrated(
         store,
         lambda target: target.migrate_json_dict_cache(
@@ -3594,78 +3593,36 @@ def _ensure_tmdb_cache_migrated(db: state_db.StateDB, store: str, legacy_path: P
     )
 
 
-def _read_tmdb_cache_entry(
-    store: str,
-    filename: str,
-    key: int | str,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, object] | None:
-    db, scoped_store, legacy_path = _tmdb_cache_target(store, filename, target)
-    try:
-        _ensure_tmdb_cache_migrated(db, scoped_store, legacy_path)
-        entry = db.get_cache_entry(scoped_store, str(key))
-    except OSError as error:
-        print(f"Could not read {store}: {type(error).__name__}", flush=True)
-        return None
-    return entry if isinstance(entry, dict) else None
-
-
-def _read_tmdb_cache_entries(
-    store: str,
-    filename: str,
-    keys: Sequence[str] | None = None,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, dict[str, object]]:
-    db, scoped_store, legacy_path = _tmdb_cache_target(store, filename, target)
-    try:
-        _ensure_tmdb_cache_migrated(db, scoped_store, legacy_path)
-        entries = db.get_cache_entries(scoped_store, keys)
-    except OSError as error:
-        print(f"Could not read {store}: {type(error).__name__}", flush=True)
-        return {}
-    return {k: v for k, v in entries.items() if isinstance(v, dict)}
-
-
-def _write_tmdb_cache_entries(
-    store: str,
-    filename: str,
-    batch: Mapping[str, Mapping[str, object]],
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> bool:
-    if not batch:
-        return True
-    db, scoped_store, legacy_path = _tmdb_cache_target(store, filename, target)
-    try:
-        _ensure_tmdb_cache_migrated(db, scoped_store, legacy_path)
-        db.set_cache_entries(scoped_store, batch, updated_at_fn=_checked_updated_at)
-        return True
-    except OSError as error:
-        print(f"Could not update {store}: {type(error).__name__}", flush=True)
-        return False
-
-
-def _read_tmdb_network(
-    tmdb_id: int | str,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, object] | None:
-    return _read_tmdb_cache_entry(TMDB_NETWORKS_STORE, "tmdb_networks.json", tmdb_id, target)
-
-
 def _read_tmdb_networks(
     keys: Sequence[str] | None = None,
     target: JobCoordinator | state_db.StateDB | Path | None = None,
 ) -> dict[str, dict[str, object]]:
-    return _read_tmdb_cache_entries(TMDB_NETWORKS_STORE, "tmdb_networks.json", keys, target)
+    db, scoped_store, legacy_path = _cache_target(TMDB_NETWORKS_STORE, target)
+    try:
+        _ensure_cache_migrated(db, scoped_store, legacy_path)
+        entries = db.get_cache_entries(scoped_store, keys)
+    except OSError as error:
+        print(f"Could not read {TMDB_NETWORKS_STORE}: {type(error).__name__}", flush=True)
+        return {}
+    return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
 def _write_tmdb_networks(
     batch: Mapping[str, Mapping[str, object]],
     target: JobCoordinator | state_db.StateDB | Path | None = None,
 ) -> bool:
-    return _write_tmdb_cache_entries(TMDB_NETWORKS_STORE, "tmdb_networks.json", batch, target)
+    if not batch:
+        return True
+    db, scoped_store, legacy_path = _cache_target(TMDB_NETWORKS_STORE, target)
+    try:
+        _ensure_cache_migrated(db, scoped_store, legacy_path)
+        db.set_cache_entries(scoped_store, batch, updated_at_fn=_checked_updated_at)
+        return True
+    except OSError as error:
+        print(f"Could not update {TMDB_NETWORKS_STORE}: {type(error).__name__}", flush=True)
+        return False
 
 
-AVAILABILITY_CACHE = sonarr_sync.DATA / "availability_cache.json"
 AVAILABILITY_STORE = state_db.AVAILABILITY_STORE
 AVAILABILITY_CACHE_HOURS = 24
 AVAILABILITY_QUALITY_TTL_DAYS = 7
@@ -3681,45 +3638,13 @@ def _parse_positive_int_id(raw: str, label: str = "ID") -> int:
     return value
 
 
-def _availability_updated_at(entry: object) -> str:
-    return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
-
-
-def _availability_target(
-    target: JobCoordinator | state_db.StateDB | Path,
-) -> tuple[state_db.StateDB, str, Path]:
-    if isinstance(target, JobCoordinator):
-        db = target.state_db()
-        return db, AVAILABILITY_STORE, db.path.parent / "availability_cache.json"
-    if isinstance(target, state_db.StateDB):
-        return target, AVAILABILITY_STORE, target.path.parent / "availability_cache.json"
-    resolved = Path(target).resolve(strict=False)
-    db = state_db.StateDB.for_path(resolved.parent / "state.db")
-    store = (
-        AVAILABILITY_STORE if resolved.name == "availability_cache.json" else f"{AVAILABILITY_STORE}:{resolved.name}"
-    )
-    return db, store, resolved
-
-
-def _ensure_availability_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
-    db.ensure_store_migrated(
-        store,
-        lambda target: target.migrate_json_dict_cache(
-            store,
-            legacy_path,
-            updated_at_fn=_availability_updated_at,
-            value_filter=lambda v: isinstance(v, dict),
-        ),
-    )
-
-
 def _read_availability_entry(
     target: JobCoordinator | state_db.StateDB | Path,
     tvdb_key: str,
 ) -> dict[str, object] | None:
-    db, store, legacy_path = _availability_target(target)
+    db, store, legacy_path = _cache_target(AVAILABILITY_STORE, target)
     try:
-        _ensure_availability_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entry = db.get_cache_entry(store, str(tvdb_key))
     except OSError:
         return None
@@ -3732,9 +3657,9 @@ def _read_availability_entries(
     *,
     strict: bool = False,
 ) -> dict[str, dict[str, object]]:
-    db, store, legacy_path = _availability_target(target)
+    db, store, legacy_path = _cache_target(AVAILABILITY_STORE, target)
     try:
-        _ensure_availability_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entries = db.get_cache_entries(store, tvdb_keys)
     except OSError:
         if strict:
@@ -3743,24 +3668,13 @@ def _read_availability_entries(
     return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
-def _write_availability_entry(
-    target: JobCoordinator | state_db.StateDB | Path,
-    tvdb_key: str,
-    entry: Mapping[str, object],
-) -> None:
-    db, store, legacy_path = _availability_target(target)
-    _ensure_availability_migrated(db, store, legacy_path)
-    payload = dict(entry)
-    db.set_cache_entry(store, str(tvdb_key), payload, updated_at=_availability_updated_at(payload))
-
-
 def _record_availability_membership(
     target: JobCoordinator | state_db.StateDB | Path,
     tvdb_key: str,
     started_ns: int,
     current_tags: Sequence[str],
 ) -> None:
-    db, store, _ = _availability_target(target)
+    db, store, _ = _cache_target(AVAILABILITY_STORE, target)
     db.record_availability_membership(store, tvdb_key, started_ns, current_tags)
 
 
@@ -3876,29 +3790,6 @@ def _availability_service_signatures(
     return full_sig, per_service_sigs, legacy_sig
 
 
-def _availability_probe_signature(
-    target_services: Sequence[Mapping[str, object]],
-    serie: Mapping[str, object],
-    show: Mapping[str, object],
-    config: Mapping[str, object],
-    cookie_files: Mapping[str, Sequence[Mapping[str, object]]],
-    auth_status: Mapping[str, Mapping[str, object]],
-    *,
-    coordinator: JobCoordinator | None = None,
-) -> str:
-    """Deterministic SHA-256 signature of effective per-service availability probe inputs."""
-    full_sig, _, _ = _availability_service_signatures(
-        target_services,
-        serie,
-        show,
-        config,
-        cookie_files,
-        auth_status,
-        coordinator=coordinator,
-    )
-    return full_sig
-
-
 def _merge_availability_cache(
     target: JobCoordinator | state_db.StateDB | Path,
     tvdb_key: str,
@@ -3917,8 +3808,8 @@ def _merge_availability_batch(
     updates: dict[str, dict],
 ) -> dict[str, dict[str, object]]:
     """Merge only touched series rows inside one SQLite write transaction."""
-    db, store, legacy_path = _availability_target(target)
-    _ensure_availability_migrated(db, store, legacy_path)
+    db, store, legacy_path = _cache_target(AVAILABILITY_STORE, target)
+    _ensure_cache_migrated(db, store, legacy_path)
     if not updates:
         return {}
     merged_entries: dict[str, dict[str, object]] = {}
@@ -3947,7 +3838,7 @@ def _merge_availability_batch(
                 conn,
                 store,
                 to_upsert,
-                updated_at_fn=_availability_updated_at,
+                updated_at_fn=_checked_updated_at,
             )
         for key, entry in merged_entries.items():
             pending_membership.append(
@@ -9307,7 +9198,6 @@ async def calendar(request):
     )
 
 
-NETWORKS_CACHE = sonarr_sync.DATA / "tmdb_networks.json"  # legacy path (migrated to state.db cache_entries)
 NETWORKS_DAYS = 7
 
 
@@ -11501,7 +11391,6 @@ def probe_one(
     }
 
 
-SERVICE_LISTS = sonarr_sync.DATA / "service_lists.json"  # legacy path (migrated to state.db cache_entries)
 SERVICE_LISTS_STORE = state_db.SERVICE_LISTS_STORE
 SERVICE_LIST_EVERY = timedelta(days=7)  # each series' listing is asked again in the background after this
 SERVICE_LIST_PAUSE = 2.0  # seconds between two series asked of their services
@@ -11511,45 +11400,13 @@ SERVICE_LIST_FORMAT = 2  # 2: title matches say whether they are the episode's v
 SERVICE_LIST_MATCHING = 2  # bump when title-matching rules change: kept listings re-list over a week
 
 
-def _service_list_updated_at(entry: object) -> str:
-    return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
-
-
-def _service_lists_target(
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> tuple[state_db.StateDB, str, Path]:
-    if target is None:
-        target = sonarr_sync.current_coordinator()
-    if isinstance(target, JobCoordinator):
-        db = target.state_db()
-        return db, SERVICE_LISTS_STORE, db.path.parent / "service_lists.json"
-    if isinstance(target, state_db.StateDB):
-        return target, SERVICE_LISTS_STORE, target.path.parent / "service_lists.json"
-    resolved = Path(target).resolve(strict=False)
-    db = state_db.StateDB.for_path(resolved.parent / "state.db")
-    store = SERVICE_LISTS_STORE if resolved.name == "service_lists.json" else f"{SERVICE_LISTS_STORE}:{resolved.name}"
-    return db, store, resolved
-
-
-def _ensure_service_lists_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
-    db.ensure_store_migrated(
-        store,
-        lambda target: target.migrate_json_dict_cache(
-            store,
-            legacy_path,
-            updated_at_fn=_service_list_updated_at,
-            value_filter=lambda v: isinstance(v, dict),
-        ),
-    )
-
-
 def _read_service_list_entry(
     tvdb: int | str,
     target: JobCoordinator | state_db.StateDB | Path | None = None,
 ) -> dict[str, object] | None:
-    db, store, legacy_path = _service_lists_target(target)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, target)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entry = db.get_cache_entry(store, str(tvdb))
     except OSError as error:
         print(f"Could not read {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
@@ -11561,9 +11418,9 @@ def _read_service_lists(
     target: JobCoordinator | state_db.StateDB | Path | None = None,
     tvdb_keys: Sequence[str] | None = None,
 ) -> dict[str, dict[str, object]]:
-    db, store, legacy_path = _service_lists_target(target)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, target)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entries = db.get_cache_entries(store, tvdb_keys)
     except OSError as error:
         print(f"Could not read {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
@@ -11571,24 +11428,13 @@ def _read_service_lists(
     return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
-def _write_service_list_entry(
-    tvdb: int | str,
-    entry: Mapping[str, object],
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> None:
-    db, store, legacy_path = _service_lists_target(target)
-    _ensure_service_lists_migrated(db, store, legacy_path)
-    payload = dict(entry)
-    db.set_cache_entry(store, str(tvdb), payload, updated_at=_service_list_updated_at(payload))
-
-
 def keep_elsewhere(tvdb: int, show: dict, elsewhere: dict, expected_checked: str, started: int) -> None:
     coord = sonarr_sync.current_coordinator()
     cfg = _read_config_raw()
-    db, store, legacy_path = _service_lists_target(coord)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, coord)
     key = str(tvdb)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         with db.write() as conn:
             listing = db.get_cache_entry_in(conn, store, key)
             if (
@@ -11604,7 +11450,7 @@ def keep_elsewhere(tvdb: int, show: dict, elsewhere: dict, expected_checked: str
                     "elsewhere_checked": datetime.now(timezone.utc).isoformat(),
                     "elsewhere_started": started,
                 }
-                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_service_list_updated_at(updated))
+                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_checked_updated_at(updated))
     except OSError as error:
         print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
 
@@ -11628,10 +11474,10 @@ def keep_service_list(
     what is still missing has to wait for a source (_settle_qualities)."""
     coord = sonarr_sync.current_coordinator()
     cfg = _read_config_raw()
-    db, store, legacy_path = _service_lists_target(coord)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, coord)
     key = str(tvdb)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         saved_show = _saved_quality_show(tvdb, show, cfg)
         stamps = quality_stamps(saved_show, cfg)
         if stamps is None:  # can't be read now: as they were when the new qualities were asked
@@ -11687,7 +11533,7 @@ def keep_service_list(
                     **({"qualities_at": q_at} if q_at else {}),
                     **({"qualities_left": left} if left else {}),
                 }
-                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_service_list_updated_at(updated))
+                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_checked_updated_at(updated))
                 return updated.get("checked")
         except OSError as error:
             print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
@@ -11816,10 +11662,10 @@ def _update_multi_service_list_source(
         catalog=sources.listing_key(matched_src)[1],
     )
     started = int(found.get("_probe_started") or 0)
-    db, store, legacy_path = _service_lists_target(coord)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, coord)
     key = str(tvdb)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         with db.write() as conn:
             raw_was = db.get_cache_entry_in(conn, store, key)
             was = raw_was if isinstance(raw_was, dict) else None
@@ -11849,7 +11695,7 @@ def _update_multi_service_list_source(
             else:
                 entry.pop("number_conflicts", None)
             _settle_qualities(entry, {**entry, "_seasons": found.get("_seasons")}, was)
-            db.upsert_cache_entries_in(conn, store, {key: entry}, updated_at=_service_list_updated_at(entry))
+            db.upsert_cache_entries_in(conn, store, {key: entry}, updated_at=_checked_updated_at(entry))
     except OSError as error:
         print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
 

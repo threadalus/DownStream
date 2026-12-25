@@ -138,7 +138,7 @@ def test_networks_persists_lookup_when_request_is_cancelled(tmp_path, monkeypatc
             await web._get_network_lookups(loop, create=False).inflight[1]
 
     asyncio.run(run())
-    saved = web._read_tmdb_network("1")
+    saved = web._read_tmdb_networks(["1"]).get("1")
     assert saved is not None, "cancelled request lost the completed TMDB lookup"
     assert saved["name"] == "Network"
 
@@ -267,7 +267,7 @@ def test_networks_newer_lookup_survives_in_progress_cache_write(tmp_path, monkey
             await lookups.flush_task
 
     asyncio.run(run())
-    assert web._read_tmdb_network("1")["name"] == "New"
+    assert web._read_tmdb_networks(["1"])["1"]["name"] == "New"
 
 
 @pytest.mark.parametrize("failure", ["lookup", "cache-write"])
@@ -395,7 +395,7 @@ def test_networks_retries_failed_write_without_another_request(tmp_path, monkeyp
             response = await web.networks(SimpleNamespace(query={"tmdb": "1"}))
             assert json.loads(response.text)["1"]["name"] == "Network"
             await asyncio.wait_for(written.wait(), timeout=1)
-            assert web._read_tmdb_network("1")["name"] == "Network"
+            assert web._read_tmdb_networks(["1"])["1"]["name"] == "Network"
 
     asyncio.run(run())
     assert attempts == 2
@@ -445,7 +445,7 @@ def test_networks_retries_cache_flush_after_storage_failure(tmp_path, monkeypatc
             await asyncio.wait_for(wait_for_cache(), timeout=5)
 
     asyncio.run(run())
-    assert web._read_tmdb_network("2")["name"] == "Net2"
+    assert web._read_tmdb_networks(["2"])["2"]["name"] == "Net2"
 
 
 def test_runs_live_skips_scanning_completed_history_files(tmp_path, monkeypatch):
@@ -1227,7 +1227,7 @@ def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_com
 
 def test_json_cache_stat_error_uses_default(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    path = web.NETWORKS_CACHE
+    path = web.COORDINATOR.data_path("tmdb_networks.json")
     path.write_text('{"1": "Network"}')
     assert web.read_json_cached(path, {}) == {"1": "Network"}
     original_stat = type(path).stat

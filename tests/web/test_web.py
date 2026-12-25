@@ -30,6 +30,7 @@ from downstream.downloader.core.engine import (
     TrackList,
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
+from tests.web.cache_helpers import seed_service_list
 from tests.web.yaml_helpers import save_downloader_yaml
 
 STATIC = Path(__file__).parents[2] / "downstream" / "web" / "static"
@@ -1701,7 +1702,7 @@ def test_a_service_list_is_kept_for_the_series_as_it_is(tmp_path, monkeypatch):
     del show["episode_offset"]
     lists = web._read_service_lists()
     lists["84095"]["checked"] = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-    web._write_service_list_entry(84095, lists["84095"])
+    seed_service_list(84095, lists["84095"])
     assert kept()["available"] == {"2701": {"service": "S26E11"}}  # old, still shown, with its age
 
 
@@ -1853,7 +1854,7 @@ def test_service_lists_are_refreshed_weekly_one_series_at_a_time(tmp_path, monke
     library = {t: {"id": t * 10, "title": f"S{t}"} for t in (99, 5, 4, 3, 2, 1)}  # the whole library, 99 in no config
     monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: library)
     monkeypatch.setattr(web.time, "sleep", lambda s: None)
-    web.SERVICE_LISTS.write_text(
+    web.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 "1": {
@@ -1962,7 +1963,7 @@ def test_older_matching_version_refreshes_episode_list_only_and_clears_stale_war
 
     saved_qualities = {"1": {"video": "1080p AVC SDR", "audio": "AAC 2.0"}}
     saved_elsewhere = {"2": {"service": "SBS", "url": "https://sbs/s", "count": 6}}
-    web.SERVICE_LISTS.write_text(
+    web.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 "1": {
@@ -2011,7 +2012,7 @@ def test_older_matching_version_refreshes_episode_list_only_and_clears_stale_war
     )
 
     # Older matching rules cannot choose a download while the weekly refresh is pending.
-    lists_before = json.loads(web.SERVICE_LISTS.read_text())
+    lists_before = json.loads(web.COORDINATOR.data_path("service_lists.json").read_text())
     assert (
         web.upgrade_number(
             lists_before,
@@ -2104,7 +2105,7 @@ def test_older_matching_version_refreshes_spread_across_weekly_passes(tmp_path, 
     monkeypatch.setattr(web, "read_config", lambda: {"series": series})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: library)
     monkeypatch.setattr(web.time, "sleep", lambda s: None)
-    web.SERVICE_LISTS.write_text(
+    web.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 str(t): {
@@ -14171,7 +14172,7 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
         }
     )
     web.write_atomic(
-        web.SERVICE_LISTS,
+        web.COORDINATOR.data_path("service_lists.json"),
         json.dumps(
             {
                 "74796": {
@@ -14214,7 +14215,7 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
     web.write_config({**web.read_config(), "series": {74796: show}})
     listing = web._read_service_list_entry(74796)
     listing["numbering"] = web.listing_numbering(show)  # the listing is of the numbering the series has now
-    web._write_service_list_entry(74796, listing)
+    seed_service_list(74796, listing)
 
     def sonarr_get(path, **p):
         if path == "series":
@@ -14240,12 +14241,12 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
     )
     current = web._read_service_list_entry(74796)
     stale = {**current, "matching": current["matching"] - 1}
-    web._write_service_list_entry(74796, stale)
+    seed_service_list(74796, stale)
     assert web.sonarr_codes_of_service(74796, ["S04E05", "S04E06", "S04E07"]) == (
         {"S04E06": "S17E46", "S04E07": "S17E47"},
         ["S04E05"],
     )
-    web._write_service_list_entry(74796, current)
+    seed_service_list(74796, current)
     found, missing = web.sonarr_codes_of_service(74796, ["S04E05", "S04E06", "S04E07", "S09E09"])
     assert found == {
         "S04E05": "S17E45",
@@ -23032,7 +23033,7 @@ def test_post_probe_qualities_probes_missing_refreshes_persists_and_isolates_coo
     stored_entry = web._read_service_list_entry(7)
     flags = {"untrusted": True, "number_conflicts": [404], "sources": {"ATVP": {"available": found["available"]}}}
     stored_entry.update(flags)
-    web._write_service_list_entry(7, stored_entry)
+    seed_service_list(7, stored_entry)
 
     async def go():
         h = {"X-DownStream": "1"}
@@ -23369,6 +23370,26 @@ def test_still_on_serve_sqlite_fast_exit_and_latest_run_overrides_older_unconfir
     assert checked == []
 
 
+def test_cache_read_errors_preserve_strict_and_quiet_modes(tmp_path, capsys):
+    from downstream.web import web
+
+    coord = web.JobCoordinator(data_dir=tmp_path)
+    try:
+        for filename in ("availability_cache.json", "service_lists.json", "tmdb_networks.json"):
+            (tmp_path / filename).write_text("{broken")
+        assert web._read_availability_entries(coord) == {}
+        with pytest.raises(OSError):
+            web._read_availability_entries(coord, strict=True)
+        assert capsys.readouterr().out == ""
+        assert web._read_service_lists(coord) == {}
+        assert web._read_tmdb_networks(target=coord) == {}
+        output = capsys.readouterr().out
+        assert "Could not read service_lists" in output
+        assert "Could not read tmdb_networks" in output
+    finally:
+        coord.state_db().close()
+
+
 def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validation(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
@@ -23407,9 +23428,9 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
             "matching": web.SERVICE_LIST_MATCHING,
         },
     }
-    web.SERVICE_LISTS.write_text(json.dumps(legacy), encoding="utf-8")
+    web.COORDINATOR.data_path("service_lists.json").write_text(json.dumps(legacy), encoding="utf-8")
     assert web._read_service_list_entry(42)["available"] == {"101": {"service": "S01E01"}}
-    assert not web.SERVICE_LISTS.exists()
+    assert not web.COORDINATOR.data_path("service_lists.json").exists()
     assert (tmp_path / "service_lists.json.migrated").is_file()
 
     # 2. _read_config_raw() is NEVER called while state_db._write_lock is held across all 3 writers,
@@ -23469,7 +23490,7 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
 
     # Migrated entry lacking "checked" succeeds on qualities_patch without KeyError.
     no_checked = {k: v for k, v in web._read_service_list_entry(42).items() if k != "checked"}
-    web._write_service_list_entry(42, no_checked)
+    seed_service_list(42, no_checked)
     assert (
         web.keep_service_list(
             42,
@@ -23504,7 +23525,7 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
     for i in range(8):
         assert web._read_service_list_entry(1000 + i)["available"] == {str(i): {"service": "S01E01"}}
 
-    # 3. Coordinator isolation: refresh_service_lists and scan_upgrades read alt_coord.state_db(), not SERVICE_LISTS.
+    # 3. Coordinator isolation: refresh_service_lists and scan_upgrades read alt_coord.state_db().
     alt_dir = tmp_path / "alt-coord"
     alt_coord = web.JobCoordinator(
         data_dir=alt_dir,
@@ -23629,7 +23650,7 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
     )
 
     # 1. Migrate the legacy network cache once.
-    web.NETWORKS_CACHE.write_text(
+    web.COORDINATOR.data_path("tmdb_networks.json").write_text(
         json.dumps(
             {
                 "101": {"name": "HBO", "network_country": "US", "providers": {"AU": []}, "checked": now_iso},
@@ -23639,9 +23660,9 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
         encoding="utf-8",
     )
     sync.current_coordinator().state_db().migrate_all()
-    assert not web.NETWORKS_CACHE.exists()
+    assert not web.COORDINATOR.data_path("tmdb_networks.json").exists()
     assert (tmp_path / "tmdb_networks.json.migrated").is_file()
-    assert web._read_tmdb_network("101")["name"] == "HBO"
+    assert web._read_tmdb_networks(["101"])["101"]["name"] == "HBO"
 
     # 2. GET /api/networks?tmdb=101 uses WHERE key IN (...) batch read (not full-store scan).
     db = sync.current_coordinator().state_db()
@@ -23693,8 +23714,8 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
                     assert (await la.read_cache(["1"]))["1"]["name"] == "NetA"
                     assert (await lb.read_cache(["1"]))["1"]["name"] == "NetB"
                 # Exiting app_a flushed ONLY coord_a; coord_b remains pending and unpersisted.
-                assert web._read_tmdb_network("1", coord_a)["name"] == "NetA"
-                assert web._read_tmdb_network("1", coord_b) is None
+                assert web._read_tmdb_networks(["1"], coord_a)["1"]["name"] == "NetA"
+                assert web._read_tmdb_networks(["1"], coord_b).get("1") is None
                 assert web._get_network_lookups(loop, coord_b, create=False) is lb
                 assert "1" in lb.pending
 
@@ -23724,10 +23745,10 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
             assert ephemeral_ref() is None
 
         asyncio.run(check_isolation())
-        assert web._read_tmdb_network("1", coord_a)["name"] == "NetA"
-        assert web._read_tmdb_network("1", coord_b)["name"] == "NetB"
-        assert web._read_tmdb_network("77", coord_b)["name"] == "BBC Two"
-        assert web._read_tmdb_network("1") is None
+        assert web._read_tmdb_networks(["1"], coord_a)["1"]["name"] == "NetA"
+        assert web._read_tmdb_networks(["1"], coord_b)["1"]["name"] == "NetB"
+        assert web._read_tmdb_networks(["77"], coord_b)["77"]["name"] == "BBC Two"
+        assert web._read_tmdb_networks(["1"]).get("1") is None
     finally:
         coord_a.state_db().close()
         coord_b.state_db().close()
@@ -23747,7 +23768,7 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
         bad_file.write_text(json.dumps({"1": {"name": "Repaired", "checked": now_iso}}), encoding="utf-8")
         bad_coord.state_db().migrate_all()
         assert bad_coord.state_db().is_migrated(web.TMDB_NETWORKS_STORE)
-        assert web._read_tmdb_network("1", bad_coord)["name"] == "Repaired"
+        assert web._read_tmdb_networks(["1"], bad_coord)["1"]["name"] == "Repaired"
     finally:
         bad_coord.state_db().close()
 

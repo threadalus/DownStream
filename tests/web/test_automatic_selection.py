@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from downstream.web import availability, sources
+from tests.web.cache_helpers import seed_availability
 
 SERIE = {"tvdbId": 911, "title": "9-1-1", "year": 2018}
 
@@ -184,7 +185,7 @@ def test_reopening_hayu_after_one_exact_check_keeps_access_on_its_own_url(tmp_pa
     ep = _episode(101, 1, 1)
     tvdb = str(ep["series"]["tvdbId"])
     show, rows = hayu_listings()
-    web._write_availability_entry(coord, tvdb, {"services": rows})
+    seed_availability(coord, tvdb, {"services": rows})
     candidate = {"show": show["sources"][checked], "service_sxxeyy": "S01E01", "track": {"height": 1080}}
     sync._keep_verified(coord, ep, [candidate], 1)
     cached = web._read_availability_entry(coord, tvdb)
@@ -248,7 +249,7 @@ def test_911_sync_rechecks_exact_episode_and_uses_alternative(tmp_path, monkeypa
     listings = {(tag, tag.lower()): [episode(10, 2, access="granted")] for tag in show["service_priority"][1:]}
     listings["DSNP", "original"] = [episode(9, access="granted")]
     rows = discover(show, listings)
-    web._write_availability_entry(sync.current_coordinator(), "911", {"services": rows})
+    seed_availability(sync.current_coordinator(), "911", {"services": rows})
     for tag in show["service_priority"][1:]:
         listings[tag, tag.lower()] = [episode(10, access="granted")]
     listings["PAID", "paid"] = [episode(10, paid=True)]
@@ -397,7 +398,7 @@ async def test_managed_daily_refresh_and_due_discovery_use_separate_clocks(tmp_p
     for row in cache["services"]:
         if row["service"] == "STAN":
             row.update(status="not_found", seasons={}, url="")
-    ui._write_availability_entry(coord, "349422", cache)
+    seed_availability(coord, "349422", cache)
     await ui._discover_due(coord, serie, show)
     latest = ui._read_availability_entry(coord, "349422")
     assert any(row["service"] == "STAN" and row["status"] == "found" for row in latest["services"])
@@ -550,7 +551,7 @@ def test_hand_picked_sync_downloads_unknown_access_and_does_not_cache_it_as_veri
     show = {"service": "NF", "title": "original", "managed": True}
     config = {"series": {911: show}, "settings": {}}
     entry = {"services": [{"service": "NF", "url": "original", "status": "found", "seasons": {}}]}
-    web._write_availability_entry(sync.current_coordinator(), "911", entry)
+    seed_availability(sync.current_coordinator(), "911", entry)
     monkeypatch.setattr(
         sync.current_coordinator().engine.catalogue, "list_titles", lambda *a, **k: SimpleNamespace(titles=[episode(1)])
     )
@@ -707,7 +708,7 @@ def test_newer_service_discovery_wins_over_inflight_episode_check(tmp_path, monk
     coord = sync.current_coordinator()
     row = {"service": "STAN", "url": "show", "status": "empty", "seasons": {}}
     entry = {"services": [row], "service_probe_started": {"STAN": 200}}
-    web._write_availability_entry(coord, "911", entry)
+    seed_availability(coord, "911", entry)
     candidate = {"show": {"service": "STAN", "title": "show"}, "service_sxxeyy": "S01E01", "track": {}}
     sync._keep_verified(coord, {"series": SERIE}, [candidate], 100)
     assert web._read_availability_entry(coord, "911")["services"] == [row]
@@ -724,7 +725,7 @@ def test_rechecking_without_audio_clears_only_that_episodes_old_mix(tmp_path, mo
         "verified_tracks": {"S01E01": {"audio": ["fr"], "subtitles": ["de"]}, "S01E02": {"audio": ["en"]}},
     }
     row = {"service": "STAN", "url": "show", "status": "found", "seasons": {"1": season}}
-    web._write_availability_entry(coord, "911", {"services": [row]})
+    seed_availability(coord, "911", {"services": [row]})
     candidate = {"show": {"service": "STAN", "title": "show"}, "service_sxxeyy": "S01E01", "track": {"height": 1080}}
     candidate["cached_parts"] = [{"subtitles": [{"language": "it", "id": "private"}]}]
     sync._keep_verified(coord, {"series": SERIE}, [candidate], 100)
@@ -820,7 +821,7 @@ def test_latest_episode_check_wins_across_refreshes_per_listing_and_episode(tmp_
         merged = availability.merge_availability_cache_entry(
             previous, probed_rows=rows, probe_started=started, **common
         )
-        web._write_availability_entry(coord, "911", merged)
+        seed_availability(coord, "911", merged)
 
     def check(started, listing="a", code="S01E01"):
         audio = {"language": "en", "codec": "AAC", "channels": "2.0", "id": "private"}
