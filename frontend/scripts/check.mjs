@@ -3,9 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FRONTEND_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// Run lint (2 eslint workers with projectService) alongside a sequential lane
-// of typecheck -> test -> build so 4-vCPU CI runners stay saturated without
-// CPU thrashing and dist/ is always written last.
+// Run single-worker lint (one TypeScript projectService) alongside a sequential
+// lane of typecheck -> test -> build so 4-vCPU CI runners avoid CPU thrashing
+// and dist/ is always written last.
 const DEFAULT_LANES = [['lint'], ['typecheck', 'test', 'build']];
 
 function runScript(script, { cwd = FRONTEND_DIR, spawnImpl = spawn } = {}) {

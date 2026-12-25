@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint --concurrency 2 .",
+    "lint": "eslint .",
     "test": "vitest run && node --test scripts/check.test.mjs",
     "check": "node scripts/check.mjs"
   },
