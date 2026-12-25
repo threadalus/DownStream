@@ -10,6 +10,9 @@ export interface ConfigSettings {
   backup_remote_secret_set?: boolean; backup_passphrase_set?: boolean; downloader_api_key_set?: boolean;
   workers?: ConfigWorkerEntry[]; service_priority?: string[];
   audio_accept?: string | boolean; audio_prefer?: string | boolean; subs_accept?: string | boolean; upgrade_days?: number | string;
+  upgrade_mode?: string; add_track_other_source?: string; library_sonarr_root?: string; library_local_root?: string;
+  backup_every_days?: number; backup_keep?: number;
+  backup_remote?: string; backup_remote_url?: string; backup_remote_user?: string; backup_remote_bucket?: string; backup_remote_region?: string;
   [key: string]: unknown;
 }
 export interface ConfigServiceDefaultEntry { worker?: string; ladder?: string; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; [key: string]: unknown }

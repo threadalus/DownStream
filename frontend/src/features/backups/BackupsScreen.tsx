@@ -1,14 +1,15 @@
 import { Link } from '@tanstack/react-router';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type SyntheticEvent,
-} from 'react';
-import { HttpError, type ConfigSnapshot } from '../../api/index';
+  HttpError,
+  type ConfigBackupsInfo,
+  type ConfigOffsiteStatus,
+  type ConfigSettings,
+  type HttpClient,
+  type UiConfigPayload,
+} from '../../api/index';
 import { useAppRuntime } from '../../app/index';
+import { isConfigConflictError, queryKeys, useConfigUnit, useSensitiveMutation, type StatePayload } from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -24,9 +25,6 @@ import {
   when,
 } from '../../ui/index';
 
-const STALE =
-  'These settings were changed elsewhere since this page was loaded. Reload the page, then make your change again.';
-
 const OFFSITE_FIELDS = [
   'backup_remote_url',
   'backup_remote_user',
@@ -38,40 +36,15 @@ const OFFSITE_FIELDS = [
 
 const SECRET_FIELDS = new Set<string>(['backup_remote_secret', 'backup_passphrase']);
 
-interface BackupSettings {
-  backup_every_days?: number;
-  backup_keep?: number;
-  backup_remote?: string;
-  backup_remote_url?: string;
-  backup_remote_user?: string;
-  backup_remote_secret_set?: boolean;
-  backup_remote_bucket?: string;
-  backup_remote_region?: string;
-  backup_passphrase_set?: boolean;
-  [key: string]: unknown;
-}
+type DownloadBackupRequest = { password: string; name: string };
+type DownloadBackupResponse = { name: string; text: string };
+type SaveOffsiteBackupRequest = { password: string; settings: Record<string, string> };
+type SaveOffsiteBackupResponse = { settings: ConfigSettings; sent: ConfigOffsiteStatus };
 
-interface BackupConfig extends ConfigSnapshot {
-  settings: BackupSettings;
-}
-
-interface SavedBackupFile {
-  name: string;
-  at: string;
-  size: number;
-}
-
-interface OffsiteStatus {
-  at?: string;
-  ok?: boolean;
-  error?: string;
-}
-
-interface BackupsPayload {
-  error?: string;
-  offsite?: OffsiteStatus;
-  saved: SavedBackupFile[];
-}
+const downloadBackupFile = (http: HttpClient, body: DownloadBackupRequest) =>
+  http.request<DownloadBackupResponse>('/api/backups/download', { method: 'POST', body });
+const saveOffsiteBackup = (http: HttpClient, body: SaveOffsiteBackupRequest) =>
+  http.request<SaveOffsiteBackupResponse>('/api/backup/offsite', { method: 'POST', body });
 
 interface OffsiteFormValues {
   backup_remote: string;
@@ -93,7 +66,7 @@ function toStr(value: unknown): string {
   return '';
 }
 
-function offsiteFormForKind(settings: BackupSettings, kind: string): OffsiteFormValues {
+function offsiteFormForKind(settings: ConfigSettings, kind: string): OffsiteFormValues {
   const same = kind === (settings.backup_remote ?? '');
   return {
     backup_remote: kind,
@@ -120,33 +93,15 @@ type BackupPasswordPrompt =
 
 export function BackupsScreen() {
   const runtime = useAppRuntime();
+  const unit = useConfigUnit(runtime);
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [config, setConfig] = useState<BackupConfig | null>(null);
-  const [backups, setBackups] = useState<BackupsPayload | null>(null);
-  const [refusal, setRefusal] = useState<{ message: string } | null>(null);
+  const [refusal, setRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
 
-  // Automatic form uses uncontrolled inputs with saved-baseline refs so browser
+  // Automatic form uses uncontrolled inputs with saved-baseline sync so browser
   // :invalid / badInput (e.g. typing "-" or "3.5") works identically to native HTML.
-  const [autoBaseline, setAutoBaseline] = useState<{ every: string; keep: string }>({
-    every: '',
-    keep: '',
-  });
   const [autoDirty, setAutoDirty] = useState(false);
-  const [savingAuto, setSavingAuto] = useState(false);
   const [autoFormKey, setAutoFormKey] = useState(0);
-
-  const [offForm, setOffForm] = useState<OffsiteFormValues>({
-    backup_remote: '',
-    backup_remote_url: '',
-    backup_remote_user: '',
-    backup_remote_secret: '',
-    backup_remote_bucket: '',
-    backup_remote_region: '',
-    backup_passphrase: '',
-  });
-
+  const [offDraft, setOffDraft] = useState<OffsiteFormValues | null>(null);
   const [pwPrompt, setPwPrompt] = useState<BackupPasswordPrompt | null>(null);
 
   const mountedRef = useRef(true);
@@ -156,6 +111,9 @@ export function BackupsScreen() {
   const refusedRef = useRef<HTMLDivElement | null>(null);
   const focusedRefusal = useRef<typeof refusal>(null);
 
+  const downloadMutation = useSensitiveMutation((body: DownloadBackupRequest) => downloadBackupFile(runtime.http, body));
+  const offsiteMutation = useSensitiveMutation((body: SaveOffsiteBackupRequest) => saveOffsiteBackup(runtime.http, body));
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -163,8 +121,23 @@ export function BackupsScreen() {
     };
   }, []);
 
-  const showRefusal = (msg: string | null) => {
-    setRefusal(msg ? { message: msg } : null);
+  useEffect(() => {
+    const clearLocalState = () => {
+      setOffDraft(null);
+      setAutoDirty(false);
+      setRefusal(null);
+      setAutoFormKey((n) => n + 1);
+    };
+    const unsubReset = runtime.registerResetHook(clearLocalState);
+    const unsubRestore = runtime.registerConfigRestoreHook(clearLocalState);
+    return () => {
+      unsubReset();
+      unsubRestore();
+    };
+  }, [runtime]);
+
+  const showRefusal = (msg: string | null, isConflict = false) => {
+    setRefusal(msg ? { message: msg, isConflict } : null);
     if (msg) say(msg);
   };
 
@@ -174,46 +147,41 @@ export function BackupsScreen() {
     refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
   }, [refusal, pwPrompt]);
 
-  const [reloadTick, setReloadTick] = useState(0);
+  const config = unit.config;
+  const settings: ConfigSettings = useMemo(() => config?.settings ?? {}, [config]);
+  const backupsData = unit.data?.backups;
+  const backupsError = backupsData && 'error' in backupsData ? backupsData.error : null;
+  const backups: ConfigBackupsInfo | null =
+    backupsData && !('error' in backupsData) ? backupsData : null;
+
+  const autoBaseline = useMemo(
+    () => ({
+      every: settings.backup_every_days ? String(settings.backup_every_days) : '',
+      keep: settings.backup_keep != null ? String(settings.backup_keep) : '',
+    }),
+    [settings.backup_every_days, settings.backup_keep],
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    void runtime.http
-      .request<{
-        config: BackupConfig;
-        backups: BackupsPayload;
-      }>('/api/ui/config')
-      .then((answer) => {
-        if (cancelled) {
-          return;
-        }
-        if (answer.backups.error) {
-          setLoading(false);
-          setLoadError(answer.backups.error);
-          return;
-        }
-        const s = answer.config.settings;
-        const everyVal = s.backup_every_days ? String(s.backup_every_days) : '';
-        const keepVal = s.backup_keep != null ? String(s.backup_keep) : '';
-        setConfig(answer.config);
-        setBackups(answer.backups);
-        setAutoBaseline({ every: everyVal, keep: keepVal });
-        setAutoDirty(false);
-        setAutoFormKey((n) => n + 1);
-        setOffForm(offsiteFormForKind(s, s.backup_remote ?? ''));
-        setLoading(false);
-      })
-      .catch((caught: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setLoading(false);
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadTick, runtime]);
+    if (autoDirty) {
+      return;
+    }
+    if (everyInputRef.current && everyInputRef.current.value !== autoBaseline.every) {
+      everyInputRef.current.value = autoBaseline.every;
+    }
+    if (keepInputRef.current && keepInputRef.current.value !== autoBaseline.keep) {
+      keepInputRef.current.value = autoBaseline.keep;
+    }
+  }, [autoBaseline.every, autoBaseline.keep, autoDirty]);
+
+  const serverOffForm = useMemo(
+    () => offsiteFormForKind(settings, settings.backup_remote ?? ''),
+    [settings],
+  );
+  const offForm = offDraft ?? serverOffForm;
+  const setOffForm = (next: OffsiteFormValues | ((prev: OffsiteFormValues) => OffsiteFormValues)) => {
+    setOffDraft((prev) => (typeof next === 'function' ? next(prev ?? serverOffForm) : next));
+  };
 
   const checkAutoDirty = useCallback(
     (baseline = autoBaseline) => {
@@ -233,39 +201,39 @@ export function BackupsScreen() {
 
   const isOffDirty = Boolean(
     config &&
-      (offForm.backup_remote !== (config.settings.backup_remote ?? '') ||
+      (offForm.backup_remote !== (settings.backup_remote ?? '') ||
         OFFSITE_FIELDS.some((k) => {
-          const baseVal = SECRET_FIELDS.has(k) ? '' : toStr(config.settings[k]);
+          const baseVal = SECRET_FIELDS.has(k) ? '' : toStr(settings[k]);
           return offForm[k] !== baseVal;
         })),
   );
 
   const handleAutoSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!config || savingAuto) {
+    if (!config || unit.isSaving) {
       return;
     }
     const form = autoFormRef.current;
     const wrong = form?.querySelector<HTMLInputElement>(':invalid') ?? null;
     if (wrong) {
       const labelText = wrong.labels?.[0]?.textContent ?? wrong.name;
-      showRefusal(`${labelText} takes a whole number from ${wrong.min} to ${wrong.max}.`);
+      showRefusal(`${labelText} takes a whole number from ${wrong.min} to ${wrong.max}.`, false);
       return;
     }
     const everyStr = everyInputRef.current?.value ?? '';
     const keepStr = keepInputRef.current?.value ?? '';
-    setSavingAuto(true);
     try {
-      const saved = await runtime.saveConfig<BackupConfig>(config, 'settings', {
-        backup_every_days: Number(everyStr),
-        backup_keep: Number(keepStr),
+      await unit.save({
+        unit: 'settings',
+        edits: {
+          backup_every_days: Number(everyStr),
+          backup_keep: Number(keepStr),
+        },
       });
       if (!mountedRef.current) {
         return;
       }
-      setConfig(saved);
       const nextBaseline = { every: everyStr, keep: keepStr };
-      setAutoBaseline(nextBaseline);
       showRefusal(null);
       say('Saved');
       setAutoDirty(checkAutoDirty(nextBaseline));
@@ -274,11 +242,7 @@ export function BackupsScreen() {
         return;
       }
       const msg = caught instanceof Error ? caught.message : String(caught);
-      showRefusal(msg);
-    } finally {
-      if (mountedRef.current) {
-        setSavingAuto(false);
-      }
+      showRefusal(msg, isConfigConflictError(caught));
     }
   };
 
@@ -308,12 +272,11 @@ export function BackupsScreen() {
     if (!config) {
       return;
     }
-    const s = config.settings;
     const payload: Record<string, string> = {
-      backup_remote: s.backup_remote ?? '',
+      backup_remote: settings.backup_remote ?? '',
     };
     for (const k of OFFSITE_FIELDS) {
-      payload[k] = SECRET_FIELDS.has(k) ? '' : toStr(s[k]);
+      payload[k] = SECRET_FIELDS.has(k) ? '' : toStr(settings[k]);
     }
     setPwPrompt({
       kind: 'offsite',
@@ -328,13 +291,10 @@ export function BackupsScreen() {
       return;
     }
     if (pwPrompt.kind === 'download') {
-      const { name, text } = await runtime.http.request<{ name: string; text: string }>(
-        '/api/backups/download',
-        {
-          method: 'POST',
-          body: { password, name: pwPrompt.filename },
-        },
-      );
+      const { name, text } = await downloadMutation.mutateAsync({
+        password,
+        name: pwPrompt.filename,
+      });
       const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }));
       const link = document.createElement('a');
       link.href = url;
@@ -348,42 +308,31 @@ export function BackupsScreen() {
 
     // Offsite save / send
     try {
-      const answer = await runtime.http.request<{
-        settings: BackupSettings;
-        sent: OffsiteStatus;
-      }>('/api/backup/offsite', {
-        method: 'POST',
-        body: { password, settings: pwPrompt.settings },
-      });
-      if (!mountedRef.current) {
-        return;
-      }
-      const fresh = await runtime.http
-        .request<{ config: BackupConfig; backups: BackupsPayload }>('/api/ui/config')
-        .catch(() => null);
-      if (fresh && !fresh.backups.error) {
-        setConfig(fresh.config);
-        setBackups(fresh.backups);
-        setOffForm(
-          offsiteFormForKind(fresh.config.settings, fresh.config.settings.backup_remote ?? ''),
-        );
-      } else if (config && backups) {
-        const nextCfg: BackupConfig = { ...config, settings: answer.settings };
-        setConfig(nextCfg);
-        setBackups({ ...backups, offsite: answer.sent });
-        setOffForm(offsiteFormForKind(answer.settings, answer.settings.backup_remote ?? ''));
-      }
-      showRefusal(null);
-      say(
-        !pwPrompt.settings['backup_remote']
-          ? 'Saved'
-          : answer.sent.ok
-            ? 'Saved and sent'
-            : answer.sent.error ?? 'Failed',
+      const answer = await offsiteMutation.mutateAsync({ password, settings: pwPrompt.settings });
+      runtime.queryClient.setQueryData<UiConfigPayload | undefined>(queryKeys.config, (prev) =>
+        prev
+          ? {
+              ...prev,
+              config: { ...prev.config, settings: answer.settings },
+              backups: 'error' in prev.backups ? prev.backups : { ...prev.backups, offsite: answer.sent },
+            }
+          : prev,
       );
+      runtime.queryClient.setQueryData<StatePayload | undefined>(queryKeys.state, (prev) =>
+        prev?.config ? { ...prev, config: { ...prev.config, settings: answer.settings } } : prev,
+      );
+      if (mountedRef.current) {
+        setOffDraft(null);
+        showRefusal(null);
+        say(!pwPrompt.settings['backup_remote'] ? 'Saved' : answer.sent.ok ? 'Saved and sent' : (answer.sent.error ?? 'Failed'));
+      }
+      await Promise.all([
+        runtime.invalidateQueries({ queryKey: queryKeys.config, exact: true }),
+        runtime.invalidateQueries({ queryKey: queryKeys.state, exact: true }),
+      ]);
     } catch (caught: unknown) {
       if (caught instanceof HttpError && caught.status === 400 && mountedRef.current) {
-        showRefusal(caught.message);
+        showRefusal(caught.message, false);
         return;
       }
       throw caught;
@@ -399,16 +348,16 @@ export function BackupsScreen() {
     </div>
   );
 
-  if (loadError !== null) {
+  const fatalError = backupsError ?? (!config ? (unit.loadError?.message ?? null) : null);
+
+  if (fatalError !== null && !unit.isFetching) {
     return (
       <FailedScreen
         label="Backups"
         title="Can’t Load Backups"
-        message={loadError}
+        message={fatalError}
         onRetry={() => {
-          setLoading(true);
-          setLoadError(null);
-          setReloadTick((n) => n + 1);
+          void unit.refetch();
         }}
       />
     );
@@ -425,7 +374,7 @@ export function BackupsScreen() {
     </>
   );
 
-  if (loading || !config || !backups) {
+  if (unit.isPending || !config || !backups) {
     return (
       <>
         {header}
@@ -454,7 +403,7 @@ export function BackupsScreen() {
     );
   }
 
-  const s = config.settings;
+  const s = settings;
   const savedKind = s.backup_remote ?? '';
   const off = backups.offsite ?? {};
   const sameKind = offForm.backup_remote === savedKind;
@@ -471,7 +420,7 @@ export function BackupsScreen() {
             title="Not Saved"
             text={refusal.message}
             action={
-              refusal.message === STALE ? (
+              refusal.isConflict ? (
                 <button
                   type="button"
                   className="btn sm"
@@ -550,11 +499,11 @@ export function BackupsScreen() {
               <button
                 className="btn primary"
                 type="submit"
-                disabled={!autoDirty || savingAuto}
-                aria-busy={savingAuto ? 'true' : undefined}
-                aria-label={savingAuto ? 'Saving' : undefined}
+                disabled={!autoDirty || unit.isSaving}
+                aria-busy={unit.isSaving ? 'true' : undefined}
+                aria-label={unit.isSaving ? 'Saving' : undefined}
               >
-                {savingAuto ? <span className="spin" /> : 'Save'}
+                {unit.isSaving ? <span className="spin" /> : 'Save'}
               </button>
             </div>
           </form>

@@ -57,6 +57,7 @@ export {
 export {
   isConfigConflictError,
   useConfigUnit,
+  useSensitiveMutation,
   type ConfigSaveExtra,
   type ConfigSaveInput,
   type ConfigUnitRuntime,
