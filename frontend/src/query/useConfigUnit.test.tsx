@@ -207,4 +207,48 @@ describe('useConfigUnit', () => {
     await h.run(async () => { pending[1]?.resolve(textRes('conflict', 409, 'Conflict')); await expect(s2).rejects.toThrow(HttpError); await expect(queued).rejects.toThrow('Save cancelled by config reset.'); });
     expect([puts, h.unit().saveError, h.unit().isConflict, h.unit().isSaving]).toEqual([3, null, false, false]);
   });
+
+  it('throws synchronously on pre-load edit(fn) without marking dirty and composes same-tick edits across resets', async () => {
+    let gets = 0;
+    const put = deferred<Response>();
+    const h = await mountUnit<string>(mockConfigFetch({
+      get: () => Promise.resolve(jsonRes(makeUiConfig(audioCfg(++gets === 1 ? 'v1' : 'v3', gets === 1 ? 'en' : 'restored')))),
+      put: () => put.promise,
+    }), { enabled: false, fromConfig: audioFrom });
+    act(() => {
+      expect(() => { h.unit().edit((cur) => `${cur}-next`); }).toThrow('Cannot apply draft updater before config has loaded.');
+    });
+    expect([h.unit().isDirty, h.unit().draft]).toEqual([false, undefined]);
+    act(() => {
+      h.unit().edit('fr');
+      h.unit().edit((cur) => `${cur}-ca`);
+    });
+    expect([h.unit().isDirty, h.unit().draft]).toEqual([true, 'fr-ca']);
+    act(() => {
+      h.unit().resetDraft();
+      expect(() => { h.unit().edit((cur) => `${cur}-after-reset`); }).toThrow('Cannot apply draft updater before config has loaded.');
+    });
+    expect([h.unit().isDirty, h.unit().draft]).toEqual([false, undefined]);
+    await h.remount({ fromConfig: audioFrom });
+    expect(h.unit().draft).toBe('en');
+    act(() => {
+      h.unit().edit('de');
+      h.unit().resetDraft();
+      h.unit().edit((cur) => `${cur}-server`);
+    });
+    expect([h.unit().isDirty, h.unit().draft]).toEqual([true, 'en-server']);
+    const saveP = h.start(() => h.unit().save({ unit: 'settings', edits: { audio_accept: 'saved' } }));
+    await h.flush();
+    act(() => {
+      expect(() => { h.unit().edit(() => { throw new Error('updater failed'); }); }).toThrow('updater failed');
+    });
+    await h.run(() => { put.resolve(jsonRes(audioCfg('v2', 'saved'))); return saveP; });
+    expect([h.unit().isDirty, h.unit().draft]).toEqual([false, 'saved']);
+    act(() => { h.unit().edit((cur) => `${cur}-next`); });
+    expect(h.unit().draft).toBe('saved-next');
+    act(() => { h.runtime.configRestored(); });
+    await vi.waitFor(() => { expect(h.unit().config?.versions['settings']).toBe('v3'); });
+    act(() => { h.unit().edit((cur) => `${cur}-after-restore`); });
+    expect(h.unit().draft).toBe('restored-after-restore');
+  });
 });

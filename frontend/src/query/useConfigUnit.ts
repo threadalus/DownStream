@@ -64,6 +64,7 @@ export function useConfigUnit<TDraft = undefined>(runtime: ConfigUnitRuntime, op
   const [isDirty, setIsDirty] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const [pendingSaves, setPendingSaves] = useState(0);
+  const draftBoxRef = useRef<{ readonly value: TDraft } | null>(null);
   const editRevRef = useRef(0);
   const latestSaveIdRef = useRef(0);
   const epochRef = useRef(0);
@@ -73,19 +74,23 @@ export function useConfigUnit<TDraft = undefined>(runtime: ConfigUnitRuntime, op
   const draft = draftBox !== null ? draftBox.value : serverDraft;
 
   const edit = useCallback((updater: TDraft | ((current: TDraft) => TDraft)) => {
+    const currentBox = draftBoxRef.current;
+    const base = currentBox !== null ? currentBox.value : serverDraft;
+    let nextValue: TDraft;
+    if (typeof updater === 'function') {
+      if (base === undefined) throw new Error('Cannot apply draft updater before config has loaded.');
+      nextValue = (updater as (current: TDraft) => TDraft)(base);
+    } else {
+      nextValue = updater;
+    }
+    const nextBox = { value: nextValue };
+    draftBoxRef.current = nextBox;
     editRevRef.current += 1;
     setIsDirty(true);
-    setDraftBox((prev) => {
-      const base = prev !== null ? prev.value : serverDraft;
-      if (typeof updater === 'function') {
-        if (base === undefined) throw new Error('Cannot apply draft updater before config has loaded.');
-        return { value: (updater as (current: TDraft) => TDraft)(base) };
-      }
-      return { value: updater };
-    });
+    setDraftBox(nextBox);
   }, [serverDraft]);
   const markDirty = useCallback(() => { editRevRef.current += 1; setIsDirty(true); }, []);
-  const resetDraft = useCallback(() => { editRevRef.current += 1; setDraftBox(null); setIsDirty(false); }, []);
+  const resetDraft = useCallback(() => { draftBoxRef.current = null; editRevRef.current += 1; setDraftBox(null); setIsDirty(false); }, []);
 
   const mutation = useMutation<ConfigSnapshot, Error, SaveVars>({
     retry: false,
@@ -102,6 +107,7 @@ export function useConfigUnit<TDraft = undefined>(runtime: ConfigUnitRuntime, op
     },
     onSuccess: (_saved, { input, sentRev, saveId, startEpoch }) => {
       if (!input.preserveDraft && epochRef.current === startEpoch && saveId === latestSaveIdRef.current && editRevRef.current === sentRev) {
+        draftBoxRef.current = null;
         setDraftBox(null);
         setIsDirty(false);
       }
@@ -114,6 +120,7 @@ export function useConfigUnit<TDraft = undefined>(runtime: ConfigUnitRuntime, op
       epochRef.current += 1;
       editRevRef.current += 1;
       latestSaveIdRef.current += 1;
+      draftBoxRef.current = null;
       setEpoch(epochRef.current);
       setDraftBox(null);
       setIsDirty(false);
