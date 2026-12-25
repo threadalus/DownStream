@@ -126,4 +126,76 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     await act(async () => { await runtime.resetSession(); runtime.session.enterApp(); }); runtime.queryClient.setQueryData(queryKeys.state, STATE);
     remount(<DownloadsScreen run={BASE.id} />, `/downloads/log/${BASE.id}`); await flush(); expect(container.querySelector(`[data-retry="${BASE.id}"]`)).not.toBeNull();
   });
+
+  it('isolates prompts sharing a promptId across different runs and clears them on resetSession', async () => {
+    const ask2: DownloadRun = { ...ASK, id: 'run-live-2', sxxeyy: 'S01E05', prompt: { id: 'p1', service: 'ATVP', text: 'Enter 6-digit code', run: 'run-live-2' } };
+    const { container, runtime, remount } = mountDownloads(vi.fn<typeof fetch>((input) => {
+      const url = urlOf(input);
+      if (url.startsWith('/api/runs?')) return json([ASK, ask2]);
+      if (url === '/api/leftovers') return json({ items: [], days: 7 });
+      if (url === '/api/busy') return json({ running: 1, queued: 0, approvals: [] });
+      return json(url === '/api/log' ? { running: false, updated: null } : url === '/api/state' ? STATE : {});
+    }), <DownloadsScreen />);
+    await flush(); act(() => { FakeES.latest?.emit([ASK]); }); await flush();
+    const inputFor = (id: string) => container.querySelector<HTMLInputElement>(`form[data-answer="${id}"] input[name="answer"]`);
+    setInput(inputFor('run-live-1'), '111222');
+    act(() => { FakeES.latest?.emit([ask2]); }); await flush();
+    expect(inputFor('run-live-2')?.value).toBe('');
+    setInput(inputFor('run-live-2'), '999888');
+    act(() => { FakeES.latest?.emit([ASK]); }); await flush();
+    expect(inputFor('run-live-1')?.value).toBe('111222');
+    await act(async () => { await runtime.resetSession(); runtime.session.enterApp(); });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    remount(<DownloadsScreen />); await flush(); act(() => { FakeES.latest?.emit([ASK]); }); await flush();
+    expect(inputFor('run-live-1')?.value).toBe('');
+  });
+
+  it('rolls back retry origins on error and runs remaining run, job, queue, leftover, and options mutations with SignInLock-inactive busy refresh', async () => {
+    const calls: Array<{ method: string; url: string; body: Record<string, unknown> | undefined }> = [];
+    const confirmYes = () => { act(() => { document.querySelector<HTMLButtonElement>('dialog.confirm button[value="yes"]')?.click(); }); };
+    const unavailable: DownloadRun = { ...BASE, id: 'run-unavail-1', sxxeyy: 'S01E07', episodeId: 1007, outcome: 'unavailable', cause: 'Service unavailable' };
+    const queued: DownloadRun = { ...BASE, id: 'w-q1', sxxeyy: 'S01E05', episodeId: 1005, waiting: true, outcome: 'running', paused: false };
+    const liveNoPrompt: DownloadRun = { ...ASK, prompt: null };
+    const { container } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
+      const url = urlOf(input), method = init?.method ?? 'GET'; calls.push({ method, url, body: jsonBody(init) });
+      if (url.startsWith('/api/runs?')) return json([BASE, unavailable, queued]);
+      if (url === '/api/leftovers') return json({ items: [{ folder: 'ep-del', series: 'Harbor Lights', sxxeyy: 'S01E02', size: 1e9, since: 1700000000 }], days: 7 });
+      if (url === '/api/busy') return json({ running: 1, queued: 1, approvals: [] });
+      if (url === '/api/jobs/job-1/options' && method === 'GET') return json({ options: { '--quality': '1080' }, service_options: { '--region': 'au' } });
+      if (url === '/api/ui/download' && method === 'POST') {
+        const body = jsonBody(init);
+        return body?.['defer'] ? json({ retry_at: Math.floor(Date.now() / 1000) + 1800 }) : json('Retry refused', 500);
+      }
+      return json(url === '/api/log' ? { running: false, updated: null } : url === '/api/state' ? STATE : { ok: true });
+    }), <DownloadsScreen run={BASE.id} />);
+    await flush(); act(() => { FakeES.latest?.emit([liveNoPrompt]); }); await flush();
+    const busyBefore = calls.filter((c) => c.url === '/api/busy').length;
+    click(container, `[data-retry="${BASE.id}"]`); await flush();
+    expect([container.querySelector(`[data-retry="${BASE.id}"]`) !== null, container.textContent.includes('Retry refused')]).toEqual([true, true]);
+    click(container, '[data-job-opts="job-1"]'); await flush();
+    act(() => { document.querySelector<HTMLFormElement>('dialog.sheet form')?.requestSubmit(); }); await flush();
+    click(container, '[data-job-pause="job-1"]'); await flush();
+    click(container, `[data-stop="${liveNoPrompt.id}"]`); confirmYes(); await flush();
+    click(container, '[data-job-stop="job-1"]'); confirmYes(); await flush();
+    click(container, '[data-job-del="job-1"]'); confirmYes(); await flush();
+    click(container, `[data-unqueue="${queued.id}"]`); confirmYes(); await flush();
+    click(container, '[data-delete="ep-del"]'); confirmYes(); await flush();
+    click(container, '[data-clear-hist]'); confirmYes(); await flush();
+    click(container, `[data-key="h:${unavailable.id}"] a.t`); await flush();
+    click(container, `[data-retry-later="${unavailable.id}"]`); await flush();
+    for (const [method, url] of [
+      ['POST', '/api/jobs/job-1/options'],
+      ['POST', '/api/jobs/job-1/pause'],
+      ['POST', `/api/runs/${liveNoPrompt.id}/stop`],
+      ['POST', '/api/jobs/job-1/stop'],
+      ['DELETE', '/api/jobs/job-1'],
+      ['POST', `/api/queue/${String(queued.episodeId)}/remove`],
+      ['POST', '/api/leftovers/delete'],
+      ['POST', '/api/runs/clear'],
+    ] as const) {
+      expect(calls.some((c) => c.method === method && c.url === url), `${method} ${url}`).toBe(true);
+    }
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/ui/download' && c.body?.['defer'] === true)).toBe(true);
+    expect(calls.filter((c) => c.url === '/api/busy').length).toBeGreaterThan(busyBefore);
+  });
 });
