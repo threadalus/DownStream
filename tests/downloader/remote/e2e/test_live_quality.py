@@ -10,12 +10,11 @@ discovered and skips so you can copy values back into the fixture.
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import pytest
 
-from tests.downloader.remote.e2e.channel import open_session
+from tests.downloader.remote.e2e.channel import open_session, pick_target_title, wait_for_titles
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
@@ -33,32 +32,6 @@ def create_session(http_session, server_url: str, service: str, title_id: str) -
     if r.status_code >= 400:
         pytest.skip(f"{service}: session create failed {r.status_code}: {r.text[:200]}")
     return r.json()["session_id"]
-
-
-def wait_for_titles(http_session, server_url: str, sid: str, timeout: float = 120.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        r = http_session.get(f"{server_url}/api/session/{sid}/titles", timeout=30)
-        if r.status_code == 200:
-            return r.status_code, r.json()
-        if r.status_code == 400:
-            try:
-                body = r.json()
-            except Exception:
-                body = {}
-            if (body.get("details") or {}).get("auth_status") == "authenticating":
-                time.sleep(2.0)
-                continue
-        return r.status_code, r.json() if r.text else {}
-    return 408, {"message": "auth timeout"}
-
-
-def pick_target_title(titles: list[dict[str, Any]], season: int = 1, episode: int = 1) -> dict[str, Any] | None:
-    """Pick the configured target episode; fall back to the first title."""
-    for t in titles:
-        if t.get("type") == "episode" and t.get("season") == season and t.get("number") == episode:
-            return t
-    return titles[0] if titles else None
 
 
 def summarize(video_tracks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -91,7 +64,7 @@ def test_track_quality_meets_expected(http_session, server_url: str, service_cas
 
     sid = create_session(http_session, server_url, service, title_input)
     try:
-        code, body = wait_for_titles(http_session, server_url, sid)
+        code, body = wait_for_titles(http_session, server_url, sid, timeout_message="auth timeout")
         if code != 200:
             pytest.skip(f"{service}: titles fetch failed {code}: {str(body)[:200]}")
 

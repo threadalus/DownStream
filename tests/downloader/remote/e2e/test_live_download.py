@@ -13,38 +13,12 @@ the end-to-end pipeline up to CDN reachability for the selected quality.
 
 from __future__ import annotations
 
-import time
 
 import pytest
 
-from tests.downloader.remote.e2e.channel import open_session
+from tests.downloader.remote.e2e.channel import open_session, pick_target_title, wait_titles
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
-
-
-def wait_titles(http_session, server_url: str, sid: str, timeout: float = 120.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        r = http_session.get(f"{server_url}/api/session/{sid}/titles", timeout=30)
-        if r.status_code == 200:
-            return r.json()
-        if r.status_code == 400:
-            try:
-                body = r.json()
-            except Exception:
-                body = {}
-            if (body.get("details") or {}).get("auth_status") == "authenticating":
-                time.sleep(2.0)
-                continue
-        return None
-    return None
-
-
-def pick_target_title(titles, season: int = 1, episode: int = 1):
-    for t in titles:
-        if t.get("type") == "episode" and t.get("season") == season and t.get("number") == episode:
-            return t
-    return titles[0] if titles else None
 
 
 def pick_track_at_height(video_tracks, target_height: int):
