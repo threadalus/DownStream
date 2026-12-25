@@ -9,7 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, InputBridge, NoUserBridge
+from downstream.downloader.core.api.input_bridge import (
+    CDM_CALL_FALLBACK_PROMPT,
+    NO_USER_MESSAGE,
+    InputBridge,
+    NoUserBridge,
+)
+from downstream.downloader.core.api.session_channel import SessionChannel
 from downstream.downloader.core.approval import ApprovalNotice
 from downstream.downloader.core.authentication import AuthenticationObservation, AuthenticationState
 from downstream.downloader.core.engine import EmbeddedEngine
@@ -406,6 +412,33 @@ async def test_a_cdm_answer_with_its_ask_id_wakes_the_cdm_caller_and_not_an_olde
     await engine.auth.submit_prompt("session-a", "1234", ask_id=prompt["ask_id"])
     prompt_thread.join(5)
     assert prompt_out == ["1234"]
+
+
+async def test_polling_a_cdm_call_leaves_an_unseen_prompt_for_the_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    bridge = InputBridge()
+    polled_session(monkeypatch, bridge)
+    bridge.channel = SessionChannel()
+    offered = threading.Event()
+    monkeypatch.setattr(bridge.channel, "offer", lambda ask: offered.set() or False)
+    prompt_thread, prompt_out = in_thread(lambda: bridge.request_input("Code?", timeout=5))
+    assert offered.wait(5)
+    offered.clear()
+    cdm_thread, cdm_out = in_thread(lambda: bridge.request_cdm({"op": "close"}, timeout=5, pickup=5))
+    try:
+        assert offered.wait(5)
+        engine = EmbeddedEngine()
+        reply = (await engine.auth.get_prompt("session-a")).to_dict()
+        assert reply["cdm_call"] == {"op": "close"}
+        backlog = bridge.claim_for_channel()
+        assert (reply["prompt"], [ask.prompt for ask in backlog]) == (CDM_CALL_FALLBACK_PROMPT, ["Code?"])
+        assert bridge.answer(backlog[0].id, "1234")
+        await engine.auth.submit_prompt("session-a", '{"ok": 1}', ask_id=reply["ask_id"])
+        prompt_thread.join(5)
+        cdm_thread.join(5)
+        assert prompt_out == ["1234"]
+        assert cdm_out == [{"ok": 1}]
+    finally:
+        bridge.cancel()
 
 
 async def test_an_answer_without_an_ask_id_goes_to_the_oldest_served_ask(monkeypatch: pytest.MonkeyPatch) -> None:
