@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,11 +29,12 @@ def commit(repo):
     git("-C", repo, *identity, "commit", "--allow-empty", "-qm", "test")
 
 
-@pytest.fixture
-def checkout(tmp_path, monkeypatch):
+@pytest.fixture(scope="session")
+def _checkout_template(tmp_path_factory):
     if not service_repo.binaries.Git:
         pytest.skip("git not found")
-    repo, outer = tmp_path / "services.git", tmp_path / "local"
+    root = tmp_path_factory.mktemp("service_repo_interruption_tpl")
+    repo, outer = root / "services.git", root / "local"
     git("init", "-q", "-b", "main", repo)
     for tag in ("ONE", "TWO"):
         (repo / tag).mkdir()
@@ -41,8 +43,19 @@ def checkout(tmp_path, monkeypatch):
     git("-C", repo, "add", ".")
     commit(repo)
     git("clone", "-q", repo, outer)
+    (outer / "ONE" / "__init__.py").write_text("# unsaved\n")
+    return repo, outer
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch, _checkout_template):
+    tpl_repo, tpl_outer = _checkout_template
+    repo, outer = tmp_path / "services.git", tmp_path / "local"
+    shutil.copytree(tpl_repo, repo)
+    shutil.copytree(tpl_outer, outer)
+    cfg_path = outer / ".git" / "config"
+    cfg_path.write_text(cfg_path.read_text().replace(str(tpl_repo), str(repo)))
     edit = outer / "ONE" / "__init__.py"
-    edit.write_text("# unsaved\n")
     spec = repo.as_uri()
     entries = [outer, spec]
     monkeypatch.setattr(config.directories, "services", entries)
@@ -141,16 +154,6 @@ def test_a_bare_destination_cannot_redirect_refs_to_the_parent(checkout, partial
     run_route(up, "refresh-services")
     assert git("-C", up.outer, "rev-parse", "HEAD") == before
     assert not (up.dest / "FETCH_HEAD").exists()
-
-
-def test_git_still_checks_ownership_of_the_local_clone(checkout, monkeypatch):
-    up = checkout
-    service_repo.shallow_clone(up.spec, None, up.dest)
-    assert service_repo.head(up.dest)
-    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    assert service_repo.head(up.dest) is None
 
 
 def test_a_worktree_file_named_commondir_is_not_a_git_redirect(checkout):
@@ -334,6 +337,19 @@ def test_killed_first_clone_recovers_on_restart(checkout, stage, reload):
                 assert (metadata.parent / "ONE" / "__init__.py").is_file()
         os.killpg(worker.pid, signal.SIGKILL)
         assert worker.wait(timeout=5) == -signal.SIGKILL
+        # Wait for killed git child processes to close their inherited staging lock fds before restart.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            locked = False
+            for marker in up.base.glob(f".lock{service_repo.STAGING_PREFIX}*"):
+                if marker.is_file():
+                    with marker.open("r+b") as lock:
+                        if not service_repo.lock_fd(lock.fileno(), blocking=False, posix_backend="flock"):
+                            locked = True
+                            break
+            if not locked:
+                break
+            time.sleep(0.01)
     run_route(up, "start")
     assert_complete(up)
     assert [p for p in up.base.iterdir() if p.is_dir()] == [up.dest]

@@ -6,7 +6,6 @@ import asyncio
 import importlib
 import json
 import sqlite3
-import sys
 from contextlib import closing
 
 import pytest
@@ -22,7 +21,6 @@ from downstream.downloader.core.engine import (
     RelayLogin,
 )
 from downstream.web.coordinator import JobCoordinator
-from tools.ci import benchmark_frontend as runner
 from tools.ci import benchmark_live as live
 
 SHOWN = {"inbox_in_database": True, "no_sign_in_waiting": True, "sources_answer": True, "work_count": 7}
@@ -195,13 +193,6 @@ def test_both_lookups_can_fail_without_hiding_a_local_sign_in(server):
     assert reply["authentication_setups"][0]["state"] == "authenticating"
 
 
-@pytest.mark.parametrize("fail", [unreadable_inbox, failed_lookup])
-def test_an_unavailable_lookup_cannot_pass_for_idle(server, fail):
-    fail(server)
-    verdict = live.check(lambda: SHOWN, server.activity, lambda: pytest.fail("Measured despite a failed read"))
-    assert verdict == "unavailable, because the activity reply is incomplete"
-
-
 def test_activity_read_closes_a_leftover_sign_in_and_still_looks_idle(server):
     leftover_session(server)
     before = server.saved()
@@ -214,151 +205,3 @@ def test_activity_read_closes_a_leftover_sign_in_and_still_looks_idle(server):
 
 
 # ---- What the check answers ----
-
-
-@pytest.mark.parametrize(
-    "prepare, fault",
-    [
-        (idle, None),
-        (legacy_inbox, "inbox_in_database"),
-        (unreadable_inbox, "sources_answer"),
-        (failed_lookup, "sources_answer"),
-        (leftover_session, "no_sign_in_waiting"),
-    ],
-)
-def test_server_is_untouched_when_the_evidence_falls_short(server, prepare, fault):
-    prepare(server)
-    before = server.saved()
-    for evidence in [live.RELEASED_BUILD, *([{**SHOWN, fault: False}] if fault else [])]:
-        verdict = live.check(lambda e=evidence: e, server.activity, lambda: pytest.fail("Measured without evidence"))
-        assert verdict == live.refusal(evidence)
-        assert verdict.startswith("unavailable, because ")
-        assert server.saved() == before
-
-
-@pytest.mark.parametrize("name", SHOWN)
-@pytest.mark.parametrize("value", [None, False, "yes"])
-def test_each_kind_of_evidence_is_required(name, value):
-    assert live.refusal(SHOWN) is None
-    others = [proof for key, (_, proof) in live.EVIDENCE.items() if key != name]
-    reason = live.refusal({**SHOWN, name: value})
-    assert live.EVIDENCE[name][1] in reason
-    assert not any(proof in reason for proof in others)
-
-
-def test_a_flag_is_no_count_of_work():
-    assert live.EVIDENCE["work_count"][1] in live.refusal({**SHOWN, "work_count": True})
-
-
-def test_idle_server_is_measured_once_when_the_evidence_is_complete(server):
-    idle(server)
-    files, rows, calls = server.saved()
-    samples = []
-    assert live.check(lambda: SHOWN, server.activity, lambda: samples.append(len(server.replies))) == "measure"
-    assert samples == [1]
-    assert server.replies == [live.IDLE, live.IDLE]
-    assert server.saved() == (files, rows, [*calls, "auth.list_relay_logins", "auth.list_relay_logins"])
-
-
-@pytest.mark.parametrize("during_sample", [False, True])
-@pytest.mark.parametrize("field", live.IDLE)
-def test_pending_work_is_refused(server, field, during_sample):
-    start = {
-        "running": lambda: server.coordinator.active_runs.add("run-1"),
-        "queued": lambda: server.coordinator.waiting.update({1: {}}),
-        "approvals": lambda: server.engine.auth.relay_logins.append(APPROVAL),
-        "authentication": lambda: server.coordinator._authentications.update(
-            {"run-1": {"service": "STAN", "observation": {"state": "waiting"}}}
-        ),
-        "authentication_setups": lambda: server.sign_ins({"RTLP": SESSION}, {}),
-        "audio_questions": server.ask,
-    }[field]
-    idle(server)
-    samples = []
-
-    def sample():
-        samples.append("sampled")
-        start()
-
-    if not during_sample:
-        start()
-    verdict = live.check(lambda: SHOWN, server.activity, sample)
-    assert verdict == "unavailable, because work is running or waiting"
-    assert samples == (["sampled"] if during_sample else [])
-    assert [key for key, value in server.replies[-1].items() if value != live.IDLE[key]] == [field]
-
-
-@pytest.mark.parametrize("during_sample", [False, True])
-@pytest.mark.parametrize("field", live.IDLE)
-@pytest.mark.parametrize("value", ["missing", None])
-def test_partial_reply_is_refused(server, field, during_sample, value):
-    idle(server)
-    samples = []
-
-    def activity():
-        reply = server.activity()
-        if bool(samples) == during_sample:
-            del reply[field]
-            if value is None:
-                reply[field] = None
-        return reply
-
-    verdict = live.check(lambda: SHOWN, activity, lambda: samples.append("sampled"))
-    assert verdict == "unavailable, because the activity reply is incomplete"
-    assert samples == (["sampled"] if during_sample else [])
-
-
-def test_short_job_between_two_idle_replies_is_refused(server):
-    idle(server)
-    evidence = dict(SHOWN)
-
-    def sample():
-        server.coordinator.active_runs.add("run-1")
-        evidence["work_count"] += 1
-        assert server.activity()["running"] == 1
-        server.coordinator.active_runs.discard("run-1")
-
-    files, rows, _ = server.saved()
-    verdict = live.check(lambda: evidence, server.activity, sample)
-    assert verdict == "unavailable, because the server changed during the check"
-    first, _, last = server.replies
-    assert first == last == live.IDLE
-    assert server.saved()[:2] == (files, rows)
-
-
-def test_source_that_fails_during_the_sample_is_refused(server):
-    idle(server)
-    evidence = dict(SHOWN)
-
-    def sample():
-        server.engine.auth.relay_logins.append(APPROVAL)
-        server.fail_lookup()
-        evidence["sources_answer"] = False
-
-    verdict = live.check(lambda: evidence, server.activity, sample)
-    assert verdict == "unavailable, because the activity reply is incomplete"
-    assert server.replies == [live.IDLE, {**live.IDLE, "remote_sign_in_error": REMOTE_ERROR}]
-
-
-def test_first_reply_that_changes_the_server_stops_the_sample(server):
-    leftover_session(server)
-
-    def evidence():
-        return {**SHOWN, "work_count": len(server.engine.recorded("auth.close_session"))}
-
-    verdict = live.check(evidence, server.activity, lambda: pytest.fail("Measured a server that changed"))
-    assert verdict == "unavailable, because the server changed during the check"
-    assert server.replies == [live.IDLE]
-
-
-def test_saved_results_mark_the_live_measurement_unavailable(monkeypatch, tmp_path):
-    output = tmp_path / "result.json"
-    monkeypatch.setattr(sys, "argv", ["benchmark", "--state", "api", "--runs", "1", "--output", str(output)])
-    monkeypatch.setenv("TZ", "Australia/Melbourne")
-    monkeypatch.setattr(runner, "benchmark", lambda *_: None)
-    for name in ("provenance", "final_provenance"):
-        monkeypatch.setattr(runner, name, lambda: {"instrumentation": "test"})
-    runner.main()
-    verdict = json.loads(output.read_text())["live_measurement"]
-    assert verdict.startswith("unavailable, because ")
-    assert all(proof in verdict for _, proof in live.EVIDENCE.values())

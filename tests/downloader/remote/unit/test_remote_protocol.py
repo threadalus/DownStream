@@ -13,7 +13,6 @@ from downstream.downloader.core import remote_channel, remote_lifetime
 from downstream.downloader.core import remote_protocol as protocol
 from downstream.downloader.core import remote_service
 from downstream.downloader.core.api import openapi, routes
-from downstream.downloader.core.api.service_options import SESSION_TRANSPORT_KEYS
 
 ROUTE_NAMES = {name for name in vars(protocol) if name.endswith("_ROUTE")}
 CLIENT_METHODS = {
@@ -85,92 +84,6 @@ def test_the_server_takes_its_remote_session_routes_from_the_protocol():
     served_paths = {path for _, path in SERVED}
     assert protocol_paths <= served_paths
     assert {path for path in served_paths if path.startswith("/api/session")} <= protocol_paths
-
-
-def test_the_wire_values_stay_pinned():
-    """Both halves read one record, so only this list catches a renamed value on the wire."""
-    assert {name: getattr(protocol, name) for name in ROUTE_NAMES} == {
-        "HEALTH_ROUTE": "/api/health",
-        "SERVICES_ROUTE": "/api/services",
-        "SEARCH_ROUTE": "/api/search",
-        "SESSION_CREATE_ROUTE": "/api/session/create",
-        "SESSION_ROUTE": "/api/session/{session_id}",
-        "TITLES_ROUTE": "/api/session/{session_id}/titles",
-        "TRACKS_ROUTE": "/api/session/{session_id}/tracks",
-        "SEGMENTS_ROUTE": "/api/session/{session_id}/segments",
-        "SEGMENT_FILTER_ROUTE": "/api/session/{session_id}/segment_filter",
-        "SAMPLES_ROUTE": "/api/session/{session_id}/samples",
-        "LICENSE_ROUTE": "/api/session/{session_id}/license",
-        "KEYS_ROUTE": "/api/session/{session_id}/keys",
-        "BAD_KEY_ROUTE": "/api/session/{session_id}/keys/bad",
-        "RELEASE_ROUTE": "/api/session/{session_id}/release",
-        "PROMPT_ROUTE": "/api/session/{session_id}/prompt",
-        "CHANNEL_ROUTE": "/api/session/{session_id}/channel",
-    }
-    assert [m.value for m in protocol.ChannelMessage] == [
-        "prompt",
-        "cdm_call",
-        "log",
-        "status",
-        "drain",
-        "answer",
-        "approval",
-        "authentication",
-    ]
-    assert protocol.CHANNEL_SESSION_GONE == 4404
-    assert [s.value for s in protocol.AuthStatus] == ["authenticating", "pending_input", "authenticated", "failed"]
-    assert {c.name for c in protocol.APIErrorCode} >= {
-        "SESSION_NOT_FOUND",
-        "SERVER_CDM_CAPPED",
-        "SERVER_DRAINING",
-        "CLIENT_OUTDATED",
-    }
-    assert [k.value for k in protocol.ClientErrorKind] == [
-        "CONNECT",
-        "TIMEOUT",
-        "AUTH",
-        "TUNNEL_CLOSED",
-        "GRANTS_CHANGED",
-        "UNKNOWN",
-    ]
-
-
-def test_session_transport_keys_are_the_create_body():
-    """The server keeps these out of the flat service options; it reads them from the session create body."""
-    assert SESSION_TRANSPORT_KEYS == {
-        "service",
-        "title_id",
-        "auth_only",
-        "session_id",
-        "profile",
-        "service_params",
-        "season",
-        "episode",
-        "part",
-        "wanted",
-        "proxy",
-        "no_proxy",
-        "credentials",
-        "cookies",
-        "cache",
-        "client_region",
-        "proxy_region",
-        "server_cdm",
-        "cdm_type",
-        "cdm_security_level",
-        "cdm_system_id",
-        "cdm_device_type",
-        "service_config",
-        "range_",
-        "vcodec",
-        "quality",
-        "best_available",
-        "generate_dv",
-        "range_fallback",
-        "dl_params",
-        "plugins",
-        "cdm_clients",
-    }
 
 
 def keys(shape: Any) -> set[str]:

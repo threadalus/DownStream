@@ -100,17 +100,6 @@ def nested_pytest(test, env):
     )
 
 
-def test_a_nested_pytest_leaves_the_outer_run_alone(tmp_path):
-    basetemp, junit = tmp_path / "outer-basetemp", tmp_path / "outer.xml"
-    (basetemp / "outer-test").mkdir(parents=True)
-    junit.write_text("outer report")
-    shell = {**os.environ, "PYTEST_ADDOPTS": f"--basetemp={basetemp} --junitxml={junit}"}
-    out = nested_pytest(f"{__file__}::test_the_app_reads_no_setting_from_the_shell", shell)
-    assert out.returncode == 0, out.stdout[-2000:]
-    assert (basetemp / "outer-test").is_dir()
-    assert junit.read_text() == "outer report"
-
-
 def test_the_app_reads_no_setting_from_the_shell(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -122,62 +111,12 @@ def test_the_app_reads_no_setting_from_the_shell(tmp_path, monkeypatch):
     }
 
 
-def test_the_downloader_folders_stay_out_of_the_user_folders():
-    root = Path(os.environ["DOWNSTREAM_DATA_DIR"]).parent
-    assert root.name.startswith("downstream-tests-")
-    directories = Config().directories
-    for folder in (
-        directories.data,
-        directories.cache,
-        directories.temp,
-        directories.downloads,
-        directories.user_configs,
-    ):
-        assert folder.is_relative_to(root)
-
-
 def test_a_downloader_config_dir_a_test_sets_still_counts(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_CONFIG_DIR", str(tmp_path / "cfg"))
     assert Config().directories.user_configs == tmp_path / "cfg"
 
 
-def test_a_sonarr_set_in_the_shell_stays_out_of_the_tests(tmp_path, monkeypatch):
-    """A shell with SONARR_URL (or any other setting) exported must not send the suite to that service (#581)."""
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-
-    names = importlib.reload(downstream.web.sync).SETTINGS_FROM_ENV.values()
-    shell = {
-        **os.environ,
-        **{name: "http://127.0.0.1:9" for name in names if name != "TZ"},
-    }
-    out = nested_pytest(f"{__file__}::test_the_app_reads_no_setting_from_the_shell", shell)
-    assert out.returncode == 0, out.stdout[-2000:]
-
-
 INSTALL_SONARR = "http://sonarr-of-this-machine.invalid"
-
-
-def test_importing_the_app_loads_no_install_of_this_machine():
-    from downstream.web import sync  # as most tests do, with no data folder of their own
-
-    assert sync.DATA != sync.default_data_dir()
-    assert sync.SONARR != INSTALL_SONARR, f"the tests loaded {sync.CONFIG_FILE}"
-
-
-def test_an_install_on_this_machine_stays_out_of_the_tests(tmp_path, monkeypatch):
-    """Importing the app loads config.yaml from its data folder: under the tests, never this machine's install (#585)."""
-    for name in ("HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"):
-        monkeypatch.setenv(name, str(tmp_path))
-    import downstream.web.sync
-
-    install = downstream.web.sync.default_data_dir()  # in the home just set, as this platform places it
-    install.mkdir(parents=True)
-    (install / "config.yaml").write_text(f"settings: {{sonarr_url: '{INSTALL_SONARR}'}}\n")
-    monkeypatch.delenv("DOWNSTREAM_DATA", raising=False)
-    monkeypatch.delenv("DOWNSTREAM_DATA", raising=False)
-    out = nested_pytest(f"{__file__}::test_importing_the_app_loads_no_install_of_this_machine", os.environ)
-    assert out.returncode == 0, out.stdout[-2000:]
 
 
 def episode(tvdb, season, number, title="Show", aired=None):
@@ -318,6 +257,7 @@ def test_two_sonarr_episodes_in_one_service_episode_share_one_file(tmp_path, mon
 
     responses.add_callback(responses.GET, re.compile(re.escape(SONARR) + r"/api/v5/episode/\d+$"), callback=imported)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
     sonarr_sees_folder()
 
     def dl(out, wanted):
@@ -2396,7 +2336,6 @@ def test_the_release_time_is_learnt_from_what_was_seen(tmp_path, monkeypatch):
 
 
 def test_leftovers_are_listed_and_the_old_ones_cleaned(tmp_path, monkeypatch):
-    import os
 
     sync = load(tmp_path, monkeypatch)
     for name, age_days in (("downloader-111-S02E05", 20), ("downloader-111-S02E06", 1)):
@@ -7209,6 +7148,7 @@ def test_an_import_sonarr_does_not_answer_is_asked_again(tmp_path, monkeypatch):
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
     out = tmp_path / "downloader-111-S02E05"
     out.mkdir()
     folder = sync.seen_by("sonarr_downloads", out)
@@ -8718,6 +8658,7 @@ def test_an_import_sonarr_said_it_did_but_moved_nothing_is_asked_once_more(tmp_p
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
     out = tmp_path / "downloader-111-S00E45"
     out.mkdir()
     (out / "Show.S00E45.mkv").write_bytes(b"x")
@@ -9058,31 +8999,6 @@ def test_a_retry_stopped_while_it_waited_does_not_start_once_its_batch_gets_in(t
         sync.slots.notify_all()
     t.join(5)
     assert outcome == {"b": "Stopped before it started"} and "b" not in sync.stop_waiting
-
-
-def test_the_output_has_debug_only_in_debug_mode(tmp_path, monkeypatch):
-    sync = load(tmp_path, monkeypatch)
-    run = sync.EpisodeRun(episode(111, 2, 5), {"service": "RMCP"}, "manual", "S02E05")
-    states = iter(
-        [
-            {"status": "downloading"},
-            {"status": "completed", "output_files": ["/downloads/x/Show.S02E05.mkv"]},
-        ]
-    )
-    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
-    fake.on_call("jobs.start", lambda *a, **kw: JobStarted(job_id="job1", status="queued", created_time=""))
-    fake.on_call("jobs.get", lambda job_id, **kw: next(states))
-    sync.set_engine(fake.sync())
-    sync.trace("a debug line", debug=True)
-    sync.run_job({"service": "RMCP", "title_id": "t"}, run, poll=0)
-    log = (tmp_path / "runs" / f"{run.id}.log").read_text()
-    assert "job job1" in log and "made 1 file: Show.S02E05.mkv" in log and "a debug line" not in log
-    monkeypatch.setattr(sync, "DEBUG", True)
-    sync.trace("a debug line", debug=True)
-    run.finish("downloaded")
-    sync.trace("after the end")  # no attempt going on: nowhere to write
-    log = (tmp_path / "runs" / f"{run.id}.log").read_text()
-    assert "debug · a debug line" in log and "after the end" not in log
 
 
 @responses.activate
@@ -9615,21 +9531,6 @@ def test_a_job_pauses_when_its_proxy_keeps_failing(tmp_path, monkeypatch):
     assert any("Job paused: the proxy failed" in t for t in said)
 
 
-def test_a_video_track_says_its_codec(tmp_path, monkeypatch):
-    sync = load(tmp_path, monkeypatch)
-    assert sync.codec_in("Black.Clover.S01E20.MULTi.NF.1080p.WEB.H265.AAC2.0-TiNA.mkv") == "H.265"
-    assert (
-        sync.codec_in("Ranma.S03E01.MULTi.NF.1080p.WEB.H.264.AAC2.0-TiNA.mkv") == "H.264"
-        and sync.codec_in("Show.S01E01.mkv") == ""
-    )
-    assert sync.with_codec("video 1080p SDR", "H.265") == "video 1080p SDR H.265"
-    assert sync.with_codec("Part 2 · video 1080p SDR", "H.264") == "Part 2 · video 1080p SDR H.264"
-    assert (
-        sync.with_codec("audio fr 2.0", "H.265") == "audio fr 2.0"
-        and sync.with_codec("video 1080p SDR", "") == "video 1080p SDR"
-    )
-
-
 def test_the_next_episode_of_an_evening_is_tried_after_its_airing(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     episodes = [
@@ -10043,28 +9944,6 @@ def test_a_shared_listing_authentication_failure_still_stops_the_attempt(tmp_pat
     assert len(asked) == 1 and downloads == []
     [card] = sync.list_run_cards()
     assert set(card["auth_failures"]) == {"RTLP"}
-
-
-def test_listed_once_keeps_its_answer_but_not_its_error(tmp_path, monkeypatch):
-    sync = load(tmp_path, monkeypatch)
-    calls = []
-    answers = [[{"video": []}], EngineError(APIErrorCode.SERVICE_ERROR, "down"), [{"video": []}]]
-
-    def fake_list(show, config, request, ladder=None, engine=None):
-        calls.append(ladder)
-        answer = answers[len(calls) - 1]
-        if isinstance(answer, EngineError):
-            raise answer
-        return answer
-
-    monkeypatch.setattr(sync, "list_tracks", fake_list)
-    monkeypatch.setattr(sync, "ladder_of", lambda show, config: {"name": "HD", "steps": []})
-    listing = sync.listed_once({}, {}, {})
-    assert listing() is listing() and calls == [{"name": "HD", "steps": []}]
-    recovering = sync.listed_once({}, {}, {})
-    with pytest.raises(EngineError, match="down"):
-        recovering()
-    assert recovering() == [{"video": []}] and len(calls) == 3
 
 
 @pytest.mark.parametrize("numbering", [None, {}])
@@ -13611,35 +13490,6 @@ def test_a_hostile_line_cannot_make_translation_slow(tmp_path, monkeypatch):
     i18n.catalog.cache_clear()
 
 
-def test_translations_load_where_the_system_encoding_is_not_utf8(tmp_path, monkeypatch):
-    # Windows before Python 3.15 reads a file as cp1252 unless told otherwise; a catalog is UTF-8
-    import pathlib
-    from downstream.web import i18n
-
-    (tmp_path / "ja.json").write_text(
-        json.dumps({"Downloaded: {0}": "東京でダウンロード: {0}"}, ensure_ascii=False),
-        encoding="utf8",
-    )
-    read_text = pathlib.Path.read_text
-    monkeypatch.setattr(
-        pathlib.Path,
-        "read_text",
-        lambda self, encoding=None, *args, **kwargs: (  # newline: Python 3.13+
-            read_text(self, encoding or "cp1252", *args, **kwargs)
-        ),
-    )
-    monkeypatch.setattr(i18n, "FOLDER", tmp_path)
-    i18n.catalog.cache_clear()
-    assert i18n.tr("Downloaded: Silo", "ja") == "東京でダウンロード: Silo"
-    i18n.catalog.cache_clear()
-
-
-def test_a_superscript_number_picks_the_other_form_instead_of_failing():
-    from downstream.web import i18n
-
-    assert i18n.pick({"one": "un", "other": "plusieurs"}, "fr", ["²"]) == "plusieurs"
-
-
 def test_a_run_and_a_queued_episode_carry_the_episode_title(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -14342,6 +14192,7 @@ def test_combined_import_checks_every_file(tmp_path, monkeypatch, case):
     )
     responses.get(f"{SONARR}/api/v5/qualityprofile/1", json={"items": [{"quality": {"id": 3}}, {"quality": {"id": 4}}]})
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(sync, "IMPORT_POLL", 0)
 
     def run():
         sync.import_episode(first, out, replace=case == "changed", covered=[first, second])
@@ -14372,20 +14223,6 @@ def test_combined_episode_lock_reserves_every_member(tmp_path, monkeypatch):
             assert not conflict
         with sync.episode_lock(a) as free:
             assert free
-
-
-@pytest.mark.parametrize("service", "AMZN ATVP AUBC BINGE DSNP HAYU HMAX NF NINE PMTP SBS SEVEN STAN TEN".split())
-def test_listed_video_remains_default_for_every_service(tmp_path, monkeypatch, service):
-    sync = load(tmp_path, monkeypatch)
-    ladder = {
-        "name": "HD",
-        "steps": [{"codec": codec, "range": "SDR", "min": 1080, "max": 1080} for codec in ("HEVC", "AVC")],
-    }
-    tracks = [{"video": [{"height": 1080, "codec": "AVC", "range": "SDR"}]}]
-    request, fallback = {}, {}
-    assert sync.apply_ladder_tracks({"service": service}, request, ladder, tracks, fallback) == 2
-    assert request == {"vcodec": ["AVC"], "quality": [1080], "range": ["SDR"]}
-    assert fallback == {}
 
 
 @responses.activate

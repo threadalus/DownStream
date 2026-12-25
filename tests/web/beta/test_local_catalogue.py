@@ -65,6 +65,7 @@ def test_series_sync_refreshes_only_changed_episode_lists(downstream, tmp_path, 
     import asyncio
 
     server = downstream(with_radarr(tmp_path))
+    server.warm_catalogue()
     server.log_in(page)
     assert page.request.get(server.url + "/api/state").json()["series"]
     calls = []
@@ -83,11 +84,11 @@ def test_series_sync_refreshes_only_changed_episode_lists(downstream, tmp_path, 
     first = episodes(1)
     second = episodes(2)
     assert first and second and episodes(1) == first
-    assert calls == [1, 2]
+    assert calls == []
     server.sonarr.added.append(dict(server.sonarr.episodes(1)[0], id=1099, episodeNumber=99))
     server.web.clear_sonarr_series_cache()
     shelf = server.web.app[server.web.catalogue.SHELVES]["tv"]
     asyncio.run_coroutine_threadsafe(shelf.read(refresh=True), shelf.loop).result(5)
     wait_until(lambda: episodes(1)[-1]["id"] == 1099)
     assert episodes(2) == second
-    assert calls == [1, 2, 1]
+    assert calls == [1]

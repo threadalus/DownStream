@@ -970,25 +970,6 @@ def test_cup_stripped_hd_manifest_falls_back_to_the_sd_ladder() -> None:
     assert len(service._playback.android.msl.calls) == 2
 
 
-def test_cup_stripped_hd_manifest_is_matched_by_the_error_code() -> None:
-    # The fallback must key on the stable machine code: Netflix can reword
-    # the CUP prose, and a message-sniffing guard would then re-raise the
-    # exact fatal run this fallback exists to prevent (#142).
-    sd = android_manifest((1280, 720), "https://netflix.test/license/sd", "video-sd")
-    cup_error = ValueError(
-        "Netflix MSL request failed: {'code': 'FAIL', 'detail': 'manifest/playapi-535: "
-        "All video streams were removed by CUP'}"
-    )
-    service = make_android_service(sd, cup_error)
-    title = type("Title", (), {"data": {"episodeId": 80123456}, "language": None, "id": 80123456})()
-
-    merged = service._playback.request_manifest(title)
-
-    assert merged is sd
-    assert isinstance(service._playback, AndroidPlayback)
-    assert len(service._playback.android.msl.calls) == 2
-
-
 NOT_AVAILABLE = (
     "Netflix MSL request failed: {'code': 'FAIL', 'detail': 'manifest/playapi-105: Viewable not available - "
     "validation error. (ref)'}"

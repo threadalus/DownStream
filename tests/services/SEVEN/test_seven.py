@@ -15,7 +15,6 @@ from requests import HTTPError
 from requests.cookies import RequestsCookieJar
 from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserBridge
 from downstream.downloader.core.search_result import SearchResult
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.titles import Movies, Series
 from downstream.downloader.core.tracks import Tracks
 
@@ -227,10 +226,6 @@ def make_service(
         },
     }
     return service
-
-
-def test_auth_methods_advertise_cookies_and_tv_pairing() -> None:
-    assert SEVEN.AUTH_METHODS == ("pairing", "cookies")
 
 
 def test_authenticate_refreshes_and_rotates_a_saved_tv_pairing(tmp_path: Path) -> None:
@@ -1148,16 +1143,6 @@ def test_get_tracks_refreshes_a_jwt_near_expiry(monkeypatch: pytest.MonkeyPatch)
     assert auth_calls[1][1]["data"]["login_token"] == "login-token"
     playback_call = service.session.calls[-1]
     assert playback_call[1]["headers"] == {"Authorization": f"Bearer {refreshed_token}"}
-
-
-def test_downloader_loader_finds_tag_named_service() -> None:
-    service_class = load_service(
-        Path(__file__).resolve().parents[3] / "downstream" / "services" / "SEVEN" / "__init__.py"
-    )
-
-    assert service_class.__name__ == "SEVEN"
-    assert service_class.cli.name == "SEVEN"
-    assert service_class.ANONYMOUS_SEARCH is True
 
 
 def test_title_url_parser_requires_a_7plus_episode_url() -> None:

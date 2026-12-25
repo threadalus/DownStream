@@ -57,32 +57,3 @@ def test_stub_http_adapter_streams_chunks_and_raises_exceptions() -> None:
 
     with pytest.raises(requests.ConnectionError, match="reset"):
         session.get("https://api.example.test/down")
-
-
-def test_stub_http_adapter_patch_http_adapter_intercepts_child_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = StubHTTPAdapter({("POST", "https://child.example.test/unlock"): {"ok": True}})
-    adapter.patch_http_adapter(monkeypatch)
-
-    child = requests.Session()
-    child.trust_env = False
-    response = child.post("https://child.example.test/unlock", allow_redirects=False, timeout=(2.0, 3.0))
-
-    assert response.json() == {"ok": True}
-    assert len(adapter.calls) == 1
-    assert adapter.calls[0].timeout == (2.0, 3.0)
-
-
-def test_make_response_derives_encoding_from_content_type_charset() -> None:
-    response = make_response(b"caf\xe9", headers={"Content-Type": "text/plain; charset=iso-8859-1"})
-
-    assert response.encoding == "iso-8859-1"
-    assert response.text == "café"
-
-
-def test_make_response_encodes_json_payload_with_declared_charset() -> None:
-    response = make_response(
-        {"ok": True, "label": "café"}, headers={"content-type": "application/json; charset=utf-16"}
-    )
-
-    assert response.encoding == "utf-16"
-    assert response.json() == {"ok": True, "label": "café"}

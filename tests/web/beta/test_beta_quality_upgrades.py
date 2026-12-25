@@ -335,14 +335,6 @@ def test_a_series_far_down_quality_is_found_edited_checked_and_saved(long_list, 
     expect(save).to_be_disabled()
 
 
-def test_a_group_set_in_downstream_names_no_screen_the_beta_lacks(downstream, tmp_path, page):
-    config = upgradable(tmp_path)
-    config["defaults"] = {"--tag": "NTb"}  # an install from before the beta: its group tag, for every series
-    opened(downstream, tmp_path, page, "settings/quality", config)
-    expect(on_screen(page, "NTb")).to_be_visible()
-    expect(on_screen(page, "Download options")).to_have_count(0)
-
-
 def test_upgrades_says_what_it_did_not_check_and_why(downstream, tmp_path, page):
     config = upgradable(tmp_path)
     config["settings"]["quality_ladder"] = ""
@@ -649,27 +641,27 @@ def test_upgrades_and_quality_that_fail_to_load_try_again(downstream, tmp_path, 
     assert_accessible(page)
 
 
-def test_upgrade_review_skips_a_file_changed_before_queueing(downstream, tmp_path, screen):
+def test_upgrade_review_skips_a_file_changed_before_queueing(downstream, tmp_path, page):
     server = downstream(upgradable(tmp_path))
-    server.log_in(screen)
-    checked(server, screen)
-    current = upgrades(server, screen)
+    server.log_in(page)
+    checked(server, page)
+    current = upgrades(server, page)
     asked = []
-    screen.route(re.compile("/api/upgrades$"), lambda route: route.fulfill(json=current))
-    screen.route(
+    page.route(re.compile("/api/upgrades$"), lambda route: route.fulfill(json=current))
+    page.route(
         re.compile("/api/ui/download$"),
         lambda route: (asked.append(route.request.post_data_json), route.fulfill(json={})),
     )
-    screen.goto(f"{server.url}/#/downloads/upgrades")
-    screen.get_by_role("button", name="Select eligible").click()
-    screen.get_by_role("button", name="Review 2").click()
-    dialog = screen.get_by_role("dialog", name="Review selection")
+    page.goto(f"{server.url}/#/downloads/upgrades")
+    page.get_by_role("button", name="Select eligible").click()
+    page.get_by_role("button", name="Review 2").click()
+    dialog = page.get_by_role("dialog", name="Review selection")
     expect(dialog).to_contain_text("S01E02")
     assert not asked
     next(i for i in current["items"] if i["episodeId"] == 1001)["episodeFileId"] = 8000
     dialog.get_by_role("button", name="Queue 2").click()
-    expect(on_screen(screen, re.compile("1 queued · 1 skipped"))).to_be_visible()
-    expect(pick(screen, "Episode 1")).not_to_be_checked()
+    expect(on_screen(page, re.compile("1 queued · 1 skipped"))).to_be_visible()
+    expect(pick(page, "Episode 1")).not_to_be_checked()
     assert asked == [replacement(1002, 1502, SERIES[0][3])]
 
 

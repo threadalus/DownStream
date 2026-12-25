@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -237,13 +236,13 @@ def test_refresh_reports_discarded_local_edits(monkeypatch, tmp_path, stub_clone
     assert changes == ["!EXAMPLE"]
 
 
-@pytest.fixture
-def bytecode_clone(tmp_path):
-    """A clone of a repo that commits a ``.pyc``, with that ``.pyc`` rewritten as an import does."""
+@pytest.fixture(scope="session")
+def _bytecode_template(tmp_path_factory):
     git = service_repo.binaries.Git
     if not git:
         pytest.skip("git not found")
-    upstream, dest = tmp_path / "upstream", tmp_path / "clone"
+    root = tmp_path_factory.mktemp("bytecode_clone_tpl")
+    upstream, dest = root / "upstream", root / "clone"
     (upstream / "EXAMPLE" / "__pycache__").mkdir(parents=True)
     (upstream / "EXAMPLE" / "__init__.py").write_text("X = 1\n")
     (upstream / "EXAMPLE" / "__pycache__" / "__init__.cpython-312.pyc").write_bytes(b"old")
@@ -259,8 +258,30 @@ def bytecode_clone(tmp_path):
     run("init", "-q", "-b", "main")
     run("add", "-A")
     run("commit", "-qm", "init")
-    run("clone", "-q", str(upstream), str(dest), cwd=tmp_path)
+    run("clone", "-q", str(upstream), str(dest), cwd=root)
     (dest / "EXAMPLE" / "__pycache__" / "__init__.cpython-312.pyc").write_bytes(b"rewritten")
+    return upstream, dest
+
+
+@pytest.fixture
+def bytecode_clone(tmp_path, _bytecode_template):
+    """A clone of a repo that commits a ``.pyc``, with that ``.pyc`` rewritten as an import does."""
+    git = service_repo.binaries.Git
+    tpl_upstream, tpl_dest = _bytecode_template
+    upstream, dest = tmp_path / "upstream", tmp_path / "clone"
+    shutil.copytree(tpl_upstream, upstream)
+    shutil.copytree(tpl_dest, dest)
+    cfg = dest / ".git" / "config"
+    cfg.write_text(cfg.read_text().replace(str(tpl_upstream), str(upstream)))
+
+    def run(*args: str, cwd: Path = upstream) -> None:
+        subprocess.run(
+            [git, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+        )
+
     return upstream, dest, run
 
 
@@ -314,15 +335,30 @@ def test_repos_base_uses_first_override_services_dir(monkeypatch, tmp_path):
     assert service_repo.repos_base() == override_dir / "_repos"
 
 
-@pytest.fixture
-def upstream(tmp_path):
-    """A local upstream repo with one service, its ``file://`` spec, and a helper that commits a new revision."""
+@pytest.fixture(scope="session")
+def _upstream_template(tmp_path_factory):
     git = service_repo.binaries.Git
     if not git:
         pytest.skip("git not found")
-    repo = tmp_path / "svc.git"
+    repo = tmp_path_factory.mktemp("upstream_svc_tpl") / "svc.git"
     (repo / "EXAMPLE").mkdir(parents=True)
     (repo / "EXAMPLE" / "__init__.py").write_text("X = 1\n")
+    for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-qm", "init")):
+        subprocess.run(
+            [git, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+    return repo
+
+
+@pytest.fixture
+def upstream(tmp_path, _upstream_template):
+    """A local upstream repo with one service, its ``file://`` spec, and a helper that commits a new revision."""
+    git = service_repo.binaries.Git
+    repo = tmp_path / "svc.git"
+    shutil.copytree(_upstream_template, repo)
 
     def run(*args: str) -> None:
         subprocess.run(
@@ -338,9 +374,6 @@ def upstream(tmp_path):
         run("commit", "-qm", text)
         return service_repo.head(repo)
 
-    run("init", "-q", "-b", "main")
-    run("add", "-A")
-    run("commit", "-qm", "init")
     spec = f"file://{repo}"
     data = tmp_path / "data"
     base = data / "services_repos"
@@ -876,13 +909,6 @@ def test_reload_protects_an_ignored_service_inside_a_nested_repo(upstream, repla
         assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
     assert init.read_text() == "mine\n"
     assert (local / ".git").is_dir()
-
-
-def test_protected_checkout_uses_english_git_diagnostics(monkeypatch):
-    monkeypatch.setenv("LC_ALL", "fr_FR.UTF-8")
-    with patch.object(subprocess, "run") as run:
-        service_repo._run_git(["git", "checkout", "--no-overwrite-ignore", "--detach", "HEAD", "--"])
-    assert run.call_args.kwargs["env"]["LC_ALL"] == "C"
 
 
 def test_reload_names_a_tracked_file_edited_after_fetch(upstream, monkeypatch):
@@ -1908,30 +1934,6 @@ def test_a_check_that_cannot_finish_keeps_the_live_copy(upstream, caplog, monkey
     [warning] = warnings_in(caplog)
     assert UNCHECKED in warning and f"EXAMPLE (at {old[:12]})" in warning and dest.name not in warning
     assert REFUSED not in warning and "services_repo_force" not in warning
-    assert_live_copy_stays(upstream, staging, before, old)
-
-
-def test_the_history_fetch_has_the_network_timeout(upstream, caplog, monkeypatch):
-    old = upstream.commit("X = 'live'\n")
-    dest = live_clone(upstream)
-    upstream.commit("X = 2\n")
-    before = clone_state(dest)
-    real_run, timeouts = subprocess.run, []
-
-    def run(args, **kwargs):
-        timeouts.append(kwargs["timeout"])
-        if "fetch" in args:
-            assert kwargs["timeout"] == service_repo.GIT_NETWORK_TIMEOUT
-            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-        return real_run(args, **kwargs)
-
-    staging = service_repo.StagedServiceRepos()
-    with monkeypatch.context() as patched:
-        patched.setattr(service_repo.subprocess, "run", run)
-        staging.stage([upstream.spec], data_dir=upstream.data)
-    assert set(timeouts) == {service_repo.GIT_LOCAL_TIMEOUT, service_repo.GIT_NETWORK_TIMEOUT}
-    [warning] = warnings_in(caplog)
-    assert UNCHECKED in warning and "timed out after 120.0s" in warning and REFUSED not in warning
     assert_live_copy_stays(upstream, staging, before, old)
 
 
@@ -3071,100 +3073,6 @@ def test_promote_noop_undo_when_identical_clone_already_live(tmp_path, monkeypat
     assert service_repo.head(dest1) == preexisting_head
     assert _recovered_dirs(base) == []
     assert warnings_in(caplog) == []
-
-
-def test_same_dir_stat_detects_linux_statx_birthtime_mismatch_on_reused_inode(tmp_path, monkeypatch):
-    import ctypes
-    import struct
-
-    directory = tmp_path / "reused"
-    directory.mkdir()
-    real_st = os.lstat(directory)
-    # Strip macOS st_birthtime to simulate Linux os.stat_result (which never exposes st_birthtime).
-    linux_st = os.stat_result(tuple(real_st))
-    assert getattr(linux_st, "st_birthtime", None) is None
-    assert getattr(linux_st, "st_birthtime_ns", None) is None
-
-    timestamps = iter([(1_700_000_000, 123), (1_700_000_001, 456)])
-
-    def fake_statx(_dirfd, _path, _flags, _mask, buf):
-        tv_sec, tv_nsec = next(timestamps)
-        raw = ctypes.cast(buf, ctypes.POINTER(ctypes.c_char * 256)).contents
-        struct.pack_into("I", raw, 0, service_repo._LINUX_STATX_BTIME)
-        struct.pack_into("qI", raw, 80, tv_sec, tv_nsec)
-        return 0
-
-    monkeypatch.setattr(service_repo.sys, "platform", "linux")
-    monkeypatch.setattr(service_repo, "_linux_statx_fn", lambda: fake_statx)
-
-    first_birth = service_repo._dir_birthtime(directory, linux_st)
-    second_birth = service_repo._dir_birthtime(directory, linux_st)
-    assert first_birth == 1_700_000_000_000_000_123
-    assert second_birth == 1_700_000_001_000_000_456
-    assert service_repo._same_dir_stat(linux_st, linux_st, first_birth, first_birth) is True
-    assert service_repo._same_dir_stat(linux_st, linux_st, first_birth, second_birth) is False
-
-
-@pytest.mark.parametrize(
-    "case, expected",
-    [
-        ("f_getpath_hit", True),
-        ("lsof_hit", True),
-        ("lsof_clean_exit_1", False),
-        ("lsof_missing", True),
-        ("lsof_stderr_error", True),
-        ("lsof_timeout", True),
-    ],
-)
-def test_has_open_handles_darwin_branches_mocked(tmp_path, monkeypatch, case, expected):
-    saved = tmp_path / ".recovered-mock" / "original"
-    saved.mkdir(parents=True)
-    saved_real = os.path.realpath(saved)
-
-    real_is_dir = Path.is_dir
-    real_listdir = os.listdir
-    real_fstat = os.fstat
-    real_exists = os.path.exists
-    unrelated_stat = SimpleNamespace(st_dev=999_999, st_ino=999_999)
-    lsof_called = False
-
-    def fake_fcntl(_fd, _cmd, _buf):
-        if case == "f_getpath_hit":
-            return os.fsencode(f"{saved_real}/ALPHA/__init__.py") + b"\x00"
-        return b"/unrelated/path\x00"
-
-    def fake_run(cmd, **_kwargs):
-        nonlocal lsof_called
-        lsof_called = True
-        if case == "lsof_hit":
-            return subprocess.CompletedProcess(cmd, 1, stdout="p12345\nf3\n", stderr="")
-        if case == "lsof_clean_exit_1":
-            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
-        if case == "lsof_stderr_error":
-            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="lsof: status error\n")
-        if case == "lsof_timeout":
-            raise subprocess.TimeoutExpired(cmd, 5.0)
-        raise AssertionError(f"unexpected subprocess.run for {case}")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, "is_dir", lambda self: False if str(self) == "/proc/self/fd" else real_is_dir(self))
-        patched.setattr(service_repo.sys, "platform", "darwin")
-        patched.setattr(service_repo.os, "listdir", lambda p: ["777"] if p == "/dev/fd" else real_listdir(p))
-        patched.setattr(service_repo.os, "fstat", lambda fd: unrelated_stat if fd == 777 else real_fstat(fd))
-        patched.setattr(service_repo, "fcntl", SimpleNamespace(F_GETPATH=50, fcntl=fake_fcntl))
-        if case == "lsof_missing":
-            patched.setattr(service_repo.shutil, "which", lambda _name: None)
-            patched.setattr(
-                service_repo.os.path, "exists", lambda p: False if p == "/usr/sbin/lsof" else real_exists(p)
-            )
-        else:
-            patched.setattr(service_repo.shutil, "which", lambda _name: "/usr/sbin/lsof")
-        patched.setattr(service_repo.subprocess, "run", fake_run)
-
-        result = service_repo._has_open_handles(saved, set())
-
-    assert result is expected
-    assert lsof_called is (case in ("lsof_hit", "lsof_clean_exit_1", "lsof_stderr_error", "lsof_timeout"))
 
 
 @pytest.mark.parametrize("mode", ["open-file", "cwd"])

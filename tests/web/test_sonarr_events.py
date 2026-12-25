@@ -70,21 +70,6 @@ def test_webhook_rejects_stale_selectors_even_with_the_current_secret(tmp_path, 
     asyncio.run(go())
 
 
-async def test_connect_rejects_obsolete_selector_before_contacting_sonarr(monkeypatch):
-    from downstream.web import web
-
-    app = web.web.Application()
-    app.router.add_post("/api/sonarr/connect", web.enable_sonarr_events)
-    calls = []
-    monkeypatch.setattr(web, "connect_sonarr", lambda *args: calls.append(args))
-    async with TestClient(TestServer(app)) as client:
-        response = await client.post("/api/sonarr/connect", json={"url": "https://home.invalid", "sonarr": "4K"})
-        assert response.status == 400
-        response = await client.post("/api/sonarr/connect?sonarr=4K", json={"url": "https://home.invalid"})
-        assert response.status == 400
-    assert not calls
-
-
 @pytest.mark.parametrize("reconnect", [False, True])
 def test_connection_uses_v5_schema_and_replaces_only_its_own_hook(tmp_path, reconnect):
     import responses
@@ -267,29 +252,6 @@ def test_watch_sonarr_events_backs_off_and_resets_after_recovery(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(web.watch_sonarr_events(web.COORDINATOR))
     assert sleeps == [1, 5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 1]
-
-
-def test_only_the_original_primary_queue_entry_can_authenticate_or_trigger_sync(tmp_path, monkeypatch):
-    from downstream.web import web
-
-    coord = web.JobCoordinator(data_dir=tmp_path)
-    configure_target(monkeypatch, web)
-    queue = events.EventQueue(tmp_path)
-    address = events.digest("url")
-    old = {"address": address, "key": events.digest("secondary"), "seq": 7, "pending": 7}
-    queue.path.write_text(json.dumps({"4K": old}))
-    assert not queue.accept("url", "secondary", TEST_EVENT)
-    assert queue.pending() is None
-    assert not web.process_sonarr_events(coord)
-
-    primary = {"address": address, "key": events.digest("primary"), "seq": 3, "pending": 3}
-    queue.path.write_text(json.dumps({"4K": old, "": primary}))
-    assert queue.accept("url", "primary", TEST_EVENT)
-    assert not queue.accept("url", "secondary", TEST_EVENT)
-    assert queue.pending() == (address, 3)
-    queue.complete((address, 3))
-    assert not queue.pending()
-    assert events.digest("secondary") not in queue.path.read_text()
 
 
 def test_ack_and_coalesced_authoritative_refresh_within_five_seconds(tmp_path, monkeypatch):

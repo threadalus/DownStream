@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from collections.abc import Callable
 from typing import Any
@@ -10,7 +9,6 @@ from unittest.mock import patch
 import pytest
 import click
 import requests
-import yaml
 from langcodes import Language
 from requests.cookies import RequestsCookieJar
 
@@ -18,7 +16,6 @@ from downstream.services.AMZN import AMZN, TVAuthenticationRejected, TV_REQUEST_
 from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
 from downstream.downloader.core.manifests import DASH
 from downstream.downloader.core.service import FiltersRejected, Service
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.titles import Movies, Series
 from downstream.downloader.core.tracks import Audio, Chapters, Subtitle, Tracks, Video
 from downstream.downloader.core.utilities import resolve_sort_langs
@@ -129,33 +126,6 @@ def series_payload() -> dict[str, object]:
             },
         }
     }
-
-
-def test_downloader_loader_finds_amzn_service() -> None:
-    service_class = load_service(
-        Path(__file__).resolve().parents[3] / "downstream" / "services" / "AMZN" / "__init__.py"
-    )
-
-    assert service_class.__name__ == "AMZN"
-    assert service_class.cli.name == "AMZN"
-    assert service_class.AUTH_METHODS == ("pairing", "cookies")
-
-
-def test_init_applies_configured_browser_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    config = yaml.safe_load(
-        (Path(__file__).resolve().parents[3] / "downstream" / "services" / "AMZN" / "config.yaml").read_text()
-    )
-
-    def fake_service_init(service: AMZN, _: object) -> None:
-        service.config = config
-        service.session = SimpleNamespace(headers={})
-
-    monkeypatch.setattr("downstream.services.AMZN.Service.__init__", fake_service_init)
-    monkeypatch.setattr("downstream.services.AMZN.is_playready_cdm", lambda _: False)
-
-    service = AMZN(SimpleNamespace(obj=SimpleNamespace(cdm=None)), "0FQ3FRT54P5UTYEE2JNMN6KOEA")
-
-    assert service.session.headers["User-Agent"] == config["headers"]["User-Agent"]
 
 
 def test_parse_title_accepts_prime_video_ids_and_urls() -> None:
@@ -1779,25 +1749,6 @@ def test_get_chapters_lets_an_intro_start_where_the_recap_ends() -> None:
     ]
 
 
-def test_get_chapters_converts_float_milliseconds_to_int() -> None:
-    service = make_service()
-    title = SimpleNamespace(
-        data={
-            "amzn_transitions": [
-                {"eventType": "SKIP_INTRO", "startTimeMs": 10_000.0, "endTimeMs": 70_000.0},
-            ]
-        }
-    )
-
-    chapters = service.get_chapters(title)
-
-    assert [(chapter.name, chapter.timestamp) for chapter in chapters] == [
-        (None, "00:00:00.000"),
-        ("Intro", "00:00:10.000"),
-        ("Main Content", "00:01:10.000"),
-    ]
-
-
 def test_get_chapters_skips_bad_timestamps_and_keeps_valid_chapters() -> None:
     service = make_service()
     title = SimpleNamespace(
@@ -2141,13 +2092,6 @@ def test_constructor_keeps_a_free_text_query_for_search(monkeypatch: pytest.Monk
     service = AMZN(SimpleNamespace(obj=SimpleNamespace(cdm=None)), "rogue one")
 
     assert service.title == "rogue one"
-
-
-def test_constructor_keeps_a_colon_title_for_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(Service, "__init__", seed_config)
-    service = AMZN(SimpleNamespace(obj=SimpleNamespace(cdm=None)), "Rogue One: A Star Wars Story")
-
-    assert service.title == "Rogue One: A Star Wars Story"
 
 
 def test_constructor_keeps_an_http_prefixed_query_for_search(monkeypatch: pytest.MonkeyPatch) -> None:

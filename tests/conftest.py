@@ -28,6 +28,7 @@ if _core_config.config_path is not None:
 
 @pytest.fixture(autouse=True)
 def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the release lookup of the health route off the network."""
+    """Keep the release lookup of the health route and web update watcher off the network."""
 
+    monkeypatch.setenv("DOWNSTREAM_NO_UPDATE_CHECK", "1")
     monkeypatch.setattr(UpdateChecker, "check_for_updates_sync", lambda *args, **kwargs: None)

@@ -164,18 +164,18 @@ def test_availability_loads_lists_services_refreshes_and_recovers_from_errors(do
     expect(avail.get_by_role("button", name="Refresh Stan")).to_be_enabled()
 
 
-def test_availability_hides_unmatched_suggestions_and_empty_listings(downstream, tmp_path, screen):
+def test_availability_hides_unmatched_suggestions_and_empty_listings(downstream, tmp_path, page):
     server = _seed_fbi_install(downstream, tmp_path)
     server.downloader.search_results["PMTP"][0]["title"] = "The Long Field Aftershow"
     server.downloader.titles_by_source[("ATVP", URLS["ATVP"])] = []
     binge = server.downloader.search_results["BINGE"]
     binge.append({**binge[0], "url": URLS["BINGE"] + "-remake"})
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900002")
-    available = avail_region(screen)
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900002")
+    available = avail_region(page)
     available.get_by_role("button", name="Start Managing").click()
-    expect(series_action(screen, "Stop Managing")).to_be_visible()
-    screen.keyboard.press("Escape")
+    expect(series_action(page, "Stop Managing")).to_be_visible()
+    page.keyboard.press("Escape")
     expect(available.get_by_role("region", name="Binge")).to_contain_text("Needs Confirmation")
     expect(available.get_by_role("heading", level=3)).to_have_text(["Binge", "Stan"])
 
@@ -255,27 +255,27 @@ def test_start_without_service_exclude_and_prioritize(downstream, tmp_path, scre
     assert_accessible(screen)
 
 
-def test_sonarr_season_ten_never_extends_a_nine_season_listing(downstream, tmp_path, screen):
+def test_sonarr_season_ten_never_extends_a_nine_season_listing(downstream, tmp_path, page):
     server = _seed_fbi_install(downstream, tmp_path)
     server.sonarr.added.append({**server.sonarr.added[-1], "id": 2101, "seasonNumber": 10, "title": "Season ten"})
     server.sonarr.changed[2] = {
         "seasonType": "official",
         "seasonTypes": [{"type": "official", "name": "Aired Order"}],
     }
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900002/setup")
-    available = avail_region(screen)
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900002/setup")
+    available = avail_region(page)
     available.get_by_role("button", name="Start Managing").click()
-    expect(screen.locator('[data-season-tab="10"]')).to_be_visible()
+    expect(page.locator('[data-season-tab="10"]')).to_be_visible()
     binge = available.get_by_role("region", name="Binge")
     expect(binge).to_contain_text("Seasons 1–9")
     expect(binge).not_to_contain_text("Season 10")
     binge.get_by_role("button", name="Confirm or correct match").click()
-    panel = screen.get_by_role("dialog", name="Binge")
+    panel = page.get_by_role("dialog", name="Binge")
     expect(panel.get_by_label("Season map")).to_have_value("")
     expect(panel).to_contain_text("Sonarr · aired order")
     expect(panel).not_to_contain_text(re.compile("order order", re.I))
-    screen.route(
+    page.route(
         re.compile(r"/api/probe$"),
         lambda route: route.fulfill(
             json={
@@ -292,13 +292,13 @@ def test_sonarr_season_ten_never_extends_a_nine_season_listing(downstream, tmp_p
     panel.get_by_role("button", name="Save match").click()
     wait_until(lambda: server.config()["series"][900002].get("sources"))
     assert not server.config()["series"][900002]["sources"][0].get("season_map")
-    screen.reload()
+    page.reload()
     expect(binge).to_contain_text("Seasons 1–9")
     expect(binge).not_to_contain_text("Season 10")
-    screen.locator('[data-season-tab="10"]').click()
-    screen.locator('[data-ep-pick="2101"]').click()
-    expect(screen.get_by_role("dialog").locator("p[role=status]")).to_have_text("Unavailable")
-    expect(screen.get_by_role("dialog").locator("[data-offer-action]")).to_have_count(0)
+    page.locator('[data-season-tab="10"]').click()
+    page.locator('[data-ep-pick="2101"]').click()
+    expect(page.get_by_role("dialog").locator("p[role=status]")).to_have_text("Unavailable")
+    expect(page.get_by_role("dialog").locator("[data-offer-action]")).to_have_count(0)
 
 
 def test_quick_picker_shows_each_episode_offers_audio(downstream, tmp_path, screen):
@@ -336,23 +336,23 @@ def test_quick_picker_shows_each_episode_offers_audio(downstream, tmp_path, scre
         assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
 
 
-def test_episode_winner_and_one_off_do_not_invent_season_coverage(downstream, tmp_path, screen):
+def test_episode_winner_and_one_off_do_not_invent_season_coverage(downstream, tmp_path, page):
     server = _seed_fbi_install(downstream, tmp_path)
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900002")
-    avail_region(screen).get_by_role("button", name="Start Managing").click()
-    expect(series_action(screen, "Series Settings")).to_be_visible()
-    screen.keyboard.press("Escape")
-    screen.locator('[data-season-tab="9"]').click()
-    screen.locator('[data-ep-pick="2091"]').click()
-    dialog = screen.get_by_role("dialog")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900002")
+    avail_region(page).get_by_role("button", name="Start Managing").click()
+    expect(series_action(page, "Series Settings")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.locator('[data-season-tab="9"]').click()
+    page.locator('[data-ep-pick="2091"]').click()
+    dialog = page.get_by_role("dialog")
     expect(dialog.locator("p[role=status]")).to_contain_text("Available · Binge · 1080p")
     expect(dialog.locator("[data-offer-action]")).to_have_count(1)
     dialog.locator('[data-offer-action="BINGE"]').click()
     dialog.get_by_role("button", name="Review", exact=True).click()
     expect(dialog).to_contain_text("Download preview")
     submitted = []
-    screen.route(
+    page.route(
         re.compile(r"/api/ui/download$"),
         lambda route: (submitted.append(route.request.post_data_json), route.fulfill(json={"job_id": "test-one-off"})),
     )
@@ -565,7 +565,7 @@ def test_refresh_one_service_disables_concurrent_refresh_and_recovers(downstream
     assert_accessible(screen)
 
 
-def test_legacy_matches_survive_edit_forget_and_change_of_listing(downstream, tmp_path, screen):
+def test_legacy_matches_survive_edit_forget_and_change_of_listing(downstream, tmp_path, page):
     cfg = configured(tmp_path)
     cfg["series"][900001].update(
         {
@@ -580,12 +580,12 @@ def test_legacy_matches_survive_edit_forget_and_change_of_listing(downstream, tm
     server.downloader.services = list(MULTI_SERVICES)
     server.downloader.titles_by_source = {(tag, url): _episodes_for(range(1, 4)) for tag, url in URLS.items()}
     server.downloader.tracks_by_source = {(tag, url): VIDEO_1080_SDR for tag, url in URLS.items()}
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900001")
-    avail = avail_region(screen)
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900001")
+    avail = avail_region(page)
     stan = avail.get_by_role("region", name="Stan")
     stan.get_by_text("Edit match and numbering").click()
-    editor = screen.get_by_role("dialog", name="Stan")
+    editor = page.get_by_role("dialog", name="Stan")
     editor.get_by_label("Listing URL or ID").fill("new-stan-id")
     editor.get_by_role("button", name="Review changes").click()
     editor.get_by_role("button", name="Save match").click()
@@ -596,7 +596,7 @@ def test_legacy_matches_survive_edit_forget_and_change_of_listing(downstream, tm
     assert saved["sources"][0]["title"] == "new-stan-id"
     assert not saved["sources"][0].get("season_map")
     assert saved["sources"][1]["season_map"] == {4: 2}
-    screen.reload()
+    page.reload()
     stan.get_by_text("Edit match and numbering").click()
     editor.get_by_role("button", name="Forget match").click()
     editor.get_by_role("button", name="Forget match").click()
@@ -667,7 +667,7 @@ def test_checked_quality_expands_within_a_single_listing_without_filling_gaps(do
     assert_accessible(screen)
 
 
-def test_picking_season_during_save_keeps_selection_and_updates_settings(downstream, tmp_path, screen):
+def test_picking_season_during_save_keeps_selection_and_updates_settings(downstream, tmp_path, page):
     server = _seed_fbi_install(downstream, tmp_path)
     server.sonarr.added.append(
         {
@@ -683,48 +683,48 @@ def test_picking_season_during_save_keeps_selection_and_updates_settings(downstr
             "episodeFileId": 0,
         }
     )
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900002")
-    avail = avail_region(screen)
-    expect(screen.locator('[data-season-tab="9"]')).to_have_attribute("aria-pressed", "true")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900002")
+    avail = avail_region(page)
+    expect(page.locator('[data-season-tab="9"]')).to_have_attribute("aria-pressed", "true")
 
     held: list[Route] = []
-    screen.route(
+    page.route(
         "**/api/ui/config",
         lambda route: held.append(route) if route.request.method == "PUT" else route.fallback(),
     )
     avail.get_by_role("button", name="Start Managing").click()
     wait_until(lambda: held, 5)
 
-    screen.locator('[data-season-tab="8"]').click()
-    expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
+    page.locator('[data-season-tab="8"]').click()
+    expect(page.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
 
     live = re.compile(r"/api/series/900002/availability$")
-    with screen.expect_request(live):
+    with page.expect_request(live):
         held[0].continue_()
-    screen.unroute("**/api/ui/config")
+    page.unroute("**/api/ui/config")
 
-    expect(series_action(screen, "Stop Managing")).to_be_visible()
-    screen.keyboard.press("Escape")
-    expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
-    expect(screen.locator('[data-sq="8"]').get_by_role("group", name="Season sample from Paramount+")).to_be_visible()
+    expect(series_action(page, "Stop Managing")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-sq="8"]').get_by_role("group", name="Season sample from Paramount+")).to_be_visible()
 
-    checkbox = screen.locator('[data-episode-row="2081"] input[type="checkbox"]')
+    checkbox = page.locator('[data-episode-row="2081"] input[type="checkbox"]')
     checkbox.check()
-    expect(screen.locator("[data-batch-review]")).to_have_text("Review (1)")
+    expect(page.locator("[data-batch-review]")).to_have_text("Review (1)")
 
-    series_action(screen, "Series Settings").click()
-    settings = screen.get_by_role("dialog", name="The Long Field Settings")
+    series_action(page, "Series Settings").click()
+    settings = page.get_by_role("dialog", name="The Long Field Settings")
     settings.get_by_role("checkbox", name="Include Paramount+").uncheck()
-    with screen.expect_request(live):
+    with page.expect_request(live):
         settings.get_by_role("button", name="Save", exact=True).click()
 
     expect(avail.get_by_role("region", name="Paramount+").get_by_text("Excluded")).to_be_visible()
-    expect(screen.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-season-tab="8"]')).to_have_attribute("aria-pressed", "true")
     expect(checkbox).to_be_checked()
-    expect(screen.locator("[data-batch-review]")).to_have_text("Review (1)")
-    expect(screen.locator('[data-sq="8"]').get_by_role("group", name="Season sample from Binge")).to_be_visible()
+    expect(page.locator("[data-batch-review]")).to_have_text("Review (1)")
+    expect(page.locator('[data-sq="8"]').get_by_role("group", name="Season sample from Binge")).to_be_visible()
 
-    screen.goto(f"{server.url}/#/series/900001")
-    expect(screen.locator('[data-season-tab="2"]')).to_have_attribute("aria-pressed", "true")
-    expect(screen.locator("[data-batch-review]")).to_have_text("Review (0)")
+    page.goto(f"{server.url}/#/series/900001")
+    expect(page.locator('[data-season-tab="2"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("[data-batch-review]")).to_have_text("Review (0)")

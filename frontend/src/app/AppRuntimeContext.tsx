@@ -97,6 +97,7 @@ export interface AppRuntime {
   ): Promise<T>;
   configRestored(): void;
   registerResetHook(hook: () => void): () => void;
+  registerConfigRestoreHook(hook: () => void): () => void;
   resetSession(
     nextSession?: SessionPayload | null,
     options?: { preserveReturnTitle?: boolean },
@@ -123,6 +124,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
   const signInLock = options.signInLock ?? createSignInLock();
   const drafts = options.drafts ?? createSetupDraftStore();
   const resetHooks = new Set<() => void>();
+  const configRestoreHooks = new Set<() => void>();
 
   let saveSeq = 0;
   let appliedSaveSeq = 0;
@@ -331,12 +333,16 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     queryClient.setQueryData(queryKeys.config, (prev: unknown) =>
       isRecord(prev) ? { ...prev, config: saved } : prev,
     );
+    void queryClient.cancelQueries({ queryKey: queryKeys.config, exact: true });
     return saved;
   }
 
   // A restore replaces every setting, so saves and state answers from before it are out of date.
   function configRestored(): void {
     appliedSaveSeq = ++saveSeq;
+    for (const hook of [...configRestoreHooks]) {
+      try { hook(); } catch { /* keep restore atomic */ }
+    }
     // Cancelled first: a refetch joins a first load still running instead of replacing it.
     void queryClient.cancelQueries({ queryKey: queryKeys.state, exact: true });
     void queryClient.invalidateQueries({ queryKey: queryKeys.state, exact: true });
@@ -348,6 +354,13 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     resetHooks.add(hook);
     return () => {
       resetHooks.delete(hook);
+    };
+  }
+
+  function registerConfigRestoreHook(hook: () => void): () => void {
+    configRestoreHooks.add(hook);
+    return () => {
+      configRestoreHooks.delete(hook);
     };
   }
 
@@ -463,6 +476,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     saveConfig,
     configRestored,
     registerResetHook,
+    registerConfigRestoreHook,
     resetSession,
     checkSessionOnResume,
     dispose(): void {
@@ -478,6 +492,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
       signInLock.reset();
       drafts.clearSetupDrafts();
       resetHooks.clear();
+      configRestoreHooks.clear();
       session.dispose();
     },
   };

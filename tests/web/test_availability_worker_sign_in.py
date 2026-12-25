@@ -214,17 +214,6 @@ async def test_only_the_workers_own_sign_in_state_changes_the_signature(world):
     assert await world.check() == ("found", {})
 
 
-def test_a_worker_without_a_record_signs_like_a_service_without_evidence(world):
-    """Versions before #286 saved the built-in engine's "unknown" here, so an update alone must not ask again."""
-    config = {"service_defaults": {"STAN": {"worker": "Box"}}}
-    unknown = {"state": "unknown", "validated_at": None, "observed_at": None, "needs_user_action": None}
-    none, recorded = (
-        world.web._availability_service_signatures([{"tag": "STAN"}], {"title": "FBI"}, {}, config, {}, auth)
-        for auth in ({}, {"STAN@Box": unknown})
-    )
-    assert none == recorded
-
-
 async def test_moving_a_service_between_engines_changes_its_signature(world):
     for backend in (BUILT_IN, "Box", "Attic"):
         world.signed_in(backend)

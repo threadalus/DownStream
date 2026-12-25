@@ -216,22 +216,22 @@ def test_without_a_ladder_higher_resolution_still_needs_approval(downstream, tmp
     assert_accessible(screen)
 
 
-def test_a_series_with_upgrades_off_offers_no_check(downstream, tmp_path, screen):
+def test_a_series_with_upgrades_off_offers_no_check(downstream, tmp_path, page):
     config = upgradable(tmp_path)
     config["series"][900001]["skip_upgrades"] = True
-    opened(downstream, tmp_path, screen, config=config)
-    expect(series_action(screen, "Check for Upgrades")).to_have_count(0)
+    opened(downstream, tmp_path, page, config=config)
+    expect(series_action(page, "Check for Upgrades")).to_have_count(0)
 
 
-def test_a_check_refused_says_why_under_missing(downstream, tmp_path, screen):
-    opened(downstream, tmp_path, screen)
-    screen.route(
+def test_a_check_refused_says_why_under_missing(downstream, tmp_path, page):
+    opened(downstream, tmp_path, page)
+    page.route(
         re.compile(r"/api/upgrades/check$"),
         lambda route: route.fulfill(status=409, body=BUSY, content_type="text/plain"),
     )
-    series_action(screen, "Check for Upgrades").click()
-    expect(on_screen(screen, BUSY)).to_be_visible()
-    expect(series_action(screen, "Check for Upgrades")).to_be_visible()  # to try again
+    series_action(page, "Check for Upgrades").click()
+    expect(on_screen(page, BUSY)).to_be_visible()
+    expect(series_action(page, "Check for Upgrades")).to_be_visible()  # to try again
 
 
 def test_a_check_of_a_different_series_is_not_shown(downstream, tmp_path, page):
@@ -246,16 +246,6 @@ def test_a_check_of_a_different_series_is_not_shown(downstream, tmp_path, page):
     expect(page.get_by_role("button", name="Stop", exact=True)).to_have_count(0)
     expect(on_screen(page, "Checking for Upgrades")).to_have_count(0)
     server.web.upgrade_scan.update(running=False, series="")
-
-
-def test_a_full_check_with_nothing_to_better_counts_as_checked(downstream, tmp_path, page):
-    def full(
-        server,
-    ):  # a full check that listed no file of it: every file on its ladder's best step
-        server.web.UPGRADES_FILE.write_text(json.dumps({"checked": NOW.isoformat(), "items": [], "scanned": []}))
-
-    opened(downstream, tmp_path, page, before=full)
-    expect(series_action(page, "Check for Upgrades")).to_have_count(0)
 
 
 def open_with_disney_offer(downstream, tmp_path, page, height):

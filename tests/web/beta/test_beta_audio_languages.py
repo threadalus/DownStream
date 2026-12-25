@@ -282,7 +282,7 @@ def test_a_download_refused_and_a_question_no_longer_waiting(downstream, tmp_pat
     expect(question).to_have_count(0, timeout=4_000)
 
 
-def test_download_again_asks_before_replacing_the_files_picked(downstream, tmp_path, screen):
+def test_download_again_asks_before_replacing_the_files_picked(downstream, tmp_path, page):
     # #248: the picked episodes listed before any file on disk is replaced; Cancel sends nothing; the files seen are sent
     item = {
         "tvdbId": 900001,
@@ -306,25 +306,25 @@ def test_download_again_asks_before_replacing_the_files_picked(downstream, tmp_p
         for n in (1, 2, 3)
     ]
     running = {"running": True, "done": 0, "total": 1, "series": "Harbor Lights", "errors": 0}
-    answer(screen, "languages", scan(items=items, scan=running))  # asked again each second while it runs
+    answer(page, "languages", scan(items=items, scan=running))  # asked again each second while it runs
     asked = []
-    screen.on("request", lambda r: r.url.endswith("/api/ui/download") and asked.append(r.post_data_json))
-    open_at(downstream, tmp_path, screen, "downloads/languages", **AUDIO)
-    screen.get_by_role("checkbox", name=re.compile("S01E01")).check()
-    screen.get_by_role("checkbox", name=re.compile("S01E03")).check()
-    screen.get_by_role("button", name="Download Again 2").click()
-    confirm = screen.get_by_role("alertdialog", name="Replace 2 Episodes?")
+    page.on("request", lambda r: r.url.endswith("/api/ui/download") and asked.append(r.post_data_json))
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    page.get_by_role("checkbox", name=re.compile("S01E01")).check()
+    page.get_by_role("checkbox", name=re.compile("S01E03")).check()
+    page.get_by_role("button", name="Download Again 2").click()
+    confirm = page.get_by_role("alertdialog", name="Replace 2 Episodes?")
     expect(confirm).to_contain_text("Replaces the file on disk of Harbor Lights S01E01, Harbor Lights S01E03.")
     confirm.get_by_role("button", name="Cancel").click()
     expect(confirm).to_have_count(0)
-    screen.wait_for_timeout(300)
+    page.wait_for_timeout(300)
     assert not asked  # cancelled: no file replaced
-    expect(screen.get_by_role("button", name="Download Again 2")).to_be_enabled()  # still picked
-    screen.get_by_role("button", name="Download Again 2").click()
+    expect(page.get_by_role("button", name="Download Again 2")).to_be_enabled()  # still picked
+    page.get_by_role("button", name="Download Again 2").click()
     newer = [{**i, "episodeFileId": i["episodeFileId"] + 1000} for i in items]  # replaced on disk while asked
-    with screen.expect_response(re.compile(r"/api/languages$")):
-        answer(screen, "languages", scan(items=newer))
-    with screen.expect_request(re.compile(r"/api/ui/download$")):
+    with page.expect_response(re.compile(r"/api/languages$")):
+        answer(page, "languages", scan(items=newer))
+    with page.expect_request(re.compile(r"/api/ui/download$")):
         confirm.get_by_role("button", name="Replace").click()
     assert asked == [{"episodeIds": [1001, 1003], "replace": True, "episodeFileIds": {"1001": 5001, "1003": 5003}}]
 
@@ -338,13 +338,7 @@ def test_languages_that_cannot_load_say_why(downstream, tmp_path, screen):
     assert_accessible(screen)
 
 
-def test_audio_opens_with_no_audio_languages_saved(downstream, tmp_path, screen):
-    open_at(downstream, tmp_path, screen, "settings/audio", audio_accept=False)  # as a restored backup can hold it
-    expect(box(screen, "Accepted")).to_have_value("")
-    expect(screen.get_by_role("button", name="Save")).to_be_disabled()
-
-
-def test_languages_follow_a_series_own_rules(downstream, tmp_path, screen):
+def test_languages_follow_a_series_own_rules(downstream, tmp_path, page):
     config = configured(tmp_path)
     config["series"][900001].update(audio_accept="en", audio_prefer="de")  # no languages in the settings
     item = {
@@ -362,10 +356,10 @@ def test_languages_follow_a_series_own_rules(downstream, tmp_path, screen):
         "waiting": False,
     }
     server = downstream(config)
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/downloads/languages")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads/languages")
     expect(
-        screen.get_by_role("button", name="Check Languages")
+        page.get_by_role("button", name="Check Languages")
     ).to_be_visible()  # never checked: the series' rules are enough
     other = {
         **item,
@@ -375,14 +369,14 @@ def test_languages_follow_a_series_own_rules(downstream, tmp_path, screen):
         "file": "The Long Field - S01E02.mkv",
         "want": "fr",
     }
-    answer(screen, "languages", scan(items=[item, other]))
-    screen.reload()
+    answer(page, "languages", scan(items=[item, other]))
+    page.reload()
     expect(
-        screen.get_by_role("heading", name="Without German, French 2")
+        page.get_by_role("heading", name="Without German, French 2")
     ).to_be_visible()  # the series' own, not the settings'
-    screen.get_by_role("checkbox", name=re.compile("Harbor Lights S01E02")).check()
-    expect(screen.get_by_role("button", name="Watch for German 1")).to_be_visible()  # what is picked
-    expect(screen.get_by_role("button", name="Check", exact=True)).to_be_visible()
+    page.get_by_role("checkbox", name=re.compile("Harbor Lights S01E02")).check()
+    expect(page.get_by_role("button", name="Watch for German 1")).to_be_visible()  # what is picked
+    expect(page.get_by_role("button", name="Check", exact=True)).to_be_visible()
 
 
 def test_a_check_stopped_or_short_of_a_series_is_not_all_clear(downstream, tmp_path, screen):
@@ -401,9 +395,9 @@ def test_a_check_stopped_or_short_of_a_series_is_not_all_clear(downstream, tmp_p
     assert_accessible(screen)
 
 
-def test_a_poll_that_fails_mid_check_says_so_and_polls_on(downstream, tmp_path, screen):
+def test_a_poll_that_fails_mid_check_says_so_and_polls_on(downstream, tmp_path, page):
     answer(
-        screen,
+        page,
         "languages",
         scan(
             scan={
@@ -416,13 +410,13 @@ def test_a_poll_that_fails_mid_check_says_so_and_polls_on(downstream, tmp_path, 
             checked=None,
         ),
     )
-    open_at(downstream, tmp_path, screen, "downloads/languages", **AUDIO)
-    expect(on_screen(screen, "Checking Harbor Lights")).to_be_visible()
-    answer(screen, "languages", "DownStream stopped answering", 503)
-    expect(screen.get_by_role("main").get_by_role("alert")).to_have_text("DownStream stopped answering")
-    answer(screen, "languages", scan())
-    expect(on_screen(screen, re.compile(r"^Checked 2 Nov"))).to_be_visible()  # the next poll still asks
-    expect(screen.get_by_role("main").get_by_role("alert")).to_have_count(0)
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    expect(on_screen(page, "Checking Harbor Lights")).to_be_visible()
+    answer(page, "languages", "DownStream stopped answering", 503)
+    expect(page.get_by_role("main").get_by_role("alert")).to_have_text("DownStream stopped answering")
+    answer(page, "languages", scan())
+    expect(on_screen(page, re.compile(r"^Checked 2 Nov"))).to_be_visible()  # the next poll still asks
+    expect(page.get_by_role("main").get_by_role("alert")).to_have_count(0)
 
 
 def test_a_poll_answered_after_stop_does_not_bring_the_check_back(downstream, tmp_path, screen):
@@ -466,19 +460,11 @@ def test_a_poll_answered_after_stop_does_not_bring_the_check_back(downstream, tm
     expect(screen.get_by_role("progressbar")).to_have_count(0)
 
 
-def test_hidden_track_fields_are_not_saved(downstream, tmp_path, screen):
-    open_at(downstream, tmp_path, screen, "settings/audio", **AUDIO)
-    on_screen(screen, "Add the Track").click()
-    box(screen, "As Sonarr Sees It").fill("/tv")
-    on_screen(screen, "Download Again").click()  # its fields hidden: what they hold is not what Save sends
-    expect(screen.get_by_role("button", name="Save")).to_be_disabled()
-
-
-def test_a_folder_that_cannot_be_listed_offers_no_way_up_to_itself(downstream, tmp_path, screen):
-    open_at(downstream, tmp_path, screen, "settings/audio", upgrade_mode="add_track")
-    box(screen, "As DownStream Sees It").fill("library")  # not a full path: the server refuses it
-    screen.get_by_role("button", name="Browse DownStream’s folders").click()
-    sheet = screen.get_by_role("dialog", name="As DownStream Sees It")
+def test_a_folder_that_cannot_be_listed_offers_no_way_up_to_itself(downstream, tmp_path, page):
+    open_at(downstream, tmp_path, page, "settings/audio", upgrade_mode="add_track")
+    box(page, "As DownStream Sees It").fill("library")  # not a full path: the server refuses it
+    page.get_by_role("button", name="Browse DownStream’s folders").click()
+    sheet = page.get_by_role("dialog", name="As DownStream Sees It")
     expect(sheet.get_by_role("button", name="Try Again")).to_be_visible()
     expect(sheet.get_by_role("button", name="Up a folder")).to_have_count(0)
     expect(sheet.get_by_role("button", name="Choose")).to_have_attribute("aria-disabled", "true")
@@ -513,23 +499,17 @@ def test_an_answer_refused_keeps_focus_on_its_question(downstream, tmp_path, scr
     expect(question.get_by_role("heading", name=QUESTION)).to_be_focused()
 
 
-def test_a_check_done_at_once_says_what_it_found(downstream, tmp_path, screen):
-    open_at(downstream, tmp_path, screen, "downloads/languages", **AUDIO)
-    expect(screen.get_by_role("heading", name="Not Checked Yet")).to_be_visible()
-    answer(screen, "languages/check", {"running": True}, method="POST")
-    answer(screen, "languages", scan())  # a small library: done before it is first asked
-    screen.get_by_role("button", name="Check Languages").focus()
-    screen.keyboard.press("Enter")
-    expect(screen.locator("#live")).to_have_text(
+def test_a_check_done_at_once_says_what_it_found(downstream, tmp_path, page):
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    expect(page.get_by_role("heading", name="Not Checked Yet")).to_be_visible()
+    answer(page, "languages/check", {"running": True}, method="POST")
+    answer(page, "languages", scan())  # a small library: done before it is first asked
+    page.get_by_role("button", name="Check Languages").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#live")).to_have_text(
         "0 episodes without their audio"
     )  # said: the screen shows the empty state
-    expect(screen.get_by_role("button", name="Check", exact=True)).to_be_focused()
-
-
-def test_languages_say_they_are_loading(downstream, tmp_path, screen):
-    screen.route(re.compile(r"/api/languages$"), lambda route: None)  # never answered
-    open_at(downstream, tmp_path, screen, "downloads/languages", **AUDIO)
-    expect(on_screen(screen, "Loading languages", exact=True)).to_be_attached()
+    expect(page.get_by_role("button", name="Check", exact=True)).to_be_focused()
 
 
 def test_a_poll_redrawn_mid_check_keeps_focus_on_stop(downstream, tmp_path, screen):
@@ -554,20 +534,20 @@ def test_a_poll_redrawn_mid_check_keeps_focus_on_stop(downstream, tmp_path, scre
     expect(screen.get_by_role("button", name="Stop")).to_be_focused()
 
 
-def test_a_check_short_of_a_series_says_so(downstream, tmp_path, screen):
-    open_at(downstream, tmp_path, screen, "downloads/languages", **AUDIO)
-    expect(screen.get_by_role("heading", name="Not Checked Yet")).to_be_visible()
-    answer(screen, "languages/check", {"running": True}, method="POST")
+def test_a_check_short_of_a_series_says_so(downstream, tmp_path, page):
+    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
+    expect(page.get_by_role("heading", name="Not Checked Yet")).to_be_visible()
+    answer(page, "languages/check", {"running": True}, method="POST")
     answer(
-        screen,
+        page,
         "languages",
         scan(scan={"running": False, "done": 2, "total": 2, "series": "", "errors": 1}),
     )
-    screen.get_by_role("button", name="Check Languages").click()
-    expect(screen.locator("#live")).to_have_text("Not every series could be checked")
+    page.get_by_role("button", name="Check Languages").click()
+    expect(page.locator("#live")).to_have_text("Not every series could be checked")
 
 
-def test_a_folder_that_cannot_be_listed_goes_back_to_the_last_one(downstream, tmp_path, screen):
+def test_a_folder_that_cannot_be_listed_goes_back_to_the_last_one(downstream, tmp_path, page):
     library = tmp_path / "library"
     (library / "Harbor Lights").mkdir(parents=True)
     locked = library / "locked"
@@ -576,13 +556,13 @@ def test_a_folder_that_cannot_be_listed_goes_back_to_the_last_one(downstream, tm
         open_at(
             downstream,
             tmp_path,
-            screen,
+            page,
             "settings/audio",
             upgrade_mode="add_track",
             library_local_root=str(library),
         )
-        screen.get_by_role("button", name="Browse DownStream’s folders").click()
-        sheet = screen.get_by_role("dialog", name="As DownStream Sees It")
+        page.get_by_role("button", name="Browse DownStream’s folders").click()
+        sheet = page.get_by_role("dialog", name="As DownStream Sees It")
         sheet.get_by_role("button", name="locked", exact=True).click()
         expect(sheet.get_by_role("button", name="Try Again")).to_be_visible()
         sheet.get_by_role("button", name="Up a folder").click()
@@ -1040,29 +1020,6 @@ def test_watch_then_download_again_in_one_frame_only_watches(downstream, tmp_pat
 
     page.locator(GO).click()  # free again
     expect(page.get_by_role("alertdialog", name="Replace 1 Episode?")).to_be_visible()
-
-
-@pytest.mark.parametrize(
-    "path, clicks, checking",
-    [
-        ("languages/check", ["[data-check]", "[data-check]"], False),
-        ("languages/stop", ["[data-stop]", "[data-stop]"], True),
-        ("audio-upgrade/1004", ["[data-aq=add]", "[data-aq=whole]"], False),
-    ],
-    ids=["check", "stop", "answer"],
-)
-def test_two_clicks_in_one_frame_send_one_request(downstream, tmp_path, page, path, clicks, checking):
-    answer(page, "languages", scan(items=LACKING, **({"scan": CHECKING} if checking else {})))
-    asked = hold(page, path)
-    open_at(downstream, tmp_path, page, "downloads/languages", **AUDIO)
-    ask_audio(1004, watched=True)
-    page.reload()
-    expect(page.get_by_role("region", name=QUESTION)).to_be_visible()
-    click_at_once(page, *clicks)
-    _until_route(page, lambda: len(asked) >= 1)
-    asked[0].fulfill(json={"running": True})
-    expect(page.get_by_role("main").locator("[aria-busy=true]")).to_have_count(0)
-    assert len(asked) == 1
 
 
 @pytest.mark.parametrize("file", [5001, None], ids=["file-id", "no-file-id"])

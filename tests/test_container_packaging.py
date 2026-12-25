@@ -42,6 +42,17 @@ def test_dockerfile_pins_sha256_media_tools_non_root_and_healthcheck() -> None:
     assert "TZ=Australia/Melbourne" in text
     assert "HEALTHCHECK" in text and "/health" in text
     assert 'ENTRYPOINT ["/usr/bin/tini", "-s", "--", "downstream"]' in text
+    # Keep per-commit metadata after expensive runtime layers so BuildKit cache hits stay valid across commits.
+    runtime_active = "\n".join(
+        line
+        for line in text.split("AS runtime", 1)[1].splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
+    assert runtime_active.index("ARG APT_CACHE_EPOCH") < runtime_active.index("apt-get install")
+    assert "${APT_CACHE_EPOCH}" in runtime_active.split("apt-get install", 1)[0]
+    assert runtime_active.index("apt-get install") < runtime_active.index("ARG SOURCE_REVISION")
+    assert runtime_active.index("COPY --from=media-tools") < runtime_active.index("ARG SOURCE_REVISION")
+    assert runtime_active.index("COPY --from=builder") < runtime_active.index("ARG SOURCE_REVISION")
 
 
 def test_dockerignore_uses_allowlist_and_excludes_secrets_and_cdms() -> None:

@@ -2,6 +2,7 @@ import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import {
+  asSettingsConfig,
   buildSettingsUnits,
   computeWorkerRoutes,
   toStr,
@@ -283,12 +284,7 @@ export class SettingsStore {
   ): Promise<SettingsConfig> {
     const mineEra = this.era;
     const order = ++this.saveOrder;
-    const saved = await this.runtime.saveConfig<SettingsConfig>(
-      before,
-      changes,
-      undefined,
-      extra,
-    );
+    const saved = asSettingsConfig(await this.runtime.saveConfig(before, changes, undefined, extra));
     const settingsPatch = changes['settings'];
     const radarrChanged =
       typeof settingsPatch === 'object' &&

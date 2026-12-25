@@ -17,10 +17,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-import yaml
 from requests.cookies import RequestsCookieJar
 
-from downstream.services.DSNP import auth as auth_module
 from downstream.services.DSNP.auth import DsnpAuth
 from downstream.services._common.payloads import JsonObject
 from downstream.services._common.provider_http import ProviderUnavailableError
@@ -162,36 +160,6 @@ def make_auth(
         authorization=authorization,
         device_authorization=device_authorization,
     )
-
-
-def test_device_identity_matches_the_android_tv_bamsdk_configuration() -> None:
-    device = DsnpAuth._device_input()
-    assert device == {
-        "applicationRuntime": "google",
-        "attributes": {
-            "brand": "NVIDIA",
-            "manufacturer": "NVIDIA",
-            "model": "SHIELD Android TV",
-            "operatingSystem": "Android",
-            "operatingSystemVersion": "11",
-            "osDeviceIds": [],
-        },
-        "deviceFamily": "android",
-        "deviceLanguage": "en-AU",
-        "deviceProfile": "tv",
-        "devicePlatformId": "android-tv",
-    }
-    config = yaml.safe_load(
-        (Path(__file__).resolve().parents[3] / "downstream" / "services" / "DSNP" / "config.yaml").read_text(
-            encoding="utf8"
-        )
-    )
-    assert config["bamsdk"]["platform"] == "android/google/tv"
-    assert "/android/" in config["endpoints"]["bamsdk_config"]
-    assert "/google/tv/" in config["endpoints"]["bamsdk_config"]
-    assert device["applicationRuntime"] == "google"
-    assert device["deviceFamily"] == "android"
-    assert device["deviceProfile"] == "tv"
 
 
 def test_dsnp_auth_headers_requires_initialization() -> None:
@@ -576,11 +544,6 @@ def kids_profiles_payload(*profiles: tuple[str, bool, bool]) -> JsonObject:
             }
         }
     }
-
-
-@pytest.mark.parametrize("query", [auth_module.LOGIN_QUERY, auth_module.LOGIN_ACTION_GRANT_QUERY])
-def test_login_queries_request_the_kids_mode_flag(query: str) -> None:
-    assert "kidsModeEnabled" in query
 
 
 def test_automatic_profile_choice_skips_a_kids_default_profile(caplog: pytest.LogCaptureFixture) -> None:

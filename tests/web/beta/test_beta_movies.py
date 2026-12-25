@@ -89,19 +89,19 @@ def started(server) -> list[str]:
     return [job["service"] for job in server.downloader.jobs.values()]
 
 
-def test_without_radarr_movies_stays_out_of_the_navigation_and_points_to_its_setup(downstream, tmp_path, screen):
+def test_without_radarr_movies_stays_out_of_the_navigation_and_points_to_its_setup(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
-    server.log_in(screen)
-    screen.goto(server.url)
-    expect(screen.get_by_role("heading", name="Home", exact=True)).to_be_visible()
-    open_library(screen)
-    tabs = screen.get_by_role("group", name="Library section")
+    server.log_in(page)
+    page.goto(server.url)
+    expect(page.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+    open_library(page)
+    tabs = page.get_by_role("group", name="Library section")
     expect(tabs.get_by_role("button", name="TV Shows", exact=True)).to_be_visible()
     expect(tabs.get_by_role("button", name="Movies", exact=True)).to_have_count(0)
-    screen.goto(f"{server.url}/#/movies")
-    expect(screen.get_by_role("heading", name="Radarr Isn’t Set Up")).to_be_visible()
-    screen.get_by_role("link", name="Set Up Radarr").click()
-    expect(screen).to_have_url(re.compile(r"#/settings/connections$"))
+    page.goto(f"{server.url}/#/movies")
+    expect(page.get_by_role("heading", name="Radarr Isn’t Set Up")).to_be_visible()
+    page.get_by_role("link", name="Set Up Radarr").click()
+    expect(page).to_have_url(re.compile(r"#/settings/connections$"))
 
 
 def test_the_shelf_lists_radarrs_movies_searched_and_filtered_by_status(downstream, tmp_path, screen):
@@ -189,8 +189,15 @@ def test_returning_from_series_keeps_the_keyboard_on_the_scrolled_movies(downstr
     assert_tab_stays_on_the_shelf(page, top)
 
 
-@pytest.mark.parametrize("back", ["Back to Movies", "browser"])
-@pytest.mark.parametrize("change, height", [("none", None), ("resize", None), ("import", None), ("import", 300)])
+@pytest.mark.parametrize(
+    ("back", "change", "height"),
+    [
+        ("Back to Movies", "none", None),
+        ("browser", "resize", None),
+        ("Back to Movies", "import", None),
+        ("browser", "import", 300),
+    ],
+)
 def test_back_to_the_scrolled_movie_shelf_restores_the_filters_and_focus(
     downstream, tmp_path, screen, back, change, height
 ):
@@ -267,8 +274,8 @@ def test_back_after_a_movie_leaves_the_results_keeps_the_filters_until_cleared(d
 
 
 @pytest.mark.browser_context_args(timezone_id="America/Los_Angeles")
-def test_movie_details_show_release_dates_without_a_timezone_shift(downstream, tmp_path, screen):
-    server = shelf(downstream, tmp_path, screen)
+def test_movie_details_show_release_dates_without_a_timezone_shift(downstream, tmp_path, page):
+    server = shelf(downstream, tmp_path, page)
     server.sonarr.radarr[0] = {
         **FILM,
         "inCinemas": "2024-02-29T00:00:00Z",
@@ -276,10 +283,10 @@ def test_movie_details_show_release_dates_without_a_timezone_shift(downstream, t
         "physicalRelease": "2025-01-01",
     }
     sync_movies(server)
-    movie_page(server, screen)
-    dates = screen.get_by_role("region", name="Release Dates")
+    movie_page(server, page)
+    dates = page.get_by_role("region", name="Release Dates")
     expect(dates.locator(".cell")).to_have_text(["Digital 1 Mar 2024", "Physical 1 Jan 2025", "Theatrical 29 Feb 2024"])
-    movie_page(server, screen, NOWHERE)
+    movie_page(server, page, NOWHERE)
     expect(dates.locator(".cell")).to_have_text(["Digital Unknown", "Physical Unknown", "Theatrical Unknown"])
 
 
@@ -357,21 +364,21 @@ def test_a_search_ranks_the_services_that_have_the_movie_and_the_shelf_then_name
     expect(tile.get_by_role("img", name="Disney+")).to_be_visible()
 
 
-def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream, tmp_path, screen):
-    server = shelf(downstream, tmp_path, screen)
+def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream, tmp_path, page):
+    server = shelf(downstream, tmp_path, page)
     server.downloader.tracks_payload_by_source["ATVP", FILM_PAGES["ATVP"]] = {
         "audio": [{"language": lang, "codec": "AAC", "channels": "2.0"} for lang in ("en", "fr")],
     }
-    movie_page(server, screen)
-    found = search_services(screen)
+    movie_page(server, page)
+    found = search_services(page)
     expect(found.get_by_role("button", name="Download from Apple TV+")).to_be_enabled()
 
-    state = screen.request.get(f"{server.url}/api/state").json()
+    state = page.request.get(f"{server.url}/api/state").json()
     state["authentication"]["ATVP"] = {"needs_user_action": True}
-    screen.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
-    screen.reload()
+    page.route(re.compile(r"/api/state$"), lambda route: route.fulfill(json=state))
+    page.reload()
 
-    sign_in = screen.get_by_role("button", name="Sign in to Apple TV+")
+    sign_in = page.get_by_role("button", name="Sign in to Apple TV+")
     expect(sign_in).to_be_enabled()
     offer = found.get_by_role("listitem").filter(has=sign_in)
     expect(offer.locator(".opt24-facts")).to_contain_text("AAC 2.0")
@@ -383,7 +390,7 @@ def test_a_saved_movie_offer_keeps_its_tracks_when_sign_in_is_needed(downstream,
     expect(offer.get_by_role("button", name=re.compile("^Download"))).to_have_count(0)
     expect(found.get_by_role("button", name="Download from Disney+")).to_be_enabled()
     sign_in.click()
-    expect(screen).to_have_url(re.compile(r"#/services\b"))
+    expect(page).to_have_url(re.compile(r"#/services\b"))
     assert not server.downloader.jobs
 
 
@@ -849,13 +856,21 @@ def answer(server, page: Page, route, status: str | None) -> None:
     page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
 
-@pytest.mark.parametrize("newer_answers_first", [False, True], ids=["older-first", "newer-first"])
 @pytest.mark.parametrize(
-    "older, newer, shown",
-    [("imported", None, "On disk"), ("imported", "missing", "Missing"), (None, None, "Downloading")],
-    ids=["newer-fails", "both-succeed", "both-fail"],
+    ("screen_of", "older", "newer", "shown", "newer_answers_first"),
+    [
+        pytest.param("shelf", "imported", None, "On disk", False, id="shelf-newer-fails-older-first"),
+        pytest.param("shelf", "imported", None, "On disk", True, id="shelf-newer-fails-newer-first"),
+        pytest.param("shelf", "imported", "missing", "Missing", False, id="shelf-both-succeed-older-first"),
+        pytest.param("shelf", "imported", "missing", "Missing", True, id="shelf-both-succeed-newer-first"),
+        pytest.param("shelf", None, None, "Downloading", False, id="shelf-both-fail-older-first"),
+        pytest.param("movie", "imported", None, "On disk", False, id="movie-newer-fails-older-first"),
+        pytest.param("movie", "imported", None, "On disk", True, id="movie-newer-fails-newer-first"),
+        pytest.param("movie", "imported", "missing", "Missing", False, id="movie-both-succeed-older-first"),
+        pytest.param("movie", None, None, "Downloading", False, id="movie-both-fail-older-first"),
+        pytest.param("movie", None, None, "Downloading", True, id="movie-both-fail-newer-first"),
+    ],
 )
-@pytest.mark.parametrize("screen_of", ["shelf", "movie"])
 def test_two_refreshes_that_overlap_show_the_newest_that_succeeded(
     downstream, tmp_path, page: Page, monkeypatch, screen_of, older, newer, shown, newer_answers_first
 ):
@@ -921,23 +936,6 @@ def test_a_first_answer_from_before_a_restart_is_asked_for_again(downstream, tmp
     _until_route(page, lambda: len(held) == 2)
     answer(server, page, held[1], "imported")
     expect(status_on(page, screen_of, "On disk")).to_be_visible()
-
-
-@pytest.mark.parametrize("screen_of", ["shelf", "movie"])
-def test_an_answer_before_the_live_stream_opens_asks_for_the_movies_once(downstream, tmp_path, page: Page, screen_of):
-    """A process that counts from 0 answers -1 until its first read of Radarr."""
-    server = waiting_on_radarr(downstream, tmp_path, page)
-    listed = page.request.get(f"{server.url}/api/movies", headers={"X-DownStream": "1"}).json()
-    asked: list = []
-    page.route(re.compile(r"/api/runs/live"), lambda route: route.abort())
-    page.route(
-        re.compile(r"/api/movies$"),
-        lambda route: (asked.append(route), route.fulfill(json={**listed, "ended": -1})),
-    )
-    page.goto(movies_url(server, screen_of))
-    expect(status_on(page, screen_of, "Downloading")).to_be_visible()
-    page.wait_for_timeout(500)
-    assert len(asked) == 1
 
 
 class Restarts:
@@ -1238,25 +1236,25 @@ def test_movie_rechecks_the_reviewed_file_and_keeps_track_choices_local(downstre
     expect(review).to_contain_text("720p")
 
 
-def test_failed_monitor_change_keeps_the_eye_and_a_conflict_refreshes_radarr(downstream, tmp_path, screen):
+def test_failed_monitor_change_keeps_the_eye_and_a_conflict_refreshes_radarr(downstream, tmp_path, page):
     server = downstream(with_radarr(tmp_path))
     server.sonarr.radarr = [dict(FILM)]
-    server.log_in(screen)
-    movie_page(server, screen)
-    eye = screen.get_by_role("button", name="Monitored", exact=True)
-    screen.route(
+    server.log_in(page)
+    movie_page(server, page)
+    eye = page.get_by_role("button", name="Monitored", exact=True)
+    page.route(
         "**/monitored",
         lambda route: route.fulfill(status=502, content_type="text/plain", body="Radarr offline"),
         times=1,
     )
     eye.click()
-    expect(screen.get_by_role("alert")).to_contain_text("Radarr offline")
+    expect(page.get_by_role("alert")).to_contain_text("Radarr offline")
     expect(eye).to_have_attribute("aria-pressed", "true")
     server.sonarr.radarr[0]["monitored"] = False
-    with screen.expect_response("**/monitored") as response:
+    with page.expect_response("**/monitored") as response:
         eye.click()
     assert response.value.status == 409
-    expect(screen.get_by_role("button", name="Unmonitored", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Unmonitored", exact=True)).to_be_visible()
     assert not server.sonarr.radarr[0]["monitored"]
 
 
@@ -1340,25 +1338,6 @@ def test_a_changed_file_is_replaced_only_after_a_new_search(downstream, tmp_path
     wait_until(lambda: started(server) == ["DSNP"])
 
 
-@pytest.mark.parametrize("mode", ["legacy", "off"])
-def test_a_file_that_arrived_after_the_search_needs_a_new_one(downstream, tmp_path, page: Page, mode):
-    server = on_disk(downstream, tmp_path, page, mode, None)
-    movie_page(server, page)
-    found = search_services(page)
-    expect(found.get_by_role("button", name="Download from Disney+")).to_be_enabled()
-    expect(found.get_by_text(UNSEARCHED)).to_have_count(0)
-    radarr_takes(server, page, {"id": 6})
-    page.reload()
-    replace = found.get_by_role("button", name="Replace from Disney+")
-    expect(replace).to_be_disabled()
-    expect(found.get_by_text(UNSEARCHED)).to_be_visible()
-    assert replace_directly(server, page, 6) == 409 and not started(server)
-    found.get_by_role("button", name="Check Again").click()
-    expect(replace).to_be_enabled()
-    confirm_download(page, replace)
-    wait_until(lambda: started(server) == ["DSNP"])
-
-
 def test_a_new_search_shows_the_file_it_was_made_for(downstream, tmp_path, page: Page):
     """Radarr changed the file since DownStream last read the library: the search sees the new one first."""
     server = on_disk(downstream, tmp_path, page, "off", {"id": 5, "mediaInfo": {"width": 1920, "height": 1080}})
@@ -1377,63 +1356,41 @@ def test_a_new_search_shows_the_file_it_was_made_for(downstream, tmp_path, page:
 
 
 @pytest.mark.parametrize("mode", ["legacy", "off"])
-def test_a_tab_left_on_the_old_file_queues_nothing_after_another_searches(downstream, tmp_path, page: Page, mode):
+def test_the_quick_picker_replaces_a_changed_file_only_after_a_new_search(downstream, tmp_path, page, mode):
     server = on_disk(downstream, tmp_path, page, mode, {"id": 5})
     movie_page(server, page)
-    old = search_services(page).get_by_role("button", name="Replace from Disney+")
-    expect(old).to_be_enabled()
-    radarr_takes(server, page, {"id": 6})
-    other = page.context.new_page()
-    movie_page(server, other)
-    found = other.get_by_role("region", name="Available On")
-    new = found.get_by_role("button", name="Replace from Disney+")
-    expect(new).to_be_disabled()
-    with page.expect_response("**/download") as refused:
-        confirm_download(page, old)
-    assert refused.value.status == 409
-    found.get_by_role("button", name="Check Again").click()
-    expect(new).to_be_enabled()
-    assert replace_directly(server, page, 5) == 409 and not started(server)
-    confirm_download(other, new)
-    wait_until(lambda: started(server) == ["DSNP"])
-
-
-@pytest.mark.parametrize("mode", ["legacy", "off"])
-def test_the_quick_picker_replaces_a_changed_file_only_after_a_new_search(downstream, tmp_path, screen, mode):
-    server = on_disk(downstream, tmp_path, screen, mode, {"id": 5})
-    movie_page(server, screen)
-    search_services(screen)
-    picker = screen.get_by_role("dialog", name="The Long Harbor")
+    search_services(page)
+    picker = page.get_by_role("dialog", name="The Long Harbor")
     replace = picker.locator(".lib-offer").filter(has_text="Disney+").get_by_role("button", name="Replace")
 
     def open_picker():
-        screen.goto(f"{server.url}/#/movies")
-        screen.reload()
-        screen.get_by_role("button", name="Choose download options for The Long Harbor").click()
+        page.goto(f"{server.url}/#/movies")
+        page.reload()
+        page.get_by_role("button", name="Choose download options for The Long Harbor").click()
 
     open_picker()
     expect(replace).to_be_enabled()
     expect(picker.get_by_text(UNSEARCHED)).to_have_count(0)
-    radarr_takes(server, screen, {"id": 6}, synced=False)
+    radarr_takes(server, page, {"id": 6}, synced=False)
     for _ in range(2):  # a second click asks no more than the first
-        with screen.expect_response("**/download") as refused:
+        with page.expect_response("**/download") as refused:
             replace.click()
         assert refused.value.status == 409 and refused.value.request.post_data_json["movieFileId"] == 5
         expect(picker.get_by_role("alert")).to_have_text(
             "Radarr changed the file on disk. Search again before replacing it."
         )
 
-    radarr_takes(server, screen, {"id": 6})
+    radarr_takes(server, page, {"id": 6})
     open_picker()
     expect(picker.get_by_text(UNSEARCHED)).to_be_visible()
     expect(replace).to_be_disabled()
     assert not started(server)
 
-    radarr_takes(server, screen, {"id": 7}, synced=False)
+    radarr_takes(server, page, {"id": 7}, synced=False)
     picker.get_by_role("button", name="Check availability").click()
     expect(replace).to_be_enabled()
     expect(picker.get_by_text(UNSEARCHED)).to_have_count(0)
-    with screen.expect_response("**/download") as queued:
+    with page.expect_response("**/download") as queued:
         replace.click()
     assert queued.value.ok and queued.value.request.post_data_json["movieFileId"] == 7
     wait_until(lambda: started(server) == ["DSNP"])

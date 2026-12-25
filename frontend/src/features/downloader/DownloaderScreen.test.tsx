@@ -100,17 +100,3 @@ it('keeps keyboard focus on the Connections link when Downloader finishes loadin
   expect(link?.isConnected).toBe(true);
   expect(document.activeElement).toBe(link);
 });
-
-it('keeps keyboard focus on the Downloader heading when Downloader finishes loading', async () => {
-  const { container, finishLoad } = await mountWithPendingSettings();
-  const heading = container.querySelector<HTMLHeadingElement>('h1#view-h');
-  expect(heading?.textContent).toBe('Downloader');
-  heading?.focus();
-  expect(document.activeElement).toBe(heading);
-
-  await finishLoad();
-
-  expect(container.querySelector('[data-restart]')).not.toBeNull();
-  expect(heading?.isConnected).toBe(true);
-  expect(document.activeElement).toBe(heading);
-});

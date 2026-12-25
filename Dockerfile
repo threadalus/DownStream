@@ -85,6 +85,23 @@ RUN uv build --wheel --out-dir /tmp/dist \
 
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
 
+ARG APT_CACHE_EPOCH="0"
+
+RUN : "${APT_CACHE_EPOCH}" \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates ffmpeg git libmediainfo0v5 mkvtoolnix tini tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=media-tools /out/bin/ /usr/local/bin/
+
+RUN groupadd --gid 1000 downstream \
+    && useradd --uid 1000 --gid 1000 --home-dir /data --no-create-home --shell /usr/sbin/nologin downstream \
+    && mkdir -p /config /data /downloads \
+    && chown 1000:1000 /config /data /downloads \
+    && chmod 0775 /config /data /downloads
+
+COPY --from=builder /opt/venv /opt/venv
+
 ARG SOURCE_REVISION=""
 ARG BUILD=""
 
@@ -93,19 +110,6 @@ LABEL org.opencontainers.image.title="DownStream" \
       org.opencontainers.image.source="https://github.com/threadalus/DownStream" \
       org.opencontainers.image.revision="${SOURCE_REVISION}" \
       org.opencontainers.image.licenses="GPL-3.0-only"
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates ffmpeg git libmediainfo0v5 mkvtoolnix tini tzdata \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=media-tools /out/bin/ /usr/local/bin/
-COPY --from=builder /opt/venv /opt/venv
-
-RUN groupadd --gid 1000 downstream \
-    && useradd --uid 1000 --gid 1000 --home-dir /data --no-create-home --shell /usr/sbin/nologin downstream \
-    && mkdir -p /config /data /downloads \
-    && chown 1000:1000 /config /data /downloads \
-    && chmod 0775 /config /data /downloads
 
 ENV PATH=/opt/venv/bin:$PATH \
     HOME=/data \

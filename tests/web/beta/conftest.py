@@ -2,7 +2,6 @@
 
 import asyncio
 import importlib
-import json
 import re
 import threading
 from dataclasses import dataclass
@@ -16,7 +15,6 @@ import yaml
 from aiohttp import web as aioweb
 from playwright.sync_api import Browser, Page, Request, expect
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 import beta_harness as harness
 import downstream.web.sync as web_sync
@@ -24,9 +22,8 @@ import downstream.web.web as web_mod
 from tools.ci.check_local import browser_worker_count
 from xdist_guard import guard_mixed_beta_xdist, guard_mixed_beta_xdist_args
 
-
-# shortcut: short so the xfailed paths fail fast; raise it if the new UI needs longer offline
-expect.set_options(timeout=2_000)
+# match page.set_default_timeout so loaded CI runners don't flake on slow renders
+expect.set_options(timeout=5_000)
 
 # what the environment fills in for a new install: a developer's own shell must not reach the tests
 SETTINGS_ENV = (
@@ -46,6 +43,15 @@ SETTINGS_ENV = (
 
 HERE = Path(__file__).parent
 ELSEWHERE = re.compile(r"^https?://(?!127\.0\.0\.1[:/])")  # any address but the app under test
+_BETA_PASSWORD_HASH: tuple[str, str] | None = None
+
+
+def _cached_beta_password_hash(web: ModuleType, password: str) -> str:
+    """Compute the scrypt password hash once per worker process for the fixed test password."""
+    global _BETA_PASSWORD_HASH
+    if _BETA_PASSWORD_HASH is None or _BETA_PASSWORD_HASH[0] != password:
+        _BETA_PASSWORD_HASH = (password, web.hash_password(password))
+    return _BETA_PASSWORD_HASH[1]
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -98,6 +104,29 @@ def launch_browser(launch_browser, browser_name: str) -> Callable[..., Browser]:
     return launch
 
 
+class _TrackedReady(asyncio.Event):
+    """Event wrapper for Episodes.ready that tracks when background sync() is parked idle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.hold = False
+
+    def set(self) -> None:
+        if not self.hold:
+            self.idle.clear()
+            super().set()
+
+    async def wait(self) -> bool:
+        if not self.is_set():
+            self.idle.set()
+        try:
+            return await super().wait()
+        finally:
+            self.idle.clear()
+
+
 @dataclass
 class Server:
     url: str
@@ -105,22 +134,53 @@ class Server:
     web: ModuleType  # downstream.web.web as this test loaded it
     sonarr: harness.FakeSonarr
     downloader: harness.FakeDownloader
+    loop: asyncio.AbstractEventLoop
 
     def config(self) -> dict:
         return yaml.safe_load((self.data / "config.yaml").read_text())
 
     def log_in(self, page: Page) -> None:
-        """Signed in through the API: the browser context keeps the session cookie."""
-        try:  # not an assert, nor Playwright's timeout: the xfail of a path not built yet must not hide a login that broke
-            r = page.request.post(
-                f"{self.url}/api/login",
-                data=json.dumps({"password": harness.PASSWORD}),
-                headers={"X-DownStream": "1", "Content-Type": "application/json"},
-            )
-        except PlaywrightTimeoutError as error:
-            raise RuntimeError(str(error)) from error
-        if not r.ok:
-            raise RuntimeError(r.text())
+        """Signed in via a valid server session cookie without per-test scrypt cost."""
+        auth = self.config().get("auth") or {}
+        if not auth.get("secret"):
+            raise RuntimeError("Server auth is not configured")
+        page.context.add_cookies(
+            [
+                {
+                    "name": self.web.SESSION_COOKIE,
+                    "value": self.web.session_value(auth),
+                    "url": self.url,
+                    "httpOnly": True,
+                    "sameSite": "Strict",
+                }
+            ]
+        )
+
+    def warm_catalogue(self) -> None:
+        """Populate local TV shelf, episode cache, and calendar cache synchronously after mutating fakes."""
+
+        async def _warm() -> None:
+            self.web.clear_sonarr_series_cache()
+            shelves = self.web.app.get(self.web.catalogue.SHELVES) or {}
+            cache = self.web.app.get(self.web.episode_cache.CACHE)
+            ready = cache.ready if cache is not None and isinstance(cache.ready, _TrackedReady) else None
+            if ready is not None:
+                ready.hold = True
+            try:
+                if ready is not None:
+                    await ready.idle.wait()
+                if "tv" in shelves:
+                    await shelves["tv"].read(refresh=True)
+                if cache is not None:
+                    index = await cache._hydrate_index()
+                    await cache.refresh_calendar(force=True, _index=index)
+                    cache.refresh_requested |= set(cache.library)
+                    await cache.refresh(_index=index)
+            finally:
+                if ready is not None:
+                    ready.hold = False
+
+        asyncio.run_coroutine_threadsafe(_warm(), self.loop).result(15)
 
 
 async def _hold_automatic_sync() -> None:
@@ -134,11 +194,11 @@ async def _hold_automatic_sync() -> None:
         await asyncio.sleep(3600)
 
 
-def serve(app: aioweb.Application, port: int = 0) -> tuple[str, Callable[[], None]]:
+def serve(app: aioweb.Application, port: int = 0) -> tuple[str, asyncio.AbstractEventLoop, Callable[[], None]]:
     """The app on 127.0.0.1 and that port (0: a free one), in its own thread and event loop (Playwright's sync API owns this one)."""
     loop = asyncio.new_event_loop()
     # the page outlives its server (offline_page, autouse, takes it first): its live stream is cut, not awaited a minute
-    runner = aioweb.AppRunner(app, shutdown_timeout=0.1)
+    runner = aioweb.AppRunner(app, shutdown_timeout=0.01)
 
     async def up() -> int:
         await runner.setup()
@@ -169,7 +229,7 @@ def serve(app: aioweb.Application, port: int = 0) -> tuple[str, Callable[[], Non
     except BaseException:
         stop()  # a start that failed leaves no loop or half-started app behind
         raise
-    return f"http://127.0.0.1:{port}", stop
+    return f"http://127.0.0.1:{port}", loop, stop
 
 
 @pytest.fixture
@@ -208,6 +268,13 @@ def downstream(tmp_path, monkeypatch, request):
         web = importlib.reload(web_mod)
         # after the reload, which registered the real hourly sweep
         web.COORDINATOR.loops.register("run_automatic_syncs", _hold_automatic_sync)
+        orig_episodes_init = web.episode_cache.Episodes.__init__
+
+        def _init_episodes(self_cache, *args, **kwargs):
+            orig_episodes_init(self_cache, *args, **kwargs)
+            self_cache.ready = _TrackedReady()
+
+        monkeypatch.setattr(web.episode_cache.Episodes, "__init__", _init_episodes)
         for folder in ("downloads", "cookies", "downloader/WVDs", "downloader/PRDs"):
             (tmp_path / folder).mkdir(parents=True, exist_ok=True)
         (tmp_path / "downloader" / "downstream.yaml").write_text("serve:\n  api_secret: x\n")
@@ -216,14 +283,14 @@ def downstream(tmp_path, monkeypatch, request):
             (web.BACKUPS_DIR / f"downstream-{harness.NOW:%Y-%m-%d-%H%M}.yaml").write_text(web.backup_text(backup))
         if config is not None:
             auth = {
-                "password": web.hash_password(harness.PASSWORD),
+                "password": _cached_beta_password_hash(web, harness.PASSWORD),
                 "secret": "beta" * 16,
                 "changed": harness.NOW.isoformat(),
             }
             web.write_config({**config, "auth": auth})
-        url, stop = serve(web.app, port)
+        url, loop, stop = serve(web.app, port)
         stops.append(stop)
-        servers.append(Server(url, tmp_path, web, sonarr, downloader))
+        servers.append(Server(url, tmp_path, web, sonarr, downloader, loop))
         return servers[-1]
 
     def idle(server: Server) -> bool:
