@@ -13,7 +13,7 @@ from click.testing import CliRunner
 
 from tests.downloader.core.key_resolver import key_table, resolver
 from tests.downloader.core.test_licence_turns import prepare, widevine
-from tests.downloader.core.test_vault_bad_keys import FakeDRM, make_resolver
+from tests.downloader.core.test_vault_bad_keys import FakeDRM, Remote, make_resolver
 from downstream.downloader.commands import kv as kv_module
 from downstream.downloader.core.drm import Widevine
 from downstream.downloader.core.vault import Vault
@@ -26,12 +26,6 @@ KID = UUID("11111111-2222-3333-4444-555555555555")
 BAD = "aa" * 16
 GOOD = "bb" * 16
 OWN = "cc" * 16
-
-
-class Remote(SQLite):
-    """A second SQLite file standing in for a remote vault."""
-
-    local = False
 
 
 class TagVault(Vault):

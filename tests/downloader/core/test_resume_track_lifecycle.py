@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.downloader.core.test_resume_across_runs import make_track
 from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY
 from downstream.downloader.core.tracks import Video
@@ -27,20 +28,6 @@ def clean_flags(tmp_path, monkeypatch):
     DOWNLOAD_LICENCE_ONLY.clear()
     yield
     DOWNLOAD_CANCELLED.clear()
-
-
-def make_track() -> Video:
-    return Video(
-        id_="t1",
-        url="https://example.test/manifest.mpd",
-        language="en",
-        codec=Video.Codec.AVC,
-        range_=Video.Range.SDR,
-        width=1920,
-        height=1080,
-        bitrate=5_000_000,
-        descriptor=Video.Descriptor.DASH,
-    )
 
 
 def seed_prior_run(tmp_path: Path) -> Path:

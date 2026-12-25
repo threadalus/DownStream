@@ -9,7 +9,6 @@ only part of the ladder (a separate MPD per codec).
 
 from __future__ import annotations
 
-import json
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -17,7 +16,7 @@ from typing import Any
 import click
 import pytest
 
-from downstream.downloader.core.import_service import ImportService
+from tests.downloader.core.test_import_tracks import make_service
 from downstream.downloader.core.manifests import DASH
 
 MPD_TEMPLATE = """<?xml version="1.0"?>
@@ -57,20 +56,6 @@ def exported_video(track_id: str, url: str, codec: str, width: int, height: int)
     }
 
 
-def make_service(tmp_path: Path, manifest_url: str | None, tracks: dict[str, Any]) -> ImportService:
-    entry: dict[str, Any] = {
-        "meta": {"type": "movie", "id": "movie-1", "name": "Example Movie", "year": 2024, "language": "en"},
-        "manifest_type": "DASH",
-        "tracks": tracks,
-    }
-    if manifest_url:
-        entry["manifest_url"] = manifest_url
-    export = {"version": 2, "service": "EXAMPLE", "titles": {"movie-1": entry}}
-    path = tmp_path / "export.json"
-    path.write_text(json.dumps(export), encoding="utf8")
-    return ImportService(click.Context(click.Command("dl")), "EXAMPLE", "movie-1", str(path))
-
-
 @pytest.fixture(autouse=True)
 def local_manifests(monkeypatch: pytest.MonkeyPatch) -> None:
     """Serve each MPD from memory, so a test never depends on the network."""
@@ -79,8 +64,15 @@ def local_manifests(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_export_without_manifest_url_still_rebuilds_dash_manifest_data(tmp_path: Path) -> None:
     """No top-level manifest_url means the export's own track URLs are the only MPDs to fetch."""
-    service = make_service(tmp_path, None, {"v-avc": exported_video("v-avc", AVC_URL, "AVC", 1920, 1080)})
-    tracks = service.get_tracks(next(iter(service.get_titles())))
+    service = make_service(
+        tmp_path,
+        language="en",
+        manifest_url=None,
+        tracks={"v-avc": exported_video("v-avc", AVC_URL, "AVC", 1920, 1080)},
+    )
+    title = next(iter(service.get_titles()))
+    assert str(title.language) == "en"
+    tracks = service.get_tracks(title)
 
     assert [t.id for t in tracks.videos] == ["v-avc"]
     # DASH.download_track reads all three of these; a missing one is a KeyError mid-download.
@@ -89,7 +81,12 @@ def test_export_without_manifest_url_still_rebuilds_dash_manifest_data(tmp_path:
 
 def test_exported_track_its_manifest_no_longer_lists_is_dropped(tmp_path: Path) -> None:
     """A track that matches no representation would get no manifest data and fail only at download."""
-    service = make_service(tmp_path, None, {"v-hevc": exported_video("v-hevc", AVC_URL, "HEVC", 3840, 2160)})
+    service = make_service(
+        tmp_path,
+        language="en",
+        manifest_url=None,
+        tracks={"v-hevc": exported_video("v-hevc", AVC_URL, "HEVC", 3840, 2160)},
+    )
     assert service.get_tracks(next(iter(service.get_titles()))).videos == []
 
 
@@ -97,8 +94,9 @@ def test_exported_hevc_on_its_own_mpd_survives_the_reparse(tmp_path: Path) -> No
     """A ladder split across per-codec MPDs loses every codec but manifest_url's if only URL tracks merge back."""
     service = make_service(
         tmp_path,
-        AVC_URL,
-        {"v-hevc": exported_video("v-hevc", HEVC_URL, "HEVC", 3840, 2160)},
+        language="en",
+        manifest_url=AVC_URL,
+        tracks={"v-hevc": exported_video("v-hevc", HEVC_URL, "HEVC", 3840, 2160)},
     )
     tracks = service.get_tracks(next(iter(service.get_titles())))
 
@@ -152,8 +150,9 @@ def test_foreign_subtitle_adds_to_the_manifests_own(tmp_path: Path, monkeypatch:
 
     service = make_service(
         tmp_path,
-        AVC_URL,
-        {
+        language="en",
+        manifest_url=AVC_URL,
+        tracks={
             foreign.id: {
                 "type": "Subtitle",
                 "id": foreign.id,
@@ -209,7 +208,12 @@ def test_reencoded_top_rung_does_not_readd_the_exported_one(
         DASH, "from_url", lambda url, session=None, **kw: DASH.from_text(TWO_RUNG_MPD.format(top=6500000), url)
     )
 
-    service = make_service(tmp_path, AVC_URL, {top.id: exported_video(top.id, exported_url, "AVC", 1920, 1080)})
+    service = make_service(
+        tmp_path,
+        language="en",
+        manifest_url=AVC_URL,
+        tracks={top.id: exported_video(top.id, exported_url, "AVC", 1920, 1080)},
+    )
     tracks = service.get_tracks(next(iter(service.get_titles())))
 
     assert sorted(t.bitrate for t in tracks.videos) == [3000000, 6500000], (
@@ -225,7 +229,7 @@ def test_clearkey_license_hook_is_bindable(tmp_path: Path) -> None:
     Bind it the way dl.py does rather than asking hasattr: a non-callable attribute satisfies
     hasattr and still fails at the partial with a TypeError.
     """
-    service = make_service(tmp_path, AVC_URL, {})
+    service = make_service(tmp_path, language="en", manifest_url=AVC_URL, tracks={})
     bound = partial(service.get_clearkey_license, title=None, track=None)
     assert callable(bound)
     with pytest.raises(click.ClickException, match="export has no content key"):

@@ -15,9 +15,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from pyplayready.system.pssh import PSSH as PlayReadyPssh
 from pywidevine.pssh import PSSH as WidevinePssh
 
+from tests.downloader.core.test_all_drm import playready_object
 from downstream.downloader.core.cdm.custom_remote_cdm import CustomRemoteCDM
 from downstream.downloader.core.cdm.decrypt_labs_remote_cdm import DecryptLabsRemoteCDM
 from downstream.downloader.core.drm import PlayReady, Widevine
@@ -78,15 +78,7 @@ def widevine_drm() -> Widevine:
 
 
 def playready_drm() -> PlayReady:
-    kid_xml = f'<KID ALGID="AESCTR" VALUE="{b64(KID.bytes_le)}"></KID>'
-    header = (
-        '<WRMHEADER xmlns="http://schemas.microsoft.com/DRM/2007/03/PlayReadyHeader" version="4.3.0.0">'
-        f"<DATA><PROTECTINFO><KIDS>{kid_xml}</KIDS></PROTECTINFO></DATA></WRMHEADER>"
-    ).encode("utf-16-le")
-    pro = PlayReadyPssh.PlayreadyHeader.build(
-        {"length": 10 + len(header), "records": [{"type": 1, "length": len(header), "data": header}]}
-    )
-    return PlayReady.from_pssh_b64(b64(pro))
+    return PlayReady.from_pssh_b64(playready_object(KID))
 
 
 def licence_for(expected: Any) -> Callable[..., Any]:

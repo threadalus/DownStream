@@ -6,23 +6,13 @@ from datetime import date
 
 import pytest
 
+from tests.downloader.core.test_episode_absolute import DummyService, StubMediaInfo
 from downstream.downloader.core.config import config
 from downstream.downloader.core.titles.episode import Episode
 from downstream.downloader.core.wire import build_title, serialize_title, title_to_meta
 
 SERIES = "{title}.{year?}.{season_episode}.{episode_name?}.{quality?}-{tag?}"
 SPORTS = "{title}.{year?}.{date?}.{episode_name}.{quality?}-{tag?}"
-
-
-class DummyService:
-    pass
-
-
-class StubMediaInfo:
-    """Minimal MediaInfo stand-in: the template context only reads track lists."""
-
-    video_tracks: list = []
-    audio_tracks: list = []
 
 
 def make_episode(**overrides) -> Episode:

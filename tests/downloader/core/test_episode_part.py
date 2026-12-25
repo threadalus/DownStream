@@ -4,33 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from tests.downloader.core.test_episode_absolute import StubMediaInfo, make_episode
 from downstream.downloader.core.config import config
-from downstream.downloader.core.titles.episode import Episode, Series
+from downstream.downloader.core.titles.episode import Series
 from downstream.downloader.core.utils.click_types import SeasonRange
-
-
-class DummyService:
-    pass
-
-
-class StubMediaInfo:
-    """Minimal MediaInfo stand-in: the template context only reads track lists."""
-
-    video_tracks: list = []
-    audio_tracks: list = []
-
-
-def make_episode(**overrides) -> Episode:
-    kwargs = dict(
-        id_="ep-0001",
-        service=DummyService,
-        title="The Show",
-        season=1,
-        number=1,
-        name="The Reckoning",
-    )
-    kwargs.update(overrides)
-    return Episode(**kwargs)
 
 
 @pytest.fixture
