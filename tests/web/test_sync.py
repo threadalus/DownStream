@@ -11858,6 +11858,8 @@ def test_audio_add_closes_episode_run_on_fallback_and_job_store_error(tmp_path, 
         lib_file.unlink(missing_ok=True)
 
     monkeypatch.setattr(sync.EpisodeRun, "__init__", stop_and_vanish)
+    called_durable = []
+    monkeypatch.setattr(sync.EpisodeRun, "finish_durable", lambda self, *a, **kw: called_durable.append(a))
     sync.current.audio_batch = batch
     try:
         assert sync.add_track_outcome(205, "fr") == "handled"
@@ -11865,6 +11867,7 @@ def test_audio_add_closes_episode_run_on_fallback_and_job_store_error(tmp_path, 
         del sync.current.audio_batch
     coord2 = sync.current_coordinator()
     assert not coord2.active_runs
+    assert not called_durable  # already terminal: never re-stops a concurrent retry
     runs2 = [card for _, card in coord2.state_db().list_runs_by_episode_with_ids(111, "S02E05", ascending=True)]
     assert runs2 and runs2[-1]["outcome"] == "stopped"
 

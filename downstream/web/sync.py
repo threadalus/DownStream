@@ -2889,9 +2889,16 @@ class EpisodeRun:
         detail: str = "",
         *,
         auth_failed: bool = False,
+        update_durable: bool = True,
     ) -> None:
         with on_coordinator(self.coordinator):
-            self._finish_in_context(outcome, cause, detail, auth_failed=auth_failed)
+            self._finish_in_context(
+                outcome,
+                cause,
+                detail,
+                auth_failed=auth_failed,
+                update_durable=update_durable,
+            )
 
     def _finish_in_context(
         self,
@@ -2900,6 +2907,7 @@ class EpisodeRun:
         detail: str = "",
         *,
         auth_failed: bool = False,
+        update_durable: bool = True,
     ) -> None:
         if asked := self.card.pop("prompt", None):  # failed or stopped mid-question: nobody can answer it now
             close_question(asked["id"])
@@ -2911,7 +2919,7 @@ class EpisodeRun:
             current.run = None
         stale = outcome == "stale"
         try:
-            if not stale:
+            if not stale and update_durable:
                 self.finish_durable(outcome, cause, auth_failed)
         except jobs.AttemptConflict as conflict:
             stale = True
@@ -6874,12 +6882,9 @@ def add_track_outcome(episode_id: int, want: str, anyway: bool = False) -> Audio
             while not have.is_file():
                 if not batch or not coord.durable_work_pending(batch, episode_id):
                     current_child = coord.durable_child(batch, episode_id) if batch else None
-                    if current_child is not None:
-                        if current_child.state in ("stopped", "cancelled"):
-                            run.say(f"\r\n{label}: stopped")
-                            run.finish(current_child.state)
-                        else:
-                            run.finish("stale", f"{have} is out of reach here")
+                    if current_child is not None and current_child.state in ("stopped", "cancelled"):
+                        run.say(f"\r\n{label}: stopped")
+                        run.finish(current_child.state, update_durable=False)
                         return "handled"
                     reason = f"{have} is out of reach here, the episode is downloaded again"
                     run.say(f"Add the audio: {reason}")
