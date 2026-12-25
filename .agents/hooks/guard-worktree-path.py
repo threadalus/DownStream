@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) guard: a git worktree may only live under <repo>/.claude/worktrees/.
+"""PreToolUse(Bash) guard: a git worktree may only live under allowed roots.
+
+Allowed roots:
+- <repo>/.claude/worktrees/
+- $AGENT_WORKTREES_ROOT when set, otherwise ~/Metisary/Enviroment/worktrees/
 
 A worktree created next to the repo (`git worktree add ../proj-feature`) sits outside
 every sweep -- cleanup-wt, Claude Code's own -- long after its PR merges. Claude
-Code's docs show that very pattern, so it keeps coming back.
+Code's docs show that very pattern, so it keeps coming back. Parallel agent
+worktrees live under the shared agent worktrees root instead.
 
 Reads the Bash command, finds every `git worktree add` / `git worktree move`,
 resolves its target (honouring `cd X &&` and `git -C X`) and denies the call when the
-target is outside `.claude/worktrees/` of the repo git will run in. Its own errors
-never block a tool call: anything unexpected exits 0 with no output.
+target is outside those roots. Paths are normalised with realpath so `..` and
+symlink traversal cannot escape an allowed root. Its own errors never block a
+tool call: anything unexpected exits 0 with no output.
 
 Adapted from BookKeepingApp's .claude/hooks/guard-worktree-path.js (Eric Tech).
 """
@@ -19,6 +25,7 @@ import subprocess
 import sys
 
 ALLOWED_DIR = os.path.join(".claude", "worktrees")
+DEFAULT_WORKTREES_HOME_PARTS = ("Metisary", "Enviroment", "worktrees")
 ADD_VALUE_OPTS = {"-b", "-B", "--reason"}
 GIT_VALUE_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
@@ -120,7 +127,7 @@ def worktree_targets(command, cwd, env):
         while j < len(args):
             a = args[j]
             if a == "--":
-                positional += args[j + 1:]
+                positional += args[j + 1 :]
                 break
             if a in ADD_VALUE_OPTS:
                 j += 1
@@ -143,6 +150,41 @@ def repo_root(toplevel):
     return toplevel if at == -1 else toplevel[:at]
 
 
+def canonical(path):
+    """Absolute path with `..` and existing symlink components resolved."""
+    return os.path.realpath(path)
+
+
+def under_root(path, root):
+    """True when path is strictly inside root after realpath normalisation."""
+    resolved = canonical(path)
+    resolved_root = canonical(root)
+    prefix = resolved_root.rstrip(os.sep) + os.sep
+    return resolved.startswith(prefix)
+
+
+def agent_worktrees_root(env, cwd):
+    """Shared agent worktrees root: $AGENT_WORKTREES_ROOT when set, else the home default."""
+    extra = env.get("AGENT_WORKTREES_ROOT")
+    if extra:
+        extra = expand(extra, env) or extra
+        if not os.path.isabs(extra):
+            extra = os.path.join(cwd, extra)
+        return extra
+    home = env.get("HOME")
+    if home:
+        return os.path.join(home, *DEFAULT_WORKTREES_HOME_PARTS)
+    return None
+
+
+def allowed_roots(repo, env, cwd):
+    roots = [os.path.join(repo, ALLOWED_DIR)]
+    agent_root = agent_worktrees_root(env, cwd)
+    if agent_root:
+        roots.append(agent_root)
+    return roots
+
+
 def check(command, cwd, root_of, env):
     """None when allowed, else the deny reason. root_of(dir) -> repo root or None."""
     if not re.search(r"\bworktree\b", command):
@@ -151,15 +193,18 @@ def check(command, cwd, root_of, env):
         repo = root_of(git_dir) or root_of(cwd)
         if not repo:
             continue  # not a repository: git itself will refuse
-        allowed = os.path.join(repo, ALLOWED_DIR)
-        if resolved and resolved.startswith(allowed + os.sep):
+        roots = allowed_roots(repo, env, cwd)
+        if resolved and any(under_root(resolved, root) for root in roots):
             continue
         where = ("resolves to " + resolved) if resolved else "cannot be resolved before it runs"
+        allowed = ", ".join(os.path.join(root, "") for root in roots)
         return (
-            'Blocked: worktree path "%s" %s, outside %s/.\n'
-            "Worktrees live only under .claude/worktrees/ so cleanup-wt and Claude Code's sweep can see them.\n"
+            'Blocked: worktree path "%s" %s, outside allowed roots (%s).\n'
+            "Worktrees live under .claude/worktrees/ or the shared agent worktrees root "
+            "so cleanup sweeps can see them.\n"
             'Prefer the Agent tool\'s isolation: "worktree" or `claude --worktree <name>`. If you need git directly:\n'
             "  git worktree add .claude/worktrees/<name> -b <branch> <base>\n"
+            "  git worktree add ~/Metisary/Enviroment/worktrees/<tool>/<name> -b <branch> <base>\n"
             "(from the repo root, with a literal path)." % (raw, where, allowed)
         )
     return None

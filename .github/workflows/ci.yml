@@ -323,7 +323,7 @@ jobs:
           TZ: Australia/Melbourne
         run: |
           uv run pytest -c pyproject.toml -q \
-            tests/test_container_packaging.py tests/test_guard_delete_outside.py
+            tests/test_container_packaging.py tests/test_guard_delete_outside.py tests/test_guard_worktree_path.py
       - name: Offline process tests
         if: matrix.extra == 'process'
         env:
