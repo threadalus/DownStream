@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
@@ -12,7 +13,6 @@ import { createPortal } from 'react-dom';
 import { useRouter } from '@tanstack/react-router';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { queryKeys, type StatePayload } from '../../query/index';
 import {
   Icon,
   attachSheetDrag,
@@ -32,9 +32,16 @@ import {
   type ExplicitEmptyEntry,
   type OptionSpec,
 } from '../options/explicitEmpty';
+import {
+  seriesProfilesQueryOptions,
+  seriesReleaseQueryOptions,
+  seriesServiceFlagsQueryOptions,
+  useSaveSeriesConfigMutation,
+  useSeriesHiddenMutation,
+  useSeriesLanguageMutation,
+} from './queries';
 import { asAppState } from './seriesHelpers';
 import type {
-  AppConfigSnapshot,
   AppStateData,
   SeriesConfigEntry,
   SeriesItem,
@@ -155,24 +162,6 @@ function Field({
       ) : null}
     </div>
   );
-}
-
-interface ReleaseSuggestion {
-  time: string;
-  day?: number;
-}
-
-interface ReleaseApiResponse {
-  suggestion?: ReleaseSuggestion | null;
-  seen?: number;
-}
-
-interface ProfilesApiResponse {
-  profiles?: string[];
-}
-
-interface ServiceFlagSpec {
-  flag: string;
 }
 
 interface SettingsFormState {
@@ -366,10 +355,29 @@ function SeriesSettingsSheetContent({
   const [saving, setSaving] = useState(false);
   const [panelInert, setPanelInert] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
-  const [relData, setRelData] = useState<ReleaseApiResponse | null>(null);
-  const [profNote, setProfNote] = useState('');
-  const [svcOptNote, setSvcOptNote] = useState('');
-  const [updatingLang, setUpdatingLang] = useState(false);
+
+  const releaseQuery = useQuery(seriesReleaseQueryOptions(runtime.http, series.tvdbId));
+  const profilesQuery = useQuery({
+    ...seriesProfilesQueryOptions(runtime.http, u.service ?? ''),
+    enabled: Boolean(u.service),
+  });
+  const serviceFlagsQuery = useQuery({
+    ...seriesServiceFlagsQueryOptions(runtime.http, u.service ?? ''),
+    enabled: Boolean(u.service),
+  });
+  const { mutateAsync: saveSeriesConfig } = useSaveSeriesConfigMutation(runtime);
+  const { mutateAsync: setSeriesHidden } = useSeriesHiddenMutation(runtime);
+  const languageMutation = useSeriesLanguageMutation(runtime.http);
+
+  const relData = releaseQuery.data ?? null;
+  const profNote = profilesQuery.data?.profiles?.length
+    ? `Known: ${profilesQuery.data.profiles.join(', ')}`
+    : '';
+  const svcOptNote =
+    Array.isArray(serviceFlagsQuery.data) && serviceFlagsQuery.data.length > 0
+      ? `Flags: ${serviceFlagsQuery.data.slice(0, 6).map((o) => o.flag).join(', ')}`
+      : '';
+  const updatingLang = languageMutation.isPending;
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const promptRef = useRef<HTMLDialogElement | null>(null);
@@ -422,39 +430,6 @@ function SeriesSettingsSheetContent({
     isDirtyRef.current = isDirty;
     savingRef.current = saving;
   }, [isDirty, saving]);
-
-  useEffect(() => {
-    let alive = true;
-    void Promise.all([
-      runtime.http
-        .request<ReleaseApiResponse>(`/api/series/${String(series.tvdbId)}/release`)
-        .catch(() => null),
-      u.service
-        ? runtime.http
-            .request<ProfilesApiResponse>(`/api/profiles/${encodeURIComponent(u.service)}`)
-            .catch(() => ({ profiles: [] }))
-        : Promise.resolve({ profiles: [] as string[] }),
-      u.service
-        ? runtime.http
-            .request<ServiceFlagSpec[]>(`/api/services/${encodeURIComponent(u.service)}`)
-            .catch(() => [] as ServiceFlagSpec[])
-        : Promise.resolve([] as ServiceFlagSpec[]),
-    ]).then(([rel, profs, svcOpts]) => {
-      if (!alive) {
-        return;
-      }
-      setRelData(rel);
-      if (profs.profiles?.length) {
-        setProfNote(`Known: ${profs.profiles.join(', ')}`);
-      }
-      if (Array.isArray(svcOpts) && svcOpts.length) {
-        setSvcOptNote(`Flags: ${svcOpts.slice(0, 6).map((o) => o.flag).join(', ')}`);
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [runtime, series.tvdbId, u.service]);
 
   // Warn before page unload only when changed or saving changes.
   useEffect(() => {
@@ -763,11 +738,11 @@ function SeriesSettingsSheetContent({
     saveBtnRef.current?.focus({ preventScroll: true });
 
     try {
-      await runtime.saveConfig<AppConfigSnapshot>(
-        curState.config,
-        `series:${String(series.tvdbId)}`,
-        changes,
-      );
+      await saveSeriesConfig({
+        config: curState.config,
+        tvdbId: series.tvdbId,
+        edits: changes,
+      });
     } catch (caught: unknown) {
       if (panelRef.current) {
         panelRef.current.inert = false;
@@ -840,14 +815,11 @@ function SeriesSettingsSheetContent({
     let nextHiddenOnServer = curHiddenOnServer;
     if (curForm.hide_schedule !== curHiddenOnServer) {
       try {
-        const nextHidden = await runtime.http.request<number[]>('/api/hidden', {
-          method: 'POST',
-          body: { tvdbId: series.tvdbId, hidden: curForm.hide_schedule },
+        const nextHidden = await setSeriesHidden({
+          tvdbId: series.tvdbId,
+          hidden: curForm.hide_schedule,
         });
         nextHiddenOnServer = nextHidden.includes(series.tvdbId);
-        runtime.queryClient.setQueryData<StatePayload | undefined>(queryKeys.state, (prev) =>
-          prev?.config ? { ...prev, config: { ...prev.config, hidden_series: nextHidden } } : prev,
-        );
       } catch (caught: unknown) {
         if (panelRef.current) {
           panelRef.current.inert = false;
@@ -887,7 +859,7 @@ function SeriesSettingsSheetContent({
     onCloseRef.current();
     onSavedRef.current();
     return true;
-  }, [eeSpecs, u, changedFieldsList, revealInvalidFields, runtime, series.tvdbId]);
+  }, [eeSpecs, u, changedFieldsList, revealInvalidFields, saveSeriesConfig, setSeriesHidden, series.tvdbId]);
 
   const dismiss = useCallback(
     (explicitChoice = ''): Promise<boolean> => {
@@ -1033,6 +1005,7 @@ function SeriesSettingsSheetContent({
     dialog.addEventListener('cancel', onCancel);
 
     return () => {
+      appliesRef.current += 1;
       detachDrag?.();
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
@@ -1085,12 +1058,11 @@ function SeriesSettingsSheetContent({
     const zone = formState.release_zone.trim();
     const mySeq = ++appliesRef.current;
     const savedZone = u.release_zone ?? '';
-    const askUrl = `/api/series/${String(series.tvdbId)}/release?zone=${encodeURIComponent(zone)}`;
     const promise =
       zone === savedZone
         ? Promise.resolve(relData?.suggestion ?? null)
-        : runtime.http
-            .request<ReleaseApiResponse>(askUrl)
+        : runtime.queryClient
+            .query(seriesReleaseQueryOptions(runtime.http, series.tvdbId, zone))
             .then((res) => res.suggestion ?? null)
             .catch((caught: unknown) => {
               say(caught instanceof Error ? caught.message : String(caught));
@@ -1116,25 +1088,17 @@ function SeriesSettingsSheetContent({
   };
 
   const handleUseLocalTitles = () => {
-    if (updatingLang) {
+    if (languageMutation.isPending) {
       return;
     }
-    setUpdatingLang(true);
-    void runtime.http
-      .request<{ language: string }>(`/api/series/${String(series.tvdbId)}/language`, {
-        method: 'POST',
-        body: {},
-      })
-      .then(
-        (res) => {
-          setUpdatingLang(false);
-          say(`Sonarr language set to ${res.language}`);
-        },
-        (caught: unknown) => {
-          setUpdatingLang(false);
-          say(caught instanceof Error ? caught.message : String(caught));
-        },
-      );
+    languageMutation.mutate(series.tvdbId, {
+      onSuccess: (res) => {
+        say(`Sonarr language set to ${res.language}`);
+      },
+      onError: (caught: unknown) => {
+        say(caught instanceof Error ? caught.message : String(caught));
+      },
+    });
   };
 
   const ladders: Array<[string, string]> = [

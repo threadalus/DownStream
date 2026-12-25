@@ -1,0 +1,23 @@
+# QA Report — Issue #965 (PR #995) — v1 (FAIL)
+
+- **AC1 (Shared `queryKeys.inbox` with 15 s bell / 2 s remote-ask polling):** FAIL
+  - Verified deduplicated reads and 2 s / 15 s intervals in `frontend/src/features/series/SeriesSheets.test.tsx:67-89`.
+  - **Regression (`frontend/src/app/NotificationBell.tsx:184-195`):** `inboxActionMutation` only calls `cancelQueries({ queryKey: queryKeys.inbox, exact: true })` in `onMutate`, not in `onSuccess` after `setQueryData`. When a `GET /api/inbox` starts *during* an in-flight `POST /api/inbox/read` or `POST /api/inbox/clear` (for example from `RemoteAskBanner`'s 2 s `refetchInterval`, `NotificationBell`'s 15 s interval, or an SSE frame), `signal.aborted` stays `false` and the stale GET overwrites `queryKeys.inbox` (`unread` reverts from `0` to `1`, `lastSync` reverts to the older timestamp) once it resolves. Before PR #995, `inboxRequest.current++` inside the POST `.then(...)` rejected any GET started before or during the POST.
+  - **What fixed looks like:** Call `void runtime.queryClient.cancelQueries({ queryKey: queryKeys.inbox, exact: true });` immediately after `runtime.queryClient.setQueryData(queryKeys.inbox, raw);` in `inboxActionMutation.onSuccess` (matching `useSeriesHiddenMutation` at `frontend/src/features/series/queries.ts:179` and `saveConfig` at `frontend/src/app/AppRuntimeContext.tsx:334`), and pin the mid-POST 2 s poll race in `frontend/src/features/series/SeriesSheets.test.tsx`.
+- **AC2 (`SeriesSettingsSheet`, `SeriesMatchPanel`, `TrackPickerSheet` typed queries/mutations + leave guards + `runtime.drafts`):** PASS — `SeriesSheets.test.tsx:123-205`, `SeriesMatchPanel.test.tsx:249-360` (57/57), `queries.test.ts:50-60` (2/2), and Playwright suites `test_beta_series.py` + `test_beta_bulk_episodes.py` + `test_beta_shared.py` + `test_beta_sheet_drag.py` + `test_beta_core_paths.py` + `test_beta_csp_and_xss.py` (292/292).
+- **AC3 (`POST /api/hidden` updates `queryKeys.state` and `queryKeys.config`):** PASS — `SeriesSheets.test.tsx:151-172` verifies both caches update to `[900001]` on success and remain `[]` on failure; `test_beta_schedule.py` + `test_beta_series.py` pass.
+- **AC4 (`SeriesMatchPanel.test.tsx`, new inbox/sheet tests, `pnpm --dir frontend run check`, existing suites):** FAIL
+  - `pnpm --dir frontend run check`: PASS (433 Vitest, 4 `check.test.mjs`, eslint, tsc, vite build).
+  - `tests/web/test_benchmark_inventory.py`: removed on `main` in #984 (`fc5945278`).
+  - Full Python unit suite (`tests/downloader tests/web tests/services --ignore=tests/web/beta`): PASS (18,870 passed, 16 skipped).
+  - PR-selected beta Playwright suites + `test_beta_schedule.py` + `test_beta_sheet_drag.py` + `test_beta_frontend_stability.py`: 576 passed.
+  - **Regression (`tests/web/beta/test_beta_notifications.py:336-379`):** 2 existing Chromium tests fail:
+    - `test_late_inbox_cannot_replace_newer_sync_times[chromium-refresh]` fails at line 364 (`AssertionError: expected data-held-inbox='2', actual '1'` because `useQuery(inboxQueryOptions)` deduplicates reopening the bell while the first `GET /api/inbox` is in flight).
+    - `test_late_inbox_cannot_replace_newer_sync_times[chromium-mark_read]` fails at line 375 (`TimeoutError` waiting for `page.expect_response("**/api/inbox")` because `cancelQueries` aborts the held `GET /api/inbox` via `AbortSignal` before `stale.fulfill` runs).
+  - **What fixed looks like:** Update `tests/web/beta/test_beta_notifications.py:336-379` to assert deduplication on reopen (`refresh`) and `AbortSignal` cancellation (`mark_read`, plus mid-POST late GET protection once `NotificationBell.tsx` cancels in `onSuccess`).
+- **Security pass:** `pr-security-review: 0 findings` (diff against `origin/main`).
+- **Test gaps (not written — Medium/Low):**
+  - `NotificationBell` closed-state polling suppression (`open={false}` sends 0 `/api/inbox` requests) and `inboxActionMutation` error alert rendering in `SeriesSheets.test.tsx`.
+  - `RemoteAskBanner` submit error rendering (`.fnote.bad`) and error/input reset when `shownId` switches in `SeriesSheets.test.tsx`.
+  - `useSeriesHiddenMutation` (`frontend/src/features/series/queries.ts:171-181`) cancels `queryKeys.config` in `onSuccess` but not `queryKeys.state` (mirrors `saveConfig` in `AppRuntimeContext.tsx:334`).
+- **Visual proof:** `desktop.png` (1920x1080 — Notification Bell open after reopen deduplication), `tablet.png` (1024x768 — Series Settings sheet open), `mobile.png` (375x667 — Notification Bell open) — 0 console errors, 0 page errors.

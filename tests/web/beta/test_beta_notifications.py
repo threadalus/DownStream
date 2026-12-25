@@ -339,7 +339,7 @@ def test_late_inbox_cannot_replace_newer_sync_times(downstream, tmp_path, page, 
     server = downstream(configured(tmp_path))
     server.log_in(page)
     now = datetime(2026, 12, 18, 5, tzinfo=timezone.utc)
-    page.clock.set_fixed_time(now)
+    page.clock.install(time=now)
     page.goto(server.url)
     requests = []
 
@@ -356,24 +356,35 @@ def test_late_inbox_cannot_replace_newer_sync_times(downstream, tmp_path, page, 
     def payload(minutes):
         return {"items": [], "lastSync": (now - timedelta(minutes=minutes)).isoformat()}
 
-    if newer == "mark_read":
-        requests[0].fulfill(json={**payload(12), "unread": 1})
-        expect(footer).to_contain_text("Last sync 12 min ago")
+    if newer == "refresh":
+        page.locator(".bell-close").click()
+        bell_button(page).click()
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        expect(page.locator("body")).to_have_attribute("data-held-inbox", "1")
+        requests[0].fulfill(json=payload(3))
+        expect(footer).to_contain_text("Last sync 3 min ago")
+        return
+
+    requests[0].fulfill(json={**payload(12), "unread": 1})
+    expect(footer).to_contain_text("Last sync 12 min ago")
     page.locator(".bell-close").click()
     bell_button(page).click()
     expect(page.locator("body")).to_have_attribute("data-held-inbox", "2")
-    if newer == "mark_read":
-        now += timedelta(minutes=10)
-        page.clock.set_fixed_time(now)
-        page.route("**/api/inbox/read", lambda route: route.fulfill(json=payload(3)))
+    now += timedelta(minutes=10)
+    page.clock.pause_at(now)
+    reads = []
+    page.route("**/api/inbox/read", lambda route: reads.append(route))
+    with page.expect_request("**/api/inbox/read"):
         page.get_by_role("button", name="Mark all read").click()
-        stale = requests[1]
-    else:
-        requests[1].fulfill(json=payload(3))
-        stale = requests[0]
+    page.clock.fast_forward(15_000)
+    expect(page.locator("body")).to_have_attribute("data-held-inbox", "3")
+    now += timedelta(seconds=15)
+    page.clock.resume()
+    reads[0].fulfill(json=payload(3))
     expect(footer).to_contain_text("Last sync 3 min ago")
-    with page.expect_response("**/api/inbox") as response:
-        stale.fulfill(json=payload(12))
-    response.value.finished()
+    # Signal-aware cancelQueries aborts both pre-POST and mid-POST /api/inbox fetches outright.
+    for stale in (requests[1], requests[2]):
+        wait_until(lambda r=stale: r.request.failure is not None)
+        assert "abort" in stale.request.failure.lower() or "cancel" in stale.request.failure.lower()
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     expect(footer).to_contain_text("Last sync 3 min ago")

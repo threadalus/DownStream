@@ -16,9 +16,13 @@ import {
 } from '../../ui/index';
 import { RemoteAskBanner } from './RemoteAskBanner';
 import { listingEdits, sameListing, savedListings } from './listingEdits';
+import {
+  useProbeMutation,
+  useSaveSeriesConfigMutation,
+  useSeriesSearchMutation,
+} from './queries';
 import { fmtKV, held, listed, orderName, parseKV } from './seriesHelpers';
 import type {
-  AppConfigSnapshot,
   AppStateData,
   ProbeResult,
   SearchResultItem,
@@ -138,6 +142,10 @@ export function SeriesMatchPanel({
   const mountedRef = useRef(true);
   const opSeqRef = useRef(0);
 
+  const searchMutation = useSeriesSearchMutation(runtime.http);
+  const probeMutation = useProbeMutation(runtime.http);
+  const saveConfigMutation = useSaveSeriesConfigMutation(runtime);
+
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResultItem[] | null>(null);
   const [searchError, setSearchError] = useState('');
@@ -147,8 +155,8 @@ export function SeriesMatchPanel({
     field: keyof typeof draft;
     message: string;
   } | null>(null);
-  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const saving = saveConfigMutation.isPending;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -285,13 +293,10 @@ export function SeriesMatchPanel({
     setSearching(true);
     setSearchError('');
     setCheckError('');
-    void runtime.http
-      .request<{ results: SearchResultItem[] }>('/api/series/search', {
-        method: 'POST',
-        body: {
-          show: { service: row.service, service_options: serviceOptions },
-          query: draft.title.trim(),
-        },
+    void searchMutation
+      .mutateAsync({
+        show: { service: row.service, service_options: serviceOptions },
+        query: draft.title.trim(),
       })
       .then(
         (answer) => {
@@ -329,15 +334,12 @@ export function SeriesMatchPanel({
     setValidationError(null);
 
     const show = { ...listing, options: { ...base.config.options, ...listing.options } };
-    void runtime.http
-      .request<ProbeResult>('/api/probe', {
-        method: 'POST',
-        body: {
-          show,
-          seriesId: series.id,
-          title: series.title,
-          savedTvdbId: series.tvdbId,
-        },
+    void probeMutation
+      .mutateAsync({
+        show,
+        seriesId: series.id,
+        title: series.title,
+        savedTvdbId: series.tvdbId,
       })
       .then(
         (p) => {
@@ -460,17 +462,16 @@ export function SeriesMatchPanel({
   };
 
   const save = async () => {
-    if (saving) return;
-    setSaving(true);
+    if (saveConfigMutation.isPending) return;
     setSaveError('');
     try {
       const next = mode === 'confirm-forget' ? null : replacement;
       const edits = listingEdits(base.config, row, next, series.order || 'official');
-      await runtime.saveConfig<AppConfigSnapshot>(
-        base.snapshot,
-        `series:${String(series.tvdbId)}`,
+      await saveConfigMutation.mutateAsync({
+        config: base.snapshot,
+        tvdbId: series.tvdbId,
         edits,
-      );
+      });
       if (!mountedRef.current) return;
       say(next ? 'Match saved' : 'Match forgotten');
       if (next) onSavedForRecheck(series.tvdbId);
@@ -478,7 +479,6 @@ export function SeriesMatchPanel({
       finishClose();
     } catch (caught) {
       if (!mountedRef.current) return;
-      setSaving(false);
       const message = caught instanceof Error ? caught.message : String(caught);
       setSaveError(message);
       say(message);

@@ -1,7 +1,9 @@
-import { useEffect, useState, type SyntheticEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
-import type { InboxPayload } from '../../query/index';
+import { inboxQueryOptions } from '../../query/index';
 import { Glyph, Icon, SafeImage, say } from '../../ui/index';
+import { useRemoteLoginInputMutation } from './queries';
 import { asAppState } from './seriesHelpers';
 import type { SeriesItem } from './types';
 
@@ -36,78 +38,49 @@ function RemoteAskBannerActive({
   const { state: rawState, svc } = useAppState();
   const state = asAppState(rawState);
 
-  const [shown, setShown] = useState<RemoteAskItem | null>(null);
+  const inboxQuery = useQuery({ ...inboxQueryOptions(runtime.http), refetchInterval: 2_000 });
+  const submitMutation = useRemoteLoginInputMutation(runtime.http);
+  const { reset: resetSubmit } = submitMutation;
   const [sentId, setSentId] = useState('');
   const [answerText, setAnswerText] = useState('');
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
+  const lastAnnouncedIdRef = useRef('');
 
   const servicesKey = services.join(',');
-
-  useEffect(() => {
-    let alive = true;
-    let timer = 0;
-    let lastAnnouncedId = '';
+  const shown = useMemo<RemoteAskItem | null>(() => {
+    const box = inboxQuery.data;
+    if (!box) return null;
     const allowed = servicesKey ? servicesKey.split(',') : [];
     const knownServices = state?.services ?? [];
+    const open: RemoteAskItem[] = [];
+    for (const raw of box.items) {
+      const action = raw['action'] as RemoteAskAction | undefined;
+      const id = typeof raw['id'] === 'string' ? raw['id'] : '';
+      if (id && action?.kind === 'input' && action.id?.startsWith('rl-') && !action.done) open.push({ id, action });
+    }
+    return (
+      open.find((i) => i.action.service && allowed.includes(i.action.service)) ??
+      open.find((i) => !i.action.service || !knownServices.includes(i.action.service)) ??
+      null
+    );
+  }, [inboxQuery.data, servicesKey, state?.services]);
 
-    const read = () => {
-      if (!alive) {
-        return;
-      }
-      void runtime.http
-        .request<InboxPayload>('/api/inbox')
-        .then((box) => {
-          if (!alive) {
-            return;
-          }
-          const open: RemoteAskItem[] = [];
-          for (const raw of box.items) {
-            const action = raw['action'] as RemoteAskAction | undefined;
-            const id = typeof raw['id'] === 'string' ? raw['id'] : '';
-            if (
-              id &&
-              action?.kind === 'input' &&
-              action.id?.startsWith('rl-') &&
-              !action.done
-            ) {
-              open.push({ id, action });
-            }
-          }
-          const item =
-            open.find((i) => i.action.service && allowed.includes(i.action.service)) ??
-            open.find(
-              (i) => !i.action.service || !knownServices.includes(i.action.service),
-            ) ??
-            null;
-          if (item && item.id !== lastAnnouncedId) {
-            lastAnnouncedId = item.id;
-            if (item.action.text) {
-              say(item.action.text);
-            }
-          }
-          setShown((prev) => {
-            if (prev?.id !== item?.id) {
-              setAnswerText('');
-              setError('');
-            }
-            return item;
-          });
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (alive) {
-            timer = window.setTimeout(read, 2000);
-          }
-        });
-    };
+  const shownId = shown?.id ?? null;
+  const [prevShownId, setPrevShownId] = useState<string | null>(shownId);
+  if (prevShownId !== shownId) {
+    setPrevShownId(shownId);
+    setAnswerText('');
+  }
 
-    read();
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [runtime, servicesKey, state?.services]);
+  useEffect(() => {
+    resetSubmit();
+  }, [shownId, resetSubmit]);
+
+  useEffect(() => {
+    if (shown && shown.id !== lastAnnouncedIdRef.current) {
+      lastAnnouncedIdRef.current = shown.id;
+      if (shown.action.text) say(shown.action.text);
+    }
+  }, [shown]);
 
   if (!shown) {
     return null;
@@ -118,35 +91,20 @@ function RemoteAskBannerActive({
   const questionText = action.text ?? '';
   const headingId = `rq-${loginId}`;
   const isWaiting = sentId === shown.id;
+  const sending = submitMutation.isPending;
+  const error = submitMutation.error && submitMutation.variables.itemId === shown.id ? submitMutation.error.message : '';
   const ambientSrc = series.fanart || series.poster;
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (sending || !loginId) {
-      return;
-    }
-    const submittedItemId = shown.id;
-    const response = answerText.trim();
-    setSending(true);
-    setError('');
-    void runtime.http
-      .request(`/api/remote-logins/${encodeURIComponent(loginId)}/input`, {
-        method: 'POST',
-        body: { response },
-      })
-      .then(
-        () => {
-          setSending(false);
-          setSentId(submittedItemId);
-          say('Sent');
-        },
-        (caught: unknown) => {
-          setSending(false);
-          const msg = caught instanceof Error ? caught.message : String(caught);
-          setError(msg);
-          say(msg);
-        },
-      );
+    if (submitMutation.isPending || !loginId) return;
+    submitMutation.mutate(
+      { itemId: shown.id, loginId, response: answerText.trim() },
+      {
+        onSuccess: (_data, { itemId }) => { setSentId(itemId); say('Sent'); },
+        onError: (caught) => { say(caught.message); },
+      },
+    );
   };
 
   return (

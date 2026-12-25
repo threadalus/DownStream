@@ -1,6 +1,6 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -8,8 +8,14 @@ import {
   useState,
   type MouseEvent,
 } from 'react';
+import { parseInboxPayload } from '../api/index';
 import { formatNextSyncLabel } from '../features/schedule/scheduleHelpers';
-import { queryKeys, type InboxPayload } from '../query/index';
+import {
+  inboxQueryOptions,
+  queryKeys,
+  serviceStatusQueryOptions,
+  type InboxPayload,
+} from '../query/index';
 import {
   Glyph,
   Icon,
@@ -48,17 +54,20 @@ interface TypedInboxPayload {
 }
 
 interface HealthEntry {
-  ok?: boolean;
+  ok?: boolean | null;
   version?: string | null;
-  error?: string;
+  error?: string | null;
   services?: number;
 }
 
-interface StatusPayload {
-  sonarr?: HealthEntry;
-  radarr?: HealthEntry;
-  downloader?: HealthEntry;
-  [key: string]: unknown;
+interface InboxActionVariables {
+  readonly kind: 'read' | 'clear';
+  readonly path: '/api/inbox/read' | '/api/inbox/clear';
+  readonly doneMessage: string;
+}
+
+function asHealthEntry(raw: unknown): HealthEntry | undefined {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : undefined;
 }
 
 const LEVEL_MAP: Record<string, [GlyphTone, IconName]> = {
@@ -158,79 +167,42 @@ export function NotificationBell() {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const userPickedTabRef = useRef(false);
-  const mountedRef = useRef(true);
-  const inboxRequest = useRef(0);
 
-  const cachedInbox = asTypedInbox(
-    runtime.queryClient.getQueryData<InboxPayload>(queryKeys.inbox),
-  );
-  const [receivedAt, setReceivedAt] = useState(Date.now);
-  const [box, setBox] = useState<TypedInboxPayload | null>(cachedInbox);
-  const [loadError, setLoadError] = useState('');
-  const [actionError, setActionError] = useState('');
-  const [busyAct, setBusyAct] = useState<'read' | 'clear' | null>(null);
-  const [statusData, setStatusData] = useState<StatusPayload | null>(null);
-  const [statusError, setStatusError] = useState('');
-  const [statusLoading, setStatusLoading] = useState(false);
+  const [mountedAt] = useState(Date.now);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const inboxQuery = useQuery({
+    ...inboxQueryOptions(runtime.http),
+    enabled: isOpen,
+    refetchInterval: isOpen ? 15_000 : false,
+  });
 
-  const loadInbox = useCallback(() => {
-    const request = ++inboxRequest.current;
-    return runtime.http.request<InboxPayload>('/api/inbox').then(
-      (raw) => {
-        if (!mountedRef.current || request !== inboxRequest.current) {
-          return;
-        }
-        runtime.queryClient.setQueryData(queryKeys.inbox, raw);
-        const typed = asTypedInbox(raw);
-        if (typed) {
-          setReceivedAt(Date.now());
-          setBox(typed);
-          setLoadError('');
-        }
-      },
-      (caught: unknown) => {
-        if (!mountedRef.current || request !== inboxRequest.current) {
-          return;
-        }
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      },
-    );
-  }, [runtime]);
+  const statusQuery = useQuery({
+    ...serviceStatusQueryOptions(runtime.http, 'default'),
+    enabled: isOpen && activeTab === 'activity' && subview === 'log',
+  });
 
-  const loadStatus = useCallback(
-    (showSpinner = false) => {
-      if (showSpinner) {
-        setStatusLoading(true);
-        setStatusError('');
-      }
-      return runtime.http.request<StatusPayload>('/api/status').then(
-        (raw) => {
-          if (!mountedRef.current) {
-            return;
-          }
-          runtime.queryClient.setQueryData(queryKeys.services.status('default'), raw);
-          setStatusData(raw);
-          setStatusError('');
-          setStatusLoading(false);
-        },
-        (caught: unknown) => {
-          if (!mountedRef.current) {
-            return;
-          }
-          setStatusError(caught instanceof Error ? caught.message : String(caught));
-          setStatusLoading(false);
-        },
-      );
+  const inboxActionMutation = useMutation<InboxPayload, Error, InboxActionVariables>({
+    onMutate: async () => {
+      await runtime.queryClient.cancelQueries({ queryKey: queryKeys.inbox, exact: true });
     },
-    [runtime],
-  );
+    mutationFn: ({ path }) =>
+      runtime.http.request<InboxPayload>(path, { method: 'POST', body: {}, validate: parseInboxPayload }),
+    onSuccess: (raw, { doneMessage }) => {
+      runtime.queryClient.setQueryData(queryKeys.inbox, raw);
+      void runtime.queryClient.cancelQueries({ queryKey: queryKeys.inbox, exact: true });
+      void askCounts();
+      say(doneMessage);
+    },
+  });
+
+  const box = useMemo(() => asTypedInbox(inboxQuery.data), [inboxQuery.data]);
+  const receivedAt = inboxQuery.dataUpdatedAt || mountedAt;
+  const loadError = inboxQuery.error ? inboxQuery.error.message : '';
+  const busyAct = inboxActionMutation.isPending ? inboxActionMutation.variables.kind : null;
+  const actionError = inboxActionMutation.error ? inboxActionMutation.error.message : '';
+  const statusData = statusQuery.data;
+  const statusLoading = statusQuery.isFetching;
+  const statusError = statusQuery.error ? statusQuery.error.message : '';
 
   // Open/close native modal dialog and trap Escape/backdrop close.
   useLayoutEffect(() => {
@@ -256,48 +228,6 @@ export function NotificationBell() {
       closeDialog(dialog);
     };
   }, [isOpen, closeBell]);
-
-  // Fetch /api/inbox on open, live SSE updates, and 15s refresh while open.
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    const initialTimer = window.setTimeout(() => {
-      void loadInbox();
-    }, 0);
-    let prevSig: string | null = null;
-    const unsubLive = runtime.live.subscribe((cards, queue) => {
-      const nextSig = `${queue}|${cards
-        .map((c) => `${c.id}:${c.prompt?.id ?? ''}`)
-        .sort()
-        .join(',')}`;
-      if (prevSig !== null && nextSig !== prevSig) {
-        void loadInbox();
-      }
-      prevSig = nextSig;
-    });
-    const timer = window.setInterval(() => {
-      void loadInbox();
-    }, 15_000);
-    return () => {
-      window.clearTimeout(initialTimer);
-      unsubLive();
-      window.clearInterval(timer);
-    };
-  }, [isOpen, loadInbox, runtime]);
-
-  // Fetch /api/status whenever viewing the Sync log subview.
-  useEffect(() => {
-    if (!isOpen || activeTab !== 'activity' || subview !== 'log') {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void loadStatus(false);
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [isOpen, activeTab, subview, loadStatus]);
 
   const { waiting, rest, unreadCount, readAt } = useMemo(() => {
     const items = box?.items ?? [];
@@ -328,39 +258,15 @@ export function NotificationBell() {
     return null;
   }
 
-  const runInboxAction = (kind: 'read' | 'clear', path: string, doneMessage: string) => {
-    if (busyAct !== null) {
+  const runInboxAction = (
+    kind: 'read' | 'clear',
+    path: '/api/inbox/read' | '/api/inbox/clear',
+    doneMessage: string,
+  ) => {
+    if (inboxActionMutation.isPending) {
       return;
     }
-    setBusyAct(kind);
-    setActionError('');
-    void runtime.http
-      .request<InboxPayload>(path, { method: 'POST', body: {} })
-      .then(
-        (raw) => {
-          if (!mountedRef.current) {
-            return;
-          }
-          setBusyAct(null);
-          inboxRequest.current++;
-          runtime.queryClient.setQueryData(queryKeys.inbox, raw);
-          const typed = asTypedInbox(raw);
-          if (typed) {
-            setReceivedAt(Date.now());
-            setLoadError('');
-            setBox(typed);
-          }
-          void askCounts();
-          say(doneMessage);
-        },
-        (caught: unknown) => {
-          if (!mountedRef.current) {
-            return;
-          }
-          setBusyAct(null);
-          setActionError(caught instanceof Error ? caught.message : String(caught));
-        },
-      );
+    inboxActionMutation.mutate({ kind, path, doneMessage });
   };
 
   const navigateFromBell = (event: MouseEvent<HTMLAnchorElement>, to: string) => {
@@ -446,8 +352,8 @@ export function NotificationBell() {
   };
 
   const healthRows: Array<{ key: string; label: string; entry: HealthEntry | undefined }> = [
-    { key: 'sonarr', label: 'Sonarr', entry: statusData?.sonarr },
-    { key: 'radarr', label: 'Radarr', entry: statusData?.radarr },
+    { key: 'sonarr', label: 'Sonarr', entry: asHealthEntry(statusData?.['sonarr']) },
+    { key: 'radarr', label: 'Radarr', entry: asHealthEntry(statusData?.['radarr']) },
     { key: 'downloader', label: 'Downloader', entry: statusData?.downloader },
   ];
 
@@ -564,7 +470,7 @@ export function NotificationBell() {
               type="button"
               className="btn sm"
               onClick={() => {
-                void loadInbox();
+                void inboxQuery.refetch();
               }}
             >
               Retry
@@ -612,7 +518,7 @@ export function NotificationBell() {
                   type="button"
                   className="btn sm"
                   onClick={() => {
-                    void loadStatus(true);
+                    void statusQuery.refetch();
                   }}
                 >
                   Refresh

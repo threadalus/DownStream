@@ -1,7 +1,18 @@
 import { queryOptions, useMutation } from '@tanstack/react-query';
 import type { ConfigSnapshot, HttpClient } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
-import type { AvailabilityResponse, ProbeResult, SeriesConfigEntry, SeriesSourceEntry } from './types';
+import { queryKeys, type StatePayload, type UiConfigPayload } from '../../query/index';
+import type { AvailabilityResponse, ProbeResult, SearchResultItem, SeasonTrackData, SeriesConfigEntry, SeriesSourceEntry, TrackServiceOption } from './types';
+
+export interface ReleaseSuggestion { time: string; day?: number }
+export interface ReleaseApiResponse { suggestion?: ReleaseSuggestion | null; seen?: number }
+export interface ProfilesApiResponse { profiles?: string[] }
+export interface ServiceFlagSpec { flag: string }
+export interface SeriesSearchPayload { show: { service: string; service_options: Record<string, unknown> }; query: string }
+export interface SetSeriesHiddenVariables { tvdbId: number; hidden: boolean }
+export interface RemoteLoginInputVariables { itemId: string; loginId: string; response: string }
+export interface TracksApiResponse { services?: TrackServiceOption[]; seasons?: Record<string, SeasonTrackData | undefined> }
+export interface ProbeSeriesTracksVariables { tvdbId: number; seasons: number[]; episodeIds: Record<string, number[]>; service?: string }
 
 export type SeriesAvailabilityParams =
   | { readonly mode: 'cached' }
@@ -124,4 +135,66 @@ export const useSaveSeriesConfigMutation = (runtime: AppRuntime) =>
       onAfterSave?.();
       return saved;
     },
+  });
+
+export const seriesReleaseQueryOptions = (http: HttpClient, tvdbId: number, zone?: string) =>
+  queryOptions<ReleaseApiResponse>({
+    queryKey: seriesQueryKeys.release(tvdbId, zone),
+    queryFn: ({ signal }) => http.request<ReleaseApiResponse>(
+      zone !== undefined ? `/api/series/${String(tvdbId)}/release?zone=${encodeURIComponent(zone)}` : `/api/series/${String(tvdbId)}/release`,
+      { signal },
+    ),
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+
+export const seriesProfilesQueryOptions = (http: HttpClient, service: string) =>
+  queryOptions<ProfilesApiResponse>({
+    queryKey: seriesQueryKeys.profiles(service),
+    queryFn: ({ signal }) => http.request<ProfilesApiResponse>(`/api/profiles/${encodeURIComponent(service)}`, { signal }),
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+
+export const seriesServiceFlagsQueryOptions = (http: HttpClient, service: string) =>
+  queryOptions<ServiceFlagSpec[]>({
+    queryKey: seriesQueryKeys.services(service),
+    queryFn: ({ signal }) => http.request<ServiceFlagSpec[]>(`/api/services/${encodeURIComponent(service)}`, { signal }),
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+
+export const useSeriesSearchMutation = (http: HttpClient) =>
+  useMutation<{ results: SearchResultItem[] }, Error, SeriesSearchPayload>({
+    mutationFn: (body) => http.request<{ results: SearchResultItem[] }>('/api/series/search', { method: 'POST', body }),
+  });
+
+export const useSeriesHiddenMutation = (runtime: AppRuntime) =>
+  useMutation<number[], Error, SetSeriesHiddenVariables>({
+    mutationFn: ({ tvdbId, hidden }) => runtime.http.request<number[]>('/api/hidden', { method: 'POST', body: { tvdbId, hidden } }),
+    onSuccess: (nextHidden) => {
+      runtime.queryClient.setQueryData<StatePayload | undefined>(queryKeys.state, (prev) =>
+        prev?.config ? { ...prev, config: { ...prev.config, hidden_series: nextHidden } } : prev,
+      );
+      runtime.queryClient.setQueryData<UiConfigPayload | undefined>(queryKeys.config, (prev) =>
+        prev ? { ...prev, config: { ...prev.config, hidden_series: nextHidden } } : prev,
+      );
+      void runtime.queryClient.cancelQueries({ queryKey: queryKeys.config, exact: true });
+    },
+  });
+
+export const useSeriesLanguageMutation = (http: HttpClient) =>
+  useMutation<{ language: string }, Error, number>({
+    mutationFn: (tvdbId) => http.request<{ language: string }>(`/api/series/${String(tvdbId)}/language`, { method: 'POST', body: {} }),
+  });
+
+export const useSeriesTracksMutation = (http: HttpClient) =>
+  useMutation<TracksApiResponse, Error, ProbeSeriesTracksVariables>({
+    mutationFn: ({ tvdbId, seasons, episodeIds, service }) =>
+      http.request<TracksApiResponse>(`/api/series/${String(tvdbId)}/tracks`, {
+        method: 'POST', body: { seasons, episodeIds, ...(service ? { service } : {}) },
+      }),
+  });
+
+export const useRemoteLoginInputMutation = (http: HttpClient) =>
+  useMutation<unknown, Error, RemoteLoginInputVariables>({
+    mutationFn: ({ loginId, response }) =>
+      http.request(`/api/remote-logins/${encodeURIComponent(loginId)}/input`, { method: 'POST', body: { response } }),
   });
