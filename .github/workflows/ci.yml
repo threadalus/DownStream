@@ -96,14 +96,20 @@ jobs:
             node: "true"
             ffmpeg: "false"
             suite: web
-            shard: "1/2"
-            extra: "tests/test_unified_route_auth_matrix.py"
+            shard: "1/3"
+            extra: ""
           - name: web-2
             node: "true"
             ffmpeg: "false"
             suite: web
-            shard: "2/2"
-            extra: ""
+            shard: "2/3"
+            extra: "auth"
+          - name: web-3
+            node: "true"
+            ffmpeg: "false"
+            suite: web
+            shard: "3/3"
+            extra: "web-runtime"
           - name: downloader-1
             node: "false"
             ffmpeg: "true"
@@ -122,12 +128,12 @@ jobs:
             suite: downloader
             shard: "3/3"
             extra: "process"
-          - name: services-and-runtime
+          - name: services-and-packaging
             node: "false"
             ffmpeg: "false"
             suite: services
             shard: ""
-            extra: "runtime"
+            extra: "packaging"
     env:
       UV_NO_SYNC: "1"
     steps:
@@ -202,18 +208,24 @@ jobs:
               -m "not live and not slow and not process" -q
           fi
       - name: Route authorization tests
-        if: matrix.extra == 'tests/test_unified_route_auth_matrix.py'
+        if: matrix.extra == 'auth'
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml -q tests/test_unified_route_auth_matrix.py
-      - name: Unified server, secret redaction, and container packaging tests
-        if: matrix.extra == 'runtime'
+      - name: Unified server and backup secret redaction tests
+        if: matrix.extra == 'web-runtime'
         env:
           TZ: Australia/Melbourne
         run: |
           uv run pytest -c pyproject.toml -q \
-            tests/test_unified_in_process_runtime.py tests/test_container_packaging.py \
-            tests/test_backup_secret_redaction.py tests/test_guard_delete_outside.py
+            tests/test_unified_in_process_runtime.py tests/test_backup_secret_redaction.py
+      - name: Container packaging and path guard tests
+        if: matrix.extra == 'packaging'
+        env:
+          TZ: Australia/Melbourne
+        run: |
+          uv run pytest -c pyproject.toml -q \
+            tests/test_container_packaging.py tests/test_guard_delete_outside.py
       - name: Offline process tests
         if: matrix.extra == 'process'
         env:
