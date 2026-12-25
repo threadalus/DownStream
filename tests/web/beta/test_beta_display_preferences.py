@@ -155,14 +155,6 @@ def test_increased_contrast_on_selected_season_warning(downstream, tmp_path, pag
         assert contrast(paint(selected.locator(".trk-dot"))["bg"], paint(selected)["bg"]) >= 3
 
 
-def assert_artwork_badge(badge, *, reduce, more):
-    assert_material(badge, opaque=reduce)
-    assert (badge["width"] >= 1) == more
-    if more:
-        # White artwork gives the light edge its least contrast against the dark translucent fill.
-        assert contrast(badge["outline"], over(badge["bg"], [255, 255, 255, 255])) >= 3
-
-
 def test_navigation_artwork_controls_and_badges(downstream, tmp_path, page: Page):
     page.set_viewport_size({"width": 390, "height": 844})
     server = downstream(both_managed(tmp_path))

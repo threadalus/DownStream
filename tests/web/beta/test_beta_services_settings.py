@@ -7,7 +7,6 @@ import json
 import re
 import threading
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -33,7 +32,6 @@ from beta_harness import (
 from downstream.downloader.core.engine import APIErrorCode, EngineError
 from downstream.web import offsite
 
-MELBOURNE = ZoneInfo("Australia/Melbourne")
 PAIRING = "Approve this device\nOpen: https://www.stan.com.au/activate\nCode: 7KQ2-X9"
 FOLDERS = {
     "Cookies Folder": "/srv/cookies",

@@ -18,7 +18,6 @@ from beta_harness import (
     on_screen,
     tab_key,
     upgradable,
-    with_files,
 )
 
 SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
@@ -324,7 +323,6 @@ def test_text_search_and_status_filters_preserve_hidden_selection(downstream, tm
     server.web.UPGRADE_PAUSE = 0
     server.log_in(page)
     checked(server, page)
-    page.route(re.compile(r"/api/upgrades\?tvdb="), with_files)
     with page.expect_response(re.compile(r"/api/upgrades\?tvdb=900001")):
         page.goto(f"{server.url}/#/series/900001/episodes")
     expect(page.get_by_role("heading", name="Season 1", exact=True)).to_be_visible()

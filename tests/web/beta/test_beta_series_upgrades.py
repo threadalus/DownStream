@@ -21,7 +21,6 @@ from beta_harness import (
     on_screen,
     upgradable,
     wait_until,
-    with_files,
 )
 from downstream.web.sources import listing_id
 
@@ -111,10 +110,7 @@ def test_episodes_download_a_mixed_selection_each_the_right_way(downstream, tmp_
         tmp_path,
         screen,
         "/episodes",
-        before=lambda server: (
-            checked(server, screen),
-            screen.route(re.compile(r"/api/upgrades\?tvdb="), with_files),
-        ),
+        before=lambda server: checked(server, screen),
     )
     asked = []
     screen.on(
@@ -146,7 +142,7 @@ def test_upgrades_alone_are_confirmed_before_their_files_are_replaced(downstream
         tmp_path,
         page,
         "/episodes",
-        before=lambda server: (checked(server, page), page.route(re.compile(r"/api/upgrades\?tvdb="), with_files)),
+        before=lambda server: checked(server, page),
     )
     asked = []
     page.on("request", lambda r: asked.append(r.post_data_json) if r.url.endswith("/api/ui/download") else None)

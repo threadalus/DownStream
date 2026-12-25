@@ -21,7 +21,6 @@ from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import (
     Locator,
     Page,
-    Route,
     expect,
 )
 
@@ -991,21 +990,6 @@ def upgradable(data: Path) -> dict:
 
 def upgrades(server, page: Page) -> dict:
     return page.request.get(f"{server.url}/api/upgrades").json()
-
-
-def with_files(route: Route) -> None:
-    """GET /api/upgrades with each find's file id, which the page sends back with Replace (#535). main's server records it
-    (#533), this branch's may not yet: the fake Sonarr's file of an episode is its id plus 500 (episodes), so the same either way,
-    and never the episode's own id, so a page that sent episode ids for file ids fails."""
-    answer = route.fetch()
-    found = answer.json()
-    route.fulfill(
-        response=answer,
-        json={
-            **found,
-            "items": [{"episodeFileId": i["episodeId"] + 500, **i} for i in found["items"]],
-        },
-    )
 
 
 def checked(server, page: Page) -> dict:
