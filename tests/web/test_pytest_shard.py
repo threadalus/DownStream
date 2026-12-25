@@ -59,3 +59,76 @@ def test_select_shard_indices_is_deterministic_across_calls() -> None:
     first = [pytest_shard.select_shard_indices(items, k, 4) for k in range(1, 5)]  # type: ignore[arg-type]
     second = [pytest_shard.select_shard_indices(items, k, 4) for k in range(1, 5)]  # type: ignore[arg-type]
     assert first == second
+
+
+def test_package_scoped_fixtures_stay_in_same_shard_across_files() -> None:
+    items = [
+        _fake_item("tests/pkg_a/test_one.py::test_1", ("package",)),
+        _fake_item("tests/pkg_a/test_two.py::test_2", ("package",)),
+        _fake_item("tests/pkg_a/test_three.py::test_3", ("package",)),
+        _fake_item("tests/pkg_b/test_one.py::test_4", ("package",)),
+        _fake_item("tests/pkg_b/test_two.py::test_5", ("package",)),
+    ] + [_fake_item(f"tests/other/test_x.py::test_{i}") for i in range(6)]
+
+    shards = [pytest_shard.select_shard_indices(items, k, 3) for k in range(1, 4)]  # type: ignore[arg-type]
+    assert any({0, 1, 2} <= shard for shard in shards)
+    assert any({3, 4} <= shard for shard in shards)
+
+
+def test_pytest_addoption_registers_ci_shard_flag() -> None:
+    recorded: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    class FakeParser:
+        def addoption(self, *args: object, **kwargs: object) -> None:
+            recorded.append((args, kwargs))
+
+    pytest_shard.pytest_addoption(FakeParser())  # type: ignore[arg-type]
+    assert len(recorded) == 1
+    args, kwargs = recorded[0]
+    assert args == ("--ci-shard",)
+    assert kwargs["action"] == "store"
+    assert kwargs["default"] == ""
+
+
+def test_pytest_collection_modifyitems_noop_when_spec_empty() -> None:
+    deselected_calls: list[list[object]] = []
+    config = SimpleNamespace(
+        getoption=lambda name: "" if name == "--ci-shard" else None,
+        hook=SimpleNamespace(pytest_deselected=lambda *, items: deselected_calls.append(list(items))),
+    )
+    original = [_fake_item(f"tests/t.py::test_{i}") for i in range(4)]
+    items = list(original)
+
+    pytest_shard.pytest_collection_modifyitems(config, items)  # type: ignore[arg-type]
+
+    assert items == original
+    assert deselected_calls == []
+
+
+def test_pytest_collection_modifyitems_mutates_items_and_reports_deselected() -> None:
+    original = [_fake_item(f"tests/t.py::test_{i}") for i in range(6)]
+    selected_by_shard: list[list[object]] = []
+
+    for spec in ("1/2", "2/2"):
+        deselected_calls: list[list[object]] = []
+        config = SimpleNamespace(
+            getoption=lambda name, current=spec: current if name == "--ci-shard" else None,
+            hook=SimpleNamespace(pytest_deselected=lambda *, items, sink=deselected_calls: sink.append(list(items))),
+        )
+        items = list(original)
+
+        pytest_shard.pytest_collection_modifyitems(config, items)  # type: ignore[arg-type]
+
+        assert len(deselected_calls) == 1
+        assert len(items) == 3
+        assert len(deselected_calls[0]) == 3
+        assert {item.nodeid for item in items}.isdisjoint({item.nodeid for item in deselected_calls[0]})  # type: ignore[attr-defined]
+        assert {item.nodeid for item in items} | {item.nodeid for item in deselected_calls[0]} == {  # type: ignore[attr-defined]
+            item.nodeid
+            for item in original  # type: ignore[attr-defined]
+        }
+        selected_by_shard.append(items)
+
+    assert {item.nodeid for item in selected_by_shard[0]}.isdisjoint(  # type: ignore[attr-defined]
+        {item.nodeid for item in selected_by_shard[1]}  # type: ignore[attr-defined]
+    )

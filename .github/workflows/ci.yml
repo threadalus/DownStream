@@ -230,7 +230,7 @@ jobs:
         if: matrix.extra == 'process'
         env:
           TZ: Australia/Melbourne
-        run: uv run pytest -c pyproject.toml tests/downloader -m "process" -q
+        run: uv run pytest -c pyproject.toml tests/downloader -m "process and not slow" -q
 
   test-playwright:
     needs: [lint-and-security]

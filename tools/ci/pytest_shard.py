@@ -1,10 +1,12 @@
 """Deterministic pytest item sharding plugin for CI (`-p tools.ci.pytest_shard --ci-shard=K/N`).
 
-Keeps tests that share a module- or class-scoped fixture together in the same shard so fixture setup is not duplicated
-across runners, and balances the remaining tests evenly across all shards in deterministic collection order.
+Keeps tests that share a package-, module-, or class-scoped fixture together in the same shard so fixture setup is not
+duplicated across runners, and balances the remaining tests evenly across all shards in deterministic collection order.
 """
 
 from __future__ import annotations
+
+from pathlib import PurePosixPath
 
 import pytest
 
@@ -24,12 +26,14 @@ def parse_shard_spec(spec: str) -> tuple[int, int]:
 
 
 def _group_key(item: pytest.Item) -> tuple[str, str]:
-    """Group items sharing module- or class-scoped fixtures; split independent items individually."""
+    """Group items sharing package-, module-, or class-scoped fixtures; split independent items individually."""
     fixtureinfo = getattr(item, "_fixtureinfo", None)
     name2defs = getattr(fixtureinfo, "name2fixturedefs", None) or {}
     scopes = {fdef.scope for defs in name2defs.values() for fdef in defs}
     file_part = item.nodeid.split("::", 1)[0]
-    if "module" in scopes or "package" in scopes:
+    if "package" in scopes:
+        return ("package", PurePosixPath(file_part).parent.as_posix())
+    if "module" in scopes:
         return ("module", file_part)
     if "class" in scopes:
         parts = item.nodeid.split("::")
