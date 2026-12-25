@@ -223,6 +223,8 @@ def test_the_release_starts_when_ci_finishes_instead_of_waiting_for_it():
             "workflow_run.head_repository.full_name == github.repository",
         ):
             assert clause in job["if"]
+    assert "workflow_run.head_branch == 'main'" in workflow["jobs"]["tag"]["if"]
+    assert "startsWith(github.event.workflow_run.head_branch, 'v')" in workflow["jobs"]["publish"]["if"]
 
 
 @pytest.mark.parametrize(
