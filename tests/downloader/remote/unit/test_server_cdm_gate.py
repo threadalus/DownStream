@@ -34,14 +34,10 @@ def serve_users(monkeypatch):
     monkeypatch.setattr(config, "serve", {"users": USERS}, raising=False)
 
 
-def policy_for(key):
-    return KeyPolicy.of(key)
-
-
 def test_download_gate_uses_job_service(serve_users):
-    job_admission.enforce_download_gates({"service": "EXAMPLE1"}, policy_for("tier2key"))
+    job_admission.enforce_download_gates({"service": "EXAMPLE1"}, KeyPolicy.of("tier2key"))
     with pytest.raises(APIError):
-        job_admission.enforce_download_gates({"service": "EXAMPLE2"}, policy_for("tier2key"))
+        job_admission.enforce_download_gates({"service": "EXAMPLE2"}, KeyPolicy.of("tier2key"))
 
 
 @pytest.mark.parametrize(("service", "allowed"), [("EXAMPLE1", True), ("EXAMPLE2", False)])
@@ -66,11 +62,11 @@ async def test_retry_gate_uses_job_service(serve_users, monkeypatch, service, al
     monkeypatch.setattr(Services, "load", lambda tag: SimpleNamespace())
 
     if allowed:
-        started = await EmbeddedEngine().jobs.retry("job1", policy=policy_for("tier2key"))
+        started = await EmbeddedEngine().jobs.retry("job1", policy=KeyPolicy.of("tier2key"))
         assert started.job_id == "new"
     else:
         with pytest.raises(APIError) as ei:
-            await EmbeddedEngine().jobs.retry("job1", policy=policy_for("tier2key"))
+            await EmbeddedEngine().jobs.retry("job1", policy=KeyPolicy.of("tier2key"))
         assert ei.value.error_code == APIErrorCode.FORBIDDEN
 
 
@@ -78,8 +74,8 @@ async def test_retry_gate_uses_job_service(serve_users, monkeypatch, service, al
 def test_download_gate_follows_entitlement(serve_users, key, allowed):
     # A download job licenses with the server CDM, so submission obeys the same gate.
     if allowed:
-        job_admission.enforce_download_gates({}, policy_for(key))
+        job_admission.enforce_download_gates({}, KeyPolicy.of(key))
     else:
         with pytest.raises(APIError) as ei:
-            job_admission.enforce_download_gates({}, policy_for(key))
+            job_admission.enforce_download_gates({}, KeyPolicy.of(key))
         assert ei.value.error_code == APIErrorCode.FORBIDDEN

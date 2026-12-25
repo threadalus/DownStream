@@ -1,6 +1,5 @@
 """A per-key height cap on the server CDM hands licensing above it to the client's own device."""
 
-import atexit
 import json
 import logging
 from datetime import datetime
@@ -16,7 +15,6 @@ from tests.downloader.core.key_resolver import key_table, resolver
 from tests.downloader.remote.key_source import CAPPED, PR_DEVICE, MemoryKeySource, one_title, remote_session
 from tests.downloader.remote.sessions import launch_session, session_entry
 from downstream.downloader.commands.dl import dl
-from downstream.downloader.core import remote_channel, remote_lifetime
 from downstream.downloader.core.api import (
     auth_policy,
     job_admission,
@@ -51,10 +49,6 @@ USERS = {
 def serve_users(monkeypatch):
     monkeypatch.setattr(config, "cdm", {}, raising=False)
     monkeypatch.setattr(config, "serve", {"users": USERS}, raising=False)
-
-
-def policy_for(key):
-    return KeyPolicy.of(key)
 
 
 def video(height, width=None):
@@ -178,10 +172,10 @@ def test_a_vault_miss_raises_the_refusal_before_the_device_loads(widevine_env, m
 def test_download_jobs_stay_inside_the_cap(quality, allowed):
     params = {"service": "EXAMPLE1", "quality": quality}
     if allowed:
-        job_admission.enforce_download_gates(params, policy_for("flat"))
+        job_admission.enforce_download_gates(params, KeyPolicy.of("flat"))
     else:
         with pytest.raises(APIError) as ei:
-            job_admission.enforce_download_gates(params, policy_for("flat"))
+            job_admission.enforce_download_gates(params, KeyPolicy.of("flat"))
         assert ei.value.error_code is APIErrorCode.SERVER_CDM_CAPPED
 
 
@@ -251,7 +245,7 @@ def test_the_download_gate_reads_the_serve_dl_defaults(monkeypatch):
     monkeypatch.setattr(Services, "load", lambda service: SimpleNamespace())
 
     def admit(**body):
-        return job_admission.job_spec({"service": "EXAMPLE1", "title_id": "t1", **body}, None, policy_for("flat"))
+        return job_admission.job_spec({"service": "EXAMPLE1", "title_id": "t1", **body}, None, KeyPolicy.of("flat"))
 
     with pytest.raises(APIError) as ei:
         admit()
@@ -282,30 +276,9 @@ def test_a_service_click_default_stays_out_of_the_download_gate(monkeypatch):
             return SimpleNamespace(job_id="j", status=SimpleNamespace(value="queued"), created_time=datetime.now())
 
     monkeypatch.setattr(dm, "get_download_manager", Manager)
-    asyncio.run(EmbeddedEngine().jobs.start("EXAMPLE1", "t1", options={"quality": [1080]}, policy=policy_for("flat")))
+    asyncio.run(EmbeddedEngine().jobs.start("EXAMPLE1", "t1", options={"quality": [1080]}, policy=KeyPolicy.of("flat")))
     assert jobs[0]["service_params"] == {}
     assert not jobs[0].get("best_available")
-
-
-@pytest.fixture
-def playready_env(monkeypatch):
-    class _FakePlayReady:
-        def __init__(self, **kwargs):
-            self.kids = []
-
-        @classmethod
-        def from_pssh_b64(cls, pssh_b64, kid=None):
-            return cls()
-
-    monkeypatch.setattr(drm_mod, "PlayReady", _FakePlayReady)
-    monkeypatch.setattr(session_licensing, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
-    monkeypatch.setattr(server_keys, "ensure_track_drm", lambda track, session=None, init_data=None, **_: None)
-    monkeypatch.setattr(server_keys, "resolve_device_name", lambda *a, **k: "dev")
-
-    def no_device(*a, **k):
-        raise AssertionError("a refused track must not load the server's device")
-
-    monkeypatch.setattr("downstream.downloader.core.cdm.load_cdm", no_device)
 
 
 KID = UUID("161219ec3df64e0eadbb3827c0ccc46d")
@@ -570,17 +543,6 @@ def test_a_cdm_entry_that_did_not_load_the_device_warns_and_does_not_decline(loc
 )
 def test_which_cdm_entries_name_a_device_with_no_quality(entry, profile, names):
     assert cdm_entry_names_device(entry, profile) is names
-
-
-def created(answer, monkeypatch):
-    """Run ``authenticate()`` to its end for a device the service's cdm entry loaded."""
-    svc, _ = sent_create(None, cdm_entry=True, cdm_map={"EXAMPLE1": "my_device"})
-    svc._server_cdm_request = None
-    svc.client = SimpleNamespace(post=lambda path, data: {"session_id": data["session_id"], **answer})
-    monkeypatch.setattr(remote_channel, "open_channel", lambda service: SimpleNamespace())
-    monkeypatch.setattr(remote_lifetime, "atexit", SimpleNamespace(register=id, unregister=atexit.unregister))
-    svc.authenticate()
-    return svc
 
 
 @pytest.mark.parametrize(

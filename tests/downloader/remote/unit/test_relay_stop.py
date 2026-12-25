@@ -1,25 +1,17 @@
-"""The stop of a serve that relays: it ends the remote logins and the idle pooled sessions on the upstream server.
-
-A stop is a signal to a real ``serve`` process whose upstream is a server in this process.
-"""
+"""How stopping a relay affects pending logins and upstream sessions."""
 
 from __future__ import annotations
 
 import asyncio
-import json
-import signal
-from collections.abc import Callable
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import requests
 from aiohttp import web
 
-from tests.downloader.remote.process import BOUND, lasting_sessions, posix, run, settings, wait_line  # noqa: F401
-from tests.downloader.remote.unit.test_remote_loopback import KEY, StubService, count, forget, make_client, server  # noqa: F401
-from tests.downloader.remote.unit.test_session_lifetime import DEADLINE, error_code, in_thread, logins, sessions  # noqa: F401
+from tests.downloader.remote.process import lasting_sessions as lasting_sessions
+from tests.downloader.remote.unit.test_remote_loopback import KEY, StubService, make_client, server  # noqa: F401
+from tests.downloader.remote.unit.test_session_lifetime import logins, sessions  # noqa: F401
 from downstream.downloader.core.api import auth_policy, relay_pool
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.relay_pool import (
@@ -35,90 +27,6 @@ from downstream.downloader.core.remote_protocol import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.process]
-
-RELAY = """
-import asyncio, json, sys
-from pathlib import Path
-from aiohttp import web
-from downstream.downloader.core.config import config
-config.__init__(**json.loads(sys.argv[1]))
-from downstream.downloader.commands.serve import serve
-from downstream.downloader.core import remote_channel, remote_service, services
-from downstream.downloader.core.api import relay_pool, routes, session_store
-relay_pool.LOGIN_WAIT = float(sys.argv[2])
-session_store.LOGIN_WAIT = float(sys.argv[2])
-remote_channel.AUTH_POLL_INTERVAL = 0.05
-services.load_all = lambda: None
-remote_service.remote_service_list = lambda name: [{"tag": "EXAMPLE", "aliases": [], "cli_params": []}]
-start, shutdown = web.TCPSite.start, web.Application.shutdown
-
-async def started(site):
-    await start(site)
-    print("port", site._server.sockets[0].getsockname()[1], flush=True)
-
-async def shut_down(app):
-    await shutdown(app)
-    print("the shutdown hooks ended", flush=True)
-
-async def hold(app):
-    while not Path(sys.argv[3]).exists():
-        await asyncio.sleep(0.01)
-
-if sys.argv[3:]:
-    routes.shutdown_download_manager = hold
-reopens = relay_pool.end_reopening
-
-def end_reopening(stop):
-    reopens(stop)
-    print("the reopens ended", flush=True)
-
-relay_pool.end_reopening = end_reopening
-web.TCPSite.start = started
-web.Application.shutdown = shut_down
-serve(args=["-q", "-h", "127.0.0.1", "-p", "0", "--api-only"])
-"""
-
-
-class Relay:
-    """A ``serve`` process that relays to the upstream server of the test."""
-
-    def __init__(self, run: Callable[..., Any], url: str, path: Path, *hold: str, wait: float = 5) -> None:  # noqa: F811
-        data = {**settings(url.replace("127.0.0.1", "localhost"), path), "serve": {"api_secret": KEY}}
-        self.process = run("-c", RELAY, json.dumps(data), str(wait), *hold)
-        self.url = f"http://127.0.0.1:{wait_line(self.process, 'port ').split()[1]}"
-
-    def list(self, route: str = "list-titles", title: str = "example-1") -> Callable[[], requests.Response]:
-        """Send a list call; the returned function waits for its answer."""
-        body = {"service": "EXAMPLE", "title_id": title, "remote": "test", "no_proxy": True}
-        url, headers = f"{self.url}/api/{route}", {"X-Secret-Key": KEY}
-        return in_thread(lambda: requests.post(url, json=body, headers=headers, timeout=DEADLINE))
-
-    def asks(self) -> bool:
-        reply = requests.get(self.url + "/api/remote/logins", headers={"X-Secret-Key": KEY}, timeout=DEADLINE)
-        return any(login["prompt"] for login in reply.json()["logins"])
-
-    def stop(self) -> None:
-        self.process.send_signal(signal.SIGTERM)
-
-    def ended_well(self) -> None:
-        """The process ends in time, and its upstream server has no remote session left."""
-        output, _ = self.process.communicate(timeout=BOUND)
-        assert self.process.returncode == 0, output
-        assert "Traceback" not in output
-        assert sessions() == []
-
-
-@pytest.fixture
-def relay(run: Callable[..., Any], server: SimpleNamespace, tmp_path: Path) -> Relay:  # noqa: F811
-    return Relay(run, server.url, tmp_path / "relay")
-
-
-def ask(stub: StubService) -> None:
-    stub._input_bridge.request_input("Enter the EXAMPLE code")
-
-
-def nothing(stub: StubService) -> None:
-    pass
 
 
 def relay_app() -> web.Application:

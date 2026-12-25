@@ -22,7 +22,6 @@ CLIENT_METHODS = {
     "ws_connect": "GET",
 }
 SERVED = {(method, path): handler for method, path, handler, _ in routes.ROUTES}
-ROOT = Path(__file__).parents[3]
 
 
 @functools.cache

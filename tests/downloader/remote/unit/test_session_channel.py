@@ -112,6 +112,14 @@ async def test_a_socket_that_cannot_send_is_closed_and_detached() -> None:
     assert not entry.channel.attached
 
 
+async def sent(socket: FakeSocket, message: dict[str, Any]) -> None:
+    for _ in range(200):
+        if message in socket.sent:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"not sent: {message}")
+
+
 async def test_the_channel_carries_the_device_approval_and_its_end() -> None:
     entry = entry_with_logs(0)
     bridge = entry.input_bridge
@@ -121,19 +129,12 @@ async def test_the_channel_carries_the_device_approval_and_its_end() -> None:
     serving = asyncio.create_task(entry.channel.serve(socket, entry, 0, False))  # type: ignore[arg-type]
     shown = {"message": "Approve this device", "code": "AB", "qr": "https://tv.example/pair"}
 
-    async def sent(message: dict[str, Any]) -> None:
-        for _ in range(200):
-            if message in socket.sent:
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError(f"not sent: {message}")
-
-    await sent({"type": "approval", "approval": shown})
+    await sent(socket, {"type": "approval", "approval": shown})
     status = {"type": "status", "status": "authenticating"}
-    await sent(status)
+    await sent(socket, status)
     assert socket.sent.index({"type": "approval", "approval": shown}) < socket.sent.index(status)
     bridge.set_approval(None)
-    await sent({"type": "approval", "approval": None})
+    await sent(socket, {"type": "approval", "approval": None})
     await socket.close()
     await serving
 
@@ -208,18 +209,11 @@ async def test_the_channel_carries_the_login_lifecycle_state() -> None:
     serving = asyncio.create_task(entry.channel.serve(socket, entry, 0, False))  # type: ignore[arg-type]
     waiting = {"type": "authentication", "authentication": {"state": "waiting", "method": "pairing"}}
 
-    async def sent(message: dict[str, Any]) -> None:
-        for _ in range(200):
-            if message in socket.sent:
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError(f"not sent: {message}")
-
-    await sent(waiting)
+    await sent(socket, waiting)
     status = {"type": "status", "status": "authenticating"}
-    await sent(status)
+    await sent(socket, status)
     assert socket.sent.index(waiting) < socket.sent.index(status)
     bridge.login_status = AuthStatus.AUTHENTICATED
-    await sent({"type": "authentication", "authentication": {"state": "authenticated", "method": "pairing"}})
+    await sent(socket, {"type": "authentication", "authentication": {"state": "authenticated", "method": "pairing"}})
     await socket.close()
     await serving

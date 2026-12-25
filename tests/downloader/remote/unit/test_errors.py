@@ -152,7 +152,6 @@ def rnet_error(response: bytes) -> Exception:
 
 SHORT_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{"
 SHORT_CHUNK_SIZE_LINE = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1"
-BAD_DEFLATE = b"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: 4\r\n\r\nZZZZ"
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["bare", "after-retries"])

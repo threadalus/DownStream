@@ -38,10 +38,6 @@ def serve_users(monkeypatch):
     monkeypatch.setattr(config, "serve", {"users": USERS}, raising=False)
 
 
-def policy_for(key):
-    return KeyPolicy.of(key)
-
-
 def patch_server_region(monkeypatch, region):
     monkeypatch.setattr(ip_info, "get_ip_info", lambda session=None, cached=False: region and {"country": region})
 
@@ -57,7 +53,7 @@ def patch_server_region(monkeypatch, region):
 )
 def test_the_proxy_grant_comes_from_the_key_policy(key, grant):
     """Only a real yaml true grants server_proxy; a key with no entry is admin and may send a local proxy URI."""
-    assert auth_policy.proxy_grant(policy_for(key)) == grant
+    assert auth_policy.proxy_grant(KeyPolicy.of(key)) == grant
 
 
 def test_a_list_launch_threads_the_policy(monkeypatch):
@@ -80,7 +76,7 @@ def test_a_list_launch_threads_the_policy(monkeypatch):
     monkeypatch.setattr("downstream.downloader.core.login.get_cookie_jar", lambda service, profile: None)
     monkeypatch.setattr("downstream.downloader.core.login.get_credentials", lambda service, profile: None)
 
-    pol = policy_for("plainkey")
+    pol = KeyPolicy.of("plainkey")
     service_launch.launch_served(service_launch.LIST, {}, "EXAMPLE", "some-title", None, pol)
     assert seen["policy"] is pol
     assert seen["authenticated"]
@@ -99,7 +95,7 @@ def test_search_reports_failed_proxy_check_as_invalid_proxy(monkeypatch):
     monkeypatch.setattr("downstream.downloader.core.login.get_credentials", lambda service, profile: None)
 
     with pytest.raises(APIError) as exc_info:
-        service_launch.run_service_search({}, "EXAMPLE", "query", policy_for("plainkey"))
+        service_launch.run_service_search({}, "EXAMPLE", "query", KeyPolicy.of("plainkey"))
     assert exc_info.value.error_code == APIErrorCode.INVALID_PROXY
     assert exc_info.value.retryable is False
 
@@ -114,29 +110,31 @@ class TestDownloadGates:
 
     def test_country_code_rejected_when_denied(self, monkeypatch):
         with pytest.raises(APIError) as exc_info:
-            job_admission.enforce_download_gates({"service": "EXAMPLE", "proxy": "us"}, policy_for("plainkey"))
+            job_admission.enforce_download_gates({"service": "EXAMPLE", "proxy": "us"}, KeyPolicy.of("plainkey"))
         assert exc_info.value.error_code == APIErrorCode.INVALID_PROXY
 
     def test_no_proxy_param_passes_when_denied(self):
-        job_admission.enforce_download_gates({"service": "EXAMPLE"}, policy_for("plainkey"))
+        job_admission.enforce_download_gates({"service": "EXAMPLE"}, KeyPolicy.of("plainkey"))
 
     def test_country_code_passes_when_opted_in(self, monkeypatch):
         # The gate must not even try to resolve for an opted-in key: dl resolves at run time,
         # exactly as before the gate existed.
         monkeypatch.setattr(api_proxy, "initialize_proxy_providers", lambda **_: pytest.fail("providers loaded"))
-        job_admission.enforce_download_gates({"service": "EXAMPLE", "proxy": "us"}, policy_for("proxykey"))
+        job_admission.enforce_download_gates({"service": "EXAMPLE", "proxy": "us"}, KeyPolicy.of("proxykey"))
 
     def test_region_mismatch_rejected_at_submit(self, monkeypatch):
         """A queued job reaches the same region verdict, at submission."""
         patch_server_region(monkeypatch, "IN")
         with pytest.raises(APIError) as exc_info:
-            job_admission.enforce_download_gates({"service": "EXAMPLE", "client_region": "gb"}, policy_for("plainkey"))
+            job_admission.enforce_download_gates(
+                {"service": "EXAMPLE", "client_region": "gb"}, KeyPolicy.of("plainkey")
+            )
         assert exc_info.value.error_code == APIErrorCode.INVALID_PROXY
 
     def test_download_proxy_on_local_network_refused(self):
         with pytest.raises(APIError) as exc_info:
             job_admission.enforce_download_gates(
-                {"service": "EXAMPLE", "proxy_download": "http://127.0.0.1:9"}, policy_for("plainkey")
+                {"service": "EXAMPLE", "proxy_download": "http://127.0.0.1:9"}, KeyPolicy.of("plainkey")
             )
         assert exc_info.value.error_code == APIErrorCode.INVALID_PROXY
 
@@ -180,17 +178,19 @@ class TestDownloadEnforcement:
         return run
 
     def test_client_sent_stamp_is_overwritten(self, created_params):
-        created = created_params({"service": "EXAMPLE", "title_id": "t1", "server_proxy": True}, policy_for("plainkey"))
+        created = created_params(
+            {"service": "EXAMPLE", "title_id": "t1", "server_proxy": True}, KeyPolicy.of("plainkey")
+        )
         assert created["server_proxy"] is False
 
     def test_opted_in_key_is_stamped_true(self, created_params):
-        created = created_params({"service": "EXAMPLE", "title_id": "t1"}, policy_for("proxykey"))
+        created = created_params({"service": "EXAMPLE", "title_id": "t1"}, KeyPolicy.of("proxykey"))
         assert created["server_proxy"] is True
 
     @pytest.mark.parametrize(("key", "stamp"), [("plainkey", False), ("proxykey", True), ("adminkey", True)])
     def test_the_local_proxy_stamp_records_the_key_at_submit(self, created_params, key, stamp):
         """A key removed by a reload before the job starts reads as admin then, so the stamp keeps the submit view."""
-        created = created_params({"service": "EXAMPLE", "title_id": "t1", "local_proxy": True}, policy_for(key))
+        created = created_params({"service": "EXAMPLE", "title_id": "t1", "local_proxy": True}, KeyPolicy.of(key))
         assert created["local_proxy"] is stamp
 
     @pytest.mark.parametrize(("params", "expected"), [({}, []), ({"server_proxy": True}, ["server"])])
