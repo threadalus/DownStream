@@ -7,7 +7,7 @@ GitHub Actions runs every test and publishes every image from [`.github/workflow
 | Job | Pull request | `main` | `v*` tag |
 | --- | --- | --- | --- |
 | `lint-and-security` | Yes, with the browser tests for the screens it changes | Yes, with the route and backup secret tests | Yes, with the route and backup secret tests |
-| `test-unit` | Yes | No | Yes |
+| `test-unit` (7 parallel shards) | Yes | No | Yes |
 | `test-playwright` (every browser test) | No | No | Yes |
 | `docker-build-and-smoke` | When the image changes | No | No |
 | `docker-publish` | No | Publishes `sha-<commit>`, and `latest` unless it is already at a newer commit | Publishes the version and `sha-<commit>` |
