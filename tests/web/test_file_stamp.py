@@ -67,13 +67,13 @@ def test_page_html_detects_same_tick_same_size_atomic_rewrite(tmp_path, monkeypa
     write_atomic(dist / "manifest.json", '{"index.html": {"file": "assets/index-112.js", "isEntry": true}}')
     monkeypatch.setattr(web, "HERE", tmp_path)
     monkeypatch.setattr(web, "page_cache", ((), {}, ""))
-    first = web.page_html()
+    first = web._load_dist_bundle()[1]
 
     first_ns = (dist / "index.html").stat().st_mtime_ns
     write_atomic(dist / "index.html", '<script type="module" src="/assets/index-113.js"></script>')
     os.utime(dist / "index.html", ns=(first_ns, first_ns))
 
-    assert web.page_html() != first
+    assert web._load_dist_bundle()[1] != first
 
 
 def raw_mtime_uses(rel: str, source: str) -> list[str]:

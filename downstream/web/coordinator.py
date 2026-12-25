@@ -410,6 +410,7 @@ class JobCoordinator:
         self._push_lock = threading.Lock()
         self._push: Push | None = None
         # Browser sign-in state: sessions revoked before their end (logged_out.json) and wrong passwords per address.
+        # Concurrent logouts read and replace the whole list. Serialize them so neither update is lost.
         self.logged_out_lock = threading.Lock()
         self.failed_logins: dict[str, list[float]] = {}
 

@@ -49,7 +49,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 
 ### Frontend build and asset serving
 
-`downstream/web/web.py::require_frontend_dist` fails fast when the frontend build is missing. `downstream/web/web.py::FrontendBuildMissingError` is that failure. `downstream/web/web.py::page_html` renders the cached page shell. `downstream/web/web.py::index` serves the page at the root route. `downstream/web/web.py::static_file` serves files from the static tree named by `downstream/web/web.py::STATIC`. `downstream/web/web.py::dist_asset` serves built frontend assets. `downstream/web/web.py::page_cache` holds the cached page data those handlers share.
+`downstream/web/web.py::require_frontend_dist` fails fast when the frontend build is missing. `downstream/web/web.py::FrontendBuildMissingError` is that failure. `downstream/web/web.py::_load_dist_bundle` renders the cached page shell. `downstream/web/web.py::index` serves the page at the root route. `downstream/web/web.py::static_file` serves files from the static tree named by `downstream/web/web.py::STATIC`. `downstream/web/web.py::dist_asset` serves built frontend assets. `downstream/web/web.py::page_cache` holds the cached page data those handlers share.
 
 ### Live updates over SSE
 
