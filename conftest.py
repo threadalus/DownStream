@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from downstream.migration import LEGACY_ENV_ALIASES
+from tools.ci import suite_lock
 
 _MISSING = object()
 _LIST_REGISTRIES = ("SERVICES", "SHADOWED", "LOAD_ERRORS", "DIRTY_REPOS")
@@ -43,6 +44,16 @@ def _isolate_downstream_services() -> None:
 # Run at import time so subdir conftests cannot trigger service_repo refreshes on user clones
 # before pytest invokes pytest_configure.
 _isolate_downstream_services()
+
+
+@pytest.hookimpl(tryfirst=True)  # before xdist counts workers, so a queued run counts the memory free after waiting
+def pytest_cmdline_main(config: pytest.Config) -> None:
+    suite_lock.lock_suite(config)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
+    return suite_lock.worker_count()  # tests/web/beta sizes its browsers itself
 
 
 def pytest_configure(config: pytest.Config) -> None:

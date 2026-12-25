@@ -41,6 +41,10 @@ uv run pytest -c pyproject.toml -n auto --dist loadfile tests/web --ignore=tests
 pnpm --dir frontend run check
 ```
 
+On your machine, one full suite runs at a time across every worktree, and a second one waits its turn.
+Test files you name run straight away. `-n auto` also starts fewer workers when memory is short.
+`DOWNSTREAM_SUITE_LOCK=off` skips the queue.
+
 GitHub Actions runs the rest on your pull request. [docs/ci-checks.md](docs/ci-checks.md) lists every check.
 
 ## Open the pull request
