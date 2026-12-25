@@ -33,25 +33,47 @@ def test_dv_profile_is_case_insensitive() -> None:
 
 
 def test_a_dv_stream_becomes_a_dv_track() -> None:
-    """End to end through the track builder's range selection."""
-    from langcodes import Language
+    """End to end through NF._tracks_from_manifest's range selection."""
+    from types import SimpleNamespace
+    from uuid import UUID
 
-    from downstream.services.NF import _video_codec
+    from langcodes import Language
+    from pywidevine.pssh import PSSH
+
+    from downstream.services.NF import NF
 
     profile = "hevc-dv5-main10-L40-dash-cenc-prk-do"
+    kid = UUID("11111111-1111-1111-1111-111111111111")
+    pssh = PSSH.new(system_id=UUID("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"), key_ids=[kid]).dumps()
+    manifest = {
+        "links": {"license": {"href": "https://netflix.test/license"}},
+        "video_tracks": [
+            {
+                "drmHeader": {"bytes": pssh},
+                "streams": [
+                    {
+                        "downloadable_id": "v-dv",
+                        "content_profile": profile,
+                        "urls": [{"url": "https://cdn.test/dv.mp4"}],
+                        "bitrate": 3672,
+                        "res_w": 1920,
+                        "res_h": 1080,
+                        "drmHeaderId": kid.hex,
+                    }
+                ],
+            }
+        ],
+        "audio_tracks": [],
+        "timedtexttracks": [],
+    }
 
-    track = Video(
-        id_="v-dv",
-        url="https://cdn.test/dv.mp4",
-        codec=_video_codec(profile),
-        range_=_video_range(profile),
-        bitrate=3672000,
-        width=1920,
-        height=1080,
-        language=Language.get("en"),
-        edition=profile,
-    )
+    service = object.__new__(NF)
+    service.ctx = SimpleNamespace(obj=SimpleNamespace(cdm=SimpleNamespace(security_level=1)))
+    service.session = None
 
+    tracks = service._tracks_from_manifest(manifest, Language.get("en"))
+    assert len(tracks.videos) == 1
+    track = tracks.videos[0]
     assert track.range == Video.Range.DV
     assert track.codec == Video.Codec.HEVC
     assert track.height == 1080

@@ -20,7 +20,10 @@ INLINE_STYLE_ATTR_RE = re.compile(
 )
 IMPORTMAP_RE = re.compile(r'<script[^>]*type=["\']importmap["\']', re.IGNORECASE)
 INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
-EXTERNAL_LINK_RE = re.compile(r'<a\b[^>]*\btarget="_blank"[^>]*>', re.DOTALL)
+EXTERNAL_LINK_RE = re.compile(
+    r'<a\b(?:[^<>={}]|=(?!>)|=>|\{[^}]*\})*\btarget="_blank"(?:[^<>={}]|=(?!>)|=>|\{[^}]*\})*>',
+    re.DOTALL,
+)
 
 
 def _frontend_script_files() -> list[Path]:
@@ -188,3 +191,8 @@ def test_known_dynamic_sinks_are_escaped_and_external_links_guard_scheme():
                 rf"\bconst\s+{re.escape(var_name)}\s*=\s*(?:safeExternalUrl|sonarrPageUrl)\(",
                 preceding,
             ), f"External link href={{{var_name}}} in {rel} must come from safeExternalUrl() or sonarrPageUrl()"
+
+    # Guard self-check: arrow-function props before target="_blank" must still match.
+    arrow_link = '<a onClick={() => go()} href={evil} target="_blank" rel="noreferrer">'
+    matched = EXTERNAL_LINK_RE.search(arrow_link)
+    assert matched is not None and "href={evil}" in matched.group(0)

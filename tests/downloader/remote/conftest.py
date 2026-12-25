@@ -144,7 +144,7 @@ def server_url(request: pytest.FixtureRequest):
     cmd = [
         "uv",
         "run",
-        "downstream",
+        "downstream-dl",
         "serve",
         "--host",
         "127.0.0.1",
@@ -157,7 +157,7 @@ def server_url(request: pytest.FixtureRequest):
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        cwd=Path(__file__).resolve().parents[2],
+        cwd=Path(__file__).resolve().parents[3],
     )
     url = f"http://127.0.0.1:{port}"
     try:

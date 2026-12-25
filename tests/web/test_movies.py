@@ -2216,15 +2216,23 @@ def test_uncached_picked_title_rejects_different_film_from_the_same_year(env):
 
 def test_movie_generate_dv_false_override_beats_downloader_yaml_default(env):
     sync, movies, _, fake, _ = env
-    fake.system.engine_config = EngineConfig(dl={"generate_dv": True}, cdm={"default": "local_wvd"})
+    fake.system.config_data = EngineConfig(dl={"generate_dv": True}, cdm={"default": "local_wvd"})
     hybrid = {"name": "Hybrid", "steps": [{"codec": "", "range": "HYBRID", "min": 2160, "max": 0}]}
+    set_config(
+        sync,
+        quality_ladders=[hybrid],
+        settings={"quality_ladder": "Hybrid"},
+        movies={603: {"options": {}}},
+    )
+    on_services(fake, {"AA": [video(2160, "HDR10P", 20000)]})
+    assert movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0].ladder_fit is True
+
     set_config(
         sync,
         quality_ladders=[hybrid],
         settings={"quality_ladder": "Hybrid"},
         movies={603: {"options": {"--generate-dv": False}}},
     )
-    on_services(fake, {"AA": [video(2160, "HDR10P", 20000)]})
     report = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX)
     assert report.matches[0].ladder_fit is False
     assert report.matches[0].track_error == "Outside quality ladder Hybrid"
@@ -2480,15 +2488,23 @@ def test_unreachable_worker_only_service_stays_in_searched_and_reports_failure(e
 
 def test_string_false_generate_dv_override_matches_between_search_and_download(env):
     sync, movies, downloads, fake, _ = env
-    fake.system.engine_config = EngineConfig(dl={"generate_dv": True}, cdm={"default": "local_wvd"})
+    fake.system.config_data = EngineConfig(dl={"generate_dv": True}, cdm={"default": "local_wvd"})
     hybrid = {"name": "Hybrid", "steps": [{"codec": "", "range": "HYBRID", "min": 2160, "max": 0}]}
+    set_config(
+        sync,
+        quality_ladders=[hybrid],
+        settings={"quality_ladder": "Hybrid"},
+        movies={603: {"options": {}}},
+    )
+    on_services(fake, {"AA": [video(2160, "HDR10P", 20000)]})
+    assert movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0].ladder_fit is True
+
     set_config(
         sync,
         quality_ladders=[hybrid],
         settings={"quality_ladder": "Hybrid"},
         movies={603: {"options": {"--generate-dv": "false"}}},
     )
-    on_services(fake, {"AA": [video(2160, "HDR10P", 20000)]})
     report = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX)
     assert report.matches[0].ladder_fit is False
     with pytest.raises(ValueError, match="None of the quality ladder"):

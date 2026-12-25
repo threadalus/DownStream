@@ -231,10 +231,13 @@ async def test_thin_root_and_exhaustive_route_resolution_no_shadowing(tmp_path: 
         req = make_mocked_request(method, path, app=app)
         match_info = await app.router.resolve(req)
         assert not isinstance(match_info, MatchInfoError), f"{method} {path} did not resolve"
-        if match_info.route and match_info.route.resource in app["_route_families"]:
-            assert app["_route_families"][match_info.route.resource] == expected_family, (
-                f"{method} {path} routed to wrong family"
-            )
+        assert match_info.route is not None, f"{method} {path} resolved without a route"
+        assert match_info.route.resource in app["_route_families"], (
+            f"{method} {path} resolved to a resource missing from _route_families"
+        )
+        assert app["_route_families"][match_info.route.resource] == expected_family, (
+            f"{method} {path} routed to wrong family"
+        )
 
     # Widevine /{device}/open must never capture /assets/open (even on POST where /assets/{asset} is GET-only).
     post_assets_open = await app.router.resolve(make_mocked_request("POST", "/assets/open", app=app))
