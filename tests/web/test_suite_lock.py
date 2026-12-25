@@ -71,6 +71,8 @@ def test_the_root_conftest_wires_the_lock_and_the_worker_count(request, monkeypa
         for plugin in request.config.pluginmanager.get_plugins()
         if getattr(plugin, "__file__", None) and Path(plugin.__file__).resolve() == ROOT / "conftest.py"
     )
+    impls = request.config.hook.pytest_cmdline_main.get_hookimpls()
+    assert [impl.tryfirst for impl in impls if impl.plugin is conftest] == [True]
     locked = []
     monkeypatch.setattr(suite_lock, "lock_suite", locked.append)
     monkeypatch.setattr(suite_lock, "worker_count", lambda: 3)
@@ -147,7 +149,7 @@ def _hold(project, start):
 @needs_lock
 def test_a_second_full_suite_waits_for_the_first(project, start):
     holder = _hold(project, start)
-    waiter = start(".")
+    waiter = start()  # a bare pytest is a full suite too
     message = waiter.stderr.readline()
     assert f"already running in {project} (pid {holder.pid})" in message
     assert waiter.poll() is None
