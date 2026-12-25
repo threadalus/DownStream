@@ -497,7 +497,7 @@ async function mountInRouter(
 ): Promise<void> {
   const rootRoute = createRootRoute({
     component: () => (
-      <AppRuntimeProvider runtime={runtime}>
+      <AppRuntimeProvider runtime={runtime} autoBoot={false}>
         <NavigationProvider>{renderScreen()}</NavigationProvider>
       </AppRuntimeProvider>
     ),
@@ -519,8 +519,7 @@ async function mountInRouter(
   await router.load();
   mount(<RouterProvider router={router} />);
   await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
     await Promise.resolve();
   });
 }

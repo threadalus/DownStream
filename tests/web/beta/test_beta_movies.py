@@ -911,10 +911,11 @@ def test_a_refresh_left_over_from_another_movie_never_shows_on_this_one(downstre
     expect(status_on(page, "movie", "Downloading")).to_be_visible()
     held = two_refreshes(server, page, monkeypatch)
     page.evaluate(f"location.hash = '#/movies/{ON_DISK['tmdbId']}'")
-    _until_route(page, lambda: len(held) == 3)  # Night Ferry's own, not answered yet
+    expect(page.get_by_role("heading", name=ON_DISK["title"], level=1)).to_be_visible()
+    assert len(held) == 2  # Night Ferry shares the in-flight queryKeys.movies refresh
     answer(server, page, held[0], "imported")
     expect(page.get_by_role("heading", name=FILM["title"], level=1)).to_have_count(0)
-    answer(server, page, held[2], "imported")
+    answer(server, page, held[1], "imported")
     expect(page.get_by_role("heading", name=ON_DISK["title"], level=1)).to_be_visible()
 
 

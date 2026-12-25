@@ -1,5 +1,7 @@
+import { useMutation } from '@tanstack/react-query';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
+import { queryKeys } from '../../query/index';
 import {
   Icon,
   ServiceLogo,
@@ -59,8 +61,53 @@ export function QuickPickerDialog({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const notifyMoviesChanged = (refresh = false) => {
+    if (onMoviesChanged) {
+      onMoviesChanged(refresh);
+    } else if (refresh) {
+      void runtime.fetchMovies(true).catch(() => {});
+    } else {
+      void runtime.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
+    }
+  };
+
+  const movieDownloadMutation = useMutation<
+    unknown,
+    Error,
+    { key: string; tmdbId: number; title: string; body: Record<string, unknown> }
+  >({
+    mutationFn: ({ tmdbId, body }) =>
+      runtime.http.request(`/api/movies/${String(tmdbId)}/download`, { method: 'POST', body }),
+    onSuccess: (_answer, vars) => {
+      say(`${vars.title} queued`);
+      notifyMoviesChanged(false);
+      setErrorMsg(null);
+      onClose();
+    },
+    onError: (caught) => {
+      setErrorMsg(caught.message);
+    },
+  });
+
+  const movieSearchMutation = useMutation<unknown, Error, MovieItem>({
+    mutationFn: (item) =>
+      runtime.http.request(`/api/movies/${String(item.tmdbId)}/search`, { method: 'POST', body: {} }),
+    onSuccess: (answer, item) => {
+      say(`Checked availability for ${item.title}`);
+      notifyMoviesChanged(searchedAnotherFile(answer, item));
+    },
+    onError: (caught) => {
+      setErrorMsg(caught.message);
+    },
+  });
+
+  const busyKey = movieDownloadMutation.isPending
+    ? movieDownloadMutation.variables.key
+    : movieSearchMutation.isPending
+      ? 'search'
+      : null;
 
   const open = target !== null;
 
@@ -93,7 +140,6 @@ export function QuickPickerDialog({
 
   const handleClose = () => {
     setErrorMsg(null);
-    setBusyKey(null);
     onClose();
   };
 
@@ -111,8 +157,6 @@ export function QuickPickerDialog({
       if (busyKey !== null || downloading) {
         return;
       }
-      const actionKey = `dl:${hit.service}:${String(idx)}`;
-      setBusyKey(actionKey);
       setErrorMsg(null);
       const body: Record<string, unknown> = {
         service: hit.service,
@@ -124,47 +168,20 @@ export function QuickPickerDialog({
           : {}),
         ...(isUpgradeHit(hit) ? { profile_upgrade: true } : {}),
       };
-      void runtime.http
-        .request(`/api/movies/${String(movie.tmdbId)}/download`, {
-          method: 'POST',
-          body,
-        })
-        .then(
-          () => {
-            setBusyKey(null);
-            say(`${movie.title} queued`);
-            onMoviesChanged?.();
-            handleClose();
-          },
-          (caught: unknown) => {
-            setBusyKey(null);
-            setErrorMsg(caught instanceof Error ? caught.message : String(caught));
-          },
-        );
+      movieDownloadMutation.mutate({
+        key: `dl:${hit.service}:${String(idx)}`,
+        tmdbId: movie.tmdbId,
+        title: movie.title,
+        body,
+      });
     };
 
     const handleMovieSearch = () => {
       if (busyKey !== null) {
         return;
       }
-      setBusyKey('search');
       setErrorMsg(null);
-      void runtime.http
-        .request(`/api/movies/${String(movie.tmdbId)}/search`, {
-          method: 'POST',
-          body: {},
-        })
-        .then(
-          (answer) => {
-            setBusyKey(null);
-            say(`Checked availability for ${movie.title}`);
-            onMoviesChanged?.(searchedAnotherFile(answer, movie));
-          },
-          (caught: unknown) => {
-            setBusyKey(null);
-            setErrorMsg(caught instanceof Error ? caught.message : String(caught));
-          },
-        );
+      movieSearchMutation.mutate(movie);
     };
 
     return (

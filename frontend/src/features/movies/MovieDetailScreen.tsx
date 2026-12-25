@@ -1,9 +1,9 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Button, Card } from '../../ui/journeys/Board';
 import '../../styles/title-details.css';
 import { MonitorButton } from '../../ui/journeys/MonitorButton';
 import { TrackReview, type Tracks } from '../../ui/journeys/TrackReview';
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,7 +13,7 @@ import {
 } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
-import { queryKeys } from '../../query/index';
+import { moviesQueryOptions, queryKeys } from '../../query/index';
 import {
   ServiceOfferList,
   buildServiceOfferItems,
@@ -44,15 +44,15 @@ import {
   UNSEARCHED_FILE,
   asMoviesPayload,
   displayTag,
-  endedMarker,
   isUpgradeHit,
-  movieRunIds,
   searchCoversFile,
   searchedAnotherFile,
   statusWord,
   suggestionHit,
   type MovieItem,
+  type MovieSearchInfo,
   type MovieSearchMatch,
+  type MovieSetup,
 } from './movieHelpers';
 
 export interface MovieDetailScreenProps {
@@ -109,21 +109,20 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
   const state = asAppState(rawState);
 
   const numericTmdb = Number(tmdb);
-  const cachedPayload = asMoviesPayload(runtime.queryClient.getQueryData(queryKeys.movies));
-  const initialMovie = cachedPayload?.radarr
-    ? (cachedPayload.movies.find((x) => x.tmdbId === numericTmdb) ?? null)
+  const moviesQuery = useQuery({
+    ...moviesQueryOptions(runtime.http),
+    queryFn: () => runtime.fetchMovies(),
+  });
+  const payload = asMoviesPayload(moviesQuery.data);
+  const radarrConfigured = payload ? payload.radarr : true;
+  const movie = payload?.radarr
+    ? (payload.movies.find((x) => x.tmdbId === numericTmdb) ?? null)
     : null;
+  const notFound = Boolean(payload?.radarr && !movie);
+  const loadError = !payload && moviesQuery.error instanceof Error ? moviesQuery.error : null;
 
-  const [radarrConfigured, setRadarrConfigured] = useState<boolean>(
-    cachedPayload ? cachedPayload.radarr : true,
-  );
-  const [movie, setMovie] = useState<MovieItem | null>(initialMovie);
-  const [notFound, setNotFound] = useState(false);
-  const [loadError, setLoadError] = useState<Error | null>(null);
-
-  const [ladderValue, setLadderValue] = useState<string>(initialMovie?.setup?.ladder ?? '');
+  const [ladderValue, setLadderValue] = useState<string>(() => movie?.setup?.ladder ?? '');
   const [formDirty, setFormDirty] = useState(false);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorSlot, setErrorSlot] = useState<{
     where: 'hero' | 'found' | 'setup';
     message: string;
@@ -132,15 +131,99 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const previewDialogRef = useRef<HTMLDialogElement | null>(null);
-  const mountedRef = useRef(true);
-  const askedRef = useRef(0);
-  const shownRef = useRef(0); // the newest refresh that succeeded: only then is an older answer stale
-  const seenEndedRef = useRef<number | null>(null);
-  const lastEndedRef = useRef<number | null>(null);
   const formDirtyRef = useRef(formDirty);
+  const forceSyncDraftRef = useRef(false);
   useEffect(() => {
     formDirtyRef.current = formDirty;
   }, [formDirty]);
+
+  const refreshMovies = (forceRefresh = false) => {
+    if (forceRefresh) {
+      void runtime.fetchMovies(true).catch(() => {});
+    } else {
+      void runtime.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
+    }
+  };
+
+  const serverLadder = movie?.setup?.ladder ?? '';
+  useEffect(() => {
+    if (!movie) return;
+    const force = forceSyncDraftRef.current;
+    const hold =
+      !force && (formDirtyRef.current || Boolean(formRef.current?.matches(':focus-within')));
+    if (!hold) {
+      forceSyncDraftRef.current = false;
+      setLadderValue(serverLadder);
+      setFormDirty(false);
+    }
+  }, [movie, serverLadder, moviesQuery.dataUpdatedAt]);
+
+  const downloadMutation = useMutation<
+    unknown,
+    Error,
+    { key: string; where: 'hero' | 'found'; tmdbId: number; title: string; retry: boolean; body: Record<string, unknown> }
+  >({
+    mutationFn: ({ tmdbId, body }) =>
+      runtime.http.request(`/api/movies/${String(tmdbId)}/download`, { method: 'POST', body }),
+    onSuccess: (_answer, vars) => {
+      say(`${vars.title} ${vars.retry ? 'handed to Radarr' : 'queued'}`);
+      refreshMovies(false);
+    },
+    onError: (caught, vars) => {
+      setErrorSlot({ where: vars.where, message: caught.message });
+      if (caught instanceof HttpError && caught.status === 409) refreshMovies(true);
+    },
+  });
+
+  const searchMutation = useMutation<MovieSearchInfo | null, Error, MovieItem>({
+    mutationFn: (target) =>
+      runtime.http.request<MovieSearchInfo | null>(`/api/movies/${String(target.tmdbId)}/search`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: (answer, target) => {
+      const matches = answer?.matches ?? [];
+      say(
+        matches.length
+          ? `Found on ${String(matches.length)} service${matches.length === 1 ? '' : 's'}`
+          : 'Not found',
+      );
+      refreshMovies(searchedAnotherFile(answer, target));
+    },
+    onError: (caught) => {
+      setErrorSlot({ where: 'found', message: caught.message });
+      if (caught instanceof HttpError && caught.status === 409) refreshMovies(true);
+    },
+  });
+
+  const savePrefsMutation = useMutation<MovieSetup, Error, { tmdbId: number; ladder: string }>({
+    mutationFn: ({ tmdbId, ladder }) =>
+      runtime.http.request<MovieSetup>(`/api/movies/${String(tmdbId)}`, {
+        method: 'PUT',
+        body: { ladder },
+      }),
+    onSuccess: (saved, vars) => {
+      forceSyncDraftRef.current = true;
+      formDirtyRef.current = false;
+      setFormDirty(false);
+      setLadderValue(saved.ladder ?? vars.ladder);
+      say('Saved');
+      refreshMovies(false);
+      void runtime.invalidateQueries({ queryKey: queryKeys.config, exact: true });
+    },
+    onError: (caught) => {
+      setErrorSlot({ where: 'setup', message: caught.message });
+      if (caught instanceof HttpError && caught.status === 409) refreshMovies(true);
+    },
+  });
+
+  const busyAction = downloadMutation.isPending
+    ? downloadMutation.variables.key
+    : searchMutation.isPending
+      ? 'search'
+      : savePrefsMutation.isPending
+        ? 'save'
+        : null;
 
   useEffect(() => {
     if (movie?.title) {
@@ -187,94 +270,6 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     };
   }, [pendingAction]);
 
-  const loadMovie = useCallback(
-    (initialKeepDraft: boolean, refresh = false) => {
-      const run = (keepDraft: boolean) => {
-        const now = ++askedRef.current;
-        const shown = shownRef.current;
-        void runtime.fetchMovies(refresh).then(
-          (raw) => {
-            if (!mountedRef.current || now <= shownRef.current) {
-              return;
-            }
-            shownRef.current = now;
-            const data = asMoviesPayload(raw);
-            if (!data) {
-              return;
-            }
-            const isFirst = seenEndedRef.current === null;
-            const endedVal = data.ended ?? 0;
-            seenEndedRef.current = endedVal;
-            setLoadError(null);
-            setRadarrConfigured(data.radarr);
-            if (!data.radarr) {
-              setMovie(null);
-              return;
-            }
-            const found = data.movies.find((x) => x.tmdbId === numericTmdb) ?? null;
-            if (!found) {
-              setMovie(null);
-              setNotFound(true);
-              return;
-            }
-            setNotFound(false);
-            setMovie(found);
-            const hold =
-              keepDraft &&
-              (formDirtyRef.current || Boolean(formRef.current?.matches(':focus-within')));
-            if (!hold) {
-              setLadderValue(found.setup?.ladder ?? '');
-              setFormDirty(false);
-            }
-            // any difference, not only a higher count: a restarted server can count from lower down
-            if (isFirst && lastEndedRef.current !== null && lastEndedRef.current !== endedVal) {
-              seenEndedRef.current = lastEndedRef.current;
-              run(true);
-            }
-          },
-          (caught: unknown) => {
-            // an answer shown since this was asked stands, though it only says the movie is gone
-            if (!mountedRef.current || now !== askedRef.current || shown !== shownRef.current) {
-              return;
-            }
-            setLoadError(caught instanceof Error ? caught : new Error(String(caught)));
-          },
-        );
-      };
-      run(initialKeepDraft);
-    },
-    [runtime, numericTmdb],
-  );
-
-  useEffect(() => {
-    mountedRef.current = true;
-    seenEndedRef.current = null;
-    lastEndedRef.current = null;
-    loadMovie(Boolean(initialMovie));
-
-    let lastIds: string | null = null;
-    const stopLive = runtime.live.subscribe((cards, queue) => {
-      const nowIds = movieRunIds(cards, tmdb);
-      const nextEnded = endedMarker(queue);
-      // no answer yet, and none may come if the server restarted: the stream's own last count is compared
-      const more = nextEnded !== (seenEndedRef.current ?? lastEndedRef.current ?? nextEnded);
-      lastEndedRef.current = nextEnded;
-      if (more || (lastIds !== null && nowIds !== lastIds)) {
-        if (more) {
-          seenEndedRef.current = nextEnded;
-        }
-        loadMovie(true);
-      }
-      lastIds = nowIds;
-    });
-
-    return () => {
-      mountedRef.current = false;
-      stopLive();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tmdb, runtime, loadMovie]);
-
   const imported = movie?.status === 'imported';
   const diskPills = useMemo(() => formatDiskPills(movie?.file), [movie?.file]);
 
@@ -290,7 +285,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
         title={status === 502 ? 'Can’t Reach Radarr' : 'Can’t Load Movies'}
         message={loadError.message}
         onRetry={() => {
-          loadMovie(false);
+          void moviesQuery.refetch();
         }}
       />
     );
@@ -303,7 +298,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
         title="Can’t Find This Movie"
         message="Radarr doesn’t list it any more."
         onRetry={() => {
-          loadMovie(false);
+          void moviesQuery.refetch();
         }}
       />
     );
@@ -328,42 +323,6 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     ...(state?.config.quality_ladders ?? []).map((l): [string, string] => [l.name, l.name]),
   ];
 
-  const runAction = (
-    key: string,
-    where: 'hero' | 'found' | 'setup',
-    url: string,
-    body: unknown,
-    method: 'POST' | 'PUT',
-    doneMessage: (answer: unknown) => string,
-    keepDraft = true,
-    refresh?: (answer: unknown) => boolean,
-  ) => {
-    if (busyAction !== null) {
-      return;
-    }
-    setBusyAction(key);
-    setErrorSlot(null);
-    void runtime.http.request(url, { method, body }).then(
-      (answer) => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setBusyAction(null);
-        say(doneMessage(answer));
-        loadMovie(keepDraft, refresh?.(answer));
-      },
-      (caught: unknown) => {
-        if (!mountedRef.current) {
-          return;
-        }
-        setBusyAction(null);
-        const message = caught instanceof Error ? caught.message : String(caught);
-        setErrorSlot({ where, message });
-        if (caught instanceof HttpError && caught.status === 409) loadMovie(true, true);
-      },
-    );
-  };
-
   const triggerDownload = (
     key: string,
     where: 'hero' | 'found',
@@ -371,6 +330,8 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     tracks?: Tracks,
     fileId?: number | null,
   ) => {
+    if (busyAction !== null) return;
+    setErrorSlot(null);
     const body: Record<string, unknown> = {
       ...(hit
         ? {
@@ -390,46 +351,20 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
           : {}),
       ...(imported ? { replace: true } : {}),
     };
-    runAction(
-      key,
-      where,
-      `/api/movies/${String(movie.tmdbId)}/download`,
-      body,
-      'POST',
-      () => `${movie.title} ${retry ? 'handed to Radarr' : 'queued'}`,
-      true,
-    );
+    downloadMutation.mutate({ key, where, tmdbId: movie.tmdbId, title: movie.title, retry, body });
   };
 
   const handleSearch = () => {
-    runAction(
-      'search',
-      'found',
-      `/api/movies/${String(movie.tmdbId)}/search`,
-      {},
-      'POST',
-      (answer) => {
-        const matches = (answer as { matches?: unknown[] } | null)?.matches ?? [];
-        return matches.length
-          ? `Found on ${String(matches.length)} service${matches.length === 1 ? '' : 's'}`
-          : 'Not found';
-      },
-      true,
-      (answer) => searchedAnotherFile(answer, movie),
-    );
+    if (busyAction !== null) return;
+    setErrorSlot(null);
+    searchMutation.mutate(movie);
   };
 
   const handleSavePrefs = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    runAction(
-      'save',
-      'setup',
-      `/api/movies/${String(movie.tmdbId)}`,
-      { ladder: ladderValue },
-      'PUT',
-      () => 'Saved',
-      false,
-    );
+    if (busyAction !== null) return;
+    setErrorSlot(null);
+    savePrefsMutation.mutate({ tmdbId: movie.tmdbId, ladder: ladderValue });
   };
 
   const handleBackClick = (event: SyntheticEvent<HTMLAnchorElement>) => {
@@ -510,7 +445,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
           <span><span className="sr">Back to </span>Movies</span>
         </a>
         <MonitorButton key={movie.tmdbId} url={`/api/movies/${String(movie.tmdbId)}/monitored`} id={movie.id}
-          monitored={movie.monitored} refresh={() => { loadMovie(true); }} />
+          monitored={movie.monitored} refresh={() => { refreshMovies(false); }} />
       </div>
 
       <DetailPoster src={movie.poster} title={movie.title} titleId={movie.tmdbId} />

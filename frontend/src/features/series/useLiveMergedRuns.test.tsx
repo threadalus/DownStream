@@ -178,4 +178,24 @@ describe('useLiveMergedRuns', () => {
     await advance(9000);
     expect(hits()).toBe(3);
   });
+
+  it('notifies mounted consumers to clear waiting cards on session reset', async () => {
+    const { rt } = setupRuntime([
+      () => jsonRes([{ id: 'wait-old', episodeId: 3001, waiting: true }]),
+    ]);
+    const seen: MergedRunCard[][] = [];
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        <AppRuntimeProvider runtime={rt} autoBoot={false}>
+          <Probe onUpdate={(c) => seen.push(c)} />
+        </AppRuntimeProvider>,
+      );
+    });
+    await flush();
+    expect(seen.at(-1)?.map((c) => c.id)).toEqual(['wait-old']);
+
+    await act(async () => { await rt.resetSession(); });
+    expect(seen.at(-1)).toEqual([]);
+  });
 });

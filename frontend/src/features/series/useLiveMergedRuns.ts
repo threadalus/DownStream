@@ -23,6 +23,7 @@ interface LiveRunsSnapshot {
   readonly waiting: readonly MergedRunCard[];
   readonly left: readonly MergedRunCard[];
   readonly fetched: boolean;
+  readonly cleared?: boolean;
 }
 
 interface LiveRunsCoordinator {
@@ -33,6 +34,7 @@ interface LiveRunsCoordinator {
 }
 
 const EMPTY_SNAP: LiveRunsSnapshot = { waiting: [], left: [], fetched: false };
+const CLEARED_SNAP: LiveRunsSnapshot = { waiting: [], left: [], fetched: true, cleared: true };
 const coordinators = new WeakMap<AppRuntime, LiveRunsCoordinator>();
 
 function coordinatorFor(runtime: AppRuntime): LiveRunsCoordinator {
@@ -61,10 +63,14 @@ function coordinatorFor(runtime: AppRuntime): LiveRunsCoordinator {
     }, 3000);
   };
 
-  const reset = () => {
+  const reset = (cleared = false) => {
     clearTimer();
-    snap = EMPTY_SNAP;
     lastFailed = false;
+    const next = cleared ? CLEARED_SNAP : EMPTY_SNAP;
+    if (snap !== next) {
+      snap = next;
+      for (const fn of [...listeners]) fn();
+    }
   };
 
   const coord: LiveRunsCoordinator = {
@@ -79,7 +85,7 @@ function coordinatorFor(runtime: AppRuntime): LiveRunsCoordinator {
       }
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) reset();
+        if (listeners.size === 0) reset(false);
       };
     },
     fetchLive: async (signal) => {
@@ -93,7 +99,7 @@ function coordinatorFor(runtime: AppRuntime): LiveRunsCoordinator {
         const now = (cards as MergedRunCard[]).filter((c) => Boolean(c.waiting));
         const nowIds = new Set(now.map((c) => c.id));
         const left = snap.waiting.filter((w) => !nowIds.has(w.id));
-        const idleAgain = snap.fetched && !now.length && !left.length && !snap.waiting.length && !snap.left.length;
+        const idleAgain = snap.fetched && !snap.cleared && !now.length && !left.length && !snap.waiting.length && !snap.left.length;
         lastFailed = false;
         if (!idleAgain) {
           snap = { waiting: now, left, fetched: true };
@@ -113,7 +119,7 @@ function coordinatorFor(runtime: AppRuntime): LiveRunsCoordinator {
     },
   };
 
-  runtime.registerResetHook(reset);
+  runtime.registerResetHook(() => { reset(true); });
   coordinators.set(runtime, coord);
   return coord;
 }
@@ -132,7 +138,7 @@ export function useLiveMergedRuns(): MergedRunCard[] {
   const snap = useSyncExternalStore(coord.subscribe, coord.getSnapshot, coord.getSnapshot);
 
   return useMemo(() => {
-    const cached = (liveQuery.data ?? []) as MergedRunCard[];
+    const cached = snap.cleared ? [] : ((liveQuery.data ?? []) as MergedRunCard[]);
     const streamed: readonly MergedRunCard[] = runs ?? cached.filter((c) => !c.waiting);
     const waiting = snap.fetched ? snap.waiting : cached.filter((c) => Boolean(c.waiting));
     return mergeCards(streamed, waiting, snap.left);
