@@ -1,7 +1,9 @@
+import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
-import { HttpError, type ConfigSnapshot } from '../../api/index';
+import type { ConfigSettings, HttpClient, UiConfigPayload } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
+import { useConfigUnit } from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -13,22 +15,6 @@ import {
   language,
   say,
 } from '../../ui/index';
-
-interface AudioSettings {
-  audio_accept?: string | boolean;
-  audio_prefer?: string | boolean;
-  subs_accept?: string | boolean;
-  upgrade_days?: number | string;
-  upgrade_mode?: string;
-  add_track_other_source?: string;
-  library_sonarr_root?: string;
-  library_local_root?: string;
-  [key: string]: unknown;
-}
-
-interface AudioConfig extends ConfigSnapshot {
-  settings: AudioSettings;
-}
 
 interface LibraryCheckGuess {
   sonarr_root: string;
@@ -49,6 +35,20 @@ interface BrowseResult {
 }
 
 type RootSide = 'sonarr' | 'local';
+
+function browseLibrary(http: HttpClient, side: RootSide, path: string): Promise<BrowseResult> {
+  const params = new URLSearchParams({ side, path });
+  return http.request<BrowseResult>(`/api/library/browse?${params.toString()}`);
+}
+
+function checkLibrary(
+  http: HttpClient,
+  sonarrRoot: string,
+  localRoot: string,
+): Promise<LibraryCheckResult> {
+  const params = new URLSearchParams({ sonarr_root: sonarrRoot, local_root: localRoot });
+  return http.request<LibraryCheckResult>(`/api/library/check?${params.toString()}`);
+}
 
 const ROOTS: Record<RootSide, readonly ['library_sonarr_root' | 'library_local_root', string, string]> = {
   sonarr: ['library_sonarr_root', 'As Sonarr Sees It', 'Sonarr’s'],
@@ -100,7 +100,7 @@ function toStr(value: unknown): string {
   return '';
 }
 
-function formFromSettings(settings: AudioSettings): AudioFormValues {
+function formFromSettings(settings: ConfigSettings): AudioFormValues {
   return {
     audio_accept: toStr(settings.audio_accept),
     audio_prefer: toStr(settings.audio_prefer),
@@ -111,6 +111,10 @@ function formFromSettings(settings: AudioSettings): AudioFormValues {
     library_sonarr_root: toStr(settings.library_sonarr_root),
     library_local_root: toStr(settings.library_local_root),
   };
+}
+
+function audioFormFromPayload(payload: UiConfigPayload): AudioFormValues {
+  return formFromSettings(payload.config.settings ?? {});
 }
 
 /* ---------- Folder Browser Sheet ---------- */
@@ -150,13 +154,18 @@ function BrowseSheetContent({
     };
   }, []);
 
+  const { mutateAsync: browseAsync } = useMutation<
+    BrowseResult,
+    Error,
+    { side: RootSide; path: string }
+  >({
+    mutationFn: ({ side: targetSide, path }) => browseLibrary(runtime.http, targetSide, path),
+  });
+
   const fetchDir = useCallback(
     async (targetPath: string, mine: number) => {
       try {
-        const params = new URLSearchParams({ side, path: targetPath });
-        const got = await runtime.http.request<BrowseResult>(
-          `/api/library/browse?${params.toString()}`,
-        );
+        const got = await browseAsync({ side, path: targetPath });
         if (!mountedRef.current || mine !== turnRef.current) {
           return;
         }
@@ -184,7 +193,7 @@ function BrowseSheetContent({
         say(msg);
       }
     },
-    [runtime, side],
+    [browseAsync, side],
   );
 
   const navigateDir = useCallback(
@@ -303,12 +312,7 @@ function BrowseSheet({ side, ...rest }: BrowseSheetProps) {
 
 export function AudioScreen() {
   const runtime = useAppRuntime();
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [config, setConfig] = useState<AudioConfig | null>(null);
-  const [form, setForm] = useState<AudioFormValues | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [refusal, setRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
+  const unit = useConfigUnit<AudioFormValues>(runtime, { fromConfig: audioFormFromPayload });
   const [libState, setLibState] = useState<'idle' | 'busy' | LibraryCheckResult>('idle');
   const [browseSide, setBrowseSide] = useState<RootSide | null>(null);
 
@@ -317,6 +321,14 @@ export function AudioScreen() {
   const libsGroupRef = useRef<HTMLDivElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const pendingLibFocusRef = useRef(false);
+
+  const { mutateAsync: checkAsync } = useMutation<
+    LibraryCheckResult,
+    Error,
+    { sonarrRoot: string; localRoot: string }
+  >({
+    mutationFn: ({ sonarrRoot, localRoot }) => checkLibrary(runtime.http, sonarrRoot, localRoot),
+  });
 
   useEffect(() => {
     if (libState !== 'busy' && pendingLibFocusRef.current) {
@@ -329,44 +341,22 @@ export function AudioScreen() {
 
   useEffect(() => {
     mountedRef.current = true;
+    const clearLib = () => {
+      checksRef.current += 1;
+      setLibState('idle');
+    };
+    const unsubReset = runtime.registerResetHook(clearLib);
+    const unsubRestore = runtime.registerConfigRestoreHook(clearLib);
     return () => {
       mountedRef.current = false;
+      unsubReset();
+      unsubRestore();
     };
-  }, []);
+  }, [runtime]);
 
-  const [reloadTick, setReloadTick] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    void runtime.http
-      .request<{ config: AudioConfig }>('/api/ui/config')
-      .then((answer) => {
-        if (cancelled) {
-          return;
-        }
-        const normalizedSettings: AudioSettings = { ...answer.config.settings };
-        for (const k of ['audio_accept', 'audio_prefer', 'subs_accept'] as const) {
-          if (!normalizedSettings[k]) {
-            normalizedSettings[k] = '';
-          }
-        }
-        const nextConfig: AudioConfig = { ...answer.config, settings: normalizedSettings };
-        setConfig(nextConfig);
-        setForm(formFromSettings(normalizedSettings));
-        setLibState('idle');
-        setLoading(false);
-      })
-      .catch((caught: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setLoading(false);
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadTick, runtime]);
+  const config = unit.config;
+  const form = unit.draft;
+  const baseForm = config ? formFromSettings(config.settings ?? {}) : null;
 
   const computeEdits = (cur: AudioFormValues): Record<string, string> => {
     if (cur.upgrade_mode === 'add_track') {
@@ -377,10 +367,10 @@ export function AudioScreen() {
   };
 
   const isDirty = Boolean(
-    config &&
+    baseForm &&
       form &&
       Object.entries(computeEdits(form)).some(
-        ([k, v]) => v !== toStr(config.settings[k]),
+        ([k, v]) => v !== baseForm[k as keyof AudioFormValues],
       ),
   );
 
@@ -390,13 +380,7 @@ export function AudioScreen() {
       setLibState('busy');
       say('Checking the library folders');
       try {
-        const params = new URLSearchParams({
-          sonarr_root: sonarrRoot,
-          local_root: localRoot,
-        });
-        const result = await runtime.http.request<LibraryCheckResult>(
-          `/api/library/check?${params.toString()}`,
-        );
+        const result = await checkAsync({ sonarrRoot, localRoot });
         if (!mountedRef.current || mine !== checksRef.current) {
           return;
         }
@@ -413,51 +397,33 @@ export function AudioScreen() {
         say(msg || 'No file there');
       }
     },
-    [runtime],
+    [checkAsync],
   );
 
   const updateField = <K extends keyof AudioFormValues>(key: K, value: AudioFormValues[K]) => {
-    setRefusal(null);
+    unit.clearSaveError();
     if (key === 'library_sonarr_root' || key === 'library_local_root') {
       checksRef.current += 1;
       setLibState('idle');
     }
-    setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
+    unit.edit((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!config || !form || !isDirty || saving) {
+    if (!config || !form || !isDirty || unit.isSaving) {
       return;
     }
-    setSaving(true);
-    setRefusal(null);
+    unit.clearSaveError();
     try {
-      const saved = await runtime.saveConfig<AudioConfig>(config, 'settings', computeEdits(form));
-      if (!mountedRef.current) {
-        return;
-      }
-      const normalized: AudioSettings = { ...saved.settings };
-      for (const k of ['audio_accept', 'audio_prefer', 'subs_accept'] as const) {
-        if (!normalized[k]) {
-          normalized[k] = '';
-        }
-      }
-      setConfig({ ...saved, settings: normalized });
-      say('Settings saved');
-    } catch (caught: unknown) {
-      if (!mountedRef.current) {
-        return;
-      }
-      const err = caught instanceof Error ? caught : new Error(String(caught));
-      setRefusal({
-        message: err.message,
-        isConflict: caught instanceof HttpError && caught.status === 409,
-      });
-      say(err.message);
-    } finally {
+      await unit.save({ unit: 'settings', edits: computeEdits(form) });
       if (mountedRef.current) {
-        setSaving(false);
+        say('Settings saved');
+      }
+    } catch (caught: unknown) {
+      if (mountedRef.current) {
+        const err = caught instanceof Error ? caught : new Error(String(caught));
+        say(err.message);
       }
     }
   };
@@ -471,18 +437,16 @@ export function AudioScreen() {
     </div>
   );
 
-  if (loadError !== null) {
+  if (!config && unit.loadError !== null && !unit.isFetching) {
     return (
       <>
         {backNav}
         <FailedScreen
           label="Audio"
           title="Can’t Load Audio"
-          message={loadError}
+          message={unit.loadError.message}
           onRetry={() => {
-            setLoading(true);
-            setLoadError(null);
-            setReloadTick((n) => n + 1);
+            void unit.refetch();
           }}
         />
       </>
@@ -500,17 +464,17 @@ export function AudioScreen() {
           className="btn primary"
           type="submit"
           form="f-audio"
-          disabled={!isDirty || saving}
-          aria-busy={saving ? 'true' : undefined}
-          aria-label={saving ? 'Saving' : undefined}
+          disabled={!isDirty || unit.isSaving}
+          aria-busy={unit.isSaving ? 'true' : undefined}
+          aria-label={unit.isSaving ? 'Saving' : undefined}
         >
-          {saving ? <span className="spin" /> : 'Save'}
+          {unit.isSaving ? <span className="spin" /> : 'Save'}
         </button>
       </div>
     </>
   );
 
-  if (loading || !config || !form) {
+  if (unit.isPending || !config || !form) {
     return (
       <>
         {header}
@@ -530,14 +494,14 @@ export function AudioScreen() {
     <>
       {header}
       <div data-refused="">
-        {refusal ? (
+        {unit.saveError ? (
           <Banner
             tone="bad"
             icon="x"
             title="Not Saved"
-            text={refusal.message}
+            text={unit.saveError.message}
             action={
-              refusal.isConflict ? (
+              unit.isConflict ? (
                 <button
                   className="btn sm"
                   type="button"
