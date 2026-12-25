@@ -6454,52 +6454,6 @@ def test_a_streaming_site_maps_to_the_code_this_downloader_has_for_it(tmp_path, 
         help_site="https://www.hbomax.com"
     )
 
-    # A link is put right by its site, whatever the code: an Apple TV+ episode becomes its show, an HBO Max one its series
-    assert web.series_title("https://tv.apple.com/us/episode/pilot/umc.cmc.1?showId=umc.cmc.show") == "umc.cmc.show"
-    assert (
-        web.series_title("https://play.hbomax.com/ch/en/show/8931dfbf-d113-43de-8ee2-43bb594330d1/s1/e1-test")
-        == "https://play.hbomax.com/show/8931dfbf-d113-43de-8ee2-43bb594330d1"
-    )
-
-    assert installed("TEN")["10play.com.au"] == "TEN"
-    assert (
-        web.series_title("https://10play.com.au/fire-country/episodes/season-2/episode-6/tpv241203imzjy")
-        == "https://10.com.au/fire-country"
-    )
-    assert (
-        web.series_title("https://10.com.au/show/australian-survivor/sh180829hdu")
-        == "https://10.com.au/show/australian-survivor/sh180829hdu"
-    )
-    assert (
-        web.series_title(
-            "https://10.com.au/show/australian-survivor/season-12-redemption/episodes/video/tpv260414sahym"
-        )
-        == "https://10.com.au/show/australian-survivor"
-    )
-    assert (
-        web.series_title("https://10.com.au/australian-survivor/sh180829hdu/video/tpv260414sahym")
-        == "https://10.com.au/show/australian-survivor/sh180829hdu"
-    )
-    assert (
-        web.series_title("https://10.com.au/movie/big-fish/mv260825lqioh")
-        == "https://10.com.au/movie/big-fish/mv260825lqioh"
-    )
-    assert (
-        web.series_title("https://10.com.au/movie/big-fish/video/tpv260301hbrlg") == "https://10.com.au/movie/big-fish"
-    )
-    assert (
-        web.series_title("https://10.com.au/big-fish/mv260825lqioh/video/tpv260301hbrlg")
-        == "https://10.com.au/movie/big-fish/mv260825lqioh"
-    )
-    assert (
-        web.series_title("https://10.com.au/live/sh100000exa/video/tpv123")
-        == "https://10.com.au/live/sh100000exa/video/tpv123"
-    )
-    assert (
-        web.series_title("https://10.com.au/show/sh100000exa/video/tpv123")
-        == "https://10.com.au/show/sh100000exa/video/tpv123"
-    )
-    assert web.series_title("https://www.9now.com.au/travel-guides/season-1") == "https://www.9now.com.au/travel-guides"
     assert installed("NINE")["9now.com.au"] == "NINE"
     assert web.service_for_network("Nine Network", {"NINE"}) == "NINE"
 
@@ -8169,70 +8123,6 @@ def test_automatic_backups_are_kept_listed_and_restore_a_new_install(tmp_path, m
         and config["quality_ladders"] == ladders
         and web.password_ok("password2", config["auth"]["password"])
     )
-
-
-def test_episode_links_are_taken_back_to_their_series(tmp_path, monkeypatch):
-    # From #12, by mj23au
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
-    cases = {
-        "https://www.channel4.com/programmes/taskmaster/on-demand/71670-001": "https://www.channel4.com/programmes/taskmaster",
-        "https://www.itv.com/watch/bay-of-fires/10a5270/10a5270a0001": "https://www.itv.com/watch/bay-of-fires/10a5270",
-        "https://www.channel5.com/show/cause-of-death/season-1/episode-1": "https://www.channel5.com/show/cause-of-death",
-        "https://www.paramountplus.com/shows/mobland/video/abc/x": "https://www.paramountplus.com/shows/mobland/",
-        "https://www.sbs.com.au/ondemand/tv-series/blue-lights/season-1/x": "https://www.sbs.com.au/ondemand/tv-series/blue-lights",
-        "https://u.co.uk/shows/blue-lights/watch-online/6388360695112": "https://u.co.uk/shows/blue-lights/watch-online",
-        # AUBC lists only one video unless given the show page.
-        "https://iview.abc.net.au/show/dustfall/series/1/video/DR2501Q001S00": "https://iview.abc.net.au/show/dustfall",
-        "https://iview.abc.net.au/show/bad-company": "https://iview.abc.net.au/show/bad-company",
-        # 7plus: SEVEN fetches just the ?episode-id= episode; the show is the path
-        "https://7plus.com.au/9-1-1?episode-id=NINO09-001": "https://7plus.com.au/9-1-1",
-        "https://7plus.com.au/highway-patrol": "https://7plus.com.au/highway-patrol",
-        # Amazon's sites all use the same title ID.
-        "https://www.amazon.de/gp/video/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-        "https://www.amazon.com/gp/video/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-        "https://www.amazon.fr/gp/video/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-        "https://www.primevideo.com/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-    }
-    for given, series in cases.items():
-        assert web.series_title(given) == series, given
-
-    class Page:
-        def __init__(self, data):
-            self.data = data
-
-        def json(self):
-            return self.data
-
-    tree = {
-        "programme": {
-            "pid": "p0f2cz7f",
-            "parent": {
-                "programme": {
-                    "pid": "p0f2cxs1",
-                    "parent": {"programme": {"pid": "p0f2cxpr"}},
-                }
-            },
-        }
-    }
-    monkeypatch.setattr(web.requests, "get", lambda url, timeout: Page(tree))
-    assert (
-        web.series_title("https://www.bbc.co.uk/iplayer/episode/p0f2cz7f/blue-lights")
-        == "https://www.bbc.co.uk/iplayer/episodes/p0f2cxpr"
-    )
-
-    def down(url, timeout):
-        raise web.requests.ConnectionError("offline")
-
-    monkeypatch.setattr(web.requests, "get", down)
-    kept = web.series_title("https://www.bbc.co.uk/iplayer/episode/b0abc123")
-    assert (
-        kept == "https://www.bbc.co.uk/iplayer/episode/b0abc123" and "b0abc123" not in web.bbc_programmes
-    )  # asked again next time
 
 
 def test_news_seen_is_kept_for_the_account_and_a_new_install_starts_with_none(tmp_path, monkeypatch):

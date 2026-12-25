@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 import apprise
 import requests
@@ -299,100 +299,6 @@ def service_domains(services: list[dict] | None = None) -> dict[str, str]:
         if site not in domains and (tag := next((t for t in tags if t in installed), None)):
             domains[site] = tag
     return domains
-
-
-def on_site(url: str, *sites: str) -> bool:
-    host = (urlparse(url).hostname or "").removeprefix("www.")
-    return any(host == site or host.endswith("." + site) for site in sites)
-
-
-def series_title(url: str) -> str:
-    """What the service accepts as its title argument, when the watch link is not it. By the link's site, whatever
-    the code of the service for it (Apple TV+ is ATV here, ATVP there)."""
-    query = parse_qs(urlparse(url).query)
-    if on_site(url, "tv.apple.com") and query.get("showId"):  # the link opens an episode; the show is in showId
-        return query["showId"][0]
-    if on_site(url, "tv.apple.com") and (show := re.search(r"/show/[^/]+/(umc\.cmc\.[a-z0-9]+)", url)):
-        return show.group(1)  # the same show in every country's store
-    if on_site(url, "hbomax.com", "max.com") and (show := re.search(r"/(show|movie)/([0-9a-f-]{36})", url)):
-        # …/ch/en/show/<id>/s1/e1-…: HBO Max wants <type>/<id> right after the domain
-        return f"https://play.hbomax.com/{show.group(1)}/{show.group(2)}"
-    if on_site(url, "canalplus.com"):  # tracking and episode parameters; the /h/<id> path is what counts
-        return url.split("?")[0]
-    if on_site(url, "disneyplus.com"):  # drop the locale (/fr-fr/, /en-ca/…)
-        return re.sub(r"(disneyplus\.com)/[a-z]{2}-[a-z]{2}/", r"\1/", url)
-    if on_site(url, "primevideo.com", "amazon.com", "amazon.fr", "amazon.de") and query.get(
-        "gti"
-    ):  # app.primevideo.com: not parsed
-        return query["gti"][0]
-    # These sites' links open one episode; the series page is in the path (an iPlayer episode's programme comes from
-    # BBC's own programme page). From #12, by mj23au.
-    path = urlparse(url).path
-    if on_site(url, "bbc.co.uk") and (pid := re.search(r"/iplayer/episode/([a-z0-9]+)", path)):
-        programme = bbc_programme(
-            pid.group(1)
-        )  # the episode's own when BBC's page can't tell: the link stays an episode's
-        return f"https://www.bbc.co.uk/iplayer/episodes/{programme}" if programme != pid.group(1) else url
-    if on_site(url, "channel4.com") and (show := re.match(r"/programmes/([a-z0-9-]+)", path)):
-        return f"https://www.channel4.com/programmes/{show.group(1)}"
-    if on_site(url, "itv.com") and (show := re.match(r"/watch/([a-z0-9-]+)/([a-z0-9]+)", path)):
-        return f"https://www.itv.com/watch/{show.group(1)}/{show.group(2)}"
-    if on_site(url, "channel5.com") and (show := re.match(r"/(?:show/)?([a-z0-9-]+)", path)):
-        return f"https://www.channel5.com/show/{show.group(1)}"
-    if on_site(url, "paramountplus.com") and (
-        show := re.match(r"(?:/[a-z]{2})?/shows/(?!video/)([A-Za-z0-9_-]+)", path)
-    ):
-        return f"https://www.paramountplus.com/shows/{show.group(1)}/"
-    if on_site(url, "7plus.com.au") and (show := re.match(r"/([a-z0-9-]+)/?$", path)):
-        # ?episode-id= makes SEVEN fetch that one episode; the show is the path alone
-        return f"https://7plus.com.au/{show.group(1)}"
-    if on_site(url, "iview.abc.net.au") and (show := re.match(r"/show/([A-Za-z0-9_-]+)", path)):
-        # …/show/<slug>/series/1/video/<id> opens one episode; AUBC lists the whole show from /show/<slug>
-        return f"https://iview.abc.net.au/show/{show.group(1)}"
-    if on_site(url, "sbs.com.au") and (show := re.match(r"/ondemand/tv-series/([a-z0-9-]+)", path)):
-        return f"https://www.sbs.com.au/ondemand/tv-series/{show.group(1)}"
-    if on_site(url, "u.co.uk") and (show := re.match(r"/shows/([a-z0-9-]+)", path)):
-        return f"https://u.co.uk/shows/{show.group(1)}/watch-online"
-    if on_site(url, "10play.com.au", "10.com.au"):
-        ten_reserved = r"(?!show(?:/|$)|movie(?:/|$)|live(?:/|$)|sport(?:/|$)|news(?:/|$)|search(?:/|$))"
-        if match := re.match(r"/show/([a-z0-9-]+)/(sh[a-z0-9]+)/?$", path):
-            return f"https://10.com.au/show/{match.group(1)}/{match.group(2)}"
-        if match := re.match(r"/movie/([a-z0-9-]+)/(mv[a-z0-9]+)/?$", path):
-            return f"https://10.com.au/movie/{match.group(1)}/{match.group(2)}"
-        if match := re.match(r"/show/([a-z0-9-]+)(?:/[a-z0-9-]+/[a-z0-9-]+/video/[a-z0-9]+)?/?$", path):
-            return f"https://10.com.au/show/{match.group(1)}"
-        if match := re.match(r"/movie/([a-z0-9-]+)(?:/video/[a-z0-9]+)?/?$", path):
-            return f"https://10.com.au/movie/{match.group(1)}"
-        if match := re.match(rf"/{ten_reserved}([a-z0-9-]+)/(sh[a-z0-9]+)/video/[a-z0-9]+/?$", path):
-            return f"https://10.com.au/show/{match.group(1)}/{match.group(2)}"
-        if match := re.match(rf"/{ten_reserved}([a-z0-9-]+)/(mv[a-z0-9]+)/video/[a-z0-9]+/?$", path):
-            return f"https://10.com.au/movie/{match.group(1)}/{match.group(2)}"
-        if show := re.match(rf"/{ten_reserved}([a-z0-9-]+)(?:/|$)", path):
-            return f"https://10.com.au/{show.group(1)}"
-    if on_site(url, "9now.com.au") and (show := re.match(r"/([a-z0-9-]+)(?:/|$)", path)):
-        return f"https://www.9now.com.au/{show.group(1)}"
-    return url
-
-
-bbc_programmes: dict[str, str] = {}  # an iPlayer episode's pid -> its brand's (or its series')
-
-
-def bbc_programme(pid: str) -> str:
-    """The programme an iPlayer episode belongs to, from bbc.co.uk/programmes/<pid>.json: its brand, else its series;
-    the episode itself when the page cannot tell."""
-    if pid not in bbc_programmes:
-        try:
-            node = requests.get(f"https://www.bbc.co.uk/programmes/{pid}.json", timeout=10).json()["programme"]
-            top = pid
-            while node:
-                top = node.get("pid") or top
-                node = (node.get("parent") or {}).get("programme")
-            if not re.fullmatch(r"[a-z0-9]+", top):
-                return pid
-            bbc_programmes[pid] = top
-        except (requests.RequestException, ValueError, KeyError, TypeError):
-            return pid  # not kept: asked again next time
-    return bbc_programmes[pid]
 
 
 BUILD = sonarr_sync.env("BUILD").strip()  # a test build of a branch ("features-aed807a"); a release: empty
