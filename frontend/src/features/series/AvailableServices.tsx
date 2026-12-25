@@ -12,6 +12,7 @@ import {
 } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
 import { listingIdentity, listingLabel, listingRowKey, savedListings, sameListing } from './listingEdits';
+import { useSaveSeriesConfigMutation } from './queries';
 import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelpers';
 import type { AppStateData, AvailabilityServiceRow, SeriesConfigEntry, SeriesItem } from './types';
 import type { QualityTrackerHandle } from './useQualityTracker';
@@ -91,8 +92,13 @@ export function AvailableServices({
 }: Props) {
   const runtime = useAppRuntime();
   const { svc } = useAppState();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const saveMutation = useSaveSeriesConfigMutation(runtime);
+  const saving = saveMutation.isPending;
+  const error = saveMutation.isError
+    ? saveMutation.error instanceof Error
+      ? saveMutation.error.message
+      : 'Could not save this change'
+    : '';
   const heading = useRef<HTMLHeadingElement>(null);
   const [confirm, setConfirm] = useState<'stop' | 'numbering' | null>(null);
   const [editing, setEditing] = useState<AvailabilityServiceRow | null>(null);
@@ -172,16 +178,18 @@ export function AvailableServices({
   );
 
   async function save(edits: Record<string, unknown>, announcement: string) {
-    setSaving(true);
-    setError('');
     try {
-      await runtime.saveConfig(state.config, 'series:' + String(series.tvdbId), edits);
-      say(announcement);
-      onSaved();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save this change');
-    } finally {
-      setSaving(false);
+      await saveMutation.mutateAsync({
+        config: state.config,
+        tvdbId: series.tvdbId,
+        edits,
+        onAfterSave: () => {
+          say(announcement);
+          onSaved();
+        },
+      });
+    } catch {
+      // Rendered via saveMutation.error.
     }
   }
 

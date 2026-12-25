@@ -54,7 +54,6 @@ import {
 import type {
   AppStateData,
   MergedRunCard,
-  ProbeResult,
   SeriesConfigEntry,
   SeriesEpisode,
   SeriesHealthEntry,
@@ -62,6 +61,7 @@ import type {
   UpgradesAllResponse,
   UpgradesSeriesResponse,
 } from './types';
+import { useProbeMutation } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
@@ -451,6 +451,9 @@ export function SeriesOverviewView({
     }
   }, [seriesCards, fetchEpisodes, loadHealth, loadUpgrades]);
 
+  const probeMutation = useProbeMutation(runtime.http);
+  const mutateProbe = probeMutation.mutateAsync;
+
   const executeProbeCheck = useCallback(
     function checkEpisodes(manual = false) {
       if (!u?.service) {
@@ -467,8 +470,7 @@ export function SeriesOverviewView({
         title: series.title,
         tvdbId: series.tvdbId,
       };
-      void runtime.http
-        .request<ProbeResult>('/api/probe', { method: 'POST', body: payload })
+      void mutateProbe(payload)
         .then(
           (p) => {
             if (!mountedRef.current || myProbe !== probeSeqRef.current) {
@@ -500,7 +502,7 @@ export function SeriesOverviewView({
           },
         );
     },
-    [runtime, series.id, series.title, series.tvdbId, u],
+    [mutateProbe, series.id, series.title, series.tvdbId, u],
   );
 
   useEffect(() => {

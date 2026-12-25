@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import type { TrackChoices } from '../../ui/journeys/TrackReview';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   ServiceOfferList,
@@ -15,7 +16,8 @@ import {
   displayServiceTag,
   type UpgradeCandidate,
 } from '../../ui/index';
-import type { AvailabilityResponse, EpisodeCheck, SeriesEpisode } from './types';
+import { seriesAvailabilityQueryOptions } from './queries';
+import type { EpisodeCheck, SeriesEpisode } from './types';
 
 export interface EpisodeChoice extends TrackChoices {
   fileId: number | null;
@@ -56,33 +58,26 @@ export function EpisodeOffers({
 }: Props) {
   const runtime = useAppRuntime();
   const { svc } = useAppState();
-  const [report, setReport] = useState<EpisodeCheck | null>(null);
   // None until asked. The first may use each service's last answer, later ones ask again.
   const [checks, setChecks] = useState(refreshOnMount ? 2 : saved ? 0 : 1);
-  useEffect(() => {
-    if (!checks) return;
-    let active = true;
-    const query = new URLSearchParams({ episode: String(episode.id) });
-    if (checks > 1) query.set('refresh', '1');
-    void runtime.http
-      .request<AvailabilityResponse>(
-        '/api/series/' + String(tvdb) + '/availability?' + query.toString(),
-      )
-      .then(
-        (result) => {
-          if (active)
-            setReport(result.episode ?? { state: 'Check incomplete', offers: [], failures: [] });
-        },
-        () => {
-          if (active) setReport({ state: 'Check incomplete', offers: [], failures: [] });
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [runtime, episode.id, tvdb, checks]);
+  const offerQuery = useQuery({
+    ...seriesAvailabilityQueryOptions(runtime.http, tvdb, {
+      mode: 'episode',
+      episodeId: episode.id,
+      refresh: checks > 1,
+    }),
+    enabled: checks > 0,
+  });
 
-  const busy = checks > 0 && !report;
+  const busy = checks > 0 && offerQuery.isFetching;
+  const report: EpisodeCheck | null =
+    checks === 0 || offerQuery.isFetching
+      ? null
+      : offerQuery.isError
+        ? { state: 'Check incomplete', offers: [], failures: [] }
+        : offerQuery.data
+          ? (offerQuery.data.episode ?? { state: 'Check incomplete', offers: [], failures: [] })
+          : null;
   // One button, kept mounted in one place: a check takes the focus off nothing.
   const check = (
     <button
@@ -93,8 +88,11 @@ export function EpisodeOffers({
       aria-label={busy ? 'Checking' : undefined}
       onClick={() => {
         if (busy) return;
-        setReport(null);
-        setChecks((n) => n + 1);
+        if (checks >= 2) {
+          void offerQuery.refetch();
+        } else {
+          setChecks((n) => n + 1);
+        }
       }}
     >
       {busy ? (

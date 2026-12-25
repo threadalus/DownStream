@@ -2,7 +2,7 @@ import { useRouterState } from '@tanstack/react-router';
 import { useEffect, useRef } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { queryKeys, type StatePayload } from '../../query/index';
+import { queryKeys } from '../../query/index';
 import { FailedScreen, Icon, Skeleton, say } from '../../ui/index';
 import { SeriesEpisodesView } from './SeriesEpisodesView';
 import { SeriesOverviewView } from './SeriesOverviewView';
@@ -19,14 +19,13 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
     select: (s) =>
       s.status === 'pending' && (s.resolvedLocation?.pathname ?? '') !== s.location.pathname,
   });
+  const hadInflightStateOnMountRef = useRef(
+    runtime.queryClient.getQueryState(queryKeys.state)?.fetchStatus === 'fetching',
+  );
   const { state: rawState, isError: rawIsError, error, errorUpdatedAt, refetch } = useAppState();
   const isError = rawIsError && !isLeaving;
   const state = asAppState(rawState);
   const lastAnnouncedErrAtRef = useRef(0);
-  const refreshedSetupKeyRef = useRef('');
-  const hadInflightStateOnMountRef = useRef(
-    runtime.queryClient.getQueryState(queryKeys.state)?.fetchStatus === 'fetching',
-  );
 
   // Announce background state refresh errors when cached state is already on screen.
   useEffect(() => {
@@ -37,82 +36,19 @@ export function SeriesDetailScreen({ tvdb, view }: SeriesDetailScreenProps) {
   }, [state, isError, error, errorUpdatedAt]);
 
   // If navigating here while an older /api/state request is still in-flight (e.g. hung on #/series,
-  // or a sibling screen's state refresh still running after a config change), fetch fresh state
-  // immediately and guard against the older in-flight query overwriting it later.
-  const hasState = Boolean(state);
+  // or a sibling screen's state refresh still running after a config change), cancel that older
+  // query and start a fresh fetchState call through TanStack Query so the older answer cannot win.
   useEffect(() => {
-    const viewKey = `${tvdb}:${view ?? ''}`;
-    if (hasState && refreshedSetupKeyRef.current === viewKey) {
-      return;
-    }
-    // By effect time useAppState has started its own refresh. Only bypass an older request.
     if (!hadInflightStateOnMountRef.current) {
       return;
     }
-    refreshedSetupKeyRef.current = viewKey;
-    let alive = true;
-    let unsub: (() => void) | null = null;
-    void runtime.http
-      .request<StatePayload>('/api/state')
-      .then((fresh) => {
-        if (!alive) {
-          return;
-        }
-        const staleStillRunning =
-          runtime.queryClient.getQueryState(queryKeys.state)?.fetchStatus === 'fetching';
-        runtime.queryClient.setQueryData<StatePayload>(queryKeys.state, fresh);
-        if (staleStillRunning) {
-          let restoring = false;
-          let protectedSnapshot: StatePayload = fresh;
-          unsub = runtime.queryClient.getQueryCache().subscribe((event) => {
-            if (
-              restoring ||
-              (event.query.queryKey as readonly unknown[])[0] !== queryKeys.state[0]
-            ) {
-              return;
-            }
-            if (event.type === 'removed') {
-              unsub?.();
-              unsub = null;
-              return;
-            }
-            if (event.type !== 'updated') {
-              return;
-            }
-            if (event.action.type === 'fetch' || event.action.type === 'error') {
-              unsub?.();
-              unsub = null;
-              return;
-            }
-            if (event.action.type === 'success') {
-              if (event.action.manual) {
-                const manualData = event.action.data as StatePayload | undefined;
-                if (manualData) {
-                  protectedSnapshot = manualData;
-                }
-                return;
-              }
-              const current = runtime.queryClient.getQueryData<StatePayload>(queryKeys.state);
-              if (current !== protectedSnapshot) {
-                restoring = true;
-                runtime.queryClient.setQueryData<StatePayload>(
-                  queryKeys.state,
-                  protectedSnapshot,
-                );
-                restoring = false;
-              }
-              unsub?.();
-              unsub = null;
-            }
-          });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      // Keep the one-shot stale-overwrite guard alive until the older fetch settles or a new query starts.
-    };
-  }, [runtime, hasState, tvdb, view]);
+    hadInflightStateOnMountRef.current = false;
+    void runtime.queryClient.cancelQueries(
+      { queryKey: queryKeys.state, exact: true },
+      { silent: true },
+    );
+    void refetch();
+  }, [runtime, refetch]);
 
   const numericTvdb = Number(tvdb);
   const series = state?.series.find((s) => s.tvdbId === numericTvdb);

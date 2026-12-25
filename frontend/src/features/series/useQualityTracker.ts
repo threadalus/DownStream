@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppRuntime } from '../../app/index';
 import {
@@ -6,6 +7,10 @@ import {
   type SeriesAvailabilityResult,
   type UpgradeCandidate,
 } from '../../ui/index';
+import {
+  fetchSeriesAvailability, fetchSeriesProbe, parseSeriesAvailabilityQuery, sameSeriesAvailabilityParams,
+  seriesAvailabilitySearch, seriesQueryKeys, useProbeQualitiesMutation, type SeriesAvailabilityParams,
+} from './queries';
 import { aired, isManaged, missingQualSeasons } from './seriesHelpers';
 import type { AvailabilityResponse, ProbeResult, SeriesConfigEntry, SeriesEpisode, SeriesItem } from './types';
 
@@ -71,6 +76,23 @@ export function useQualityTracker({
   const [checking, setChecking] = useState(false);
   const [probeLoaded, setProbeLoaded] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [availState, setAvailState] = useState<{ params: SeriesAvailabilityParams; saveEpoch: number; live: boolean }>(() => ({
+    params: liveAvailability ? { mode: 'live' } : { mode: 'cached' },
+    saveEpoch,
+    live: liveAvailability,
+  }));
+  const [prevManaged, setPrevManaged] = useState(managed);
+
+  let availabilityParams = availState.params;
+  if (!deferRefresh && (availState.saveEpoch !== saveEpoch || availState.live !== liveAvailability)) {
+    availabilityParams = saveEpoch > availState.saveEpoch || liveAvailability ? { mode: 'live' } : { mode: 'cached' };
+    setAvailState({ params: availabilityParams, saveEpoch, live: liveAvailability });
+  }
+  if (prevManaged !== managed) {
+    setPrevManaged(managed);
+    if (!managed) setProbe(null);
+    setProbeLoaded(false);
+  }
 
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
@@ -78,12 +100,6 @@ export function useQualityTracker({
   const lookupRef = useRef(0);
   const probeRef = useRef<ProbeResult | null>(null);
   const handledSaveEpochRef = useRef(saveEpoch);
-  const lastLoadedRef = useRef<{
-    loadServices: (query?: string) => Promise<void>;
-    liveAvailability: boolean;
-  } | null>(null);
-  const handledListingEpochRef = useRef(saveEpoch);
-  const lastListingRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     probeRef.current = probe;
@@ -93,40 +109,57 @@ export function useQualityTracker({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      lastLoadedRef.current = null;
-      lastListingRef.current = null;
     };
   }, []);
 
+  const availabilityQuery = useQuery<AvailabilityResponse>({
+    queryKey: seriesQueryKeys.availability(series.tvdbId, availabilityParams),
+    enabled: !deferRefresh,
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const mine = ++lookupRef.current;
+      const requested = availabilityParams;
+      try {
+        const result = await fetchSeriesAvailability(runtime.http, series.tvdbId, requested, signal);
+        if (mountedRef.current && mine === lookupRef.current) {
+          setCached(result);
+          setAvailabilityError(null);
+          setRefreshing(false);
+        }
+        return result;
+      } catch (cause: unknown) {
+        if (mountedRef.current && mine === lookupRef.current) {
+          setAvailabilityError({
+            message: cause instanceof Error ? cause.message : 'Check incomplete',
+            retryQuery: requested.mode === 'cached' || requested.mode === 'live' ? '?refresh=1' : seriesAvailabilitySearch(requested),
+          });
+          setRefreshing(false);
+        }
+        throw cause;
+      }
+    },
+  });
+  const refetchAvailability = availabilityQuery.refetch;
+
   const loadServices = useCallback(
     (query = '') => {
-      const mine = ++lookupRef.current;
+      const next = parseSeriesAvailabilityQuery(query);
       setAvailabilityError(null);
-      return runtime.http
-        .request<AvailabilityResponse>(
-          `/api/series/${String(series.tvdbId)}/availability${query}`,
-        )
-        .then(
-          (a) => {
-            if (!mountedRef.current || mine !== lookupRef.current) {
-              return;
-            }
-            setCached(a);
-          },
-          (cause: unknown) => {
-            if (mountedRef.current && mine === lookupRef.current) {
-              setAvailabilityError({
-                message: cause instanceof Error ? cause.message : 'Check incomplete',
-                retryQuery: !query || query === '?cached=1' ? '?refresh=1' : query,
-              });
-            }
-          },
-        ).finally(() => {
-          if (mountedRef.current && mine === lookupRef.current) setRefreshing(false);
-        });
+      setRefreshing(true);
+      if (sameSeriesAvailabilityParams(availabilityParams, next)) {
+        if (!deferRefresh) {
+          void runtime.queryClient.cancelQueries({ queryKey: seriesQueryKeys.availability(series.tvdbId, next), exact: true }, { silent: true });
+          void refetchAvailability();
+        }
+        return;
+      }
+      setAvailState({ params: next, saveEpoch, live: liveAvailability });
     },
-    [runtime, series.tvdbId],
+    [availabilityParams, deferRefresh, liveAvailability, refetchAvailability, runtime.queryClient, saveEpoch, series.tvdbId],
   );
+
+  const qualitiesMutation = useProbeQualitiesMutation(runtime.http);
+  const mutateQualities = qualitiesMutation.mutateAsync;
 
   const fetchQualities = useCallback(
     async function checkQualities(refresh: boolean) {
@@ -134,26 +167,25 @@ export function useQualityTracker({
       setProbeError(null);
       setChecking(true);
 
-      await runtime.http
-        .request<Partial<ProbeResult>>('/api/probe/qualities', {
-          method: 'POST',
-          body: {
-            tvdbId: series.tvdbId,
-            show: config,
-            seriesId: series.id,
-            title: series.title,
-            ...(refresh ? { refresh: true } : {}),
-          },
-        })
+      await mutateQualities({
+        tvdbId: series.tvdbId,
+        show: config,
+        seriesId: series.id,
+        title: series.title,
+        ...(refresh ? { refresh: true } : {}),
+      })
         .then((res) => {
           if (mySeq !== seqRef.current || !mountedRef.current) {
             return;
           }
+          listingSeqRef.current += 1;
+          void runtime.queryClient.cancelQueries({ queryKey: seriesQueryKeys.probe(series.tvdbId), exact: true }, { silent: true });
           setProbe((prev) => {
             const next: ProbeResult = prev?.available
               ? { ...prev, qualities: res.qualities ?? {} }
               : { ...(prev ?? { titles: [] }), ...res, titles: prev?.titles ?? res.titles ?? [] };
             probeRef.current = next;
+            runtime.queryClient.setQueryData<ProbeResult | null>(seriesQueryKeys.probe(series.tvdbId), next);
             return next;
           });
         })
@@ -172,22 +204,19 @@ export function useQualityTracker({
           setChecking(false);
         });
     },
-    [config, runtime, series.id, series.title, series.tvdbId],
+    [config, mutateQualities, runtime.queryClient, series.id, series.title, series.tvdbId],
   );
 
-  const readListing = useCallback(function loadListing() {
-    const mine = ++listingSeqRef.current;
-    const before = probeRef.current;
-    const asked = seqRef.current;
-    setProbeError(null);
-    if (managed) {
-      setProbeLoaded(false);
-    }
-    const listing = managed
-      ? runtime.http.request<ProbeResult | null>(`/api/probe/${String(series.tvdbId)}`)
-      : Promise.resolve(null);
-    void listing.then(
-      (saved) => {
+  const probeQuery = useQuery<ProbeResult | null>({
+    queryKey: seriesQueryKeys.probe(series.tvdbId),
+    enabled: managed && !deferRefresh,
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const mine = ++listingSeqRef.current;
+      const before = probeRef.current;
+      const asked = seqRef.current;
+      try {
+        const saved = await fetchSeriesProbe(runtime.http, series.tvdbId, signal);
         if (mountedRef.current && mine === listingSeqRef.current) {
           // A check asked for since may have answered first: its listing is the newer one.
           setProbe((now) => {
@@ -197,53 +226,38 @@ export function useQualityTracker({
           });
           setProbeLoaded(true);
         }
-      },
-      (cause: unknown) => {
+        return saved;
+      } catch (cause: unknown) {
         if (mountedRef.current && mine === listingSeqRef.current && asked === seqRef.current) {
           setProbeError({
             message: cause instanceof Error ? cause.message : String(cause),
-            retry: loadListing,
+            retry: () => { setProbeError(null); void probeQuery.refetch(); },
           });
         }
-      },
-    );
-  }, [managed, runtime, series.tvdbId]);
+        throw cause;
+      }
+    },
+  });
+  const refetchProbe = probeQuery.refetch;
 
   useEffect(() => {
-    if (deferRefresh) {
-      return;
-    }
-    const isAfterSave = saveEpoch > handledSaveEpochRef.current;
-    const depsChanged =
-      lastLoadedRef.current?.loadServices !== loadServices ||
-      lastLoadedRef.current.liveAvailability !== liveAvailability;
-    if (!isAfterSave && !depsChanged) {
+    if (deferRefresh || saveEpoch <= handledSaveEpochRef.current) {
       return;
     }
     handledSaveEpochRef.current = saveEpoch;
-    lastLoadedRef.current = { loadServices, liveAvailability };
-    void loadServices(isAfterSave || liveAvailability ? '' : '?cached=1');
-  }, [saveEpoch, liveAvailability, loadServices, deferRefresh]);
-
-  useEffect(() => {
-    if (deferRefresh) {
-      return;
+    void refetchAvailability({ cancelRefetch: false });
+    if (managed) {
+      void refetchProbe({ cancelRefetch: false });
     }
-    const isAfterSave = saveEpoch > handledListingEpochRef.current;
-    const listingChanged = lastListingRef.current !== readListing;
-    if (!isAfterSave && !listingChanged) {
-      return;
-    }
-    handledListingEpochRef.current = saveEpoch;
-    lastListingRef.current = readListing;
-    readListing();
-  }, [readListing, saveEpoch, deferRefresh]);
+  }, [deferRefresh, saveEpoch, managed, refetchAvailability, refetchProbe]);
 
   const resetForSave = useCallback(() => {
     seqRef.current += 1;
     listingSeqRef.current += 1;
     lookupRef.current += 1;
     probeRef.current = null;
+    void runtime.queryClient.cancelQueries({ queryKey: seriesQueryKeys.availabilityAll(series.tvdbId) }, { silent: true });
+    void runtime.queryClient.cancelQueries({ queryKey: seriesQueryKeys.probe(series.tvdbId), exact: true }, { silent: true });
     setProbe(null);
     setCached(null);
     setRefreshing(true);
@@ -252,7 +266,7 @@ export function useQualityTracker({
     setChecking(false);
     setProbeLoaded(false);
     setChecked(false);
-  }, []);
+  }, [runtime.queryClient, series.tvdbId]);
 
   const onProbeChecked = useCallback(
     (checkedProbe: ProbeResult | ProbeFailure | null) => {
@@ -261,6 +275,8 @@ export function useQualityTracker({
         setProbeError(checkedProbe);
         return;
       }
+      listingSeqRef.current += 1;
+      void runtime.queryClient.cancelQueries({ queryKey: seriesQueryKeys.probe(series.tvdbId), exact: true }, { silent: true });
       const merged: ProbeResult = {
         ...checkedProbe,
         qualities: checkedProbe.qualities ?? probeRef.current?.qualities ?? null,
@@ -268,10 +284,11 @@ export function useQualityTracker({
       probeRef.current = merged;
       setProbe(merged);
       setProbeLoaded(true);
+      runtime.queryClient.setQueryData<ProbeResult | null>(seriesQueryKeys.probe(series.tvdbId), merged);
       void fetchQualities(true);
-      void loadServices();
+      loadServices();
     },
-    [fetchQualities, loadServices],
+    [fetchQualities, loadServices, runtime.queryClient, series.tvdbId],
   );
 
   const listing = useMemo(
@@ -279,7 +296,7 @@ export function useQualityTracker({
     [config, episodes, probe, cached, upgrades],
   );
 
-  const ready = (probeLoaded || checked) && cached !== null;
+  const ready = (!managed || probeLoaded || checked) && cached !== null;
   const rows = (cached?.services ?? []).filter((row) => !row.excluded);
   const failed = rows.filter((row) => row.eligibility === 'check_incomplete');
   const searched = rows.length > 0 && !failed.length;
@@ -302,16 +319,13 @@ export function useQualityTracker({
   }, [ready, episodes, probe, searched, listing, cached]);
 
   const refresh = (query?: string) => {
-    setRefreshing(true);
-    return loadServices(query);
+    loadServices(query);
   };
 
   return {
     listing,
     availability: cached,
-    refresh(query) {
-      void refresh(query);
-    },
+    refresh,
     refreshing,
     availabilityError,
     probeError,
@@ -324,13 +338,13 @@ export function useQualityTracker({
     check() {
       setChecked(true);
       if (!config.service && !config.sources?.length) {
-        void refresh('?refresh=1');
+        refresh('?refresh=1');
         return;
       }
       void fetchQualities(!unchecked.size);
       // That asks for the match's listing alone. A failure saved for a service stands until it is asked again.
       const again = [...new Set(failed.map((row) => row.service))].join(',');
-      void refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
+      refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
     },
     probe,
     setUpgrades,
