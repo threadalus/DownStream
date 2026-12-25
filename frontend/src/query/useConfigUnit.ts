@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type QueryObserverResult } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { HttpError, type ConfigSnapshot, type HttpClient, type UiConfigPayload } from '../api/index';
 import { queryKeys, uiConfigQueryOptions } from './keys';
 
@@ -52,6 +52,26 @@ export interface UseConfigUnitResult<TDraft = undefined> {
 interface SaveVars { readonly input: ConfigSaveInput; readonly sentRev: number; readonly saveId: number; readonly startEpoch: number }
 
 export const isConfigConflictError = (error: unknown): boolean => error instanceof HttpError && error.status === 409;
+
+export function useSensitiveMutation<TData, TVariables>(
+  mutationFn: (variables: TVariables) => Promise<TData>,
+): { mutateAsync: (variables: TVariables) => Promise<TData> } {
+  const queryClient = useQueryClient();
+  const id = useId();
+  const mutationKey = useMemo(() => ['sensitive', id] as const, [id]);
+  const purge = useCallback(() => {
+    const cache = queryClient.getMutationCache();
+    for (const entry of cache.findAll({ mutationKey })) {
+      if (entry.state.status !== 'pending') cache.remove(entry);
+    }
+  }, [mutationKey, queryClient]);
+  const { mutateAsync: run, reset } = useMutation<TData, Error, TVariables>({ mutationKey, mutationFn, gcTime: 0 });
+  useEffect(() => () => { reset(); purge(); }, [purge, reset]);
+  const mutateAsync = useCallback(async (variables: TVariables) => {
+    try { return await run(variables); } finally { reset(); purge(); }
+  }, [purge, reset, run]);
+  return { mutateAsync };
+}
 
 export function useConfigUnit<TDraft = undefined>(runtime: ConfigUnitRuntime, options?: UseConfigUnitOptions<TDraft>): UseConfigUnitResult<TDraft> {
   const queryClient = useQueryClient();
