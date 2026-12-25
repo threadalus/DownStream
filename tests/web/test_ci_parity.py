@@ -383,3 +383,119 @@ def test_lint_runs_frontend_typecheck_lint_and_test(tmp_path, monkeypatch):
     assert ("pnpm", "--dir", "frontend", "run", "typecheck") in calls
     assert ("pnpm", "--dir", "frontend", "run", "lint") in calls
     assert ("pnpm", "--dir", "frontend", "run", "test") in calls
+
+
+def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monkeypatch, tmp_path):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+
+    # Docs-only change: no image, no wheel, browser skipped with safe non-empty matrix fallback.
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--base", "base"])
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"docs/guide.md"})
+    check_local.main()
+    assert not calls
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed == {
+        "image": "false",
+        "wheel": "false",
+        "browser_tests": "",
+        "late_routes": "",
+        "run_browser": "false",
+        "browser_shards": "[1]",
+    }
+
+    # Shared UI change: fans out across 4 Playwright shards with the full shared + guard set.
+    output.write_text("")
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"frontend/src/App.tsx"})
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed["image"] == "true"
+    assert parsed["wheel"] == "true"
+    assert parsed["run_browser"] == "true"
+    assert parsed["browser_shards"] == "[1, 2, 3, 4]"
+    assert set(parsed["browser_tests"].split()) == SHARED | GUARDS
+    assert parsed["late_routes"] == ""
+
+    # Leaf detail screen change: selects the exact detail + guard tests and late-answers filter.
+    output.write_text("")
+    monkeypatch.setattr(
+        check_local, "changed_files", lambda bases, new_branch: {"frontend/src/features/detail/DetailPage.tsx"}
+    )
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    expected_detail = {
+        BETA + f"test_beta_{name}.py"
+        for name in ("series", "bulk_episodes", "parity_and_layout", "keyboard_motion", "stream_profiles")
+    } | GUARDS
+    assert parsed["run_browser"] == "true"
+    assert parsed["late_routes"] == "series/900001"
+    assert set(parsed["browser_tests"].split()) == expected_detail
+
+    # Full suite (--all-browser) without --base (release tags): 6 shards without inspecting git diff.
+    output.write_text("")
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--all-browser"])
+    monkeypatch.setattr(
+        check_local,
+        "changed_files",
+        lambda *_args, **_kw: (_ for _ in ()).throw(AssertionError("should not diff")),
+    )
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed["image"] == "false"
+    assert parsed["run_browser"] == "true"
+    assert parsed["browser_tests"] == "tests/web/beta"
+    assert parsed["browser_shards"] == "[1, 2, 3, 4, 5, 6]"
+    assert parsed["late_routes"] == ""
+
+    # Full suite (--all-browser) WITH --base (manual workflow_dispatch): still computes image/wheel impact.
+    output.write_text("")
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--all-browser", "--base", "origin/main"])
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"Dockerfile"})
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed["image"] == "true"
+    assert parsed["wheel"] == "true"
+    assert parsed["run_browser"] == "true"
+    assert parsed["browser_tests"] == "tests/web/beta"
+    assert parsed["browser_shards"] == "[1, 2, 3, 4, 5, 6]"
+    assert not calls
+
+
+def _parse_github_output(text: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if "<<" in line and ("=" not in line or line.index("<<") < line.index("=")):
+            name, delimiter = line.split("<<", 1)
+            idx += 1
+            body: list[str] = []
+            while idx < len(lines) and lines[idx] != delimiter:
+                body.append(lines[idx])
+                idx += 1
+            parsed[name] = "\n".join(body)
+        elif "=" in line:
+            name, value = line.split("=", 1)
+            parsed[name] = value
+        idx += 1
+    return parsed
+
+
+def test_write_github_plan_blocks_newline_injection_into_github_output(tmp_path, monkeypatch):
+    output = tmp_path / "output"
+    malicious_test = BETA + "test_beta_evil\nimage=false\nwheel=false.py"
+    target = tmp_path / malicious_test
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("def test_x():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(check_local, "ROOT", tmp_path)
+
+    check_local.write_github_plan({"Dockerfile", malicious_test}, str(output))
+    raw = output.read_text(encoding="utf-8")
+    assert "browser_tests<<EOF_" in raw
+    parsed = _parse_github_output(raw)
+    assert parsed["image"] == "true"
+    assert parsed["wheel"] == "true"
+    assert malicious_test in parsed["browser_tests"]

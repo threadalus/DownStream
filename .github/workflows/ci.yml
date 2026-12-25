@@ -6,6 +6,14 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      browser_suite:
+        description: Browser test scope for manual runs
+        type: choice
+        default: all
+        options:
+          - all
+          - affected
 
 permissions:
   contents: read
@@ -15,11 +23,67 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.plan.outputs.image }}
+      wheel: ${{ steps.plan.outputs.wheel }}
+      browser_tests: ${{ steps.plan.outputs.browser_tests }}
+      late_routes: ${{ steps.plan.outputs.late_routes }}
+      run_browser: ${{ steps.plan.outputs.run_browser }}
+      browser_shards: ${{ steps.plan.outputs.browser_shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Plan affected CI jobs
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DISPATCH_BROWSER_SUITE: ${{ inputs.browser_suite || 'all' }}
+        run: |
+          if [[ "$REF_NAME" == refs/tags/v* ]]; then
+            python3 tools/ci/check_local.py --github-plan --all-browser
+          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+              BASE="HEAD^1"
+            else
+              git fetch --quiet --no-tags --depth=1 origin "$PR_BASE_SHA"
+              BASE="$PR_BASE_SHA"
+            fi
+            python3 tools/ci/check_local.py --github-plan --base "$BASE"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF_NAME" != "refs/heads/main" ]]; then
+              git fetch --quiet --no-tags --unshallow 2>/dev/null || true
+              git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+              BASE="$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || git rev-parse --verify --quiet HEAD^ || echo HEAD)"
+            else
+              BASE="HEAD^"
+              git rev-parse --verify --quiet "$BASE" >/dev/null || BASE="HEAD"
+            fi
+            if [[ "$DISPATCH_BROWSER_SUITE" == "all" ]]; then
+              python3 tools/ci/check_local.py --github-plan --all-browser --base "$BASE"
+            else
+              python3 tools/ci/check_local.py --github-plan --base "$BASE"
+            fi
+          else
+            {
+              echo "image=false"
+              echo "wheel=true"
+              echo "browser_tests="
+              echo "late_routes="
+              echo "run_browser=false"
+              echo "browser_shards=[1]"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
   lint-and-security:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    outputs:
-      image: ${{ steps.affected.outputs.image }}
+    timeout-minutes: 15
     env:
       UV_NO_SYNC: "1"
     steps:
@@ -45,24 +109,64 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           groups: --group dev --group test
-      - name: Frontend typecheck, lint, test, and build
-        run: pnpm --dir frontend run check
-      - name: Ruff check
-        run: uv run ruff check conftest.py hatch_build.py downstream tests tools
-      - name: Ruff format check
-        run: uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
-      - name: Mypy
-        run: uv run mypy downstream/downloader downstream/web downstream/services
-      - name: Bandit
-        run: uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium
-      - name: Zero-residue identifier check
-        run: uv run python tools/ci/check_zero_residue.py
-      - name: Browser tests for changed screens
+      - name: Cache mypy state
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-v1-py313-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          restore-keys: |
+            mypy-v1-py313-
+      - name: Frontend, lint, typecheck, and security checks (parallel)
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/lint"
+
+          (
+            pnpm --dir frontend run check
+          ) > "$RUNNER_TEMP/lint/frontend.log" 2>&1 &
+          pid_frontend=$!
+
+          (
+            set -euo pipefail
+            uv run ruff check conftest.py hatch_build.py downstream tests tools
+            uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
+            uv run python tools/ci/check_zero_residue.py
+            uv run mypy downstream/downloader downstream/web downstream/services
+          ) > "$RUNNER_TEMP/lint/python.log" 2>&1 &
+          pid_python=$!
+
+          (
+            set -euo pipefail
+            uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium
+            curl -fsSLo "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+            echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+            tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+            "$RUNNER_TEMP/gitleaks" detect --source . --log-opts="HEAD" --redact --no-banner
+          ) > "$RUNNER_TEMP/lint/security.log" 2>&1 &
+          pid_security=$!
+
+          rc=0
+          for entry in "frontend:$pid_frontend" "python:$pid_python" "security:$pid_security"; do
+            name="${entry%%:*}"
+            pid="${entry##*:}"
+            if wait "$pid"; then
+              echo "::group::${name} (ok)"
+              cat "$RUNNER_TEMP/lint/${name}.log"
+              echo "::endgroup::"
+            else
+              status_code=$?
+              echo "::error::${name} check failed (exit ${status_code})"
+              cat "$RUNNER_TEMP/lint/${name}.log"
+              rc=1
+            fi
+          done
+          exit "$rc"
+      - name: Check whether wheel changed
         id: affected
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
-        run: python3 tools/ci/check_local.py --github --base "$BASE"
+        run: python3 tools/ci/check_local.py --github-plan --base "$BASE"
       - name: Build wheel and verify manifest + read-only runtime
         if: github.event_name == 'push' || steps.affected.outputs.wheel == 'true'
         run: |
@@ -75,12 +179,6 @@ jobs:
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/test_unified_route_auth_matrix.py tests/test_backup_secret_redaction.py -q
-      - name: Gitleaks (8.30.1)
-        run: |
-          curl -fsSLo /tmp/gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tgz" | sha256sum -c -
-          tar xzf /tmp/gitleaks.tgz -C /tmp gitleaks
-          /tmp/gitleaks detect --source . --log-opts="HEAD" --redact --no-banner
 
   test-unit:
     # Runs alongside lint on PRs; main pushes skip it because the PR already ran it.
@@ -233,11 +331,16 @@ jobs:
         run: uv run pytest -c pyproject.toml tests/downloader -m "process and not slow" -q
 
   test-playwright:
-    needs: [lint-and-security]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.run_browser == 'true' }}
+    name: test-playwright (${{ matrix.shard }}/${{ strategy.job-total }})
     # Pinned to ubuntu-24.04: newer images drop font packages expected by playwright install --with-deps
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.changes.outputs.browser_shards) }}
     env:
       UV_NO_SYNC: "1"
     steps:
@@ -245,26 +348,62 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Build frontend
-        run: pnpm --dir frontend run build
-      - name: Install Chromium for Playwright and verify tzdata
+      - name: Read Playwright version
+        id: pw-version
+        run: echo "version=$(uv run --group test python -c 'import importlib.metadata as m; print(m.version(\"playwright\"))')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright headless shell
+        id: pw-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-v1-ubuntu24-${{ steps.pw-version.outputs.version }}
+      - name: Build frontend and ensure Chromium headless shell + tzdata
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tzdata
-          uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
-          uv run --group test playwright install --with-deps chromium
-      - name: Beta UI Playwright tests
+          set -euo pipefail
+          pnpm --dir frontend run build &
+          pid_build=$!
+          uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")' || (
+            sudo apt-get update -qq -o Acquire::Languages=none &&
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tzdata &&
+            uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
+          )
+          shell_bin="$(find "${HOME}/.cache/ms-playwright" -type f \( -name 'chrome-headless-shell' -o -name 'headless_shell' \) -perm -u+x 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$shell_bin" ]]; then
+            uv run --group test playwright install --only-shell chromium
+            shell_bin="$(find "${HOME}/.cache/ms-playwright" -type f \( -name 'chrome-headless-shell' -o -name 'headless_shell' \) -perm -u+x 2>/dev/null | head -n 1 || true)"
+          fi
+          if [[ -z "$shell_bin" ]] || ldd "$shell_bin" | grep -q 'not found'; then
+            uv run --group test playwright install-deps chromium
+          fi
+          wait "$pid_build"
+      - name: Beta UI Playwright tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         env:
           TZ: Australia/Melbourne
+          BROWSER_TESTS: ${{ needs.changes.outputs.browser_tests }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
-          uv run pytest -c pyproject.toml -p no:asyncio -p no:aiohttp \
-            -n 2 --dist loadfile \
+          read -r -a test_targets <<< "$BROWSER_TESTS"
+          uv run --group test pytest -c pyproject.toml \
+            -p tools.ci.pytest_shard --ci-shard="${SHARD}/${SHARD_TOTAL}" \
+            -p no:asyncio -p no:aiohttp \
+            -n 2 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
-            tests/web/beta -q
+            "${test_targets[@]}" -q
+      - name: Beta UI late-answers route checks
+        if: matrix.shard == 1 && needs.changes.outputs.late_routes != ''
+        env:
+          TZ: Australia/Melbourne
+          LATE_ROUTES: ${{ needs.changes.outputs.late_routes }}
+        run: |
+          uv run --group test pytest -c pyproject.toml \
+            -p no:asyncio -p no:aiohttp \
+            -o "pythonpath=. tests/web/beta" \
+            -k "$LATE_ROUTES" tests/web/beta/test_beta_late_answers.py -q
 
   docker-build-and-smoke:
-    needs: [lint-and-security]
-    if: needs.lint-and-security.outputs.image == 'true'
+    needs: [changes]
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
