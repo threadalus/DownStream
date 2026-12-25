@@ -1,5 +1,5 @@
-import { useMutation } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAppRuntime } from '../../app/index';
 import {
   Field,
@@ -18,6 +18,33 @@ import {
   type SettingsConfig,
   type WorkerEntry,
 } from './types';
+
+/* ---------- Ephemeral Sensitive Mutation Hook ---------- */
+
+export function useSensitiveMutation<TData, TVariables>(
+  mutationFn: (variables: TVariables) => Promise<TData>,
+): { mutateAsync: (variables: TVariables) => Promise<TData> } {
+  const queryClient = useQueryClient();
+  const id = useId();
+  const mutationKey = useMemo(() => ['settings', 'sensitive', id] as const, [id]);
+  const purge = useCallback(() => {
+    const cache = queryClient.getMutationCache();
+    for (const entry of cache.findAll({ mutationKey })) {
+      if (entry.state.status !== 'pending') cache.remove(entry);
+    }
+  }, [mutationKey, queryClient]);
+  const { mutateAsync: run, reset } = useMutation<TData, Error, TVariables>({ mutationKey, mutationFn, gcTime: 0 });
+  useEffect(() => () => { reset(); purge(); }, [purge, reset]);
+  const mutateAsync = useCallback(async (variables: TVariables) => {
+    try {
+      return await run(variables);
+    } finally {
+      reset();
+      purge();
+    }
+  }, [purge, reset, run]);
+  return { mutateAsync };
+}
 
 /* ---------- Worker Sheet ---------- */
 
@@ -80,10 +107,10 @@ function WorkerSheetContent({
     setTestState({ status: 'idle' });
   };
 
-  const testWorker = useMutation({
-    mutationFn: (body: { name: string; url: string; api_key: string; downloads: string }) =>
+  const testWorker = useSensitiveMutation(
+    (body: { name: string; url: string; api_key: string; downloads: string }) =>
       runtime.http.request<{ ok?: boolean; errors?: string[]; services?: unknown[]; storage_identity?: string }>('/api/workers/test', { method: 'POST', body }),
-  });
+  );
 
   const handleTest = async () => {
     if (testState.status === 'testing') {
@@ -416,7 +443,7 @@ function ChangePasswordSheetContent({
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
 
-  const changePw = useMutation({ mutationFn: (body: { current: string; new: string }) => runtime.http.request('/api/password', { method: 'POST', body }) });
+  const changePw = useSensitiveMutation((body: { current: string; new: string }) => runtime.http.request('/api/password', { method: 'POST', body }));
 
   const handleSubmit = async () => {
     await changePw.mutateAsync({ current, new: next });
@@ -483,7 +510,7 @@ function NewApiKeySheetContent({
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const keyInputRef = useRef<HTMLInputElement | null>(null);
 
-  const createKey = useMutation({ mutationFn: (body: { password: string }) => runtime.http.request<{ key: string }>('/api/api-key/new', { method: 'POST', body }) });
+  const createKey = useSensitiveMutation((body: { password: string }) => runtime.http.request<{ key: string }>('/api/api-key/new', { method: 'POST', body }));
 
   if (createdKey !== null) {
     return (
@@ -575,7 +602,7 @@ export interface DownloadBackupSheetProps {
 function DownloadBackupSheetContent({ onClose }: Omit<DownloadBackupSheetProps, 'open'>) {
   const runtime = useAppRuntime();
   const [password, setPassword] = useState('');
-  const downloadBackup = useMutation({ mutationFn: (body: { password: string }) => runtime.http.request<{ name: string; text: string }>('/api/backup', { method: 'POST', body }) });
+  const downloadBackup = useSensitiveMutation((body: { password: string }) => runtime.http.request<{ name: string; text: string }>('/api/backup', { method: 'POST', body }));
   const [busy, setBusy] = useState(false);
 
   const handleSubmit = async () => {
@@ -707,7 +734,7 @@ function RestoreBackupSheetContent({
     }
   };
 
-  const restoreBackup = useMutation({ mutationFn: (body: { password: string; passphrase?: string; text: string }) => runtime.http.request('/api/restore', { method: 'POST', body }) });
+  const restoreBackup = useSensitiveMutation((body: { password: string; passphrase?: string; text: string }) => runtime.http.request('/api/restore', { method: 'POST', body }));
   const canSubmit = Boolean(chosenFile && password && (!needsPassphrase || passphrase));
 
   const handleSubmit = async () => {

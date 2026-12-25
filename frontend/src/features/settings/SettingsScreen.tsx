@@ -42,6 +42,7 @@ import {
   RestoreBackupSheet,
   WhatsNewSheet,
   WorkerSheet,
+  useSensitiveMutation,
   type ChangelogData,
 } from './SettingsDialogs';
 import { advanceDraft, combineDrafts, onlyOurChanges, sameVersion } from './saveBase';
@@ -498,6 +499,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const inFlightSaveRef = useRef<PendingSettingsSave | null>(null);
   const loadSeqRef = useRef(0);
   const rechecksSeededRef = useRef(false);
+  const prevPartRef = useRef<SettingsPart | undefined>(part);
   const pendingLoadRef = useRef<{ warm: SettingsWarmCache | null } | null>({ warm: initialBoot.warm });
   const testSeqRef = useRef<Record<TestedService, number>>({
     sonarr: 0,
@@ -523,12 +525,16 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     enabled: part === 'availability',
     staleTime: 0,
     refetchOnMount: 'always',
-    refetchInterval: (q) => (q.state.data ? (Object.values(q.state.data).some((s) => Boolean(s.running)) ? 1000 : 15000) : false),
+    refetchInterval: (q) => {
+      if (!q.state.data) return false;
+      if (q.state.status === 'error' || q.state.error !== null) return 15000;
+      return Object.values(q.state.data).some((s) => Boolean(s.running)) ? 1000 : 15000;
+    },
   });
   const { refetch: refetchConfig } = uiConfigQuery, { refetch: refetchSession } = sessionQuery;
   const { refetch: refetchStatus } = statusQuery, { refetch: refetchRechecks } = rechecksQuery;
-  const { mutateAsync: mutateSaveDraft } = useMutation({ mutationFn: (v: { draft: SettingsDraft; extra?: Record<string, unknown>; onSend?: (base: SettingsConfig) => void }) => store.saveDraft(v.draft, v.extra, v.onSend) });
-  const { mutateAsync: mutateTestConn } = useMutation({ mutationFn: (v: { what: TestedService; payload: Record<string, string> }) => runtime.http.request<{ version?: string | null; services?: number }>(TEST_URLS[v.what], { method: 'POST', body: v.payload }) });
+  const { mutateAsync: mutateSaveDraft } = useSensitiveMutation((v: { draft: SettingsDraft; extra?: Record<string, unknown>; onSend?: (base: SettingsConfig) => void }) => store.saveDraft(v.draft, v.extra, v.onSend));
+  const { mutateAsync: mutateTestConn } = useSensitiveMutation((v: { what: TestedService; payload: Record<string, string> }) => runtime.http.request<{ version?: string | null; services?: number }>(TEST_URLS[v.what], { method: 'POST', body: v.payload }));
   const deleteKeyMut = useMutation({ mutationFn: () => runtime.http.request('/api/api-key/delete', { method: 'POST', body: {} }) });
   const signOutOthersMut = useMutation({ mutationFn: () => runtime.http.request('/api/logout-others', { method: 'POST', body: {} }) });
   const newsSeenMut = useMutation({ mutationFn: (ids: string[]) => runtime.http.request('/api/news/seen', { method: 'POST', body: { ids } }) });
@@ -731,6 +737,13 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     ?? (needsHealth ? statusQuery.error : null) ?? (part === 'availability' ? rechecksQuery.error : null);
 
   useEffect(() => {
+    if (prevPartRef.current !== part) {
+      prevPartRef.current = part;
+      if (part === 'availability') rechecksSeededRef.current = false;
+      const carried = store.getDraft();
+      if (carried) hubDraftRef.current = carried;
+      pendingLoadRef.current = { warm: null };
+    }
     const pending = pendingLoadRef.current;
     if (!pending || reqFetching) return;
     if (reqError) {
@@ -1000,6 +1013,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     store.setDraft(null);
 
     const warm = initialWarmRef.current;
+    initialWarmRef.current = null;
     if (warm) {
       present(warm, hubDraftRef.current);
     }
@@ -1488,6 +1502,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     );
   };
 
+  const activeSession = (needsSession ? sessionQuery.data : null) ?? sessionData;
   const activeRechecks = part === 'availability' ? (rechecksQuery.data ?? rechecks) : rechecks;
   const shownPageError = pageError ?? (part === 'availability' && !loading && rechecksQuery.error ? rechecksQuery.error.message : null);
 
@@ -2414,7 +2429,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     );
   } else {
     // part === 'account'
-    const apiKey = sessionData?.api_key ?? { set: false, created: null };
+    const apiKey = activeSession?.api_key ?? { set: false, created: null };
     leftCol = (
       <section aria-labelledby="set-acct">
         <div className="sec">
@@ -2433,7 +2448,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
           >
             <span>Password</span>
             <span className="trail">
-              {sessionData?.password_changed ? `Changed ${day(sessionData.password_changed)}` : ''}
+              {activeSession?.password_changed ? `Changed ${day(activeSession.password_changed)}` : ''}
               <Icon name="chev" className="chev" />
             </span>
           </button>
