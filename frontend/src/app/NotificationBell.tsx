@@ -189,6 +189,7 @@ export function NotificationBell() {
       runtime.http.request<InboxPayload>(path, { method: 'POST', body: {}, validate: parseInboxPayload }),
     onSuccess: (raw, { doneMessage }) => {
       runtime.queryClient.setQueryData(queryKeys.inbox, raw);
+      void runtime.queryClient.cancelQueries({ queryKey: queryKeys.inbox, exact: true });
       void askCounts();
       say(doneMessage);
     },

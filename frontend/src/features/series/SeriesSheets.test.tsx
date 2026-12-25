@@ -88,6 +88,34 @@ describe('Shared Inbox query and Series sheets', () => {
     expect(inboxCalls).toBe(afterReopen + 1);
   });
 
+  it('cancels a mid-POST GET /api/inbox poll in onSuccess so stale data cannot overwrite the mutation result', async () => {
+    vi.useFakeTimers();
+    const stale = makeInbox([ASK], 1);
+    const fresh: InboxPayload = { ...stale, lastSync: '2026-12-25T10:10:00Z', read_at: '2026-12-25T10:10:00Z', unread: 0 };
+    let postInFlight = false, resolvePost: ((r: Response) => void) | null = null, resolveMidGet: ((r: Response) => void) | null = null;
+    let midSignal: AbortSignal | null | undefined;
+    const { container, runtime } = mountApp(vi.fn<typeof fetch>((input, init) => {
+      const url = urlOf(input);
+      if (url === '/api/inbox') {
+        if (!postInFlight) return json(stale);
+        midSignal = init?.signal;
+        return new Promise<Response>((r) => { resolveMidGet = r; });
+      }
+      if (url === '/api/inbox/read') { postInFlight = true; return new Promise<Response>((r) => { resolvePost = r; }); }
+      return json(url === '/api/state' ? makeState([]) : {});
+    }), <><BellOpener open /><NotificationBell /><RemoteAskBanner active series={SERIES} services={['ATVP']} waitingLabel="Checking match" /></>);
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>('[data-read]')?.click(); });
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(resolveMidGet).not.toBeNull();
+    act(() => { resolvePost?.(res(fresh)); });
+    await flush();
+    act(() => { resolveMidGet?.(res(stale)); });
+    await flush();
+    expect([midSignal?.aborted, runtime.queryClient.getQueryData<InboxPayload>(queryKeys.inbox)?.unread, runtime.queryClient.getQueryData<InboxPayload>(queryKeys.inbox)?.lastSync]).toEqual([true, 0, '2026-12-25T10:10:00Z']);
+  });
+
   it('loads /api/status via queryKeys.services.status and mutates inbox read/clear and remote-login input', async () => {
     const calls: Array<{ method: string; url: string; body: Record<string, unknown> | undefined }> = [];
     let box = makeInbox([ASK, { id: 'upd-1', at: '2026-12-25T10:01:00Z', title: 'Download finished', level: 'success' }], 2);
