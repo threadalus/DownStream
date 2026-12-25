@@ -51,6 +51,17 @@ def pytest_configure(config: pytest.Config) -> None:
     _isolate_downstream_services()
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> None:
+    """Run one file in this process: --dist loadfile gives it to one worker, so starting workers only adds time."""
+    option = config.option
+    if getattr(option, "dist", None) != "loadfile" or not option.numprocesses:
+        return
+    files = {config.invocation_params.dir / arg.split("::", 1)[0] for arg in config.args}
+    if len(files) == 1 and files.pop().is_file():
+        option.numprocesses = 0  # xdist, which runs this hook next, then starts no workers
+
+
 def _matches_tag(module_name: str, tag: str) -> bool:
     return (
         module_name == tag
