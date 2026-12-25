@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from downstream.downloader.core.tracks import Chapter, Chapters
 
 
@@ -41,3 +43,28 @@ def test_ffmetadata_escapes_each_special_character_and_ends_the_last_chapter_at_
         "END=6000",
         "title=Two",
     ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (61.001, "00:01:01.001"),
+        (59.9999, "00:01:00.000"),
+        (360000.0, "100:00:00.000"),
+        ("100:00:00.000", "100:00:00.000"),
+        ("100:00:00", "100:00:00.000"),
+    ],
+)
+def test_chapter_timestamp_rounds_floats_and_accepts_three_digit_hours(raw: str | float, expected: str) -> None:
+    assert Chapter(raw).timestamp == expected
+
+
+@pytest.mark.parametrize("bad", ["00:00:01x234", -1, -0.5, float("nan"), float("inf")])
+def test_chapter_rejects_malformed_or_invalid_timestamps(bad: str | int | float) -> None:
+    with pytest.raises(ValueError, match="timestamp format is invalid"):
+        Chapter(bad)
+
+
+def test_chapter_rejects_bool_timestamp() -> None:
+    with pytest.raises(TypeError):
+        Chapter(True)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -14,12 +15,26 @@ from pymysql.cursors import DictCursor
 from downstream.downloader.core.config import config
 from downstream.downloader.core.vault import Vault, escape_identifier, is_null_key, quote_identifier
 
+_GRANT_LOCATION_RE = re.compile(r"^(?:`((?:``|[^`])+)`|([^.\s`]+))\.(?:`((?:``|[^`])+)`|([^.\s`]+))$")
+
+
+def _parse_grant_location(location: str) -> list[str] | None:
+    match = _GRANT_LOCATION_RE.match(location.strip())
+    if not match:
+        return None
+    db_quoted, db_bare, table_quoted, table_bare = match.groups()
+    db = db_quoted.replace("``", "`") if db_quoted is not None else db_bare
+    table = table_quoted.replace("``", "`") if table_quoted is not None else table_bare
+    assert db is not None and table is not None
+    return [db, table]
+
 
 class MySQL(Vault):
     """Key Vault using a remotely-accessed mysql database connection."""
 
     bulk_writes = True
     has_tables = True
+    database: str | None = None
 
     def __init__(
         self, name: str, host: str, database: str, username: str, no_push: bool = False, **kwargs: Any
@@ -29,6 +44,7 @@ class MySQL(Vault):
         Use this to give more specific connection information.
         """
         super().__init__(name, no_push)
+        self.database = database
         self.slug = f"{host}:{database}:{username}"
         for timeout in ("connect_timeout", "read_timeout", "write_timeout"):
             kwargs.setdefault(timeout, config.vault_timeout or 10)
@@ -39,7 +55,7 @@ class MySQL(Vault):
 
         try:
             self.permissions = self.get_permissions()
-            if not self.has_permission("SELECT"):
+            if not self.has_permission("SELECT", database=self.database):
                 raise PermissionError(f"MySQL vault {self.slug} has no SELECT permission.")
         except Exception:
             self.close()
@@ -88,7 +104,7 @@ class MySQL(Vault):
         else:
             quoted = quote_identifier(service)
 
-        if not self.has_permission("INSERT", table=service):
+        if not self.has_permission("INSERT", database=self.database, table=service):
             raise PermissionError(f"MySQL vault {self.slug} has no INSERT permission.")
 
         if not existing:
@@ -113,6 +129,10 @@ class MySQL(Vault):
         return True
 
     def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:
+        if not isinstance(kid_keys, dict):
+            raise ValueError(f"The kid_keys provided is not a dictionary, {kid_keys!r}")
+        if not all(isinstance(kid, (str, UUID)) and isinstance(key_, str) for kid, key_ in kid_keys.items()):
+            raise ValueError("Expecting dict with Key of str/UUID and value of str.")
         for key in kid_keys.values():
             if is_null_key(key):
                 raise ValueError("You cannot add a NULL Content Key to a Vault.")
@@ -124,7 +144,10 @@ class MySQL(Vault):
         else:
             quoted = quote_identifier(service)
 
-        if not self.has_permission("INSERT", table=service):
+        if not kid_keys:
+            return 0
+
+        if not self.has_permission("INSERT", database=self.database, table=service):
             raise PermissionError(f"MySQL vault {self.slug} has no INSERT permission.")
 
         if not existing:
@@ -133,16 +156,8 @@ class MySQL(Vault):
             except PermissionError:
                 return 0
 
-        if not isinstance(kid_keys, dict):
-            raise ValueError(f"The kid_keys provided is not a dictionary, {kid_keys!r}")
-        if not all(isinstance(kid, (str, UUID)) and isinstance(key_, str) for kid, key_ in kid_keys.items()):
-            raise ValueError("Expecting dict with Key of str/UUID and value of str.")
-
         if any(isinstance(kid, UUID) for kid, key_ in kid_keys.items()):
             kid_keys = {kid.hex if isinstance(kid, UUID) else kid: key_ for kid, key_ in kid_keys.items()}
-
-        if not kid_keys:
-            return 0
 
         with self.conn_factory.cursor() as cursor:
             existing_kids: set[str] = set()
@@ -211,7 +226,7 @@ class MySQL(Vault):
         if self.has_table(name):
             return
 
-        if not self.has_permission("CREATE"):
+        if not self.has_permission("CREATE", database=self.database, table=name):
             raise PermissionError(f"MySQL vault {self.slug} has no CREATE permission.")
 
         with self.conn_factory.cursor() as cursor:
@@ -239,13 +254,13 @@ class MySQL(Vault):
             if " ON " not in target:
                 continue
             perms, location = target.split(" ON ", 1)
-            location_parts = location.replace("`", "").strip().split(".")
-            if len(location_parts) < 2:
+            location_parts = _parse_grant_location(location)
+            if location_parts is None:
                 continue
             parsed.append(
                 (
                     [p.strip().upper() for p in perms.replace("ALL PRIVILEGES", "*").split(",") if p.strip()],
-                    location_parts[:2],
+                    location_parts,
                 )
             )
         return parsed

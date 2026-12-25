@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import math
 import re
 from zlib import crc32
 
-TIMESTAMP_FORMAT = re.compile(r"^(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})(?P<ms>.\d{3}|)$")
+TIMESTAMP_FORMAT = re.compile(r"^(?P<hour>\d{2,}):(?P<minute>\d{2}):(?P<second>\d{2})(?P<ms>\.\d{3}|)$")
 
 
 class Chapter:
@@ -24,26 +25,24 @@ class Chapter:
         if timestamp is None:
             raise ValueError("The timestamp must be provided.")
 
-        if not isinstance(timestamp, (str, int, float)):
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (str, int, float)):
             raise TypeError(f"Expected timestamp to be {str}, {int} or {float}, not {type(timestamp)}")
         if not isinstance(name, (str, type(None))):
             raise TypeError(f"Expected name to be {str}, not {type(name)}")
 
         if not isinstance(timestamp, str):
-            hours: float
-            minutes: float
-            remainder: float
-            if isinstance(timestamp, int):  # ms
-                hours, remainder = divmod(timestamp, 1000 * 60 * 60)
-                minutes, remainder = divmod(remainder, 1000 * 60)
-                seconds, ms = divmod(remainder, 1000)
-            elif isinstance(timestamp, float):  # seconds.ms
-                hours, remainder = divmod(timestamp, 60 * 60)
-                minutes, remainder = divmod(remainder, 60)
-                seconds, ms = divmod(int(remainder * 1000), 1000)
-            else:
-                raise TypeError
-            timestamp = f"{int(hours):02}:{int(minutes):02}:{int(seconds):02}.{str(ms).zfill(3)[:3]}"
+            if isinstance(timestamp, float):  # seconds.ms
+                if not math.isfinite(timestamp):
+                    raise ValueError(f"The timestamp format is invalid: {timestamp}")
+                total_ms = round(timestamp * 1000)
+            else:  # int ms
+                total_ms = timestamp
+            if total_ms < 0:
+                raise ValueError(f"The timestamp format is invalid: {timestamp}")
+            hours, remainder = divmod(total_ms, 1000 * 60 * 60)
+            minutes, remainder = divmod(remainder, 1000 * 60)
+            seconds, ms = divmod(remainder, 1000)
+            timestamp = f"{hours:02}:{minutes:02}:{seconds:02}.{ms:03}"
 
         timestamp_m = TIMESTAMP_FORMAT.match(timestamp)
         if not timestamp_m:
