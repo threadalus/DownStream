@@ -11,10 +11,6 @@ from playwright.sync_api import Page, expect
 
 from beta_harness import FAILED_RUN, PASSWORD, SETTLED, assert_accessible, configured, on_screen, wait_until
 
-RETIRED = (
-    'self.addEventListener("install", () => self.skipWaiting());\n'
-    'self.addEventListener("activate", e => e.waitUntil(self.registration.unregister()));\n'
-)  # the worker DownStream served before #168
 TELEGRAM = "tgram://123456:AAH-secret-token/987654"
 HOOK = "json://localhost/hook"
 ENDPOINT = "https://push.example/this-device"

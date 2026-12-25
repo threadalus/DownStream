@@ -760,18 +760,12 @@ def test_saved_fallback_and_source_profiles_agree_with_review(downstream, tmp_pa
     cfg = {**configured(tmp_path), **templates()}
     show = cfg["series"][900001]
     alt = {"service": "DSNP", "title": "harbor"}
-    if mode.startswith("season"):
+    if mode == "season":
         cfg["settings"]["quality_ladder"] = "1080p Quality HDR"
         show["season_ladders"] = {"1": "1080p Quality HDR"}
         show["sources"] = [{"service": "ATVP", "title": SERIES[0][3]}, alt]
         next(l for l in cfg["quality_ladders"] if l["name"] == "1080p Balanced")["profile"]["require_subs"] = ["fr"]
-        if mode == "season":
-            show["sources"][0]["ladder"] = "1080p Balanced"
-        else:
-            cfg["service_defaults"] = {"ATVP": {"ladder": "1080p Balanced"}}
-    elif mode == "distinct":
-        show["sources"] = [{"service": "ATVP", "title": SERIES[0][3]}, alt]
-        cfg["service_defaults"] = {"ATVP": {"ladder": "1080p Balanced"}, "DSNP": {"ladder": "1080p Quality HDR"}}
+        show["sources"][0]["ladder"] = "1080p Balanced"
     else:
         cfg["settings"]["quality_ladder"] = "1080p Quality HDR"
         show["fallback"] = alt
@@ -785,7 +779,7 @@ def test_saved_fallback_and_source_profiles_agree_with_review(downstream, tmp_pa
                     "language": "en",
                     "is_original": True,
                     "channels": "5.1",
-                    "atmos": mode.startswith("season") or service == "DSNP",
+                    "atmos": mode == "season" or service == "DSNP",
                     "codec": "EC3",
                 }
             ],
@@ -797,7 +791,7 @@ def test_saved_fallback_and_source_profiles_agree_with_review(downstream, tmp_pa
     page.locator("[data-get]").click()
     dialog = page.get_by_role("dialog", name="Review Download")
     expect(dialog.get_by_text("Recommended · Tier 1 · 1,350 points")).to_be_visible()
-    if mode.startswith("season"):
+    if mode == "season":
         expect(dialog.get_by_text("Required subtitles unavailable", exact=False)).to_be_visible()
     if mode == "manual":
         dialog.get_by_label("Source").select_option(label="Disney+")

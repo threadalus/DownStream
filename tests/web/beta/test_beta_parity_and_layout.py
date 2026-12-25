@@ -2,8 +2,7 @@
 
 Enforces:
 1. Parity gate: every internal /api/* route and public config/series setting in downstream/web/web.py
-   is either wired in downstream/web/static/js/*.js or explicitly listed in the owner-approved
-   #105/#13 drop manifest (i18n, Notifications/Push/Inbox, spoiler blur, Radarr).
+   is wired in frontend/src or explicitly listed in DROPPED_ROUTES or DROPPED_SETTINGS.
 2. Geometry & UX invariants at 1280px and 390px in Playwright (hero banners, series detail layout,
    on-disk redownload & quality + probed quality, downloads live tracks / idle collapse / history
    filters & pagination & clear / whole-job controls, collapsed catch-up cards, global sync & triggers).
@@ -52,16 +51,12 @@ from beta_harness import (
 
 ROOT = Path(downstream.web.__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[3]
-STATIC_JS = ROOT / "static" / "js"
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 WEB_PY = ROOT / "web.py"
 
 
 def _frontend_sources() -> dict[str, str]:
     sources: dict[str, str] = {}
-    if STATIC_JS.is_dir():
-        for p in sorted(STATIC_JS.glob("*.js")):
-            sources[p.relative_to(REPO_ROOT).as_posix()] = p.read_text(encoding="utf8")
     if FRONTEND_SRC.is_dir():
         for p in sorted(FRONTEND_SRC.rglob("*")):
             if (
@@ -72,19 +67,6 @@ def _frontend_sources() -> dict[str, str]:
                 sources[p.relative_to(REPO_ROOT).as_posix()] = p.read_text(encoding="utf8")
     return sources
 
-
-# Machine-checked drop manifest: ONLY the #105/#13 owner-approved drops
-# (i18n, Notifications/Push/Inbox, spoiler blur, Radarr #107/#132) plus server-dropped legacy keys.
-ALLOWED_DROP_CATEGORIES = frozenset(
-    {
-        "i18n",
-        "notifications_push_inbox",
-        "spoiler_blur",
-        "radarr",
-        "server_dropped",
-        "tastelab_redesign",
-    }
-)
 
 DROPPED_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/language"): "i18n",

@@ -835,16 +835,6 @@ def test_a_download_answered_after_its_series_was_left_says_nothing(
     assert page.locator("main").inner_html() == shown
 
 
-# say()'s 50 ms timers held until release() runs them, so the screen can change between a say and its words being read
-HOLD_SAY = """() => {
-  const held = window.held = new Map(), set = window.setTimeout, clear = window.clearTimeout;
-  let n = 0;
-  window.setTimeout = (fn, ms, ...args) => ms === 50 ? (held.set(--n, () => fn(...args)), n) : set(fn, ms, ...args);
-  window.clearTimeout = id => held.delete(id) || clear(id);
-  window.release = () => { held.forEach(fn => fn()); held.clear(); };
-}"""
-
-
 def test_search_and_check_take_turns(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     checks, searches = held(page, "probe"), held(page, r"series/search")
