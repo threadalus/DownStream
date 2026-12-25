@@ -85,40 +85,137 @@ jobs:
   test-unit:
     # Runs alongside lint on PRs; main pushes skip it because the PR already ran it.
     if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v')
+    name: test-unit (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: web-1
+            node: "true"
+            ffmpeg: "false"
+            suite: web
+            shard: "1/2"
+            extra: "tests/test_unified_route_auth_matrix.py"
+          - name: web-2
+            node: "true"
+            ffmpeg: "false"
+            suite: web
+            shard: "2/2"
+            extra: ""
+          - name: downloader-1
+            node: "false"
+            ffmpeg: "true"
+            suite: downloader
+            shard: "1/3"
+            extra: ""
+          - name: downloader-2
+            node: "false"
+            ffmpeg: "true"
+            suite: downloader
+            shard: "2/3"
+            extra: ""
+          - name: downloader-3
+            node: "false"
+            ffmpeg: "true"
+            suite: downloader
+            shard: "3/3"
+            extra: "process"
+          - name: services-and-runtime
+            node: "false"
+            ffmpeg: "false"
+            suite: services
+            shard: ""
+            extra: "runtime"
     env:
       UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Build frontend
-        run: pnpm --dir frontend run build
-      - name: Install FFmpeg and verify tzdata
+      - name: Start installing FFmpeg in background
+        if: matrix.ffmpeg == 'true'
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg tzdata
+          (
+            set +e
+            update() {
+              sudo apt-get update -qq \
+                -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            }
+            { update || { sleep 5 && update; }; } &&
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg tzdata
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+      - uses: ./.github/actions/setup
+        with:
+          node: ${{ matrix.node }}
+      - name: Build frontend
+        if: matrix.node == 'true'
+        run: pnpm --dir frontend run build
+      - name: Finish installing FFmpeg and verify tzdata
+        if: matrix.ffmpeg == 'true'
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          if ! test -s "$RUNNER_TEMP/apt-status"; then
+            cat "$RUNNER_TEMP/apt.log"
+            echo "::error::apt did not finish in 280s"
+            exit 1
+          fi
+          apt_rc="$(cat "$RUNNER_TEMP/apt-status")"
+          if [[ "$apt_rc" != "0" ]]; then
+            cat "$RUNNER_TEMP/apt.log"
+            exit "$apt_rc"
+          fi
           ffprobe -version | head -1
           uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
-      - name: Unit tests
+      - name: Verify tzdata
+        if: matrix.ffmpeg != 'true'
+        run: |
+          uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")' || (
+            sudo apt-get update -qq -o Acquire::Languages=none &&
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tzdata &&
+            uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
+          )
+      - name: Unit tests (${{ matrix.name }})
         env:
           TZ: Australia/Melbourne
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
         run: |
-          uv run pytest -c pyproject.toml -n auto --dist loadfile \
-            tests/downloader tests/web tests/services \
-            --ignore=tests/web/beta \
-            -m "not live and not slow and not process" -q
-      - name: Unified server, route authorization, secret redaction, and container packaging tests
+          if [[ "$SUITE" == "web" ]]; then
+            uv run pytest -c pyproject.toml -p tools.ci.pytest_shard --ci-shard="$SHARD" \
+              -n auto --dist worksteal \
+              tests/web --ignore=tests/web/beta \
+              -m "not live and not slow and not process" -q
+          elif [[ "$SUITE" == "downloader" ]]; then
+            uv run pytest -c pyproject.toml -p tools.ci.pytest_shard --ci-shard="$SHARD" \
+              -n auto --dist loadfile \
+              tests/downloader \
+              -m "not live and not slow and not process" -q
+          else
+            uv run pytest -c pyproject.toml -n auto --dist loadfile \
+              tests/services \
+              -m "not live and not slow and not process" -q
+          fi
+      - name: Route authorization tests
+        if: matrix.extra == 'tests/test_unified_route_auth_matrix.py'
+        env:
+          TZ: Australia/Melbourne
+        run: uv run pytest -c pyproject.toml -q tests/test_unified_route_auth_matrix.py
+      - name: Unified server, secret redaction, and container packaging tests
+        if: matrix.extra == 'runtime'
         env:
           TZ: Australia/Melbourne
         run: |
           uv run pytest -c pyproject.toml -q \
             tests/test_unified_in_process_runtime.py tests/test_container_packaging.py \
-            tests/test_unified_route_auth_matrix.py tests/test_backup_secret_redaction.py \
-            tests/test_guard_delete_outside.py
+            tests/test_backup_secret_redaction.py tests/test_guard_delete_outside.py
       - name: Offline process tests
+        if: matrix.extra == 'process'
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/downloader -m "process" -q
