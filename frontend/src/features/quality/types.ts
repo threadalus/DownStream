@@ -1,6 +1,6 @@
-import type { ConfigSnapshot } from '../../api/index';
+import type { ConfigDownloadProfile, ConfigQualityLadder, ConfigQualityStep, ConfigScoringRule, ConfigSeriesEntry, ConfigSnapshot, HttpClient } from '../../api/index';
 import { codecName } from '../../ui/codecs';
-import { plural } from '../../ui/index';
+import { plural, type ProfileReport } from '../../ui/index';
 
 export interface QualityScreenProps {
   ladder?: string;
@@ -11,86 +11,23 @@ export interface ProfilesScreenProps {
   preset?: string;
 }
 
-export interface QualityStep {
-  codec?: string;
-  range?: string;
-  min?: number;
-  max?: number;
-  min_kbps?: number;
-  max_kbps?: number;
-  tier?: number;
-}
+export type QualityStep = ConfigQualityStep;
+export type DownloadProfileConfig = ConfigDownloadProfile;
+export type QualityLadder = ConfigQualityLadder;
+export type ScoringRule = ConfigScoringRule;
+export type SeriesConfigEntry = ConfigSeriesEntry;
+export interface EpisodeOption { id: number; seasonNumber: number; episodeNumber: number }
+export interface MovieOption { tmdbId: number; title: string }
+export interface ProfilePreviewInput { readonly episodeIds?: readonly number[]; readonly tmdb?: number; readonly ladder: QualityLadder; readonly scoring_rules: ScoringRule[] }
 
-export interface DownloadProfileConfig {
-  order: string;
-  rules: string[];
-  require_audio?: string[];
-  require_subs?: string[];
-  dv_fallback?: boolean;
-  upgrades?: boolean;
-  audio_upgrades?: boolean;
-  service_upgrades?: boolean;
-  min_score?: number;
-  min_gain?: number;
-  target_tier?: number;
-  target_score?: number;
-}
-
-export interface QualityLadder {
-  name: string;
-  steps: QualityStep[];
-  profile?: DownloadProfileConfig;
-  blind?: unknown;
-}
-
-export interface ScoringRule {
-  id: string;
-  name: string;
-  field: string;
-  value: string | number | boolean;
-  points?: number;
-  reject?: boolean;
-  height?: number;
-  codec?: string;
-}
-
-export interface SeriesSourceEntry {
-  service?: string;
-  ladder?: string;
-  [key: string]: unknown;
-}
-
-export interface SeriesConfigEntry {
-  managed?: boolean;
-  service?: string;
-  ladder?: string;
-  skip_upgrades?: boolean;
-  sources?: SeriesSourceEntry[];
-  season_ladders?: Record<string, string>;
-  episode_map?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-
-export interface QualityConfig extends ConfigSnapshot {
-  settings: {
-    quality_ladder?: string;
-    movie_quality_ladder?: string;
-    radarr_url?: string;
-    upgrade_check_days?: number;
-    upgrade_recheck_days?: number;
-    upgrade_recheck_spread?: number;
-    upgrade_max_age_years?: number;
-    upgrade_check_new?: boolean;
-    upgrade_other_groups?: boolean;
-    upgrade_by_service_priority?: boolean;
-    [key: string]: unknown;
-  };
-  quality_ladders: QualityLadder[];
-  scoring_rules?: ScoringRule[];
-  service_defaults: Record<string, { ladder?: string; [key: string]: unknown }>;
-  series: Record<string, SeriesConfigEntry>;
-  movies?: Record<string, { ladder?: string; [key: string]: unknown } | undefined>;
-}
+export const fetchUpgradeGroups = (http: HttpClient, signal?: AbortSignal) =>
+  http.request<UpgradeGroupsPayload>('/api/upgrades/groups', signal ? { signal } : undefined);
+export const fetchProfileTemplates = (http: HttpClient) =>
+  http.request<TemplatesPayload>('/api/profiles/preview', { method: 'POST', body: { templates: true } });
+export const previewProfile = (http: HttpClient, payload: ProfilePreviewInput) =>
+  http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body: payload });
+export const fetchEpisodeOptions = (http: HttpClient, path: string, signal?: AbortSignal) =>
+  http.request<EpisodeOption[]>(path, signal ? { signal } : undefined);
 
 export interface SeriesItem {
   tvdbId: number;
@@ -154,8 +91,8 @@ export const STEP_NUMBERS: ReadonlyArray<
   ['max_kbps', 'Highest Bitrate', 'kbps', 1_000_000],
 ];
 
-export function toggleOn(config: QualityConfig, key: string, defaultOn = false): boolean {
-  return defaultOn ? config.settings[key] !== false : Boolean(config.settings[key]);
+export function toggleOn(config: ConfigSnapshot, key: string, defaultOn = false): boolean {
+  return defaultOn ? config.settings?.[key] !== false : Boolean(config.settings?.[key]);
 }
 
 export function choiceLabel(
@@ -165,7 +102,7 @@ export function choiceLabel(
   return choices.find(([k]) => k === (value ?? ''))?.[1] ?? value ?? '';
 }
 
-export function stepHeightLabel(step: QualityStep): string {
+export function stepHeightLabel(step: ConfigQualityStep): string {
   const min = step.min ?? 0;
   const max = step.max ?? 0;
   if (!min && !max) {
@@ -183,7 +120,7 @@ export function stepHeightLabel(step: QualityStep): string {
   return `${String(min)}p–${String(max)}p`;
 }
 
-export function stepLabel(step: QualityStep): string {
+export function stepLabel(step: ConfigQualityStep): string {
   const base = [
     stepHeightLabel(step),
     choiceLabel(RANGES, step.range),
@@ -194,7 +131,7 @@ export function stepLabel(step: QualityStep): string {
     : base;
 }
 
-export function normStep(step: QualityStep): QualityStep {
+export function normStep(step: ConfigQualityStep): ConfigQualityStep {
   const maxKbps = Number(step.max_kbps) || 0;
   return {
     codec: step.codec ?? '',
@@ -205,35 +142,34 @@ export function normStep(step: QualityStep): QualityStep {
   };
 }
 
-export function ladderOf(config: QualityConfig, entry: SeriesConfigEntry = {}): string {
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const asDownloadProfile = (raw: unknown): ConfigDownloadProfile | null => (isRecord(raw) ? raw : null);
+
+export function ladderOf(config: ConfigSnapshot, entry: ConfigSeriesEntry = {}): string {
   const fromSources = (entry.sources?.length ? entry.sources : [entry])
-    .map((src) => {
-      if (src.ladder) {
-        return src.ladder;
-      }
-      return src.service ? config.service_defaults[src.service]?.ladder : undefined;
-    })
+    .map((src) => (!isRecord(src) ? undefined : typeof src['ladder'] === 'string' && src['ladder'] ? src['ladder'] : typeof src['service'] === 'string' && src['service'] ? config.service_defaults?.[src['service']]?.ladder : undefined))
     .find(Boolean);
-  const name = entry.ladder || fromSources || config.settings.quality_ladder || '';
-  return name !== 'off' && config.quality_ladders.some((l) => l.name === name) ? name : '';
+  const name = entry.ladder || fromSources || config.settings?.quality_ladder || '';
+  return name !== 'off' && (config.quality_ladders ?? []).some((l) => l.name === name) ? name : '';
 }
 
 export function usedBy(
-  config: QualityConfig,
+  config: ConfigSnapshot,
   name: string,
   svc: (tag: string) => string,
 ): string[] {
-  const seriesCount = Object.values(config.series).filter((u) => u.ladder === name).length;
-  const movieCount = Object.values(config.movies ?? {}).filter((m) => m?.ladder === name).length;
-  const seasonCount = Object.values(config.series)
-    .flatMap((u) => Object.values(u.season_ladders ?? {}))
+  const series = config.series ?? {};
+  const seriesCount = Object.values(series).filter((u) => u?.ladder === name).length;
+  const movieCount = Object.values(config.movies ?? {}).filter((m) => isRecord(m) && m['ladder'] === name).length;
+  const seasonCount = Object.values(series)
+    .flatMap((u) => Object.values(u?.season_ladders ?? {}))
     .filter((v) => v === name).length;
 
   const list: string[] = [];
-  if (config.settings.quality_ladder === name) {
+  if (config.settings?.quality_ladder === name) {
     list.push('Default');
   }
-  if (config.settings.movie_quality_ladder === name) {
+  if (config.settings?.movie_quality_ladder === name) {
     list.push('Movies');
   }
   if (movieCount > 0) {
@@ -242,8 +178,8 @@ export function usedBy(
   if (seasonCount > 0) {
     list.push(plural(seasonCount, 'Season', 'Seasons'));
   }
-  for (const [tag, def] of Object.entries(config.service_defaults)) {
-    if (def.ladder === name) {
+  for (const [tag, def] of Object.entries(config.service_defaults ?? {})) {
+    if (def?.ladder === name) {
       list.push(svc(tag));
     }
   }
@@ -254,7 +190,7 @@ export function usedBy(
 }
 
 export function renamedUnits(
-  config: QualityConfig,
+  config: ConfigSnapshot,
   from: string,
   to: string,
 ): Record<string, unknown> {
@@ -268,33 +204,34 @@ export function renamedUnits(
     return to ? { ...rest, [key]: to } : rest;
   };
 
-  if (config.settings.movie_quality_ladder === from) {
+  if (config.settings?.movie_quality_ladder === from) {
     settingsPatch['movie_quality_ladder'] = to;
   }
-  if (config.settings.quality_ladder === from) {
+  if (config.settings?.quality_ladder === from) {
     settingsPatch['quality_ladder'] = to;
   }
   if (Object.keys(settingsPatch).length > 0) {
     units['settings'] = settingsPatch;
   }
 
-  const matchingTags = Object.entries(config.service_defaults).filter(
-    ([, def]) => def.ladder === from,
+  const matchingTags = Object.entries(config.service_defaults ?? {}).filter(
+    ([, def]) => def?.ladder === from,
   );
   if (matchingTags.length > 0) {
     units['service_defaults'] = Object.fromEntries(
-      matchingTags.map(([tag, def]) => [tag, swap(def, 'ladder')]),
+      matchingTags.map(([tag, def]) => [tag, swap(def ?? {}, 'ladder')]),
     );
   }
 
-  for (const [tvdb, entry] of Object.entries(config.series)) {
+  for (const [tvdb, entry] of Object.entries(config.series ?? {})) {
+    if (!entry) continue;
     const patch: Record<string, unknown> = {};
     if (entry.ladder === from) {
       patch['ladder'] = to;
     }
-    if (entry.sources?.some((src) => src.ladder === from)) {
+    if (entry.sources?.some((src) => isRecord(src) && src['ladder'] === from)) {
       patch['sources'] = entry.sources.map((src) =>
-        src.ladder === from ? swap(src, 'ladder') : src,
+        isRecord(src) && src['ladder'] === from ? swap(src, 'ladder') : src,
       );
     }
     if (Object.values(entry.season_ladders ?? {}).includes(from)) {
@@ -316,7 +253,7 @@ export function renamedUnits(
 const listFormatter = new Intl.ListFormat('en', { type: 'conjunction' });
 
 export function deleteLadderText(
-  config: QualityConfig,
+  config: ConfigSnapshot,
   name: string,
   svc: (tag: string) => string,
 ): string {
