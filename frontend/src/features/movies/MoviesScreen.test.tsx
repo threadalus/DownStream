@@ -264,4 +264,90 @@ describe('MoviesScreen and MovieDetailScreen query integration', () => {
     expect(seenUrls).toContain('POST /api/movies/700001/search');
     expect(seenUrls).toContain('GET /api/movies?refresh=1');
   });
+
+  it('preserves a post-save #mv-ladder edit before the refetch settles and clears forceSyncDraftRef on a failed refetch', async () => {
+    let movieState = baseMovie({ setup: { ladder: '' } });
+    let moviesCalls = 0;
+    let resolveDeferredRefetch: ((res: Response) => void) | null = null;
+    let failNextMoviesFetch = false;
+
+    const rt = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input, init) => {
+        const url = urlOf(input);
+        const method = init?.method ?? 'GET';
+        if (url === '/api/state') return Promise.resolve(jsonRes(STATE));
+        if (url === '/api/movies') {
+          moviesCalls += 1;
+          if (moviesCalls === 2) {
+            return new Promise<Response>((resolve) => {
+              resolveDeferredRefetch = resolve;
+            });
+          }
+          if (failNextMoviesFetch) {
+            failNextMoviesFetch = false;
+            return Promise.resolve(new Response('Radarr unavailable', { status: 500, headers: { 'Content-Type': 'text/plain' } }));
+          }
+          return Promise.resolve(jsonRes({ radarr: true, ended: 0, movies: [movieState] }));
+        }
+        if (url === '/api/movies/700001' && method === 'PUT') {
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as { ladder?: string };
+          const nextLadder = parsed.ladder ?? '';
+          movieState = baseMovie({ setup: { ladder: nextLadder } });
+          return Promise.resolve(jsonRes({ ladder: nextLadder }));
+        }
+        return Promise.resolve(jsonRes({ running: 0, queued: 0, approvals: [], audio_questions: 0 }));
+      }),
+    });
+    runtime = rt;
+    rt.session.enterApp();
+
+    await mountRoute(rt, '/movies/700001', <MoviesScreen tmdb="700001" />);
+
+    const select = container.querySelector<HTMLSelectElement>('#mv-ladder');
+    const form = container.querySelector<HTMLFormElement>('form[data-setup]');
+    expect(select?.value).toBe('');
+
+    // Save '1080p'; post-save GET /api/movies (#2) is still in flight.
+    act(() => {
+      if (select) {
+        select.value = '1080p';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    act(() => { form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    await flush();
+    expect(resolveDeferredRefetch).not.toBeNull();
+
+    // User immediately edits #mv-ladder to 'off' before the post-save refetch settles.
+    act(() => {
+      if (select) {
+        select.value = 'off';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    expect(select?.value).toBe('off');
+
+    // Post-save refetch settles with '1080p': must NOT revert the user's new unsaved 'off' draft.
+    act(() => {
+      resolveDeferredRefetch?.(jsonRes({ radarr: true, ended: 0, movies: [movieState] }));
+      resolveDeferredRefetch = null;
+    });
+    await flush();
+    expect(select?.value).toBe('off');
+
+    // Save 'off' while the post-save GET /api/movies fails with 500.
+    failNextMoviesFetch = true;
+    act(() => { form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    await flush();
+    expect(select?.value).toBe('off');
+
+    // Focus the clean select; a later background/SSE refresh with a different server ladder must hold.
+    act(() => { select?.focus(); });
+    expect(form?.matches(':focus-within')).toBe(true);
+    movieState = baseMovie({ setup: { ladder: '1080p' } });
+    act(() => { void rt.invalidateQueries({ queryKey: queryKeys.movies, exact: true }); });
+    await flush();
+    expect(select?.value).toBe('off');
+  });
 });

@@ -150,13 +150,19 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
     if (!movie) return;
     const force = forceSyncDraftRef.current;
     const hold =
-      !force && (formDirtyRef.current || Boolean(formRef.current?.matches(':focus-within')));
+      formDirtyRef.current || (!force && Boolean(formRef.current?.matches(':focus-within')));
     if (!hold) {
       forceSyncDraftRef.current = false;
       setLadderValue(serverLadder);
       setFormDirty(false);
     }
   }, [movie, serverLadder, moviesQuery.dataUpdatedAt]);
+
+  useEffect(() => {
+    if (moviesQuery.error) {
+      forceSyncDraftRef.current = false;
+    }
+  }, [moviesQuery.error, moviesQuery.errorUpdatedAt]);
 
   const downloadMutation = useMutation<
     unknown,
@@ -621,6 +627,8 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
                 name="ladder"
                 value={ladderValue}
                 onChange={(event) => {
+                  forceSyncDraftRef.current = false;
+                  formDirtyRef.current = true;
                   setLadderValue(event.target.value);
                   setFormDirty(true);
                 }}
