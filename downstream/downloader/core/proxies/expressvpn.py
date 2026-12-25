@@ -421,7 +421,7 @@ class ExpressVPN(Proxy):
 
         auth_token = self.get_srt() or tokens.get("access_token")
         if not auth_token:
-            return connection_token
+            return None
 
         response = self.request(
             "POST", f"{self.API_BASE}/srs2/connection_token", headers=self.api_headers(auth_token), json={}

@@ -523,19 +523,21 @@ def cached_to_result(cached: dict, provider_name: str, kind: str) -> MetadataRes
     if provider_name == "tmdb":
         detail = cached.get("detail", {})
         ext_raw = cached.get("external_ids", {})
+        enriched = cached.get("_enriched_ids", {})
         title = detail.get("title") or detail.get("name")
         date = detail.get("release_date") or detail.get("first_air_date")
         year = int(date[:4]) if date and len(date) >= 4 and date[:4].isdigit() else None
-        tmdb_id = detail.get("id")
+        tmdb_id = detail.get("id") or enriched.get("tmdb_id")
         return MetadataResult(
             title=title,
             year=year,
             kind=kind,
             external_ids=ExternalIds(
-                imdb_id=ext_raw.get("imdb_id"),
+                imdb_id=ext_raw.get("imdb_id") or enriched.get("imdb_id"),
                 tmdb_id=tmdb_id,
                 tmdb_kind=kind,
-                tvdb_id=ext_raw.get("tvdb_id"),
+                tvdb_id=ext_raw.get("tvdb_id") or enriched.get("tvdb_id"),
+                anilist_id=enriched.get("anilist_id"),
             ),
             source="tmdb",
             raw=cached,

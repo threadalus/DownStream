@@ -460,7 +460,7 @@ class CustomRemoteCDM(HttpCdm):
         key_fields = mapping_config.get("key_fields", {"kid": "kid", "key": "key", "type": "type"})
 
         keys = []
-        keys_data = response_data.get("keys", [])
+        keys_data = response_data.get("keys") or response_data.get("cached_keys") or []
 
         if isinstance(keys_data, list):
             for key_obj in keys_data:

@@ -943,16 +943,30 @@ class Gluetun(Proxy):
 
             port = int(port_match.group(1))
 
-            # Format: downstream-gluetun-provider-region
-            name_pattern = f"{self.container_prefix}-(.+)-([^-]+)$"
-            name_match = re.match(name_pattern, container_name)
-            if not name_match:
+            # Format: <container_prefix>-<provider>-<region> (region or provider may contain hyphens)
+            prefix = f"{self.container_prefix}-"
+            if not container_name.startswith(prefix):
                 return None
+            suffix = container_name[len(prefix) :]
 
-            provider_name = name_match.group(1)
-            region = name_match.group(2)
+            provider_name: str | None = None
+            region: str | None = None
+            for configured_provider in sorted(self.providers, key=len, reverse=True):
+                provider_prefix = f"{configured_provider}-"
+                if suffix.startswith(provider_prefix) and len(suffix) > len(provider_prefix):
+                    provider_name = configured_provider
+                    region = suffix[len(provider_prefix) :]
+                    break
+
+            if provider_name is None or region is None:
+                fallback_match = re.match(r"^([^-]+)-(.+)$", suffix)
+                if not fallback_match:
+                    return None
+                provider_name = fallback_match.group(1)
+                region = fallback_match.group(2)
 
             country = None
+            city = None
             hostname = None
 
             specific_server_match = re.match(r"^([a-z]{2})(\d+)$", region, re.IGNORECASE)
@@ -965,9 +979,13 @@ class Gluetun(Proxy):
             elif provider_name in self.providers:
                 provider_config = self.providers[provider_name]
                 server_countries = provider_config.get("server_countries", {})
+                server_cities = provider_config.get("server_cities", {})
+                server_hostnames = provider_config.get("server_hostnames", {})
                 country = server_countries.get(region)
+                city = server_cities.get(region)
+                hostname = server_hostnames.get(region)
 
-                if not country and re.match(r"^[a-z]{2}$", region):
+                if not country and not city and not hostname and re.match(r"^[a-z]{2}$", region):
                     country = region.upper()
 
             return {
@@ -976,7 +994,7 @@ class Gluetun(Proxy):
                 "provider": provider_name,
                 "region": region,
                 "country": country,
-                "city": None,
+                "city": city,
                 "hostname": hostname,
             }
 
@@ -1152,7 +1170,7 @@ class Gluetun(Proxy):
 
         container = self.active_containers[query_key]
         proxy_url = self.build_proxy_uri(container["port"])
-        expected_country = container.get("country", "").upper()
+        expected_country = (container.get("country") or "").upper()
 
         log_event(
             "gluetun_verify_start",
@@ -1178,7 +1196,7 @@ class Gluetun(Proxy):
                     ip_info = get_ip_info(session)
 
                     if ip_info:
-                        actual_country = ip_info.get("country", "").upper()
+                        actual_country = (ip_info.get("country") or "").upper()
 
                         # Check if country matches (if we have an expected country)
                         # ipinfo.io returns country codes (CA), but we may have full names (Canada)

@@ -190,6 +190,8 @@ class TitleCacher:
             result["detail"] = provider_data["detail"]
         if "external_ids" in provider_data:
             result["external_ids"] = provider_data["external_ids"]
+        if "_enriched_ids" in provider_data:
+            result["_enriched_ids"] = provider_data["_enriched_ids"]
         if "fetched_at" in provider_data:
             result["fetched_at"] = provider_data["fetched_at"]
         return result if result else provider_data
@@ -230,6 +232,7 @@ class TitleCacher:
             # SIMKL wraps in a "response" key
             cache_entry = {
                 "response": data,
+                "kind": kind,
                 "fetched_at": now,
                 "expires_at": now + timedelta(days=ttl_days),
             }
