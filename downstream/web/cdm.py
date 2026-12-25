@@ -71,9 +71,7 @@ YAML_MAP = yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG
 YAML_NULL = "tag:yaml.org,2002:null"
 YAML_MERGE = "tag:yaml.org,2002:merge"
 ROUTE_LOCK = threading.RLock()
-_ROUTE_LOCK = ROUTE_LOCK
 UNSET = object()
-_UNSET = UNSET
 # This identifier is interpolated into the existing device-in-use message.
 _REDACTED_RULE = "a-configured-rule".replace("-", " ")
 _RouteInventory = tuple[list[dict], list[dict], dict[str, dict], dict[str, str], dict[str, set[str]]]
@@ -297,11 +295,8 @@ def config_secrets(config: dict) -> set[str]:
     return values
 
 
-_config_secrets = config_secrets
-
-
 def _text_secrets(text: str) -> set[str]:
-    return set().union(*(_config_secrets(doc) for doc in yaml.safe_load_all(text) if isinstance(doc, dict)))
+    return set().union(*(config_secrets(doc) for doc in yaml.safe_load_all(text) if isinstance(doc, dict)))
 
 
 def file_secrets(yaml_file: Path) -> set[str]:
@@ -367,14 +362,9 @@ def mask_secrets(text: str, secrets: set[str]) -> str:
     return "***" if _contains_secret_text(masked, secrets) else masked
 
 
-_contains_secret = contains_secret
-_has_secret = has_secret
-_mask_secrets = mask_secrets
-
-
 def mask_diagnostic(text: str, secrets: set[str]) -> str:
     """Mask credentials and strip URL queries in diagnostic prose while keeping short values inside identifiers intact."""
-    masked = no_credentials(_mask_secrets(text, secrets))
+    masked = no_credentials(mask_secrets(text, secrets))
     short = sorted((value for value in secrets if 1 <= len(value) < 4), key=len, reverse=True)
     if not short:
         return masked
@@ -413,15 +403,15 @@ def _configured_routes(
     pairs = {k.value: (k, v) for k, v in source if isinstance(k, yaml.ScalarNode)}
     service_keys = Counter(str(k).lower() for k in mapping)
     source_keys = Counter(k.value.lower() for k, _ in source if isinstance(k, yaml.ScalarNode))
-    secrets = _config_secrets(config) if secrets is None else secrets
+    secrets = config_secrets(config) if secrets is None else secrets
 
     def safe_name(name: str) -> bool:
-        return name != NO_CDM and bool(NAME.fullmatch(name)) and not _has_secret(name, secrets)
+        return name != NO_CDM and bool(NAME.fullmatch(name)) and not has_secret(name, secrets)
 
     routes = {}
     for key, value in mapping.items():
         service = str(key)
-        if _has_secret(service, secrets):
+        if has_secret(service, secrets):
             continue
         lower = service.lower()
         route = resolve_route(service, value, kinds)
@@ -495,10 +485,10 @@ def _redact_local_device(device: dict, secrets: set[str]) -> dict:
     return {
         **device,
         "level": ""
-        if isinstance(device.get("level"), str) and _has_secret(device["level"], secrets)
+        if isinstance(device.get("level"), str) and has_secret(device["level"], secrets)
         else device.get("level", ""),
         "type": ""
-        if isinstance(device.get("type"), str) and _has_secret(device["type"], secrets)
+        if isinstance(device.get("type"), str) and has_secret(device["type"], secrets)
         else device.get("type", ""),
         "info": sanitize_device_info(device.get("info"), secrets),
     }
@@ -522,7 +512,7 @@ def snapshot_config(yaml_file: Path) -> ConfigSnapshot:
         config, section = _route_document(text)
     except _MultipleDocuments:
         return ConfigSnapshot(text=text, config=None, section=None, secrets=_text_secrets(text), multi_doc=True)
-    return ConfigSnapshot(text=text, config=config, section=section, secrets=_config_secrets(config))
+    return ConfigSnapshot(text=text, config=config, section=section, secrets=config_secrets(config))
 
 
 def state_from_snapshot(
@@ -538,7 +528,7 @@ def state_from_snapshot(
         found = [
             {**_redact_local_device(device, snapshot.secrets), "used_by": []}
             for device in raw_local
-            if not _has_secret(device["name"], snapshot.secrets)
+            if not has_secret(device["name"], snapshot.secrets)
         ]
         return {
             "devices": found,
@@ -612,7 +602,7 @@ def _state_from(
     secrets: set[str] | None = None,
 ) -> tuple[dict, dict[str, CdmRoute]]:
     mapping = _cdm_mapping(config)
-    secrets = _config_secrets(config) if secrets is None else secrets
+    secrets = config_secrets(config) if secrets is None else secrets
     found, remote, winners, kinds, _ = (
         inventory
         if inventory is not None
@@ -623,7 +613,7 @@ def _state_from(
         d["used_by"] = []
     for key, value in sorted(mapping.items(), key=lambda item: str(item[0])):
         service = str(key)
-        if _has_secret(service, secrets):
+        if has_secret(service, secrets):
             if redact_inventory:
                 continue
             service = _REDACTED_RULE
@@ -636,7 +626,7 @@ def _state_from(
         name = str(key)
         route = routes.get(name)
         if route is None:
-            if not _has_secret(name, secrets) and (value is None or value == ""):
+            if not has_secret(name, secrets) and (value is None or value == ""):
                 legacy[name] = None
             continue
         if isinstance(value, dict) and not value:
@@ -661,8 +651,8 @@ def _state_from(
         else:
             legacy[name] = {"rule": False}
     if redact_inventory:
-        found = [_redact_local_device(d, secrets) for d in found if not _has_secret(d["name"], secrets)]
-        remote = [d for d in remote if not _has_secret(d["name"], secrets)]
+        found = [_redact_local_device(d, secrets) for d in found if not has_secret(d["name"], secrets)]
+        remote = [d for d in remote if not has_secret(d["name"], secrets)]
     return {
         "devices": found,
         "remote": remote,
@@ -675,7 +665,7 @@ def _state_from(
 def get_route(yaml_file: Path, wvds: Path, prds: Path, service: str) -> CdmRoute:
     text = regular(yaml_file).read_bytes().decode("utf8") if yaml_file.exists() else ""
     config, section = _route_document(text)
-    secrets = _config_secrets(config)
+    secrets = config_secrets(config)
     _, _, _, kinds, _ = _route_inventory(config, wvds, prds, secrets=secrets)
     routes = _configured_routes(config, section, kinds, secrets=secrets)
     return next(
@@ -1132,11 +1122,7 @@ def _render_flow_route(
             key = keys.get(drm, drm)
             slots.append(f"{key}: {raw}" if raw else f"{key}:")
         return header.render("{" + ", ".join(slots) + "}")
-    return (
-        header.comment()
-        if value is None
-        else header.render(_yaml_string(value, children.get(sole_slot) if sole_slot else None))
-    )
+    return header.render(_yaml_string(value, children.get(sole_slot) if sole_slot else None))
 
 
 def _edit_route(
@@ -1321,8 +1307,8 @@ def choose(yaml_file: Path, wvds: Path, prds: Path, service: str, device: str | 
             raise CdmError(UNSAFE_EDIT)
         mapping = _cdm_mapping(config)
         existing_name = next((str(k) for k in mapping if str(k).lower() == service.lower()), service)
-        secrets = _config_secrets(config)
-        if _has_secret(service, secrets) or _has_secret(existing_name, secrets):
+        secrets = config_secrets(config)
+        if has_secret(service, secrets) or has_secret(existing_name, secrets):
             raise CdmError("Choose a valid service")
         _, _, _, kinds, _ = _route_inventory(config, wvds, prds, secrets=secrets)
         if device is not None and device != NO_CDM and device not in kinds:
@@ -1365,7 +1351,7 @@ def remote_view(entry: dict, secrets: set[str] | tuple[str, ...] = ()) -> dict:
     set_secrets = secrets if isinstance(secrets, set) else set(secrets)
     raw_kind = field(entry, "type")
     kind = "" if raw_kind is not None and not isinstance(raw_kind, str) else remote_kind(entry)
-    if _has_secret(kind, set_secrets) or (isinstance(raw_kind, str) and _has_secret(raw_kind, set_secrets)):
+    if has_secret(kind, set_secrets) or (isinstance(raw_kind, str) and has_secret(raw_kind, set_secrets)):
         kind = ""
     host = field(entry, "host")
     return {
@@ -1374,7 +1360,7 @@ def remote_view(entry: dict, secrets: set[str] | tuple[str, ...] = ()) -> dict:
         "editable": kind in REMOTE_KINDS,
         "has_secret": any(bool(value) for key, value in entry.items() if squash(key) == "secret"),
         **(
-            {"host": _mask_secrets(host, set_secrets)}
+            {"host": mask_secrets(host, set_secrets)}
             if isinstance(host, str) and host and host not in set_secrets
             else {}
         ),
@@ -1383,12 +1369,12 @@ def remote_view(entry: dict, secrets: set[str] | tuple[str, ...] = ()) -> dict:
             for k in ("device_name", "device_type")
             if type(value := field(entry, k)) in (str, int, float)
             and value != ""
-            and not _has_secret(str(value), set_secrets)
+            and not has_secret(str(value), set_secrets)
         },
         **{
             k: value
             for k in ("system_id", "security_level")
-            if type(value := field(entry, k)) is int and not _contains_secret(str(value), set_secrets)
+            if type(value := field(entry, k)) is int and not contains_secret(str(value), set_secrets)
         },
     }
 
@@ -1427,12 +1413,12 @@ def remote_save(yaml_file: Path, form: dict, was: str | None) -> str | None:
         old = next((e for e in entries if str(e.get("name")) == was), None) if was else None
         if was and old is None:
             raise CdmError(f"No remote CDM called {was!r}")
-        secrets = _config_secrets(config)
+        secrets = config_secrets(config)
         if old is not None and (
             not isinstance(field(old, "type"), (str, type(None))) or remote_kind(old) not in REMOTE_KINDS
         ):
             # The translation catalog records the expressions used in the error template.
-            was = "***" if _has_secret(str(was), secrets) else was
+            was = "***" if has_secret(str(was), secrets) else was
             old = {"type": remote_view(old, secrets)["type"] or "custom"}
             raise CdmError(f"{was} is a {remote_kind(old)} remote CDM: change it in Downloader’s Advanced Settings")
         taken = {str(e.get("name")) for e in entries if e is not old} | {
@@ -1444,7 +1430,7 @@ def remote_save(yaml_file: Path, form: dict, was: str | None) -> str | None:
             raise CdmError(f"{was} is in use: give its services another device before renaming it")
         host = str(form.get("host") or "").strip()
         old_host = str(field(old, "host") or "") if old is not None else ""
-        if host in (mask_credentials(old_host), _mask_secrets(old_host, secrets)):
+        if host in (mask_credentials(old_host), mask_secrets(old_host, secrets)):
             host = old_host
         if kind != "decrypt_labs" and not _valid_http_host(host):
             raise CdmError("Its address: http(s)://…")
@@ -1483,7 +1469,7 @@ def remote_save(yaml_file: Path, form: dict, was: str | None) -> str | None:
 
 
 def _device_in_use(name: str, used: list[str], secrets: set[str]) -> CdmError:
-    if _has_secret(name, secrets):
+    if has_secret(name, secrets):
         name = "***"
     return CdmError(f"{name} is used by {', '.join(used)}: pick another device for them first")
 
@@ -1498,14 +1484,14 @@ def remote_delete(yaml_file: Path, name: str) -> str | None:
             raise CdmError(UNSAFE_EDIT)
         entries = [e for e in raw_remote or [] if isinstance(e, dict)]
         mapping = _cdm_mapping(config)
-        secrets = _config_secrets(config)
+        secrets = config_secrets(config)
         if not any(str(e.get("name")) == name for e in entries):
-            if _has_secret(name, secrets):
+            if has_secret(name, secrets):
                 name = "***"
             raise CdmError(f"No remote CDM called {name!r}")
         used = sorted(str(s) for s, v in mapping.items() if name in names_in(v))
         if used:
-            used = [_REDACTED_RULE if _has_secret(service, secrets) else service for service in used]
+            used = [_REDACTED_RULE if has_secret(service, secrets) else service for service in used]
             raise _device_in_use(name, used, secrets)
         return write_remote(yaml_file, text, config, [e for e in entries if str(e.get("name")) != name])
 
@@ -1619,7 +1605,7 @@ def delete(
             raise CdmError("No such device")
         used = device["used_by"]
         if used:
-            raise _device_in_use(name, used, _config_secrets(config))
+            raise _device_in_use(name, used, config_secrets(config))
         if device["folder"]:
             shutil.rmtree(prds / name)
             return

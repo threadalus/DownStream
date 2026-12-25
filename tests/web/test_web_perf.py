@@ -1780,7 +1780,7 @@ def test_movie_listing_skips_absent_folders_and_reuses_unchanged_state(tmp_path,
     folder = downloads / "radarr-2"
     folder.mkdir(parents=True)
     (folder / "film.mkv").touch()
-    path = movies.state_path(coord)
+    path = coord.data_path(movies.STATE_FILE)
     path.write_text('{"1":{"failed":{"why":"before"}}}')
     db = coord.state_db()
     reads, stats, requests = [], [], []

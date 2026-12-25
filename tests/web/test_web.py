@@ -20662,7 +20662,7 @@ def test_downloader_settings_read_after_acquiring_the_route_lock(tmp_path, monke
     intervening = "cdm:\n  NF: new\n"
     conf.write_text(before)
     thread = threading.get_ident()
-    lock = cdm._ROUTE_LOCK
+    lock = cdm.ROUTE_LOCK
     history = tmp_path / "history"
 
     class InterveningRouteEdit:
