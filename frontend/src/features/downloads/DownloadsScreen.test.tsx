@@ -156,12 +156,19 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     const unavailable: DownloadRun = { ...BASE, id: 'run-unavail-1', sxxeyy: 'S01E07', episodeId: 1007, outcome: 'unavailable', cause: 'Service unavailable' };
     const queued: DownloadRun = { ...BASE, id: 'w-q1', sxxeyy: 'S01E05', episodeId: 1005, waiting: true, outcome: 'running', paused: false };
     const liveNoPrompt: DownloadRun = { ...ASK, prompt: null };
+    let releaseRefresh!: () => void;
+    const refresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
     const { container } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
       const url = urlOf(input), method = init?.method ?? 'GET'; calls.push({ method, url, body: jsonBody(init) });
       if (url.startsWith('/api/runs?')) return json([BASE, unavailable, queued]);
       if (url === '/api/leftovers') return json({ items: [{ folder: 'ep-del', series: 'Harbor Lights', sxxeyy: 'S01E02', size: 1e9, since: 1700000000 }], days: 7 });
       if (url === '/api/busy') return json({ running: 1, queued: 1, approvals: [] });
-      if (url === '/api/jobs/job-1/options' && method === 'GET') return json({ options: { '--quality': '1080' }, service_options: { '--region': 'au' } });
+      if (url === '/api/jobs/job-1/options' && method === 'GET') {
+        if (calls.some((c) => c.url === url && c.method === 'POST')) {
+          return refresh.then(() => res({ options: { '--quality': '720' }, service_options: {} }));
+        }
+        return json({ options: { '--quality': '1080' }, service_options: { '--region': 'au' } });
+      }
       if (url === '/api/ui/download' && method === 'POST') {
         const body = jsonBody(init);
         return body?.['defer'] ? json({ retry_at: Math.floor(Date.now() / 1000) + 1800 }) : json('Retry refused', 500);
@@ -174,6 +181,11 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     expect([container.querySelector(`[data-retry="${BASE.id}"]`) !== null, container.textContent.includes('Retry refused')]).toEqual([true, true]);
     click(container, '[data-job-opts="job-1"]'); await flush();
     act(() => { document.querySelector<HTMLFormElement>('dialog.sheet form')?.requestSubmit(); }); await flush();
+    releaseRefresh(); await flush();
+    expect(document.querySelector('dialog.sheet form')).toBeNull();
+    click(container, '[data-job-opts="job-1"]'); await flush();
+    expect(document.querySelector<HTMLTextAreaElement>('dialog.sheet textarea[name="options"]')?.value).toContain('720');
+    act(() => { document.querySelector('dialog.sheet')?.dispatchEvent(new Event('cancel')); }); await flush();
     click(container, '[data-job-pause="job-1"]'); await flush();
     click(container, `[data-stop="${liveNoPrompt.id}"]`); confirmYes(); await flush();
     click(container, '[data-job-stop="job-1"]'); confirmYes(); await flush();
