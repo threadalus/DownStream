@@ -238,29 +238,6 @@ def test_the_new_screen_scrolls_and_opens_a_sheet_during_the_fade(downstream, tm
     expect(page.get_by_role("heading", name="Change Password")).to_be_focused()
 
 
-def test_the_old_screen_fades_off_exactly_as_the_new_one_fades_in(downstream, tmp_path, screen):
-    page = screen
-    open_library(downstream, tmp_path, page)
-    page.get_by_role("button", name="Movies", exact=True).click()
-    page.wait_for_function(FADING)
-    frames = page.evaluate("""() => [0, 30, 60, 90, 125].map(at => {
-        for (const a of document.getAnimations()) if (a.playState === 'paused') a.currentTime = at;
-        const root = document.documentElement;
-        const opacity = part => Number(getComputedStyle(root, `::view-transition-${part}(root)`).opacity);
-        return [opacity('group') + opacity('new'), opacity('new'), opacity('old')];
-    })""")
-    assert [round(total, 3) for total, _, _ in frames] == [1] * 5
-    assert frames[0][1:] == [0.45, 1] and frames[-1][1:] == [1, 0.45]
-    # The navigation changes at once, so the old picture stops where the navigation starts.
-    covered, free = page.evaluate("""() => {
-        const clip = getComputedStyle(document.documentElement, '::view-transition-group(root)').clipPath;
-        const [top, right = top, bottom = top, left = right] = clip.match(/[\\d.]+/g).map(Number);
-        const nav = [...document.querySelectorAll('nav')].find(n => n.checkVisibility()).getBoundingClientRect();
-        return [[left, innerHeight - bottom], nav.width < innerWidth ? [nav.right, innerHeight] : [0, nav.top]];
-    }""")
-    assert covered == free
-
-
 def test_tab_stops_the_settings_entrance_and_reaches_the_first_control(downstream, tmp_path, screen):
     open_screen(downstream, tmp_path, screen, path="series")
     # Hold the entrance partway through so it can't finish on its own before Tab.

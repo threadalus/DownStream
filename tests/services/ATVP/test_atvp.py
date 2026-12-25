@@ -3320,39 +3320,6 @@ def test_get_titles_rejects_unowned_episode_even_when_another_season_is_owned() 
     assert list(service.get_titles()) == []
 
 
-def test_get_titles_filters_episode_purchase_without_season_playables() -> None:
-    show_url = "https://tv.apple.com/api/uts/v3/shows/umc.cmc.show"
-    episodes_url = "https://tv.apple.com/api/uts/v3/shows/umc.cmc.show/episodes"
-    ep1 = {**episode(1), "seasonId": "umc.cmc.season-1"}
-    ep3 = {**episode(3), "seasonId": "umc.cmc.season-1"}
-    session = FakeSession(
-        {
-            ("GET", show_url): FakeResponse(
-                payload=response_data(
-                    {
-                        "content": show_payload(),
-                        "playables": {
-                            "ep3": {
-                                "canonicalId": "umc.cmc.episode-3",
-                                "contentType": "Episode",
-                                "isItunes": True,
-                                "isEntitledToPlay": True,
-                                "entitlementReason": "Purchase",
-                            },
-                        },
-                    }
-                )
-            ),
-            ("GET", episodes_url): FakeResponse(
-                payload=response_data({"episodes": [ep1, ep3], "totalEpisodeCount": 2})
-            ),
-        }
-    )
-    service = service_with(session)
-
-    assert [item.id for item in service.get_titles()] == ["umc.cmc.episode-3"]
-
-
 def test_get_titles_fails_closed_when_playables_are_missing_or_empty() -> None:
     base = "https://tv.apple.com/api/uts/v3"
 

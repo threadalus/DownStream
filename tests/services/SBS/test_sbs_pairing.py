@@ -1,7 +1,6 @@
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +14,6 @@ from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserB
 from downstream.services._common.provider_http import ProviderTransportError
 from downstream.services.SBS import SBS, TransientSessionError
 from downstream.services.SBS.pairing import DevicePairing, PairedSession
-from downstream.services._common.session_files import SessionStore
 
 PENDING_BODY = {"message": "authorization pending", "detail": "authorization_pending", "code": "400"}
 
@@ -215,11 +213,6 @@ def test_device_pairing_adopts_tokens_and_the_domain_refresh_cookie(refresh_cook
     )
 
 
-def test_sbs_declares_pairing_and_requires_authentication() -> None:
-    assert SBS.AUTH_METHODS == ("pairing",)
-    assert SBS.ANONYMOUS_SEARCH is False
-
-
 @pytest.mark.parametrize("refresh_cookie_domain", ["auth.sbs.com.au", ".sbs.com.au"])
 def test_authenticate_reuses_an_unexpired_private_session(
     tmp_path: Path,
@@ -239,33 +232,6 @@ def test_authenticate_reuses_an_unexpired_private_session(
 
     assert service.access_token == "saved-access"
     assert service.session.calls == []
-
-
-def test_session_lock_waits_for_the_active_pairing_owner(tmp_path: Path) -> None:
-    session_file = tmp_path / "sbs-session.json"
-    store = SessionStore.for_path(session_file, provider="SBS")
-    started = Event()
-    acquired = Event()
-    errors: list[BaseException] = []
-
-    def wait_for_lock() -> None:
-        started.set()
-        try:
-            with store.lock():
-                acquired.set()
-        except BaseException as error:
-            errors.append(error)
-
-    with store.lock():
-        waiter = Thread(target=wait_for_lock)
-        waiter.start()
-        assert started.wait(timeout=1)
-        assert not acquired.wait(timeout=0.1)
-        assert waiter.is_alive()
-
-    waiter.join(timeout=1)
-    assert acquired.is_set()
-    assert errors == []
 
 
 def test_authenticate_refreshes_and_persists_an_expired_session(

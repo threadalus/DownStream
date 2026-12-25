@@ -387,7 +387,7 @@ jobs:
           uv run --group test pytest -c pyproject.toml \
             -p tools.ci.pytest_shard --ci-shard="${SHARD}/${SHARD_TOTAL}" \
             -p no:asyncio -p no:aiohttp \
-            -n 2 --dist worksteal \
+            -n 4 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
             "${test_targets[@]}" -q
       - name: Beta UI late-answers route checks
@@ -398,6 +398,7 @@ jobs:
         run: |
           uv run --group test pytest -c pyproject.toml \
             -p no:asyncio -p no:aiohttp \
+            -n 4 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
             -k "$LATE_ROUTES" tests/web/beta/test_beta_late_answers.py -q
 

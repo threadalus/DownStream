@@ -489,10 +489,15 @@ def test_compute_default_selection_audio_and_subtitle_options():
     assert r_forced_miss["defaults"]["subtitles"] == []
 
 
-@pytest.mark.parametrize("ladder", ["off", "1080p-AVC"])
-@pytest.mark.parametrize(
-    "request_",
-    [
+def test_the_preview_shows_the_subtitles_of_all_for_best():
+    subtitles = [
+        {"id": f"{tag}-{kind}", "language": tag, "codec": "WebVTT", kind: True}
+        for tag in ("en", "es-419", "pt-BR", "")
+        for kind in ("plain", "forced", "sdh")
+    ]
+    parts = [{**_sample_parts()[0], "subtitles": subtitles}]
+    config = {"quality_ladders": [TEN_EIGHTY_LADDER], "settings": {}}
+    requests_ = [
         {"s_lang": ["all"]},
         {"s_lang": ["all", "ko"]},
         {"s_lang": ["all", "-es"]},
@@ -502,26 +507,24 @@ def test_compute_default_selection_audio_and_subtitle_options():
         {"s_lang": ["all"], "forced_subs_only": True},
         {"s_lang": ["en"], "forced_s_lang": ["all", "-es"]},
         {"forced_s_lang": ["all"], "forced_subs_only": True},
-    ],
-)
-def test_the_preview_shows_the_subtitles_of_all_for_best(request_: dict[str, Any], ladder: str):
-    subtitles = [
-        {"id": f"{tag}-{kind}", "language": tag, "codec": "WebVTT", kind: True}
-        for tag in ("en", "es-419", "pt-BR", "")
-        for kind in ("plain", "forced", "sdh")
     ]
-    parts = [{**_sample_parts()[0], "subtitles": subtitles}]
-    show = {"service": "ATVP", "title": "show-1", "ladder": ladder}
-    config = {"quality_ladders": [TEN_EIGHTY_LADDER], "settings": {}}
 
-    def shown(request: dict[str, Any]) -> list[str]:
-        return tracks.build_season_tracks(parts, show=show, config=config, request=request)["defaults"]["subtitles"]
-
-    expected = shown(request_)
-    assert expected
-    for every in ("best", "BEST", "ALL"):
-        named = {k: [every if t == "all" else t for t in v] if isinstance(v, list) else v for k, v in request_.items()}
-        assert shown(named) == expected
+    for ladder in ("off", "1080p-AVC"):
+        show = {"service": "ATVP", "title": "show-1", "ladder": ladder}
+        for request_ in requests_:
+            expected = tracks.build_season_tracks(parts, show=show, config=config, request=request_)["defaults"][
+                "subtitles"
+            ]
+            assert expected
+            for every in ("best", "BEST", "ALL"):
+                named = {
+                    k: [every if t == "all" else t for t in v] if isinstance(v, list) else v
+                    for k, v in request_.items()
+                }
+                assert (
+                    tracks.build_season_tracks(parts, show=show, config=config, request=named)["defaults"]["subtitles"]
+                    == expected
+                )
 
 
 def test_compute_default_selection_respects_ladder_languages():

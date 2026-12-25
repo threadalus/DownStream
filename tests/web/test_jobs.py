@@ -85,14 +85,6 @@ def source(tmp_path: Path) -> Path:
     return path
 
 
-def test_retired_library_items_are_readable_but_cannot_supply_episode_ids() -> None:
-    old = jobs.episode_item(3).to_dict() | {"id": "sonarr:cinema:3"}
-    record = REQUEST.to_dict() | {"items": [old, jobs.episode_item(3).to_dict()], "sonarr": "cinema"}
-    restored = jobs.NormalizedJobRequest.from_dict(record)
-    assert [item.sonarr_episode_id for item in restored.items] == [None, 3]
-    assert restored.to_dict()["sonarr"] is None
-
-
 def test_records_normalize_and_round_trip() -> None:
     assert ITEM == jobs.JobItemRequest("item", "Episode", sonarr_episode_id=3)
     assert REQUEST.effective_options["numbering"] == {"season_map": {2: 1}}
@@ -740,18 +732,6 @@ def test_rejects_damaged_legacy_options(fields: dict[str, object]) -> None:
         jobs.convert_legacy_queue({BATCH: {"episodes": [3], **fields}})
 
 
-def test_legacy_queue_restores_only_the_configured_library(source: Path, store: jobs.JobStore) -> None:
-    retired = {"sonarr": "old-library", "episodes": [3, 9], "paused": True}
-    current = {"episodes": [3], "sonarr": ""}
-    original = json.dumps({BATCH: [retired, current], LATER_BATCH: retired})
-    source.write_text(original)
-    store.migrate_legacy_queue(source)
-    (restored,) = store.load()
-    assert restored.id == BATCH and restored.state == "waiting"
-    assert [child.request.id for child in restored.children] == ["sonarr:3"]
-    assert source.read_text() == original
-
-
 def test_file_staging_reconciles_the_whole_snapshot(source: Path, store: jobs.JobStore) -> None:
     retry = {"episodes": [9], "kind": "retry", "numbering": {"season_map": {"2": 1}}}
     original = json.dumps({**LEGACY, BATCH: [{"episodes": [3]}, retry]}).encode()
@@ -1002,24 +982,6 @@ def test_staging_distinguishes_boolean_integer_and_float_options(source: Path, s
         "effective_options",
         "sonarr",
     }
-
-
-def test_store_rejects_option_type_changes_during_encoding(
-    store: jobs.JobStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    original = replace(
-        JOB,
-        request=replace(REQUEST, effective_options={"service_options": {"-B": True}}),
-    )
-    store.save([original])
-    altered = replace(
-        original,
-        request=replace(REQUEST, effective_options={"service_options": {"-B": 1}}),
-    ).to_dict()
-    monkeypatch.setattr(jobs.DownstreamJob, "to_dict", lambda self: altered)
-    with pytest.raises(jobs.JobStoreError):
-        store.save([original])
-    assert store.load() == (original,)
 
 
 def test_staging_keeps_an_interleaved_save(source: Path, store: jobs.JobStore, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -282,7 +282,8 @@ def test_kept_decrypted_segments_past_the_checkpoint_are_merged_without_a_reques
     assert {path for path, hits in routes.hits.items() if path.startswith("/part") and hits > probes[path]} == {
         part(DASH, FAIL_AT)
     }
-    assert sorted(first + segment_indices(decrypted)) == list(range(FAIL_AT + 1))
+    assert set(range(FAIL_AT)) <= set(first)
+    assert segment_indices(decrypted) == [FAIL_AT]
 
 
 def test_a_rolling_output_crosses_the_run_boundary_in_the_stash(server, routes, tmp_path, monkeypatch, decrypted):

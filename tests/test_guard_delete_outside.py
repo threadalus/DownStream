@@ -207,7 +207,7 @@ def test_denies_symlink_dotdot_escape(isolated_home: Path) -> None:
     (tool / "link").symlink_to(nested)
     raw = f"{tool}/link/../secret"
 
-    assert os.path.realpath(raw) == str(secret)
+    assert os.path.realpath(raw) == os.path.realpath(str(secret))
     assert guard.check(f"rm -f {raw}", PROJECT, PROJECT, env) is not None
 
 

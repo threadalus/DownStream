@@ -71,7 +71,9 @@ def promote(image: str, digest: str) -> None:
                 return
             print(f"Digest mismatch for {tag}: expected {digest}, got {actual}", file=sys.stderr)
         if attempt < ATTEMPTS:
-            time.sleep(1)
+            delay = float(os.environ.get("PROMOTE_IMAGE_RETRY_DELAY", "1"))
+            if delay > 0:
+                time.sleep(delay)
     sys.exit(f"Failed to verify {tag} after {ATTEMPTS} attempts. Check the registry and rerun the job.")
 
 

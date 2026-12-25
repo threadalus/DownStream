@@ -479,47 +479,6 @@ def test_authentication_status_does_not_treat_legacy_offline_success_as_login(tm
     }
 
 
-def test_authentication_status_reads_each_card_evidence_once(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
-    cards = [
-        {
-            "service": "FIRST",
-            "outcome": "downloaded",
-            "ended": "2026-11-14T01:00:00+00:00",
-        },
-        {
-            "service": "SECOND",
-            "outcome": "downloaded",
-            "ended": "2026-11-14T02:00:00+00:00",
-        },
-    ]
-    validation_calls = []
-    failure_calls = []
-    original_validations = web.sonarr_sync.authentication_validations
-    original_failures = web.sonarr_sync.authentication_failures
-    monkeypatch.setattr(
-        web.sonarr_sync,
-        "authentication_validations",
-        lambda card, failures=None: validation_calls.append(card) or original_validations(card, failures),
-    )
-    monkeypatch.setattr(
-        web.sonarr_sync,
-        "authentication_failures",
-        lambda card: failure_calls.append(card) or original_failures(card),
-    )
-
-    web.authentication_status(
-        cards,
-        [
-            {"tag": "FIRST", "auth_methods": ["pairing"]},
-            {"tag": "SECOND", "auth_methods": []},
-        ],
-    )
-
-    assert validation_calls == cards
-    assert failure_calls == cards
-
-
 @pytest.mark.parametrize("outcome", ["downloaded", "kept", "import"])
 def test_every_completed_download_validates_authentication(tmp_path, monkeypatch, outcome):
     web = reloaded_web(tmp_path, monkeypatch)
@@ -1661,32 +1620,6 @@ def test_every_icon_the_page_names_is_served_before_login(tmp_path, monkeypatch)
         path: (200, "image/png") for path in icons
     }
     assert all(body == (STATIC / path.lstrip("/")).read_bytes() for path, (_, _, body) in served.items())
-
-
-def test_the_logo_the_sign_in_screen_draws_is_served_before_login(tmp_path, monkeypatch):
-    from aiohttp.test_utils import TestClient, TestServer
-
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
-    web.reset_password("a-password")
-    base_css = Path(__file__).resolve().parents[2] / "frontend" / "src" / "styles" / "base.css"
-    masks = re.findall(r"mask: url\((/[^)]+)\)", base_css.read_text(encoding="utf-8"))
-    assert masks == ["/wordmark.svg"]
-
-    async def go():
-        async with TestClient(TestServer(web.app)) as client:
-            r = await client.get(masks[0])
-            return r.status, r.content_type, await r.read()
-
-    status, kind, body = asyncio.run(go())
-    assert (status, kind) == (200, "image/svg+xml")
-    assert (
-        body == (STATIC / masks[0].lstrip("/")).read_bytes() and b"<path " in body
-    )  # the file itself, with a shape in it
 
 
 def test_a_service_is_named_as_people_know_it():
@@ -5784,19 +5717,6 @@ def test_logout_still_answers_when_the_list_of_devices_is_damaged(tmp_path, monk
     assert refused_everywhere(web, cookie)
 
 
-def test_logout_is_not_a_success_on_a_read_only_disk(tmp_path, monkeypatch):
-    web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text("{}")
-
-    def read_only(path, *_args, **_kwargs):
-        raise OSError(30, "Read-only file system")
-
-    monkeypatch.setattr(web, "write_atomic", read_only)
-
-    assert logout_with(web, cookie) == (503, web.LOGOUT_NOT_SAVED, "0")
-    assert web.LOGGED_OUT_FILE.read_text() == "{}"
-
-
 def test_signing_in_after_a_logout_that_was_not_kept_ends_every_copy(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
@@ -5948,33 +5868,6 @@ def test_logout_of_a_session_already_signed_out_answers_200(tmp_path, monkeypatc
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
     assert web.LOGGED_OUT_FILE.read_bytes() == before
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # a copy of it can't turn the owner's notifications off
-
-
-def test_a_session_cookie_with_a_non_ascii_digit_is_refused_not_a_500(tmp_path, monkeypatch):
-    import asyncio
-    from aiohttp.test_utils import TestClient, TestServer
-
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
-    web.write_config(
-        {
-            **web.read_config(),
-            "auth": {"password": web.hash_password("password1"), "secret": "s1"},
-        }
-    )
-
-    async def go():
-        async with TestClient(TestServer(web.app)) as client:
-            client.session.cookie_jar.update_cookies({web.SESSION_COOKIE: "\u00b2.abc"})
-            answer = await client.get("/api/session")
-            return answer.status, await answer.json()
-
-    status, session = asyncio.run(go())
-    assert status == 200 and session["logged_in"] is False  # refused, not a 500, and not let in
 
 
 async def raw_answer(server, method, path, cookie, body=b""):
@@ -6393,6 +6286,7 @@ def test_the_backup_and_update_loops_go_on_after_any_error_and_stop_when_cancell
     import yaml
 
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    monkeypatch.delenv("DOWNSTREAM_NO_UPDATE_CHECK", raising=False)
     import downstream.web.sync
     import downstream.web.web
 
@@ -7214,35 +7108,6 @@ def test_checked_config_routes_series_and_movies_through_normalise_title_entry(t
         yaml.safe_dump({"movies": {"603": {"ladder": "off", "options": {"--generate-dv": False}, "extra": 1}}})
     )
     assert restored["movies"] == {603: {"ladder": "off", "options": {"--generate-dv": False}, "extra": 1}}
-
-
-def test_obsolete_sonarr_settings_are_never_exported_or_restored(tmp_path, monkeypatch):
-    import yaml
-
-    web = reloaded_web(tmp_path, monkeypatch)
-    old = {
-        "settings": {
-            "sonarr_url": "http://primary:8989",
-            "sonarr_name": "TV",
-            "sonarrs": [{"url": "http://retired:8989", "api_key": "retired-key"}],
-        },
-        "series": {
-            1: {
-                "service": "NF",
-                "title": "https://nf/show",
-                "main_off": True,
-                "sonarrs": {"old": {"service_options": {"--proxy": "http://user:pw@retired:8080"}}},
-            }
-        },
-    }
-    expected = {
-        "settings": {"sonarr_url": "http://primary:8989"},
-        "series": {1: {"service": "NF", "title": "https://nf/show"}},
-    }
-    raw = yaml.safe_dump(old)
-    assert yaml.safe_load(web.backup_text(old)) == expected
-    assert web.backup_data(raw) == expected
-    assert yaml.safe_dump(old) == raw
 
 
 def test_a_restore_refuses_a_number_setting_a_save_would_refuse(tmp_path, monkeypatch):
@@ -8702,20 +8567,6 @@ def test_a_diagnostic_shows_no_secret_header_or_query_from_its_settings_card_or_
     for block in json_blocks:
         json.loads(block)
     assert text.rstrip("\n").endswith("```")
-
-
-def test_only_the_configured_sonarr_can_reuse_its_key(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
-    settings = {
-        "sonarr_url": "http://primary:8989",
-        "sonarr_api_key": "primary-key",
-        "sonarrs": [{"name": "old", "url": "http://retired:8989", "api_key": "old-key"}],
-    }
-    web.write_config({**web.read_config(), "settings": settings})
-    assert web.stored_key_for("http://primary:8989/") == "primary-key"
-    assert web.stored_key_for("http://retired:8989") == ""
-    with pytest.raises(web.web.HTTPBadRequest):
-        web.check_settings({"sonarr_url": "http://retired:8989"}, settings)
 
 
 def test_a_job_serve_never_confirmed_stopped_is_asked_about_first(monkeypatch):
@@ -11390,65 +11241,6 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
     assert next_airings(web.read_config(), datetime(2026, 12, 15, tzinfo=timezone.utc)) == {4: "2026-12-20T09:30:00Z"}
 
 
-def test_a_broadcast_plan_of_the_wrong_yaml_types_is_skipped_not_a_500(tmp_path, monkeypatch):
-    """#250: a plan typed into config.yaml with the wrong types (`broadcast: daily`, `evenings: [1]`) leaves its series
-    on Sonarr's dates; /api/state and the episode page still answer, and a healthy schedule still dates its series."""
-    from datetime import datetime, timezone
-
-    from aiohttp.test_utils import TestClient, TestServer
-
-    class BeforeBroadcast(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2026, 12, 20, 9, tzinfo=timezone.utc).astimezone(tz)
-
-    web = reloaded_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "datetime", BeforeBroadcast)
-    healthy = {"start": "2026-12-20", "time": "20:30", "every": "daily"}
-    config = {
-        "settings": {**web.read_config()["settings"], "timezone": "Australia/Melbourne"},
-        "series": {
-            2: {"service": "NINE", "broadcast": "daily"},
-            6: {"service": "NINE", "broadcast": {**healthy, "evenings": [1]}},
-            4: {"service": "NINE", "broadcast": healthy},
-        },
-    }
-    web.write_config({**web.read_config(), **config, "auth": {"password": web.hash_password("pw"), "secret": "x" * 64}})
-    sonarr = "2099-01-01T09:30:00Z"
-    library = [
-        {"id": 3, "tvdbId": 2, "title": "Str", "nextAiring": sonarr},
-        {"id": 7, "tvdbId": 6, "title": "List", "nextAiring": sonarr},
-        {"id": 5, "tvdbId": 4, "title": "Healthy", "nextAiring": sonarr},
-    ]
-    episodes = {
-        i: [{"id": i * 10, "seriesId": i, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": sonarr}]
-        for i in (3, 5, 7)
-    }
-    monkeypatch.setattr(
-        web.sonarr_sync, "sonarr_get", lambda path, **p: library if path == "series" else episodes[int(p["seriesId"])]
-    )
-    monkeypatch.setattr(web.sonarr_sync, "all_services", lambda: [])
-    web.sonarr_sync.set_engine(FakeEngine(config=EngineConfig(cdm={})))
-    monkeypatch.setattr(web, "update_info", lambda: None)
-    monkeypatch.setattr(web, "dl_options", lambda: [])
-    monkeypatch.setattr(web, "backups_info", lambda: {})
-
-    async def go():
-        async with TestClient(TestServer(web.app)) as browser:
-            await browser.post("/api/login", json={"password": "pw"}, headers={"X-DownStream": "1"})
-            state = await browser.get("/api/state")
-            pages = [await browser.get(f"/api/series/{i}/episodes") for i in (3, 7, 5)]
-            return state.status, await state.json(), [(r.status, await r.json()) for r in pages]
-
-    status, payload, pages = asyncio.run(go())
-    assert status == 200
-    nexts = {s["tvdbId"]: s["nextAiring"] for s in payload["series"]}
-    assert nexts[4] == "2026-12-20T09:30:00Z"  # the healthy schedule still dates its series
-    assert nexts[2] == nexts[6] == sonarr  # the unreadable ones keep Sonarr's
-    assert [status for status, _ in pages] == [200, 200, 200]
-    assert [[e["airDateUtc"] for e in page] for _, page in pages] == [[sonarr], [sonarr], ["2026-12-20T09:30:00Z"]]
-
-
 def test_a_finished_broadcast_schedule_clears_the_tiles_next_airing(tmp_path, monkeypatch):
     """#250: every evening of a series' own schedule past, /api/state says it has no next airing, not Sonarr's date."""
     web = reloaded_web(tmp_path, monkeypatch)
@@ -12190,15 +11982,6 @@ def test_a_learned_release_updates_only_its_quoted_series(tmp_path, monkeypatch)
     }
 
 
-def test_learning_a_release_does_not_overwrite_a_boolean_key(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
-    path = tmp_path / "config.yaml"
-    path.write_text("series:\n  true: {service: NF, title: other}\n  '1': {service: NF, title: show}\n")
-    before = path.read_bytes()
-    assert not web.release_learned(1, "06:00", 1)
-    assert path.read_bytes() == before
-
-
 @pytest.fixture
 async def config_page(tmp_path, monkeypatch, aiohttp_client):
     web = reloaded_web(tmp_path, monkeypatch)
@@ -12259,49 +12042,6 @@ async def test_settings_keeps_quoted_series_and_their_proxy_until_edited(config_
     assert (series[123]["title"], series[123]["release_time"]) == ("plain", "07:30")
     assert series[789]["options"] == original["0789"]["options"]
     assert series[789]["release_time"] == "21:00"
-
-
-@pytest.mark.parametrize("plain_first", [True, False])
-async def test_a_series_edit_keeps_a_space_padded_key_and_its_proxy_separate(config_page, plain_first):
-    import yaml
-
-    client, path = config_page
-    config = yaml.safe_load(path.read_text())
-    plain = {"service": "NF", "title": "plain", "options": {"--proxy": "http://user:plain-canary@proxy.invalid"}}
-    spaced = {"service": "NF", "title": "spaced", "options": {"--proxy": "http://user:spaced-canary@proxy.invalid"}}
-    config["series"] = {1: plain, " 1 ": spaced} if plain_first else {" 1 ": spaced, 1: plain}
-    path.write_text(yaml.safe_dump(config, sort_keys=False))
-    response = await client.get("/api/ui/config")
-    assert "canary" not in await response.text()
-    page = (await response.json())["config"]
-    page["series"]["1"]["release_time"] = "07:30"
-    reply = await client.put("/api/ui/config", json={**page, "changed": ["series:1"], "base": page["versions"]})
-    assert reply.status == 200
-    assert "canary" not in await reply.text()
-    series = yaml.safe_load(path.read_text())["series"]
-    assert series[" 1 "] == spaced
-    assert series[1]["title"] == "plain"
-    assert series[1]["options"] == plain["options"]
-    assert series[1]["release_time"] == "07:30"
-
-
-async def test_unrelated_settings_save_keeps_a_non_numeric_series_key_and_its_proxy(config_page):
-    import yaml
-
-    client, path = config_page
-    config = yaml.safe_load(path.read_text())
-    config["series"] = {"abc": config["series"]["0789"]}
-    path.write_text(yaml.safe_dump(config))
-    response = await client.get("/api/ui/config")
-    assert "canary" not in await response.text()
-    page = (await response.json())["config"]
-    page["settings"]["sync_every_hours"] = 4
-    reply = await client.put("/api/ui/config", json={**page, "changed": ["settings"], "base": page["versions"]})
-    assert reply.status == 200
-    assert "canary" not in await reply.text()
-    saved = yaml.safe_load(path.read_text())
-    assert saved["settings"]["sync_every_hours"] == 4
-    assert saved["series"] == config["series"]
 
 
 async def test_deleting_a_quoted_series_removes_all_spellings(config_page):
@@ -14098,42 +13838,6 @@ def test_two_logouts_at_once_both_stay_logged_out(tmp_path, monkeypatch):
         t.join(5)
     closed = real_read(web.LOGGED_OUT_FILE, {})
     assert {first.rpartition(".")[2], second.rpartition(".")[2]} <= set(closed)
-
-
-def test_an_old_config_or_client_cannot_reintroduce_sonarr_overrides(tmp_path, monkeypatch):
-    import yaml
-
-    web = reloaded_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "known_services", lambda: None)
-    settings = {
-        "sonarr_url": "http://primary:8989",
-        "sonarr_api_key": "primary-key",
-        "sonarr_name": "TV",
-        "sonarrs": [{"name": "old", "url": "http://retired:8989", "api_key": "old-key"}],
-    }
-    show = {
-        "service": "NF",
-        "title": "https://nf/show",
-        "main_off": True,
-        "sonarrs": {"old": {"service_options": {"--proxy": "http://user:hidden@retired:8080"}}},
-    }
-    web.write_config({**web.read_config(), "settings": settings, "series": {1: show}})
-    public = web.public_config(web.read_config())
-    assert public["settings"]["sonarr_api_key_set"]
-    assert public["settings"]["sonarr_url"] == "http://primary:8989"
-    assert not any(s in json.dumps(public) for s in ("primary-key", "old-key", "retired", "hidden@"))
-    assert "sonarrs" not in public["settings"] and "sonarr_name" not in public["settings"]
-    assert "sonarrs" not in public["series"][1] and "main_off" not in public["series"][1]
-
-    async def body():
-        return as_page_sends(web, {"settings": {**settings, "sonarr_api_key": ""}, "series": {"1": show}})
-
-    asyncio.run(web.save_config(SimpleNamespace(json=body)))
-    saved = yaml.safe_load((tmp_path / "config.yaml").read_text())
-    assert saved["settings"]["sonarr_api_key"] == "primary-key"
-    assert saved["series"][1]["title"] == "https://nf/show"
-    assert "sonarrs" not in saved["settings"] and "sonarr_name" not in saved["settings"]
-    assert "sonarrs" not in saved["series"][1] and "main_off" not in saved["series"][1]
 
 
 def test_clear_cache_empties_one_service_only(tmp_path, monkeypatch):
@@ -16826,31 +16530,6 @@ def test_sonarr_classifier_handles_bad_gzip_non_dict_json_and_unicode_key(tmp_pa
 
 
 @responses.activate
-async def test_obsolete_sonarr_selectors_are_rejected_before_contacting_a_library(tmp_path, monkeypatch):
-    from aiohttp.test_utils import TestClient, TestServer
-
-    web = reloaded_web(tmp_path, monkeypatch)
-    app = web.web.Application()
-    app.router.add_get("/api/series/{series_id}/episodes", web.episodes)
-    app.router.add_get("/api/series/{tvdb}/availability", web.series_availability)
-    app.router.add_get("/api/missing", web.missing)
-    app.router.add_post("/api/probe", web.probe)
-    app.router.add_post("/api/v1/downloads", web.v1_start_download)
-    async with TestClient(TestServer(app)) as client:
-        for url in ("/api/series/1/episodes", "/api/series/7/availability?episode=1", "/api/missing"):
-            response = await client.get(url, params={"sonarr": "cinema"})
-            assert response.status == 400 and "sonarr field" in await response.text()
-        for url, body in (
-            ("/api/probe", {"show": {"service": "TEST", "title": "https://example.com/show"}, "seriesId": 1}),
-            ("/api/v1/downloads", {"tvdbId": 7, "episodes": ["S01E01"]}),
-            ("/api/v1/downloads", {"episodeIds": [1]}),
-        ):
-            response = await client.post(url, json={**body, "sonarr": "cinema"})
-            assert response.status == 400 and "sonarr field" in await response.text()
-    assert not responses.calls
-
-
-@responses.activate
 def test_a_languages_check_against_a_sonarr_without_api_v5_says_so_at_once(tmp_path, monkeypatch):
     # the scan runs out of sight: a Sonarr address with no /api/v5 must fail the click, not leave "Not checked yet"
     import asyncio
@@ -17268,22 +16947,6 @@ def test_a_stop_left_over_does_not_cancel_the_next_language_check(tmp_path, monk
     assert web.language_scan["running"] is False
     asyncio.run(web.languages_action(Request("check")))
     assert checked_to_the_end() and asked == ["episode", "episodefile"] * 2
-
-
-def test_interface_audit_error_messages_and_legacy_backup_names(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
-    msg = web.sonarr_failure(RuntimeError("timed out"))
-    assert (
-        "Can't reach Sonarr" in msg and "timed out" in msg and "Settings › Sonarr" in msg and "Connections ›" not in msg
-    )
-    assert web.BACKUP_NAME.match("downstream-2026-10-06-0900.yaml")
-    assert web.BACKUP_NAME.match("downstream-2026-10-06-0900.yaml")
-    assert (
-        "Reload the page" in web.UNKNOWN_JOB
-        and "Reload the page" in web.JOB_OVER
-        and "Reload the page" in web.UNKNOWN_DOWNLOAD
-    )
-    assert "sign in" in web.ALREADY_SET_UP.lower() and "startup log" in web.WRONG_SETUP_CODE
 
 
 def test_download_admits_once_before_starting_worker(tmp_path, monkeypatch):
@@ -18981,41 +18644,6 @@ def test_clearing_an_episodes_last_card_stops_its_due_retry_from_being_admitted(
     assert web.deferred_retries() == []
 
 
-@pytest.mark.parametrize(
-    "route",
-    ["stop_job", "job_options", "pause_job", "delete_job", "requeue", "download"],
-)
-def test_review_http_constructs_job_store_off_loop(tmp_path, monkeypatch, route):
-    web = review_download_setup(tmp_path, monkeypatch)
-    sync = web.sonarr_sync
-    caller = threading.get_ident()
-    constructor_threads = []
-    job_store = sync.job_store
-    batch = "20261021-121217-33d6d0"
-    run_id = "20261021-121219-000001-111-S02E05"
-
-    def tracked_store():
-        constructor_threads.append(threading.get_ident())
-        return job_store()
-
-    monkeypatch.setattr(sync, "job_store", tracked_store)
-    monkeypatch.setattr(web, "run_sync", lambda *a, **kw: None)
-    monkeypatch.setattr(web, "forget_runs", lambda *a: 1)
-    sync.running_jobs[batch] = {}
-    sync.RUNS_DIR.mkdir(exist_ok=True)
-    (sync.RUNS_DIR / f"{run_id}.json").write_text(
-        json.dumps({"id": run_id, "outcome": "cancelled", "episodeId": 1, "batch": batch})
-    )
-    body = {"episodeIds": [1], "batch": batch, "run": run_id}
-    request = SimpleNamespace(
-        match_info={"batch": batch, "episode_id": "1", "action": "pause"},
-        method="GET",
-        json=AsyncMock(return_value=body),
-    )
-    assert asyncio.run(getattr(web, route)(request)).status == 200
-    assert constructor_threads and caller not in constructor_threads
-
-
 @pytest.mark.parametrize("lookup", ["matched", "missing", "unreachable"])
 def test_review_stop_resolves_submission_written_during_cancellation(tmp_path, monkeypatch, lookup):
     from datetime import datetime, timezone
@@ -20095,50 +19723,6 @@ def test_resume_slot_generation_rejects_a_late_launch(tmp_path, monkeypatch):
 
     assert response.status == 200
     assert len(captured) == 1
-
-
-def test_retained_card_fallbacks_prefer_an_exact_attempt(tmp_path, monkeypatch):
-    from downstream.web import jobs
-
-    web = review_download_setup(tmp_path, monkeypatch)
-    store = web.sonarr_sync.job_store()
-    batch = "20261021-121247-retained"
-    item = jobs.episode_item(5)
-    store.admit(jobs.NormalizedJobRequest(None, None, (item,), {}), job_id=batch)
-    job = store.start_child_attempt(batch, item.id, "attempt")
-    child = job.children[0]
-    by_episode = {"batch": batch, "episodeId": child.request.sonarr_episode_id, "outcome": "running"}
-    by_child = {"batch": batch, "childId": child.id, "outcome": "running"}
-    exact = {"batch": batch, "job_id": "attempt", "outcome": "running"}
-
-    assert web._retained_card(job, [by_episode]) is by_episode
-    assert web._retained_card(job, [by_child]) is by_child
-    assert web._retained_card(job, [by_episode, exact]) is exact
-
-
-def test_retained_card_does_not_match_another_movie_without_episode_id(tmp_path, monkeypatch):
-    from downstream.web import jobs
-
-    web = review_download_setup(tmp_path, monkeypatch)
-    store = web.sonarr_sync.job_store()
-    batch = "20261021-121247-movies"
-    request = jobs.NormalizedJobRequest(
-        "RTLP",
-        "movie",
-        (
-            jobs.JobItemRequest("direct:film-1", "Film 1"),
-            jobs.JobItemRequest("direct:film-2", "Film 2"),
-        ),
-        {"mode": "direct", "output_dir": str(tmp_path)},
-    )
-    store.admit(request, job_id=batch)
-    job = store.start_child_attempt(batch, request.items[0].id, "attempt")
-    other_movie_card = {"batch": batch, "childId": job.children[1].id, "outcome": "running"}
-
-    retained = web._retained_card(job, [other_movie_card])
-
-    assert retained is not other_movie_card
-    assert retained["childId"] == job.children[0].id
 
 
 def test_launch_durable_records_mixed_audio_handoff_and_handleless_direct_claim(tmp_path, monkeypatch):

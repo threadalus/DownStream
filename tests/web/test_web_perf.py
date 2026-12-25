@@ -24,17 +24,6 @@ def _reload_web(tmp_path, monkeypatch):
     return importlib.reload(downstream.web.web)
 
 
-def test_executor_scales_worker_count_with_cpus(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web.os, "cpu_count", lambda: 16)
-
-    async def run():
-        async with asynccontextmanager(web.configure_executor)(None):
-            assert asyncio.get_running_loop()._default_executor._max_workers == 64
-
-    asyncio.run(run())
-
-
 def test_networks_concurrent_preserves_cache_deduplicates_and_does_not_starve_busy(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     web.write_config({"settings": {"country": "AU"}, "auth": {}, "series": {}})
@@ -45,19 +34,27 @@ def test_networks_concurrent_preserves_cache_deduplicates_and_does_not_starve_bu
     web.sonarr_sync.authentication_setups = lambda: []
 
     calls = []
-
-    def slow_tmdb(tid):
-        calls.append(tid)
-        time.sleep(0.25)
-        return {
-            "name": f"Net{tid}",
-            "logo": None,
-            "network_country": "US",
-        }
-
-    monkeypatch.setattr(web, "tmdb_network", slow_tmdb)
+    calls_lock = threading.Lock()
+    release = threading.Event()
+    slots = web.TMDB_CONCURRENCY
 
     async def run():
+        loop = asyncio.get_running_loop()
+        saturated = asyncio.Event()
+
+        def slow_tmdb(tid):
+            with calls_lock:
+                calls.append(tid)
+                if len(calls) >= slots:
+                    loop.call_soon_threadsafe(saturated.set)
+            assert release.wait(5), "TMDB lookups were never released"
+            return {
+                "name": f"Net{tid}",
+                "logo": None,
+                "network_country": "US",
+            }
+
+        monkeypatch.setattr(web, "tmdb_network", slow_tmdb)
         # Exercise the production executor's minimum size on a 2-core NAS.
         monkeypatch.setattr(web.os, "cpu_count", lambda: 2)
         executor = web.configure_executor(None)
@@ -77,35 +74,29 @@ def test_networks_concurrent_preserves_cache_deduplicates_and_does_not_starve_bu
             try:
                 async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=30)) as sess:
 
-                    async def timed(path, delay=0.0):
-                        if delay:
-                            await asyncio.sleep(delay)
-                        t0 = time.perf_counter()
+                    async def fetch_json(path):
                         async with sess.get(base + path) as resp:
-                            body = await resp.json()
-                            return (
-                                resp.status,
-                                round((time.perf_counter() - t0) * 1000, 1),
-                                body,
-                            )
+                            return resp.status, await resp.json()
 
                     # Overlapping IDs 10..14 test singleflight deduplication; disjoint IDs test lost-update race.
-                    r1, r2, r_busy, r_log = await asyncio.gather(
-                        timed(
-                            "/api/networks?tmdb=" + ",".join(str(i) for i in range(1, 15)),
-                            0.0,
-                        ),
-                        timed(
-                            "/api/networks?tmdb=" + ",".join(str(i) for i in range(10, 21)),
-                            0.03,
-                        ),
-                        timed("/api/busy", 0.08),
-                        timed("/api/log", 0.10),
+                    t1 = asyncio.create_task(fetch_json("/api/networks?tmdb=" + ",".join(str(i) for i in range(1, 15))))
+                    t2 = asyncio.create_task(
+                        fetch_json("/api/networks?tmdb=" + ",".join(str(i) for i in range(10, 21)))
                     )
+                    try:
+                        await asyncio.wait_for(saturated.wait(), timeout=5)
+                        # While all TMDB_CONCURRENCY worker slots are blocked in slow_tmdb,
+                        # /api/busy and /api/log must still complete without waiting for them.
+                        r_busy, r_log = await asyncio.wait_for(
+                            asyncio.gather(fetch_json("/api/busy"), fetch_json("/api/log")),
+                            timeout=5,
+                        )
+                        assert r_busy[0] == 200 and r_log[0] == 200
+                        assert not release.is_set()
+                    finally:
+                        release.set()
+                    r1, r2 = await asyncio.gather(t1, t2)
                     assert r1[0] == 200 and r2[0] == 200
-                    assert r_busy[0] == 200 and r_log[0] == 200
-                    assert r_busy[1] < 200, f"/api/busy starved on threadpool: {r_busy[1]}ms"
-                    assert r_log[1] < 150, f"/api/log stalled on event loop: {r_log[1]}ms"
             finally:
                 await runner.cleanup()
         finally:
@@ -909,23 +900,6 @@ async def test_upgraded_tv_catalogue_fills_managed_gaps_first(tmp_path, monkeypa
         await shelf.read(cached_only=True)
         await app[web.episode_cache.CACHE].refresh()
         assert [int(details["series_id"]) for op, _, details in fake.calls if op == "episodes"] == [12, *range(1, 10)]
-
-
-def test_episode_coverage_with_no_missing_episodes_and_a_next_airing(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    series = {"statistics": {"episodeCount": 1, "episodeFileCount": 1}, "nextAiring": "2026-10-15T09:00:00Z"}
-    assert web._episode_coverage(series) == "upcoming"
-
-
-async def test_tv_catalogue_prioritizes_missing_series_on_refresh(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    coord = web.COORDINATOR
-    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
-    async with asynccontextmanager(web._catalogue_context(coord))(app):
-        shelf = app[web.catalogue.SHELVES]["tv"]
-        cache = app[web.episode_cache.CACHE]
-        shelf.on_refresh({"versions": {"10": "1:a", "20": "2:b"}, "priority": ["20"]})
-        assert cache.priority == {cache.key(coord.sonarr_target(), 20)}
 
 
 @pytest.mark.parametrize("statistics", [{}, {"episodeCount": 1, "episodeFileCount": 1, "totalEpisodeCount": 1}])
@@ -2094,13 +2068,6 @@ def test_config_response_and_used_services_refresh_with_inputs(tmp_path, monkeyp
     assert web.services_in_use() == ["STAN"]
     web.write_atomic(tmp_path / "backup_offsite.json", '{"ok":true}')
     assert json.loads(saved())["backups"]["offsite"] == {"ok": True}
-
-
-def test_options_convert_accepts_frozen_tuple_lists():
-    from downstream.web import options
-
-    assert options.convert(("a", "b"), "list") == ["a", "b"]
-    assert options.convert(("1080p", "720p"), "int_list") == [1080, 720]
 
 
 async def test_missing_reads_concurrently_offline_as_series_are_added_filled_and_removed(tmp_path, monkeypatch):

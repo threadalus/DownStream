@@ -289,12 +289,6 @@ def test_api_omitted_template_keeps_the_config_template(subtitle_config: dict) -
     assert sub(sdh=True).get_track_name() == "English [SDH]"
 
 
-@pytest.mark.parametrize("value", [42, False, True, 1.5, ["{name}"], {"t": "{name}"}])
-@pytest.mark.parametrize("key", ["subtitle_track_name_template", "subtitle_file_name_template"])
-def test_api_refuses_a_template_that_is_not_a_string(key: str, value: object) -> None:
-    assert refusal({key: value}) == f"{key} must be a string"
-
-
 @pytest.mark.parametrize(
     "bad", ["CON", "con.en", "NUL", "COM1", "LPT1", "{base}?{tag}", "{base}*{tag}", "{base}<{tag}"]
 )

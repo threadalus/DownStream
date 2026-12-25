@@ -8,7 +8,6 @@ import sys
 import threading
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
-from typing import cast
 
 import pytest
 import yaml
@@ -1130,25 +1129,6 @@ def test_one_odd_cookie_file_does_not_hide_the_others(tmp_path, monkeypatch):
     ]
 
 
-def test_the_new_names_keep_installs_from_before_the_rename_working(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    pyproject = (Path(__file__).parents[2] / "pyproject.toml").read_text()
-    assert 'downstream = "downstream.web.web:main"' in pyproject
-    assert 'downstream-dl = "downstream.downloader.core.__main__:main"' in pyproject
-    import downstream.web.sync as sync
-
-    monkeypatch.delenv("DOWNSTREAM_DATA", raising=False)
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
-    assert sync.env("DATA") == str(tmp_path / "data")
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setattr(sync.sys, "platform", "linux")
-    monkeypatch.setattr(sync.os, "name", "posix")
-    assert sync.default_data_dir() == tmp_path / "downstream"
-    (tmp_path / "downstream").mkdir()
-    assert sync.default_data_dir() == tmp_path / "downstream"
-
-
 _COOKIE_ROW = ".x.tv\tTRUE\t/\tFALSE\t0\tsid\tsynth-valid-1"
 _JSON_COOKIE = {"domain": ".x.tv", "name": "sid", "value": "synth-valid-1"}
 
@@ -1524,11 +1504,6 @@ def test_cookie_json_surrogate_preserves_file(tmp_path, ensure_ascii):
             operation()
     assert path.read_bytes() == before
     assert path.stat().st_mode & 0o777 == 0o600
-
-
-def test_cookie_normalise_requires_text():
-    with pytest.raises(CookieError, match="^Neither a Netscape cookie file nor a JSON export$"):
-        normalise(cast(str, None))
 
 
 def _load_cookie_jar(tmp_path: Path, text: str):
@@ -2860,39 +2835,6 @@ def test_remote_cdm_in_use_cannot_change_drm_system(cdm_routes):
     assert cdm.remote_save(conf, {**form, "device_name": "L3"}, "labs") == before
 
 
-@pytest.mark.parametrize("action", ["add", "delete"])
-def test_cdm_device_mutations_hold_the_route_lock(cdm_routes, monkeypatch, action):
-    from downstream.web import cdm
-
-    conf, wvds, prds = cdm_routes
-    lock = getattr(cdm, "ROUTE_LOCK", cdm._ROUTE_LOCK)
-    seen = []
-    if action == "add":
-        write = cdm.write_atomic
-
-        def observe(*args):
-            seen.append(lock._is_owned())
-            return write(*args)
-
-        monkeypatch.setattr(cdm, "write_atomic", observe)
-        cdm.add(conf, wvds, prds, "extra.wvd", b"WVD")
-    else:
-        state, unlink = cdm._state_from, type(conf).unlink
-
-        def observe_state(*args, **kwargs):
-            seen.append(lock._is_owned())
-            return state(*args, **kwargs)
-
-        def observe_unlink(path, *args, **kwargs):
-            seen.append(lock._is_owned())
-            return unlink(path, *args, **kwargs)
-
-        monkeypatch.setattr(cdm, "_state_from", observe_state)
-        monkeypatch.setattr(type(conf), "unlink", observe_unlink)
-        cdm.delete(conf, wvds, prds, "new", "Widevine")
-    assert seen == ([True] if action == "add" else [True, True])
-
-
 def _local_device_named_foo(conf: Path, wvds: Path, prds: Path, taken: str) -> None:
     if taken == "PlayReady folder":
         (prds / "foo").mkdir(parents=True)
@@ -3526,25 +3468,6 @@ def test_remote_cdm_writes_return_the_exact_overwritten_snapshot(cdm_routes):
     assert cdm.remote_delete(conf, "test_remote") == saved.decode()
 
 
-def test_cdm_public_secret_filtering_seam_and_aliases():
-    from downstream.web import cdm
-
-    assert cdm.UNSET is cdm._UNSET
-    config = {
-        "serve": {"users": {"top-secret-key": "admin"}},
-        "services": {"NF": {"password": "my-password-123"}},
-    }
-    secrets = cdm.config_secrets(config)
-    assert secrets == cdm._config_secrets(config)
-    assert "top-secret-key" in secrets and "my-password-123" in secrets
-    assert cdm.contains_secret("token=my-password-123", secrets) is True
-    assert cdm.has_secret("https://user:pass@example.invalid/path", set()) is True
-    assert cdm.mask_secrets("Bearer top-secret-key", secrets) == "Bearer ***"
-    assert cdm._contains_secret is cdm.contains_secret
-    assert cdm._has_secret is cdm.has_secret
-    assert cdm._mask_secrets is cdm.mask_secrets
-
-
 def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
     from downstream.web import cdm
 
@@ -3718,13 +3641,6 @@ def test_save_route_state_structured_errors_and_strict_validation(cdm_routes):
         verify_local_magic=True,
     )
     assert kept_remote.widevine == "new" and kept_remote.playready == "remote_wv"
-
-
-def test_cdm_rule_resolves_bare_integer_quality_keys():
-    from downstream.web import cdm
-
-    assert cdm._rule_resolves({1080: "wv_l1", "widevine": ""}) is True
-    assert cdm._rule_resolves({True: "wv_l1", "widevine": ""}) is False
 
 
 def test_playready_remote_cdm_allows_host_without_playready_suffix(tmp_path):

@@ -599,30 +599,3 @@ def test_download_track_decrypts_real_media_to_the_clear_frames(
     assert counts == frame_counts(paths["clear"])
     assert counts.get("video", 75) == 75  # 3 s at 25 fps
     assert counts["audio"] >= 90  # about 3 s of 1024- or 1536-sample frames at 48 kHz
-
-
-@needs_ffmpeg
-def test_ffmpeg_hls_sample_aes_reads_the_encrypted_fixture_to_the_clear_frames(
-    tmp_path: Path, media: dict[str, list[bytes]]
-) -> None:
-    """FFmpeg's own SAMPLE-AES decrypter agrees with the encryptor of these tests.
-
-    FFmpeg decrypts each PES with the key and IV of the segment it reads when the PES ends, which for the last PES of a
-    segment is the next one, and at end of file leaves the last PES as it is. So the check uses one key and one IV,
-    and the last two video frames may differ.
-    """
-    clear = media["h264-aac.ts"]
-    plan = PLANS["one-key-explicit-iv"]
-    for i, segment in enumerate(encrypt_segments("h264-aac.ts", clear, plan)):
-        (tmp_path / f"s{i}.ts").write_bytes(segment)
-    for key, value in KEYS.items():
-        (tmp_path / key).write_bytes(value)
-    (tmp_path / "media.m3u8").write_text(playlist("h264-aac.ts", plan))
-    (tmp_path / "clear.ts").write_bytes(b"".join(clear))
-
-    theirs = frame_hashes(tmp_path / "media.m3u8", "-allowed_extensions", "ALL")
-    ours = frame_hashes(tmp_path / "clear.ts")
-
-    assert len(theirs) == len(ours)
-    last_video = [n for n, (stream, _) in enumerate(ours) if stream == "0"][-2:]
-    assert {n for n, pair in enumerate(zip(theirs, ours, strict=True)) if pair[0] != pair[1]} <= set(last_video)

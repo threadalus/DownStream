@@ -418,10 +418,10 @@ def test_a_relayed_job_names_why_the_remote_login_failed(
 
 
 def test_a_relayed_job_whose_remote_server_is_down_ends_as_a_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    with socket.socket() as closed:  # bound and never listening, so the port refuses
+    with socket.socket() as closed:  # close before connecting so loopback refuses immediately on macOS too
         closed.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{closed.getsockname()[1]}"
-        relayed = relayed_job(url, monkeypatch)
+    relayed = relayed_job(url, monkeypatch)
     assert relayed.error_code is APIErrorCode.NETWORK_ERROR
     assert relayed.message == f"Could not connect to remote server at {url}"
 

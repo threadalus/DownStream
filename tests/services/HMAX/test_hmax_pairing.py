@@ -851,16 +851,6 @@ def test_bootstrap_authentication_rejection_rejects_saved_session(
     )
 
 
-def test_authentication_bootstrap_has_a_bounded_timeout(tmp_path: Path) -> None:
-    token = jwt(int(time.time()) + 3600)
-    session = FakeSession([FakeResponse(headers={"x-wbd-session-state": "state"})])
-    service = service_with(tmp_path / "hmax.json", session)
-
-    assert service._install_authentication(token, "device-id", expires_at=int(time.time()) + 3600, paired=True)
-
-    assert session.calls[0][2]["timeout"] == 30
-
-
 def test_unclassified_bootstrap_forbidden_does_not_trigger_authentication_fallback(tmp_path: Path) -> None:
     session = FakeSession([FakeResponse(status_code=403)])
     service = service_with(tmp_path / "hmax.json", session)

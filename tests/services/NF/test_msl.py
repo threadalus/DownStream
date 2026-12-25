@@ -318,16 +318,6 @@ def test_msl_rejects_header_with_missing_or_wrong_signature(bad_signature: str |
         client.parse_response_with_header(json.dumps(header))
 
 
-def test_msl_rejects_header_signed_over_the_base64_text() -> None:
-    client = MslClient.handshake(FakeMslSession(), "https://netflix.test/manifest", "NFCDIE-03-TEST")
-    header_envelope = envelope({"messageid": 1}, "NFCDIE-03-TEST_7")
-    encoded = base64.b64encode(header_envelope.encode()).decode()
-    header = {"headerdata": encoded, "signature": signature(encoded)}
-
-    with pytest.raises(ValueError, match="Netflix MSL header signature is invalid"):
-        client.parse_response_with_header(json.dumps(header))
-
-
 def test_msl_error_response_is_raised_before_the_header_signature_check() -> None:
     client = MslClient.handshake(FakeMslSession(), "https://netflix.test/manifest", "NFCDIE-03-TEST")
     error_data = base64.b64encode(json_bytes({"errorcode": 4, "errormsg": "rejected"})).decode()

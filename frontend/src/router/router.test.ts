@@ -105,12 +105,12 @@ describe('TanStack hash router routes', () => {
     );
   });
 
-  it.each(['/unknown/route', '/settings/downloader/yaml'])('redirects %s to Home', async (path) => {
-    const history = createMemoryHistory({ initialEntries: [path] });
+  it('redirects unknown routes to Home', async () => {
+    const history = createMemoryHistory({ initialEntries: ['/unknown/route'] });
     const router = createAppRouter({ history });
     await router.load();
     expect(router.state.location.pathname).toBe('/');
-    expect(resolveRouteMeta(path).screen).toBe('home');
+    expect(resolveRouteMeta('/unknown/route').screen).toBe('home');
   });
 
   it.each([

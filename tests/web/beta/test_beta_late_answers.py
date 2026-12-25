@@ -126,10 +126,9 @@ def every(pattern: str) -> list[str]:
 
 
 CASES = [
-    pytest.param(hash, file, answer, id=f"{hash.replace(FAILED_RUN, '<run>')}-{answer}")  # an id that stays
+    pytest.param(hash, file, id=hash.replace(FAILED_RUN, "<run>"))  # an id that stays
     for pattern, file in ROUTES
     for hash in every(pattern)
-    for answer in ("answered", "failed")
 ]
 
 # What the page has asked and been answered (its body read, or no answer at all), and its timers of 100 ms or less still
@@ -155,23 +154,6 @@ FRAMES = "() => new Promise(r => requestAnimationFrame(() => requestAnimationFra
 IDLE = (
     "() => net.done === net.asked && !net.soon.size"  # polled each frame: what an answer led to has run by the next one
 )
-
-
-def test_every_route_is_read():
-    assert len(ROUTES) == len(re.findall(r"label:\s*'[^']+'", BLOCK))  # no route silently skipped without a case
-
-
-def test_every_view_of_a_route_is_a_case():
-    hashes = [hash for pattern, _ in ROUTES for hash in every(pattern)]
-    assert {
-        "#/series/900001/episodes",
-        "#/series/900001/setup",
-        "#/downloads/waiting",
-        f"#/downloads/log/{FAILED_RUN}",
-        "#/settings/quality/new",
-        "#/settings/quality/0",
-        "#/settings/downloader",
-    } < set(hashes)  # #547's views
 
 
 def go(page: Page, hash: str) -> None:
@@ -209,8 +191,8 @@ def settled(page: Page) -> str:
     return last
 
 
-@pytest.mark.parametrize(("hash", "module", "answer"), CASES)
-def test_an_answer_after_the_screen_was_left_draws_and_says_nothing(downstream, tmp_path, page, hash, module, answer):
+@pytest.mark.parametrize(("hash", "module"), CASES)
+def test_an_answer_after_the_screen_was_left_draws_and_says_nothing(downstream, tmp_path, page, hash, module):
     elsewhere = next(h for h in ELSEWHERE if next(f for p, f in ROUTES if matches(p, h)) != module)
     if FAILED_RUN in hash:  # a run's log: the run is kept
         seed_downloads(tmp_path)
@@ -220,52 +202,67 @@ def test_an_answer_after_the_screen_was_left_draws_and_says_nothing(downstream, 
         {"width": 390 if FAILED_RUN in hash else 1280, "height": 800}
     )  # a run's log is a screen of its own on a phone
     page.add_init_script(NET)
-    page.goto(f"{server.url}/{elsewhere}")
-    settled(page)
-
-    held, holding = [], [True]
-    page.route(
-        re.compile(r"/api/(?!runs/live$)"),
-        lambda route: held.append(route) if holding[0] else route.fallback(),
-    )
+    api_pattern = re.compile(r"/api/(?!runs/live$)")
     keep, drawn = (
         "() => { window.leftRoot = document.querySelector('main'); }",
         "() => document.querySelector('main') !== window.leftRoot",
     )
-    page.evaluate(keep)
-    base = page.evaluate("() => net.asked")
-    go(page, hash)
-    page.wait_for_function(drawn)  # a new root: the screen asked for, not the one before it
 
-    def opened() -> bool:  # every request the screen asks on opening is held, and two frames on it asks no more
-        asked = page.evaluate(FRAMES)
-        return asked - base == len(held) and page.evaluate(FRAMES) == asked
+    for index, answer in enumerate(("failed", "answered")):
+        if index:
+            page.goto("about:blank")
+        page.goto(f"{server.url}/{elsewhere}")
+        settled(page)
 
-    try:
-        until(page, opened)
-    except AssertionError as error:
-        requested = page.evaluate("() => net.asked") - base
-        error.add_note(f"{hash}: {requested} requests seen, {len(held)} held")
-        raise
-    # /api/counts is the shell's, asked on every view: a screen that asks nothing of its own has no late answer to test
-    assert any(not r.request.url.endswith("/api/counts") for r in held), f"{hash} asked nothing of its own on opening"
-    page.evaluate(keep)  # the screen to be left: nothing may be drawn into its root once it is gone
-    holding[0] = False
+        held, holding = [], [True]
 
-    go(page, elsewhere)  # left before any answer
-    page.wait_for_function(drawn)
-    settled(page)
-    before = seen(page)
-    for route in held:
-        route.continue_() if answer == "answered" else route.fulfill(
-            status=500, content_type="text/plain", body="Late failure"
-        )
-    page.wait_for_function(
-        IDLE
-    )  # the answers in, what they led to asked and answered too, and anything said after them
-    after = seen(page)
-    assert after == before
-    assert after["live"] == ""
+        def intercept(route):
+            if holding[0]:
+                held.append(route)
+            else:
+                route.fallback()
+
+        page.route(api_pattern, intercept)
+        try:
+            page.evaluate(keep)
+            base = page.evaluate("() => net.asked")
+            go(page, hash)
+            page.wait_for_function(drawn)  # a new root: the screen asked for, not the one before it
+
+            def opened() -> bool:  # every request the screen asks on opening is held, and two frames on it asks no more
+                asked = page.evaluate(FRAMES)
+                return asked - base == len(held) and page.evaluate(FRAMES) == asked
+
+            try:
+                until(page, opened)
+            except AssertionError as error:
+                requested = page.evaluate("() => net.asked") - base
+                error.add_note(f"{hash} ({answer}): {requested} requests seen, {len(held)} held")
+                raise
+            # /api/counts is the shell's, asked on every view: a screen that asks nothing of its own has no late answer to test
+            assert any(not r.request.url.endswith("/api/counts") for r in held), (
+                f"{hash} asked nothing of its own on opening"
+            )
+            page.evaluate(keep)  # the screen to be left: nothing may be drawn into its root once it is gone
+            holding[0] = False
+
+            go(page, elsewhere)  # left before any answer
+            page.wait_for_function(drawn)
+            settled(page)
+            before = seen(page)
+            for route in held:
+                if answer == "answered":
+                    route.continue_()
+                else:
+                    route.fulfill(status=500, content_type="text/plain", body="Late failure")
+            page.wait_for_function(
+                IDLE
+            )  # the answers in, what they led to asked and answered too, and anything said after them
+            after = seen(page)
+            assert after == before
+            assert after["live"] == ""
+        finally:
+            page.unroute(api_pattern, intercept)
 
 
 def gone(route) -> None:

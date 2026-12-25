@@ -50,7 +50,12 @@ esac
 
 @pytest.fixture
 def publish(tmp_path):
-    env = dict(PATH=f"{tmp_path}:{os.environ['PATH']}", HOME=str(tmp_path), GIT_CONFIG_NOSYSTEM="1")
+    env = dict(
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        HOME=str(tmp_path),
+        GIT_CONFIG_NOSYSTEM="1",
+        PROMOTE_IMAGE_RETRY_DELAY="0",
+    )
 
     def git(*args):
         return subprocess.check_output(
@@ -176,13 +181,14 @@ def test_a_stalled_registry_call_is_stopped(tmp_path, monkeypatch, tag, stalled,
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     monkeypatch.setenv("GITHUB_REF", f"refs/tags/{tag}" if tag else "refs/heads/main")
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("PROMOTE_IMAGE_RETRY_DELAY", "0")
     limits = []
     run = subprocess.run
 
     def run_with_short_stall(command, *, timeout, **options):
         # Only the stalled call gets a short limit, so a busy machine cannot time out the others.
         limits.append(timeout)
-        return run(command, timeout=0.3 if any(stalled in part for part in command) else 30, **options)
+        return run(command, timeout=0.1 if any(stalled in part for part in command) else 30, **options)
 
     monkeypatch.setattr(subprocess, "run", run_with_short_stall)
     started = time.monotonic()

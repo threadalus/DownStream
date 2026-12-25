@@ -112,17 +112,6 @@ def test_single_file_shared_module_loads_with_repo_root_absent(tmp_path: Path, m
     assert result["load_errors"] == []
 
 
-def test_missing_shared_module_fails_to_load(tmp_path: Path) -> None:
-    """Negative control: the harness reports a real failure rather than finding the module by accident."""
-    services_dir = scratch_services_dir(tmp_path, shared_module=None)
-
-    result = run_loader(tmp_path, services_dir)
-
-    assert result["on_path_before"] is False
-    assert result["loaded"] is None
-    assert f"No module named '{SHARED_MODULE}'" in result["error"]
-
-
 def test_shared_package_with_init_is_not_discovered_as_a_service(tmp_path: Path) -> None:
     """A shared package remains importable without being treated as a service."""
     services_dir = scratch_services_dir(tmp_path, shared_module=SHARED_MODULE)

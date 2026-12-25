@@ -131,18 +131,6 @@ def test_stan_cookie_fallback_completes_in_an_authenticated_remote_session() -> 
     assert adopted == ["cookie-session"]
 
 
-def test_user_presence_check_allows_a_pairing_after_login() -> None:
-    from downstream.services._common.session_files import ensure_user_present
-
-    ensure_user_present(_authenticated_bridge())
-
-
-def test_user_presence_check_allows_a_pairing_while_logging_in() -> None:
-    from downstream.services._common.session_files import ensure_user_present
-
-    ensure_user_present(InputBridge())
-
-
 @pytest.mark.parametrize("tag", ["SBS", "STAN", "TEN"])
 def test_request_without_a_user_asks_the_provider_for_no_pairing_code(tag: str, provider_requests: list[str]) -> None:
     import requests

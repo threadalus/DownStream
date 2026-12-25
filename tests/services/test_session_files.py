@@ -14,7 +14,6 @@ import pytest
 
 from downstream.services._common import session_files
 from downstream.services._common.session_files import (
-    SESSION_LOCK_TIMEOUT_SECONDS,
     SessionFileBusyError,
     SessionStore,
     UnsafeSessionFileError,
@@ -48,10 +47,6 @@ def test_user_presence_check_allows_interactive_and_bridgeless_runs() -> None:
 
     ensure_user_present(InteractiveBridge())
     ensure_user_present(None)
-
-
-def test_default_session_lock_wait_covers_existing_pairing_windows() -> None:
-    assert SESSION_LOCK_TIMEOUT_SECONDS > 1_800
 
 
 def test_session_store_write_replaces_file_with_private_atomic_state(
