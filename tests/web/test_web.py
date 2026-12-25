@@ -1240,6 +1240,18 @@ def test_a_service_offers_the_options_its_remote_servers_declare(monkeypatch):
     }
 
 
+def test_config_fallback_reports_only_the_parse_error_type(tmp_path, capsys):
+    from downstream.web import web
+
+    path = tmp_path / "config.yaml"
+    path.write_text("password: [private-value")
+    saved = web._dump_config_preserving_comments(path, {"settings": {}})
+    assert saved == "settings: {}\n"
+    output = capsys.readouterr().out
+    assert "Could not preserve configuration comments" in output
+    assert "private-value" not in output
+
+
 def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch):
     import os
     import stat
@@ -1599,7 +1611,7 @@ def test_every_icon_the_page_names_is_served_before_login(tmp_path, monkeypatch)
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
     web.reset_password("a-password")  # set up: anything not open now needs a session
-    html = web.page_html()
+    html = web._load_dist_bundle()[1]
     icons = set(re.findall(r'<link rel="(?:icon|apple-touch-icon)"[^>]*href="(/[^"]+)"', html))
     assert icons == {"/icon-16.png", "/icon-32.png", "/apple-touch-icon.png"}
     logos = {f"/services/{path.name}" for path in (STATIC / "services").glob("*.png")}
@@ -5608,7 +5620,7 @@ def test_logout_saves_the_revocation_and_clears_the_cookie(tmp_path, monkeypatch
     status, body, max_age = logout_with(web, cookie)
 
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
-    assert cookie.rpartition(".")[2] in json.loads(web.LOGGED_OUT_FILE.read_text())
+    assert cookie.rpartition(".")[2] in json.loads(web.COORDINATOR.logged_out_file().read_text())
 
 
 def test_logout_says_so_when_the_revocation_cannot_be_saved(tmp_path, monkeypatch, capsys):
@@ -5619,7 +5631,7 @@ def test_logout_says_so_when_the_revocation_cannot_be_saved(tmp_path, monkeypatc
     real_write = web.write_atomic
 
     def disk_full(path, *args, **kwargs):
-        if path == web.LOGGED_OUT_FILE:
+        if path == web.COORDINATOR.logged_out_file():
             raise OSError(28, "No space left on device")
         return real_write(path, *args, **kwargs)
 
@@ -5629,7 +5641,7 @@ def test_logout_says_so_when_the_revocation_cannot_be_saved(tmp_path, monkeypatc
 
     assert (status, body, max_age) == (503, web.LOGOUT_NOT_SAVED, "0")
     assert "this browser" in body and "until it expires" in body and "Sign Out Other Devices" in body
-    assert not web.LOGGED_OUT_FILE.exists()
+    assert not web.COORDINATOR.logged_out_file().exists()
     assert "Logout: could not save the sign-out: [Errno 28] No space left on device" in capsys.readouterr().out
 
 
@@ -5661,7 +5673,7 @@ def refused_everywhere(web, cookie):
 
 
 def break_revoked_list(web, monkeypatch, how):
-    file = web.LOGGED_OUT_FILE
+    file = web.COORDINATOR.logged_out_file()
     if how == "a folder in its place":  # a real read error, also for root
         return file.mkdir()
     if how != "no permission":
@@ -5684,7 +5696,7 @@ def test_logout_is_not_a_success_while_the_revoked_list_cannot_be_read(tmp_path,
     for device in ("this", "other"):
         web.sonarr_sync.PUSH.add({"endpoint": f"https://push.example/{device}", "keys": {"p256dh": "k", "auth": "a"}})
     break_revoked_list(web, monkeypatch, how)
-    before = None if web.LOGGED_OUT_FILE.is_dir() else web.LOGGED_OUT_FILE.read_bytes()
+    before = None if web.COORDINATOR.logged_out_file().is_dir() else web.COORDINATOR.logged_out_file().read_bytes()
 
     status, body, max_age = logout_with(web, cookie, endpoint="https://push.example/this")
 
@@ -5692,22 +5704,22 @@ def test_logout_is_not_a_success_while_the_revoked_list_cannot_be_read(tmp_path,
     assert [s["endpoint"] for s in web.sonarr_sync.PUSH.subscriptions()] == ["https://push.example/other"]
     assert "Logout: could not save the sign-out: " in capsys.readouterr().out
     assert refused_everywhere(web, cookie)
-    assert before is None or web.LOGGED_OUT_FILE.read_bytes() == before  # left as it was
+    assert before is None or web.COORDINATOR.logged_out_file().read_bytes() == before  # left as it was
 
 
 def test_logout_is_not_a_success_when_the_revoked_list_holds_no_times(tmp_path, monkeypatch):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text('{"another-session": "soon"}')
+    web.COORDINATOR.logged_out_file().write_text('{"another-session": "soon"}')
 
     assert logout_with(web, cookie) == (503, web.LOGOUT_NOT_SAVED, "0")
-    assert web.LOGGED_OUT_FILE.read_text() == '{"another-session": "soon"}'
+    assert web.COORDINATOR.logged_out_file().read_text() == '{"another-session": "soon"}'
 
 
 @pytest.mark.parametrize("revoked_list, status", [("{}", 200), ("{", 503)])
 @pytest.mark.parametrize("devices", ["[{}]", "[1]"])
 def test_logout_still_answers_when_the_list_of_devices_is_damaged(tmp_path, monkeypatch, devices, revoked_list, status):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text(revoked_list)
+    web.COORDINATOR.logged_out_file().write_text(revoked_list)
     web.sonarr_sync.PUSH.subs_file.write_text(devices)
 
     answer = logout_with(web, cookie, endpoint="https://push.example/this")
@@ -5721,7 +5733,7 @@ def test_signing_in_after_a_logout_that_was_not_kept_ends_every_copy(tmp_path, m
     from aiohttp.test_utils import TestClient, TestServer
 
     web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text("{")
+    web.COORDINATOR.logged_out_file().write_text("{")
     assert logout_with(web, cookie)[0] == 503
 
     async def sign_in():
@@ -5749,7 +5761,7 @@ def test_two_logouts_at_once_stay_signed_out_after_a_restart(tmp_path, monkeypat
     web, first = signed_in_web(tmp_path, monkeypatch)
     second = web.session_value(web.read_auth())
     if kept is not None:  # otherwise the list is missing, as before the first sign-out
-        web.LOGGED_OUT_FILE.write_text(kept)
+        web.COORDINATOR.logged_out_file().write_text(kept)
 
     assert [answer[0] for answer in logout_with(web, first, second)] == [200, 200]
     web = reloaded_web(tmp_path, monkeypatch)  # a restart
@@ -5758,12 +5770,12 @@ def test_two_logouts_at_once_stay_signed_out_after_a_restart(tmp_path, monkeypat
 
 def test_two_logouts_at_once_with_an_unreadable_list_both_say_so(tmp_path, monkeypatch):
     web, first = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text("{")
+    web.COORDINATOR.logged_out_file().write_text("{")
 
     answers = logout_with(web, first, web.session_value(web.read_auth()))
 
     assert answers == [(503, web.LOGOUT_NOT_SAVED, "0")] * 2
-    assert web.LOGGED_OUT_FILE.read_text() == "{"
+    assert web.COORDINATOR.logged_out_file().read_text() == "{"
 
 
 @pytest.mark.parametrize("revoked_list", ["{}", "{"])
@@ -5771,7 +5783,7 @@ def test_two_logouts_at_once_with_an_unreadable_list_both_say_so(tmp_path, monke
 def test_logout_without_a_valid_session_answers_200_and_changes_nothing(tmp_path, monkeypatch, cookie_is, revoked_list):
     web, valid = signed_in_web(tmp_path, monkeypatch)
     web.sonarr_sync.PUSH.add({"endpoint": "https://push.example/owner", "keys": {"p256dh": "k", "auth": "a"}})
-    web.LOGGED_OUT_FILE.write_text(revoked_list)
+    web.COORDINATOR.logged_out_file().write_text(revoked_list)
     expires, _, rest = valid.partition(".")
     cookie = {
         "missing": None,
@@ -5787,7 +5799,7 @@ def test_logout_without_a_valid_session_answers_200_and_changes_nothing(tmp_path
 
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # no stranger turns the owner's notifications off
-    assert web.LOGGED_OUT_FILE.read_text() == revoked_list
+    assert web.COORDINATOR.logged_out_file().read_text() == revoked_list
 
 
 def damage_config(file, how):
@@ -5831,7 +5843,7 @@ def test_logout_is_not_a_success_while_the_session_cannot_be_checked(tmp_path, m
     assert logout_with(web, cookie, endpoint="https://push.example/owner") == (503, web.LOGOUT_NOT_SAVED, "0")
     for harmless in (None, "5.nonce.signature", "9999999999.nonce.", "unreadable"):  # none, expired, not a session
         assert logout_with(web, harmless) == (200, '{"logged_in": false}', "0")
-    assert not web.LOGGED_OUT_FILE.exists()
+    assert not web.COORDINATOR.logged_out_file().exists()
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # no stranger turns the owner's notifications off
 
     if file.is_dir():
@@ -5860,13 +5872,13 @@ def test_logout_is_kept_while_the_server_still_has_the_settings_it_read_before(t
 def test_logout_of_a_session_already_signed_out_answers_200(tmp_path, monkeypatch):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
     logout_with(web, cookie)
-    before = web.LOGGED_OUT_FILE.read_bytes()
+    before = web.COORDINATOR.logged_out_file().read_bytes()
     web.sonarr_sync.PUSH.add({"endpoint": "https://push.example/owner", "keys": {"p256dh": "k", "auth": "a"}})
 
     status, body, max_age = logout_with(web, cookie, endpoint="https://push.example/owner")
 
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
-    assert web.LOGGED_OUT_FILE.read_bytes() == before
+    assert web.COORDINATOR.logged_out_file().read_bytes() == before
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # a copy of it can't turn the owner's notifications off
 
 
@@ -5923,7 +5935,7 @@ def test_a_session_cookie_that_cannot_be_read_counts_as_signed_out(tmp_path, mon
             status, head, text = await raw_answer(server, "POST", "/api/logout", bad)
             assert (status, json.loads(text)) == (200, {"logged_in": False})
             assert "downloader_session=" in head and "Max-Age=0" in head
-            assert not web.LOGGED_OUT_FILE.exists()
+            assert not web.COORDINATOR.logged_out_file().exists()
 
             status, head, _ = await raw_answer(server, "POST", "/api/login", bad, b'{"password": "made-up-password"}')
             replaced = re.search(r"downloader_session=([^;]+)", head).group(1).encode()
@@ -8737,7 +8749,7 @@ def test_tvdb_titles_keep_only_true_translations(tmp_path, monkeypatch):
     assert (
         web.tvdb_titles(447183) == {}
         and asked[-2:] == [asked[-1]] * 2
-        and "447183:fra:skyhook" not in web.read_json(web.TVDB_TITLES, {})
+        and "447183:fra:skyhook" not in web.read_json(web.COORDINATOR.data_path("tvdb_titles.json"), {})
     )
 
 
@@ -8857,6 +8869,24 @@ def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, mon
         ("X", ["S01E01"]),
         ("Y", ["S01E01"]),
     ]  # one ID on two services: two asks, each its own
+
+
+def test_empty_listing_rules_for_single_and_multiple_upgrade_sources():
+    from downstream.web import web
+
+    source = {"service": "ALL4", "title": "https://c4/24-hours"}
+    show = {"sources": [source, {"service": "STAN", "title": "other"}]}
+    series = {"tvdbId": 42}
+    episode = {"id": 501, "seasonNumber": 5, "episodeNumber": 1}
+    listing = {"v": web.SERVICE_LIST_FORMAT, "matching": web.SERVICE_LIST_MATCHING}
+    single = {"42": {**source, **listing, "count": 0}}
+    assert web.upgrade_number(single, series, source, episode) == "S05E01"
+
+    entry = {"count": 0}
+    multi = {"42": {**listing, "sources_signature": web._sources_signature(show, {}), "sources": {"ALL4": entry}}}
+    assert web._upgrade_number_for_source(multi, series, show, source, episode, {}) is None
+    entry["available"] = {"501": {"match": "title", "same": True, "service": "S02E10"}}
+    assert web._upgrade_number_for_source(multi, series, show, source, episode, {}) == "S02E10"
 
 
 def test_upgrades_ask_the_service_for_the_episode_its_title_found():
@@ -13863,7 +13893,7 @@ def test_two_logouts_at_once_both_stay_logged_out(tmp_path, monkeypatch):
 
     def read_then_wait(path, empty, strict=False, **kwargs):
         value = real_read(path, empty, strict=strict, **kwargs)
-        if path == web.LOGGED_OUT_FILE:
+        if path == web.COORDINATOR.logged_out_file():
             try:
                 both_read.wait()  # the two reads before either write, if nothing keeps them apart
             except threading.BrokenBarrierError:
@@ -13876,7 +13906,7 @@ def test_two_logouts_at_once_both_stay_logged_out(tmp_path, monkeypatch):
         t.start()
     for t in threads:
         t.join(5)
-    closed = real_read(web.LOGGED_OUT_FILE, {})
+    closed = real_read(web.COORDINATOR.logged_out_file(), {})
     assert {first.rpartition(".")[2], second.rpartition(".")[2]} <= set(closed)
 
 
@@ -19244,8 +19274,8 @@ def test_v1_audio_add_adopts_retained_attempt_through_resume_queue(tmp_path, mon
     store.start_child_attempt(batch, item.id, "audio-retained-1", state="downloading", backend="")
 
     assert web.resume_queue() == 1
-    assert batch in web.audio_passes
-    thread = web.audio_passes[batch].thread
+    assert batch in web.COORDINATOR.audio_passes
+    thread = web.COORDINATOR.audio_passes[batch].thread
     thread.join(5)
     assert not thread.is_alive()
     assert not downloads
@@ -19311,7 +19341,7 @@ def test_single_job_resume_at_capacity_refuses_without_deadlock(tmp_path, monkey
             assert await allowed.json() == {"paused": False}
 
     asyncio.run(drive())
-    if kind == "audio_add" and (audio_pass := web.audio_passes.get(batch)) is not None:
+    if kind == "audio_add" and (audio_pass := web.COORDINATOR.audio_passes.get(batch)) is not None:
         audio_pass.thread.join(5)
         assert not audio_pass.thread.is_alive()
     assert started
@@ -19433,8 +19463,8 @@ def test_resume_all_launches_workerless_audio_add_at_asked_capacity(tmp_path, mo
                 assert await resp.json() == {"paused": False}
 
         asyncio.run(resume_all())
-        assert batch in web.audio_passes
-        thread = web.audio_passes[batch].thread
+        assert batch in web.COORDINATOR.audio_passes
+        thread = web.COORDINATOR.audio_passes[batch].thread
         sync.running_jobs.pop("occupant", None)
     finally:
         slot_release.set()
@@ -19822,7 +19852,7 @@ def test_launch_durable_records_mixed_audio_handoff_and_handleless_direct_claim(
     concurrent_slot = coord.claim_launch_slot(direct_batch)
     assert concurrent_slot is not None
     with monkeypatch.context() as patch:
-        patch.setattr(web, "_batch_has_worker_or_reservation", lambda *a, **kw: False)
+        patch.setattr(coord, "has_worker_or_reservation", lambda *a, **kw: False)
         assert web.launch_durable_records((direct_record,), mark_paused=False, coordinator=coord) == 0
     assert direct_batch not in coord.running_jobs
     assert direct_batch in coord.reserved_starts
@@ -19947,7 +19977,7 @@ def test_audio_add_retained_attempt_pauses_when_library_file_unavailable(tmp_pat
             assert resp.status == 200
             assert await resp.json() == {"paused": False}
 
-    audio_pass = web.audio_passes[batch]
+    audio_pass = web.COORDINATOR.audio_passes[batch]
     asyncio.run(resume_after_mount())
     audio_pass.thread.join(5)
     assert not audio_pass.thread.is_alive()
@@ -20072,8 +20102,8 @@ def test_audio_add_retained_attempt_pauses_on_transient_sonarr_error(tmp_path, m
     assert paused_event.wait(5)
     assert batch in sync.paused_jobs
     assert batch in store.pause_state()[1]
-    assert batch in web.audio_passes
-    audio_pass = web.audio_passes[batch]
+    assert batch in web.COORDINATOR.audio_passes
+    audio_pass = web.COORDINATOR.audio_passes[batch]
 
     sonarr_ready.set()
 
@@ -20178,7 +20208,7 @@ def test_audio_add_structural_fallback_clears_marked_mkv_and_completes_whole_dow
     store.start_child_attempt(batch, item.id, "audio-completed-mkv", state="downloading", backend="")
 
     assert web.resume_queue() == 1
-    if (audio_pass := web.audio_passes.get(batch)) is not None:
+    if (audio_pass := web.COORDINATOR.audio_passes.get(batch)) is not None:
         audio_pass.thread.join(5)
         assert not audio_pass.thread.is_alive()
     for worker in list(web.sync_threads):
@@ -20283,7 +20313,7 @@ def test_audio_add_structural_fallback_requeues_retained_attempt_after_unreachab
     def observe_pause(target_batch, held):
         if target_batch == batch:
             if held:
-                assert list(web.audio_passes[batch].pending) == [
+                assert list(web.COORDINATOR.audio_passes[batch].pending) == [
                     (5, "fr", False),
                     (6, "fr", False),
                 ]
@@ -20357,8 +20387,8 @@ def test_audio_add_structural_fallback_requeues_retained_attempt_after_unreachab
     assert paused_event.wait(5)
     assert batch in sync.paused_jobs
     assert batch in store.pause_state()[1]
-    assert batch in web.audio_passes
-    audio_pass = web.audio_passes[batch]
+    assert batch in web.COORDINATOR.audio_passes
+    audio_pass = web.COORDINATOR.audio_passes[batch]
     child5 = store.get_job(batch).children[0]
     assert (child5.state, child5.attempt_job_id) == ("downloading", "old")
 
@@ -21654,7 +21684,6 @@ def test_cdm_diagnostic_paths_mask_short_credentials(tmp_path, monkeypatch, sour
         sent = []
         settings = {"events": {"disk": False, "cookies": False, "precheck": False, "cdm": True}}
         monkeypatch.setattr(web, "read_config", lambda: {"notifications": settings})
-        monkeypatch.setattr(web, "ALERTS_FILE", tmp_path / "alerts.json")
         monkeypatch.setattr(
             web.sonarr_sync,
             "notify",
@@ -22415,7 +22444,7 @@ def test_the_saved_config_answers_while_sonarr_is_down(tmp_path, monkeypatch):
     assert "a-sonarr-secret" not in text and "auth" not in answer
     assert json.loads(text)["backups"] == {
         "count": 0,
-        "folder": str(web.BACKUPS_DIR),
+        "folder": str(web.COORDINATOR.data_path("backups")),
         "latest": None,
         "saved": [],
         "offsite": {},
@@ -22449,7 +22478,7 @@ def test_an_unreadable_backups_folder_leaves_the_saved_config_readable(tmp_path,
     status, answer = asyncio.run(go())
     assert status == 200 and answer["config"]["versions"]["settings"]
     # Public errors hide $HOME as ~/ when pytest's tmp_path sits under the home directory.
-    shown = web.no_credentials(web.BACKUPS_DIR)
+    shown = web.no_credentials(web.COORDINATOR.data_path("backups"))
     assert answer["backups"] == {"error": f"Can’t read the backups folder {shown}: Permission denied"}
 
 
