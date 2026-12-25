@@ -1,3 +1,4 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import {
   useCallback,
@@ -9,8 +10,9 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { isManaged } from '../series/seriesHelpers';
-import { HttpError } from '../../api/index';
+import type { ConfigSnapshot } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
+import { isConfigConflictError, stateQueryOptions, useConfigUnit, type ConfigSaveExtra } from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -30,6 +32,8 @@ import {
   UPGRADE_NUMBERS,
   UPGRADE_TOGGLES,
   deleteLadderText,
+  fetchProfileTemplates,
+  fetchUpgradeGroups,
   ladderOf,
   normStep,
   renamedUnits,
@@ -37,7 +41,6 @@ import {
   toggleOn,
   usedBy,
   type ProfilesScreenProps,
-  type QualityConfig,
   type QualityLadder,
   type QualityScreenProps,
   type QualityStep,
@@ -45,12 +48,6 @@ import {
   type TemplatesPayload,
   type UpgradeGroupsPayload,
 } from './types';
-
-interface UiConfigResponse {
-  config: QualityConfig;
-  services?: string[];
-  service_names?: Record<string, string>;
-}
 
 interface SeasonDraftRow {
   id: number;
@@ -69,16 +66,20 @@ interface QualityFormState {
   series_seasons: Record<string, SeasonDraftRow[]>;
 }
 
+const EMPTY_GROUPS: UpgradeGroupsPayload = { groups: [], none: [] };
 let nextSeasonRowId = 1;
 
 function initQualityForm(
-  config: QualityConfig,
+  config: ConfigSnapshot,
   services: readonly string[],
   managedSeries: readonly SeriesItem[],
 ): QualityFormState {
+  const settings = config.settings ?? {};
+  const serviceDefaults = config.service_defaults ?? {};
+  const series = config.series ?? {};
   const numbers: Record<string, string> = {};
   for (const [key, , , , zero] of UPGRADE_NUMBERS) {
-    const raw = Number(config.settings[key] ?? 0);
+    const raw = Number(settings[key] ?? 0);
     numbers[key] = raw || (raw === 0 && !zero) ? String(raw) : '';
   }
   const toggles: Record<string, boolean> = {};
@@ -87,14 +88,14 @@ function initQualityForm(
   }
   const service_ladders: Record<string, string> = {};
   for (const tag of services) {
-    service_ladders[tag] = config.service_defaults[tag]?.ladder ?? '';
+    service_ladders[tag] = serviceDefaults[tag]?.ladder ?? '';
   }
   const series_ladders: Record<string, string> = {};
   const series_upgrades: Record<string, boolean> = {};
   const series_seasons: Record<string, SeasonDraftRow[]> = {};
   for (const s of managedSeries) {
     const k = String(s.tvdbId);
-    const u = config.series[k];
+    const u = series[k];
     series_ladders[k] = u?.ladder ?? '';
     series_upgrades[k] = !u?.skip_upgrades;
     series_seasons[k] = Object.entries(u?.season_ladders ?? {}).map(([season, ladder]) => ({
@@ -106,8 +107,8 @@ function initQualityForm(
   return {
     numbers,
     toggles,
-    quality_ladder: config.settings.quality_ladder ?? '',
-    movie_quality_ladder: config.settings.movie_quality_ladder ?? '',
+    quality_ladder: settings.quality_ladder ?? '',
+    movie_quality_ladder: settings.movie_quality_ladder ?? '',
     service_ladders,
     series_ladders,
     series_upgrades,
@@ -117,10 +118,13 @@ function initQualityForm(
 
 function computeQualityEdits(
   form: QualityFormState,
-  config: QualityConfig,
+  config: ConfigSnapshot,
   services: readonly string[],
   managedSeries: readonly SeriesItem[],
 ): { units: Record<string, unknown>; duplicateSeasonTvdb: string | null } {
+  const settings = config.settings ?? {};
+  const serviceDefaults = config.service_defaults ?? {};
+  const series = config.series ?? {};
   const units: Record<string, unknown> = {};
   const set: Record<string, unknown> = {};
   const defaults: Record<string, unknown> = {};
@@ -128,7 +132,7 @@ function computeQualityEdits(
 
   for (const [key] of UPGRADE_NUMBERS) {
     const val = Number(form.numbers[key] || 0);
-    if (val !== Number(config.settings[key] ?? 0)) {
+    if (val !== Number(settings[key] ?? 0)) {
       set[key] = val;
     }
   }
@@ -138,10 +142,10 @@ function computeQualityEdits(
       set[key] = checked;
     }
   }
-  if (form.movie_quality_ladder !== (config.settings.movie_quality_ladder ?? '')) {
+  if (form.movie_quality_ladder !== (settings.movie_quality_ladder ?? '')) {
     set['movie_quality_ladder'] = form.movie_quality_ladder;
   }
-  if (form.quality_ladder !== (config.settings.quality_ladder ?? '')) {
+  if (form.quality_ladder !== (settings.quality_ladder ?? '')) {
     set['quality_ladder'] = form.quality_ladder;
   }
   if (Object.keys(set).length > 0) {
@@ -150,7 +154,7 @@ function computeQualityEdits(
 
   for (const tag of services) {
     const nextVal = form.service_ladders[tag] ?? '';
-    const existing = config.service_defaults[tag];
+    const existing = serviceDefaults[tag];
     if (nextVal !== (existing?.ladder ?? '')) {
       const rest: Record<string, unknown> = { ...(existing ?? {}) };
       delete rest['ladder'];
@@ -163,7 +167,7 @@ function computeQualityEdits(
 
   for (const s of managedSeries) {
     const k = String(s.tvdbId);
-    const u = config.series[k];
+    const u = series[k];
     if (!u) {
       continue;
     }
@@ -197,14 +201,14 @@ function computeQualityEdits(
 /* ---------- Legacy Ladder Editor ---------- */
 
 interface LadderEditorProps {
-  config: QualityConfig;
+  config: ConfigSnapshot;
   index: number;
   templates: TemplatesPayload | null;
   svc: (tag: string) => string;
   onConvertOrPreset: (presetName?: string) => void;
   onSaveUnits: (
     units: Record<string, unknown>,
-    extra: Record<string, unknown>,
+    extra: ConfigSaveExtra,
     nextPath: string,
     announcement: string,
   ) => Promise<void>;
@@ -219,14 +223,15 @@ function LadderEditor({
   onSaveUnits,
 }: LadderEditorProps) {
   const confirm = useConfirm();
+  const ladders = config.quality_ladders ?? [];
   const fresh = index < 0;
   const was: QualityLadder = fresh
     ? { name: '', steps: [{ codec: '', range: '', min: 0, max: 0 }] }
-    : (config.quality_ladders[index] ?? { name: '', steps: [{ codec: '', range: '', min: 0, max: 0 }] });
+    : (ladders[index] ?? { name: '', steps: [{ codec: '', range: '', min: 0, max: 0 }] });
 
   const [name, setName] = useState(was.name);
-  const [steps, setSteps] = useState<QualityStep[]>(() => was.steps.map(normStep));
-  const [originalSteps] = useState(() => JSON.stringify(was.steps.map(normStep)));
+  const [steps, setSteps] = useState<QualityStep[]>(() => (was.steps ?? []).map(normStep));
+  const [originalSteps] = useState(() => JSON.stringify((was.steps ?? []).map(normStep)));
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [refusal, setRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
@@ -310,7 +315,7 @@ function LadderEditor({
       await onSaveUnits(
         {
           ...renamedUnits(config, was.name, ''),
-          quality_ladders: config.quality_ladders.filter((_, k) => k !== index),
+          quality_ladders: ladders.filter((_, k) => k !== index),
         },
         { rename_ladder: [was.name, ''] },
         '/settings/quality',
@@ -321,7 +326,7 @@ function LadderEditor({
       setDeleting(false);
       setRefusal({
         message: err.message,
-        isConflict: caught instanceof HttpError && caught.status === 409,
+        isConflict: isConfigConflictError(caught),
       });
       queueMicrotask(() => {
         refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
@@ -342,8 +347,8 @@ function LadderEditor({
       steps: steps.map(normStep),
     };
     const nextLadders = fresh
-      ? [...config.quality_ladders, mine]
-      : config.quality_ladders.map((l, k) => (k === index ? mine : l));
+      ? [...ladders, mine]
+      : ladders.map((l, k) => (k === index ? mine : l));
     const renamed = !fresh && mine.name !== was.name;
     try {
       await onSaveUnits(
@@ -360,7 +365,7 @@ function LadderEditor({
       setSaving(false);
       setRefusal({
         message: err.message,
-        isConflict: caught instanceof HttpError && caught.status === 409,
+        isConflict: isConfigConflictError(caught),
       });
       queueMicrotask(() => {
         refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
@@ -706,21 +711,15 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const runtime = useAppRuntime();
   const navigate = useNavigate();
   const { state: appState } = useAppState();
-  const appStateRef = useRef(appState);
-  useEffect(() => {
-    appStateRef.current = appState;
-  }, [appState]);
+  const configUnit = useConfigUnit<QualityFormState>(runtime);
+  const { save: saveUnit, clearSaveError, resetDraft, refetch: refetchConfig } = configUnit;
   const baseId = useId();
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [config, setConfig] = useState<QualityConfig | null>(null);
-  const [servicesList, setServicesList] = useState<string[]>([]);
-  const [serviceNames, setServiceNames] = useState<Record<string, string>>({});
-  const [seriesList, setSeriesList] = useState<SeriesItem[]>([]);
-  const [groups, setGroups] = useState<UpgradeGroupsPayload>({ groups: [], none: [] });
-  const [templates, setTemplates] = useState<TemplatesPayload | null>(null);
+  const needsTemplates = profiles || Boolean(ladder) || Boolean(preset);
+  const needsGroups = !needsTemplates;
   const routeKey = `${profiles ? 'p' : 'q'}:${ladder ?? ''}:${preset ?? ''}`;
+
+  const [reloadTick, setReloadTick] = useState(0);
   const [convertedState, setConvertedState] = useState<{
     routeKey: string;
     active: boolean;
@@ -734,10 +733,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
       ? convertedState
       : { routeKey, active: false };
 
-  // Quality overview form state
-  const [qForm, setQForm] = useState<QualityFormState | null>(null);
-  const [qSaving, setQSaving] = useState(false);
-  const [qRefusal, setQRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
   const qRefusedRef = useRef<HTMLDivElement | null>(null);
   const seasonListRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const mountedRef = useRef(true);
@@ -747,110 +742,50 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const backTo = ladder || preset ? listPath : profiles ? '/settings' : '/settings/downloads';
   const backLabel = ladder || preset ? screenTitle : profiles ? 'Settings' : 'Downloads';
 
-  const svc = useCallback(
-    (tag: string) => serviceNames[tag] ?? appState?.service_names?.[tag] ?? tag,
-    [appState?.service_names, serviceNames],
-  );
+  const stateQuery = useQuery({ ...stateQueryOptions(runtime.http), queryFn: ({ signal }) => runtime.fetchState(signal), enabled: appState === undefined, retry: false, refetchOnWindowFocus: false });
+  const groupsQuery = useQuery({ queryKey: ['upgrades', 'groups'] as const, queryFn: ({ signal }) => fetchUpgradeGroups(runtime.http, signal), enabled: needsGroups, retry: false, staleTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false });
+  const templatesMutation = useMutation({ mutationFn: () => fetchProfileTemplates(runtime.http) });
+  const { data: templatesData, error: templatesError, isPending: templatesPending, mutate: loadTemplates, mutateAsync: loadTemplatesAsync, reset: resetTemplates } = templatesMutation;
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+    const unsubReset = runtime.registerResetHook(resetTemplates);
+    return () => { mountedRef.current = false; unsubReset(); };
+  }, [resetTemplates, runtime]);
+  useEffect(() => { if (needsTemplates) loadTemplates(); }, [loadTemplates, needsTemplates, reloadTick]);
+  useEffect(() => { clearSaveError(); resetDraft(); }, [clearSaveError, resetDraft, routeKey]);
 
-  const [reloadTick, setReloadTick] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      runtime.http.request<UiConfigResponse>('/api/ui/config'),
-      appStateRef.current
-        ? Promise.resolve(appStateRef.current)
-        : runtime.http
-            .request<{
-              config?: QualityConfig;
-              series?: SeriesItem[];
-              services?: string[];
-              service_names?: Record<string, string>;
-            }>('/api/state')
-            .catch(() => null),
-      profiles || Boolean(ladder) || Boolean(preset)
-        ? runtime.http.request<TemplatesPayload>('/api/profiles/preview', {
-            method: 'POST',
-            body: { templates: true },
-          })
-        : runtime.http.request<UpgradeGroupsPayload>('/api/upgrades/groups'),
-    ])
-      .then(([cfgRes, stateRes, extraRes]) => {
-        if (cancelled) {
-          return;
-        }
-        const loadedConfig = cfgRes.config;
-        const names = cfgRes.service_names ?? stateRes?.service_names ?? {};
-        const stateServices = (stateRes as { services?: string[] } | null)?.services ?? [];
-        const rawServices = cfgRes.services ?? stateServices;
-        const labelOf = (tag: string) => names[tag] ?? tag;
-        const sortedServices = [...new Set(rawServices)].sort((a, b) =>
-          labelOf(a).localeCompare(labelOf(b)),
-        );
-        const rawSeries = ((stateRes?.series ?? []) as SeriesItem[]).filter(Boolean);
-
-        setConfig(loadedConfig);
-        setServiceNames(names);
-        setServicesList(sortedServices);
-        setSeriesList(rawSeries);
-
-        if (profiles || ladder || preset) {
-          setTemplates(extraRes as TemplatesPayload);
-        } else {
-          setGroups(extraRes as UpgradeGroupsPayload);
-          const managed = rawSeries.filter((s) =>
-            isManaged(loadedConfig.series[String(s.tvdbId)]),
-          );
-          setQForm(initQualityForm(loadedConfig, sortedServices, managed));
-        }
-        setLoading(false);
-      })
-      .catch((caught: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setLoading(false);
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ladder, preset, profiles, reloadTick, runtime]);
+  const config = configUnit.config ?? null;
+  const effectiveState = appState ?? stateQuery.data;
+  const serviceNames = useMemo(() => configUnit.data?.service_names ?? effectiveState?.service_names ?? {}, [effectiveState?.service_names, configUnit.data?.service_names]);
+  const svc = useCallback((tag: string) => serviceNames[tag] ?? appState?.service_names?.[tag] ?? tag, [appState?.service_names, serviceNames]);
+  const servicesList = useMemo(() => {
+    const stateServices = (effectiveState as { services?: string[] } | undefined)?.services ?? [];
+    return [...new Set(configUnit.data?.services ?? stateServices)].sort((a, b) => svc(a).localeCompare(svc(b)));
+  }, [effectiveState, svc, configUnit.data?.services]);
+  const seriesList = useMemo(() => ((effectiveState?.series ?? []) as SeriesItem[]).filter(Boolean), [effectiveState?.series]);
+  const groups = groupsQuery.data ?? EMPTY_GROUPS;
+  const templates = templatesData ?? null;
 
   // Shared save handler for LadderEditor and ProfileEditor
   const handleSaveEditorUnits = useCallback(
-    async (
-      units: Record<string, unknown>,
-      extra: Record<string, unknown>,
-      nextPath: string,
-      announcement: string,
-    ) => {
-      if (!config) {
-        return;
-      }
-      const saved = await runtime.saveConfig<QualityConfig>(config, units, undefined, extra);
-      if (!mountedRef.current) {
-        return;
-      }
-      setConfig(saved);
+    async (units: Record<string, unknown>, extra: ConfigSaveExtra, nextPath: string, announcement: string) => {
+      if (!config) return;
+      await saveUnit({ units, config, ...(Object.keys(extra).length > 0 ? { extra } : {}) });
+      if (!mountedRef.current) return;
       say(announcement);
       await navigate({ to: nextPath });
     },
-    [config, navigate, runtime],
+    [config, navigate, saveUnit],
   );
+
+  const ladders = config?.quality_ladders ?? [];
 
   // Determine editor mode when ladder or preset is present
   const editorIndex = preset || ladder === 'new' ? -1 : ladder !== undefined ? Number(ladder) : null;
   const existingLadder =
     config && editorIndex !== null && editorIndex >= 0
-      ? config.quality_ladders[editorIndex]
+      ? ladders[editorIndex]
       : undefined;
   const chosenPreset =
     preset && templates
@@ -858,6 +793,17 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
           (l) => l.name === preset || encodeURIComponent(l.name) === preset,
         )
       : undefined;
+
+  const loadError =
+    (configUnit.loadError && !configUnit.isFetching ? configUnit.loadError.message : null) ??
+    (needsGroups && groupsQuery.error && !groupsQuery.isFetching ? groupsQuery.error.message : null) ??
+    (needsTemplates && !templatesPending && templatesError ? templatesError.message : null);
+  const loading =
+    configUnit.isPending ||
+    (configUnit.loadError !== null && configUnit.isFetching) ||
+    (appState === undefined && stateQuery.isPending) ||
+    (needsGroups && (groupsQuery.isPending || (groupsQuery.isError && groupsQuery.isFetching))) ||
+    (needsTemplates && templates === null && templatesError === null);
 
   // Redirect if invalid ladder/preset
   const shouldRedirect =
@@ -877,15 +823,21 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
     if (!config) {
       return [];
     }
-    return seriesList.filter((s) => isManaged(config.series[String(s.tvdbId)]));
+    return seriesList.filter((s) => isManaged(config.series?.[String(s.tvdbId)]));
   }, [config, seriesList]);
 
+  const serverForm = useMemo(
+    () => (config && !needsTemplates ? initQualityForm(config, servicesList, managedSeries) : null),
+    [config, managedSeries, needsTemplates, servicesList],
+  );
+  const activeForm = configUnit.draft ?? serverForm;
+
   const qEditsResult = useMemo(() => {
-    if (!qForm || !config) {
+    if (!activeForm || !config) {
       return { units: {}, duplicateSeasonTvdb: null };
     }
-    return computeQualityEdits(qForm, config, servicesList, managedSeries);
-  }, [config, managedSeries, qForm, servicesList]);
+    return computeQualityEdits(activeForm, config, servicesList, managedSeries);
+  }, [activeForm, config, managedSeries, servicesList]);
 
   const qDirty = Object.keys(qEditsResult.units).length > 0;
 
@@ -903,9 +855,10 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
           title={`Can’t Load ${screenTitle}`}
           message={loadError}
           onRetry={() => {
-            setLoading(true);
-            setLoadError(null);
-            setReloadTick((n) => n + 1);
+            void refetchConfig();
+            if (appState === undefined && stateQuery.isError) void stateQuery.refetch();
+            if (needsGroups) void groupsQuery.refetch();
+            if (needsTemplates) setReloadTick((n) => n + 1);
           }}
         />
       </>
@@ -966,29 +919,9 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
         templates={templates}
         svc={svc}
         onConvertOrPreset={(presetName) => {
-          if (!templates) {
-            void runtime.http
-              .request<TemplatesPayload>('/api/profiles/preview', {
-                method: 'POST',
-                body: { templates: true },
-              })
-              .then((res) => {
-                if (mountedRef.current) {
-                  setTemplates(res);
-                  setConvertedState({
-                    routeKey,
-                    active: true,
-                    ...(presetName !== undefined ? { preset: presetName } : {}),
-                  });
-                }
-              });
-          } else {
-            setConvertedState({
-              routeKey,
-              active: true,
-              ...(presetName !== undefined ? { preset: presetName } : {}),
-            });
-          }
+          const activate = () => { setConvertedState({ routeKey, active: true, ...(presetName !== undefined ? { preset: presetName } : {}) }); };
+          if (!templates) void loadTemplatesAsync().then(() => { if (mountedRef.current) activate(); });
+          else activate();
         }}
         onSaveUnits={handleSaveEditorUnits}
       />
@@ -997,7 +930,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
 
   // Download Profiles List (`/settings/profiles`)
   if (profiles) {
-    const savedProfileRows = config.quality_ladders
+    const savedProfileRows = ladders
       .map((l, idx) => ({ ladder: l, idx }))
       .filter(({ ladder: l }) => Boolean(l.profile));
     const presetLadders = templates?.quality_ladders ?? [];
@@ -1061,8 +994,12 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   }
 
   // Quality Overview Screen (`/settings/quality`)
-  const form = qForm ?? initQualityForm(config, servicesList, managedSeries);
-  const ladderNames: Array<readonly [string, string]> = config.quality_ladders.map((l) => [
+  const form = activeForm ?? initQualityForm(config, servicesList, managedSeries);
+  const setQForm = (updater: (prev: QualityFormState | null) => QualityFormState) => {
+    clearSaveError();
+    configUnit.edit(updater(configUnit.draft ?? null));
+  };
+  const ladderNames: Array<readonly [string, string]> = ladders.map((l) => [
     l.name,
     l.name,
   ]);
@@ -1073,6 +1010,8 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   ];
   const titlesById = new Map<number, string>(seriesList.map((s) => [s.tvdbId, s.title]));
   const titleOf = (id: number) => titlesById.get(id) ?? String(id);
+  const qSaving = configUnit.isSaving;
+  const qRefusal = configUnit.saveError ? { message: configUnit.saveError.message, isConflict: configUnit.isConflict } : null;
 
   const handleQualitySubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1099,37 +1038,24 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
       return;
     }
 
-    setQSaving(true);
-    setQRefusal(null);
+    clearSaveError();
     try {
-      const saved = await runtime.saveConfig<QualityConfig>(config, qEditsResult.units);
+      await saveUnit({ units: qEditsResult.units, config });
       if (!mountedRef.current) {
         return;
       }
-      setConfig(saved);
-      const nextManaged = seriesList.filter((s) => isManaged(saved.series[String(s.tvdbId)]));
-      setQForm(initQualityForm(saved, servicesList, nextManaged));
       say('Saved');
       queueMicrotask(() => {
         const headingEl = document.getElementById('view-h');
         headingEl?.focus();
       });
-    } catch (caught: unknown) {
+    } catch {
       if (!mountedRef.current) {
         return;
       }
-      const err = caught instanceof Error ? caught : new Error(String(caught));
-      setQRefusal({
-        message: err.message,
-        isConflict: caught instanceof HttpError && caught.status === 409,
-      });
       queueMicrotask(() => {
         qRefusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
       });
-    } finally {
-      if (mountedRef.current) {
-        setQSaving(false);
-      }
     }
   };
 
@@ -1204,9 +1130,9 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                   Quality Priorities <span className="n num">{ladderNames.length}</span>
                 </h2>
               </div>
-              {config.quality_ladders.length > 0 ? (
+              {ladders.length > 0 ? (
                 <div className="ladders">
-                  {config.quality_ladders.map((l, idx) => {
+                  {ladders.map((l, idx) => {
                     const u = usedBy(config, l.name, svc);
                     return (
                       <Link
@@ -1220,7 +1146,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                           <Icon name="chev" className="chev" />
                         </div>
                         <ol className="rungs">
-                          {l.steps.map((st, sIdx) => (
+                          {(l.steps ?? []).map((st, sIdx) => (
                             <li key={sIdx}>
                               <span className="rn num" aria-hidden="true">
                                 {st.tier ?? sIdx + 1}
@@ -1268,7 +1194,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                           placeholder={zero || undefined}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setQRefusal(null);
                             setQForm((prev) => ({
                               ...(prev ?? form),
                               numbers: { ...(prev ?? form).numbers, [key]: val },
@@ -1291,7 +1216,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                       checked={Boolean(form.toggles[key])}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        setQRefusal(null);
                         setQForm((prev) => ({
                           ...(prev ?? form),
                           toggles: { ...(prev ?? form).toggles, [key]: checked },
@@ -1319,7 +1243,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                     value={form.quality_ladder}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setQRefusal(null);
                       setQForm((prev) => ({ ...(prev ?? form), quality_ladder: val }));
                     }}
                   >
@@ -1340,7 +1263,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                     value={form.movie_quality_ladder}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setQRefusal(null);
                       setQForm((prev) => ({ ...(prev ?? form), movie_quality_ladder: val }));
                     }}
                   >
@@ -1369,7 +1291,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                           value={form.service_ladders[tag] ?? ''}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setQRefusal(null);
                             setQForm((prev) => ({
                               ...(prev ?? form),
                               service_ladders: { ...(prev ?? form).service_ladders, [tag]: val },
@@ -1396,7 +1317,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                   <div className="group" role="group" aria-labelledby="q-se">
                     {managedSeries.map((s) => {
                       const k = String(s.tvdbId);
-                      const u = config.series[k] ?? {};
+                      const u = config.series?.[k] ?? {};
                       const eff = ladderOf(config, u);
                       const inheritLabel =
                         (!u.service || (u.sources?.length ?? 0) > 1)
@@ -1423,7 +1344,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                                 value={form.series_ladders[k] ?? ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
-                                  setQRefusal(null);
                                   setQForm((prev) => ({
                                     ...(prev ?? form),
                                     series_ladders: { ...(prev ?? form).series_ladders, [k]: val },
@@ -1444,7 +1364,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                                   checked={Boolean(form.series_upgrades[k])}
                                   onChange={(e) => {
                                     const checked = e.target.checked;
-                                    setQRefusal(null);
                                     setQForm((prev) => ({
                                       ...(prev ?? form),
                                       series_upgrades: {
@@ -1479,7 +1398,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                                       onChange={(e) => {
                                         e.target.setCustomValidity('');
                                         const nextSeason = e.target.value;
-                                        setQRefusal(null);
                                         setQForm((prev) => ({
                                           ...(prev ?? form),
                                           series_seasons: {
@@ -1497,7 +1415,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                                       value={row.ladder}
                                       onChange={(e) => {
                                         const nextLadder = e.target.value;
-                                        setQRefusal(null);
                                         setQForm((prev) => ({
                                           ...(prev ?? form),
                                           series_seasons: {

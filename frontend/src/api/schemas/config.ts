@@ -13,10 +13,13 @@ export interface ConfigSettings {
   upgrade_mode?: string; add_track_other_source?: string; library_sonarr_root?: string; library_local_root?: string;
   backup_every_days?: number; backup_keep?: number;
   backup_remote?: string; backup_remote_url?: string; backup_remote_user?: string; backup_remote_bucket?: string; backup_remote_region?: string;
+  quality_ladder?: string; movie_quality_ladder?: string; radarr_url?: string;
+  upgrade_check_days?: number; upgrade_recheck_days?: number; upgrade_recheck_spread?: number; upgrade_max_age_years?: number;
+  upgrade_check_new?: boolean; upgrade_other_groups?: boolean; upgrade_by_service_priority?: boolean;
   [key: string]: unknown;
 }
 export interface ConfigServiceDefaultEntry { worker?: string; ladder?: string; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; [key: string]: unknown }
-export interface ConfigSeriesEntry { managed?: boolean; service?: string; title?: string; ladder?: string; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; sources?: unknown[]; [key: string]: unknown }
+export interface ConfigSeriesEntry { managed?: boolean; service?: string; title?: string; ladder?: string; skip_upgrades?: boolean; season_ladders?: Record<string, string>; episode_map?: Record<string, unknown>; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; sources?: unknown[]; [key: string]: unknown }
 export interface ConfigMovieEntry { ladder?: string; skip_upgrades?: boolean; options?: ConfigOptionsMap; service_options?: ConfigOptionsMap; [key: string]: unknown }
 export type ConfigMovieValue = ConfigMovieEntry | null | string | number | boolean | unknown[];
 export type ConfigNotificationTarget = { url: string; levels?: string[] };
@@ -25,6 +28,7 @@ export interface ConfigNotifications {
   targets?: ConfigNotificationTarget[]; success?: boolean; warning?: boolean; error?: boolean;
   quiet?: ConfigQuietHours | null; events?: Partial<Record<string, boolean>>; [key: string]: unknown;
 }
+export interface ConfigDownloadProfile { order?: string; rules?: string[]; require_audio?: string[]; require_subs?: string[]; dv_fallback?: boolean; upgrades?: boolean; audio_upgrades?: boolean; service_upgrades?: boolean; min_score?: number; min_gain?: number; target_tier?: number; target_score?: number; [key: string]: unknown }
 export type ConfigQualityStep = { codec?: string; range?: string; min?: number; max?: number; min_kbps?: number; max_kbps?: number; tier?: number };
 export type ConfigQualityLadder = { name: string; steps?: ConfigQualityStep[]; profile?: unknown; blind?: unknown };
 export type ConfigScoringRule = { id: string; name: string; field: string; value: string | number | boolean; points?: number; reject?: boolean; height?: number; codec?: string };

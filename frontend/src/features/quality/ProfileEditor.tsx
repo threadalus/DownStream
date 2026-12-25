@@ -1,9 +1,11 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { codecId, codecName, codecRuleName } from '../../ui/codecs';
 import { episodesPath, isManaged } from '../series/seriesHelpers';
-import { HttpError } from '../../api/index';
+import type { ConfigSnapshot } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
+import { isConfigConflictError, moviesQueryOptions, type ConfigSaveExtra } from '../../query/index';
 import {
   Banner,
   Icon,
@@ -14,9 +16,14 @@ import {
 import {
   CODECS,
   RANGES,
+  asDownloadProfile,
+  fetchEpisodeOptions,
+  previewProfile,
   renamedUnits,
   type DownloadProfileConfig,
-  type QualityConfig,
+  type EpisodeOption,
+  type MovieOption,
+  type ProfilePreviewInput,
   type QualityLadder,
   type QualityStep,
   type ScoringRule,
@@ -131,12 +138,12 @@ interface EditableProfileState {
 }
 
 function buildInitialState(
-  config: QualityConfig,
+  config: ConfigSnapshot,
   index: number,
   presetName: string | undefined,
   templates: TemplatesPayload,
 ): EditableProfileState {
-  const existing = index >= 0 ? config.quality_ladders[index] : undefined;
+  const existing = index >= 0 ? config.quality_ladders?.[index] : undefined;
   const source = structuredClone(
     existing ??
       templates.quality_ladders.find((l) => l.name === presetName) ??
@@ -152,15 +159,9 @@ function buildInitialState(
     }
   }
 
-  let profile: DownloadProfileConfig;
-  if (source.profile) {
-    profile = source.profile;
-  } else {
-    profile = { order: 'quality', rules: [], upgrades: true, min_gain: 1 };
-    source.steps.forEach((step, idx) => {
-      step.tier = idx + 1;
-    });
-  }
+  const sourceSteps = source.steps ?? [];
+  const profile: DownloadProfileConfig = asDownloadProfile(source.profile) ?? { order: 'quality', rules: [], upgrades: true, min_gain: 1 };
+  if (!source.profile) sourceSteps.forEach((step, idx) => { step.tier = idx + 1; });
 
   return {
     name: source.name,
@@ -175,8 +176,8 @@ function buildInitialState(
     min_gain: profile.min_gain == null ? '' : String(profile.min_gain),
     target_tier: profile.target_tier == null ? '' : String(profile.target_tier),
     target_score: profile.target_score == null ? '' : String(profile.target_score),
-    selectedRuleIds: [...profile.rules],
-    steps: source.steps.map((st) => ({
+    selectedRuleIds: [...(profile.rules ?? [])],
+    steps: sourceSteps.map((st) => ({
       codec: st.codec ?? '',
       range: st.range ?? '',
       tier: st.tier == null ? '' : String(st.tier),
@@ -258,7 +259,7 @@ function serializeState(state: EditableProfileState): {
 }
 
 export interface ProfileEditorProps {
-  config: QualityConfig;
+  config: ConfigSnapshot;
   index: number;
   initialPreset?: string | undefined;
   templates: TemplatesPayload;
@@ -269,22 +270,13 @@ export interface ProfileEditorProps {
   listPath: string;
   onSaveUnits: (
     units: Record<string, unknown>,
-    extra: Record<string, unknown>,
+    extra: ConfigSaveExtra,
     nextPath: string,
     announcement: string,
   ) => Promise<void>;
 }
 
-interface EpisodeOption {
-  id: number;
-  seasonNumber: number;
-  episodeNumber: number;
-}
-
-interface MovieOption {
-  tmdbId: number;
-  title: string;
-}
+const EMPTY_EPISODES: readonly EpisodeOption[] = [];
 
 export function ProfileEditor({
   config,
@@ -300,7 +292,7 @@ export function ProfileEditor({
 }: ProfileEditorProps) {
   const runtime = useAppRuntime();
   const confirm = useConfirm();
-  const existing = index >= 0 ? config.quality_ladders[index] : undefined;
+  const existing = index >= 0 ? config.quality_ladders?.[index] : undefined;
 
   const [preset, setPreset] = useState(
     initialPreset ?? templates.quality_ladders[0]?.name ?? '',
@@ -308,19 +300,13 @@ export function ProfileEditor({
   const [state, setState] = useState<EditableProfileState>(() =>
     buildInitialState(config, index, initialPreset, templates),
   );
-  const [movies, setMovies] = useState<MovieOption[]>([]);
   const [selectedTitle, setSelectedTitle] = useState('');
-  const [episodes, setEpisodes] = useState<EpisodeOption[]>([]);
-  const [selectedEpisode, setSelectedEpisode] = useState('');
-  const [testing, setTesting] = useState(false);
-  const [testReports, setTestReports] = useState<ProfileReport[] | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
+  const [chosenEpisode, setChosenEpisode] = useState('');
+  const [editRev, setEditRev] = useState(0);
+  const [saveRefusal, setSaveRefusal] = useState<{ message: string; isConflict: boolean } | null>(null);
   const [savingAction, setSavingAction] = useState<'save' | 'duplicate' | 'delete' | null>(null);
 
   const mountedRef = useRef(true);
-  const revisionRef = useRef(0);
-  const titleSeqRef = useRef(0);
   const refusedRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -330,35 +316,37 @@ export function ProfileEditor({
     };
   }, []);
 
-  // Load Radarr movies for the Test title dropdown if Radarr is configured
-  useEffect(() => {
-    if (!config.settings.radarr_url) {
-      return;
-    }
-    void runtime.http
-      .request<{ movies?: MovieOption[] }>('/api/movies')
-      .then((res) => {
-        if (mountedRef.current) {
-          setMovies(res.movies ?? []);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (mountedRef.current) {
-          const err = caught instanceof Error ? caught : new Error(String(caught));
-          setRefusal({
-            message: err.message,
-            isConflict: caught instanceof HttpError && caught.status === 409,
-          });
-        }
-      });
-  }, [config.settings.radarr_url, runtime]);
-
-  const managedSeries = seriesList.filter((s) => isManaged(config.series[String(s.tvdbId)]));
+  const moviesQuery = useQuery({ ...moviesQueryOptions(runtime.http), enabled: Boolean(config.settings?.radarr_url), retry: false, refetchOnWindowFocus: false });
+  const movies = useMemo<MovieOption[]>(
+    () => (moviesQuery.data?.movies ?? []).flatMap((m) => (typeof m['tmdbId'] === 'number' && typeof m['title'] === 'string' ? [{ tmdbId: m['tmdbId'], title: m['title'] }] : [])),
+    [moviesQuery.data],
+  );
+  const managedSeries = useMemo(() => seriesList.filter((s) => isManaged(config.series?.[String(s.tvdbId)])), [config.series, seriesList]);
+  const selectedSeries = useMemo(
+    () => (selectedTitle.startsWith('s') ? managedSeries.find((s) => `s${String(s.tvdbId)}` === selectedTitle) ?? null : null),
+    [managedSeries, selectedTitle],
+  );
+  const epPath = selectedSeries ? episodesPath(selectedSeries, config.series?.[String(selectedSeries.tvdbId)]) : null;
+  const episodesQuery = useQuery({
+    queryKey: ['quality', 'episodes', epPath] as const,
+    queryFn: ({ signal }) => (epPath ? fetchEpisodeOptions(runtime.http, epPath, signal) : Promise.resolve([])),
+    enabled: epPath !== null, retry: false, staleTime: 0, refetchOnWindowFocus: false,
+  });
+  const episodes = epPath !== null ? (episodesQuery.data ?? EMPTY_EPISODES) : EMPTY_EPISODES;
+  const selectedEpisode = chosenEpisode && episodes.some((ep) => String(ep.id) === chosenEpisode) ? chosenEpisode : episodes[0] ? String(episodes[0].id) : '';
+  const previewMutation = useMutation<ProfileReport[], Error, { payload: ProfilePreviewInput; rev: number }>({
+    mutationFn: ({ payload }) => previewProfile(runtime.http, payload),
+  });
+  const isCurrentPreview = previewMutation.variables?.rev === editRev;
+  const testing = previewMutation.isPending;
+  const testReports = isCurrentPreview && previewMutation.isSuccess ? previewMutation.data : null;
+  const testError = isCurrentPreview && previewMutation.isError ? previewMutation.error.message : null;
+  const auxError = episodesQuery.error ?? moviesQuery.error ?? null;
+  const refusal = saveRefusal ?? (auxError ? { message: auxError.message, isConflict: isConfigConflictError(auxError) } : null);
 
   const markEdited = () => {
-    revisionRef.current += 1;
-    setTestReports(null);
-    setTestError(null);
+    setEditRev((n) => n + 1);
+    setSaveRefusal(null);
   };
 
   const handlePresetChange = (nextPreset: string) => {
@@ -367,75 +355,28 @@ export function ProfileEditor({
     markEdited();
   };
 
-  const handleTitleChange = async (value: string) => {
-    const seq = ++titleSeqRef.current;
+  const handleTitleChange = (value: string) => {
     setSelectedTitle(value);
-    setEpisodes([]);
-    setSelectedEpisode('');
+    setChosenEpisode('');
     markEdited();
-    if (!value.startsWith('s')) {
-      return;
-    }
-    const series = managedSeries.find((s) => `s${String(s.tvdbId)}` === value);
-    if (!series) {
-      return;
-    }
-    try {
-      const loaded = await runtime.http.request<EpisodeOption[]>(
-        episodesPath(series, config.series[String(series.tvdbId)]),
-      );
-      if (!mountedRef.current || seq !== titleSeqRef.current) {
-        return;
-      }
-      setEpisodes(loaded);
-      setSelectedEpisode(loaded[0] ? String(loaded[0].id) : '');
-    } catch (caught: unknown) {
-      if (!mountedRef.current || seq !== titleSeqRef.current) {
-        return;
-      }
-      const err = caught instanceof Error ? caught : new Error(String(caught));
-      setRefusal({
-        message: err.message,
-        isConflict: caught instanceof HttpError && caught.status === 409,
-      });
-    }
   };
 
   const canTest =
     selectedTitle.startsWith('m') ||
-    (Boolean(selectedEpisode) && managedSeries.some((s) => `s${String(s.tvdbId)}` === selectedTitle));
+    (Boolean(selectedEpisode) && selectedSeries !== null);
 
-  const handleTest = async () => {
+  const handleTest = () => {
     if (testing || !canTest) {
       return;
     }
-    const at = revisionRef.current;
-    setTesting(true);
-    setTestError(null);
-    try {
-      const { ladder, rules } = serializeState(state);
-      const targetBody = selectedTitle.startsWith('s')
-        ? { episodeIds: [Number(selectedEpisode)] }
-        : { tmdb: Number(selectedTitle.slice(1)) };
-      const reports = await runtime.http.request<ProfileReport[]>('/api/profiles/preview', {
-        method: 'POST',
-        body: { ...targetBody, ladder, scoring_rules: rules },
-      });
-      if (!mountedRef.current || revisionRef.current !== at) {
-        return;
-      }
-      setTestReports(reports);
-    } catch (caught: unknown) {
-      if (!mountedRef.current || revisionRef.current !== at) {
-        return;
-      }
-      setTestReports(null);
-      setTestError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      if (mountedRef.current) {
-        setTesting(false);
-      }
-    }
+    const { ladder, rules } = serializeState(state);
+    const targetBody = selectedTitle.startsWith('s')
+      ? { episodeIds: [Number(selectedEpisode)] }
+      : { tmdb: Number(selectedTitle.slice(1)) };
+    previewMutation.mutate({
+      payload: { ...targetBody, ladder, scoring_rules: rules },
+      rev: editRev,
+    });
   };
 
   const executeSubmit = async (duplicate = false, remove = false) => {
@@ -443,7 +384,7 @@ export function ProfileEditor({
       return;
     }
     const { ladder, rules } = serializeState(state);
-    const lists = [...config.quality_ladders];
+    const lists = [...(config.quality_ladders ?? [])];
     if (remove) {
       lists.splice(index, 1);
     } else if (duplicate || !existing) {
@@ -462,12 +403,12 @@ export function ProfileEditor({
       scoring_rules: rules,
       ...(isRename && existing ? renamedUnits(config, existing.name, toName) : {}),
     };
-    const extra: Record<string, unknown> =
+    const extra: ConfigSaveExtra =
       isRename && existing ? { rename_ladder: [existing.name, toName] } : {};
     const nextPath = duplicate ? `${listPath}/${String(lists.length - 1)}` : listPath;
 
     setSavingAction(remove ? 'delete' : duplicate ? 'duplicate' : 'save');
-    setRefusal(null);
+    setSaveRefusal(null);
     try {
       await onSaveUnits(units, extra, nextPath, remove ? 'Deleted' : 'Saved');
     } catch (caught: unknown) {
@@ -475,9 +416,9 @@ export function ProfileEditor({
         return;
       }
       const err = caught instanceof Error ? caught : new Error(String(caught));
-      setRefusal({
+      setSaveRefusal({
         message: err.message,
-        isConflict: caught instanceof HttpError && caught.status === 409,
+        isConflict: isConfigConflictError(caught),
       });
       queueMicrotask(() => {
         refusedRef.current?.querySelector<HTMLElement>('.callout')?.focus();
@@ -770,7 +711,7 @@ export function ProfileEditor({
                 aria-busy={testing ? 'true' : undefined}
                 aria-label={testing ? 'Testing' : undefined}
                 onClick={() => {
-                  void handleTest();
+                  handleTest();
                 }}
               >
                 {testing ? <span className="spin" /> : 'Test Profile'}
@@ -784,7 +725,7 @@ export function ProfileEditor({
                   name="title"
                   value={selectedTitle}
                   onChange={(e) => {
-                    void handleTitleChange(e.target.value);
+                    handleTitleChange(e.target.value);
                   }}
                 >
                   <option value="">Choose a title</option>
@@ -809,7 +750,7 @@ export function ProfileEditor({
                       name="episode"
                       value={selectedEpisode}
                       onChange={(e) => {
-                        setSelectedEpisode(e.target.value);
+                        setChosenEpisode(e.target.value);
                         markEdited();
                       }}
                     >
