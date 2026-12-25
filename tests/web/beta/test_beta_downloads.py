@@ -951,21 +951,33 @@ def test_a_failed_run_offers_the_step_that_fixes_it(downstream, tmp_path, page):
     answer(page, "ui/download", {"outcome": "added"})
     downloads(downstream, tmp_path, page, f"#/downloads/log/{FAILED_RUN}")
     main = page.get_by_role("main")
+    failures: list[str] = []
     for index, (run, action, href) in enumerate(cases):
         if index:
             current[0] = [{**FAILED, **run}]
             page.reload()
-        expect(main.get_by_role("link", name="Download Diagnostic Report")).to_be_visible()
-        for other in ("Sign In", "Review Import", "Review Storage", "Review Numbering", "Retry Later", "Enter Code"):
-            if other != action:
-                expect(main.get_by_text(other, exact=True)).to_have_count(0)
-        if href:
-            expect(main.get_by_role("link", name=action)).to_have_attribute("href", href)
-        elif action:
-            with page.expect_request(re.compile(r"/api/ui/download$")) as asked:
-                main.get_by_role("button", name=action).click()
-            assert asked.value.post_data_json["episodeIds"] == [1003]
-            assert asked.value.post_data_json.get("defer") is (action == "Retry Later")
+        try:
+            expect(main.get_by_role("link", name="Download Diagnostic Report")).to_be_visible()
+            for other in (
+                "Sign In",
+                "Review Import",
+                "Review Storage",
+                "Review Numbering",
+                "Retry Later",
+                "Enter Code",
+            ):
+                if other != action:
+                    expect(main.get_by_text(other, exact=True)).to_have_count(0)
+            if href:
+                expect(main.get_by_role("link", name=action)).to_have_attribute("href", href)
+            elif action:
+                with page.expect_request(re.compile(r"/api/ui/download$")) as asked:
+                    main.get_by_role("button", name=action).click()
+                assert asked.value.post_data_json["episodeIds"] == [1003]
+                assert asked.value.post_data_json.get("defer") is (action == "Retry Later")
+        except AssertionError as exc:
+            failures.append(f"case {index} ({run}): {exc}")
+    assert not failures, "\n".join(failures)
 
 
 @pytest.mark.browser_context_args(timezone_id="Australia/Melbourne")

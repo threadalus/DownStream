@@ -861,10 +861,14 @@ def answer(server, page: Page, route, status: str | None) -> None:
     [
         pytest.param("shelf", "imported", None, "On disk", False, id="shelf-newer-fails-older-first"),
         pytest.param("shelf", "imported", None, "On disk", True, id="shelf-newer-fails-newer-first"),
+        pytest.param("shelf", "imported", "missing", "Missing", False, id="shelf-both-succeed-older-first"),
         pytest.param("shelf", "imported", "missing", "Missing", True, id="shelf-both-succeed-newer-first"),
         pytest.param("shelf", None, None, "Downloading", False, id="shelf-both-fail-older-first"),
+        pytest.param("movie", "imported", None, "On disk", False, id="movie-newer-fails-older-first"),
         pytest.param("movie", "imported", None, "On disk", True, id="movie-newer-fails-newer-first"),
         pytest.param("movie", "imported", "missing", "Missing", False, id="movie-both-succeed-older-first"),
+        pytest.param("movie", None, None, "Downloading", False, id="movie-both-fail-older-first"),
+        pytest.param("movie", None, None, "Downloading", True, id="movie-both-fail-newer-first"),
     ],
 )
 def test_two_refreshes_that_overlap_show_the_newest_that_succeeded(

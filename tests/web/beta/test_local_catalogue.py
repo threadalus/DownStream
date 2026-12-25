@@ -66,8 +66,6 @@ def test_series_sync_refreshes_only_changed_episode_lists(downstream, tmp_path, 
 
     server = downstream(with_radarr(tmp_path))
     server.warm_catalogue()
-    cache = server.web.app[server.web.episode_cache.CACHE]
-    wait_until(lambda: not cache.ready.is_set() and not cache.locks)
     server.log_in(page)
     assert page.request.get(server.url + "/api/state").json()["series"]
     calls = []

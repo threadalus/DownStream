@@ -143,10 +143,16 @@ class Server:
                 await shelves["tv"].read(refresh=True)
             cache = self.web.app.get(self.web.episode_cache.CACHE)
             if cache is not None:
+                # Consume any background sync wakeup triggered by shelf.read() so sync() does not run concurrently.
+                cache.ready.clear()
                 index = await cache._hydrate_index()
                 await cache.refresh_calendar(force=True, _index=index)
                 cache.refresh_requested |= set(cache.library)
                 await cache.refresh(_index=index)
+                for lock in list(cache.locks.values()):
+                    async with lock:
+                        pass
+                cache.ready.clear()
 
         asyncio.run_coroutine_threadsafe(_warm(), self.loop).result(15)
 
