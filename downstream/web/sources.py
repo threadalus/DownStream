@@ -10,22 +10,9 @@ from typing import Any, Literal
 
 from . import options, quality
 from .display_services import (
-    CATALOG_DISPLAY_SERVICES as CATALOG_DISPLAY_SERVICES,
     DEFAULT_CATALOGS as DEFAULT_CATALOGS,
-    DISPLAY_SERVICE_NAMES as DISPLAY_SERVICE_NAMES,
-    DisplayService as DisplayService,
     catalog_of as catalog_of,
     catalog_service_options as catalog_service_options,
-    display_fields as display_fields,
-    display_key as display_key,
-    display_service_for as display_service_for,
-    display_service_for_entry as display_service_for_entry,
-    display_services_for_adapter as display_services_for_adapter,
-    display_sort_key as display_sort_key,
-    display_tag as display_tag,
-    offer_catalog as offer_catalog,
-    partition_search_results as partition_search_results,
-    search_result_catalog as search_result_catalog,
 )
 
 
@@ -52,31 +39,6 @@ SOURCE_OWN_KEYS: tuple[str, ...] = (
     "ladder",
 )
 
-SHARED_SERIES_KEYS: tuple[str, ...] = (
-    "file_name",
-    "since",
-    "release_time",
-    "release_zone",
-    "release_day",
-    "release_gap",
-    "broadcast",
-    "audio_accept",
-    "audio_prefer",
-    "subs_accept",
-    "season_ladders",
-    "ladder",
-    "skip_upgrades",
-    "download_only",
-    "notify",
-    "spoiler_free",
-    "parts",
-    "join_parts",
-    "episode_name",
-    "sonarr_order",
-    "service_priority",
-    "upgrade_by_service_priority",
-)
-
 _SOURCE_EXCLUDED_SHARED_KEYS: frozenset[str] = (frozenset(SOURCE_OWN_KEYS) - {"ladder"}) | {
     "sources",
     "fallback",
@@ -97,29 +59,29 @@ _FALLBACK_EXCLUDED_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _thaw(value: Any) -> Any:
+def thaw(value: Any) -> Any:
     """Recursively convert read-only mappings/tuples into fresh mutable dicts/lists."""
     if isinstance(value, Mapping):
-        return {k: _thaw(v) for k, v in value.items()}
+        return {k: thaw(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_thaw(v) for v in value]
+        return [thaw(v) for v in value]
     return value
 
 
 def _option_layers_of(mapping: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     raw_layers = mapping.get("_option_layers")
     if isinstance(raw_layers, tuple) and mapping.get("options") == mapping.get("_option_layers_merged"):
-        return tuple(_thaw(layer) for layer in raw_layers if isinstance(layer, Mapping) and layer)
+        return tuple(thaw(layer) for layer in raw_layers if isinstance(layer, Mapping) and layer)
     raw_opts = mapping.get("options")
-    return (_thaw(raw_opts),) if isinstance(raw_opts, Mapping) and raw_opts else ()
+    return (thaw(raw_opts),) if isinstance(raw_opts, Mapping) and raw_opts else ()
 
 
 def _option_fields_for(layers: tuple[dict[str, Any], ...]) -> dict[str, Any]:
     merged = options.merge_flag_layers(*layers, clear_opposite_proxy=True)
     fields: dict[str, Any] = {"options": merged}
     if len(layers) > 1 or (len(layers) == 1 and layers[0] != merged):
-        fields["_option_layers"] = tuple(_thaw(layer) for layer in layers)
-        fields["_option_layers_merged"] = _thaw(merged)
+        fields["_option_layers"] = tuple(thaw(layer) for layer in layers)
+        fields["_option_layers_merged"] = thaw(merged)
     return fields
 
 
@@ -284,7 +246,7 @@ def selection_show(show: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -
     for src in saved:
         if not isinstance(src, Mapping) or not _clean_pair(src, allow_programmes=True):
             continue
-        own = {k: _thaw(src[k]) for k in SOURCE_OWN_KEYS if k in src}
+        own = {k: thaw(src[k]) for k in SOURCE_OWN_KEYS if k in src}
         if src is show:
             # The legacy primary shares these with every listing.
             own.pop("options", None)
@@ -312,7 +274,7 @@ def selection_show(show: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -
         }
     excluded = set(show.get("excluded_services") or ())
     items = [item for key, item in entries.items() if key[0] not in excluded]
-    shared = {k: _thaw(v) for k, v in show.items() if k not in _SOURCE_EXCLUDED_SHARED_KEYS or k == "options"}
+    shared = {k: thaw(v) for k, v in show.items() if k not in _SOURCE_EXCLUDED_SHARED_KEYS or k == "options"}
     return {**shared, "_selection": True, "sources": items}
 
 
@@ -332,7 +294,7 @@ def series_sources(show: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     base_layers = _option_layers_of(show)
 
     if isinstance(raw_sources, (list, tuple)) and raw_sources:
-        shared = {k: _thaw(v) for k, v in show.items() if k not in _SOURCE_EXCLUDED_SHARED_KEYS}
+        shared = {k: thaw(v) for k, v in show.items() if k not in _SOURCE_EXCLUDED_SHARED_KEYS}
         for entry in raw_sources:
             if not isinstance(entry, Mapping):
                 continue
@@ -343,10 +305,10 @@ def series_sources(show: Mapping[str, Any] | None) -> list[dict[str, Any]]:
             service, title = pair
             entry_layers = _option_layers_of(entry)
             entry_svc_options = (
-                _thaw(entry.get("service_options")) if isinstance(entry.get("service_options"), Mapping) else {}
+                thaw(entry.get("service_options")) if isinstance(entry.get("service_options"), Mapping) else {}
             )
             materialized: dict[str, Any] = {
-                **_thaw(shared),
+                **thaw(shared),
                 "service": service,
                 "title": title,
                 **_option_fields_for((*base_layers, *entry_layers)),
@@ -356,13 +318,13 @@ def series_sources(show: Mapping[str, Any] | None) -> list[dict[str, Any]]:
                 materialized["_saved"] = True
             for key in SOURCE_NUMBERING_KEYS:
                 if entry.get(key):
-                    materialized[key] = _thaw(entry[key])
+                    materialized[key] = thaw(entry[key])
             if entry.get("season_pages"):
-                materialized["season_pages"] = _thaw(entry["season_pages"])
+                materialized["season_pages"] = thaw(entry["season_pages"])
             if entry.get("programmes") is True:
                 materialized["programmes"] = True
             if entry.get("programme_map"):
-                materialized["programme_map"] = _thaw(entry["programme_map"])
+                materialized["programme_map"] = thaw(entry["programme_map"])
             if entry.get("fallback_profiles"):
                 materialized["fallback_profiles"] = str(entry["fallback_profiles"])
             if entry.get("ladder"):
@@ -387,7 +349,7 @@ def series_sources(show: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         seen.add(listing_key(show))
         service, title = primary_pair
         primary = {
-            k: _thaw(v)
+            k: thaw(v)
             for k, v in show.items()
             if k not in ("sources", "fallback", "_option_layers", "_option_layers_merged")
         }
@@ -395,7 +357,7 @@ def series_sources(show: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         primary["title"] = title
         primary.update(_option_fields_for(base_layers))
         primary["service_options"] = (
-            _thaw(show.get("service_options")) if isinstance(show.get("service_options"), Mapping) else {}
+            thaw(show.get("service_options")) if isinstance(show.get("service_options"), Mapping) else {}
         )
         out.append(primary)
 
@@ -405,16 +367,16 @@ def series_sources(show: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         if alt_pair is not None and listing_key(alt) not in seen:
             seen.add(listing_key(alt))
             alt_service, alt_title = alt_pair
-            own = {k: _thaw(v) for k, v in show.items() if k not in _FALLBACK_EXCLUDED_KEYS}
+            own = {k: thaw(v) for k, v in show.items() if k not in _FALLBACK_EXCLUDED_KEYS}
             fallback_dict: dict[str, Any] = {
                 **own,
                 "service": alt_service,
                 "title": alt_title,
                 **_option_fields_for(base_layers),
                 "service_options": (
-                    _thaw(alt.get("service_options")) if isinstance(alt.get("service_options"), Mapping) else {}
+                    thaw(alt.get("service_options")) if isinstance(alt.get("service_options"), Mapping) else {}
                 ),
-                **{k: _thaw(alt[k]) for k in SOURCE_NUMBERING_KEYS if alt.get(k)},
+                **{k: thaw(alt[k]) for k in SOURCE_NUMBERING_KEYS if alt.get(k)},
             }
             out.append(fallback_dict)
 
