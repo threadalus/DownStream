@@ -25,7 +25,7 @@ function makeSpawnStub(outcomes) {
   return { spawnImpl, launched };
 }
 
-test('runChecks runs all four frontend scripts in parallel and succeeds when all pass', async () => {
+test('runChecks runs lint alongside sequential typecheck -> test -> build and succeeds when all pass', async () => {
   const { spawnImpl, launched } = makeSpawnStub({});
   const out = [];
   const err = [];
@@ -38,8 +38,8 @@ test('runChecks runs all four frontend scripts in parallel and succeeds when all
   assert.deepEqual(
     launched.map((entry) => entry.args),
     [
-      ['run', 'typecheck'],
       ['run', 'lint'],
+      ['run', 'typecheck'],
       ['run', 'test'],
       ['run', 'build'],
     ],
@@ -48,7 +48,30 @@ test('runChecks runs all four frontend scripts in parallel and succeeds when all
   assert.equal(out.length, 4);
 });
 
-test('runChecks prints output and returns 1 when any script fails', async () => {
+test('runChecks stops a failing lane while letting the sibling lane finish', async () => {
+  const { spawnImpl, launched } = makeSpawnStub({
+    typecheck: { code: 1, stderr: 'TS2322\n' },
+  });
+  const out = [];
+  const err = [];
+  const code = await runChecks(undefined, {
+    spawnImpl,
+    stdout: { write: (s) => out.push(s) },
+    stderr: { write: (s) => err.push(s) },
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(
+    launched.map((entry) => entry.args),
+    [
+      ['run', 'lint'],
+      ['run', 'typecheck'],
+    ],
+  );
+  assert.match(out.join(''), /typecheck: FAILED \(exit 1\)/);
+  assert.match(err.join(''), /--- typecheck ---\nTS2322/);
+});
+
+test('runChecks prints output and returns 1 when lint fails', async () => {
   const { spawnImpl } = makeSpawnStub({
     lint: { code: 1, stderr: 'bad import\n' },
   });
