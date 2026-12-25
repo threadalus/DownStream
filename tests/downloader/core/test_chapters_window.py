@@ -59,7 +59,7 @@ def test_chapter_timestamp_rounds_floats_and_accepts_three_digit_hours(raw: str 
     assert Chapter(raw).timestamp == expected
 
 
-@pytest.mark.parametrize("bad", ["00:00:01x234", -1, -0.5, float("nan"), float("inf")])
+@pytest.mark.parametrize("bad", ["00:00:01x234", -1, -0.5, float("nan"), float("inf"), 1e30])
 def test_chapter_rejects_malformed_or_invalid_timestamps(bad: str | int | float) -> None:
     with pytest.raises(ValueError, match="timestamp format is invalid"):
         Chapter(bad)

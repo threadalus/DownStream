@@ -4,7 +4,8 @@ import math
 import re
 from zlib import crc32
 
-TIMESTAMP_FORMAT = re.compile(r"^(?P<hour>\d{2,}):(?P<minute>\d{2}):(?P<second>\d{2})(?P<ms>\.\d{3}|)$")
+TIMESTAMP_FORMAT = re.compile(r"^(?P<hour>\d{2,4}):(?P<minute>\d{2}):(?P<second>\d{2})(?P<ms>\.\d{3}|)$")
+MAX_HOURS = 9999
 
 
 class Chapter:
@@ -40,6 +41,8 @@ class Chapter:
             if total_ms < 0:
                 raise ValueError(f"The timestamp format is invalid: {timestamp}")
             hours, remainder = divmod(total_ms, 1000 * 60 * 60)
+            if hours > MAX_HOURS:
+                raise ValueError(f"The timestamp format is invalid: {timestamp}")
             minutes, remainder = divmod(remainder, 1000 * 60)
             seconds, ms = divmod(remainder, 1000)
             timestamp = f"{hours:02}:{minutes:02}:{seconds:02}.{ms:03}"
