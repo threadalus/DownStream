@@ -1,5 +1,7 @@
+import { queryOptions, useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAppRuntime, useAppState } from '../../app/index';
+import type { HttpClient } from '../../api/index';
+import { useAppRuntime, useAppState, type AppRuntime } from '../../app/index';
 import {
   Banner,
   EmptyState,
@@ -91,6 +93,40 @@ const REMOTE_KINDS: readonly (readonly [string, string])[] = [
   ['playready', 'PlayReady, remote'],
 ];
 
+export const devicesQueryKeys = {
+  all: ['cdm'] as const,
+  cdm: ['cdm', 'list'] as const,
+  routes: ['cdm', 'routes'] as const,
+  homeCdm: ['home', 'cdm'] as const,
+} as const;
+type UpdateCdmRouteVariables =
+  | { service: string; no_cdm: true }
+  | { service: string; widevine: string | null; playready: string | null; preferred: string; no_cdm: false };
+const cdmQueryOptions = (http: HttpClient) =>
+  queryOptions<CdmPayload>({ queryKey: devicesQueryKeys.cdm, queryFn: ({ signal }) => http.request<CdmPayload>('/api/cdm', { signal }), staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false });
+const cdmRoutesQueryOptions = (http: HttpClient) =>
+  queryOptions<CdmRoutesPayload>({ queryKey: devicesQueryKeys.routes, queryFn: ({ signal }) => http.request<CdmRoutesPayload>('/api/cdm/routes', { signal }), staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false });
+function invalidateCdmCaches(runtime: AppRuntime): void {
+  for (const queryKey of [devicesQueryKeys.cdm, devicesQueryKeys.routes, devicesQueryKeys.homeCdm]) {
+    void runtime.invalidateQueries({ queryKey, exact: true });
+  }
+}
+function applyCdmSnapshot(runtime: AppRuntime, snapshot: CdmPayload): void {
+  runtime.queryClient.setQueryData<CdmPayload>(devicesQueryKeys.cdm, snapshot);
+  runtime.queryClient.setQueryData<CdmRoutesPayload | undefined>(
+    devicesQueryKeys.routes,
+    snapshot.routes !== undefined ? { routes: snapshot.routes, ...(snapshot.map !== undefined ? { map: snapshot.map } : {}) } : undefined,
+  );
+  invalidateCdmCaches(runtime);
+}
+function useCdmSnapshotMutation<TVariables>(runtime: AppRuntime, path: string) {
+  return useMutation<CdmPayload, Error, TVariables>({
+    mutationFn: (body) => runtime.http.request<CdmPayload>(path, { method: 'POST', body }),
+    onMutate: async () => { await runtime.queryClient.cancelQueries({ queryKey: devicesQueryKeys.all }); },
+    onSuccess: (answer) => { applyCdmSnapshot(runtime, answer); },
+  });
+}
+
 function deviceKey(d: Pick<LocalDevice, 'kind' | 'name'>): string {
   return `${d.kind}:${d.name}`;
 }
@@ -142,9 +178,10 @@ function RemoteDeviceSheet({
 }: {
   remote: RemoteDevice | null;
   onClose: () => void;
-  onSaved: (answer: CdmPayload, savedName: string) => void;
+  onSaved: (savedName: string) => void;
 }) {
   const runtime = useAppRuntime();
+  const saveRemoteMutation = useCdmSnapshotMutation<{ form: Record<string, unknown>; was: string | null }>(runtime, '/api/cdm/remote-save');
   const [name, setName] = useState(remote?.name ?? '');
   const [type, setType] = useState(remote?.type ?? 'decrypt_labs');
   const [host, setHost] = useState(remote?.host ?? '');
@@ -174,21 +211,18 @@ function RemoteDeviceSheet({
             kept['security_level'] = remote.security_level;
           }
         }
-        const answer = await runtime.http.request<CdmPayload>('/api/cdm/remote-save', {
-          method: 'POST',
-          body: {
-            form: {
-              ...kept,
-              name,
-              type,
-              host,
-              secret,
-              device_name: deviceName,
-            },
-            was: remote?.name ?? null,
+        await saveRemoteMutation.mutateAsync({
+          form: {
+            ...kept,
+            name,
+            type,
+            host,
+            secret,
+            device_name: deviceName,
           },
+          was: remote?.name ?? null,
         });
-        onSaved(answer, name);
+        onSaved(name);
       }}
     >
       <div className="group">
@@ -265,9 +299,43 @@ export function DevicesScreen() {
   const confirm = useConfirm();
   const { svc } = useAppState();
 
-  const [data, setData] = useState<CdmPayload | null>(null);
-  const [routesOverlay, setRoutesOverlay] = useState<CdmRoutesPayload | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const cdmQuery = useQuery(cdmQueryOptions(runtime.http));
+  const routesQuery = useQuery(cdmRoutesQueryOptions(runtime.http));
+  const addCdmMutation = useCdmSnapshotMutation<{ filename: string; data: string }>(runtime, '/api/cdm/add');
+  const deleteLocalMutation = useCdmSnapshotMutation<{ name: string; kind: string; folder?: string }>(runtime, '/api/cdm/delete');
+  const deleteRemoteMutation = useCdmSnapshotMutation<{ name: string }>(runtime, '/api/cdm/remote-delete');
+  const chooseCdmMutation = useCdmSnapshotMutation<{ service: string; device: string | null }>(runtime, '/api/cdm/choose');
+  const updateRouteMutation = useMutation<CdmRoutesPayload, Error, UpdateCdmRouteVariables>({
+    mutationFn: (body) => runtime.http.request<CdmRoutesPayload>('/api/cdm/route', { method: 'POST', body }),
+    onMutate: async () => { await runtime.queryClient.cancelQueries({ queryKey: devicesQueryKeys.all }); },
+    onSuccess: (answer) => {
+      runtime.queryClient.setQueryData<CdmRoutesPayload>(devicesQueryKeys.routes, answer);
+      const nextRoutes = answer.routes;
+      if (nextRoutes) {
+        runtime.queryClient.setQueryData<CdmPayload | undefined>(devicesQueryKeys.cdm, (prev) =>
+          prev ? { ...prev, routes: nextRoutes, ...(answer.map !== undefined ? { map: answer.map } : {}) } : prev,
+        );
+      }
+      invalidateCdmCaches(runtime);
+    },
+  });
+  const testDeviceMutation = useMutation<DeviceTestResult, Error, { kind: string; name: string }>({
+    mutationFn: (body) => runtime.http.request<DeviceTestResult>('/api/cdm/test', { method: 'POST', body }),
+    onMutate: async () => { await runtime.queryClient.cancelQueries({ queryKey: devicesQueryKeys.cdm, exact: true }); },
+    onSuccess: (result, vars) => {
+      const k = deviceKey(vars);
+      runtime.queryClient.setQueryData<CdmPayload | undefined>(devicesQueryKeys.cdm, (prev) =>
+        prev ? { ...prev, devices: prev.devices.map((item) => (deviceKey(item) === k ? { ...item, test: result } : item)) } : prev,
+      );
+      invalidateCdmCaches(runtime);
+    },
+  });
+  const reprovisionMutation = useMutation<{ backup?: string; state: CdmPayload }, Error, { name: string }>({
+    mutationFn: (body) => runtime.http.request<{ backup?: string; state: CdmPayload }>('/api/cdm/reprovision', { method: 'POST', body }),
+    onMutate: async () => { await runtime.queryClient.cancelQueries({ queryKey: devicesQueryKeys.all }); },
+    onSuccess: (answer) => { applyCdmSnapshot(runtime, answer.state); },
+  });
+
   const [tab, setTab] = useState<'devices' | 'use'>('devices');
   const [query, setQuery] = useState('');
   const [busyDevice, setBusyDevice] = useState<Record<string, string>>({});
@@ -284,13 +352,6 @@ export function DevicesScreen() {
 
   const mountedRef = useRef(true);
   const isMounted = useCallback(() => mountedRef.current, []);
-  const askedRef = useRef(0);
-  const tookRef = useRef(0);
-  const dataRef = useRef<CdmPayload | null>(null);
-
-  useEffect(() => {
-    dataRef.current = data;
-  }, [data]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -299,61 +360,15 @@ export function DevicesScreen() {
     };
   }, []);
 
-  const takeData = useCallback((answer: CdmPayload, mine: number) => {
-    if (mine > tookRef.current) {
-      tookRef.current = mine;
-      dataRef.current = answer;
-      setData(answer);
-    }
-  }, []);
-
-  const fetchCdm = useCallback(async () => {
-    const [answer, routeAns] = await Promise.all([
-      runtime.http
-        .request<CdmPayload>('/api/cdm')
-        .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))),
-      runtime.http.request<CdmRoutesPayload>('/api/cdm/routes').catch(() => null),
-    ]);
-    if (!isMounted()) {
-      return;
-    }
-    if (answer instanceof Error) {
-      setLoadError(answer.message);
-      return;
-    }
-    dataRef.current = answer;
-    setData(answer);
-    setRoutesOverlay(routeAns);
-  }, [isMounted, runtime.http]);
-
+  const data = cdmQuery.data ?? null;
+  const loadError = !data && cdmQuery.error
+    ? (cdmQuery.error instanceof Error ? cdmQuery.error.message : String(cdmQuery.error))
+    : null;
+  const { refetch: refetchCdm } = cdmQuery;
+  const { refetch: refetchRoutes } = routesQuery;
   const load = useCallback(async () => {
-    setLoadError(null);
-    await fetchCdm();
-  }, [fetchCdm]);
-
-  useEffect(() => {
-    let active = true;
-    void Promise.all([
-      runtime.http
-        .request<CdmPayload>('/api/cdm')
-        .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))),
-      runtime.http.request<CdmRoutesPayload>('/api/cdm/routes').catch(() => null),
-    ]).then(([answer, routeAns]) => {
-      if (!active || !isMounted()) {
-        return;
-      }
-      if (answer instanceof Error) {
-        setLoadError(answer.message);
-        return;
-      }
-      dataRef.current = answer;
-      setData(answer);
-      setRoutesOverlay(routeAns);
-    });
-    return () => {
-      active = false;
-    };
-  }, [isMounted, runtime.http]);
+    await Promise.all([refetchCdm(), refetchRoutes()]);
+  }, [refetchCdm, refetchRoutes]);
 
   const named = useCallback(
     (tag: string): string => {
@@ -371,57 +386,19 @@ export function DevicesScreen() {
     used.length > 0 ? used.map(named).join(', ') : 'Nothing';
 
   const applyChange = useCallback(
-    async (
-      path: string,
-      body: Record<string, unknown>,
-      opts: { ok: string; onBad: (msg: string) => void },
-    ) => {
-      const mine = ++askedRef.current;
+    async (action: () => Promise<unknown>, opts: { ok: string; onBad: (msg: string) => void }) => {
       try {
-        const answer = await runtime.http.request<CdmPayload & CdmRoutesPayload>(path, {
-          method: 'POST',
-          body,
-        });
-        if (!isMounted()) {
-          return;
-        }
-        if (path === '/api/cdm/route') {
-          if (mine > tookRef.current) {
-            setRoutesOverlay(answer);
-          }
-          const fresh = await runtime.http.request<CdmPayload>('/api/cdm').catch(() => null);
-          if (!isMounted()) {
-            return;
-          }
-          if (fresh) {
-            takeData(fresh, mine);
-          } else if (mine > tookRef.current && answer.routes && dataRef.current) {
-            takeData(
-              {
-                ...dataRef.current,
-                routes: answer.routes,
-                ...(answer.map !== undefined ? { map: answer.map } : {}),
-              },
-              mine,
-            );
-          }
-        } else {
-          if (mine > tookRef.current) {
-            setRoutesOverlay(null);
-          }
-          takeData(answer, mine);
-        }
+        await action();
+        if (!isMounted()) return;
         say(opts.ok);
       } catch (caught: unknown) {
-        if (!mountedRef.current) {
-          return;
-        }
+        if (!mountedRef.current) return;
         const message = caught instanceof Error ? caught.message : String(caught);
         opts.onBad(message);
         say(message);
       }
     },
-    [isMounted, runtime.http, takeData],
+    [isMounted],
   );
 
   const handleAddFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -436,8 +413,7 @@ export function DevicesScreen() {
     try {
       const b64 = await readFileAsBase64(file);
       await applyChange(
-        '/api/cdm/add',
-        { filename: file.name, data: b64 },
+        () => addCdmMutation.mutateAsync({ filename: file.name, data: b64 }),
         {
           ok: `${file.name} added`,
           onBad: (msg) => {
@@ -453,24 +429,22 @@ export function DevicesScreen() {
   };
 
   const runDeviceOp = useCallback(
-    async (
+    async <T,>(
       d: LocalDevice,
       word: string,
-      path: string,
-      body: Record<string, unknown>,
-      onSuccess: (answer: unknown, mine: number) => void,
+      action: () => Promise<T>,
+      onSuccess: (answer: T) => void,
     ) => {
       const k = deviceKey(d);
       setBusyDevice((prev) => ({ ...prev, [k]: word }));
       setDeviceErrs((prev) => omitKey(prev, k));
       say(`${word} ${d.name}`);
-      const mine = ++askedRef.current;
       try {
-        const answer = await runtime.http.request(path, { method: 'POST', body });
+        const answer = await action();
         if (!isMounted()) {
           return;
         }
-        onSuccess(answer, mine);
+        onSuccess(answer);
       } catch (caught: unknown) {
         if (!isMounted()) {
           return;
@@ -484,7 +458,7 @@ export function DevicesScreen() {
         }
       }
     },
-    [isMounted, runtime.http],
+    [isMounted],
   );
 
   const handleTestDevice = useCallback(
@@ -492,24 +466,8 @@ export function DevicesScreen() {
       runDeviceOp(
         d,
         'Testing',
-        '/api/cdm/test',
-        { kind: d.kind, name: d.name },
-        (raw) => {
-          const result = raw as DeviceTestResult;
-          const k = deviceKey(d);
-          setData((prev) => {
-            if (!prev) {
-              return prev;
-            }
-            const next = {
-              ...prev,
-              devices: prev.devices.map((item) =>
-                deviceKey(item) === k ? { ...item, test: result } : item,
-              ),
-            };
-            dataRef.current = next;
-            return next;
-          });
+        () => testDeviceMutation.mutateAsync({ kind: d.kind, name: d.name }),
+        (result) => {
           if (announceResult) {
             say(
               result.ok
@@ -519,7 +477,7 @@ export function DevicesScreen() {
           }
         },
       ),
-    [runDeviceOp],
+    [runDeviceOp, testDeviceMutation],
   );
 
   const handleTestAll = async () => {
@@ -549,17 +507,9 @@ export function DevicesScreen() {
     if (!yes || !isMounted()) {
       return;
     }
-    await runDeviceOp(
-      d,
-      'Reprovisioning',
-      '/api/cdm/reprovision',
-      { name: d.name },
-      (raw, mine) => {
-        const answer = raw as { state: CdmPayload };
-        takeData(answer.state, mine);
-        say(`${d.name} reprovisioned; the old file is kept`);
-      },
-    );
+    await runDeviceOp(d, 'Reprovisioning', () => reprovisionMutation.mutateAsync({ name: d.name }), () => {
+      say(`${d.name} reprovisioned; the old file is kept`);
+    });
   };
 
   const handleDeleteLocal = async (d: LocalDevice) => {
@@ -572,8 +522,7 @@ export function DevicesScreen() {
     setAddErr('');
     setDeviceErrs((prev) => omitKey(prev, k));
     await applyChange(
-      '/api/cdm/delete',
-      { name: d.name, kind: d.kind, folder: d.folder },
+      () => deleteLocalMutation.mutateAsync({ name: d.name, kind: d.kind, ...(d.folder !== undefined ? { folder: d.folder } : {}) }),
       {
         ok: `${d.name} deleted`,
         onBad: (msg) => {
@@ -591,8 +540,7 @@ export function DevicesScreen() {
     setRefused('');
     setAddErr('');
     await applyChange(
-      '/api/cdm/remote-delete',
-      { name: r.name },
+      () => deleteRemoteMutation.mutateAsync({ name: r.name }),
       {
         ok: `${r.name} deleted`,
         onBad: (msg) => {
@@ -614,8 +562,7 @@ export function DevicesScreen() {
       const prVal = next.pr || null;
       if (!next.noCdm && !wvVal && !prVal) {
         await applyChange(
-          '/api/cdm/choose',
-          { service: tag, device: null },
+          () => chooseCdmMutation.mutateAsync({ service: tag, device: null }),
           {
             ok: `${named(tag)}: Default`,
             onBad: (msg) => {
@@ -624,7 +571,7 @@ export function DevicesScreen() {
           },
         );
       } else {
-        const body = next.noCdm
+        const body: UpdateCdmRouteVariables = next.noCdm
           ? { service: tag, no_cdm: true }
           : {
               service: tag,
@@ -633,7 +580,7 @@ export function DevicesScreen() {
               preferred: wvVal && prVal ? next.pref : wvVal ? 'widevine' : 'playready',
               no_cdm: false,
             };
-        await applyChange('/api/cdm/route', body, {
+        await applyChange(() => updateRouteMutation.mutateAsync(body), {
           ok: `${named(tag)} updated`,
           onBad: (msg) => {
             setRefused(msg);
@@ -681,7 +628,7 @@ export function DevicesScreen() {
     </>
   );
 
-  if (!data) {
+  if (!data || routesQuery.isPending) {
     return (
       <>
         {renderHead()}
@@ -822,10 +769,7 @@ export function DevicesScreen() {
             onClose={() => {
               setRemoteModal({ open: false, target: null });
             }}
-            onSaved={(answer, savedName) => {
-              const mine = ++askedRef.current;
-              takeData(answer, mine);
-              setRoutesOverlay(null);
+            onSaved={(savedName) => {
               setRefused('');
               setAddErr('');
               say(`${savedName} saved`);
@@ -862,7 +806,7 @@ export function DevicesScreen() {
   ];
   const wvPool = [...wvNames, ...otherNames];
   const prPool = [...prNames, ...otherNames];
-  const activeRoutes = routesOverlay?.routes ?? data.routes;
+  const activeRoutes = routesQuery.data?.routes ?? data.routes;
   const routeTags = ['default', ...[...data.services].sort((a, b) => svc(a).localeCompare(svc(b)))];
 
   const renderTestStatus = (d: LocalDevice, busyNow: string | undefined) => {
@@ -1329,10 +1273,7 @@ export function DevicesScreen() {
           onClose={() => {
             setRemoteModal({ open: false, target: null });
           }}
-          onSaved={(answer, savedName) => {
-            const mine = ++askedRef.current;
-            takeData(answer, mine);
-            setRoutesOverlay(null);
+          onSaved={(savedName) => {
             setRefused('');
             setAddErr('');
             say(`${savedName} saved`);
