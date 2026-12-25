@@ -637,3 +637,55 @@ def test_local_storage_cookie_is_readable_but_never_sent_on_http_requests(profil
     for url in localstorage_urls:
         assert client.get_cookies(url) is None
     assert client.get_cookies("https://www.example.com/") == b"sid=cookie"
+
+
+def test_cookie_query_error_closes_sqlite_connection_before_tempdir_cleanup(
+    profile: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(
+        profile / "cookies.sqlite",
+        "CREATE TABLE unrelated (id INTEGER PRIMARY KEY)",
+        "INSERT INTO unrelated VALUES (?)",
+        [(1,)],
+    )
+
+    events: list[str] = []
+    real_connect = sqlite3.connect
+    real_tempdir = ff.tempfile.TemporaryDirectory
+
+    class TrackedConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def cursor(self) -> sqlite3.Cursor:
+            return self._inner.cursor()
+
+        def execute(self, *args: object, **kwargs: object) -> sqlite3.Cursor:
+            return self._inner.execute(*args, **kwargs)
+
+        def close(self) -> None:
+            events.append("conn.close")
+            self._inner.close()
+
+    class TrackedTempDir:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self._td = real_tempdir(*args, **kwargs)
+
+        def __enter__(self) -> str:
+            return self._td.__enter__()
+
+        def __exit__(self, *exc: object) -> None:
+            events.append("tempdir.exit")
+            self._td.__exit__(*exc)
+
+    def fake_connect(*a: object, **kw: object) -> object:
+        conn = real_connect(*a, **kw)
+        if kw.get("uri"):
+            return conn
+        return TrackedConn(conn)
+
+    monkeypatch.setattr(ff.sqlite3, "connect", fake_connect)
+    monkeypatch.setattr(ff.tempfile, "TemporaryDirectory", TrackedTempDir)
+
+    assert ff.get_firefox_cookies({"hosts": ["example.com"]}) is None
+    assert events == ["conn.close", "tempdir.exit"]

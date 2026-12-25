@@ -64,6 +64,8 @@ class Video(Track):
                 "lhe1",  # Layered
             ):
                 return Video.Codec.HEVC
+            if mime in ("vvc1", "vvi1"):
+                return Video.Codec.VVC
             if mime == "vc-1":
                 return Video.Codec.VC1
             if mime in ("vp08", "vp8"):

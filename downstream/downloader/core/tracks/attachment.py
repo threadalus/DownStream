@@ -71,6 +71,11 @@ class Attachment:
             description: Description of the attachment.
             session: Optional requests HTTP session to download the file with.
         """
+        if url is not None:
+            if not isinstance(url, str):
+                raise ValueError("The attachment URL must be a string.")
+            url = url.strip() or None
+
         if path is None and url is None:
             raise ValueError("Either path or url must be provided.")
 
@@ -79,9 +84,6 @@ class Attachment:
         self.file_name: str | None = None
 
         if url:
-            if not isinstance(url, str):
-                raise ValueError("The attachment URL must be a string.")
-
             parsed_url = urlparse(url)
             file_name = os.path.basename(parsed_url.path) or "attachment"
 

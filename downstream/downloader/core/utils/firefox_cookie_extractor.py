@@ -354,42 +354,41 @@ def get_firefox_cookies(service_settings: dict) -> FirefoxCookieJar | None:
             # Copy main DB with its WAL and SHM sidecars to ensure fresh data capture (Finding #5)
             _snapshot_sqlite(profile_path / "cookies.sqlite", temp_db)
 
-            conn = sqlite3.connect(temp_db)
-            cursor = conn.cursor()
-            # Precise matching: exact host or dot-prefixed domain suffix (Finding #2)
-            query = """
-                SELECT host, name, value, path, expiry, isSecure, isHttpOnly
-                FROM moz_cookies
-                WHERE (host = ? OR host LIKE ?)
-            """ + _ordinary_only(conn, "moz_cookies")
+            with closing(sqlite3.connect(temp_db)) as conn:
+                cursor = conn.cursor()
+                # Precise matching: exact host or dot-prefixed domain suffix (Finding #2)
+                query = """
+                    SELECT host, name, value, path, expiry, isSecure, isHttpOnly
+                    FROM moz_cookies
+                    WHERE (host = ? OR host LIKE ?)
+                """ + _ordinary_only(conn, "moz_cookies")
 
-            for host in priority_hosts:
-                cursor.execute(query, (host, f"%.{host}"))
-                rows = cursor.fetchall()
+                for host in priority_hosts:
+                    cursor.execute(query, (host, f"%.{host}"))
+                    rows = cursor.fetchall()
 
-                for h, n, v, p, e, secure, httponly in rows:
-                    if h == host or h.endswith(f".{host}"):
-                        c = Cookie(
-                            version=0,
-                            name=n,
-                            value=v,
-                            port=None,
-                            port_specified=False,
-                            domain=h,
-                            domain_specified=True,
-                            domain_initial_dot=h.startswith("."),
-                            path=p,
-                            path_specified=True,
-                            secure=bool(secure),
-                            expires=e,
-                            discard=False,
-                            comment=None,
-                            comment_url=None,
-                            rest={"HttpOnly": str(bool(httponly))},
-                            rfc2109=False,
-                        )
-                        cookie_jar.set_cookie(c)
-            conn.close()
+                    for h, n, v, p, e, secure, httponly in rows:
+                        if h == host or h.endswith(f".{host}"):
+                            c = Cookie(
+                                version=0,
+                                name=n,
+                                value=v,
+                                port=None,
+                                port_specified=False,
+                                domain=h,
+                                domain_specified=True,
+                                domain_initial_dot=h.startswith("."),
+                                path=p,
+                                path_specified=True,
+                                secure=bool(secure),
+                                expires=e,
+                                discard=False,
+                                comment=None,
+                                comment_url=None,
+                                rest={"HttpOnly": str(bool(httponly))},
+                                rfc2109=False,
+                            )
+                            cookie_jar.set_cookie(c)
 
             if use_local_storage:
                 cookie_jar.local_storage = get_local_storage_data(profile_path, priority_hosts, tmp_dir_path)

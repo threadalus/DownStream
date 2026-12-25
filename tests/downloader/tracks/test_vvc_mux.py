@@ -71,3 +71,9 @@ def test_a_remux_with_the_wrong_codec_id_stops_the_mux(tmp_path: Path, monkeypat
     with pytest.raises(RuntimeError, match="FFmpeg wrote H.266 as V_MS/VFW/FOURCC"):
         tracks_module.remux_vvc(tracks.videos[0].path)
     assert not list((tmp_path / "temp").iterdir())
+
+
+@pytest.mark.parametrize("mime", ["vvc1", "vvc1.1.L83.CQA.O1+3", "vvi1", "VVI1.1.L83"])
+def test_video_codec_from_mime_recognizes_vvc(mime: str) -> None:
+    assert Video.Codec.from_mime(mime) is Video.Codec.VVC
+    assert Video.Codec.from_codecs(f"{mime},mp4a.40.2") is Video.Codec.VVC

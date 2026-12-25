@@ -346,3 +346,78 @@ def test_api_vault_add_keys_rounds_batch_shrink_down_to_hundreds(monkeypatch: py
     assert vault.add_keys("SVC", keys) == 102
     assert calls == [102, 100, 2]
     assert vault.batch_size == 100
+
+
+def test_sqlite_normalizes_hyphenated_string_kids_consistently(tmp_path: Path) -> None:
+    from uuid import UUID
+
+    kid_uuid = UUID("11111111-2222-3333-4444-555555555555")
+    kid_dashed = str(kid_uuid)
+    vault = SQLite("local", tmp_path / "vault.db")
+
+    assert vault.add_key("SVC", kid_dashed, KEY) is True
+    assert vault.get_key(kid_uuid, "SVC") == KEY
+    assert vault.get_key(kid_uuid.hex, "SVC") == KEY
+    assert vault.get_key(kid_dashed, "SVC") == KEY
+
+    vault.flag_bad_key("SVC", kid_dashed, KEY, "poisoned")
+    assert vault.is_bad_key(kid_uuid, KEY) is True
+    assert vault.is_bad_key(kid_dashed, KEY) is True
+    assert vault.get_key(kid_uuid, "SVC") is None
+
+    vault.unflag_bad_key(kid_dashed, KEY)
+    assert vault.is_bad_key(kid_uuid, KEY) is False
+
+
+def test_sqlite_add_keys_validates_and_returns_early_before_creating_tables(tmp_path: Path) -> None:
+    vault = SQLite("local", tmp_path / "vault.db")
+
+    with pytest.raises(ValueError, match="not a dictionary"):
+        vault.add_keys("NEW_SVC", ["not-a-dict"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Expecting dict"):
+        vault.add_keys("NEW_SVC", {123: KEY})  # type: ignore[dict-item]
+    assert vault.add_keys("NEW_SVC", {}) == 0
+    assert list(vault.get_services()) == []
+    assert vault.has_table("bad_keys") is False
+
+    vault.flag_bad_key("NEW_SVC", KID, KEY, "poisoned")
+    assert vault.add_keys("NEW_SVC", {KID: KEY}) == 0
+    assert list(vault.get_services()) == []
+
+
+def test_mysql_permissions_respect_database_and_quoted_dotted_identifiers() -> None:
+    vault, cursor = _make_mysql(
+        [
+            "GRANT SELECT, INSERT, CREATE ON `otherdb`.* TO `user`@`%`",
+            "GRANT SELECT, INSERT ON `vault.db`.`svc.name` TO `user`@`%`",
+            "GRANT SELECT ON `esc``db`.`esc``tbl` TO `user`@`%`",
+        ]
+    )
+    vault.database = "vaultdb"
+
+    assert vault.has_permission("SELECT", database="vault.db", table="svc.name")
+    assert vault.has_permission("INSERT", database="vault.db", table="svc.name")
+    assert not vault.has_permission("INSERT", database="vault.db", table="svc")
+    assert vault.has_permission("SELECT", database="esc`db", table="esc`tbl")
+    assert not vault.has_permission("SELECT", database=vault.database)
+
+    with pytest.raises(PermissionError, match="no INSERT permission"):
+        vault.add_key("SVC", KID, KEY)
+    with pytest.raises(PermissionError, match="no INSERT permission"):
+        vault.add_keys("SVC", {KID: KEY})
+    with pytest.raises(PermissionError, match="no CREATE permission"):
+        vault.create_table("SVC")
+    assert all("CREATE TABLE" not in sql for sql, _ in cursor.executed)
+
+
+def test_mysql_add_keys_validates_and_returns_early_before_creating_tables() -> None:
+    vault, cursor = _make_mysql(["GRANT ALL PRIVILEGES ON `vaultdb`.* TO `user`@`%`"])
+    vault.database = "vaultdb"
+    cursor.executed.clear()
+
+    with pytest.raises(ValueError, match="not a dictionary"):
+        vault.add_keys("NEW_SVC", ["not-a-dict"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Expecting dict"):
+        vault.add_keys("NEW_SVC", {123: KEY})  # type: ignore[dict-item]
+    assert vault.add_keys("NEW_SVC", {}) == 0
+    assert all("CREATE TABLE" not in sql for sql, _ in cursor.executed)

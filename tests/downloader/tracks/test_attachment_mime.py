@@ -46,3 +46,14 @@ def test_a_url_attachment_keeps_a_given_type_that_is_not_the_suffix_type() -> No
     attachment = Attachment(url="https://cdn.example/thumb.jpg", mime_type="image/x-example")
     attachment.download()
     assert attachment.mime_type == "image/x-example"
+
+
+@pytest.mark.parametrize("bad_url", ["", "   "])
+def test_empty_url_without_path_raises_value_error(bad_url: str) -> None:
+    with pytest.raises(ValueError, match="Either path or url must be provided"):
+        Attachment(url=bad_url)
+
+
+def test_non_string_falsy_url_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="must be a string"):
+        Attachment(url=0)  # type: ignore[arg-type]

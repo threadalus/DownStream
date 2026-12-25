@@ -13,6 +13,10 @@ from downstream.downloader.core.vault import Vault, escape_identifier, is_null_k
 UNFLAGGED = "NOT EXISTS (SELECT 1 FROM `bad_keys` b WHERE b.`kid` = t.`kid` AND b.`key_` = t.`key_`)"
 
 
+def _normalize_kid(kid: UUID | str) -> str:
+    return kid.hex if isinstance(kid, UUID) else kid.replace("-", "")
+
+
 class SQLite(Vault):
     """Key Vault using a locally-accessed sqlite DB file."""
 
@@ -28,8 +32,7 @@ class SQLite(Vault):
         self.conn_factory = ConnectionFactory(self.path)
 
     def get_key(self, kid: UUID | str, service: str) -> str | None:
-        if isinstance(kid, UUID):
-            kid = kid.hex
+        kid = _normalize_kid(kid)
 
         table = self.resolve_table(service)
         if not table:
@@ -84,13 +87,14 @@ class SQLite(Vault):
             quoted = escape_identifier(service)
         else:
             quoted = quote_identifier(service)
-            self.create_table(service)
 
-        if isinstance(kid, UUID):
-            kid = kid.hex
+        kid = _normalize_kid(kid)
 
-        if self.is_bad_key(kid.replace("-", ""), key):
+        if self.is_bad_key(kid, key):
             return False
+
+        if not existing:
+            self.create_table(service)
 
         conn = self.conn_factory.get()
         cursor = conn.cursor()
@@ -113,6 +117,10 @@ class SQLite(Vault):
         return True
 
     def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:
+        if not isinstance(kid_keys, dict):
+            raise ValueError(f"The kid_keys provided is not a dictionary, {kid_keys!r}")
+        if not all(isinstance(kid, (str, UUID)) and isinstance(key_, str) for kid, key_ in kid_keys.items()):
+            raise ValueError("Expecting dict with Key of str/UUID and value of str.")
         for key in kid_keys.values():
             if is_null_key(key):
                 raise ValueError("You cannot add a NULL Content Key to a Vault.")
@@ -123,33 +131,33 @@ class SQLite(Vault):
             quoted = escape_identifier(service)
         else:
             quoted = quote_identifier(service)
-            self.create_table(service)
-
-        if not isinstance(kid_keys, dict):
-            raise ValueError(f"The kid_keys provided is not a dictionary, {kid_keys!r}")
-        if not all(isinstance(kid, (str, UUID)) and isinstance(key_, str) for kid, key_ in kid_keys.items()):
-            raise ValueError("Expecting dict with Key of str/UUID and value of str.")
-
-        if any(isinstance(kid, UUID) for kid, key_ in kid_keys.items()):
-            kid_keys = {kid.hex if isinstance(kid, UUID) else kid: key_ for kid, key_ in kid_keys.items()}
-
-        self.create_bad_keys_table()
-        bad = set(self.conn_factory.get().execute("SELECT lower(`kid`), lower(`key_`) FROM `bad_keys`").fetchall())
-        kid_keys = {
-            kid: key_ for kid, key_ in kid_keys.items() if (str(kid).replace("-", "").lower(), key_.lower()) not in bad
-        }
 
         if not kid_keys:
             return 0
 
+        normalized_keys: dict[str, str] = {_normalize_kid(kid): key_ for kid, key_ in kid_keys.items()}
+
+        has_bad_keys = self.has_table("bad_keys")
+        if has_bad_keys:
+            bad = set(self.conn_factory.get().execute("SELECT lower(`kid`), lower(`key_`) FROM `bad_keys`").fetchall())
+            normalized_keys = {
+                kid: key_ for kid, key_ in normalized_keys.items() if (kid.lower(), key_.lower()) not in bad
+            }
+            if not normalized_keys:
+                return 0
+
+        if not existing:
+            self.create_table(service)
+
         conn = self.conn_factory.get()
         cursor = conn.cursor()
+        flagged = f" AND {UNFLAGGED}" if has_bad_keys else ""
 
         try:
             # Query existing KIDs in batches to avoid SQLite variable limit
             # Try larger batch first (newer SQLite supports 32766), fall back to 500 if needed
             existing_kids: set[str] = set()
-            kid_list = list(kid_keys.keys())
+            kid_list = list(normalized_keys.keys())
             batch_size = 32000
 
             i = 0
@@ -157,7 +165,7 @@ class SQLite(Vault):
                 batch = kid_list[i : i + batch_size]
                 placeholders = ",".join(["?"] * len(batch))
                 try:
-                    cursor.execute(f"SELECT kid FROM {quoted} t WHERE kid IN ({placeholders}) AND {UNFLAGGED}", batch)
+                    cursor.execute(f"SELECT kid FROM {quoted} t WHERE kid IN ({placeholders}){flagged}", batch)
                     existing_kids.update(row[0].lower() for row in cursor.fetchall())
                     i += batch_size
                 except sqlite3.OperationalError as e:
@@ -167,9 +175,9 @@ class SQLite(Vault):
                     raise
 
             new_keys = {
-                (str(kid).lower(), key.lower()): (kid, key)
-                for kid, key in kid_keys.items()
-                if str(kid).lower() not in existing_kids
+                (kid.lower(), key.lower()): (kid, key)
+                for kid, key in normalized_keys.items()
+                if kid.lower() not in existing_kids
             }
             if not new_keys:
                 return 0
@@ -196,8 +204,7 @@ class SQLite(Vault):
             cursor.close()
 
     def is_bad_key(self, kid: UUID | str, key: str) -> bool:
-        if isinstance(kid, UUID):
-            kid = kid.hex
+        kid = _normalize_kid(kid)
         if not self.has_table("bad_keys"):
             return False
         cursor = self.conn_factory.get().cursor()
@@ -208,8 +215,7 @@ class SQLite(Vault):
             cursor.close()
 
     def flag_bad_key(self, service: str, kid: UUID | str, key: str, source: str) -> None:
-        if isinstance(kid, UUID):
-            kid = kid.hex
+        kid = _normalize_kid(kid)
         self.create_bad_keys_table()
         conn = self.conn_factory.get()
         cursor = conn.cursor()
@@ -228,8 +234,7 @@ class SQLite(Vault):
             cursor.close()
 
     def unflag_bad_key(self, kid: UUID | str, key: str) -> None:
-        if isinstance(kid, UUID):
-            kid = kid.hex
+        kid = _normalize_kid(kid)
         self.create_bad_keys_table()
         conn = self.conn_factory.get()
         cursor = conn.cursor()
