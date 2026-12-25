@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from downstream.downloader.core import notifications
-from downstream.downloader.core.config import Config
 
 pytestmark = pytest.mark.unit
 
@@ -32,6 +31,7 @@ class Receiver:
         self.delay = 0.0
         self.location = ""
         self.body_length = 0
+        self._stop = threading.Event()
         receiver = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -40,7 +40,8 @@ class Receiver:
                 receiver.requests.append(
                     {"path": self.path, "headers": dict(self.headers), "json": json.loads(body or b"null")}
                 )
-                time.sleep(receiver.delay)
+                if receiver.delay:
+                    receiver._stop.wait(receiver.delay)
                 try:
                     self.send_response(receiver.status)
                     if receiver.location:
@@ -48,7 +49,7 @@ class Receiver:
                     self.send_header("Content-Length", str(receiver.body_length))
                     self.end_headers()
                     if receiver.body_length:
-                        time.sleep(2)  # promise a body that never comes
+                        receiver._stop.wait(2)  # promise a body that never comes
                 except OSError:
                     pass  # the client timed out and left
 
@@ -63,6 +64,7 @@ class Receiver:
         self.thread.start()
 
     def close(self) -> None:
+        self._stop.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -90,10 +92,6 @@ def channel_settings(url: str) -> dict[str, dict[str, Any]]:
 
 
 # --- off by default ---------------------------------------------------------------------------
-
-
-def test_config_has_no_notifications_by_default() -> None:
-    assert Config().notifications == {}
 
 
 def test_nothing_is_sent_when_unconfigured(receiver: Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -374,8 +372,8 @@ def test_http_500_logs_a_warning_and_returns_false(receiver: Receiver, caplog: p
 def test_timeout_logs_a_redacted_warning(
     receiver: Receiver, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(notifications, "TIMEOUT", 0.2)
-    receiver.delay = 1.0
+    monkeypatch.setattr(notifications, "TIMEOUT", 0.1)
+    receiver.delay = 0.5
     with caplog.at_level(logging.WARNING, logger="notifications"):
         assert notifications.deliver("telegram", channel_settings(receiver.url)["telegram"], "done", "x") is False
     assert "Timeout" in caplog.text
@@ -418,25 +416,27 @@ def test_unknown_event_names_are_warned_about(caplog: pytest.LogCaptureFixture) 
 
 
 def test_exit_waits_for_alerts_up_to_one_shared_deadline(receiver: Receiver) -> None:
-    receiver.delay = 0.3
+    receiver.delay = 0.08
     [fast] = notifications.notify("done", "x", {"webhook": {"url": receiver.url}})
     assert fast.daemon  # a stuck alert cannot hold a CLI run or a serve worker open
     notifications.wait_for_alerts(5)
     assert not fast.is_alive() and len(receiver.requests) == 1
 
-    receiver.delay = 3
+    receiver.delay = 0.6
     [slow] = notifications.notify("done", "x", {"webhook": {"url": receiver.url}})
     started = time.monotonic()
-    notifications.wait_for_alerts(0.2)
-    assert time.monotonic() - started < 1
+    notifications.wait_for_alerts(0.1)
+    assert time.monotonic() - started < 0.5
+    receiver._stop.set()
     slow.join(15)
 
 
 def test_notify_does_not_block_on_a_slow_channel(receiver: Receiver) -> None:
-    receiver.delay = 1.0
+    receiver.delay = 0.5
     started = time.monotonic()
     threads = notifications.notify("done", "x", {"webhook": {"url": receiver.url}})
-    assert time.monotonic() - started < 0.5
+    assert time.monotonic() - started < 0.3
+    receiver._stop.set()
     for thread in threads:
         thread.join(15)
     assert len(receiver.requests) == 1

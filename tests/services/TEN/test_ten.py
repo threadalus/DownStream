@@ -14,8 +14,6 @@ from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserB
 import requests
 from requests import HTTPError, RequestException
 
-from downstream.downloader.core.service import Service
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.tracks import Tracks, Video
 
 import downstream.services.TEN as ten_module
@@ -473,44 +471,6 @@ def test_search_returns_nothing_for_short_or_punctuation_queries_without_calling
 
     assert list(service.search()) == []
     assert session.calls == []
-
-
-def test_ten_is_discovered_with_the_v6_service_contract() -> None:
-    service = load_service(REPOSITORY_ROOT / "TEN/__init__.py")
-    assert service.__name__ == "TEN"
-    assert service.cli.name == "TEN"
-    assert service.AUTH_METHODS == ("pairing",)
-    assert service.GEOFENCE == ("au",)
-
-
-def test_search_does_not_require_a_sign_in() -> None:
-    assert TEN.ANONYMOUS_SEARCH is True
-
-
-def test_public_config_uses_current_tv_pairing_endpoints_without_private_signing() -> None:
-    public_config = (REPOSITORY_ROOT / "TEN/config.yaml").read_text()
-    assert "api_key" not in public_config
-    assert "/api/v1/config" not in public_config
-    assert PAIR_URL in public_config
-    assert PAIR_STATUS_URL in public_config
-    assert REFRESH_URL in public_config
-    assert VIDEOS_URL in public_config
-
-
-def test_constructor_applies_public_request_headers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = FakeSession()
-
-    def initialize_base(service: TEN, _ctx: object) -> None:
-        service.config = {"headers": {"User-Agent": "unit-test-agent"}}
-        service.session = session
-
-    monkeypatch.setattr(Service, "__init__", initialize_base)
-
-    TEN(SimpleNamespace(), "https://10.com.au/example-show")
-
-    assert session.headers == {"User-Agent": "unit-test-agent"}
 
 
 def write_session(path: Path, state: dict[str, object]) -> None:

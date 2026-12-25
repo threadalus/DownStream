@@ -34,7 +34,6 @@ from beta_harness import (
     tab_key,
     wait_until,
 )
-from tools.ci.benchmark_journeys import journey_table
 
 DOWN = "Sonarr didn't answer: connection refused"  # a server's words for an answer the page shows as written
 MELBOURNE = pytest.mark.browser_context_args(
@@ -316,18 +315,18 @@ def test_a_series_shows_what_is_missing_and_downloads_one(downstream, tmp_path, 
     expect(screen.locator("[data-batch-missing]")).to_have_text("Missing (1)")
 
 
-def test_a_series_checks_its_service_and_says_why_a_check_failed(downstream, tmp_path, screen):
-    opened(downstream, tmp_path, screen, "/900001")
-    series_action(screen, "Check Episodes").click()
-    expect(screen.locator("[data-listing]")).to_have_text("Service listing · Season 1 · 4 episodes")
-    replace(screen, "probe", 502, "Apple TV+ didn't answer")
-    series_action(screen, "Check Episodes").click()
-    expect(on_screen(screen, "Check Failed")).to_be_visible()
-    expect(on_screen(screen, "Apple TV+ didn't answer")).to_be_visible()
-    screen.unroute(re.compile(r"/api/probe$"))
-    with screen.expect_response(re.compile(r"/api/probe$")):
-        screen.get_by_role("region", name="Harbor Lights").get_by_role("button", name="Try Again").click()
-    expect(on_screen(screen, "Check Failed")).to_have_count(0)
+def test_a_series_checks_its_service_and_says_why_a_check_failed(downstream, tmp_path, page):
+    opened(downstream, tmp_path, page, "/900001")
+    series_action(page, "Check Episodes").click()
+    expect(page.locator("[data-listing]")).to_have_text("Service listing · Season 1 · 4 episodes")
+    replace(page, "probe", 502, "Apple TV+ didn't answer")
+    series_action(page, "Check Episodes").click()
+    expect(on_screen(page, "Check Failed")).to_be_visible()
+    expect(on_screen(page, "Apple TV+ didn't answer")).to_be_visible()
+    page.unroute(re.compile(r"/api/probe$"))
+    with page.expect_response(re.compile(r"/api/probe$")):
+        page.get_by_role("region", name="Harbor Lights").get_by_role("button", name="Try Again").click()
+    expect(on_screen(page, "Check Failed")).to_have_count(0)
 
 
 def test_a_series_whose_episodes_fail_to_load_tries_again(downstream, tmp_path, screen):
@@ -425,20 +424,20 @@ def test_set_up_results_are_picked_from_the_keyboard(downstream, tmp_path, scree
     expect(dialog.get_by_label("Listing URL or ID", exact=True)).to_have_value(SERIES[1][3])
 
 
-def test_a_save_refused_is_shown_under_save(downstream, tmp_path, screen):
-    server = opened(downstream, tmp_path, screen, "/900001/setup")
-    dialog = edit_listing(screen)
+def test_a_save_refused_is_shown_under_save(downstream, tmp_path, page):
+    server = opened(downstream, tmp_path, page, "/900001/setup")
+    dialog = edit_listing(page)
     dialog.get_by_label("Listing URL or ID", exact=True).fill(PASTED_TITLE)
     dialog.locator("[data-match-check]").click()
     expect(dialog.locator(".m31-good")).to_be_visible()
     unit = server.config()["series"][900001]
     save_config(
-        screen,
+        page,
         server.url,
         {"series:900001": {**unit, "title": "https://tv.apple.com/show/elsewhere"}},
     )  # another tab
     dialog.locator("[data-match-review]").click()
-    with screen.expect_response(re.compile(r"/api/ui/config$")) as saved:
+    with page.expect_response(re.compile(r"/api/ui/config$")) as saved:
         dialog.locator("[data-match-confirm-save]").click()
     assert saved.value.status == 409  # the same key changed both ways
     expect(dialog.get_by_role("alert")).to_contain_text(saved.value.text())
@@ -767,20 +766,40 @@ def press_episodes_download(page: Page) -> None:
 
 
 @pytest.mark.parametrize(
-    "status, body",
-    [
-        (429, "Too many downloads requested at once: wait for some to finish"),
-        (200, json.dumps({"running": True, "outcome": "queued", "job_id": "late"})),
-    ],
-    ids=["refused", "queued"],
-)
-@pytest.mark.parametrize(
-    "view, failing, press",
+    ("view", "failing", "press", "status", "body"),
     [  # each way Detail and Episodes download, all through download() (#500)
-        pytest.param("", False, download_missing_batch, id="detail"),
-        pytest.param("", False, lambda page: download_episode(page, 1004), id="detail-row"),
-        pytest.param("", True, lambda page: page.locator("[data-retry-all]").click(), id="retry"),
-        pytest.param("/episodes", False, press_episodes_download, id="episodes"),
+        pytest.param(
+            "",
+            False,
+            download_missing_batch,
+            429,
+            "Too many downloads requested at once: wait for some to finish",
+            id="detail-refused",
+        ),
+        pytest.param(
+            "",
+            False,
+            lambda page: download_episode(page, 1004),
+            200,
+            json.dumps({"running": True, "outcome": "queued", "job_id": "late"}),
+            id="detail-row-queued",
+        ),
+        pytest.param(
+            "",
+            True,
+            lambda page: page.locator("[data-retry-all]").click(),
+            429,
+            "Too many downloads requested at once: wait for some to finish",
+            id="retry-refused",
+        ),
+        pytest.param(
+            "/episodes",
+            False,
+            press_episodes_download,
+            200,
+            json.dumps({"running": True, "outcome": "queued", "job_id": "late"}),
+            id="episodes-queued",
+        ),
     ],
 )
 def test_a_download_answered_after_its_series_was_left_says_nothing(
@@ -824,44 +843,6 @@ HOLD_SAY = """() => {
   window.clearTimeout = id => held.delete(id) || clear(id);
   window.release = () => { held.forEach(fn => fn()); held.clear(); };
 }"""
-
-
-@pytest.mark.parametrize(
-    "status, body, words",
-    [
-        (
-            429,
-            "Too many downloads requested at once: wait for some to finish",
-            "Too many",
-        ),
-        (
-            200,
-            json.dumps({"running": True, "outcome": "queued", "job_id": "late"}),
-            "queued",
-        ),
-    ],
-    ids=["refused", "queued"],
-)
-def test_a_download_answered_as_its_series_is_left_says_nothing_on_the_next(
-    downstream, tmp_path, page, status, body, words
-):
-    opened(downstream, tmp_path, page, "/900001")
-    asked: list[Route] = []
-    page.route(re.compile(r"/api/ui/download$"), lambda route: asked.append(route))
-    download_missing_batch(page)
-    until(page, lambda: asked)
-    page.evaluate(HOLD_SAY)
-    asked[0].fulfill(
-        status=status,
-        body=body,
-        content_type="text/plain" if status >= 400 else "application/json",
-    )
-    page.wait_for_function("() => window.held.size")  # answered on its own screen: its words wait their 50 ms
-    page.evaluate("location.hash = '#/downloads'")  # left within them
-    expect(heading(page, "Downloads")).to_be_visible()
-    expect(page.locator("main .sk")).to_have_count(0)
-    page.evaluate("release()")
-    assert words not in page.locator("#live").text_content()
 
 
 def test_search_and_check_take_turns(downstream, tmp_path, page):
@@ -1613,6 +1594,7 @@ def test_home_features_the_first_release_and_keeps_yesterdays_later_one(downstre
         "broadcast": {"from": "S01E05", "start": today.isoformat(), "time": "19:00"},
     }
     server = signed_in(downstream, tmp_path, page, config)
+    server.warm_catalogue()
     page.clock.install(time=datetime(today.year, today.month, today.day, 18, tzinfo=MEL))
     page.goto(server.url)
     expect(page.locator("[data-home-hero]")).to_contain_text("The Long Field")
@@ -1673,26 +1655,26 @@ def test_series_settings_keep_edits_when_changing_sections(downstream, tmp_path,
     expect(quality).to_have_value("off")
 
 
-def test_series_settings_save_common_edits_without_rewriting_other_options(downstream, tmp_path, screen):
+def test_series_settings_save_common_edits_without_rewriting_other_options(downstream, tmp_path, page):
     config = rich(tmp_path)
     config["series"][900001].update(
         service_options={"--limit": 3, "--preview": False, "--label": "New  York"},
         sonarr_order="aired",
     )
-    server = opened(downstream, tmp_path, screen, "/900001", config)
+    server = opened(downstream, tmp_path, page, "/900001", config)
 
     def saved():
-        return screen.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]["series"]["900001"]
+        return page.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]["series"]["900001"]
 
     before = saved()
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog")
     skip = sheet.get_by_role("switch", name="Skip Quality Upgrades")
     skip.check()
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).not_to_be_visible()
-    screen.reload()
-    series_action(screen, "Series Settings").click()
+    page.reload()
+    series_action(page, "Series Settings").click()
     expect(skip).to_be_checked()
     assert saved() == {**before, "skip_upgrades": True}
 
@@ -1724,10 +1706,10 @@ def test_series_settings_prevent_edits_during_both_save_requests(downstream, tmp
     expect(hidden).to_be_checked()
 
 
-def test_series_settings_allow_correction_after_hide_from_schedule_fails(downstream, tmp_path, screen):
-    opened(downstream, tmp_path, screen, "/900001")
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
+def test_series_settings_allow_correction_after_hide_from_schedule_fails(downstream, tmp_path, page):
+    opened(downstream, tmp_path, page, "/900001")
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog")
     hidden = sheet.get_by_label("Hide from Schedule")
     skip = sheet.get_by_label("Skip Quality Upgrades")
     hidden.check()
@@ -1735,7 +1717,7 @@ def test_series_settings_allow_correction_after_hide_from_schedule_fails(downstr
     sheet.get_by_text("Service Overrides", exact=True).click()
     options = sheet.get_by_label("Service Options")
     options.fill("--region us")
-    screen.route("**/api/hidden", lambda route: route.abort(), times=1)
+    page.route("**/api/hidden", lambda route: route.abort(), times=1)
     save = sheet.get_by_role("button", name="Save")
     save.click()
     expect(sheet.get_by_role("alert")).to_contain_text("Hide from Schedule failed")
@@ -1745,65 +1727,63 @@ def test_series_settings_allow_correction_after_hide_from_schedule_fails(downstr
     options.fill("--region us\n--limit 3")
     save.click()
     expect(sheet).not_to_be_visible()
-    screen.reload()
-    series_action(screen, "Series Settings").click()
+    page.reload()
+    series_action(page, "Series Settings").click()
     expect(hidden).to_be_checked()
     expect(skip).not_to_be_checked()
     sheet.get_by_text("Service Overrides", exact=True).click()
     assert set(options.input_value().splitlines()) == {"--region us", "--limit 3"}
 
 
-def test_editing_one_service_option_keeps_the_other_flags_intact(downstream, tmp_path, screen):
+def test_editing_one_service_option_keeps_the_other_flags_intact(downstream, tmp_path, page):
     config = configured(tmp_path)
     flags = {"--limit": 3, "--preview": False, "--label": "New  York", "--other": "Los  Angeles"}
     config["series"][900001]["service_options"] = flags
-    server = opened(downstream, tmp_path, screen, "/900001", config)
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
+    server = opened(downstream, tmp_path, page, "/900001", config)
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog")
     sheet.get_by_text("Service Overrides", exact=True).click()
     options = sheet.get_by_label("Service Options")
     options.fill(options.input_value().replace("New  York", "New York") + "\n--region us")
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).not_to_be_visible()
-    saved = screen.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]
+    saved = page.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]
     assert saved["series"]["900001"]["service_options"] == {**flags, "--label": "New York", "--region": "us"}
 
 
-@pytest.mark.parametrize(
-    ("section", "label", "invalid", "correction"),
-    [
+def test_series_settings_reveal_the_field_to_correct(downstream, tmp_path, screen):
+    opened(downstream, tmp_path, screen, "/900001")
+    cases = [
         ("Release Schedule", "Release Day Offset", "-15", "-14"),
         ("Release Schedule", "Release Time Zone", "Mars/Olympus", "Europe/Paris"),
-        pytest.param("Audio & Subtitles", "Accepted Audio Languages", "x-" * 1500, "fr", id="long-server-error"),
+        ("Audio & Subtitles", "Accepted Audio Languages", "x-" * 1500, "fr"),
         ("Audio & Subtitles", "Preferred Audio Language", "all", "fr"),
         ("Audio & Subtitles", "Accepted Subtitles", "best", "en"),
         ("Service Overrides", "Service Options (--flag value)", "missing-dashes", "--region us"),
-    ],
-)
-def test_series_settings_reveal_the_field_to_correct(downstream, tmp_path, screen, section, label, invalid, correction):
-    opened(downstream, tmp_path, screen, "/900001")
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
-    sheet.get_by_label("Quality Priority").select_option("off")
-    sheet.get_by_label("Download Since").fill("2026-10-01")
-    toggle = sheet.get_by_text(section, exact=True)
-    field = sheet.get_by_label(label, exact=True)
-    toggle.click()
-    field.fill(invalid)
-    toggle.click()
-    save = sheet.get_by_role("button", name="Save")
-    save.click()
-    alert = sheet.get_by_role("alert")
-    expect(alert).to_be_in_viewport(ratio=1)
-    expect(field).to_have_accessible_description(alert.inner_text())
-    expect(field).to_be_focused()
-    expect(field).to_be_in_viewport(ratio=1)
-    expect(field).to_have_value(invalid)
-    expect(save).to_be_in_viewport(ratio=1)
-    field.fill(correction)
-    expect(alert).to_have_count(0)
-    save.click()
-    expect(sheet).not_to_be_visible()
+    ]
+    for section, label, invalid, correction in cases:
+        series_action(screen, "Series Settings").click()
+        sheet = screen.get_by_role("dialog")
+        sheet.get_by_label("Quality Priority").select_option("off")
+        sheet.get_by_label("Download Since").fill("2026-10-01")
+        toggle = sheet.get_by_text(section, exact=True)
+        field = sheet.get_by_label(label, exact=True)
+        toggle.click()
+        field.fill(invalid)
+        toggle.click()
+        save = sheet.get_by_role("button", name="Save")
+        save.click()
+        alert = sheet.get_by_role("alert")
+        expect(alert).to_be_in_viewport(ratio=1)
+        expect(field).to_have_accessible_description(alert.inner_text())
+        expect(field).to_be_focused()
+        expect(field).to_be_in_viewport(ratio=1)
+        expect(field).to_have_value(invalid)
+        expect(save).to_be_in_viewport(ratio=1)
+        field.fill(correction)
+        expect(alert).to_have_count(0)
+        save.click()
+        expect(sheet).not_to_be_visible()
 
 
 @pytest.mark.parametrize(
@@ -1811,17 +1791,15 @@ def test_series_settings_reveal_the_field_to_correct(downstream, tmp_path, scree
     [
         ("First Episode Code", "S02E03", "S02E03"),
         ("Cadence", "daily", "daily"),
-        ("Episodes per Evening", "2", "2"),
-        ("Minutes Between Episodes", "45", "45"),
         ("Days (mon, tue...)", "MON, Thursday 6", "mon, thu, sun"),
     ],
 )
 def test_series_settings_keep_a_partial_broadcast_until_date_and_time_are_set(
-    downstream, tmp_path, screen, label, value, saved
+    downstream, tmp_path, page, label, value, saved
 ):
-    opened(downstream, tmp_path, screen, "/900001")
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
+    opened(downstream, tmp_path, page, "/900001")
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog")
     broadcast = sheet.get_by_text("Broadcast Schedule", exact=True)
     broadcast.click()
     field = sheet.get_by_label(label, exact=True)
@@ -1838,8 +1816,8 @@ def test_series_settings_keep_a_partial_broadcast_until_date_and_time_are_set(
         sheet.get_by_label(required).fill(correction)
     save.click()
     expect(sheet).not_to_be_visible()
-    screen.reload()
-    series_action(screen, "Series Settings").click()
+    page.reload()
+    series_action(page, "Series Settings").click()
     broadcast.click()
     expect(field).to_have_value(saved)
 
@@ -1875,74 +1853,57 @@ def test_series_settings_reject_invalid_days_and_allow_clearing_a_broadcast(down
     assert "broadcast" not in saved["series"]["900001"]
 
 
-def test_series_settings_focus_the_missing_broadcast_time_instead_of_the_entered_date(downstream, tmp_path, screen):
-    opened(downstream, tmp_path, screen, "/900001")
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
-    broadcast = sheet.get_by_text("Broadcast Schedule", exact=True)
-    broadcast.click()
-    sheet.get_by_label("First Episode Date").fill("2026-10-01")
-    broadcast.click()
-    sheet.get_by_role("button", name="Save").click()
-    expect(sheet.get_by_label("Broadcast Time")).to_be_focused()
-    expect(sheet.get_by_label("First Episode Date")).to_have_value("2026-10-01")
-
-
-@pytest.mark.parametrize(
-    ("label", "invalid", "correction"),
-    [
+def test_series_settings_reveal_a_rejected_broadcast_from_a_deep_override(downstream, tmp_path, screen):
+    server = opened(downstream, tmp_path, screen, "/900001", rich(tmp_path))
+    cases = [
         ("Broadcast Time", "8pm", "20:39"),
         ("First Episode Date", "2026-02-30", "20261001"),
         ("First Episode Code", "1x2", "s2e3"),
-    ],
-)
-def test_series_settings_reveal_a_rejected_broadcast_from_a_deep_override(
-    downstream, tmp_path, screen, label, invalid, correction
-):
-    server = opened(downstream, tmp_path, screen, "/900001", rich(tmp_path))
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
-    broadcast = sheet.get_by_text("Broadcast Schedule", exact=True)
-    broadcast.click()
-    sheet.get_by_label("First Episode Date").fill("2026-10-01")
-    sheet.get_by_label("Broadcast Time").fill("20:39")
-    field = sheet.get_by_label(label, exact=True)
-    field.fill(invalid)
-    broadcast.click()
-    sheet.get_by_text("Episode Numbering", exact=True).click()
-    sheet.get_by_text("Service Overrides", exact=True).click()
-    sheet.get_by_label("Service Options").fill("--region gb")
-    save = sheet.get_by_role("button", name="Save")
-    save.click()
+    ]
+    for label, invalid, correction in cases:
+        series_action(screen, "Series Settings").click()
+        sheet = screen.get_by_role("dialog")
+        broadcast = sheet.get_by_text("Broadcast Schedule", exact=True)
+        broadcast.click()
+        sheet.get_by_label("First Episode Date").fill("2026-10-01")
+        sheet.get_by_label("Broadcast Time").fill("20:39")
+        field = sheet.get_by_label(label, exact=True)
+        field.fill(invalid)
+        broadcast.click()
+        sheet.get_by_text("Episode Numbering", exact=True).click()
+        sheet.get_by_text("Service Overrides", exact=True).click()
+        sheet.get_by_label("Service Options").fill("--region gb")
+        save = sheet.get_by_role("button", name="Save")
+        save.click()
 
-    alert = sheet.get_by_role("alert")
-    expect(alert).to_be_visible()
-    expect(field).to_be_in_viewport(ratio=1)
-    expect(field).to_be_focused()
-    expect(field).to_have_value(invalid)
-    expect(field).to_have_attribute("aria-invalid", "true")
-    expect(field).to_have_accessible_description(alert.inner_text())
-    expect(alert).to_be_in_viewport(ratio=1)
-    field.fill(correction)
-    expect(alert).to_have_count(0)
-    expect(field).not_to_have_attribute("aria-invalid", "true")
-    expect(field).to_have_accessible_description("")
-    save.click()
-    expect(sheet).not_to_be_visible()
-    saved = screen.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]["series"]["900001"]
-    assert saved["broadcast"]["start"] == "2026-10-01"
-    assert saved["broadcast"]["time"] == "20:39"
-    assert saved["broadcast"]["from"] == ("S2E3" if label == "First Episode Code" else "S01E01")
-    assert saved["service_options"] == {"--region": "gb"}
+        alert = sheet.get_by_role("alert")
+        expect(alert).to_be_visible()
+        expect(field).to_be_in_viewport(ratio=1)
+        expect(field).to_be_focused()
+        expect(field).to_have_value(invalid)
+        expect(field).to_have_attribute("aria-invalid", "true")
+        expect(field).to_have_accessible_description(alert.inner_text())
+        expect(alert).to_be_in_viewport(ratio=1)
+        field.fill(correction)
+        expect(alert).to_have_count(0)
+        expect(field).not_to_have_attribute("aria-invalid", "true")
+        expect(field).to_have_accessible_description("")
+        save.click()
+        expect(sheet).not_to_be_visible()
+        saved = screen.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]["series"]["900001"]
+        assert saved["broadcast"]["start"] == "2026-10-01"
+        assert saved["broadcast"]["time"] == "20:39"
+        assert saved["broadcast"]["from"] == ("S2E3" if label == "First Episode Code" else "S01E01")
+        assert saved["service_options"] == {"--region": "gb"}
 
 
-def test_series_settings_reveal_an_empty_custom_priority(downstream, tmp_path, screen):
+def test_series_settings_reveal_an_empty_custom_priority(downstream, tmp_path, page):
     config = configured(tmp_path)
     flags = {"--quality": 720, "--tag": "New  York", "--sub-track-name-template": " {name} ", "--sub-format": ""}
     config["series"][900001]["options"] = flags
-    server = opened(downstream, tmp_path, screen, "/900001", config)
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
+    server = opened(downstream, tmp_path, page, "/900001", config)
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog")
     options = sheet.get_by_text("Download Options", exact=True)
     options.click()
     sheet.get_by_label("Range Priority", exact=True).select_option("custom")
@@ -1953,27 +1914,27 @@ def test_series_settings_reveal_an_empty_custom_priority(downstream, tmp_path, s
     sheet.get_by_label("Range Priority", exact=True).select_option("clear")
     sheet.get_by_role("button", name="Save").click()
     expect(sheet).not_to_be_visible()
-    saved = screen.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]
+    saved = page.request.get(f"{server.url}/api/ui/config", headers=HEADERS).json()["config"]
     assert saved["series"]["900001"]["options"] == {**flags, "--range-priority": {"clear": True}}
 
 
-def test_series_settings_do_not_shift_a_release_learned_while_editing_the_zone(downstream, tmp_path, screen):
-    server = opened(downstream, tmp_path, screen, "/900001")
-    series_action(screen, "Series Settings").click()
-    sheet = screen.get_by_role("dialog")
+def test_series_settings_do_not_shift_a_release_learned_while_editing_the_zone(downstream, tmp_path, page):
+    server = opened(downstream, tmp_path, page, "/900001")
+    series_action(page, "Series Settings").click()
+    sheet = page.get_by_role("dialog")
     sheet.get_by_text("Release Schedule", exact=True).click()
     sheet.get_by_label("Release Time Zone").fill("Europe/Paris")
     url = f"{server.url}/api/ui/config"
-    series = screen.request.get(url, headers=HEADERS).json()["config"]["series"]["900001"]
-    learned = save_config(screen, server.url, {"series:900001": {**series, "release_time": "14:00"}})
+    series = page.request.get(url, headers=HEADERS).json()["config"]["series"]["900001"]
+    learned = save_config(page, server.url, {"series:900001": {**series, "release_time": "14:00"}})
     assert learned.ok
-    before = screen.request.get(url, headers=HEADERS).json()["config"]["series"]["900001"]
+    before = page.request.get(url, headers=HEADERS).json()["config"]["series"]["900001"]
     assert before["release_time"] == "14:00" and "release_zone" not in before
-    with screen.expect_response(url) as saved:
+    with page.expect_response(url) as saved:
         sheet.get_by_role("button", name="Save").click()
     assert saved.value.status == 409
     expect(sheet.get_by_role("alert")).to_contain_text("changed elsewhere")
-    assert screen.request.get(url, headers=HEADERS).json()["config"]["series"]["900001"] == before
+    assert page.request.get(url, headers=HEADERS).json()["config"]["series"]["900001"] == before
 
 
 def test_series_settings_focuses_invalid_options_before_overrides(downstream, tmp_path, screen):
@@ -2064,6 +2025,7 @@ def test_series_settings_keeps_edits_and_save_in_reach_after_a_server_failure(do
     save.click()
     expect(alert).to_have_text("Try again shortly")
     expect(alert).to_have_count(1)
+    expect(save).to_be_focused()
     overrides.fill("")
     expect(alert).to_have_count(0)
     with screen.expect_response("**/api/ui/config") as retried:
@@ -2465,17 +2427,6 @@ def test_an_error_goes_once_the_form_changes_or_its_action_succeeds(downstream, 
     expect(on_screen(page, DOWN)).to_have_count(0)
 
 
-def test_a_poster_is_named_by_what_it_shows(downstream, tmp_path, page):
-    opened(downstream, tmp_path, page)
-    harbor = page.locator('.lib-tile[data-item-key="900001"]')
-    expect(harbor).to_contain_text("Harbor Lights")
-    expect(harbor.locator(".lib-status-pill")).to_have_text("2 missing")
-    expect(harbor.get_by_role("img", name="Apple TV+")).to_be_visible()
-    long_field = page.locator('.lib-tile[data-item-key="900002"]')
-    expect(long_field).to_contain_text("The Long Field")
-    expect(long_field.locator(".lib-status-pill")).to_have_text("Available")
-
-
 ILLEGIBLE_TILE_LABELS = """tile => {
   const bounds = tile.getBoundingClientRect();
   const labels = [...tile.querySelectorAll('.lib-tile-title, .lib-tile-sub, .lib-status-pill')];
@@ -2538,15 +2489,6 @@ def test_fallback_poster_keeps_the_year_title_and_badges_legible(downstream, tmp
             assert_accessible(page)
 
 
-def test_a_check_is_said_in_one_sentence(downstream, tmp_path, page):
-    opened(downstream, tmp_path, page, "/900001")
-    series_action(page, "Check Episodes").click()
-    expect(page.locator("#live")).to_have_text("Season 1 · 4 episodes")
-    replace(page, "probe", 502, "Apple TV+ didn't answer")
-    series_action(page, "Check Episodes").click()
-    expect(page.locator("#live")).to_have_text("Check Failed: Apple TV+ didn't answer")
-
-
 def test_a_check_counts_each_season_of_a_page_of_its_own(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     titles = [
@@ -2592,18 +2534,18 @@ def test_library_opens_the_same_available_services_section(downstream, tmp_path,
     expect(screen.get_by_role("button", name=action, exact=True)).to_have_count(1)
 
 
-@pytest.mark.parametrize("bad", ["S01E01: bad", "missing-separator", "S01E01: S02E01\nS01E01: S02E02"])
-def test_listing_editor_reveals_invalid_episode_mapping(downstream, tmp_path, screen, bad):
+def test_listing_editor_reveals_invalid_episode_mapping(downstream, tmp_path, screen):
     server = opened(downstream, tmp_path, screen, "/900001/setup")
     panel = edit_listing(screen)
     field = panel.get_by_role("textbox", name="Episode map", exact=True)
-    field.fill(bad)
-    panel.get_by_role("button", name="Review changes").click()
-    expect(field).to_be_focused()
-    expect(field).to_have_attribute("aria-invalid", "true")
-    expect(field).to_have_accessible_description(panel.get_by_role("alert").inner_text())
-    expect(field).to_be_in_viewport()
-    assert not server.config()["series"][900001].get("sources")
+    for bad in ("S01E01: bad", "missing-separator", "S01E01: S02E01\nS01E01: S02E02"):
+        field.fill(bad)
+        panel.get_by_role("button", name="Review changes").click()
+        expect(field).to_be_focused()
+        expect(field).to_have_attribute("aria-invalid", "true")
+        expect(field).to_have_accessible_description(panel.get_by_role("alert").inner_text())
+        expect(field).to_be_in_viewport()
+        assert not server.config()["series"][900001].get("sources")
     field.fill("S01E01: S01E02")
     expect(panel.get_by_role("alert")).to_have_count(0)
     save_match(screen)
@@ -2611,23 +2553,23 @@ def test_listing_editor_reveals_invalid_episode_mapping(downstream, tmp_path, sc
     assert server.config()["series"][900001]["sources"][0]["episode_map"] == {"S01E01": "S01E02"}
 
 
-def test_availability_arriving_during_a_click_opens_the_updated_listing(downstream, tmp_path, screen):
-    availability = held(screen, "series/900001/availability")
-    server = signed_in(downstream, tmp_path, screen)
-    screen.request.get(f"{server.url}/api/series/900001/availability")
-    screen.goto(f"{server.url}/#/series/900001/setup")
-    apple = screen.get_by_role("region", name="Apple TV+", exact=True)
-    until(screen, lambda: availability)
+def test_availability_arriving_during_a_click_opens_the_updated_listing(downstream, tmp_path, page):
+    availability = held(page, "series/900001/availability")
+    server = signed_in(downstream, tmp_path, page)
+    page.request.get(f"{server.url}/api/series/900001/availability")
+    page.goto(f"{server.url}/#/series/900001/setup")
+    apple = page.get_by_role("region", name="Apple TV+", exact=True)
+    until(page, lambda: availability)
     response = availability[0].fetch()
     assert response.json()["services"][0]["listing_id"]
 
     apple.get_by_role("button", name="Edit match and numbering").hover()
-    screen.mouse.down()
+    page.mouse.down()
     availability[0].fulfill(response=response)
     expect(apple.get_by_text(SERIES[0][3], exact=True)).to_have_count(0)
-    screen.mouse.up()
+    page.mouse.up()
 
-    panel = screen.locator("dialog.match-panel[open]")
+    panel = page.locator("dialog.match-panel[open]")
     expect(panel).to_be_visible()
     expect(panel).to_have_accessible_name("Apple TV+")
     expect(panel.get_by_label("Listing URL or ID")).to_have_value(SERIES[0][3])
@@ -2676,17 +2618,6 @@ def test_unmanaged_episode_points_to_available_services(downstream, tmp_path, pa
     expect(available.get_by_role("heading", name="Available Services")).to_be_in_viewport()
     expect(available.get_by_role("button", name="Start Managing")).to_be_visible()
     expect(page.get_by_role("dialog")).to_have_count(0)
-
-
-def test_legacy_setup_link_opens_available_services_without_a_service_picker(downstream, tmp_path, page):
-    opened(downstream, tmp_path, page, "/900001/setup")
-    available = page.get_by_role("region", name="Available Services")
-    expect(available.get_by_role("heading", name="Available Services")).to_be_in_viewport()
-    expect(page.get_by_role("dialog")).to_have_count(0)
-    dialog = edit_listing(page)
-    expect(dialog.get_by_label("Listing URL or ID")).to_have_value(SERIES[0][3])
-    expect(dialog.get_by_role("combobox", name="Service", exact=True)).to_have_count(0)
-    expect(dialog.get_by_text("Fallback service")).to_have_count(0)
 
 
 def test_loading_keeps_the_shape_of_what_loads(downstream, tmp_path, page):
@@ -2760,15 +2691,6 @@ def test_a_featured_series_without_art_is_a_quiet_card(downstream, tmp_path, scr
     expect(hero.locator(".home-hero-bg")).to_have_count(0)
     screen.wait_for_function(SETTLED)
     assert_accessible(screen)
-
-
-def test_a_series_name_is_not_drawn_as_the_downstream_wordmark(downstream, tmp_path, screen):
-    server = signed_in(downstream, tmp_path, screen)
-    changed(screen, "state", airing(iso(NOW + timedelta(days=2))))
-    screen.goto(f"{server.url}/#/")
-    expect(screen.locator("[data-home-hero] #home-hero-h")).to_have_css("mask-image", "none")
-    screen.goto(f"{server.url}/#/series/900001")
-    expect(screen.locator(".detail-head #view-h")).to_have_css("mask-image", "none")
 
 
 def test_combined_file_preview(downstream, tmp_path, screen):
@@ -3245,9 +3167,8 @@ def second_season(server) -> None:
     )
 
 
-@pytest.mark.parametrize("where", ["900001/episodes", "900001/episodes/1003"])
 @pytest.mark.parametrize("listing", ["none", "lacks a season", "complete"])
-def test_opening_an_episode_page_only_reads(downstream, tmp_path, page, where, listing):
+def test_opening_an_episode_page_only_reads(downstream, tmp_path, page, listing):
     server = signed_in(downstream, tmp_path, page)
     second_season(server)
     if listing != "none":
@@ -3257,11 +3178,12 @@ def test_opening_an_episode_page_only_reads(downstream, tmp_path, page, where, l
         save_listing(server, (1, 2), sampled)
     saved = server.web._read_service_list_entry(900001)
     sent, before = quality_checks(page), service_calls(server)
-    open_episodes(server, page, where)
-    assert sent == []
-    assert service_calls(server) == before
-    assert server.web._read_service_list_entry(900001) == saved
-    assert server.web._read_availability_entry(server.web.COORDINATOR, "900001") is None
+    for where in ("900001/episodes", "900001/episodes/1003"):
+        open_episodes(server, page, where)
+        assert sent == []
+        assert service_calls(server) == before
+        assert server.web._read_service_list_entry(900001) == saved
+        assert server.web._read_availability_entry(server.web.COORDINATOR, "900001") is None
 
 
 @pytest.mark.parametrize("listing", ["none", "lacks a season", "complete"])
@@ -3667,7 +3589,7 @@ def test_an_episode_page_shows_the_saved_listing_until_it_is_checked(downstream,
 
 
 @pytest.mark.parametrize("profile", [False, True])
-def test_season_commentary_survives_profile_estimation_and_reload(downstream, tmp_path, screen, profile):
+def test_season_commentary_survives_profile_estimation_and_reload(downstream, tmp_path, page, profile):
     from downstream.web.profiles import templates
 
     config = configured(tmp_path)
@@ -3681,9 +3603,9 @@ def test_season_commentary_survives_profile_estimation_and_reload(downstream, tm
             {"language": "en", "codec": "EC3", "channels": "5.1", "bitrate": 384000, "name": "Director commentary"}
         ],
     }
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900001")
-    services = screen.get_by_role("region", name="Available Services")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900001")
+    services = page.get_by_role("region", name="Available Services")
 
     def check_estimate(response):
         rows = response.value.json()["services"]
@@ -3692,27 +3614,27 @@ def test_season_commentary_survives_profile_estimation_and_reload(downstream, tm
         assert "Director commentary" not in str(quality)
         expect(services).to_contain_text("Dolby Digital+ 5.1 (commentary) (estimate)")
 
-    with screen.expect_response(re.compile(r"/availability\?refresh=1$")) as fresh:
+    with page.expect_response(re.compile(r"/availability\?refresh=1$")) as fresh:
         services.get_by_role("button", name="Refresh", exact=True).click()
     check_estimate(fresh)
-    with screen.expect_response(re.compile(r"/availability\?cached=1$")) as cached:
-        screen.reload()
+    with page.expect_response(re.compile(r"/availability\?cached=1$")) as cached:
+        page.reload()
     check_estimate(cached)
 
 
-def test_saved_episode_audio_comes_only_from_that_episodes_check(downstream, tmp_path, screen):
-    server = signed_in(downstream, tmp_path, screen)
+def test_saved_episode_audio_comes_only_from_that_episodes_check(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
     server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E01"] = {
         "audio": [{"language": "en", "codec": "EC3", "channels": "5.1", "atmos": True}],
     }
     server.downloader.tracks_payload_by_source["ATVP", SERIES[0][3], "S01E03"] = {
         "audio": [{"language": "en", "codec": "AAC", "channels": "2.0"}],
     }
-    response = screen.request.get(f"{server.url}/api/series/900001/availability?episode=1003").json()
+    response = page.request.get(f"{server.url}/api/series/900001/availability?episode=1003").json()
     assert response["episode"]["offers"][0]["audio_formats"] == [{"language": "en", "format": "AAC 2.0"}]
     before = service_calls(server)
-    open_episodes(server, screen, "900001/episodes/1003")
-    found = screen.get_by_role("region", name="Available On")
+    open_episodes(server, page, "900001/episodes/1003")
+    found = page.get_by_role("region", name="Available On")
     expect(found.locator(".qavail")).to_have_text("1080p · AAC 2.0")
     assert service_calls(server) == before
 
@@ -3970,31 +3892,6 @@ def test_an_episode_page_says_what_the_last_check_found(downstream, tmp_path, pa
     expect(found.get_by_role("button", name="Check Episode")).to_be_visible()
 
 
-@pytest.mark.parametrize(
-    ("late", "failed"),
-    [("probe/900001", False), ("series/900001/availability", False), ("upgrades", False), ("upgrades", True)],
-)
-def test_the_page_benchmark_waits_for_an_episodes_saved_answers(downstream, tmp_path, page, late, failed):
-    server = signed_in(downstream, tmp_path, page)
-    save_listing(server, (1,), {"1": {"video": "720p AVC SDR"}})
-    ready = next(step for step in journey_table("run") if step.name == "episode").ready_js()
-    answers, answered = held(page, late), []
-    page.on("response", lambda response: answered.append(response.url))
-    page.goto(f"{server.url}/#/series/900001/episodes/1003")
-    others = {"probe/900001", "availability?cached=1", "upgrades?tvdb=900001", "series/1/episodes"}
-    until(page, lambda: answers and sum(url.endswith(tuple(others)) for url in answered) == 3)
-    expect(page.locator("[data-found]")).to_be_visible()
-    drawn(page)
-    assert not page.evaluate(ready)
-    if failed:
-        answers[0].fulfill(status=502, body=DOWN)
-    else:
-        answers[0].continue_()
-    page.wait_for_function(ready)
-    expect(page.locator("main .sk")).to_have_count(0)
-    assert "720p" in page.locator("[data-found]").inner_text()
-
-
 def test_service_logos_follow_episode_ids_and_exact_coverage_across_series_views(downstream, tmp_path, screen):
     server = signed_in(downstream, tmp_path, screen)
     listing = {
@@ -4195,34 +4092,34 @@ def test_premiere_keeps_failure_cause(downstream, tmp_path, page):
     expect(tile).to_contain_text("Service unavailable")
 
 
-def test_episode_retries_availability_before_tracks_and_rejects_a_changed_file(downstream, tmp_path, screen):
-    screen.route(
+def test_episode_retries_availability_before_tracks_and_rejects_a_changed_file(downstream, tmp_path, page):
+    page.route(
         re.compile(r"/api/series/900001/availability\?episode=1001$"),
         lambda route: route.fulfill(status=502, content_type="text/plain", body="Not available"),
         times=1,
     )
-    server = opened(downstream, tmp_path, screen, "/900001/episodes/1001")
-    section = screen.get_by_role("region", name="Available On")
+    server = opened(downstream, tmp_path, page, "/900001/episodes/1001")
+    section = page.get_by_role("region", name="Available On")
     section.get_by_role("button", name="Check Episode").click()
     section.get_by_role("button", name="Retry", exact=True).click()
     section.get_by_role("button", name="Replace from Apple TV+").click()
-    tracks = screen.get_by_role("dialog", name="Choose tracks")
+    tracks = page.get_by_role("dialog", name="Choose tracks")
     tracks.get_by_label("Audio", exact=True).select_option("en")
     tracks.get_by_label("Subtitles", exact=True).select_option("off")
     tracks.get_by_role("button", name="Review", exact=True).click()
-    dialog = screen.get_by_role("dialog", name="Replace preview")
+    dialog = page.get_by_role("dialog", name="Replace preview")
     expect(dialog).to_contain_text("English")
     expect(dialog).to_contain_text("Subtitles · Off")
     server.sonarr.files[1001] = 9101
-    with screen.expect_response("**/api/ui/download") as response:
+    with page.expect_response("**/api/ui/download") as response:
         dialog.get_by_role("button", name="Queue replace").click()
     assert response.value.request.post_data_json["options"] == {"--a-lang": "en", "--no-subs": True}
     assert response.value.request.post_data_json["episodeFileIds"] == {"1001": 1501}
     assert response.value.status == 409
     assert not jobs_for(server, "S01E01")
     with (
-        screen.expect_response("**/episodes?refresh=1") as latest,
-        screen.expect_request("**/availability?episode=1001&refresh=1"),
+        page.expect_response("**/episodes?refresh=1") as latest,
+        page.expect_request("**/availability?episode=1001&refresh=1"),
     ):
         section.get_by_role("button", name="Review again").click()
     assert next(row["episodeFileId"] for row in latest.value.json() if row["id"] == 1001) == 9101

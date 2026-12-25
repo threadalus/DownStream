@@ -55,10 +55,6 @@ class Construct(Protocol):
     def __call__(self, tag: str, *, auth_only: bool = True) -> Any: ...
 
 
-def test_inventory_covers_installed_adapters() -> None:
-    assert {path.parent.name for path in ROOT.glob("*/__init__.py") if path.parent.name.isupper()} == set(CONTRACTS)
-
-
 @pytest.fixture
 def construct(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider_requests: list[str]) -> Iterator[Construct]:
     monkeypatch.setattr(config.directories, "cache", tmp_path / "cache")

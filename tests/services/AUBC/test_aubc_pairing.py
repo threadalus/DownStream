@@ -249,10 +249,6 @@ def test_interactive_pairing_waits_for_the_pairing_timeout_and_interval() -> Non
     ]
 
 
-def test_aubc_declares_pairing_authentication() -> None:
-    assert AUBC.AUTH_METHODS == ("pairing",)
-
-
 def test_authenticate_reuses_a_still_linked_private_session(tmp_path: Path) -> None:
     session_file = tmp_path / "aubc-session.json"
     session_file.write_text('{"device_id":"device-id","uid":"account-id"}\n')

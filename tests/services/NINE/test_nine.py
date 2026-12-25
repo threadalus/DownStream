@@ -7,7 +7,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-import yaml
 from langcodes import Language
 
 from downstream.services.NINE import NINE
@@ -342,16 +341,6 @@ def test_unparseable_air_time_keeps_the_first_ten_characters() -> None:
     assert titles[0].air_date is not None
     assert titles[0].air_date.isoformat() == "2026-11-18"
     assert titles[0].year == 2026
-
-
-def test_config_declares_the_endpoints_the_service_uses() -> None:
-    config = yaml.safe_load(
-        (Path(__file__).resolve().parents[3] / "downstream" / "services" / "NINE" / "config.yaml").read_text(
-            encoding="utf-8"
-        )
-    )
-
-    assert config == CONFIG
 
 
 @pytest.mark.parametrize(

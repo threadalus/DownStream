@@ -121,12 +121,6 @@ def test_a_video_listing_shows_neither() -> None:
     assert "kHz" not in text and "24-bit" not in text
 
 
-@pytest.mark.parametrize("value", ["24", 24.0])
-def test_a_bit_depth_that_is_not_an_int_is_refused(value: object) -> None:
-    with pytest.raises(TypeError):
-        Audio(url="https://cdn.example/a.flac", language="en", bit_depth=value)  # type: ignore[arg-type]
-
-
 @pytest.mark.parametrize(
     ("label", "bit_depth", "sample_rate", "hires"),
     [

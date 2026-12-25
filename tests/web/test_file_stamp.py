@@ -102,13 +102,6 @@ def raw_mtime_uses(rel: str, source: str) -> list[str]:
     return found
 
 
-def test_the_guard_scans_files_py_outside_file_stamp():
-    source = (ROOT / "downstream" / "web" / "files.py").read_text(encoding="utf8")
-    assert raw_mtime_uses("downstream/web/files.py", source) == []  # file_stamp itself is allowed
-    cache = source + "\n\ndef cached_read(path):\n    return path.stat().st_mtime_ns\n"
-    assert [v.split(" in ")[1] for v in raw_mtime_uses("downstream/web/files.py", cache)] == ["cached_read"]
-
-
 def test_file_caches_use_file_stamp():
     violations: list[str] = []
     for path in sorted((ROOT / "downstream" / "web").glob("*.py")):

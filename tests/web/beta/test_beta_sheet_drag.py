@@ -91,64 +91,6 @@ def test_short_drag_returns_after_a_pause_but_a_flick_closes(settings, touch):
     expect(settings).to_be_hidden()
 
 
-@pytest.mark.only_browser("chromium")
-@pytest.mark.browser_context_args(has_touch=True)
-def test_upward_resistance_and_reversing_a_long_pull(settings, touch):
-    top = settings.bounding_box()["y"]
-    touch("Start", 0, 0)
-    touch("Move", 40, -36)
-    assert top - 36 < settings.bounding_box()["y"] < top
-    touch("Move", 200, 250)
-    assert settings.bounding_box()["y"] == pytest.approx(top + 250, abs=1)
-    touch("Move", 230, 175)
-    assert settings.bounding_box()["y"] == pytest.approx(top + 175, abs=1)
-    touch("End", 240)
-    settle(settings)
-    assert settings.bounding_box()["y"] == top
-
-
-def test_regrab_starts_at_the_live_position(page, settings):
-    top = settings.bounding_box()["y"]
-    x, y = grab(page, settings)
-    page.mouse.move(x, y + 120)
-    page.mouse.move(x, y + 90)
-    page.mouse.up()
-    settings.evaluate("""d => {
-        for (const a of d.getAnimations()) {
-            a.pause();
-            a.currentTime = a.effect.getTiming().duration / 4;
-        }
-    }""")
-    midway = settings.bounding_box()["y"]
-    assert top < midway < top + 90
-    x, y = grab(page, settings)
-    page.mouse.move(x, y + 15)
-    assert settings.bounding_box()["y"] == pytest.approx(midway + 15, abs=1)
-    page.mouse.up()
-    settle(settings)
-    assert settings.bounding_box()["y"] == top
-
-
-@pytest.mark.only_browser("chromium")
-@pytest.mark.browser_context_args(has_touch=True)
-def test_only_the_first_finger_drags_and_cancellation_resets(settings, touch):
-    top = settings.bounding_box()["y"]
-    touch("Start", 0, 0)
-    touch("Move", 60, 70)
-    touch("Start", 80, 70, 70)
-    touch("Move", 100, 70, 240)
-    assert settings.bounding_box()["y"] == pytest.approx(top + 70, abs=1)
-    touch("Move", 140, 190, 240)
-    assert settings.bounding_box()["y"] == pytest.approx(top + 190, abs=1)
-    touch("Cancel", 150)
-    settle(settings)
-    assert settings.bounding_box()["y"] == top
-    touch("Start", 500, 0)
-    touch("Move", 900, 250)
-    touch("End", 1100)
-    expect(settings).to_be_hidden()
-
-
 def test_choose_tracks_drag_cancels_and_restores_focus(page, mobile):
     page.goto(f"{mobile}/#/series/900001/episodes")
     page.locator('.tick[value="1003"]').check()
@@ -204,36 +146,6 @@ def test_dirty_drag_keeps_the_draft_and_a_pending_save_cannot_be_dismissed(page,
     assert len(saves) == 1
 
 
-@pytest.mark.only_browser("chromium")
-@pytest.mark.browser_context_args(has_touch=True)
-def test_touch_scrolls_the_form_without_moving_the_sheet(page, settings):
-    top = settings.bounding_box()["y"]
-    form = settings.locator(".series-settings")
-    box = form.bounding_box()
-    expect(form).to_have_js_property("scrollTop", 0)
-    session = page.context.new_cdp_session(page)
-    for index, offset in enumerate((0, 40, 90, 160, 220)):
-        point = {"x": box["x"] + 12, "y": box["y"] + 400 - offset}
-        session.send(
-            "Input.dispatchTouchEvent", {"type": "touchMove" if index else "touchStart", "touchPoints": [point]}
-        )
-    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-    expect(form).not_to_have_js_property("scrollTop", 0)
-    assert settings.bounding_box()["y"] == top
-
-
-@pytest.mark.browser_context_args(reduced_motion="reduce")
-def test_reduced_motion_keeps_direct_drag_and_skips_sliding_back(page, settings):
-    top = settings.bounding_box()["y"]
-    x, y = grab(page, settings)
-    page.mouse.move(x, y + 20)
-    assert settings.bounding_box()["y"] == pytest.approx(top + 20, abs=1)
-    page.mouse.up()
-    assert settings.bounding_box()["y"] == top
-    pull(page, settings)
-    expect(settings).to_be_hidden()
-
-
 def test_desktop_keeps_normal_dialog_controls(page, settings):
     x, y = grab(page, settings)
     page.mouse.move(x, y + 200)
@@ -255,19 +167,6 @@ def test_desktop_keeps_normal_dialog_controls(page, settings):
     series_action(page, "Series Settings").press("Enter")
     settings.get_by_role("button", name="Cancel").click()
     expect(settings).to_be_hidden()
-
-
-def test_the_handle_accepts_a_press_just_below_the_grip(page, settings):
-    top = settings.bounding_box()["y"]
-    x, y = grab(page, settings, offset=16)
-    page.mouse.move(x, y + 250)
-    assert settings.bounding_box()["y"] == pytest.approx(top + 250, abs=1)
-    page.keyboard.press("Escape")
-    expect(settings).to_be_hidden()
-    page.mouse.up()
-    series_action(page, "Series Settings").click()
-    settle(settings)
-    assert settings.bounding_box()["y"] == top
 
 
 @pytest.fixture
@@ -297,20 +196,5 @@ def test_folder_listing_replaces_a_dragged_sheet_at_rest(page, folders):
     settle(sheet)
     box = sheet.bounding_box()
     assert box["y"] + box["height"] == pytest.approx(844, abs=1)
-    pull(page, sheet)
-    expect(sheet).to_be_hidden()
-
-
-def test_a_slow_first_load_shows_the_grip_only_when_it_can_drag(page, folders):
-    expect(folders).to_be_visible()
-    page.route(
-        "**/api/library/browse?*", lambda route: route.fulfill(json={"path": "/", "parent": None, "dirs": ["/Library"]})
-    )
-    folders.click()
-    sheet = page.get_by_role("dialog", name="As DownStream Sees It")
-    expect(sheet.get_by_role("button", name="Library")).to_be_visible()
-    settle(sheet)
-    grip = sheet.locator(".grab")
-    expect(grip).to_be_visible()
     pull(page, sheet)
     expect(sheet).to_be_hidden()

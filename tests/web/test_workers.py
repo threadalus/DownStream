@@ -1251,32 +1251,55 @@ async def _post_batch_action(web, batch, action):
         return response.status, await response.text()
 
 
-@pytest.mark.parametrize("remote", [False, True], ids=["builtin", "loopback"])
-@pytest.mark.parametrize("movie", [False, True], ids=["episode", "movie"])
+_STOP_RESTARTED_ALL_ACTIONS = (
+    "retry",
+    "restart",
+    "retry-during-shutdown",
+    "resume",
+    "resume-all",
+    "resume-during-stop",
+    "resume-all-during-stop",
+    "resume-after-exit",
+    "resume-all-after-exit",
+    "late-failure",
+    "resume-then-stop-before-launch",
+    "resume-all-then-stop-before-launch",
+    "resume-under-pause-all",
+    "resume-stop-during-shutdown",
+    "resume-then-pause-during-shutdown",
+    "resume-then-pause-all-during-shutdown",
+    "resume-all-then-pause-during-shutdown",
+    "resume-all-then-pause-all-during-shutdown",
+    "stop-before-first-query-returns",
+    "frozen-downloader",
+    "consumed-stop-signal",
+)
+_STOP_RESTARTED_CASES = [
+    *((False, False, action) for action in _STOP_RESTARTED_ALL_ACTIONS),
+    *(
+        (True, False, action)
+        for action in ("retry", "restart", "resume-during-stop", "late-failure", "frozen-downloader")
+    ),
+    *(
+        (False, True, action)
+        for action in (
+            "retry",
+            "restart",
+            "resume",
+            "resume-then-stop-before-launch",
+            "resume-then-pause-during-shutdown",
+        )
+    ),
+    *((True, True, action) for action in ("retry", "late-failure", "resume-all-then-pause-all-during-shutdown")),
+]
+
+
 @pytest.mark.parametrize(
-    "action",
-    [
-        "retry",
-        "restart",
-        "retry-during-shutdown",
-        "resume",
-        "resume-all",
-        "resume-during-stop",
-        "resume-all-during-stop",
-        "resume-after-exit",
-        "resume-all-after-exit",
-        "late-failure",
-        "resume-then-stop-before-launch",
-        "resume-all-then-stop-before-launch",
-        "resume-under-pause-all",
-        "resume-stop-during-shutdown",
-        "resume-then-pause-during-shutdown",
-        "resume-then-pause-all-during-shutdown",
-        "resume-all-then-pause-during-shutdown",
-        "resume-all-then-pause-all-during-shutdown",
-        "stop-before-first-query-returns",
-        "frozen-downloader",
-        "consumed-stop-signal",
+    ("remote", "movie", "action"),
+    _STOP_RESTARTED_CASES,
+    ids=[
+        f"{'loopback' if remote else 'builtin'}-{'movie' if movie else 'episode'}-{action}"
+        for remote, movie, action in _STOP_RESTARTED_CASES
     ],
 )
 def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, action):

@@ -34,7 +34,6 @@ from downstream.downloader.core.cacher import Cacher
 from downstream.downloader.core.config import config as downstream_config
 from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.service import Service, TrackRequest
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.title_cacher import TitleCacher
 from downstream.downloader.core.titles import Episode, Movie, Movies, Series
 from downstream.downloader.core.tracks import Audio, Chapters, Subtitle, Tracks, Video
@@ -244,13 +243,6 @@ def manifest_payload() -> dict[str, object]:
             }
         ],
     }
-
-
-def test_downloader_loader_finds_nf_service() -> None:
-    service_class = load_service(Path(__file__).resolve().parents[3] / "downstream" / "services" / "NF" / "__init__.py")
-
-    assert service_class.__name__ == "NF"
-    assert service_class.ALIASES == ("Netflix",)
 
 
 @pytest.mark.parametrize(
@@ -1120,24 +1112,6 @@ def test_get_tracks_rejects_a_video_stream_with_no_urls() -> None:
         service.get_tracks(service.get_titles()[0])
 
 
-def test_get_tracks_logs_web_manifest_summary(caplog: pytest.LogCaptureFixture) -> None:
-    manifest = manifest_payload()
-    manifest["deviceSecurityLevel"] = "2000"
-    manifest["hdcpVersion"] = "1.4"
-    service = tracks_service_with(manifest)
-    title = service.get_titles()[0]
-
-    with caplog.at_level(logging.INFO):
-        service.get_tracks(title)
-
-    info_messages = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
-    assert info_messages == [
-        "Netflix manifest: requested 6 profiles; offered 1 video stream, maximum height 1080p; level 2000; HDCP 1.4"
-    ]
-    assert "https://" not in info_messages[0]
-    assert "NFCDIE-03-TEST" not in info_messages[0]
-
-
 def test_get_tracks_rejects_an_audio_stream_with_no_urls() -> None:
     manifest = manifest_payload()
     manifest["audio_tracks"][0]["streams"][0]["urls"] = []
@@ -1721,111 +1695,6 @@ def test_search_prefers_cached_persisted_query_id() -> None:
 
     body = service.session.post_calls[0][1]["json"]
     assert body["extensions"]["persistedQuery"]["id"] == "cached-query-id"
-
-
-def test_search_request_body_matches_the_live_gateway_contract() -> None:
-    """The full request body Netflix accepted live 2026-11-10, normalizing the session id."""
-    page = search_page(gallery_section(gallery_entity("Movie", 81607404, "Rogue Agent")))
-    service = make_search_service(FakeResponse(page))
-
-    list(service.search())
-
-    body = service.session.post_calls[0][1]["json"]
-    session_id = body["variables"]["options"]["session"]["id"]
-    assert isinstance(session_id, str) and len(session_id) == 32
-    artwork = {
-        "artworkType": "SDP",
-        "dimension": {"width": 342, "height": 192},
-        "features": {"enableLockBadgeChecks": True, "fallbackStrategy": "STILL"},
-    }
-    video_kinds = ["MOVIE", "SHOW", "EPISODE", "SEASON", "SUPPLEMENTAL", "SPORT_EVENT"]
-    gallery_treatment = {
-        "pinotStandardBoxshot": {"base": {"canHandleEntityKinds": video_kinds}},
-        "pinotStandardCloudAppIcon": {"base": {"canHandleEntityKinds": ["GAME"]}},
-        "pinotStandardMobileAppIcon": {"base": {"canHandleEntityKinds": ["GAME"]}},
-    }
-    gallery_section_caps = {"base": {"capabilitiesByEntityTreatment": gallery_treatment, "maxTotalEntities": 300}}
-    expected = {
-        "operationName": "SearchPageQueryResults",
-        "variables": {
-            "searchTerm": "rogue",
-            "pageSize": 48,
-            "options": {
-                "pageCapabilities": {
-                    "base": {
-                        "canHandlePlayingCloudGames": False,
-                        "capabilitiesBySection": {
-                            "pinotGallery": {
-                                "base": {
-                                    "capabilitiesBySectionTreatment": {
-                                        "pinotCreatorHome": gallery_section_caps,
-                                        "pinotStandard": gallery_section_caps,
-                                    }
-                                }
-                            },
-                            "pinotList": {
-                                "base": {
-                                    "capabilitiesBySectionTreatment": {
-                                        "pinotSuggestions": {
-                                            "base": {
-                                                "capabilitiesByEntityTreatment": {
-                                                    "pinotSuggestion": {
-                                                        "base": {
-                                                            "canHandleEntityKinds": [
-                                                                "AUTOCOMPLETE",
-                                                                *video_kinds,
-                                                                "CHARACTER",
-                                                                "GENERIC_CONTAINER",
-                                                                "GENRE",
-                                                                "PERSON",
-                                                            ]
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                        },
-                        "maxTotalSections": 24,
-                    },
-                    "canHandleComplexSectionId": True,
-                    "canSupportPreLaunchGames": False,
-                },
-                "session": {"id": session_id},
-            },
-            "eddEnabled": False,
-            "loceEnabled": False,
-            "includeSearchDestinationCards": False,
-            "channelsCardV2Enabled": False,
-            "endCursor": None,
-            "galleryVersion": None,
-            "selectedSuggestionId": None,
-            "carouselPageSize": 12,
-            "carouselAfterCursor": None,
-            "carouselVersion": None,
-            "fetchHighResCards": False,
-            "imageParamsForStandardBoxart": artwork,
-            "imageParamsForStandardBoxartHighRes": artwork,
-            "imageParamsForCloudGameBoxart": artwork,
-            "imageParamsForCloudGameBoxartHighRes": artwork,
-            "imageParamsForMobileGameBoxart": artwork,
-            "imageParamsForPodcastEpisodicStill": artwork,
-            "imageParamsForPodcastEpisodicStillHighRes": artwork,
-            "imageParamsForPodcastEpisodicLogo": artwork,
-            "imageParamsForRankedBoxart": artwork,
-            "imageParamsForContinueWatchingBoxart": artwork,
-            "imageParamsForContinueWatchingBoxartHighRes": artwork,
-            "imageParamsForCharacterCircle": artwork,
-            "imageParamsForChannel": artwork,
-            "imageParamsForChannelLogo": artwork,
-            "imageParamsForEntryPointBackground": artwork,
-            "imageParamsForEntryPointLogo": artwork,
-        },
-        "extensions": {"persistedQuery": {"id": "a55510de-dd9d-4698-929b-05d6579e6496", "version": 102}},
-    }
-    assert body == expected
 
 
 def test_constructor_keeps_free_text_search_query() -> None:

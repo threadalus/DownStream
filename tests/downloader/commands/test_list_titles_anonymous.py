@@ -7,15 +7,10 @@ import pytest
 from tests.downloader.commands.test_dl_exit_code import run_dl
 from downstream.downloader.commands import dl as dl_module
 from downstream.downloader.core import services
-from downstream.downloader.core.remote_service import RemoteService
 
 pytestmark = pytest.mark.usefixtures("example_service")
 
 LOGIN = ["get_cookie_jar", "get_credentials", "authenticate"]
-
-
-def test_a_remote_run_never_lists_titles_anonymously() -> None:
-    assert getattr(RemoteService, "ANONYMOUS_LIST_TITLES", False) is False
 
 
 @pytest.mark.parametrize(

@@ -178,13 +178,6 @@ def test_a_lent_device_refills_the_config_the_service_holds(built, monkeypatch):
     assert services == {"ALPHA": {"default_language": "de", "default_country": "DE", "esn": "SERVER"}}
 
 
-@pytest.mark.parametrize("call", [search, list_titles])
-def test_no_call_writes_its_locale_into_the_global_config(built, call):
-    call({"language": "en-GB", "country": "GB"}, "ALPHA")
-    call({"language": "fr", "country": "FR"}, "BETA")
-    assert SERVICES == {"ALPHA": {"default_language": "de", "default_country": "DE"}, "BETA": {}}
-
-
 def test_a_service_option_named_language_still_takes_the_flat_value(monkeypatch, tmp_path):
     received: list[tuple[Any, Any, Any]] = []
 

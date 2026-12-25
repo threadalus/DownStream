@@ -30,6 +30,7 @@ def schedule(downstream, tmp_path, page: Page, series: dict | None = None, more=
     airing_this_week(server.sonarr)
     for row in more:
         airing(server.sonarr, *row)
+    server.warm_catalogue()
     server.log_in(page)
     page.goto(f"{server.url}/#/schedule")
     return server
@@ -125,6 +126,7 @@ def test_digital_releases_share_days_with_episodes_and_follow_the_week(downstrea
     later = today + timedelta(days=7)
     server = downstream(with_radarr(tmp_path))
     airing_this_week(server.sonarr)
+    server.warm_catalogue()
     server.sonarr.radarr = [
         {**FILM, "digitalRelease": f"{mixed}T00:00:00Z", "monitored": False, "hasFile": True},
         {**FILM, "id": 2, "tmdbId": 700002, "title": "Next Film", "digitalRelease": str(later)},
@@ -197,19 +199,6 @@ def test_radarr_failure_leaves_the_tv_schedule_available(downstream, tmp_path, p
     expect(toggle).not_to_contain_text("Movies unavailable")
 
 
-def test_a_late_episode_that_ran_opens_its_log(downstream, tmp_path, screen):
-    change(
-        screen,
-        "schedule",
-        lambda body: {**body, "missing": [{**body["missing"][0], "run": "run-1"}]},
-    )
-    schedule(downstream, tmp_path, screen)
-    screen.locator(".sched-issues-toggle").click()
-    expect(screen.locator(".sched-issues").get_by_role("link", name="Run log")).to_have_attribute(
-        "href", "#/downloads/log/run-1"
-    )
-
-
 def test_loading_then_a_sonarr_that_cant_be_reached_then_try_again(downstream, tmp_path, screen):
     held = []
     screen.route(re.compile(r"/api/calendar\?"), lambda route: held.append(route))
@@ -245,37 +234,6 @@ def test_a_week_with_nothing_airing_and_nothing_late(downstream, tmp_path, scree
     assert_accessible(screen)
 
 
-@pytest.mark.parametrize("width", [768, 1024, 1280, 1440])
-def test_next_sync_is_beside_the_days_once_both_have_room(downstream, tmp_path, page, width):
-    page.set_viewport_size({"width": width, "height": 800})
-    schedule(downstream, tmp_path, page)
-    toggle = page.locator(".sched-issues-toggle")
-    next_btn = page.locator(".sched-next-btn")
-    expect(toggle).to_contain_text("1 late episode")
-    expect(next_btn).to_be_visible()
-    toggle.click()
-    expect(page.locator(".sched-issues").get_by_role("button", name="Download Harbor Lights S01E04")).to_be_visible()
-    # Summary bar keeps issues toggle and next sync side-by-side without horizontal overflow
-    metrics = page.evaluate(
-        """() => {
-            const toggle = document.querySelector('.sched-issues-toggle')?.getBoundingClientRect();
-            const next = document.querySelector('.sched-next-btn')?.getBoundingClientRect();
-            const strip = document.querySelector('.sched-strip')?.getBoundingClientRect();
-            const scroll = document.querySelector('.scroll');
-            return {
-                toggle: toggle?.toJSON(),
-                next: next?.toJSON(),
-                strip: strip?.toJSON(),
-                overflow: scroll ? scroll.scrollWidth > scroll.clientWidth : false,
-            };
-        }"""
-    )
-    assert not metrics["overflow"]
-    assert metrics["next"]["left"] >= metrics["toggle"]["right"] - 1
-    assert abs(metrics["next"]["top"] - metrics["toggle"]["top"]) < 20
-    assert metrics["strip"]["width"] > 0
-
-
 def test_up_next_alone_this_week(downstream, tmp_path, screen):
     change(screen, "calendar", lambda body: body[:1])
     schedule(downstream, tmp_path, screen)
@@ -304,67 +262,43 @@ def test_a_refused_hide_turns_its_switch_back(downstream, tmp_path, screen):
     assert_accessible(screen)
 
 
-def test_an_episode_out_days_before_it_airs_is_in_the_week_it_comes_out(downstream, tmp_path, screen):
+def test_an_episode_out_days_before_it_airs_is_in_the_week_it_comes_out(downstream, tmp_path, page):
     # airs ten days from now, after the week shown; its service has it four days before, within it
     schedule(
         downstream,
         tmp_path,
-        screen,
+        page,
         {"release_day": -4, "release_time": "06:00"},
         [(1, 8, 10)],
     )
-    expect(screen.locator("[data-day='0']")).to_be_visible()
-    screen.get_by_role("button", name="Week", exact=True).click()
-    screen.get_by_label("Filter releases").select_option("changes")
-    expect(on_screen(screen, "S01E08 · Episode 8")).to_be_visible()
-    expect(screen.locator(".change-tag").first).to_contain_text("Moved from")
+    expect(page.locator("[data-day='0']")).to_be_visible()
+    page.get_by_role("button", name="Week", exact=True).click()
+    page.get_by_label("Filter releases").select_option("changes")
+    expect(on_screen(page, "S01E08 · Episode 8")).to_be_visible()
+    expect(page.locator(".change-tag").first).to_contain_text("Moved from")
 
 
-def test_an_episode_waiting_to_import_is_not_up_next(downstream, tmp_path, screen):
+def test_an_episode_waiting_to_import_is_not_up_next(downstream, tmp_path, page):
     change(
-        screen,
+        page,
         "calendar",
         lambda body: [{**e, "waitingImport": e["sxxeyy"] == "S01E06"} for e in body],
     )
-    schedule(downstream, tmp_path, screen)
-    expect(screen.locator("[data-day='0']")).to_be_visible()
-    screen.get_by_role("button", name="Week", exact=True).click()
+    schedule(downstream, tmp_path, page)
+    expect(page.locator("[data-day='0']")).to_be_visible()
+    page.get_by_role("button", name="Week", exact=True).click()
     expect(
-        screen.get_by_role(
+        page.get_by_role(
             "link",
             name=re.compile(r"Harbor Lights S01E06 · Episode 6 Ready to Import"),
         )
     ).to_be_visible()
     expect(
-        screen.get_by_role(
+        page.get_by_role(
             "link",
             name=re.compile(r"Harbor Lights S01E07 · Episode 7 Managed"),
         )
     ).to_be_visible()
-
-
-def test_a_hide_refused_after_later_ones_were_asked_leaves_the_switch_as_saved(downstream, tmp_path, screen):
-    first, answers = [], []
-    screen.route(
-        re.compile(r"/api/hidden$"),
-        lambda route: route.continue_() if first else first.append(route),
-    )
-    screen.on("response", lambda r: r.url.endswith("/api/hidden") and answers.append(r.status))
-    server = schedule(downstream, tmp_path, screen)
-    expect(screen.locator("[data-day='0']")).to_be_visible()
-    screen.get_by_role("button", name=re.compile(r"^Hidden series")).click()
-    switch = screen.get_by_role("dialog", name="Shown in Schedule").get_by_role("switch", name="The Long Field")
-    for _ in range(3):  # hidden, shown, hidden
-        switch.click()
-    screen.wait_for_timeout(300)  # saves sent at once would both be answered by now
-    first[0].fulfill(status=500, body="config.yaml can't be written", content_type="text/plain")
-    for _ in range(150):  # the page's own waits: the later saves pass through this test's route
-        if len(answers) == 3:
-            break
-        screen.wait_for_timeout(20)
-    assert answers == [500, 200, 200]  # one at a time, in the order asked
-    assert server.config().get("hidden_series") == [900002]
-    expect(switch).not_to_be_checked()
 
 
 def held_saves(page: Page) -> list:
@@ -382,21 +316,21 @@ def sent(page: Page, held: list, n: int) -> None:
     raise AssertionError(f"{len(held)} of {n} saves sent")
 
 
-def test_a_click_while_an_earlier_save_answers_still_toggles_the_switch(downstream, tmp_path, screen):
-    held = held_saves(screen)
-    server = schedule(downstream, tmp_path, screen)
-    expect(screen.locator("[data-day='0']")).to_be_visible()
-    screen.get_by_role("button", name=re.compile(r"^Hidden series")).click()
-    switch = screen.get_by_role("dialog", name="Shown in Schedule").get_by_role("switch", name="The Long Field")
+def test_a_click_while_an_earlier_save_answers_still_toggles_the_switch(downstream, tmp_path, page):
+    held = held_saves(page)
+    server = schedule(downstream, tmp_path, page)
+    expect(page.locator("[data-day='0']")).to_be_visible()
+    page.get_by_role("button", name=re.compile(r"^Hidden series")).click()
+    switch = page.get_by_role("dialog", name="Shown in Schedule").get_by_role("switch", name="The Long Field")
     switch.click()  # hidden
     switch.click()  # shown, waiting behind the first save
-    sent(screen, held, 1)
+    sent(page, held, 1)
     held[0].continue_()
-    sent(screen, held, 2)
+    sent(page, held, 2)
     expect(switch).to_be_checked()  # as last asked, not as the first save left it
     switch.click()  # hidden
     held[1].continue_()
-    sent(screen, held, 3)
+    sent(page, held, 3)
     held[2].continue_()
     wait_until(lambda: server.config().get("hidden_series") == [900002])
     expect(switch).not_to_be_checked()

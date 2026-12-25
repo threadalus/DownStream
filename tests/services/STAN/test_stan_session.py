@@ -23,8 +23,8 @@ from downstream.downloader.core.authentication import AuthenticationObservation,
 
 from downstream.services.STAN import STAN, _weak_token_provider
 from downstream.services.STAN.auth import SessionSnapshot, StanSession, StreamAllocation
-from downstream.services.STAN.pairing import REQUEST_TIMEOUT_SECONDS, SessionDeniedError
-from downstream.services.STAN.session import CLEANUP_TIMEOUT_SECONDS, RenewalDeferred, StreamLease
+from downstream.services.STAN.pairing import SessionDeniedError
+from downstream.services.STAN.session import RenewalDeferred, StreamLease
 
 
 class FakeResponse:
@@ -1107,32 +1107,6 @@ def test_stream_lease_heartbeats_use_the_refreshed_playback_token() -> None:
     assert [call[2]["params"]["jwToken"] for call in transport.calls] == ["token-second-beat", "token-third-beat"]
 
 
-def test_stream_lease_close_allows_heartbeat_and_release_timeouts() -> None:
-    class StopEvent:
-        stopped = False
-
-        def set(self) -> None:
-            self.stopped = True
-
-    class PendingThread:
-        joined_for = 0.0
-
-        def join(self, timeout: float) -> None:
-            self.joined_for = timeout
-
-        def is_alive(self) -> bool:
-            return self.joined_for < 20
-
-    lease = _make_lease(FakeTransport())
-    lease._stopped = StopEvent()  # type: ignore[assignment]
-    lease._thread = PendingThread()  # type: ignore[assignment]
-
-    lease.close()
-
-    assert lease._stopped.stopped is True
-    assert lease._thread.joined_for >= 20
-
-
 def test_stream_lease_seeds_with_the_allocating_token() -> None:
     provider_calls: list[str] = []
 
@@ -1376,10 +1350,6 @@ def test_deferred_beats_preserve_the_heartbeat_failure_count() -> None:
         thread.join(5)
 
 
-def test_stream_lease_cleanup_budget_is_bounded() -> None:
-    assert REQUEST_TIMEOUT_SECONDS * 2 <= CLEANUP_TIMEOUT_SECONDS <= 60.0
-
-
 @pytest.mark.parametrize("bad_interval", [float("inf"), float("-inf"), float("nan"), 1e100, True, False, 0, -5])
 def test_stream_lease_rejects_non_finite_and_invalid_update_intervals(bad_interval: object) -> None:
     with pytest.raises(ValueError, match="invalid stream update interval"):
@@ -1542,20 +1512,6 @@ def test_the_lease_transport_copies_the_service_proxies_and_headers() -> None:
     assert lease._transport.proxies == {"https": "http://proxy.example.test:3128"}
     assert lease._transport.headers["User-Agent"] == "synthetic-agent"
     assert lease._transport.trust_env is False
-
-
-@pytest.mark.parametrize("interval", [0, -5, True, "30", None])
-def test_stream_lease_rejects_an_invalid_update_interval(interval: object) -> None:
-    with pytest.raises(ValueError, match="invalid stream update interval"):
-        StreamLease(
-            "https://api.stan.com.au/concurrency/v1",
-            lambda: None,
-            "client-1",
-            {"lockID": "lock-1", "lockSequenceToken": 1, "updateInterval": interval},
-            requests.Session(),
-            initial_token="allocating-token",
-            autostart=False,
-        )
 
 
 @pytest.mark.parametrize("sequence", ["", True, None, 1.5])

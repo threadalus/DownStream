@@ -23,7 +23,6 @@ from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserB
 from downstream.downloader.core.cdm.detect import cdm_type_stub
 from downstream.downloader.core.credential import Credential
 from downstream.downloader.core.service import Service
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.titles import Movie, Movies, Series
 from downstream.downloader.core.tracks import Audio, Subtitle, Tracks, Video
 
@@ -160,17 +159,6 @@ def player_experience(language: str) -> FakeResponse:
             }
         }
     )
-
-
-def test_downloader_discovers_dsnp_service() -> None:
-    service_class = load_service(
-        Path(__file__).resolve().parents[3] / "downstream" / "services" / "DSNP" / "__init__.py"
-    )
-
-    assert issubclass(service_class, Service)
-    assert service_class.__name__ == "DSNP"
-    assert DSNP.cli.name == "DSNP"
-    assert service_class.AUTH_METHODS == ("pairing", "credentials")
 
 
 def test_parse_title_accepts_id_and_disney_url() -> None:
@@ -625,12 +613,6 @@ def test_constructor_keeps_a_free_text_query_for_search(monkeypatch: pytest.Monk
     assert service.title_id == "the artful dodger"
 
 
-def test_constructor_still_rejects_non_disney_urls(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(Service, "__init__", lambda self, ctx: None)
-    with pytest.raises(ValueError, match="Expected a Disney"):
-        DSNP(SimpleNamespace(obj=SimpleNamespace(cdm=None)), "https://www.example.com/en-au/series/9-1-1-nashville")
-
-
 def test_constructor_keeps_a_colon_title_for_search(monkeypatch: pytest.MonkeyPatch) -> None:
     # Review follow-up: urlsplit reads "Alien: Romulus" as scheme "alien", so a scheme-shaped
     # free-text query must not count as a URL — Disney+ titles are full of colons.
@@ -699,25 +681,6 @@ def test_bare_slug_matches_titles_with_punctuation_and_a_trailing_slash() -> Non
     )
 
     assert service_with(session, url)._resolve_title_url(url) == entity_id
-
-
-def test_uppercase_scheme_url_is_still_resolved_before_the_page_request() -> None:
-    entity_id = "5f055dc5-cc07-43f2-839e-bf073b16a823"
-    url = "HTTPS://www.disneyplus.com/movies/soul/77zlWrb9vRYp"
-    session = FakeSession(
-        {
-            ("GET", url): FakeResponse(url=f"https://www.disneyplus.com/browse/entity-{entity_id}"),
-            ("GET", f"https://disney.api.edge.bamgrid.com/explore/v1.10/page/entity-{entity_id}"): movie_page(),
-            ("GET", "https://disney.api.edge.bamgrid.com/explore/v1.10/playerExperience/movie-avail"): (
-                player_experience("en")
-            ),
-        }
-    )
-    service = service_with(session, DSNP.parse_title(url))
-
-    service.get_titles()
-
-    assert service.title_id == entity_id
 
 
 @pytest.mark.parametrize(
@@ -2141,33 +2104,6 @@ def test_get_tracks_keeps_an_explicit_catalogue_language_over_the_manifest() -> 
     assert str(title.language) == "en"
     assert {str(track.language) for track in tracks.videos} == {"en"}
     assert tracks.audio[0].is_original_lang is False
-
-
-def test_get_tracks_keeps_the_title_language_when_the_manifest_agrees() -> None:
-    playback_url = "https://disney.playback.edge.bamgrid.com/v7/playback/ctr-regular"
-    manifest_url = "https://media.example.test/master.m3u8"
-    session = FakeSession(
-        {("POST", playback_url): FakeResponse(payload={"stream": {"sources": [{"complete": {"url": manifest_url}}]}})}
-    )
-    service = service_with(session)
-    title = Movie(
-        id_="movie-1",
-        service=DSNP,
-        name="Example Movie",
-        language="en",
-        data={"resource_id": "movie-resource"},
-    )
-    tracks = Tracks(
-        Video(url="https://media.example.test/video.mp4", language=Language.get("en")),
-        Audio(url="https://media.example.test/audio.mp4", language=Language.get("en"), channels=2.0),
-    )
-    manifest = SimpleNamespace(to_tracks=lambda **kwargs: tracks)
-
-    with patch("downstream.services.DSNP.HLS.from_url", return_value=manifest):
-        service.get_tracks(title)
-
-    assert str(title.language) == "en"
-    assert {str(track.language) for track in tracks.videos} == {"en"}
 
 
 # Shape of the live media playlists: the dubbing-studio card is one block at

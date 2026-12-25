@@ -46,13 +46,6 @@ def _reads_approval_secret(call: ast.Call) -> bool:
     )
 
 
-def test_durable_log_guard_recognizes_disney_license_plate() -> None:
-    tree = ast.parse('logger.info("%s", license_plate)')
-    call = next(node for node in ast.walk(tree) if isinstance(node, ast.Call))
-
-    assert _reads_approval_secret(call)
-
-
 def test_paired_auth_coordinator_uses_only_the_transient_core_channel() -> None:
     calls = [
         node

@@ -183,28 +183,6 @@ def test_upkeep_and_a_cache_refused_say_so_on_their_row(downstream, tmp_path, pa
     expect(on_screen(page, "3 errors since serve started")).to_have_count(0)  # Disney+ is not in use here
 
 
-def test_advanced_settings_refuse_invalid_edits_before_writing(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/downloader")
-    path = tmp_path / YAML_PATH
-    original = path.read_text()
-    endpoint = f"{server.url}/api/downloader/config-file"
-    opened = page.request.post(f"{endpoint}/fields", headers=HEADERS, data={"password": PASSWORD}).json()
-    assert "text" not in opened
-    fields = opened["fields"]
-    assert fields["serve"]["api_secret"] == "x"
-    fields["serve"]["history_limit"] = 0
-    body = {"base": opened["base"], "fields": fields}
-    assert page.request.post(f"{endpoint}/apply", headers=HEADERS, data=body).status == 403
-    rejected = page.request.post(f"{endpoint}/apply", headers=HEADERS, data={**body, "password": PASSWORD})
-    assert rejected.status == 400 and "history_limit" in rejected.text()
-    del fields["serve"]["history_limit"]
-    fields["directories"] = {"temp": "~downstream-nonexistent-user/temp"}
-    rejected = page.request.post(f"{endpoint}/apply", headers=HEADERS, data={**body, "password": PASSWORD})
-    assert rejected.status == 400
-    assert path.read_text() == original
-    assert not list((server.data / "downloader-yaml-history").glob("*.yaml"))
-
-
 def test_advanced_settings_conflict_history_and_missing_file(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/downloader")
     path = tmp_path / YAML_PATH

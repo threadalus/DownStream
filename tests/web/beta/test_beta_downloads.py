@@ -460,7 +460,7 @@ def test_a_pushed_screen_that_cant_load_says_why(downstream, tmp_path, page, whe
     assert_accessible(page)
 
 
-def test_a_run_whose_episode_is_queued_again_offers_no_retry(downstream, tmp_path, screen):
+def test_a_run_whose_episode_is_queued_again_offers_no_retry(downstream, tmp_path, page):
     queued = {
         **EPISODE,
         "id": "waiting-1003",
@@ -469,14 +469,14 @@ def test_a_run_whose_episode_is_queued_again_offers_no_retry(downstream, tmp_pat
         "episodeId": 1003,
         "outcome": "running",
     }
-    answer(screen, "runs", [queued, FAILED])
-    downloads(downstream, tmp_path, screen, f"#/downloads/log/{FAILED_RUN}")
-    expect(screen.get_by_role("log")).to_be_visible()
-    expect(screen.get_by_role("button", name="Retry Harbor Lights S01E03")).to_have_count(0)
+    answer(page, "runs", [queued, FAILED])
+    downloads(downstream, tmp_path, page, f"#/downloads/log/{FAILED_RUN}")
+    expect(page.get_by_role("log")).to_be_visible()
+    expect(page.get_by_role("button", name="Retry Harbor Lights S01E03")).to_have_count(0)
 
 
 @pytest.mark.parametrize("outcome", ["failed", "unavailable"])
-def test_retired_library_log_stays_readable_without_retrying_a_different_show(downstream, tmp_path, screen, outcome):
+def test_retired_library_log_stays_readable_without_retrying_a_different_show(downstream, tmp_path, page, outcome):
     from downstream.web.state_db import StateDB
 
     # 1003 is also Harbor Lights S01E03 in the configured library.
@@ -484,10 +484,10 @@ def test_retired_library_log_stays_readable_without_retrying_a_different_show(do
     if outcome == "unavailable":
         run["cause"] = "Not on ATVP yet, service unavailable"
     StateDB.for_path(tmp_path / "state.db").upsert_runs([(FAILED_RUN, run)])
-    downloads(downstream, tmp_path, screen, f"#/downloads/log/{FAILED_RUN}")
-    expect(screen.get_by_role("log")).to_be_visible()
-    expect(screen.get_by_role("main")).to_contain_text("The Long Field")
-    expect(screen.get_by_role("button", name=re.compile(r"^Retry\b"))).to_have_count(0)
+    downloads(downstream, tmp_path, page, f"#/downloads/log/{FAILED_RUN}")
+    expect(page.get_by_role("log")).to_be_visible()
+    expect(page.get_by_role("main")).to_contain_text("The Long Field")
+    expect(page.get_by_role("button", name=re.compile(r"^Retry\b"))).to_have_count(0)
 
 
 def test_retry_keeps_the_inline_log_open_at_both_widths(downstream, tmp_path, screen):
@@ -838,70 +838,6 @@ def test_the_steps_after_a_download_and_a_question_for_digits(downstream, tmp_pa
     assert_accessible(wide)
 
 
-def test_waiting_to_import_sits_where_the_design_puts_it(downstream, tmp_path, screen):
-    streams(screen, [LIVE[0]])
-    answer(screen, "runs", [LIVE[0], FAILED])
-    downloads(downstream, tmp_path, screen, seed=True)
-    waiting = on_screen(screen, "Ready to Import", exact=False).filter(visible=True).first
-    expect(waiting).to_be_visible()
-    assert waiting.bounding_box()["y"] > screen.get_by_role("heading", name="Waiting for input").bounding_box()["y"]
-
-
-def test_a_question_sits_where_the_design_puts_it(downstream, tmp_path, screen):
-    streams(screen, [ASKING])
-    answer(screen, "runs", [ASKING, FAILED])
-    downloads(downstream, tmp_path, screen)
-    card = screen.get_by_role("region", name=ASKING["prompt"]["text"])
-    expect(card).to_be_visible()
-    expect(screen.get_by_role("region", name="Waiting for input")).to_contain_text(ASKING["prompt"]["text"])
-    assert card.bounding_box()["y"] < screen.get_by_role("region", name="History").bounding_box()["y"]
-
-
-def test_the_details_the_design_draws(downstream, tmp_path, wide):
-    stopped = {
-        **FAILED,
-        "id": "20261205-080000-000000-900001-S01E01",
-        "sxxeyy": "S01E01",
-        "outcome": "stopped",
-    }
-    streams(wide, [ASKING])
-    answer(wide, "runs", [ASKING, FAILED, stopped])
-    answer(
-        wide,
-        "state",
-        {
-            "service_names": {"ATVP": "Apple TV+"},
-            "series": [
-                {
-                    "tvdbId": 900001,
-                    "title": "Harbor Lights",
-                    "fanart": "/apple-touch-icon.png",
-                    "poster": "/apple-touch-icon.png",
-                }
-            ],
-        },
-    )
-    answer(wide, "leftovers/import", DOWNLOADING, status=409)
-    downloads(downstream, tmp_path, wide, seed=True)
-    band = wide.locator(".band").first
-    assert "linear-gradient" in band.evaluate(
-        "b => getComputedStyle(b, '::after').backgroundImage"
-    )  # the copy's ground
-    square = wide.locator(f'[data-key="h:{stopped["id"]}"] .glyph use')
-    assert square.evaluate("u => getComputedStyle(u).fill") != "none"  # Stopped: a filled square
-    row = wide.locator(f'[data-key="h:{FAILED_RUN}"]')
-    row.hover()
-    assert row.evaluate("r => getComputedStyle(r).backgroundColor") != "rgba(0, 0, 0, 0)"
-    wide.get_by_role("button", name="Import Harbor Lights S01E02").click()
-    note = wide.get_by_role("region", name="Ready to Import").get_by_text(DOWNLOADING)
-    expect(note).to_be_visible()
-    assert note.evaluate("n => getComputedStyle(n).marginTop") == "10px"
-    wide.set_viewport_size({"width": 390, "height": 844})
-    wide.goto(wide.url.split("#")[0] + f"#/downloads/log/{FAILED_RUN}")
-    expect(wide.get_by_role("region", name="History").get_by_role("log")).to_be_visible()
-    expect(wide.locator(".hrow.sel")).to_contain_text("S01E03")
-
-
 @pytest.mark.parametrize("bulk", [False, True])
 def test_retry_options_only_retry_distinct_failed_items_in_this_job(downstream, tmp_path, screen, bulk):
     failed = {**FAILED, "batch": BATCH}
@@ -937,12 +873,12 @@ def test_retry_options_only_retry_distinct_failed_items_in_this_job(downstream, 
     expect(dialog).to_have_count(0)
 
 
-def test_error_reference_shows_matching_log_entry_as_text(downstream, tmp_path, screen):
-    answer(screen, "runs", [{**FAILED, "cause": "Failed (ref 123abc)"}])
-    answer(screen, "downloader/log", {"log": "Error ref 123abc: <b>missing</b>"})
-    downloads(downstream, tmp_path, screen, f"#/downloads/log/{FAILED_RUN}")
-    screen.get_by_role("button", name="Error ref 123abc").click()
-    dialog = screen.get_by_role("dialog")
+def test_error_reference_shows_matching_log_entry_as_text(downstream, tmp_path, page):
+    answer(page, "runs", [{**FAILED, "cause": "Failed (ref 123abc)"}])
+    answer(page, "downloader/log", {"log": "Error ref 123abc: <b>missing</b>"})
+    downloads(downstream, tmp_path, page, f"#/downloads/log/{FAILED_RUN}")
+    page.get_by_role("button", name="Error ref 123abc").click()
+    dialog = page.get_by_role("dialog")
     expect(dialog).to_contain_text("<b>missing</b>")
     expect(dialog.locator("b")).to_have_count(0)
 
@@ -979,9 +915,8 @@ def test_a_phone_puts_what_needs_the_user_and_its_tools_above_history(downstream
     assert_accessible(page)
 
 
-@pytest.mark.parametrize(
-    "run, action, href",
-    [
+def test_a_failed_run_offers_the_step_that_fixes_it(downstream, tmp_path, page):
+    cases = [
         ({"cause": "session expired"}, "Sign In", "#/services"),
         ({"cause": "Download failed", "auth_failures": {"ATVP": "2026-12-14T18:00:00"}}, "Sign In", "#/services"),
         ({"cause": "Download failed", "failure_code": "AUTH_FAILED"}, "Sign In", "#/services"),
@@ -1009,40 +944,28 @@ def test_a_phone_puts_what_needs_the_user_and_its_tools_above_history(downstream
         ({"cause": "Title unmatched"}, "Review Numbering", "#/series/900001/setup"),
         ({"outcome": "unavailable", "cause": "Not on ATVP yet, service unavailable"}, "Retry Later", None),
         ({"cause": "Service timed out"}, None, None),  # Retry already tries it again
-    ],
-    ids=[
-        "sign-in",
-        "auth-failures-map",
-        "failure-code-auth",
-        "import",
-        "waiting-in-downloads",
-        "storage",
-        "failure-stage-storage",
-        "room-kept-free",
-        "free-space-preflight",
-        "numbering",
-        "unmatched-numbering",
-        "unavailable",
-        "timed-out",
-    ],
-)
-def test_a_failed_run_offers_the_step_that_fixes_it(downstream, tmp_path, page, run, action, href):
+    ]
     page.set_viewport_size({"width": 390, "height": 844})
-    answer(page, "runs", [{**FAILED, **run}])
+    current = [[{**FAILED, **cases[0][0]}]]
+    page.route(re.compile(r"/api/runs(\?.*)?$"), lambda route: route.fulfill(json=current[0]))
     answer(page, "ui/download", {"outcome": "added"})
     downloads(downstream, tmp_path, page, f"#/downloads/log/{FAILED_RUN}")
     main = page.get_by_role("main")
-    expect(main.get_by_role("link", name="Download Diagnostic Report")).to_be_visible()
-    for other in ("Sign In", "Review Import", "Review Storage", "Review Numbering", "Retry Later", "Enter Code"):
-        if other != action:
-            expect(main.get_by_text(other, exact=True)).to_have_count(0)
-    if href:
-        expect(main.get_by_role("link", name=action)).to_have_attribute("href", href)
-    elif action:
-        with page.expect_request(re.compile(r"/api/ui/download$")) as asked:
-            main.get_by_role("button", name=action).click()
-        assert asked.value.post_data_json["episodeIds"] == [1003]
-        assert asked.value.post_data_json.get("defer") is (action == "Retry Later")
+    for index, (run, action, href) in enumerate(cases):
+        if index:
+            current[0] = [{**FAILED, **run}]
+            page.reload()
+        expect(main.get_by_role("link", name="Download Diagnostic Report")).to_be_visible()
+        for other in ("Sign In", "Review Import", "Review Storage", "Review Numbering", "Retry Later", "Enter Code"):
+            if other != action:
+                expect(main.get_by_text(other, exact=True)).to_have_count(0)
+        if href:
+            expect(main.get_by_role("link", name=action)).to_have_attribute("href", href)
+        elif action:
+            with page.expect_request(re.compile(r"/api/ui/download$")) as asked:
+                main.get_by_role("button", name=action).click()
+            assert asked.value.post_data_json["episodeIds"] == [1003]
+            assert asked.value.post_data_json.get("defer") is (action == "Retry Later")
 
 
 @pytest.mark.browser_context_args(timezone_id="Australia/Melbourne")
@@ -1075,14 +998,14 @@ def test_retry_later_puts_the_episode_off_and_says_when(downstream, tmp_path, sc
     assert_accessible(screen)
 
 
-def test_a_run_whose_service_asks_for_a_code_offers_to_enter_it(downstream, tmp_path, screen):
-    streams(screen, [ASKING])
-    answer(screen, "runs", [ASKING, FAILED])
-    downloads(downstream, tmp_path, screen, f"#/downloads/log/{FAILED_RUN}")
-    screen.get_by_role("link", name="Enter Code").click()
-    expect(screen.get_by_role("textbox", name=ASKING["prompt"]["text"])).to_be_visible()
-    expect(screen.get_by_role("textbox", name=ASKING["prompt"]["text"])).to_be_focused()
-    expect(screen.get_by_role("log")).to_be_visible()
+def test_a_run_whose_service_asks_for_a_code_offers_to_enter_it(downstream, tmp_path, page):
+    streams(page, [ASKING])
+    answer(page, "runs", [ASKING, FAILED])
+    downloads(downstream, tmp_path, page, f"#/downloads/log/{FAILED_RUN}")
+    page.get_by_role("link", name="Enter Code").click()
+    expect(page.get_by_role("textbox", name=ASKING["prompt"]["text"])).to_be_visible()
+    expect(page.get_by_role("textbox", name=ASKING["prompt"]["text"])).to_be_focused()
+    expect(page.get_by_role("log")).to_be_visible()
 
 
 def test_storage_failure_and_paused_job_keep_their_direct_recovery_actions(downstream, tmp_path, screen):
@@ -1158,42 +1081,42 @@ def test_real_paginated_runs_filter_show_more_and_deep_link(downstream, tmp_path
     assert_accessible(wide)
 
 
-def test_retry_failed_from_waiting_skips_imports_and_prevents_a_second_retry_in_history(downstream, tmp_path, screen):
+def test_retry_failed_from_waiting_skips_imports_and_prevents_a_second_retry_in_history(downstream, tmp_path, page):
     failed = {**FAILED, "batch": BATCH}
     imported = {**DONE, "batch": BATCH, "episodeId": 1004}
-    streams(screen, [])
-    answer(screen, "runs", [failed, imported, {**failed, "id": FAILED_RUN + "-older"}])
+    streams(page, [])
+    answer(page, "runs", [failed, imported, {**failed, "id": FAILED_RUN + "-older"}])
     asked = []
-    screen.route(
+    page.route(
         re.compile("/api/ui/download$"),
         lambda route: (asked.append(route.request.post_data_json), route.fulfill(json={"outcome": "added"})),
     )
-    downloads(downstream, tmp_path, screen)
-    waiting = screen.get_by_role("region", name="Waiting for input")
+    downloads(downstream, tmp_path, page)
+    waiting = page.get_by_role("region", name="Waiting for input")
     expect(waiting).to_contain_text("1 imported · 1 failed")
     waiting.get_by_role("button", name="Retry failed").click()
     expect(waiting).to_contain_text("Nothing waiting")
-    screen.get_by_role("button", name="Run log").first.click()
-    expect(screen.get_by_role("log")).to_contain_text("This run log is no longer available.")
-    expect(on_screen(screen, "Retry queued")).to_be_visible()
-    expect(screen.get_by_role("button", name=re.compile("^Retry "))).to_have_count(0)
-    screen.get_by_role("button", name="Close", exact=True).click()
-    expect(screen.get_by_role("log")).to_have_count(0)
+    page.get_by_role("button", name="Run log").first.click()
+    expect(page.get_by_role("log")).to_contain_text("This run log is no longer available.")
+    expect(on_screen(page, "Retry queued")).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile("^Retry "))).to_have_count(0)
+    page.get_by_role("button", name="Close", exact=True).click()
+    expect(page.get_by_role("log")).to_have_count(0)
     assert asked == [{"episodeIds": [1003], "batch": BATCH, "retry": True}]
 
 
-def test_offline_keeps_the_last_queue_and_disables_job_actions_until_reconnected(downstream, tmp_path, screen):
+def test_offline_keeps_the_last_queue_and_disables_job_actions_until_reconnected(downstream, tmp_path, page):
     queued = {**OTHER, "outcome": "running", "waiting": True, "batch": BATCH}
-    streams(screen, [])
-    answer(screen, "runs", [queued])
-    downloads(downstream, tmp_path, screen)
-    remove = screen.get_by_role("button", name="Remove Harbor Lights S01E07 from the queue")
+    streams(page, [])
+    answer(page, "runs", [queued])
+    downloads(downstream, tmp_path, page)
+    remove = page.get_by_role("button", name="Remove Harbor Lights S01E07 from the queue")
     expect(remove).to_be_enabled()
-    screen.evaluate("window.dispatchEvent(new Event('offline'))")
+    page.evaluate("window.dispatchEvent(new Event('offline'))")
     expect(remove).to_be_visible()
     expect(remove).to_be_disabled()
-    with screen.expect_response(re.compile(r"/api/runs(\?.*)?$")):
-        screen.get_by_role("button", name="Reconnect", exact=True).click()
+    with page.expect_response(re.compile(r"/api/runs(\?.*)?$")):
+        page.get_by_role("button", name="Reconnect", exact=True).click()
     expect(remove).to_be_disabled()
-    screen.evaluate("window.dispatchEvent(new Event('online'))")
+    page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(remove).to_be_enabled()

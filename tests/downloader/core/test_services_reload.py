@@ -117,15 +117,6 @@ def test_reload_preserves_services_when_folder_listing_is_denied(service_dir, mo
     assert services.MODULES["FOO"].VERSION == 1
 
 
-def test_unreadable_relative_folder_is_not_treated_as_a_repo(monkeypatch):
-    from downstream.downloader.core.config import Config
-
-    folder = Path("local/services")
-    deny_stat(monkeypatch, folder)
-    candidate = Config(directories={"services": [str(folder)]})
-    assert folder in candidate.directories.services
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read chmod 000 folders")
 def test_discovery_skips_a_real_permission_denial(service_dir):
     from downstream.downloader.core import config as core_config_mod

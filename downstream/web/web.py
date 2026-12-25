@@ -6051,6 +6051,8 @@ def update_info() -> dict | None:
 
 async def watch_updates():
     """At start, then every hour; 15 min later when GitHub did not answer (its last answer stands)."""
+    if os.environ.get("DOWNSTREAM_NO_UPDATE_CHECK") == "1":
+        return
     while True:
         try:
             await asyncio.to_thread(check_update)
