@@ -214,4 +214,54 @@ describe('MoviesScreen and MovieDetailScreen query integration', () => {
     expect(seenUrls).toContain('PUT /api/movies/700001/monitored');
     expect(container.querySelector<HTMLButtonElement>('button[aria-label="Unmonitored"]')).not.toBeNull();
   });
+
+  it('holds clean focused ladderValue across background refreshes and triggers ?refresh=1 on detail Check Again', async () => {
+    const seenUrls: string[] = [];
+    let movieState = baseMovie({ setup: { ladder: '' }, movieFileId: 5 });
+
+    const rt = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input, init) => {
+        const url = urlOf(input);
+        const method = init?.method ?? 'GET';
+        seenUrls.push(`${method} ${url}`);
+        if (url === '/api/state') return Promise.resolve(jsonRes(STATE));
+        if (url === '/api/movies' || url === '/api/movies?refresh=1') {
+          return Promise.resolve(jsonRes({ radarr: true, ended: 0, movies: [movieState] }));
+        }
+        if (url === '/api/movies/700001/search' && method === 'POST') {
+          movieState = baseMovie({ setup: { ladder: '1080p' }, movieFileId: 8 });
+          return Promise.resolve(jsonRes({ matches: [], failures: [], searched: ['DSNP'], searched_at: 2, movie_file_id: 8 }));
+        }
+        return Promise.resolve(jsonRes({ running: 0, queued: 0, approvals: [], audio_questions: 0 }));
+      }),
+    });
+    runtime = rt;
+    rt.session.enterApp();
+
+    await mountRoute(rt, '/movies/700001', <MoviesScreen tmdb="700001" />);
+
+    const select = container.querySelector<HTMLSelectElement>('#mv-ladder');
+    expect(select?.value).toBe('');
+
+    // Focus the clean select without editing it: background movies update must not overwrite it.
+    act(() => { select?.focus(); });
+    expect(container.querySelector('form[data-setup]')?.matches(':focus-within')).toBe(true);
+    movieState = baseMovie({ setup: { ladder: '1080p' }, movieFileId: 5 });
+    act(() => { void rt.invalidateQueries({ queryKey: queryKeys.movies, exact: true }); });
+    await flush();
+    expect(select?.value).toBe('');
+
+    // Blurring lets the next movies refresh sync server ladder into the clean control.
+    act(() => { select?.blur(); });
+    act(() => { void rt.invalidateQueries({ queryKey: queryKeys.movies, exact: true }); });
+    await flush();
+    expect(select?.value).toBe('1080p');
+
+    // Detail Check Again seeing a newer movie_file_id triggers explicit /api/movies?refresh=1.
+    const checkAgain = container.querySelector<HTMLButtonElement>('button[data-search]');
+    act(() => { checkAgain?.click(); });
+    await flush();
+    expect(seenUrls).toContain('POST /api/movies/700001/search');
+    expect(seenUrls).toContain('GET /api/movies?refresh=1');
+  });
 });

@@ -198,4 +198,32 @@ describe('useLiveMergedRuns', () => {
     await act(async () => { await rt.resetSession(); });
     expect(seen.at(-1)).toEqual([]);
   });
+
+  it('fetches /api/runs?live=1 on first mount even after an empty SSE frame seeded queryKeys.runs.live', async () => {
+    const { rt, hits } = setupRuntime([
+      () => jsonRes([{ id: 'wait-seeded', episodeId: 4001, waiting: true }]),
+    ]);
+    const seen: MergedRunCard[][] = [];
+
+    // Open SSE and deliver an empty frame before any live-run consumer mounts.
+    const unsub = rt.live.subscribe(() => {});
+    act(() => { sources.at(-1)?.onmessage?.({ data: '[]', lastEventId: '' }); });
+    expect(rt.queryClient.getQueryData(queryKeys.runs.live)).toEqual([]);
+    expect(hits()).toBe(0);
+
+    // First consumer mounting must still fetch waiting runs instead of trusting the seeded empty array.
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        <AppRuntimeProvider runtime={rt} autoBoot={false}>
+          <Probe onUpdate={(c) => seen.push(c)} />
+        </AppRuntimeProvider>,
+      );
+    });
+    await flush();
+    unsub();
+
+    expect(hits()).toBe(1);
+    expect(seen.at(-1)?.map((c) => c.id)).toEqual(['wait-seeded']);
+  });
 });
