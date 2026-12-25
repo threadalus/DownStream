@@ -4,15 +4,16 @@ Every merge to `main` that people using DownStream would notice becomes a releas
 
 ## What happens after a merge
 
-The [Release workflow](../.github/workflows/release.yml) does this:
+The [Release workflow](../.github/workflows/release.yml) starts each time CI finishes, so it holds no runner while CI runs:
 
-1. It picks the next version from the pull requests merged since the last release. If none calls for one, it stops.
-2. It waits for GitHub Actions CI to pass on the merge.
-3. It writes the version and the release notes to the files, commits them to `main` and tags the commit `vX.Y.Z`.
-4. It waits for GitHub Actions CI to run every test on the tag and publish `ghcr.io/threadalus/downstream:X.Y.Z`.
-5. It publishes the GitHub Release.
+1. When GitHub Actions CI passes on a merge to `main`, it picks the next version from the pull requests merged since the last release.
+   If none calls for one, it stops.
+2. It writes the version and the release notes to the files, commits them to `main` and tags the commit `vX.Y.Z`.
+3. CI runs every test on the tag and publishes `ghcr.io/threadalus/downstream:X.Y.Z`.
+4. When that CI passes, the workflow publishes the GitHub Release.
 
-Releases run one at a time. Merges that land during one go out together in the next.
+Releases run one at a time. Only the newest commit on `main` is tagged, so merges that land together go out together.
+When CI fails or is cancelled, nothing is released.
 
 ## How the version is picked
 
@@ -58,11 +59,13 @@ When it merges, the workflow sees a version without a tag and releases it as it 
 
 | Stopped at | Do this |
 | --- | --- |
-| Waiting for CI on the merge | Fix `main`. The next merge releases both. If the failure was a fluke, rerun the failed job in GitHub Actions, then choose **Re-run failed jobs** on the Release run. |
-| Pushing the commit and tag | Check the deploy key below, then choose **Re-run failed jobs**. |
-| Waiting for the image | The tag exists without a release. Rerun the failed CI job on the tag in GitHub Actions, then choose **Re-run failed jobs** on the Release run. If the code is at fault, fix it: the next merge releases a newer version. |
+| CI on the merge | Fix `main`. The next merge releases both. If the failure was a fluke, rerun the failed job in GitHub Actions. The release starts again when CI passes. |
+| Pushing the commit and tag | Check the deploy key below, then choose **Re-run failed jobs** on the Release run. |
+| CI on the tag | The tag exists without a release. Rerun the failed job in GitHub Actions, and publishing starts when CI passes. If the code is at fault, fix it: the next merge releases a newer version. |
+| Publishing the GitHub Release | Choose **Re-run failed jobs** on the Release run. |
 
-You can also run the workflow by hand from **Actions › Release**. It releases nothing if there is nothing new.
+You can also run the workflow by hand from **Actions › Release**.
+It releases nothing if there is nothing new, or if CI on `main` has not finished.
 
 ## The deploy key
 

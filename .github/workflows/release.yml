@@ -1,16 +1,20 @@
 name: Release
 
 # Releases main once CI has passed on it. See docs/releasing.md.
+# It starts when a CI run finishes, so no runner is held while CI runs.
 
 on:
-  push:
-    branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main, "v*"] # CI on a merge tags the version; CI on the tag publishes it
   workflow_dispatch:
 
-# One release at a time. GitHub keeps only the newest waiting run, which releases every merge before it.
+# One release at a time. queue: max keeps every waiting run, so CI finishing elsewhere never drops one.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -27,20 +31,30 @@ env:
 jobs:
   tag:
     name: Tag the version
-    if: github.ref == 'refs/heads/main'
+    # A manual run, or CI passing on a push to main. The release commit has nothing left to release.
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !(startsWith(github.event.workflow_run.head_commit.message, 'chore(release): v') &&
+      github.event.workflow_run.head_commit.author.name == 'github-actions[bot]')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 15
     # Only main can use this environment, so no other branch can read the deploy key.
     environment: release
     permissions:
       contents: read
       pull-requests: read # each merged pull request's release notes
       actions: read # CI workflow run and job conclusions
-    outputs:
-      version: ${{ steps.push.outputs.version }}
+    env:
+      # The commit CI ran on. A manual run releases the head of main.
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.SHA }}
           fetch-depth: 0
           # Pushing with github.token cannot bypass the main ruleset and will not trigger CI on the release tag.
           # Pushing with this deploy key does both.
@@ -48,66 +62,54 @@ jobs:
 
       - name: Choose the version and write the changelog
         id: next
-        run: python3 tools/ci/release.py prepare | tee -a "$GITHUB_OUTPUT"
-
-      - name: Wait for CI to pass on this commit
-        id: wait
-        if: steps.next.outputs.version
         run: |
-          run_api_errors=0
-          jobs_api_errors=0
-          max_api_errors=5
-          while true; do
-            if ! run="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&event=push&per_page=1" \
-              --jq '.workflow_runs[0] | select(.) | "\(.id) \(.status) \(.conclusion // "")"')"; then
-              run_api_errors=$((run_api_errors + 1))
-              echo "::warning::Failed to query CI workflow run ($run_api_errors/$max_api_errors)."
-              if (( run_api_errors >= max_api_errors )); then
-                echo "::error::Failed to query GitHub Actions API after $max_api_errors consecutive attempts, so nothing was released."
-                exit 1
-              fi
+          # CI runs can finish out of order, so only the newest commit on main is released.
+          git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if [[ "$(git rev-parse refs/remotes/origin/main)" != "$SHA" ]]; then
+            echo "::notice::main moved on. The run for its newest commit releases this one too."
+            exit 0
+          fi
+          python3 tools/ci/release.py prepare | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check that CI passed on this commit
+        id: ci
+        if: steps.next.outputs.version
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          api() {
+            local attempt out
+            for attempt in 1 2 3 4 5; do
+              # Only a successful answer is printed: a failed one can put an error body on stdout.
+              out="$(gh api "$@")" && { printf '%s\n' "$out"; return; }
+              echo "::warning::GitHub API query failed ($attempt/5)." >&2
               sleep 30
-              continue
+            done
+            echo "::error::Failed to query the GitHub Actions API, so nothing was released." >&2
+            return 1
+          }
+          if [[ -z "$RUN_ID" ]]; then # a manual run has to look CI up
+            run="$(api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&head_sha=$SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | select(.) | "\(.id) \(.status) \(.conclusion // "")"')"
+            read -r RUN_ID status conclusion <<< "$run"
+            if [[ "$status" != "completed" ]]; then
+              echo "::notice::CI has not finished on $SHA. The release starts by itself when it passes."
+              exit 0
             fi
-            run_api_errors=0
-            read -r run_id run_status run_conclusion <<< "$run"
-            if [[ "$run_status" == "completed" ]]; then
-              if [[ "$run_conclusion" == "cancelled" ]]; then
-                git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
-                if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
-                  echo "::notice::CI for $GITHUB_SHA was cancelled after main moved on. The run for its newest commit releases this one too."
-                  exit 0
-                fi
-              fi
-              if [[ "$run_conclusion" != "success" ]]; then
-                echo "::error::CI failed on $GITHUB_SHA ($run_conclusion), so nothing was released."
-                exit 1
-              fi
-              if ! jobs="$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" \
-                --jq '.jobs[] | "\(.name) \(.conclusion // "")"')"; then
-                jobs_api_errors=$((jobs_api_errors + 1))
-                echo "::warning::Failed to query CI run $run_id jobs ($jobs_api_errors/$max_api_errors)."
-                if (( jobs_api_errors >= max_api_errors )); then
-                  echo "::error::Failed to query GitHub Actions API after $max_api_errors consecutive attempts, so nothing was released."
-                  exit 1
-                fi
-                sleep 30
-                continue
-              fi
-              jobs_api_errors=0
-              if grep -qx 'docker-publish success' <<< "$jobs"; then
-                echo "ready=true" >> "$GITHUB_OUTPUT"
-                break
-              fi
-              echo "::error::CI completed on $GITHUB_SHA without docker-publish succeeding, so nothing was released."
+            if [[ "$conclusion" != "success" ]]; then
+              echo "::error::CI failed on $SHA ($conclusion), so nothing was released."
               exit 1
             fi
-            sleep 30
-          done
+          fi
+          jobs="$(api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '.jobs[] | "\(.name) \(.conclusion // "")"')"
+          if ! grep -qx 'docker-publish success' <<< "$jobs"; then
+            echo "::error::CI completed on $SHA without docker-publish succeeding, so nothing was released."
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Push the release commit and its tag
-        id: push
-        if: steps.wait.outputs.ready == 'true'
+        if: steps.ci.outputs.ready == 'true'
         env:
           VERSION: ${{ steps.next.outputs.version }}
         run: |
@@ -120,11 +122,10 @@ jobs:
           fi
           git tag "v$VERSION"
           if git push --atomic origin "${refs[@]}"; then
-            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch --quiet origin main
-          if [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]]; then
+          if [[ "$(git rev-parse origin/main)" == "$SHA" ]]; then
             echo "::error::Could not push v$VERSION."
             exit 1
           fi
@@ -132,30 +133,41 @@ jobs:
 
   publish:
     name: Publish the GitHub Release
-    needs: tag
-    if: needs.tag.outputs.version
+    # CI passed on a release tag, so it ran every test and published the image.
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 10
     permissions:
       contents: write # create the release
     env:
-      VERSION: ${{ needs.tag.outputs.version }}
+      TAG: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: v${{ needs.tag.outputs.version }}
+          ref: ${{ env.SHA }}
           persist-credentials: false
-
-      - name: Wait for CI to publish the image
-        run: |
-          until docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; do sleep 60; done
 
       - name: Publish the release
         run: |
+          VERSION="${TAG#v}"
+          if ! grep -qxF "version = \"$VERSION\"" pyproject.toml; then
+            echo "::error::$TAG does not match the version in pyproject.toml, so nothing was released."
+            exit 1
+          fi
+          docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null
           {
             python3 tools/ci/release.py notes "$VERSION"
             echo
-            echo "Image: \`$IMAGE:$VERSION\`. To update, see [Deploying DownStream](https://github.com/$GH_REPO/blob/v$VERSION/docs/DEPLOYMENT.md#updating--pinning-by-digest)."
+            echo "Image: \`$IMAGE:$VERSION\`. To update, see [Deploying DownStream](https://github.com/$GH_REPO/blob/$TAG/docs/DEPLOYMENT.md#updating--pinning-by-digest)."
           } > "$RUNNER_TEMP/notes.md"
-          gh release view "v$VERSION" > /dev/null 2>&1 ||
-            gh release create "v$VERSION" --verify-tag --title "DownStream $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release view "$TAG" > /dev/null 2>&1 && exit 0
+          # An older version whose CI finishes late must not take "latest" from a newer release.
+          newest="$({ gh release list --limit 20 --json tagName --jq '.[].tagName'; echo "$TAG"; } | sort -V | tail -n 1)"
+          latest=false
+          [[ "$newest" == "$TAG" ]] && latest=true
+          gh release create "$TAG" --verify-tag --latest="$latest" --title "DownStream $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
