@@ -63,8 +63,9 @@ export async function runChecks(
     const secs = (result.durationMs / 1000).toFixed(1);
     const status = result.code === 0 ? 'ok' : `FAILED (exit ${result.code})`;
     stdout.write(`[frontend:check] ${result.script}: ${status} (${secs}s)\n`);
-    if (result.code !== 0 && result.output.trim()) {
-      stderr.write(`--- ${result.script} ---\n${result.output.trimEnd()}\n`);
+    if (result.output.trim()) {
+      const stream = result.code === 0 ? stdout : stderr;
+      stream.write(`--- ${result.script} ---\n${result.output.trimEnd()}\n`);
     }
   }
   return failed.length === 0 ? 0 : 1;
