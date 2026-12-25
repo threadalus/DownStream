@@ -4,7 +4,10 @@ import {
   parseSeriesAvailabilityQuery,
   seriesAvailabilityPath,
   seriesAvailabilityQueryOptions,
+  seriesProfilesQueryOptions,
   seriesQueryKeys,
+  seriesReleaseQueryOptions,
+  seriesServiceFlagsQueryOptions,
 } from './queries';
 
 describe('series query keys and helpers', () => {
@@ -43,5 +46,17 @@ describe('series query keys and helpers', () => {
     expect([avail.refetchOnWindowFocus, avail.refetchOnReconnect]).toEqual([false, false]);
     await avail.queryFn?.({ signal, queryKey: avail.queryKey, meta: undefined, client: {} as never });
     expect(request).toHaveBeenCalledWith('/api/series/900001/availability?cached=1', { signal });
+
+    const opts = [
+      [seriesReleaseQueryOptions(http, 900001), seriesQueryKeys.release(900001), '/api/series/900001/release'],
+      [seriesReleaseQueryOptions(http, 900001, 'Australia/Melbourne'), seriesQueryKeys.release(900001, 'Australia/Melbourne'), '/api/series/900001/release?zone=Australia%2FMelbourne'],
+      [seriesProfilesQueryOptions(http, 'ATVP'), seriesQueryKeys.profiles('ATVP'), '/api/profiles/ATVP'],
+      [seriesServiceFlagsQueryOptions(http, 'ATVP'), seriesQueryKeys.services('ATVP'), '/api/services/ATVP'],
+    ] as const;
+    for (const [opt, key, path] of opts) {
+      expect(opt.queryKey).toEqual(key);
+      await opt.queryFn?.({ signal, queryKey: opt.queryKey, meta: undefined, client: {} as never });
+      expect(request).toHaveBeenCalledWith(path, { signal });
+    }
   });
 });

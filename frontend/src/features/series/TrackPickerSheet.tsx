@@ -15,6 +15,7 @@ import {
   subtitleHaystack,
   videoHaystack,
 } from '../../ui/trackOptions';
+import { useSeriesTracksMutation } from './queries';
 import {
   buildTrackOptions,
   cmpPos,
@@ -55,11 +56,6 @@ export interface TrackPickerSheetProps {
   onClose: () => void;
 }
 
-interface TracksApiResponse {
-  services?: TrackServiceOption[];
-  seasons?: Record<string, SeasonTrackData | undefined>;
-}
-
 function TrackPickerContent({
   series,
   config,
@@ -69,6 +65,7 @@ function TrackPickerContent({
 }: Omit<TrackPickerSheetProps, 'open'>) {
   const runtime = useAppRuntime();
   const { svc } = useAppState();
+  const { mutateAsync: probeTracks } = useSeriesTracksMutation(runtime.http);
 
   const sortedEps = useMemo(
     () =>
@@ -153,17 +150,12 @@ function TrackPickerContent({
       });
 
       try {
-        const res = await runtime.http.request<TracksApiResponse>(
-          `/api/series/${String(series.tvdbId)}/tracks`,
-          {
-            method: 'POST',
-            body: {
-              seasons: targetSeasons,
-              episodeIds,
-              ...(service ? { service } : {}),
-            },
-          },
-        );
+        const res = await probeTracks({
+          tvdbId: series.tvdbId,
+          seasons: targetSeasons,
+          episodeIds,
+          ...(service ? { service } : {}),
+        });
         if (!mountedRef.current) {
           return;
         }
@@ -233,7 +225,7 @@ function TrackPickerContent({
         }, 0);
       }
     },
-    [runtime, series.tvdbId],
+    [probeTracks, series.tvdbId],
   );
 
   useEffect(() => {
