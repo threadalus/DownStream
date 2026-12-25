@@ -9072,6 +9072,16 @@ def test_a_diagnostic_shows_no_address_folder_or_account(tmp_path, monkeypatch):
             "library_sonarr_root": "/PrivateNAS/TV",
             "library_local_root": "/library",
             "backends": [{"name": "nas", "url": "http://10.0.0.5:8786"}],
+            "workers": [
+                {
+                    "name": "eu-worker",
+                    "url": "http://10.0.0.6:8786",
+                    "public_url": "https://worker.example.org",
+                    "downloads": "/mnt/worker/dl",
+                    "api_key": "super-secret-worker-key",
+                    "enabled": True,
+                }
+            ],
             "backup_remote_user": "AKIAIOSFODNN7EXAMPLE",
             "backup_remote_bucket": "my-bucket",
             "downloads": "/data/downloads",
@@ -9085,6 +9095,10 @@ def test_a_diagnostic_shows_no_address_folder_or_account(tmp_path, monkeypatch):
     for private in (
         "sonarr.example.org",
         "10.0.0.5",
+        "10.0.0.6",
+        "worker.example.org",
+        "/mnt/worker/dl",
+        "super-secret-worker-key",
         "AKIA",
         "my-bucket",
         "/data/downloads",
@@ -9094,7 +9108,7 @@ def test_a_diagnostic_shows_no_address_folder_or_account(tmp_path, monkeypatch):
         "10.0.0.9",
     ):
         assert private not in text, private
-    assert '"nas"' in text and "GB" in text
+    assert '"nas"' in text and '"eu-worker"' in text and "GB" in text
 
 
 def test_a_diagnostic_holds_no_host_in_the_card_the_command_the_cause_or_the_log(tmp_path, monkeypatch):
@@ -23830,3 +23844,57 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
             return r_n0.status, r_nabc.status, r_nbig.status
 
     assert asyncio.run(check_routes()) == (400, 400, 400)
+
+
+def test_try_add_audio_redacts_credentials_in_printed_errors(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    web = importlib.reload(downstream.web.web)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("proxy failed at http://alice:hunter2@proxy.example.org:8080?token=secret123")
+
+    monkeypatch.setattr(web.sonarr_sync, "add_track_outcome", boom)
+    assert web.try_add_audio(42, "fr") == "fallback"
+    out = capsys.readouterr().out
+    assert "hunter2" not in out
+    assert "secret123" not in out
+    assert "Add the audio: RuntimeError:" in out
+
+
+def test_v1_start_download_accepts_managed_series_without_top_level_service(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    web = importlib.reload(downstream.web.web)
+    monkeypatch.setattr(web, "read_config", lambda: {"series": {111: {"managed": True}}, "settings": {}})
+    monkeypatch.setattr(web, "episode_ids_of", lambda tvdb, names: [501])
+    monkeypatch.setattr(web, "cdm_refusal", lambda ids: "")
+    monkeypatch.setattr(web, "still_on_serve", lambda ids: "")
+    started = []
+
+    async def fake_admit(ids, check_new_job, **kw):
+        check_new_job()
+        started.append((ids, kw))
+        return {"job_id": "job-1", "outcome": "started"}
+
+    monkeypatch.setattr(web, "admit_v1_download", fake_admit)
+    app = web.web.Application()
+    app.router.add_post("/api/v1/downloads", web.v1_start_download)
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/v1/downloads", json={"tvdbId": 111, "episodes": ["S01E01"]})
+            return resp.status, await resp.json()
+
+    status, body = asyncio.run(scenario())
+    assert status == 200
+    assert body["job_id"] == "job-1"
+    assert started and started[0][0] == [501]
