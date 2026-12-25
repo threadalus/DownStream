@@ -2,6 +2,7 @@
 
 import asyncio
 import shlex
+import sys
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -9,10 +10,12 @@ from typing import Any
 import pytest
 
 from tests.downloader.remote.sessions import stub_service_build
+from tests.downloader.remote.unit.test_remote_loopback import make_client, server as server
 from downstream.downloader.core.api import session_store as store_mod
 from downstream.downloader.core.api.server_keys import find_title_for_track
 from downstream.downloader.core.api.session_handlers import session_tracks_handler
 from downstream.downloader.core.api.session_store import SessionEntry
+from downstream.downloader.core.config import config
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.utils.redact import redact_text
 
@@ -77,10 +80,8 @@ def test_a_session_without_track_owners_falls_back_to_the_latest_registration() 
     assert find_title_for_track("nope", session) is title_map["t1"]
 
 
-def argv_line(argv: list[str], credentials: dict[str, str] | None = None) -> str:
-    """Mirror the argv capture in RemoteService.authenticate."""
-    secrets = [v for v in (credentials or {}).values() if isinstance(v, str) and len(v) >= 4]
-    return redact_text(shlex.join(argv), secrets) or ""
+def argv_line(argv: list[str], secrets: tuple[str, ...] = ()) -> str:
+    return redact_text(shlex.join(argv), secrets)
 
 
 def test_argv_keeps_the_flags_and_drops_the_proxy_password() -> None:
@@ -111,8 +112,8 @@ def test_argv_keeps_the_flags_and_drops_the_proxy_password() -> None:
 
 def test_argv_drops_credential_values_and_url_tokens() -> None:
     line = argv_line(
-        ["dl", "--remote", "EXAMPLE", "https://example.com/t?token=abc123"],
-        credentials={"username": "bob", "password": "hunter2", "extra": "totp-seed"},
+        ["dl", "--remote", "EXAMPLE", "hunter2", "totp-seed", "https://example.com/t?token=abc123"],
+        secrets=("hunter2", "totp-seed"),
     )
     assert "hunter2" not in line
     assert "totp-seed" not in line
@@ -120,11 +121,16 @@ def test_argv_drops_credential_values_and_url_tokens() -> None:
     assert "token=***" in line
 
 
-def test_argv_does_not_mask_a_short_credential_value() -> None:
-    line = argv_line(
-        ["dl", "-w", "s1e1", "--remote", "EXAMPLE", "t1"], credentials={"username": "s1", "password": "e1"}
-    )
-    assert "-w s1e1" in line
+def test_argv_does_not_mask_a_short_credential_value(server: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "credentials", {"EXAMPLE": "s1:e1:abcd"})
+    monkeypatch.setattr(sys, "argv", ["downstream", "dl", "-w", "s1e1", "--remote", "EXAMPLE", "abcd"])
+    service = make_client(server.url)
+    try:
+        service.authenticate()
+        (entry,) = store_mod.get_session_store().list()
+        assert entry.client["argv"] == "dl -w s1e1 --remote EXAMPLE ***"
+    finally:
+        service.close()
 
 
 @pytest.mark.parametrize("param", ["access_token", "auth_token", "client_secret", "api-key", "X-Api-Key"])
@@ -178,7 +184,6 @@ def test_the_create_event_carries_the_session_as_created(monkeypatch: pytest.Mon
     """The dashboard learns a new session with its licensing mode, client and login state, not the defaults."""
     from downstream.downloader.core.api import auth_policy, service_launch
     from downstream.downloader.core.api.events import bus
-    from downstream.downloader.core.config import config
     from downstream.downloader.core.engine import EmbeddedEngine
     from downstream.downloader.core.services import Services
 
