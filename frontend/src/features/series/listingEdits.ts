@@ -25,7 +25,8 @@ function listingCatalog(row: AvailabilityServiceRow) {
 }
 
 export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow) {
-  return item.service === row.service && item.title === row.url && catalogOf(item) === listingCatalog(row);
+  return item.service === row.service && item.title === row.url &&
+    catalogOf(item) === (row.saved_catalog ?? listingCatalog(row));
 }
 
 export function listingRowKey(row: AvailabilityServiceRow, identity?: string) {
@@ -59,6 +60,7 @@ export function listingEdits(
   if (index >= 0) items.splice(index, 1);
   if (replacement) {
     const target = { ...row, url: replacement.title };
+    delete target.saved_catalog;
     if (items.some((item) => sameListing(item, target))) {
       throw new Error('This listing already has a saved match.');
     }

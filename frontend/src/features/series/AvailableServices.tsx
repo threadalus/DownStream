@@ -350,7 +350,7 @@ export function AvailableServices({
                   <div className="series-listing" key={rowKey}>
                     {label && <strong>{label}</strong>}
                     {row.url && (row.status === 'saved' || serviceRows.length > 1) && (
-                      <small>{row.url}</small>
+                      <small>{displayTag === 'ITUNES' && row.title ? row.title : row.url}</small>
                     )}
                     {states[row.eligibility ?? ''] && <p>{states[row.eligibility ?? '']}</p>}
                     {row.error && <p className="fnote bad">{row.error}</p>}
