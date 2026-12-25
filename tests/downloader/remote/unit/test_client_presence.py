@@ -5,16 +5,12 @@ The clients are real ones, and the silence is a moved clock: the limits are the 
 
 from __future__ import annotations
 
-import asyncio
-import subprocess
 import time
 import uuid
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import aiohttp
 import pytest
 import requests
 
@@ -27,13 +23,9 @@ from tests.downloader.remote.unit.test_remote_loopback import (
 )
 from tests.downloader.remote.unit.test_session_lifetime import (  # noqa: F401
     DEADLINE,
-    client,
     create,
-    delete,
-    in_thread,
     logins,
     sessions,
-    wait_authenticated,
 )
 from tests.downloader.remote.unit.test_tunnel import wait_until
 from downstream.downloader.core.api import session_store
@@ -42,11 +34,9 @@ from downstream.downloader.core.api.client_presence import (
     LEFT_LIMIT,
     ClientState,
 )
-from downstream.downloader.core.api.input_bridge import AUTH_INPUT_TIMEOUT
 from downstream.downloader.core.api.session_store import SessionEntry
 from downstream.downloader.core.config import config
 from downstream.downloader.core.remote_protocol import (
-    CHANNEL_ROUTE,
     PROMPT_ROUTE,
     SESSION_CREATE_ROUTE,
     SESSION_ROUTE,
@@ -58,7 +48,6 @@ from downstream.downloader.core.remote_protocol import (
 pytestmark = pytest.mark.unit
 
 TTL = 300
-Start = Callable[..., subprocess.Popen[str]]
 
 
 @pytest.fixture(autouse=True)
@@ -82,11 +71,6 @@ def ends_after(server: SimpleNamespace, entry: SessionEntry, limit: float) -> bo
     return kept and sweep(server) == 1 and sessions() == []
 
 
-def stays(server: SimpleNamespace, entry: SessionEntry) -> bool:  # noqa: F811
-    silent_for(entry, 10 * AUTH_INPUT_TIMEOUT)
-    return sweep(server) == 0
-
-
 def logged_in(entry: SessionEntry) -> bool:
     return wait_until(lambda: entry.auth_status is AuthStatus.AUTHENTICATED, DEADLINE)
 
@@ -106,25 +90,6 @@ def get(server: SimpleNamespace, route: str, entry: SessionEntry, key: str = KEY
 
 def state_is(entry: SessionEntry, state: ClientState) -> bool:
     return wait_until(lambda: entry.presence.state is state, DEADLINE)
-
-
-@pytest.fixture
-def killed(server: SimpleNamespace, client: Start) -> Callable[[], SessionEntry]:  # noqa: F811
-    """Start a real client and kill it when its channel is attached; the result is its remote session."""
-
-    def run(logs_in: bool = True, before: Callable[[SessionEntry], Any] = lambda entry: None) -> SessionEntry:
-        process = client(server.url)
-        if logs_in:
-            wait_authenticated(process)
-        assert wait_until(lambda: any(s.channel.attached for s in sessions()), DEADLINE)
-        (entry,) = sessions()
-        assert stays(server, entry)
-        before(entry)
-        process.kill()
-        assert state_is(entry, ClientState.AWAY)
-        return entry
-
-    return run
 
 
 def test_a_delete_after_the_close_of_the_channel_returns_the_login_cache(
@@ -159,27 +124,6 @@ def test_a_session_ends_when_no_delete_follows_the_close_of_the_channel(
     assert state_is(entry, ClientState.LEFT)
     assert ends_after(server, entry, LEFT_LIMIT)
     service.close()
-
-
-Socket = aiohttp.ClientWebSocketResponse
-
-
-@pytest.fixture
-def channel(server: SimpleNamespace, logins: list[Any]) -> Callable[..., None]:  # noqa: F811
-    """Run a check with real client sockets on the channel of one remote session, off the loop of the server."""
-
-    def run(check: Callable[[SessionEntry, Callable[[], Any]], Any]) -> None:
-        assert create(server.url, str(uuid.uuid4())).status_code == 200
-        (entry,) = sessions()
-        url = server.url + CHANNEL_ROUTE.format(session_id=entry.session_id)
-
-        async def main() -> None:
-            async with aiohttp.ClientSession(headers={"X-Secret-Key": KEY}) as http:
-                await check(entry, lambda: http.ws_connect(url))
-
-        asyncio.run(asyncio.wait_for(main(), DEADLINE))
-
-    return run
 
 
 def test_a_client_that_never_comes_back_for_its_session_loses_it(
