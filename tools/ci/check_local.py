@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -379,16 +381,94 @@ def warn_if_pre_push_drifted() -> None:
     )
 
 
+_TEST_FUNC_RE = re.compile(r"(?m)^\s*def test_")
+FULL_BROWSER_SHARDS = 6
+
+
+def browser_shard_count(tests: set[str], *, full_suite: bool = False) -> int:
+    """Choose a balanced Playwright shard count from the selected test files."""
+    if full_suite:
+        return FULL_BROWSER_SHARDS
+    if not tests:
+        return 0
+    total_funcs = 0
+    for rel in tests:
+        path = ROOT / rel
+        if path.is_file():
+            try:
+                total_funcs += len(_TEST_FUNC_RE.findall(path.read_text(encoding="utf-8")))
+            except OSError:
+                total_funcs += 1
+        else:
+            total_funcs += 1
+    if total_funcs <= 15:
+        return 1
+    if total_funcs <= 45:
+        return 2
+    if total_funcs <= 90:
+        return 3
+    return 4
+
+
+def is_image_affected(changes: set[str]) -> bool:
+    return bool(changes & (BUILD | PACKAGED)) or any(
+        p.startswith(("downstream/", "frontend/", "tools/ci/verify_container")) for p in changes
+    )
+
+
+def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool = False) -> None:
+    """Write affected job outputs for GitHub Actions without running browser tests inline."""
+    image = is_image_affected(changes)
+    wheel = image or bool(changes & WHEEL_CHECKS)
+    if all_browser:
+        browser_targets = [BETA.rstrip("/")]
+        late_routes = ""
+        shards = FULL_BROWSER_SHARDS
+    else:
+        tests = select_tests(changes)
+        browser_targets = sorted(tests)
+        late_answers = BETA + "test_beta_late_answers.py"
+        routes = leaf_route_filters(changes)
+        late_routes = " or ".join(routes) if routes and late_answers not in tests else ""
+        shards = browser_shard_count(tests)
+    run_browser = shards > 0
+    # Always emit a non-empty JSON matrix array so GitHub Actions never rejects fromJson() on skipped runs.
+    matrix_shards = list(range(1, shards + 1)) if run_browser else [1]
+    with open(output_path, "a", encoding="utf-8") as output:
+        print(f"image={str(image).lower()}", file=output)
+        print(f"wheel={str(wheel).lower()}", file=output)
+        print(f"browser_tests={' '.join(browser_targets)}", file=output)
+        print(f"late_routes={late_routes}", file=output)
+        print(f"run_browser={str(run_browser).lower()}", file=output)
+        print(f"browser_shards={json.dumps(matrix_shards)}", file=output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", action="append", default=[], help="compare HEAD with this revision")
     parser.add_argument("--new-branch", action="store_true", help="include changes since the branch point")
     parser.add_argument("--list", action="store_true", help="print the browser tests a PR with these changes runs")
     parser.add_argument("--github", action="store_true", help="write the workflow outputs and run the browser tests")
+    parser.add_argument(
+        "--github-plan",
+        action="store_true",
+        help="write workflow outputs (including sharded Playwright matrix) without running browser tests inline",
+    )
+    parser.add_argument(
+        "--all-browser",
+        action="store_true",
+        help="with --github-plan, schedule the full tests/web/beta suite across all browser shards",
+    )
     args = parser.parse_args()
-    if not args.github:
+    if not args.github and not args.github_plan:
         warn_if_pre_push_drifted()
-    changes = changed_files(args.base, new_branch=args.new_branch)
+    if args.github_plan and args.all_browser and not args.base and not args.new_branch:
+        changes: set[str] = set()
+    else:
+        changes = changed_files(args.base, new_branch=args.new_branch)
+    if args.github_plan:
+        write_github_plan(changes, os.environ["GITHUB_OUTPUT"], all_browser=args.all_browser)
+        return
     tests = select_tests(changes)
     if args.list:
         print(*sorted(tests), sep="\n")
@@ -396,9 +476,7 @@ def main() -> None:
     if not args.github:
         lint(changes)
         return
-    image = bool(changes & (BUILD | PACKAGED)) or any(
-        p.startswith(("downstream/", "frontend/", "tools/ci/verify_container")) for p in changes
-    )
+    image = is_image_affected(changes)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print(f"image={str(image).lower()}", file=output)
         print(f"wheel={str(image or bool(changes & WHEEL_CHECKS)).lower()}", file=output)

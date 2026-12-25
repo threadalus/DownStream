@@ -383,3 +383,64 @@ def test_lint_runs_frontend_typecheck_lint_and_test(tmp_path, monkeypatch):
     assert ("pnpm", "--dir", "frontend", "run", "typecheck") in calls
     assert ("pnpm", "--dir", "frontend", "run", "lint") in calls
     assert ("pnpm", "--dir", "frontend", "run", "test") in calls
+
+
+def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monkeypatch, tmp_path):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+
+    # Docs-only change: no image, no wheel, browser skipped with safe non-empty matrix fallback.
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--base", "base"])
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"docs/guide.md"})
+    check_local.main()
+    assert not calls
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed == {
+        "image": "false",
+        "wheel": "false",
+        "browser_tests": "",
+        "late_routes": "",
+        "run_browser": "false",
+        "browser_shards": "[1]",
+    }
+
+    # Shared UI change: fans out across 4 Playwright shards.
+    output.write_text("")
+    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: {"frontend/src/App.tsx"})
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed["image"] == "true"
+    assert parsed["wheel"] == "true"
+    assert parsed["run_browser"] == "true"
+    assert parsed["browser_shards"] == "[1, 2, 3, 4]"
+    assert BETA + "test_beta_navigation.py" in parsed["browser_tests"].split()
+    assert parsed["late_routes"] == ""
+
+    # Leaf detail screen change: selects detail browser tests and late-answers filter.
+    output.write_text("")
+    monkeypatch.setattr(
+        check_local, "changed_files", lambda bases, new_branch: {"frontend/src/features/detail/DetailPage.tsx"}
+    )
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed["run_browser"] == "true"
+    assert parsed["late_routes"] == "series/900001"
+    assert BETA + "test_beta_series.py" in parsed["browser_tests"].split()
+
+    # Full suite (--all-browser): 6 shards covering tests/web/beta without inspecting git diff.
+    output.write_text("")
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--all-browser"])
+    monkeypatch.setattr(
+        check_local,
+        "changed_files",
+        lambda *_args, **_kw: (_ for _ in ()).throw(AssertionError("should not diff")),
+    )
+    check_local.main()
+    parsed = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert parsed["run_browser"] == "true"
+    assert parsed["browser_tests"] == "tests/web/beta"
+    assert parsed["browser_shards"] == "[1, 2, 3, 4, 5, 6]"
+    assert parsed["late_routes"] == ""
+    assert not calls
