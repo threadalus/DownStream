@@ -108,7 +108,10 @@ describe('useConfigUnit', () => {
     await h.run(() => h.unit().save({ unit: 'settings', edits: { audio_accept: 'de', subs_accept: 'en' } }));
     expect(h.unit().isDirty).toBe(false);
     act(() => { h.unit().markDirty(); }); expect(h.unit().isDirty).toBe(true);
-    act(() => { h.unit().resetDraft(); }); expect(h.unit().isDirty).toBe(false);
+    act(() => { h.unit().edit((cur) => ({ ...cur, audio: 'pt' })); });
+    expect([h.unit().draft, h.unit().isDirty]).toEqual([{ audio: 'pt', subs: 'en' }, true]);
+    act(() => { h.unit().resetDraft(); });
+    expect([h.unit().draft, h.unit().isDirty]).toEqual([{ audio: 'de', subs: 'en' }, false]);
   });
 
   it('exposes consistent isConflict for any HTTP 409 wording and false for non-409 responses', async () => {
@@ -134,6 +137,8 @@ describe('useConfigUnit', () => {
       put: () => { puts += 1; return Promise.resolve(jsonRes({ error: 'stale' }, 409)); },
     }), { enabled: false }, cachingClient);
     expect(gets).toBe(0);
+    act(() => { expect(() => { h.unit().edit((cur) => cur); }).toThrow('Cannot apply draft updater before config has loaded.'); });
+    expect(h.unit().isDirty).toBe(false);
     await h.run(() => expect(h.unit().save({ unit: 'settings', edits: { audio_accept: 'fr' } })).rejects.toThrow('Config has not loaded yet.'));
     expect(puts).toBe(0);
     await h.remount({}); expect([gets, h.unit().config?.versions['settings']]).toEqual([1, 'v1']);
