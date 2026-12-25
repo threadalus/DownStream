@@ -53,3 +53,13 @@ export {
   type StatePayload,
   type UiConfigPayload,
 } from './keys';
+
+export {
+  isConfigConflictError,
+  useConfigUnit,
+  type ConfigSaveExtra,
+  type ConfigSaveInput,
+  type ConfigUnitRuntime,
+  type UseConfigUnitOptions,
+  type UseConfigUnitResult,
+} from './useConfigUnit';
