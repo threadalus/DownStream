@@ -148,7 +148,12 @@ async def test_canary_backups_export_zero_secrets_and_restore_preserves_local_st
                 "options": {
                     "--proxy": f"controld://{CANARY_SENTINELS['controld_token']}@dns.controld.com",
                 }
-            }
+            },
+            "STAN": {
+                "options": {
+                    "--proxy": f"http://bob:{CANARY_SENTINELS['service_proxy_cred']}@svc-proxy.example.invalid:8080",
+                }
+            },
         },
         "series": {
             12345: {
@@ -177,6 +182,14 @@ async def test_canary_backups_export_zero_secrets_and_restore_preserves_local_st
         },
     }
     web_mod.write_config(seeded_config)
+
+    planted_blob = (
+        yaml.safe_dump(seeded_config) + engine_yaml_content + wvd_bytes.decode("latin1") + cookie_content + password
+    )
+    for name, sentinel in CANARY_SENTINELS.items():
+        if name == "ui_password_secret":
+            continue
+        assert sentinel in planted_blob, f"Canary secret {name!r} was never planted in test fixtures!"
 
     def _assert_zero_canaries(blob: str, source: str) -> None:
         for name, sentinel in CANARY_SENTINELS.items():
@@ -246,6 +259,7 @@ async def test_canary_backups_export_zero_secrets_and_restore_preserves_local_st
     assert CANARY_SENTINELS["discord_webhook"] in after["notifications"]["discord_webhook"]
     assert CANARY_SENTINELS["default_proxy_cred"] in after["defaults"]["--proxy"]
     assert CANARY_SENTINELS["controld_token"] in after["service_defaults"]["NF"]["options"]["--proxy"]
+    assert CANARY_SENTINELS["service_proxy_cred"] in after["service_defaults"]["STAN"]["options"]["--proxy"]
     assert CANARY_SENTINELS["series_proxy_cred"] in after["series"][12345]["options"]["--proxy"]
     assert CANARY_SENTINELS["fallback_proxy_cred"] in after["series"][12345]["fallback"]["service_options"]["--proxy"]
 

@@ -849,9 +849,13 @@ def test_restore_rejects_a_session_owned_by_another_user(
     auth = make_auth(FakeSession({}), session_file=session_file)
     monkeypatch.setattr("downstream.services._common.session_files.os.geteuid", lambda: session_file.stat().st_uid + 1)
 
-    with patch.object(auth, "_graphql", side_effect=lambda *_args, **_kwargs: pytest.fail("refresh attempted")):
+    with (
+        patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
+        patch.object(auth, "_set_bamsdk_headers"),
+        patch.object(auth, "_graphql", side_effect=lambda *_args, **_kwargs: pytest.fail("refresh attempted")),
+    ):
         with pytest.raises(UnsafeSessionFileError):
-            auth._restore_session("client-key")
+            auth.authenticate()
 
 
 def test_restore_rejects_a_group_readable_session_file(tmp_path: Path) -> None:
@@ -860,8 +864,12 @@ def test_restore_rejects_a_group_readable_session_file(tmp_path: Path) -> None:
     session_file.chmod(0o644)
     auth = make_auth(FakeSession({}), session_file=session_file)
 
-    with pytest.raises(UnsafeSessionFileError, match="regular owner-only file"):
-        auth._restore_session("client-key")
+    with (
+        patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
+        patch.object(auth, "_set_bamsdk_headers"),
+    ):
+        with pytest.raises(UnsafeSessionFileError, match="regular owner-only file"):
+            auth.authenticate()
 
 
 def test_restore_names_the_reason_when_it_ignores_an_invalid_json_session_file(
@@ -872,8 +880,15 @@ def test_restore_names_the_reason_when_it_ignores_an_invalid_json_session_file(
     session_file.chmod(0o600)
     auth = make_auth(FakeSession({}), session_file=session_file)
 
-    with caplog.at_level(logging.WARNING, logger="DSNP"):
-        assert auth._restore_session("client-key") is None
+    with (
+        caplog.at_level(logging.WARNING, logger="DSNP"),
+        patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
+        patch.object(auth, "_set_bamsdk_headers"),
+        patch.object(auth, "_graphql", side_effect=AssertionError("refreshed invalid JSON session")),
+        patch.object(auth, "_graphql_response", side_effect=RuntimeError("fell-through-to-fresh-login")),
+    ):
+        with pytest.raises(RuntimeError, match="fell-through-to-fresh-login"):
+            auth.authenticate()
 
     warning = next(record.getMessage() for record in caplog.records if record.levelno == logging.WARNING)
     assert "ignored" in warning
@@ -927,8 +942,14 @@ def test_restore_rejects_an_unlabelled_credential_session_for_a_configured_accou
     )
     auth = make_auth(FakeSession({}), session_file=session_file)
 
-    with patch.object(auth, "_graphql", side_effect=AssertionError("refreshed an unlabelled credential session")):
-        assert auth._restore_session("client-key", account="viewer@example.test") is None
+    with (
+        patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
+        patch.object(auth, "_set_bamsdk_headers"),
+        patch.object(auth, "_graphql", side_effect=AssertionError("refreshed an unlabelled credential session")),
+        patch.object(auth, "_graphql_response", side_effect=RuntimeError("fell-through-to-fresh-login")),
+    ):
+        with pytest.raises(RuntimeError, match="fell-through-to-fresh-login"):
+            auth.authenticate(credential=Credential("viewer@example.test", "test-value"))
 
 
 def test_authenticate_adopts_a_saved_session_before_registering_a_device(
@@ -1136,15 +1157,23 @@ def test_rejected_restored_credential_session_keeps_its_origin(
     )
     auth = make_auth(FakeSession({}), session_file=session_file, observations=authentication_observations)  # type: ignore[arg-type]
 
-    with patch.object(auth, "_graphql", side_effect=ValueError("invalid refresh token")):
-        assert auth._restore_session("client-key", account="viewer@example.test") is None
+    with (
+        patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
+        patch.object(auth, "_set_bamsdk_headers"),
+        patch.object(auth, "_graphql", side_effect=ValueError("invalid refresh token")),
+        patch.object(auth, "_graphql_response", side_effect=RuntimeError("stop-after-reject")),
+    ):
+        with pytest.raises(RuntimeError, match="stop-after-reject"):
+            auth.authenticate(credential=Credential("viewer@example.test", "test-value"))
 
-    assert [item.state.value for item in authentication_observations] == [  # type: ignore[attr-defined]
+    assert [item.state.value for item in authentication_observations[:4]] == [  # type: ignore[attr-defined]
+        "ready",
         "session_present",
         "renewing",
         "session_rejected",
     ]
-    assert [item.method for item in authentication_observations] == [  # type: ignore[attr-defined]
+    assert [item.method for item in authentication_observations[:4]] == [  # type: ignore[attr-defined]
+        None,
         "credentials",
         "credentials",
         "credentials",
