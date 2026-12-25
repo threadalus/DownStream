@@ -4427,7 +4427,7 @@ async def _refresh_series(
         raw_merged_started = hit.get("service_probe_started")
         merged_started_map = raw_merged_started if isinstance(raw_merged_started, Mapping) else {}
         transient_errors = {
-            availability.offer_key(row): str(row.get("error") or "Check failed")
+            sources.listing_key(row): str(row.get("error") or "Check failed")
             for row in probed["services"]
             if isinstance(row, Mapping)
             and row.get("status") == "error"
@@ -4438,10 +4438,10 @@ async def _refresh_series(
             hit = {
                 **hit,
                 "services": [
-                    {**dict(row), "error": transient_errors[availability.offer_key(row)]}
+                    {**dict(row), "error": transient_errors[sources.listing_key(row)]}
                     if isinstance(row, Mapping)
                     and row.get("status") == "found"
-                    and availability.offer_key(row) in transient_errors
+                    and sources.listing_key(row) in transient_errors
                     else row
                     for row in (hit.get("services") or ())
                 ],
