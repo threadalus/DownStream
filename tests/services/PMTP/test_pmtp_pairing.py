@@ -884,10 +884,8 @@ def test_malformed_paired_cookies_are_never_saved(tmp_path: Path) -> None:
     assert not session_path.exists()
 
 
-def login_status_client(payload: object) -> tuple[ParamountClient, FakeSession, FakeSession]:
-    retrying = FakeSession(FakeResponse(payload))
-    single = FakeSession(FakeResponse(payload))
-    return _client_for_session(retrying, single), retrying, single
+def login_status_client(payload: object) -> ParamountClient:
+    return _client_for_session(FakeSession(FakeResponse(payload)))
 
 
 # Shapes from the 2026-11-18 live capture; values are synthetic.
@@ -901,12 +899,12 @@ def login_status_client(payload: object) -> tuple[ParamountClient, FakeSession, 
     ids=["captured-logged-out", "success-without-login", "no-login-flag"],
 )
 def test_login_status_requires_isloggedin(payload: dict[str, object]) -> None:
-    client, _, _ = login_status_client(payload)
+    client = login_status_client(payload)
     assert client.check_login_status("https://www.paramountplus.com/status") is False
 
 
 def test_login_status_accepts_a_captured_valid_session() -> None:
-    client, _, _ = login_status_client({"isLoggedIn": True, "success": True, "cbsPackageInfo": [{"planType": "ads"}]})
+    client = login_status_client({"isLoggedIn": True, "success": True, "cbsPackageInfo": [{"planType": "ads"}]})
 
     assert client.check_login_status("https://www.paramountplus.com/status") is True
 

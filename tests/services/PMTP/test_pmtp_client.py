@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import base64
-import time
 import traceback
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 import requests
-from cryptography.hazmat.primitives import padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from downstream.downloader.core.session import RnetCookieAdapter
 
 from downstream.services.PMTP import PMTP
@@ -44,20 +40,8 @@ from downstream.services.PMTP.client import (
 from downstream.services._common.provider_http import ProviderUnavailableError
 
 
-AT_KEY = bytes.fromhex("302a6a0d70a7e9b967f91d39fef3e387816e3095925ae4537bce96063311f9c5")
 SECRET = "f202c302a39137fc"
 SECRET_URL = "https://www.intl.paramountplus.com/api?at=SECRET-AT-TOKEN&locale=en-us"
-
-
-def decrypt_at_token(token: str) -> str:
-    package = base64.b64decode(token)
-    iv_len = int.from_bytes(package[:2], "big")
-    iv = package[2 : 2 + iv_len]
-    ciphertext = package[2 + iv_len :]
-    dec = Cipher(algorithms.AES(AT_KEY), modes.CBC(iv)).decryptor()
-    padded = dec.update(ciphertext) + dec.finalize()
-    unpadder = padding.PKCS7(128).unpadder()
-    return (unpadder.update(padded) + unpadder.finalize()).decode()
 
 
 class FormattingLog:
@@ -106,14 +90,6 @@ class FakeSession:
 
 
 class TestClientPrimitives:
-    def test_generate_at_token_round_trips_with_unique_iv(self) -> None:
-        first = generate_at_token(SECRET)
-        second = generate_at_token(SECRET)
-        assert first != second
-        timestamp_ms, secret = decrypt_at_token(first).split("|", 1)
-        assert secret == SECRET
-        assert abs(int(timestamp_ms) - time.time() * 1000) < 60_000
-
     @pytest.mark.parametrize("bad_secret", ["", "short", "x" * 17])
     def test_generate_at_token_rejects_wrong_length(self, bad_secret: str) -> None:
         with pytest.raises(EnvironmentError, match="app_secret"):

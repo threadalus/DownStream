@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import ipaddress
 import json
@@ -44,6 +45,13 @@ class RecordedRequest:
     body: bytes | str | None
     timeout: object
     stream: bool
+
+
+def make_jwt(claims: dict[str, object]) -> str:
+    def _b64(data: dict[str, object]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+    return f"{_b64({'alg': 'HS256', 'typ': 'JWT'})}.{_b64(claims)}.sig"
 
 
 def make_response(

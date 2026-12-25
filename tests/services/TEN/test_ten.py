@@ -13,6 +13,7 @@ import pytest
 from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserBridge
 import requests
 from requests import HTTPError, RequestException
+from service_helpers import make_jwt
 
 from downstream.downloader.core.tracks import Tracks, Video
 
@@ -20,8 +21,6 @@ import downstream.services.TEN as ten_module
 from downstream.services.TEN import TEN
 from downstream.services._common.provider_http import ProviderUnavailableError
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3] / "downstream" / "services"
-AUTH_URL = "https://10.com.au/api/user/auth"
 REFRESH_URL = "https://10.com.au/api/token/refresh"
 PAIR_URL = "https://10.com.au/api/device/code"
 PAIR_STATUS_URL = "https://10.com.au/api/device/status"
@@ -2387,15 +2386,6 @@ def test_show_catalogue_continues_pagination_past_page_with_only_rejected_url_co
     assert [e.id for e in service.get_titles()] == ["tpv002"]
 
 
-def _make_stream_sig(claims: dict[str, object]) -> str:
-    import base64
-
-    def _b64(data: dict[str, object]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-
-    return f"{_b64({'alg': 'HS256', 'typ': 'JWT'})}.{_b64(claims)}.sig"
-
-
 @pytest.mark.parametrize(
     ("playback_body", "stream_sig_claims", "expected"),
     [
@@ -2458,7 +2448,7 @@ def test_get_tracks_accepts_active_stream_sig_without_dai_auth(
     session.add(
         "GET",
         playback_url,
-        FakeResponse(playback_body, headers={"X-STREAM-SIG": _make_stream_sig(stream_sig_claims)}),
+        FakeResponse(playback_body, headers={"X-STREAM-SIG": make_jwt(stream_sig_claims)}),
     )
     session.add("POST", stream_url, FakeResponse({"stream_manifest": manifest_url}))
 
@@ -2516,7 +2506,7 @@ def test_get_tracks_does_not_grant_live_dai_auth_or_failed_dai_stream() -> None:
         FakeResponse(
             {"dai": {"contentSourceId": "source", "videoId": "video", "enabled": True}},
             headers={
-                "X-STREAM-SIG": _make_stream_sig(
+                "X-STREAM-SIG": make_jwt(
                     {"iss": "aus10", "ise": True, "ent": [{"bid": "10play", "epid": "default"}], "exp": 4_102_444_800}
                 )
             },

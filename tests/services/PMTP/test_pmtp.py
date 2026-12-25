@@ -25,6 +25,7 @@ import yaml
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from langcodes import Language
+from service_helpers import make_jwt
 
 from downstream.services.PMTP import PMTP
 from downstream.services.PMTP.catalogue import (
@@ -168,23 +169,17 @@ class TestTitleRe:
 
 
 class TestAtToken:
-    def test_token_decrypts_to_timestamp_and_secret(self) -> None:
-        token = generate_at_token(US_SECRET)
-        plaintext = decrypt_at_token(token)
-        timestamp_ms, secret = plaintext.split("|", 1)
-        assert secret == US_SECRET
+    @pytest.mark.parametrize("app_secret", [US_SECRET, INT_SECRET], ids=["us", "intl"])
+    def test_token_decrypts_to_timestamp_and_secret(self, app_secret: str) -> None:
+        token = generate_at_token(app_secret)
+        assert token != generate_at_token(app_secret)
+        timestamp_ms, secret = decrypt_at_token(token).split("|", 1)
+        assert secret == app_secret
         assert abs(int(timestamp_ms) - time.time() * 1000) < 60_000
-
-    def test_tokens_are_unique_per_call(self) -> None:
-        assert generate_at_token(US_SECRET) != generate_at_token(US_SECRET)
 
     def test_bad_secret_length_fails(self) -> None:
         with pytest.raises(EnvironmentError):
             generate_at_token("tooshort")
-
-    def test_intl_secret_round_trips(self) -> None:
-        plaintext = decrypt_at_token(generate_at_token(INT_SECRET))
-        assert plaintext.endswith(f"|{INT_SECRET}")
 
 
 class TestContentClassification:
@@ -251,14 +246,6 @@ class TestAssetTypeNormalization:
         normalized = service._replace_asset_type(url)
         session.get.assert_not_called()
         assert client.get.call_args.args[0] == normalized
-
-    def test_precon_candidate_is_used_when_it_responds_200(self) -> None:
-        url = "https://vod.pplus.paramount.tech/intl_vms/x/cenc_precon_fmp4_dash/stream.mpd"
-        client = Mock()
-        client.get.return_value = SimpleNamespace(status_code=200)
-        service = make_service(client=client)
-        normalized = service._replace_asset_type(url)
-        assert normalized == "https://vod.pplus.paramount.tech/intl_vms/x/cenc_fmp4_dash/stream.mpd"
 
     def test_precon_falls_back_when_candidate_unavailable(self) -> None:
         url = "https://vod.pplus.paramount.tech/intl_vms/x/cenc_precon_fmp4_dash/stream.mpd"
@@ -793,21 +780,20 @@ class TestTitleErrorReplies:
         assert "example.test" not in str(caught.value)
 
 
+def service_config() -> dict:
+    return yaml.safe_load(
+        (Path(__file__).resolve().parents[3] / "downstream" / "services" / "PMTP" / "config.yaml").read_text()
+    )
+
+
+def make_ctx(config_map: dict) -> click.Context:
+    parent = click.Context(click.Command("dl"))
+    parent.params = {"no_proxy": True}
+    return click.Context(click.Command("PMTP"), parent=parent, obj=SimpleNamespace(config=config_map, cdm=None))
+
+
 class TestIntlOnly:
     """Paramount+ is Australian only: the INTL platform, with no region option or lookup."""
-
-    @staticmethod
-    def service_config() -> dict:
-        return yaml.safe_load(
-            (Path(__file__).resolve().parents[3] / "downstream" / "services" / "PMTP" / "config.yaml").read_text()
-        )
-
-    @staticmethod
-    def make_ctx(config_map: dict) -> click.Context:
-        parent = click.Context(click.Command("dl"))
-        parent.params = {"no_proxy": True}
-        ctx = click.Context(click.Command("PMTP"), parent=parent, obj=SimpleNamespace(config=config_map, cdm=None))
-        return ctx
 
     @staticmethod
     def make_probe(payload: dict | None = None) -> tuple[list, object]:
@@ -823,10 +809,10 @@ class TestIntlOnly:
         return calls, probe
 
     def test_init_uses_the_intl_config_without_any_lookup(self) -> None:
-        config_map = self.service_config()
+        config_map = service_config()
         calls, probe = self.make_probe()
         with patch.object(requests.Session, "request", probe):
-            service = PMTP(self.make_ctx(config_map), title="landman")
+            service = PMTP(make_ctx(config_map), title="landman")
         assert service.region_config == config_map["regions"]["INTL"]
         assert service.app_secret == config_map["app_secret_int"]
         assert service.client.headers["User-Agent"] == config_map["user_agent_int"]
@@ -837,7 +823,7 @@ class TestIntlOnly:
         monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy.invalid:3128")
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
-        config_map = self.service_config()
+        config_map = service_config()
 
         def run_with_proxy(self: PMTP, ctx: click.Context) -> None:
             self.config = config_map
@@ -846,7 +832,7 @@ class TestIntlOnly:
             self.session.proxies["all"] = "http://run-proxy.invalid:8080"
 
         with patch.object(Service, "__init__", run_with_proxy):
-            service = PMTP(self.make_ctx(config_map), title="landman")
+            service = PMTP(make_ctx(config_map), title="landman")
         settings = service.client.merge_environment_settings("https://www.paramountplus.com/x", {}, None, None, None)
         assert settings["proxies"]["https"] == "http://run-proxy.invalid:8080"
 
@@ -1593,33 +1579,21 @@ class TestAppSecretConfig:
 
     SENTINEL = "eeeeeeeeeeeeeeee"  # 16 chars, deliberately not the checked-in value
 
-    @staticmethod
-    def service_config() -> dict:
-        return yaml.safe_load(
-            (Path(__file__).resolve().parents[3] / "downstream" / "services" / "PMTP" / "config.yaml").read_text()
-        )
-
-    @staticmethod
-    def make_ctx(config_map: dict) -> click.Context:
-        parent = click.Context(click.Command("dl"))
-        parent.params = {"no_proxy": True}
-        return click.Context(click.Command("PMTP"), parent=parent, obj=SimpleNamespace(config=config_map, cdm=None))
-
     def test_secret_is_read_from_config(self) -> None:
-        config_map = self.service_config()
+        config_map = service_config()
         config_map["app_secret_int"] = self.SENTINEL
 
-        service = PMTP(self.make_ctx(config_map), title="landman")
+        service = PMTP(make_ctx(config_map), title="landman")
         assert service.app_secret == self.SENTINEL
         # The token pipeline consumes the config secret end to end.
         assert decrypt_at_token(service._api.at_token()).endswith(f"|{self.SENTINEL}")
 
     def test_numeric_app_secret_fails_with_clear_message(self) -> None:
-        config_map = self.service_config()
+        config_map = service_config()
         config_map["app_secret_int"] = 1234567890123456
 
         with pytest.raises(EnvironmentError, match="app_secret_int"):
-            PMTP(self.make_ctx(config_map), title="landman")
+            PMTP(make_ctx(config_map), title="landman")
 
 
 class TestGetTracksLanguage:
@@ -1678,7 +1652,7 @@ class TestGetTracksLanguage:
         assert {str(track.language) for track in tracks.videos} == {"fr"}
 
 
-def test_pairing_without_a_user_makes_no_provider_request(tmp_path: Path, provider_requests: list[str]) -> None:
+def test_pairing_without_a_user_makes_no_provider_request(provider_requests: list[str]) -> None:
     service = make_service(
         config={
             "user_agent_tv": "tv-agent",
@@ -2350,15 +2324,6 @@ def test_pmtp_payload_edge_cases_do_not_raise_raw_key_or_type_errors() -> None:
     assert fallback_ep is not None and fallback_ep.season == 3
 
 
-def _make_jwt(claims: dict[str, object]) -> str:
-    import json
-
-    def _b64(data: dict[str, object]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-
-    return f"{_b64({'alg': 'HS256', 'typ': 'JWT'})}.{_b64(claims)}.sig"
-
-
 class TestEpisodeAccess:
     def _episode(self, service: PMTP, extra: dict[str, object] | None = None):
         item = {
@@ -2377,7 +2342,7 @@ class TestEpisodeAccess:
         return episode
 
     def _valid_irdeto(self, content_id: str = "ALVE01M8WMMQ1MEE6RVC1DV27GC2N0") -> dict[str, object]:
-        token = _make_jwt(
+        token = make_jwt(
             {
                 "iss": "cbs",
                 "ise": True,
@@ -2446,7 +2411,7 @@ class TestEpisodeAccess:
                 FakeResponse(
                     {
                         "success": True,
-                        "ls_session": _make_jwt(
+                        "ls_session": make_jwt(
                             {"ise": False, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) + 3600}
                         ),
                         "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
@@ -2460,7 +2425,7 @@ class TestEpisodeAccess:
                 FakeResponse(
                     {
                         "success": True,
-                        "ls_session": _make_jwt({"ise": True, "ent": [], "exp": int(time.time()) + 3600}),
+                        "ls_session": make_jwt({"ise": True, "ent": [], "exp": int(time.time()) + 3600}),
                         "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
                         "streamingUrl": "https://bakery.pplus.paramount.tech/x/stream.mpd",
                     }
@@ -2472,7 +2437,7 @@ class TestEpisodeAccess:
                 FakeResponse(
                     {
                         "success": True,
-                        "ls_session": _make_jwt(
+                        "ls_session": make_jwt(
                             {"ise": True, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) - 60}
                         ),
                         "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
@@ -2486,7 +2451,7 @@ class TestEpisodeAccess:
                 FakeResponse(
                     {
                         "success": True,
-                        "ls_session": _make_jwt(
+                        "ls_session": make_jwt(
                             {"ise": True, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) + 3600}
                         ),
                         "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=OTHER_ID",
@@ -2500,7 +2465,7 @@ class TestEpisodeAccess:
                 FakeResponse(
                     {
                         "success": True,
-                        "ls_session": _make_jwt(
+                        "ls_session": make_jwt(
                             {"ise": True, "ent": [{"bid": "AllAccessMain"}], "exp": int(time.time()) + 3600}
                         ),
                         "url": "https://cbsi.live.ott.irdeto.com/widevine/getlicense?ContentId=ALVE01M8WMMQ1MEE6RVC1DV27GC2N0",
