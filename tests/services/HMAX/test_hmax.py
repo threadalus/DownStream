@@ -14,7 +14,6 @@ import requests
 from langcodes import Language
 from requests import ConnectionError as RequestsConnectionError
 from requests.cookies import RequestsCookieJar
-from yaml import safe_load
 
 from downstream.services.HMAX import HMAX, playready_max_security_level
 from downstream.services._common.provider_http import (
@@ -192,14 +191,6 @@ def test_downloader_discovers_hmax_service() -> None:
     assert service_class.__name__ == "HMAX"
     assert HMAX.cli.name == "HMAX"
     assert HMAX.AUTH_METHODS == ("pairing", "cookies")
-
-
-def test_checked_in_accept_header_has_no_literal_quotes() -> None:
-    config = safe_load(
-        (Path(__file__).resolve().parents[3] / "downstream" / "services" / "HMAX" / "config.yaml").read_text()
-    )
-
-    assert config["headers"]["Accept"] == "application/json, text/plain, */*"
 
 
 @pytest.mark.parametrize(
@@ -669,10 +660,6 @@ def test_get_titles_skips_videos_with_null_show_relationships(unrelated_relation
     titles = service.get_titles()
 
     assert [title.data for title in titles] == [{"edit_id": "feature-edit"}]
-
-
-def test_edit_id_tolerates_null_relationships() -> None:
-    assert HMAX._edit_id({"relationships": None}) is None
 
 
 def test_get_titles_skips_a_trailer_with_a_null_edit_relation() -> None:

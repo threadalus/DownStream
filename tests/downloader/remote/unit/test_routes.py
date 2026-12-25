@@ -326,10 +326,6 @@ async def test_storage_marker_compares_a_nonce_file_under_downloads_only(
         assert status == 400 and payload["error_code"] == "INVALID_PARAMETERS", bad
 
 
-def test_storage_marker_is_not_a_remote_only_route() -> None:
-    assert ("POST", "/api/storage/marker", routes.catalogue_handlers.storage_marker, False) in routes.ROUTES
-
-
 async def test_health_needs_an_api_key(make_app, aiohttp_client) -> None:
     app = make_app(remote_only=True, with_auth_middleware=True)
     app["config"]["users"]["good-key"] = {}

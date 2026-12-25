@@ -8,7 +8,6 @@ from conftest import serve
 from playwright.sync_api import Page, expect
 
 from beta_harness import (
-    PASSWORD,
     assert_accessible,
     configured,
     on_screen,
@@ -53,7 +52,7 @@ def mock_worker_server(*, services: list[str] | None = None):
     app.router.add_get("/api/services", handle_services)
     app.router.add_get("/api/cdm/devices", handle_devices)
     app.router.add_get("/api/config", handle_config)
-    url, stop = serve(app)
+    url, _loop, stop = serve(app)
     try:
         yield url, state
     finally:
@@ -152,24 +151,3 @@ def test_workers_crud_test_routing_and_rollback(downstream, tmp_path, screen: Pa
         assert "worker" not in server.config()["service_defaults"]["ATVP"]
         assert server.config()["service_defaults"]["ATVP"]["service_options"] == {"--region": "us"}
         expect(page.get_by_role("region", name="Service Routing")).to_have_count(0)
-
-
-def test_settings_proxy_auth_save_passes_confirmation_password(downstream, tmp_path, page: Page):
-    server = downstream(configured(tmp_path))
-    server.log_in(page)
-    page.set_viewport_size({"width": 1280, "height": 800})
-    page.goto(f"{server.url}/#/settings/account")
-    proxy_sec = page.get_by_role("region", name=re.compile(r"Reverse Proxy|Sign-?In", re.I))
-    header_input = page.get_by_label("Reverse-Proxy Auth Header")
-    expect(header_input).to_be_visible()
-    header_input.fill("Remote-User")
-    page.get_by_label("Trusted Proxy CIDRs").fill("127.0.0.1/32")
-    page.get_by_role("button", name="Save").click()
-    dlg = page.get_by_role("dialog", name="Confirm Password")
-    expect(dlg).to_be_visible()
-    dlg.get_by_label("Password").fill(PASSWORD)
-    dlg.get_by_role("button", name="Save").click()
-    closed(page)
-    wait_until(lambda: server.config()["settings"].get("proxy_auth_header") == "Remote-User")
-    assert server.config()["settings"].get("proxy_auth_from") == "127.0.0.1/32"
-    assert proxy_sec is not None

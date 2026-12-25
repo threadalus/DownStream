@@ -125,15 +125,15 @@ def test_remote_login_question_is_answered_where_the_check_waits(downstream, tmp
     expect(panel.locator(".m31-good")).to_have_text("Season 1 · 4 episodes")  # the listing ended
 
 
-def test_the_series_own_question_comes_before_one_naming_no_service(downstream, tmp_path, screen: Page):
+def test_the_series_own_question_comes_before_one_naming_no_service(downstream, tmp_path, page: Page):
     server = downstream(configured(tmp_path))
     server.downloader.remotes = ["vault"]
     server.downloader.logins = [
         {"id": "a1", "service": "ATVP", "remote": "vault", "prompt": "Apple TV+ code"},
         {"id": "b2", "service": None, "remote": "vault", "prompt": "Another PIN"},
     ]  # told after: newer in the inbox
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/series/900001/setup")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/series/900001/setup")
     wait_until(
         lambda: (
             len([i for i in server.web.sonarr_sync.read_inbox()["items"] if i.get("action", {}).get("kind") == "input"])
@@ -141,7 +141,7 @@ def test_the_series_own_question_comes_before_one_naming_no_service(downstream, 
         ),
         10,
     )
-    panel = edit_listing(screen)
+    panel = edit_listing(page)
     expect(panel).to_be_visible()
     panel.get_by_role("button", name="Check match").click()
 

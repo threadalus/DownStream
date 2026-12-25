@@ -110,30 +110,30 @@ def test_1_setup_from_a_new_install(downstream, screen):
     assert_accessible(screen)
 
 
-def test_1_an_edit_while_a_test_runs_is_tested_again(downstream, screen):
+def test_1_an_edit_while_a_test_runs_is_tested_again(downstream, page):
     server = downstream(env={"SONARR_URL": SONARR_URL, "SONARR_API_KEY": SONARR_KEY})  # the empty key field passes too
-    screen.goto(server.url)
-    screen.get_by_label("Setup code").fill(SETUP_CODE)
-    screen.get_by_role("button", name="Continue").click()
-    screen.get_by_label("Password", exact=True).fill(PASSWORD)
-    screen.get_by_label("Confirm password").fill(PASSWORD)
-    screen.get_by_role("button", name="Continue").click()
-    screen.get_by_label("Downloads folder").fill("/downloads")
+    page.goto(server.url)
+    page.get_by_label("Setup code").fill(SETUP_CODE)
+    page.get_by_role("button", name="Continue").click()
+    page.get_by_label("Password", exact=True).fill(PASSWORD)
+    page.get_by_label("Confirm password").fill(PASSWORD)
+    page.get_by_role("button", name="Continue").click()
+    page.get_by_label("Downloads folder").fill("/downloads")
     held = []
-    screen.route("**/api/sonarr/test", lambda route: held.append(route))  # its answer waits until the key is edited
-    test = screen.get_by_role("button", name="Test Sonarr")
+    page.route("**/api/sonarr/test", lambda route: held.append(route))  # its answer waits until the key is edited
+    test = page.get_by_role("button", name="Test Sonarr")
     test.click()
     while not held:
-        screen.wait_for_timeout(20)
-    screen.get_by_label("API key").fill(SONARR_KEY)
-    with screen.expect_response("**/api/sonarr/test"):
+        page.wait_for_timeout(20)
+    page.get_by_label("API key").fill(SONARR_KEY)
+    with page.expect_response("**/api/sonarr/test"):
         held[0].fallback()
     expect(test).not_to_have_attribute("aria-disabled", "true")  # the answer came, about the key as it was
-    expect(on_screen(screen, "Connected")).to_have_count(0)
-    screen.unroute("**/api/sonarr/test")
-    with screen.expect_request("**/api/sonarr/test"):  # Continue tests the key as it is now
-        screen.get_by_role("button", name="Continue").click()
-    expect(heading(screen, "Downloader")).to_be_visible()
+    expect(on_screen(page, "Connected")).to_have_count(0)
+    page.unroute("**/api/sonarr/test")
+    with page.expect_request("**/api/sonarr/test"):  # Continue tests the key as it is now
+        page.get_by_role("button", name="Continue").click()
+    expect(heading(page, "Downloader")).to_be_visible()
 
 
 def test_1_setup_restores_a_backup(downstream, tmp_path, screen):

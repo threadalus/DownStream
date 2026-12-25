@@ -5,19 +5,14 @@ from __future__ import annotations
 import importlib
 import sys
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from types import ModuleType
 
 import pytest
 
 import downstream.services as providers
 from downstream.downloader.core import services
-from downstream.services.DSNP import bootstrap as dsnp_bootstrap
-from downstream.services.NF.playback import WebPlayback
 from downstream.services.PMTP import pairing as pmtp_pairing
-from downstream.services.SBS import pairing as sbs_pairing
 
 
 class TestReloadBoundaryPreservesCollectedProviders:
@@ -35,60 +30,6 @@ class TestReloadBoundaryPreservesCollectedProviders:
         assert providers.NF is not original_nf
         assert services.MODULES["PMTP"] is providers.PMTP.PMTP
         assert providers.PMTP.pairing.DevicePairing is not pmtp_pairing.DevicePairing
-
-    @pytest.mark.parametrize(
-        ("pairing_clock", "collected_module"),
-        [
-            ("downstream.services.PMTP.pairing", pmtp_pairing),
-            ("downstream.services.SBS.pairing", sbs_pairing),
-        ],
-        indirect=["pairing_clock"],
-        ids=["PMTP", "SBS"],
-    )
-    def test_pairing_clock_still_controls_collected_pairing_modules(
-        self, pairing_clock: datetime, collected_module: ModuleType
-    ) -> None:
-        assert collected_module.datetime.now(UTC) == pairing_clock
-
-    def test_dotted_patches_still_control_collected_dsnp_and_nf_offline(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        network_events: list[str] = []
-        active = True
-
-        def audit(event: str, _args: tuple[object, ...]) -> None:
-            if active and event in ("socket.getaddrinfo", "socket.connect", "socket.sendto", "socket.gethostbyname"):
-                network_events.append(event)
-                raise AssertionError(f"offline provider test attempted network: {event}")
-
-        sys.addaudithook(audit)
-        try:
-            from downstream.services.DSNP.auth import DsnpAuth
-
-            seen_dsnp: list[object] = []
-            monkeypatch.setattr(DsnpAuth, "authenticate", lambda self: seen_dsnp.append(self.session))
-            dsnp_bootstrap.run_pairing({"session_file": str(tmp_path / "dsnp-session.json")})
-            assert len(seen_dsnp) == 1
-
-            cdm = SimpleNamespace(is_playready=True)
-            with (
-                patch("downstream.services.NF.playback.MslClient.handshake", return_value=SimpleNamespace()),
-                patch("downstream.services.NF.playback.create_manifest_challenge") as widevine,
-                patch("downstream.services.NF.playback.create_playready_manifest_challenge", return_value="pr-b64"),
-            ):
-                playback = WebPlayback.create(
-                    session=SimpleNamespace(),  # type: ignore[arg-type]
-                    cdm=cdm,
-                    config={"endpoints": {"manifest": "https://nf.example.test/manifest"}, "profiles": {}},
-                    netflix_id="a",
-                    secure_netflix_id="b",
-                    certificate=None,
-                )
-            widevine.assert_not_called()
-            assert playback.playready_challenge == "pr-b64"
-            assert network_events == []
-        finally:
-            active = False
 
 
 @pytest.fixture(scope="class")

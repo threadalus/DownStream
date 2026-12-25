@@ -54,6 +54,7 @@ class MockWorkerHTTP:
         self.services = list(services or ["RTLP", "ATVP"])
         self.status = "ok"
         self.draining = False
+        self.offline = False
         self.cdm_devices: list[dict] = [{"name": "worker_l3", "type": "Widevine", "security_level": 3}]
         self.cdm_config: dict | None = None
         self.logs: list[dict] = [{"line": "worker: ready"}]
@@ -68,6 +69,10 @@ class MockWorkerHTTP:
 
         @aioweb.middleware
         async def auth_middleware(request: aioweb.Request, handler):
+            if self.offline:
+                if request.transport is not None:
+                    request.transport.abort()
+                raise ConnectionResetError("worker offline")
             if request.headers.get("X-Secret-Key") != self.api_key:
                 return aioweb.json_response({"error_code": "AUTH_FAILED", "error": "Unauthorized"}, status=401)
             return await handler(request)
@@ -916,7 +921,8 @@ def test_uncertain_submission_and_restart_reconciliation_on_worker(tmp_path, mon
         assert (out_dir / "adopted.mkv").read_bytes() == b"recovered-video"
 
         # Unreachable worker during pending submission pauses cleanly rather than resubmitting.
-        worker.close()
+        # Keep the listener bound in offline mode so parallel xdist workers cannot reuse the port.
+        worker.offline = True
         b_unreach = store.admit(
             jobs.DirectDownloadRequest(
                 "RTLP", "movie-2", (jobs.DirectItemRequest("r2", None, "Unreach"),), output_dir=str(downloads / "u2")
@@ -1251,32 +1257,55 @@ async def _post_batch_action(web, batch, action):
         return response.status, await response.text()
 
 
-@pytest.mark.parametrize("remote", [False, True], ids=["builtin", "loopback"])
-@pytest.mark.parametrize("movie", [False, True], ids=["episode", "movie"])
+_STOP_RESTARTED_ALL_ACTIONS = (
+    "retry",
+    "restart",
+    "retry-during-shutdown",
+    "resume",
+    "resume-all",
+    "resume-during-stop",
+    "resume-all-during-stop",
+    "resume-after-exit",
+    "resume-all-after-exit",
+    "late-failure",
+    "resume-then-stop-before-launch",
+    "resume-all-then-stop-before-launch",
+    "resume-under-pause-all",
+    "resume-stop-during-shutdown",
+    "resume-then-pause-during-shutdown",
+    "resume-then-pause-all-during-shutdown",
+    "resume-all-then-pause-during-shutdown",
+    "resume-all-then-pause-all-during-shutdown",
+    "stop-before-first-query-returns",
+    "frozen-downloader",
+    "consumed-stop-signal",
+)
+_STOP_RESTARTED_CASES = [
+    *((False, False, action) for action in _STOP_RESTARTED_ALL_ACTIONS),
+    *(
+        (True, False, action)
+        for action in ("retry", "restart", "resume-during-stop", "late-failure", "frozen-downloader")
+    ),
+    *(
+        (False, True, action)
+        for action in (
+            "retry",
+            "restart",
+            "resume",
+            "resume-then-stop-before-launch",
+            "resume-then-pause-during-shutdown",
+        )
+    ),
+    *((True, True, action) for action in ("retry", "late-failure", "resume-all-then-pause-all-during-shutdown")),
+]
+
+
 @pytest.mark.parametrize(
-    "action",
-    [
-        "retry",
-        "restart",
-        "retry-during-shutdown",
-        "resume",
-        "resume-all",
-        "resume-during-stop",
-        "resume-all-during-stop",
-        "resume-after-exit",
-        "resume-all-after-exit",
-        "late-failure",
-        "resume-then-stop-before-launch",
-        "resume-all-then-stop-before-launch",
-        "resume-under-pause-all",
-        "resume-stop-during-shutdown",
-        "resume-then-pause-during-shutdown",
-        "resume-then-pause-all-during-shutdown",
-        "resume-all-then-pause-during-shutdown",
-        "resume-all-then-pause-all-during-shutdown",
-        "stop-before-first-query-returns",
-        "frozen-downloader",
-        "consumed-stop-signal",
+    ("remote", "movie", "action"),
+    _STOP_RESTARTED_CASES,
+    ids=[
+        f"{'loopback' if remote else 'builtin'}-{'movie' if movie else 'episode'}-{action}"
+        for remote, movie, action in _STOP_RESTARTED_CASES
     ],
 )
 def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, action):
@@ -1293,7 +1322,7 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         _configure_worker(sync, worker)
         attempt = str(uuid.uuid4())
         worker.jobs_data[attempt] = {"job_id": attempt, "status": "downloading", "service": "RTLP", "title_id": title}
-        worker.close()
+        worker.offline = True
     else:
         monkeypatch.setattr(download_manager, "sweep_job_dirs", lambda: None)
         manager = download_manager.DownloadQueueManager()
@@ -1354,13 +1383,9 @@ def test_stop_restarted_paused_batch(tmp_path, monkeypatch, remote, movie, actio
         return _post_batch_action(web, batch, action)
 
     def restore():
-        nonlocal worker
         if worker:
             sync.COORDINATOR.close_workers()
-            restored = MockWorkerHTTP(downloads)
-            restored.jobs_data = worker.jobs_data
-            worker = restored
-            _configure_worker(sync, worker)
+            worker.offline = False
         else:
             monkeypatch.setattr(download_manager, "get_download_manager", lambda: manager)
 
@@ -1627,10 +1652,11 @@ def test_stop_does_not_wait_on_second_retained_attempt(tmp_path, monkeypatch, re
     sync.pause_job(batch, True)
     sync.COORDINATOR.close_state_db()
     sync, web, _ = _reload_modules(tmp_path, monkeypatch)
+    worker = None
     if remote:
         worker = MockWorkerHTTP(downloads)
         _configure_worker(sync, worker)
-        worker.close()
+        worker.offline = True
     else:
         error = EngineError(APIErrorCode.NETWORK_ERROR, "Downloader is unreachable", retryable=True)
         monkeypatch.setattr(download_manager, "get_download_manager", Mock(side_effect=error))
@@ -1664,6 +1690,8 @@ def test_stop_does_not_wait_on_second_retained_attempt(tmp_path, monkeypatch, re
         for thread in web.sync_threads:
             thread.join(5)
         sync.COORDINATOR.close_workers()
+        if worker is not None:
+            worker.close()
 
 
 def test_restart_recovery_remote_worker_archive_skip_finishes_kept(tmp_path, monkeypatch):

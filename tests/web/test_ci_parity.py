@@ -47,8 +47,8 @@ GUARDS = {BETA + "test_beta_config_and_budget.py", BETA + "test_beta_csp_and_xss
         ("frontend/src/styles/library.css", SHARED | GUARDS),
         ("downstream/web/web.py", SHARED),
         (BETA + "test_beta_movies.py", {BETA + "test_beta_movies.py"}),
-        (BETA + "beta_harness.py", SHARED | {BETA + "test_beta_harness.py"}),
-        ("conftest.py", SHARED | {BETA + "test_beta_harness.py"}),
+        (BETA + "beta_harness.py", SHARED),
+        ("conftest.py", SHARED),
     ],
 )
 def test_browser_test_selection(changed, expected):

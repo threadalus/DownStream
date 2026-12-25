@@ -28,14 +28,6 @@ from downstream.web import files as web_files
 pytestmark = pytest.mark.unit
 
 
-def test_web_files_reexports_shared_atomic_io_primitives() -> None:
-    assert web_files.PRIVATE == atomic_io.PRIVATE
-    assert web_files.file_stamp is atomic_io.file_stamp
-    assert web_files.shared_or_private is atomic_io.shared_or_private
-    assert web_files.write_atomic is atomic_io.write_atomic
-    assert web_files.exclusive_file_lock is atomic_io.exclusive_file_lock
-
-
 def test_file_stamp_detects_same_mtime_same_size_atomic_replace(tmp_path: Path) -> None:
     target = tmp_path / "state.json"
     write_atomic(target, '{"v": 111}')

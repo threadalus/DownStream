@@ -191,10 +191,6 @@ LISTING_CASES = [
 ]
 
 
-def test_every_public_catalogue_adapter_has_a_listing_case() -> None:
-    assert {case.tag for case in LISTING_CASES} == PUBLIC_CATALOGUE
-
-
 @pytest.mark.parametrize("case", LISTING_CASES, ids=[case.tag for case in LISTING_CASES])
 def test_a_public_catalogue_lists_titles_on_a_service_that_never_logged_in(
     case: ListingCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

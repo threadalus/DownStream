@@ -1460,7 +1460,7 @@ def wait_until(check: Callable[[], object], timeout: float = 5.0) -> None:
     while not check():
         if time.monotonic() > end:
             raise AssertionError(f"still not true after {timeout} s")
-        time.sleep(0.05)
+        time.sleep(0.01)
 
 
 def _until_route(page: Page, check: Callable[[], bool], timeout_ms: int = 5_000) -> None:
@@ -1469,6 +1469,6 @@ def _until_route(page: Page, check: Callable[[], bool], timeout_ms: int = 5_000)
     while not check():
         if remaining_ms <= 0:
             raise AssertionError(f"route condition still not true after {timeout_ms} ms")
-        step_ms = min(50, remaining_ms)
+        step_ms = min(20, remaining_ms)
         page.wait_for_timeout(step_ms)
         remaining_ms -= step_ms

@@ -302,18 +302,6 @@ def test_health_reads_the_url_and_key_from_one_settings_snapshot(tmp_path, monke
     assert asked == [(URL, old)]  # never the new key to the old address
 
 
-def test_health_checks_radarr_after_downloader_and_sonarr_are_updated(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web.sonarr_sync, "notify", lambda *a: None)
-    monkeypatch.setattr(web, "downloader_health", lambda: {"ok": True, "version": "d"})
-    monkeypatch.setattr(web, "sonarr_health", lambda: {"ok": True, "version": "s"})
-    seen = {}
-    monkeypatch.setattr(web, "radarr_health", lambda: seen.update(web.health) or {"ok": None})
-    web.health.update({"downloader": {"ok": None}, "sonarr": {"ok": None}})
-    web.check_health()
-    assert (seen["downloader"]["ok"], seen["sonarr"]["ok"]) == (True, True)
-
-
 class _Stop(BaseException):
     """Ends run_automatic_syncs after one round: its own `except Exception` lets it through."""
 

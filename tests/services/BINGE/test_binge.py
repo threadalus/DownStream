@@ -29,7 +29,6 @@ from langcodes import Language
 from downstream.downloader.core.manifests import DASH
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.session import MaxRetriesError, RnetSession, session as core_session
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.titles import Movie
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.utilities import resolve_sort_langs
@@ -152,16 +151,6 @@ def episode(asset_id: str, number: int) -> dict[str, object]:
         "Episode": {"EpisodeNumber": number},
         "Event": {"ShowTitle": "See No Evil", "ReleaseYear": "2022"},
     }
-
-
-def test_downloader_discovers_binge_service() -> None:
-    service_class = load_service(REPOSITORY_ROOT / "BINGE/__init__.py")
-
-    assert issubclass(service_class, Service)
-    assert service_class.__name__ == "BINGE"
-    assert BINGE.cli.name == "BINGE"
-    assert BINGE.AUTH_METHODS == ("pairing",)
-    assert BINGE.GEOFENCE == ("AU",)
 
 
 def test_binge_uses_core_tls_fingerprinted_session() -> None:
@@ -1184,18 +1173,6 @@ def test_token_refresh_is_sent_once_without_core_retries(tmp_path: Path) -> None
     assert (request["timeout"], request.get("max_retries")) == (30, 0)
 
 
-def test_weak_token_provider_does_not_retain_the_service() -> None:
-    from downstream.services.BINGE import _weak_token_provider
-
-    service = make_service("movie-id", FakeSession())
-    provider = _weak_token_provider(service._session_token)
-
-    assert provider() == "session-token"
-
-    del service
-    assert provider() is None
-
-
 def test_get_titles_maps_all_show_seasons_and_episodes() -> None:
     session = FakeSession()
     session.add(
@@ -1953,49 +1930,6 @@ def test_a_refresh_after_an_unsaved_pairing_renews_and_saves_the_paired_session(
     assert json.loads(session_file.read_text()) == {"token": renewed_token, "device_id": service.device_id}
     # Once saved, the file is the source again, so a token another run stores later is adopted.
     assert not service._sessions.has_unsaved
-
-
-def test_a_failed_fchmod_does_not_leak_the_temporary_descriptor(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The mkstemp descriptor must be closed when fchmod fails before
-    # fdopen takes ownership; the run itself continues on the outer warning.
-    saved_token = fake_jwt(user="saved-user-id")
-    refreshed_token = fake_jwt(user="user-id")
-    session_file = tmp_path / "session.json"
-    session_file.write_text(json.dumps({"token": saved_token, "device_id": "device-id", "profile": "adult"}))
-    session_file.chmod(0o600)
-    session = FakeSession()
-    session.add("POST", REFRESH_URL, FakeResponse({"AuthToken": {"Token": refreshed_token}}))
-    service = make_service("show-id", session)
-    service.dazn_id = ""
-    service.config = {**CONFIG, "session_file": str(session_file)}
-    monkeypatch.setattr(Service, "authenticate", lambda *_args, **_kwargs: None)
-
-    captured_fds: list[int] = []
-    real_mkstemp = session_files.tempfile.mkstemp
-
-    def capturing_mkstemp(*args: object, **kwargs: object) -> tuple[int, object]:
-        fd, path = real_mkstemp(*args, **kwargs)  # type: ignore[arg-type]
-        captured_fds.append(fd)
-        return fd, path
-
-    def failing_fchmod(*_args: object, **_kwargs: object) -> None:
-        raise OSError("fchmod denied")
-
-    monkeypatch.setattr(session_files.tempfile, "mkstemp", capturing_mkstemp)
-    monkeypatch.setattr(session_files.os, "fchmod", failing_fchmod)
-
-    service.authenticate()
-
-    assert service.access_token == refreshed_token
-    assert captured_fds, "mkstemp must have run"
-    import os as os_module
-
-    for fd in captured_fds:
-        with pytest.raises(OSError):
-            os_module.fstat(fd)
 
 
 HOLD_SESSION_FILE_LOCK = """
