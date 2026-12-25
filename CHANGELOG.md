@@ -6,6 +6,15 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.5.6] - 2026-12-26
+
+### Fixed
+
+- Fixed remote HTTP CDM adapters skipping `cached_keys` responses and re-requesting licenses unnecessarily. (#1013)
+- Fixed SIMKL and TMDB cached title metadata dropping item kinds and enriched external IDs on cache hits. (#1013)
+- Fixed Gluetun container discovery for hyphenated provider/region names and prevented crashes when container country metadata is `None`. (#1013)
+- Fixed ExpressVPN proxy setup returning expired connection tokens when refresh credentials are missing, and fixed Basic proxy server counts. (#1013)
+
 ## [2.5.5] - 2026-12-26
 
 ### Fixed
