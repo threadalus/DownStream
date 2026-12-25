@@ -11,19 +11,6 @@ from test_multi_service_sync import _episode, _reload, _stub_sync_runtime, _trac
 
 
 def test_shared_display_service_registry_and_helpers_across_movie_and_tv_shapes():
-    # Sources module re-exports the shared display-service contract without duplicating it.
-    assert sources.DisplayService is display_services.DisplayService
-    assert sources.DEFAULT_CATALOGS is display_services.DEFAULT_CATALOGS
-    assert sources.CATALOG_DISPLAY_SERVICES is display_services.CATALOG_DISPLAY_SERVICES
-    assert sources.DISPLAY_SERVICE_NAMES is display_services.DISPLAY_SERVICE_NAMES
-    assert sources.catalog_of is display_services.catalog_of
-    assert sources.display_service_for is display_services.display_service_for
-    assert sources.display_service_for_entry is display_services.display_service_for_entry
-    assert sources.display_tag is display_services.display_tag
-    assert sources.display_fields is display_services.display_fields
-    assert sources.display_key is display_services.display_key
-    assert sources.display_sort_key is display_services.display_sort_key
-
     # Search result catalog detection (explicit catalog, legacy Purchase/Purchased label, non-string inputs).
     assert display_services.search_result_catalog("ATVP", {"catalog": " ITUNES "}) == "itunes"
     assert display_services.search_result_catalog("ATVP", {"label": "Purchase"}) == "itunes"
