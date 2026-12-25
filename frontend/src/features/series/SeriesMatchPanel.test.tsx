@@ -60,6 +60,14 @@ function mount(element: React.ReactNode): void {
   });
 }
 
+async function flushQuery(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    await new Promise((r) => window.setTimeout(r, 0));
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  });
+}
+
 function fillMap(text: string) {
   const field = appEl.querySelector<HTMLTextAreaElement>('textarea[name="season_map"]');
   act(() => {
@@ -881,9 +889,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-ep-pick="201"]')?.click();
     });
-    await act(async () => {
-      await new Promise((r) => window.setTimeout(r, 0));
-    });
+    await flushQuery();
     expect(appEl.querySelector('[data-offer-action="ATVP"]')?.textContent).toBe('Download');
   });
 
@@ -959,9 +965,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-check]')?.click();
     });
-    await act(async () => {
-      await new Promise((r) => window.setTimeout(r, 0));
-    });
+    await flushQuery();
     expect(request.mock.calls.some(([u]) => u === '/api/series/900001/availability?episode=201')).toBe(true);
     expect(appEl.querySelector('h1')?.textContent).toBe('Hello, Ms. Cobel');
     expect(appEl.textContent).toContain('Severance · S02E01');
@@ -1415,14 +1419,8 @@ describe('Available Services', () => {
 
 describe('SeriesDetailScreen save preservation', () => {
   const flush = async () => {
-    await act(async () => {
-      await new Promise((resolve) => {
-        window.setTimeout(resolve, 0);
-      });
-      for (let i = 0; i < 4; i += 1) {
-        await Promise.resolve();
-      }
-    });
+    await flushQuery();
+    await flushQuery();
   };
 
   it('keeps a season picked during a held Start Managing save and refreshes services and qualities', async () => {
@@ -2261,9 +2259,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
       </AppRuntimeProvider>,
     );
 
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushQuery();
 
     const rows = [...appEl.querySelectorAll<HTMLElement>('.opt24')];
     expect(rows.map((row) => row.querySelector('.opt24-name')?.textContent)).toEqual(['Apple TV+', 'iTunes']);
@@ -2291,7 +2287,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     const upgrade = { listing_id: 'a1', service: 'ATVP', episodeId: 1 };
     const ep = { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: true, episodeFileId: 77, monitored: true };
     mount(<AppRuntimeProvider runtime={runtime} autoBoot={false}><EpisodeOffers tvdb={900001} episode={ep} upgrade={upgrade} variant="list" onSelect={onSelect} /></AppRuntimeProvider>);
-    await act(async () => { await new Promise((r) => window.setTimeout(r, 0)); });
+    await flushQuery();
     expect(appEl.querySelector<HTMLButtonElement>('[data-offer-action="ATVP"]')?.textContent).toBe('Upgrade');
     expect(appEl.querySelector<HTMLButtonElement>('[data-offer-action="AMZN"]')?.textContent).toBe('Replace');
     expect(appEl.textContent).toContain('Audio & subtitles');
@@ -2498,9 +2494,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-check]')?.click();
     });
-    await act(async () => {
-      await new Promise((r) => window.setTimeout(r, 0));
-    });
+    await flushQuery();
 
     const offerButtons = () => [...appEl.querySelectorAll<HTMLButtonElement>('[data-offer-action]')];
     expect(offerButtons()).toHaveLength(2);
@@ -2566,7 +2560,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
 
     void runtime.queryClient.query({ queryKey: queryKeys.state, queryFn: () => runtime.fetchState() });
     await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
-    await act(async () => { await new Promise((r) => window.setTimeout(r, 0)); });
+    await flushQuery();
     expect(fetchStateSpy).toHaveBeenCalledTimes(2);
     expect(rawRequestSpy).not.toHaveBeenCalledWith('/api/state');
     expect(appEl.textContent).toContain('Fresh Title');
@@ -2574,20 +2568,19 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.availability(900001, { mode: 'cached' }))).toBeDefined();
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.availability(900001, { mode: 'live' }))).toBeUndefined();
 
-    await act(async () => { resolveStale(staleState); await new Promise((r) => window.setTimeout(r, 0)); });
+    resolveStale(staleState);
+    await flushQuery();
     expect(appEl.textContent).toContain('Fresh Title');
 
     const actionsDialog = appEl.querySelector<HTMLDialogElement>('dialog.series-actions');
     if (actionsDialog && typeof actionsDialog.close !== 'function') actionsDialog.close = vi.fn();
     const checkBtn = [...appEl.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent.includes('Check Episodes'));
     act(() => { checkBtn?.click(); });
-    await act(async () => { await new Promise((r) => window.setTimeout(r, 0)); });
+    await flushQuery();
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
 
-    await act(async () => {
-      resolveStaleProbe({ titles: [{ key: 'S01E01' }], qualities: { '1': { service: 'ATVP', video: '720p' } } });
-      await new Promise((r) => window.setTimeout(r, 0));
-    });
+    resolveStaleProbe({ titles: [{ key: 'S01E01' }], qualities: { '1': { service: 'ATVP', video: '720p' } } });
+    await flushQuery();
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
     expect(appEl.querySelector('[data-sq="1"]')?.textContent).not.toContain('720p');
 
@@ -2600,11 +2593,151 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
     );
     expect(availUrls).toEqual([]);
     act(() => { appEl.querySelector<HTMLButtonElement>('[data-check]')?.click(); });
-    await act(async () => { await new Promise((r) => window.setTimeout(r, 0)); });
+    await flushQuery();
     act(() => { appEl.querySelector<HTMLButtonElement>('[data-check]')?.click(); });
-    await act(async () => { await new Promise((r) => window.setTimeout(r, 0)); });
+    await flushQuery();
     expect(availUrls).toEqual(['/api/series/900001/availability?episode=201', '/api/series/900001/availability?episode=201&refresh=1']);
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.availability(900001, { mode: 'episode', episodeId: 201 }))).toBeDefined();
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.availability(900001, { mode: 'episode', episodeId: 201, refresh: true }))).toBeDefined();
+  });
+
+  it('cancels a hung first-load /api/state with no cached data via fetchState so stale state cannot win', async () => {
+    const staleState = makeState({ series: [{ ...SAMPLE_SERIES, title: 'Hung Title' }] }) as unknown as StatePayload;
+    const freshState = makeState({ series: [{ ...SAMPLE_SERIES, title: 'Fresh Cold Title' }] }) as unknown as StatePayload;
+    const runtime = makeRuntime(makeState());
+    runtime.queryClient.removeQueries({ queryKey: queryKeys.state });
+
+    let firstSignal: AbortSignal | undefined;
+    let resolveStale!: (value: StatePayload) => void;
+    let calls = 0;
+    const fetchStateSpy = vi.spyOn(runtime, 'fetchState').mockImplementation((signal) => {
+      calls += 1;
+      if (calls === 1) {
+        firstSignal = signal;
+        return new Promise<StatePayload>((resolve) => { resolveStale = resolve; });
+      }
+      return Promise.resolve(freshState);
+    });
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      if (url.includes('/episodes')) return Promise.resolve([{ id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: false, monitored: true }]);
+      if (url.includes('/availability')) return Promise.resolve({ services: [], cached: true });
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    void runtime.queryClient.query({ queryKey: queryKeys.state, queryFn: ({ signal }) => runtime.fetchState(signal) });
+    expect(runtime.queryClient.getQueryData(queryKeys.state)).toBeUndefined();
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+
+    expect(fetchStateSpy).toHaveBeenCalledTimes(2);
+    expect(firstSignal?.aborted).toBe(true);
+    expect(appEl.textContent).toContain('Fresh Cold Title');
+
+    resolveStale(staleState);
+    await flushQuery();
+    expect(appEl.textContent).toContain('Fresh Cold Title');
+    expect(appEl.textContent).not.toContain('Hung Title');
+  });
+
+  it('guards against stale cached availability, out-of-order quality probes, and recovers from save errors', async () => {
+    const state = makeState();
+    const runtime = makeRuntime(state);
+    let resolveStaleCached!: (value: AvailabilityResponse) => void;
+    let resolveFirstQual!: (value: unknown) => void;
+    let qualCalls = 0;
+
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      if (url === '/api/state') return Promise.resolve(state);
+      if (url.includes('/episodes')) return Promise.resolve([{ id: 101, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', airDateUtc: '2022-02-18T00:00:00Z', hasFile: false, monitored: true }]);
+      if (url === '/api/series/900001/availability?cached=1') return new Promise<AvailabilityResponse>((resolve) => { resolveStaleCached = resolve; });
+      if (url.includes('/availability')) {
+        return Promise.resolve({
+          checked: '2026-12-20T00:00:00Z', cached: false, priority: ['ATVP'],
+          services: [{ service: 'ATVP', status: 'found', eligibility: 'eligible', seasons: { '1': { quality: { video: '2160p DV' } } } }],
+          winners: {}, configured_winners: {},
+        });
+      }
+      if (url === '/api/probe/900001') return Promise.resolve({ titles: [{ key: 'S01E01' }], available: { '101': { service: 'ATVP' } } });
+      if (url === '/api/probe') return Promise.resolve({ titles: [{ key: 'S01E01' }], available: { '101': { service: 'ATVP' } } });
+      if (url === '/api/probe/qualities') {
+        qualCalls += 1;
+        return qualCalls === 1
+          ? new Promise((resolve) => { resolveFirstQual = resolve; })
+          : Promise.resolve({ titles: [{ key: 'S01E01' }], qualities: { '1': { service: 'ATVP', video: '2160p DV' } } });
+      }
+      if (url.includes('/upgrades')) return Promise.resolve({ scan: {}, items: [] });
+      if (url.includes('/runs') || url.includes('/jobs')) return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+    vi.spyOn(runtime, 'saveConfig').mockImplementation(() => {
+      const nextConfig = { ...state.config, series: { '900001': { ...SAMPLE_CONFIG, sonarr_order: 'dvd' } } };
+      runtime.queryClient.setQueryData(queryKeys.state, { ...state, config: nextConfig });
+      return Promise.resolve(nextConfig);
+    });
+
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+
+    const actionsDialog = appEl.querySelector<HTMLDialogElement>('dialog.series-actions');
+    if (actionsDialog && typeof actionsDialog.close !== 'function') actionsDialog.close = vi.fn();
+    const checkBtn = () => [...appEl.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent.includes('Check Episodes'));
+    // First probe starts a hung POST /api/probe/qualities (#1) and switches availability from ?cached=1 to live (2160p).
+    act(() => { checkBtn()?.click(); });
+    await flushQuery();
+    // Stale ?cached=1 resolving late with 720p must not overwrite the newer 2160p availability.
+    resolveStaleCached({
+      checked: '2026-12-19T00:00:00Z', cached: true, priority: ['ATVP'],
+      services: [{ service: 'ATVP', status: 'found', eligibility: 'eligible', seasons: { '1': { quality: { video: '720p' } } } }],
+      winners: {}, configured_winners: {},
+    });
+    await flushQuery();
+    expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
+
+    // Confirming numbering triggers resetForSave (bumping seqRef), then a newer probe (#2) returns 2160p.
+    act(() => { appEl.querySelector<HTMLButtonElement>('[data-match-banner] button')?.click(); });
+    act(() => { appEl.querySelector<HTMLButtonElement>('[role="alertdialog"] button[value="yes"]')?.click(); });
+    await flushQuery();
+    act(() => { checkBtn()?.click(); });
+    await flushQuery();
+    expect(qualCalls).toBe(2);
+    expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
+
+    // Stale POST /api/probe/qualities (#1) resolving late with 720p must not overwrite probe #2 (2160p).
+    resolveFirstQual({ titles: [{ key: 'S01E01' }], qualities: { '1': { service: 'ATVP', video: '720p' } } });
+    await flushQuery();
+    expect(appEl.querySelector('[data-sq="1"]')?.textContent).toContain('2160p');
+    expect(appEl.querySelector('[data-sq="1"]')?.textContent).not.toContain('720p');
+
+    act(() => { root?.unmount(); root = null; });
+    const onSaved = vi.fn();
+    vi.spyOn(runtime, 'saveConfig')
+      .mockRejectedValueOnce(new Error('Config conflict'))
+      .mockResolvedValueOnce(state.config);
+    mount(
+      <AppRuntimeProvider runtime={runtime} autoBoot={false}>
+        <AvailableServices
+          state={state} series={SAMPLE_SERIES} config={undefined}
+          tracker={{
+            listing: seriesAvailability({}, [], null, { services: [] }), availability: { services: [] },
+            refreshing: false, refresh: vi.fn(), availabilityError: null, probeError: null, error: '',
+            checking: false, ready: true, unchecked: new Set(), incomplete: false, checked: true,
+            check: vi.fn(), probe: null, setUpgrades: vi.fn(), onProbeChecked: vi.fn(), resetForSave: vi.fn(),
+          }}
+          focusServices={false} onSaved={onSaved} onSavedForRecheck={vi.fn()}
+        />
+      </AppRuntimeProvider>,
+    );
+    const startBtn = () => [...appEl.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Start Managing');
+    act(() => { startBtn()?.click(); });
+    await flushQuery();
+    expect(appEl.querySelector('[role="alert"]')?.textContent).toBe('Config conflict');
+    expect(onSaved).not.toHaveBeenCalled();
+
+    act(() => { startBtn()?.click(); });
+    await flushQuery();
+    expect(appEl.querySelector('[role="alert"]')).toBeNull();
+    expect(onSaved).toHaveBeenCalledTimes(1);
   });
 });

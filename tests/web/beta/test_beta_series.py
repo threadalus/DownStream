@@ -1044,9 +1044,13 @@ def test_an_older_state_never_replaces_a_newer_one(downstream, tmp_path, page):
     until(page, lambda: older)
     page.goto(f"{server.url}/#/series/900001")
     expect(page.locator("[data-batch-missing]")).to_be_visible()  # drawn from the newer answer
-    response = older[0].fetch()
-    with page.expect_response(re.compile(r"/api/state$")):
-        older[0].fulfill(response=response, json=airing(None, title="Stale Lights")(response.json()))
+    # Signal-aware cancelQueries aborts the superseded /api/state fetch outright; otherwise verify a late answer is ignored.
+    if older[0].request.failure:
+        assert "abort" in older[0].request.failure.lower() or "cancel" in older[0].request.failure.lower()
+    else:
+        response = older[0].fetch()
+        with page.expect_response(re.compile(r"/api/state$")):
+            older[0].fulfill(response=response, json=airing(None, title="Stale Lights")(response.json()))
     page.wait_for_timeout(200)
     page.unroute(re.compile(r"/api/state(\?.*)?$"))
     page.route(re.compile(r"/api/state$"), lambda route: None)  # from now on the screens draw from what they have
@@ -3881,8 +3885,12 @@ def test_an_older_read_of_the_listing_leaves_a_newer_check_alone(downstream, tmp
     page.get_by_role("button", name="Check Episodes").click()
     quality = page.locator('[data-sq="1"] .qpill').first
     expect(quality).to_have_text("1080p")
-    with page.expect_response(re.compile(r"/api/probe/900001$")):
-        listing[0].fulfill(status=200 if read else 502, body=older if read else DOWN)
+    # Signal-aware cancelQueries aborts the superseded probe read outright; otherwise verify a late answer is ignored.
+    if listing[0].request.failure:
+        assert "abort" in listing[0].request.failure.lower() or "cancel" in listing[0].request.failure.lower()
+    else:
+        with page.expect_response(re.compile(r"/api/probe/900001$")):
+            listing[0].fulfill(status=200 if read else 502, body=older if read else DOWN)
     drawn(page)
     expect(quality).to_have_text("1080p")
     expect(page.get_by_role("alert")).to_have_count(0)
