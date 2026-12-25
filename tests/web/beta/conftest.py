@@ -104,6 +104,29 @@ def launch_browser(launch_browser, browser_name: str) -> Callable[..., Browser]:
     return launch
 
 
+class _TrackedReady(asyncio.Event):
+    """Event wrapper for Episodes.ready that tracks when background sync() is parked idle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.hold = False
+
+    def set(self) -> None:
+        if not self.hold:
+            self.idle.clear()
+            super().set()
+
+    async def wait(self) -> bool:
+        if not self.is_set():
+            self.idle.set()
+        try:
+            return await super().wait()
+        finally:
+            self.idle.clear()
+
+
 @dataclass
 class Server:
     url: str
@@ -139,20 +162,23 @@ class Server:
         async def _warm() -> None:
             self.web.clear_sonarr_series_cache()
             shelves = self.web.app.get(self.web.catalogue.SHELVES) or {}
-            if "tv" in shelves:
-                await shelves["tv"].read(refresh=True)
             cache = self.web.app.get(self.web.episode_cache.CACHE)
-            if cache is not None:
-                # Consume any background sync wakeup triggered by shelf.read() so sync() does not run concurrently.
-                cache.ready.clear()
-                index = await cache._hydrate_index()
-                await cache.refresh_calendar(force=True, _index=index)
-                cache.refresh_requested |= set(cache.library)
-                await cache.refresh(_index=index)
-                for lock in list(cache.locks.values()):
-                    async with lock:
-                        pass
-                cache.ready.clear()
+            ready = cache.ready if cache is not None and isinstance(cache.ready, _TrackedReady) else None
+            if ready is not None:
+                ready.hold = True
+            try:
+                if ready is not None:
+                    await ready.idle.wait()
+                if "tv" in shelves:
+                    await shelves["tv"].read(refresh=True)
+                if cache is not None:
+                    index = await cache._hydrate_index()
+                    await cache.refresh_calendar(force=True, _index=index)
+                    cache.refresh_requested |= set(cache.library)
+                    await cache.refresh(_index=index)
+            finally:
+                if ready is not None:
+                    ready.hold = False
 
         asyncio.run_coroutine_threadsafe(_warm(), self.loop).result(15)
 
@@ -242,6 +268,13 @@ def downstream(tmp_path, monkeypatch, request):
         web = importlib.reload(web_mod)
         # after the reload, which registered the real hourly sweep
         web.COORDINATOR.loops.register("run_automatic_syncs", _hold_automatic_sync)
+        orig_episodes_init = web.episode_cache.Episodes.__init__
+
+        def _init_episodes(self_cache, *args, **kwargs):
+            orig_episodes_init(self_cache, *args, **kwargs)
+            self_cache.ready = _TrackedReady()
+
+        monkeypatch.setattr(web.episode_cache.Episodes, "__init__", _init_episodes)
         for folder in ("downloads", "cookies", "downloader/WVDs", "downloader/PRDs"):
             (tmp_path / folder).mkdir(parents=True, exist_ok=True)
         (tmp_path / "downloader" / "downstream.yaml").write_text("serve:\n  api_secret: x\n")
