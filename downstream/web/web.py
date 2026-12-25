@@ -7565,25 +7565,6 @@ async def _reload_config_async(eng: Engine, config_path: Path) -> ReloadResult:
         return ReloadResult(applied=False, error=no_credentials(exc))
 
 
-def _reload_config_sync(eng: Engine, config_path: Path) -> ReloadResult:
-    """Invoke ``Engine.system.reload(config_path=..., reload_services=False, drain=False)`` from sync callers."""
-    coro = _reload_config_async(eng, config_path)
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
-def save_downloader_yaml(path: Path, old: str, new: str, *, engine: Engine | None = None) -> dict:
-    """Keep the file as it was, write the new one, and reload through ``Engine.system``."""
-    write_path, broken_before = _write_downloader_yaml_file(path, old, new)
-    eng = engine if engine is not None else sonarr_sync.async_engine()
-    outcome = _reload_config_sync(eng, write_path)
-    return _build_yaml_save_response(write_path, new, outcome, broken_before=broken_before)
-
-
 DOWNLOADER_SETTINGS_SCALARS: dict[str, tuple[str, object]] = {
     "tag": ("str", ""),
     "tag_group_name": ("bool", True),
