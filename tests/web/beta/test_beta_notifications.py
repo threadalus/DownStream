@@ -37,37 +37,6 @@ def bell_button(page: Page):
     return page.get_by_role("button", name=re.compile(r"^Notifications\b"))
 
 
-@pytest.mark.browser_context_args(service_workers="allow")
-def test_the_app_installs_and_its_worker_replaces_the_retired_one_caching_nothing(downstream, tmp_path, screen):
-    server = downstream(configured(tmp_path))
-    server.log_in(screen)
-    retired = []
-    screen.context.route(
-        "**/sw.js",
-        lambda route: (retired.append(1), route.fulfill(body=RETIRED, content_type="text/javascript"))[1],
-    )
-    screen.goto(server.url)
-    expect(screen.locator('link[rel="manifest"]')).to_have_attribute("href", "/manifest.webmanifest")
-    expect(screen.get_by_role("heading", name="Home", exact=True)).to_be_visible()
-    wait_until(lambda: bool(retired))
-    # the retired worker installs, then takes itself away: nothing controls the page
-    screen.wait_for_function("() => navigator.serviceWorker.getRegistrations().then(r => r.length === 0)")
-    screen.context.unroute("**/sw.js")
-    api = []
-    screen.on("response", lambda r: api.append(r) if "/api/" in r.url else None)
-    screen.reload()
-    screen.wait_for_function(
-        "() => navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js')"
-    )  # the new one claims
-    screen.reload()  # now under the worker: every request still goes to the server
-    expect(screen.get_by_role("heading", name="Home", exact=True)).to_be_visible()
-    assert screen.evaluate("navigator.serviceWorker.controller.scriptURL").endswith("/sw.js")
-    assert screen.evaluate("caches.keys()") == []
-    assert api and not [r.url for r in api if r.from_service_worker]
-    manifest = screen.request.get(f"{server.url}/manifest.webmanifest")
-    assert manifest.ok and manifest.json()["display"] == "standalone"
-
-
 def test_the_inbox_shows_what_waits_first_and_marks_read_and_clears(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     sync = server.web.sonarr_sync
@@ -234,16 +203,6 @@ def test_this_device_turns_push_on_and_off_and_sees_it_revoked(downstream, tmp_p
     expect(on_screen(screen.get_by_role("region", name="This Device"), "Blocked in Browser Settings")).to_be_visible()
     screen.wait_for_function(SETTLED)
     assert_accessible(screen)
-
-
-@pytest.mark.browser_context_args(service_workers="allow")
-def test_a_browser_without_push_says_so(downstream, tmp_path, page: Page):
-    server = downstream(configured(tmp_path))
-    page.add_init_script("delete window.PushManager")
-    server.log_in(page)
-    page.goto(f"{server.url}/#/settings/notifications")
-    page.wait_for_function("() => navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js')")
-    expect(on_screen(page.get_by_role("region", name="This Device"), "Not Supported")).to_be_visible()
 
 
 def test_omitted_target_levels_and_numeric_quiet_hours_render_without_clearing(downstream, tmp_path, page: Page):

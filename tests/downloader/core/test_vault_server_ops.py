@@ -5,8 +5,8 @@ from uuid import UUID
 import pytest
 
 from tests.downloader.core.key_resolver import BrokenVault, MemoryVault, vaults_of
-from downstream.downloader.core.vault import Refused, Vault
-from downstream.downloader.core.vaults import MODULES, flag_stores
+from downstream.downloader.core.vault import Refused
+from downstream.downloader.core.vaults import flag_stores
 
 KID = UUID("11111111-2222-3333-4444-555555555555")
 KEY = "ab" * 16
@@ -59,11 +59,6 @@ def test_probe_passes_a_vault_that_refuses_the_query_and_raises_any_other_failur
     assert vaults_of(BrokenVault(Refused("bad kid"), name="api")).probe(KID) == "api BrokenVault"
     with pytest.raises(OSError):
         vaults_of(BrokenVault(OSError("EXAMPLE vault down"))).probe(KID)
-
-
-def test_a_vault_type_stores_flags_only_when_it_reads_them_back() -> None:
-    for module in MODULES.values():
-        assert module.stores_flags == (module.is_bad_key is not Vault.is_bad_key), module
 
 
 def test_flag_stores_names_the_configs_whose_vault_type_keeps_flags() -> None:

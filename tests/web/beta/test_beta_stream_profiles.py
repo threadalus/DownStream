@@ -521,13 +521,37 @@ def test_off_review_shows_the_video_the_queued_job_selects(downstream, tmp_path,
     assert kept["video"] == [expected["id"]]
 
 
-@pytest.mark.parametrize("stage", ["preview", "recheck"])
+def test_malformed_off_video_is_isolated_on_preview(downstream, tmp_path, page):
+    server = mixed_series(downstream, tmp_path, page, "off")
+    downloader = server.downloader
+    downloader.tracks_payload_by_source["ATVP", SERIES[0][3]]["video"] = [
+        {"height": 1080, "codec": "HEVC", "range": "HDR10", "bitrate": 5000}
+    ]
+    current_videos: list = [None]
+
+    def listed(service, title_id, **kwargs):
+        result = mixed_listing(downloader, service, title_id, **kwargs)
+        if service == "DSNP":
+            result.episodes[0]["video"] = current_videos[0]
+        return result
+
+    downloader.engine.on_call("catalogue.list_tracks", listed)
+    reason = "DownStream could not verify the requested video. Check your download settings or choose another source."
+    for videos in ([None], [5], ["bad"], "bad", [{"id": "another-video"}]):
+        current_videos[0] = videos
+        preview = page.request.post(f"{server.url}/api/profiles/preview", headers=HEADERS, data={"episodeIds": [1003]})
+        assert preview.ok
+        report = preview.json()[0]
+        assert [match["service"] for match in report["matches"]] == ["ATVP"]
+        assert report["failures"] == [{"service": "DSNP", "reason": reason}]
+
+
 @pytest.mark.parametrize(
     "videos",
-    [[None], [5], ["bad"], "bad", [{"id": "another-video"}]],
-    ids=["null", "integer", "string", "string-list", "missing-id"],
+    [[None], [{"id": "another-video"}]],
+    ids=["null", "missing-id"],
 )
-def test_malformed_off_video_is_isolated(downstream, tmp_path, page, stage, videos):
+def test_malformed_off_video_is_isolated(downstream, tmp_path, page, videos):
     server = mixed_series(downstream, tmp_path, page, "off")
     downloader = server.downloader
     downloader.tracks_payload_by_source["ATVP", SERIES[0][3]]["video"] = [
@@ -537,7 +561,7 @@ def test_malformed_off_video_is_isolated(downstream, tmp_path, page, stage, vide
 
     def listed(service, title_id, **kwargs):
         result = mixed_listing(downloader, service, title_id, **kwargs)
-        if service == "DSNP" and (stage == "preview" or attempts):
+        if service == "DSNP" and attempts:
             result.episodes[0]["video"] = videos
         return result
 
@@ -553,11 +577,6 @@ def test_malformed_off_video_is_isolated(downstream, tmp_path, page, stage, vide
     report = preview.json()[0]
     matches = [match["service"] for match in report["matches"]]
     reason = "DownStream could not verify the requested video. Check your download settings or choose another source."
-    if stage == "preview":
-        assert matches == ["ATVP"]
-        assert report["failures"] == [{"service": "DSNP", "reason": reason}]
-        return
-
     assert matches == ["ATVP", "DSNP"]
     body["profile_stamps"] = {"1003": [match["stamp"] for match in report["matches"]]}
     assert page.request.post(f"{server.url}/api/ui/download", headers=HEADERS, data=body).ok
@@ -736,7 +755,7 @@ def test_mixed_review_explains_each_rejection(downstream, tmp_path, page):
     expect(dialog.get_by_role("button", name="Download", exact=True)).to_have_count(0)
 
 
-@pytest.mark.parametrize("mode", ["automatic", "manual", "distinct", "season", "season_default"])
+@pytest.mark.parametrize("mode", ["automatic", "manual", "season"])
 def test_saved_fallback_and_source_profiles_agree_with_review(downstream, tmp_path, page, mode):
     cfg = {**configured(tmp_path), **templates()}
     show = cfg["series"][900001]

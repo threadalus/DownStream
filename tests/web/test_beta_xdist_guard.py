@@ -74,7 +74,7 @@ def test_mixed_cli_args_under_xdist_raises_usage_error_on_controller():
     config = _config(
         numprocesses=2,
         args=[
-            "tests/web/beta/test_beta_harness.py::test_a_held_sweep_is_the_sync_the_server_runs",
+            "tests/web/beta/test_beta_shared.py::test_a_sheet_takes_focus_holds_the_page_and_gives_it_back",
             "tests/web/test_catalogue.py",
         ],
     )
@@ -87,7 +87,7 @@ def test_relative_cli_args_use_invocation_dir_not_rootpath(tmp_path):
     config = _config(
         numprocesses=2,
         invocation_dir=tmp_path,
-        args=["beta/test_beta_harness.py", "test_catalogue.py"],
+        args=["beta/test_beta_shared.py", "test_catalogue.py"],
     )
     (tmp_path / "beta").mkdir()
     # Paths need not exist on disk; resolution is string-based against invocation_dir.
@@ -97,12 +97,12 @@ def test_relative_cli_args_use_invocation_dir_not_rootpath(tmp_path):
 
 
 def test_beta_only_cli_args_under_xdist_are_allowed():
-    guard.guard_mixed_beta_xdist_args(_config(numprocesses=2, args=["tests/web/beta/test_beta_harness.py"]))
+    guard.guard_mixed_beta_xdist_args(_config(numprocesses=2, args=["tests/web/beta/test_beta_shared.py"]))
 
 
 def test_mixed_cli_args_without_xdist_are_allowed():
     guard.guard_mixed_beta_xdist_args(
-        _config(args=["tests/web/beta/test_beta_harness.py", "tests/web/test_catalogue.py"])
+        _config(args=["tests/web/beta/test_beta_shared.py", "tests/web/test_catalogue.py"])
     )
 
 
@@ -112,7 +112,7 @@ def test_mixed_cli_args_on_xdist_worker_are_ignored():
         _config(
             numprocesses=2,
             worker=True,
-            args=["tests/web/beta/test_beta_harness.py", "tests/web/test_catalogue.py"],
+            args=["tests/web/beta/test_beta_shared.py", "tests/web/test_catalogue.py"],
         )
     )
 
@@ -152,7 +152,7 @@ def test_beta_conftest_rejects_mixed_xdist_invocation():
             "-o",
             "pythonpath=. tests/web/beta",
             "--collect-only",
-            "tests/web/beta/test_beta_harness.py::test_a_held_sweep_is_the_sync_the_server_runs",
+            "tests/web/beta/test_beta_shared.py::test_a_sheet_takes_focus_holds_the_page_and_gives_it_back",
             "tests/web/test_beta_xdist_guard.py::test_beta_only_under_xdist_is_allowed",
         ],
         cwd=ROOT,

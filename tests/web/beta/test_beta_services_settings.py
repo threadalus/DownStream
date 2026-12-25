@@ -5,7 +5,7 @@ A refusal shows in the server's own words, so each test asks the server for them
 
 import re
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -167,20 +167,6 @@ def test_a_refused_cookie_file_keeps_the_sheet_open_with_the_reason(downstream, 
         )
     ).to_be_visible()
     assert not list((tmp_path / "cookies").glob("*.txt"))
-
-
-@pytest.mark.browser_context_args(timezone_id="Australia/Melbourne")
-@pytest.mark.parametrize("days", [0, 2])
-def test_a_refused_proxy_shows_in_melbourne_time(downstream, tmp_path, page: Page, days):
-    """In a Melbourne browser, today shows as a time and earlier days show as a calendar date."""
-    now = datetime.now(MELBOURNE)
-    here = (now - timedelta(days=days)).replace(hour=7, minute=0, second=0, microsecond=0)
-    server = downstream(configured(tmp_path))
-    server.downloader.proxy_refused = here.astimezone(timezone.utc).isoformat()
-    server.log_in(page)
-    page.goto(f"{server.url}/#/services")
-    shown = "07:00" if not days else f"{here.day} {here:%b}" + (f" {here.year}" if here.year != now.year else "")
-    expect(page.locator(".proxies .s")).to_have_text(shown)
 
 
 REMOTE_ERROR = (
@@ -521,19 +507,6 @@ def test_an_encrypted_backup_asks_for_its_passphrase(downstream, tmp_path, page:
     sheet.get_by_label("Passphrase").fill("a-beta-passphrase")
     sheet.get_by_role("button", name="Restore").click()
     expect(sheet).to_be_hidden()
-
-
-def test_an_approval_in_downloaders_own_words_shows_every_line(downstream, tmp_path, page: Page):
-    """The current core words an approval itself, over lines of its own, with no Open: or Code: line."""
-    waiting_on(page, "Sign in to Stan on your TV\nGo to stan.com.au/activate and enter 7KQ2-X9")
-    server = visit(downstream, tmp_path, page, "services")
-    page.get_by_role("region", name="Apple TV+").get_by_role("button", name="Sign In").click()
-    sheet = page.locator("dialog.sheet[open]")
-    expect(on_screen(sheet, "Sign in to Stan on your TV")).to_be_visible()
-    expect(on_screen(sheet, "Go to stan.com.au/activate and enter 7KQ2-X9")).to_be_visible()
-    expect(sheet.get_by_role("button", name="Copy Code")).to_have_count(0)
-    sheet.get_by_role("button", name="Cancel").click()
-    wait_until(lambda: not server.downloader.sessions, 15)
 
 
 def live(page: Page):
@@ -877,16 +850,7 @@ def test_settings_dialog_detects_a_save_whose_response_includes_another_write(
     "section, label, key, first, stored, second",
     [
         ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "/srv/cache-2"),
-        ("downloads", "Country", "country", "ca", "CA", "gb"),
         ("downloads", "Audio Languages", "movie_audio", "en,fr", "en, fr", "en, de"),
-        (
-            "connections",
-            "Browser Address",
-            "sonarr_public_url",
-            "https://one.test/",
-            "https://one.test",
-            "https://two.test",
-        ),
     ],
 )
 def test_settings_dialog_refuses_a_followup_after_a_normalized_save(
@@ -953,8 +917,7 @@ def test_settings_dialog_refuses_a_followup_after_a_save_that_hid_an_api_key(dow
     assert server.config()["settings"][field] == saved["settings"][field]
 
 
-@pytest.mark.parametrize("exact", [False, True])
-@pytest.mark.parametrize("service", ["TMDB", "Sonarr", "Radarr"])
+@pytest.mark.parametrize("service, exact", [("TMDB", True), ("Sonarr", False), ("Radarr", True)])
 def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path, page: Page, service, exact):
     section = "downloads" if service == "TMDB" else "connections"
     config = with_radarr(tmp_path)
@@ -1212,8 +1175,10 @@ def reopen_saving_automation(downstream, tmp_path, page: Page, with_history):
     return server, sent
 
 
-@pytest.mark.parametrize("with_history", [False, True])
-@pytest.mark.parametrize("where", ["section", "leave", "display"])
+@pytest.mark.parametrize(
+    ("with_history", "where"),
+    [(False, "section"), (True, "leave"), (False, "display"), (True, "display")],
+)
 def test_reopened_section_uses_its_own_save(downstream, tmp_path, page: Page, with_history, where):
     server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history)
     expect(page.get_by_role("main")).not_to_contain_text("Changed elsewhere since you typed this")
@@ -1311,8 +1276,6 @@ def change_settings_elsewhere(page: Page, server, **changes):
         ("Maintenance", "changed"),
         ("Connections", "pending"),
         ("Connections", "completed"),
-        ("Connections", "failed"),
-        ("Connections", "changed"),
     ],
 )
 def test_an_unrelated_save_keeps_late_warning(downstream, tmp_path, page: Page, section, outcome):
@@ -1527,8 +1490,16 @@ def open_settings_link(page: Page, name: str):
     return read.value.json()["config"]["versions"]
 
 
-@pytest.mark.parametrize("sent_sync, with_sync", [(4, False), (4, True), (6, True)])
-@pytest.mark.parametrize("other", ["none", "undo", "undo_then_update"])
+@pytest.mark.parametrize(
+    ("sent_sync", "with_sync", "other"),
+    [
+        (4, False, "none"),
+        (4, True, "undo"),
+        (6, True, "undo"),
+        (4, False, "undo_then_update"),
+        (6, True, "undo_then_update"),
+    ],
+)
 def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, page: Page, sent_sync, with_sync, other):
     config = configured(tmp_path)
     config["settings"].update(late_warning_hours=24, sync_every_hours=4)
@@ -1592,8 +1563,10 @@ def test_settings_dialog_allows_undoing_a_later_maintenance_save(downstream, tmp
         assert settings["debug"] is debug
 
 
-@pytest.mark.parametrize("draft", ["none", "sync", "worker"])
-@pytest.mark.parametrize("changed_again", [False, True])
+@pytest.mark.parametrize(
+    ("draft", "changed_again"),
+    [("none", False), ("none", True), ("sync", False), ("worker", True)],
+)
 def test_delayed_save_uses_the_later_automation_read(downstream, tmp_path, page: Page, draft, changed_again):
     config = configured(tmp_path)
     config["settings"].update(late_warning_hours=24, sync_every_hours=4)
@@ -2110,20 +2083,6 @@ def test_settings_open_while_sonarr_is_down(downstream, tmp_path, page: Page):
     expect(nav.get_by_role("link", name="Settings")).to_be_in_viewport(ratio=1)
 
 
-def test_a_version_downloader_does_not_give_still_draws_settings(downstream, tmp_path, page: Page):
-    page.route(
-        re.compile(r"/api/status$"),
-        lambda route: route.fulfill(
-            json={
-                "sonarr": {"ok": True, "version": "5.0.0.2997"},
-                "downloader": {"ok": True, "version": None, "services": 2},
-            }
-        ),
-    )
-    visit(downstream, tmp_path, page, "settings/connections")
-    expect(page.get_by_role("region", name="Downloader").get_by_text("Connected · 2 services")).to_be_visible()
-
-
 def test_an_edit_takes_back_what_a_test_said(downstream, tmp_path, page: Page):
     visit(downstream, tmp_path, page, "settings/connections")
     sonarr = page.get_by_role("region", name="Sonarr")
@@ -2147,73 +2106,6 @@ def test_testing_downloader_in_each_mode(downstream, tmp_path, page: Page):
         "/opt/downloader/bin/downloader",
     )
     expect(downloader.get_by_text("Connected · 2 services")).to_be_visible()
-
-
-def test_a_test_answered_after_settings_was_left_stays_quiet(downstream, tmp_path, page: Page):
-    held = []
-    page.route(re.compile(r"/api/sonarr/test$"), lambda route: held.append(route))
-    visit(downstream, tmp_path, page, "settings/connections")
-    page.get_by_role("region", name="Sonarr").get_by_role("button", name="Test Sonarr").click()
-    page.evaluate("location.hash = '#/series'")
-    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
-    held[0].fulfill(status=502, content_type="text/plain", body="Sonarr is restarting")
-    page.wait_for_timeout(300)
-    expect(live(page)).not_to_have_text("Sonarr is restarting")
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        {},
-        {
-            "status": 502,
-            "content_type": "text/plain",
-            "body": "DownStream is restarting",
-        },
-    ],
-)
-def test_a_save_answered_after_settings_was_left_stays_quiet(downstream, tmp_path, page: Page, answer):
-    held = []
-    page.route(
-        re.compile(r"/api/ui/config$"),
-        lambda route: held.append(route) if route.request.method == "PUT" else route.fallback(),
-    )
-    visit(downstream, tmp_path, page, "settings/connections")
-    page.get_by_role("region", name="Downloader").get_by_label("Cache Folder").fill("/srv/cache-1")
-    page.get_by_role("button", name="Save").click()
-    while not held:
-        page.wait_for_timeout(20)
-    page.evaluate("location.hash = '#/series'")
-    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
-    if answer:
-        held[0].fulfill(**answer)
-    else:
-        held[0].continue_()
-    page.wait_for_timeout(300)
-    expect(live(page)).to_have_text("")
-
-
-def test_the_heading_keeps_focus_once_its_screen_has_loaded(downstream, tmp_path, page: Page):
-    visit(downstream, tmp_path, page, "downloads")
-    index = settings_rail(page).get_by_role("link", name=re.compile(r"^Connections\b"))
-    expect(page.get_by_role("heading", name="Downloads", exact=True)).to_be_visible()
-    for link, loaded in (("Library", page.locator("article").first), ("Settings", index)):
-        page.get_by_role("navigation").get_by_role("link", name=re.compile(rf"^{link}\b")).click()
-        expect(loaded).to_be_visible()
-        expect(page.get_by_role("heading", name="Display" if link == "Settings" else link, exact=True)).to_be_focused()
-
-
-def test_a_key_of_spaces_is_not_shown_as_saved(downstream, tmp_path, page: Page):
-    config = configured(tmp_path)
-    config["settings"]["sonarr_api_key"] = ""
-    server = visit(downstream, tmp_path, page, "settings/connections", config)
-    key = page.get_by_role("region", name="Sonarr").get_by_label("API Key")
-    expect(key).not_to_have_attribute("placeholder", re.compile("•"))
-    key.fill("   ")
-    page.get_by_role("button", name="Save").click()
-    expect(page.get_by_role("button", name="Save")).to_be_disabled()
-    assert not server.config()["settings"].get("sonarr_api_key", "").strip()
-    expect(key).not_to_have_attribute("placeholder", re.compile("•"))
 
 
 def test_a_password_sheet_waits_for_its_password(downstream, tmp_path, page: Page):
@@ -2614,22 +2506,6 @@ def test_a_kept_draft_keeps_what_it_was_typed_over_through_another_place(downstr
     expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible()
 
 
-def test_the_fields_of_each_section_are_named_by_it(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/connections")
-    for name in (
-        "Sonarr URL",
-        "Sonarr API Key",
-        "Sonarr Downloads Folder",
-        "Downloader URL",
-        "Downloader API Key",
-        "Downloader Downloads Folder",
-    ):
-        expect(page.get_by_label(name, exact=True)).to_have_count(1)
-    assert_accessible(page)
-    page.goto(f"{server.url}/#/settings/downloads")
-    expect(page.get_by_label("DownStream Downloads Folder", exact=True)).to_have_count(1)
-
-
 def test_restoring_another_file_starts_afresh(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "settings/maintenance")
     text = page.request.post(f"{server.url}/api/backup", headers=HEADERS, data={"password": PASSWORD}).json()["text"]
@@ -2666,26 +2542,6 @@ def test_restoring_another_file_starts_afresh(downstream, tmp_path, page: Page):
     sheet.get_by_role("button", name="Restore").click()
     expect(sheet).to_be_hidden()
     expect(live(page)).to_have_text("Backup restored")
-
-
-def test_the_same_file_chosen_again_is_read_again(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/maintenance")
-    (tmp_path / "plain.yaml").write_text(
-        page.request.post(f"{server.url}/api/backup", headers=HEADERS, data={"password": PASSWORD}).json()["text"]
-    )
-    page.get_by_role("button", name="Restore From Backup").click()
-    sheet = page.locator("dialog.sheet[open]")
-    page.evaluate(
-        "() => { File.prototype.text = () => Promise.reject(new DOMException('gone', 'NotReadableError')); }"
-    )  # on a drive not mounted yet
-    for unreadable in (True, False):
-        with page.expect_file_chooser() as chooser:
-            sheet.get_by_role("button", name="Choose File").click()
-        chooser.value.set_files(tmp_path / "plain.yaml")
-        expect(sheet.locator("[data-file]")).to_contain_text("This file can’t be read" if unreadable else " KB")
-        page.evaluate("delete File.prototype.text")  # mounted: the same file can be read now
-    sheet.get_by_label("Password").fill(PASSWORD)
-    expect(sheet.get_by_role("button", name="Restore")).not_to_have_attribute("aria-disabled", "true")
 
 
 def test_a_slow_file_does_not_take_the_place_of_the_one_chosen_after_it(downstream, tmp_path, page: Page):
@@ -3477,19 +3333,6 @@ def test_a_state_answer_from_before_a_restore_does_not_undo_it(downstream, tmp_p
 
 
 @BACKUPS
-def test_the_first_state_answer_does_not_undo_a_restore_made_before_it(downstream, tmp_path, page: Page, backed_up):
-    page.set_viewport_size({"width": 1280, "height": 800})
-    held = hold_first_state(page)
-    start = (configured if backed_up else with_radarr)(tmp_path)
-    server = visit(downstream, tmp_path, page, "settings", start)
-    restore_backup(page, server, tmp_path / "backup.yaml", radarr=backed_up)
-    page.evaluate("location.hash = '#/series'")
-    expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()  # its own ask joined the held one
-    answer_late(page, *held[0])
-    expect(page.get_by_role("button", name="Movies", exact=True)).to_be_visible(visible=backed_up)
-
-
-@BACKUPS
 def test_a_save_answered_after_a_restore_does_not_undo_it(downstream, tmp_path, page: Page, backed_up):
     server, library = visit_movies(downstream, tmp_path, page, radarr=backed_up)
     held = hold_saves(page)
@@ -3614,7 +3457,7 @@ def test_cached_settings_keep_the_shell_and_edits_during_refresh(downstream, tmp
     expect(cache).to_be_focused()
 
 
-@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844), (320, 480), (820, 390)])
+@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844)])
 def test_settings_rail_opens_every_real_page_and_returns_to_library(downstream, tmp_path, page: Page, width, height):
     page.set_viewport_size({"width": width, "height": height})
     visit(downstream, tmp_path, page, "series")

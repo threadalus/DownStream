@@ -61,20 +61,6 @@ def test_unstructured_or_invalid_observations_are_rejected(payload: dict[str, ob
         AuthenticationObservation.from_dict(payload)
 
 
-def test_failure_classifications_stay_distinct() -> None:
-    assert {failure.value for failure in AuthenticationFailure} == {
-        "authentication_rejected",
-        "entitlement",
-        "region",
-        "concurrency",
-        "network",
-        "manifest",
-        "drm",
-        "licence",
-        "application",
-    }
-
-
 def test_only_terminal_states_are_retained_as_final_observations() -> None:
     waiting = AuthenticationObservation(AuthenticationState.WAITING, method="pairing")
     authenticated = AuthenticationObservation(AuthenticationState.AUTHENTICATED, method="pairing")

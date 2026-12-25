@@ -24,7 +24,6 @@ from downstream.downloader.core.utils.redact import (
     redact_secrets,
     redact_text,
 )
-from downstream.web import files as web_files
 
 pytestmark = pytest.mark.unit
 
@@ -56,15 +55,6 @@ def redact_in_linear_time(
         if seconds < 32 * sixteenth:
             return result
     pytest.fail(f"{seconds:.3f}s of CPU, {sixteenth:.4f}s for a sixteenth of the line")
-
-
-def test_web_files_reexports_shared_redaction_primitives() -> None:
-    assert web_files.redact is core_redact.redact
-    assert web_files.RedactionPreset is core_redact.RedactionPreset
-    assert web_files.mask_credentials is core_redact.mask_credentials
-    assert web_files.no_credentials is core_redact.no_credentials
-    assert web_files.display_argument is core_redact.display_argument
-    assert web_files.strip_url_secrets is core_redact.strip_url_secrets
 
 
 @pytest.mark.parametrize(

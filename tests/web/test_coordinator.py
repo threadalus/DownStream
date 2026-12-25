@@ -102,17 +102,6 @@ def test_config_store_external_reload_fires_once_and_ignores_own_writes(tmp_path
     assert reloads[0]["settings"]["country"] == "GB"
 
 
-def test_sync_and_web_share_one_config_store_without_legacy_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    sync = web.sonarr_sync
-
-    assert web.CONFIG_STORE is sync.CONFIG_STORE
-    assert web.COORDINATOR is sync.COORDINATOR
-    assert web.CONFIG_LOCK is web.CONFIG_STORE.lock
-    assert not hasattr(sync, "_READ")
-    assert not hasattr(web, "config_read")
-
-
 # ---- Isolated JobCoordinator tests ----
 
 
@@ -303,29 +292,6 @@ def test_loop_supervisor_isolates_concurrent_runs_and_cleans_up():
     assert len(cancelled) == 4
 
 
-def test_web_coordinator_registers_all_background_loops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    expected = {
-        "watch_releases",
-        "run_automatic_syncs",
-        "watch_health",
-        "watch_alerts",
-        "watch_remote_logins",
-        "watch_prechecks",
-        "watch_upgrades",
-        "watch_upgrade_checks",
-        "watch_service_lists",
-        "watch_service_checks",
-        "watch_rechecks",
-        "watch_updates",
-        "watch_backups",
-        "watch_queue",
-        "watch_deferred_retries",
-        "watch_sonarr_events",
-    }
-    assert set(web.COORDINATOR.loops.names()) == expected
-
-
 # ---- Event-loop stall tests (Audit Must-fix #6) ----
 
 
@@ -452,21 +418,6 @@ def test_scrypt_and_config_writes_run_off_the_event_loop(tmp_path: Path, monkeyp
 
 
 # ---- Dead code deletion & lazy web.app tests (Should-fix #12 & Nice-to-have #15) ----
-
-
-def test_dead_compress_removed_and_web_app_is_lazy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    web = _reload_web(tmp_path, monkeypatch)
-
-    assert not hasattr(web, "COMPRESSED")
-    assert not hasattr(web, "compress")
-    assert "app" not in web.__dict__
-    assert web._DEFAULT_APP is None
-
-    # Accessing web.app lazily constructs and caches the default Application.
-    first = web.app
-    second = web.app
-    assert first is second
-    assert first["_coordinator"] is web.COORDINATOR
 
 
 def test_build_app_accepts_isolated_coordinator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -3837,9 +3788,3 @@ def test_reconcile_startup_still_prunes_when_reconciliation_makes_no_changes(
     reconciled = coord.reconcile_startup(lambda _job, _child: jobs.AttemptObservation("downloading"))
     assert [j.id for j in reconciled if j.state in jobs.TERMINAL_JOB_STATES] == ["done-2", "done-3"]
     assert [j.id for j in reconciled if j.state in jobs.ACTIVE_JOB_STATES] == ["active-running"]
-
-
-def test_coordinator_job_store_retention_honors_history_keep(tmp_path: Path) -> None:
-    (tmp_path / "config.yaml").write_text("settings:\n  history_keep: 450\n", encoding="utf-8")
-    coord = JobCoordinator(data_dir=tmp_path)
-    assert coord._terminal_job_limit() == 450

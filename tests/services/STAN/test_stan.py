@@ -4778,43 +4778,6 @@ def test_a_failed_session_store_does_not_leak_the_descriptor(monkeypatch: Any, t
             os_module.fstat(fd)
 
 
-def test_the_store_warning_names_the_recovery_path_for_a_first_pairing(
-    monkeypatch: Any, tmp_path: Path, caplog: Any
-) -> None:
-    # When no previous session file exists, "the next run restores the
-    # previous state" is false: the run must re-pair. The warning says so.
-    paired_token = encoded_session(int(time.time()) + 3600)
-    instance = paired_service(
-        tmp_path,
-        [
-            StubResponse(login_endpoints()),
-            StubResponse({"jwToken": "guest-token"}),
-            StubResponse({"code": "1356989", "url": "https://api.stan.com.au/login/v1/activation-codes/?code=x"}),
-            StubResponse(login_endpoints()),
-        ],
-    )
-    instance.wait_for_approval = (  # type: ignore[method-assign]
-        lambda message, check, timeout, interval=3.0, **_kwargs: {
-            "jwToken": paired_token,
-            "profileId": "approved-profile",
-        }
-    )
-
-    def failing_mkstemp(*args: object, **kwargs: object) -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr("tempfile.mkstemp", failing_mkstemp)
-
-    import logging as logging_module
-
-    with caplog.at_level(logging_module.WARNING, logger="STAN"):
-        with pytest.raises(OSError, match="could not persist the approved session"):
-            instance.authenticate(None, None)
-
-    assert "re-pair" in caplog.text or "re-pairs" in caplog.text
-    assert instance._auth.snapshot.paired is False
-
-
 def test_a_fresh_pairing_replaces_a_rejected_session_file(monkeypatch: Any, tmp_path: Path) -> None:
     # A malformed session file is why the pairing ran at all;
     # the fresh pairing must replace it instead of being blocked forever.

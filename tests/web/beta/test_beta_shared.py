@@ -114,28 +114,28 @@ def test_a_confirmation_resolves_both_ways_and_closes_on_route_leave(downstream,
     expect(screen.get_by_role("button", name="Clear History")).to_be_visible()
 
 
-def test_saving_a_unit_keeps_every_other_key_and_sends_no_secret(downstream, tmp_path, screen):
+def test_saving_a_unit_keeps_every_other_key_and_sends_no_secret(downstream, tmp_path, page):
     server = downstream(rich(tmp_path))
     kept = {p: v for p, v in leaves(server.config()).items() if p[:2] not in DROPPED_BY_THE_SERVER and p[0] != "auth"}
-    server.log_in(screen)
+    server.log_in(page)
     sent = []
-    screen.on("request", lambda r: r.method == "PUT" and sent.append(r.post_data_json))
+    page.on("request", lambda r: r.method == "PUT" and sent.append(r.post_data_json))
 
     # 1. Save Settings -> Connections twice in a row (verifies versions advance cleanly).
-    screen.goto(f"{server.url}/#/settings/connections")
-    sonarr = screen.get_by_role("region", name="Sonarr")
+    page.goto(f"{server.url}/#/settings/connections")
+    sonarr = page.get_by_role("region", name="Sonarr")
     dl_field = sonarr.get_by_label("Downloads Folder")
     expect(dl_field).to_be_visible()
     dl_field.fill(f"{MOVED_DOWNLOADS}-first")
-    screen.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Save").click()
     wait_until(lambda: server.config()["settings"]["sonarr_downloads"] == f"{MOVED_DOWNLOADS}-first")
     dl_field.fill(MOVED_DOWNLOADS)
-    screen.get_by_role("button", name="Save").click()
+    page.get_by_role("button", name="Save").click()
     wait_until(lambda: server.config()["settings"]["sonarr_downloads"] == MOVED_DOWNLOADS)
 
     # 2. Save a Series unit.
-    screen.goto(f"{server.url}/#/series/900001/setup")
-    panel = edit_listing(screen)
+    page.goto(f"{server.url}/#/series/900001/setup")
+    panel = edit_listing(page)
     panel.get_by_label("Season map").fill("1: 2")
     panel.get_by_role("button", name="Check match", exact=True).click()
     expect(panel.locator(".m31-good")).to_contain_text(re.compile(r"\d+ episodes"))
@@ -163,32 +163,32 @@ def test_saving_a_unit_keeps_every_other_key_and_sends_no_secret(downstream, tmp
     ]
 
 
-def test_settings_lists_only_the_plain_series_service_for_a_quoted_duplicate(downstream, tmp_path, screen):
+def test_settings_lists_only_the_plain_series_service_for_a_quoted_duplicate(downstream, tmp_path, page):
     config = configured(tmp_path)
     config["series"][900001]["service"] = "PLAIN"
     config["series"]["900001"] = {"service": "QUOTED", "title": "other"}
     server = downstream(config)
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/settings/downloads")
-    services = screen.get_by_role("region", name="Service Priority").get_by_label("Add Service")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/settings/downloads")
+    services = page.get_by_role("region", name="Service Priority").get_by_label("Add Service")
     expect(services).to_be_visible()
     expect(services.locator("option[value=PLAIN]")).to_have_count(1)
     expect(services.locator("option[value=QUOTED]")).to_have_count(0)
 
 
-def test_a_stale_save_is_refused(downstream, tmp_path, screen):
+def test_a_stale_save_is_refused(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
-    server.log_in(screen)
-    screen.goto(f"{server.url}/#/settings/connections")
-    sonarr = screen.get_by_role("region", name="Sonarr")
+    server.log_in(page)
+    page.goto(f"{server.url}/#/settings/connections")
+    sonarr = page.get_by_role("region", name="Sonarr")
     dl_field = sonarr.get_by_label("Downloads Folder")
     expect(dl_field).to_be_visible()
 
     # Mutate settings out-of-band (simulating another tab saving first).
-    cfg_resp = screen.request.get(f"{server.url}/api/ui/config")
+    cfg_resp = page.request.get(f"{server.url}/api/ui/config")
     assert cfg_resp.ok
     cfg_data = cfg_resp.json()["config"]
-    out_of_band = screen.request.put(
+    out_of_band = page.request.put(
         f"{server.url}/api/ui/config",
         headers=HEADERS,
         data={
@@ -200,8 +200,8 @@ def test_a_stale_save_is_refused(downstream, tmp_path, screen):
     assert out_of_band.ok
 
     dl_field.fill("/elsewhere")
-    screen.get_by_role("button", name="Save").click()
-    expect(on_screen(screen, STALE)).to_be_visible()
+    page.get_by_role("button", name="Save").click()
+    expect(on_screen(page, STALE)).to_be_visible()
     assert server.config()["settings"]["sonarr_downloads"] == MOVED_DOWNLOADS
 
 
@@ -226,20 +226,20 @@ def test_one_live_stream_feeds_every_listener_and_the_badge_until_sign_out(downs
     assert screen.evaluate("streams.length === 1 && streams[0].closed") is True
 
 
-def test_a_stream_refused_once_the_session_ended_goes_to_sign_in(downstream, tmp_path, screen):
+def test_a_stream_refused_once_the_session_ended_goes_to_sign_in(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
-    server.log_in(screen)
-    screen.clock.install()
-    screen.add_init_script(STREAMS)
-    screen.route(
+    server.log_in(page)
+    page.clock.install()
+    page.add_init_script(STREAMS)
+    page.route(
         "**/api/runs/live", lambda route: route.fulfill(status=401)
     )  # the server's answer to a session that ended
-    screen.goto(server.url)
-    expect(screen.get_by_role("navigation").first).to_be_visible()
-    assert screen.request.post(f"{server.url}/api/logout", headers=HEADERS).ok
-    wait_until(lambda: screen.evaluate("streams[0]?.readyState === EventSource.CLOSED"))
-    screen.clock.fast_forward(5_000)  # the wait before the stream is tried again
-    expect(screen.get_by_role("heading", name=re.compile(r"^(Sign in|Session expired)$"))).to_be_visible()
+    page.goto(server.url)
+    expect(page.get_by_role("navigation").first).to_be_visible()
+    assert page.request.post(f"{server.url}/api/logout", headers=HEADERS).ok
+    wait_until(lambda: page.evaluate("streams[0]?.readyState === EventSource.CLOSED"))
+    page.clock.fast_forward(5_000)  # the wait before the stream is tried again
+    expect(page.get_by_role("heading", name=re.compile(r"^(Sign in|Session expired)$"))).to_be_visible()
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["normal", "late-replies"])

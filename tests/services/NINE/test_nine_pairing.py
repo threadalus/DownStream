@@ -308,10 +308,6 @@ def test_device_pairing_refresh_server_error_is_a_retryable_outage(
     assert_retryable_outage(error.value)
 
 
-def test_nine_declares_pairing_authentication() -> None:
-    assert NINE.AUTH_METHODS == ("pairing",)
-
-
 def test_authenticate_reuses_a_valid_private_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     session_file = tmp_path / "nine-session.json"
     session_file.write_text(

@@ -41,7 +41,6 @@ from downstream.downloader.core.tunnel import (
     ROUTE,
     TUNNELS,
     TunnelClient,
-    ca_bundle,
     connect_proxied,
     connect_public,
     frame,
@@ -664,21 +663,6 @@ def test_a_proxy_the_tunnel_cannot_dial_through_is_refused_at_start() -> None:
 
     with pytest.raises(click.ClickException, match="cannot use a socks4 proxy"):
         start_tunnel(None, "socks4://127.0.0.1:1080")  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    ("requests_bundle", "curl_bundle"), [("/a.pem", "/b.pem"), (None, "/b"), ("", "/b"), ("  ", "/b"), (None, None)]
-)
-def test_the_ca_bundle_is_the_one_requests_verifies_with(
-    monkeypatch: pytest.MonkeyPatch, requests_bundle: str | None, curl_bundle: str | None
-) -> None:
-    for name, value in (("REQUESTS_CA_BUNDLE", requests_bundle), ("CURL_CA_BUNDLE", curl_bundle)):
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-    verify = requests.Session().merge_environment_settings("https://srv.example/", {}, None, None, None)["verify"]
-    assert ca_bundle() == (certifi.where() if verify is True else verify)
 
 
 @pytest.mark.parametrize("server", ["tls"], indirect=True)

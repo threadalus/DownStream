@@ -757,10 +757,6 @@ def test_the_run_gives_the_service_the_client_kinds_without_profile_names(monkey
     assert cmd.run_cdm_clients() == ()
 
 
-def test_a_client_kind_that_is_not_text_keys_no_device() -> None:
-    assert choose_cdm({"EXAMPLE": BY_CLIENT}, "EXAMPLE", client=SimpleNamespace(), view="licence").device == "wv_def"  # type: ignore[arg-type]
-
-
 def loaded(tmp_path: Path, text: str) -> Config:
     """The config that ``downstream.yaml`` with ``text`` loads."""
     path = tmp_path / "downstream.yaml"

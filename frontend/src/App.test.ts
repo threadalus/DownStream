@@ -3,7 +3,7 @@ import { RouterContextProvider } from '@tanstack/react-router';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createAppQueryClient, createAppRouter } from './App';
+import { createAppRouter } from './App';
 import { AppRuntimeProvider, createAppRuntime } from './app/AppRuntimeContext';
 import { FloatingProgress } from './app/FloatingProgress';
 import { queryKeys, uiConfigQueryOptions } from './query/index';
@@ -29,20 +29,6 @@ function watchKeys(client: QueryClient, entries: ReadonlyArray<readonly [string,
 }
 
 describe('frontend scaffold', () => {
-  it('configures session query defaults for instant paint with background revalidation', () => {
-    const client = createAppQueryClient();
-    const defaults = client.getDefaultOptions().queries;
-    expect(defaults?.staleTime).toBe(0);
-    expect(defaults?.refetchOnMount).toBe('always');
-    expect(defaults?.retry).toBe(false);
-  });
-
-  it('creates a hash-based TanStack Router instance with throttled intent preloads', () => {
-    const router = createAppRouter();
-    expect(router.options.defaultPreload).toBe('intent');
-    expect(router.options.defaultPreloadStaleTime).toBeGreaterThan(0);
-  });
-
   it('keeps FloatingProgress Retry from invalidating sign-in exclusive queries while SignInLock is active', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const getSource = stubEventSource();

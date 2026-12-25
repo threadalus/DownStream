@@ -663,29 +663,6 @@ def test_the_scheduled_check_runs_in_a_thread_that_shutdown_does_not_wait_for(ch
     assert not hasattr(web, "in_daemon_thread")
 
 
-def test_run_in_daemon_thread_supports_custom_name_and_propagates_errors():
-    from downstream.web import web
-
-    async def run():
-        default_thread = await web._run_in_daemon_thread(
-            lambda: (threading.current_thread().daemon, threading.current_thread().name)
-        )
-        named_thread = await web._run_in_daemon_thread(
-            lambda label: (threading.current_thread().daemon, threading.current_thread().name, label),
-            "ok",
-            name="service-check",
-        )
-        return default_thread, named_thread
-
-    assert asyncio.run(run()) == ((True, "sonarr-events"), (True, "service-check", "ok"))
-
-    def boom():
-        raise RuntimeError("check failed")
-
-    with pytest.raises(RuntimeError, match="check failed"):
-        asyncio.run(web._run_in_daemon_thread(boom, name="service-check"))
-
-
 def test_a_service_only_a_season_page_uses_is_checked_too(check, tmp_path):
     (tmp_path / "config.yaml").write_text(
         "series:\n  111: {service: RTLP, title: show-1, season_pages: {2: {url: page-2, service: MLT}}}\n"

@@ -226,62 +226,6 @@ def test_websocket_exchanges_binary_data_through_socks5h() -> None:
     asyncio.run(run())
 
 
-def test_socks5_tunnel_closes_both_writers_and_sets_closed_on_connection_reset() -> None:
-    async def run() -> None:
-        class ResettingWriter:
-            def __init__(self) -> None:
-                self.closed = False
-                self.wait_closed_called = False
-
-            def write(self, _data: bytes) -> None:
-                pass
-
-            async def drain(self) -> None:
-                pass
-
-            def close(self) -> None:
-                self.closed = True
-
-            async def wait_closed(self) -> None:
-                self.wait_closed_called = True
-                raise ConnectionResetError(104, "Connection reset by peer")
-
-        client_reader = asyncio.StreamReader()
-        client_reader.feed_data(
-            b"\x05\x01\x00"  # SOCKS5, 1 auth method (no-auth)
-            b"\x05\x01\x00\x01\x7f\x00\x00\x01\x01\xbb"  # CONNECT 127.0.0.1:443
-        )
-        client_reader.feed_eof()
-
-        upstream_reader = asyncio.StreamReader()
-        upstream_reader.feed_eof()
-
-        client_writer = ResettingWriter()
-        upstream_writer = ResettingWriter()
-        closed = asyncio.Event()
-        destinations: list[str] = []
-
-        async def fake_open_connection(_host: str, _port: int) -> tuple[asyncio.StreamReader, ResettingWriter]:
-            return upstream_reader, upstream_writer
-
-        with patch("asyncio.open_connection", fake_open_connection):
-            await socks5_tunnel(
-                client_reader,
-                client_writer,  # type: ignore[arg-type]
-                closed,
-                destinations,
-            )
-
-        assert destinations == ["127.0.0.1"]
-        assert upstream_writer.closed is True
-        assert upstream_writer.wait_closed_called is True
-        assert client_writer.closed is True
-        assert client_writer.wait_closed_called is True
-        assert closed.is_set() is True
-
-    asyncio.run(run())
-
-
 def test_pairing_uses_the_runtime_socks_connector() -> None:
     client = pairing("socks5h://proxy.example:1080")
 

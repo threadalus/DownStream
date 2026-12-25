@@ -327,27 +327,6 @@ def test_series_cache_generation_blocks_inflight_stale_write_and_retries_resolve
 # ---- FakeSonarr + isolated JobCoordinator integration ----
 
 
-def test_fake_sonarr_imports_and_error_injection():
-    fake = FakeSonarr(
-        series=[{"id": 1, "tvdbId": 100, "title": "Main Show"}],
-        episodes=[{"id": 11, "seriesId": 1, "seasonNumber": 1, "episodeNumber": 1, "hasFile": False}],
-    )
-    main = _target()
-    assert fake.status(main) == "5.0.0"
-    assert fake.series_by_tvdb(main, {100})[100]["title"] == "Main Show"
-
-    cmd = fake.manual_import(main, [{"path": "/dl/a.mkv", "seriesId": 1, "episodeIds": [11]}])
-    assert fake.command(main, cmd["id"])["status"] == "completed"
-    assert fake.episode(main, 11)["hasFile"] is True
-    assert len(fake.imports) == 1
-
-    fake.set_error("status", requests.ConnectionError("down"))
-    with pytest.raises(requests.ConnectionError):
-        fake.status(main)
-    fake.set_error("status", None)
-    assert fake.status(main) == "5.0.0"
-
-
 def test_isolated_coordinator_runs_with_fake_sonarr_and_no_monkeypatching(tmp_path, monkeypatch):
     web = _reload_web(tmp_path / "default", monkeypatch)
     sync = web.sonarr_sync

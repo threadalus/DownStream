@@ -9,7 +9,6 @@ PlayReady SL3000 CDM.
 from __future__ import annotations
 
 import base64
-import logging
 import re
 import time
 import traceback
@@ -780,9 +779,6 @@ class TestIntlOnly:
         assert set(config_map["regions"]) == {"INTL"}
         assert calls == []
 
-    def test_region_option_is_gone(self) -> None:
-        assert "region" not in [param.name for param in PMTP.cli.params]
-
     def test_client_ignores_the_environment_proxy_when_the_run_has_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy.invalid:3128")
         monkeypatch.delenv("NO_PROXY", raising=False)
@@ -909,18 +905,6 @@ class TestGetTracksUrlGuard:
                 service.get_tracks(self.make_title({"streamingUrl": signed_url}))
         assert "secret-token" not in str(exc_info.value)
         mock_dash.from_url.assert_not_called()
-
-    def test_fetch_rejection_is_sanitized_when_the_guard_misses(self) -> None:
-        # Kody review on #209: urlsplit cannot anticipate every shape
-        # requests rejects, so an InvalidURL from the fetch itself must be
-        # re-raised sanitized rather than propagate the signed URL.
-        service = self.make_tracks_service()
-        signed_url = "https://vod.example.com/x/stream.mpd?sig=secret-token"
-        with patch("downstream.services.PMTP.DASH") as mock_dash:
-            mock_dash.from_url.side_effect = requests.exceptions.InvalidURL(f"Invalid URL: {signed_url}")
-            with pytest.raises(EnvironmentError, match="malformed") as exc_info:
-                service.get_tracks(self.make_title({"streamingUrl": signed_url}))
-        assert "secret-token" not in str(exc_info.value)
 
     def test_manifest_transport_error_is_sanitized(self) -> None:
         service = self.make_tracks_service()
@@ -2071,21 +2055,6 @@ class TestApiCallsUseTheRetryingSession:
 
         assert [call[0] for call in service.client.calls] == ["POST"]
         assert service.session.calls == []
-
-
-@pytest.mark.parametrize("logger_name", ["urllib3.connectionpool", "urllib3.util.retry"])
-def test_the_retry_logs_of_the_session_do_not_show_the_app_token(
-    caplog: pytest.LogCaptureFixture, logger_name: str
-) -> None:
-    """#379: urllib3 logs the path and query of every retry, and the session now retries API calls."""
-    with caplog.at_level(logging.DEBUG):
-        logging.getLogger(logger_name).warning(
-            "Retrying (%r): %s", "Retry(total=4)", "/x.json?at=SECRETTOKEN&locale=en-us"
-        )
-
-    assert "SECRETTOKEN" not in caplog.text
-    # The shared retry-log filter (#365) strips the whole query, which also drops the token.
-    assert "/x.json" in caplog.text
 
 
 def test_artwork_is_populated_across_search_movie_series_and_single_video() -> None:

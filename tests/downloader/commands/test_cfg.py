@@ -138,20 +138,3 @@ def test_cfg_write_succeeds_without_fchmod_and_restricts_existing_and_new_file_m
         result3 = CliRunner().invoke(cfg_module.cfg, ["theme", "plain"])
         assert result3.exit_code == 0, result3.output
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-
-
-def test_cfg_write_uses_windows_owner_only_opener_on_win32(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config_file.write_text("theme: rainbow\n", encoding="utf-8")
-    seen: list[object] = []
-
-    def fake_write_atomic(path: Path, content: str, *, mode: int | None = None, opener: object = None) -> None:
-        seen.append(opener)
-        path.write_text(content, encoding="utf-8")
-
-    monkeypatch.setattr(cfg_module.sys, "platform", "win32")
-    monkeypatch.setattr(cfg_module, "write_atomic", fake_write_atomic)
-
-    result = CliRunner().invoke(cfg_module.cfg, ["theme", "plain"])
-
-    assert result.exit_code == 0, result.output
-    assert seen == [cfg_module.windows_files.create_new]

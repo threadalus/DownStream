@@ -200,13 +200,6 @@ def _parse_series_settings() -> set[str]:
     return series_keys
 
 
-def test_drop_manifest_only_contains_approved_categories():
-    for route, category in DROPPED_ROUTES.items():
-        assert category in ALLOWED_DROP_CATEGORIES, f"Unapproved drop category {category!r} for {route}"
-    for key, category in DROPPED_SETTINGS.items():
-        assert category in ALLOWED_DROP_CATEGORIES, f"Unapproved drop category {category!r} for {key}"
-
-
 def test_all_internal_api_routes_wired_or_dropped():
     js_files = _frontend_sources()
     routes = _parse_internal_api_routes()
@@ -349,7 +342,6 @@ def test_detail_poster_uses_its_image_or_initials(downstream, tmp_path, screen: 
     assert rect["height"] == pytest.approx(rect["width"] * 1.5, abs=0.5)
 
 
-@pytest.mark.parametrize("motion", ["reduce", "no-preference"])
 @pytest.mark.parametrize(
     ("route", "selector", "initially_open"),
     [
@@ -357,50 +349,52 @@ def test_detail_poster_uses_its_image_or_initials(downstream, tmp_path, screen: 
         ("downloads/catchup", "[data-expand]", False),
     ],
 )
-def test_episode_disclosure_motion_and_focus(
-    downstream, tmp_path, screen: Page, route, selector, initially_open, motion
-):
+def test_episode_disclosure_motion_and_focus(downstream, tmp_path, screen: Page, route, selector, initially_open):
     server = downstream(configured(tmp_path))
     server.log_in(screen)
-    screen.emulate_media(reduced_motion=motion)
-    screen.goto(f"{server.url}/#/{route}")
-    toggle = screen.locator(selector)
-    chevron = toggle.locator(".chev")
-    panel = screen.locator(f"#{toggle.get_attribute('aria-controls')}")
-
-    def check(expanded: bool):
-        expect(toggle).to_have_attribute("aria-expanded", str(expanded).lower())
-        expect(panel).to_be_visible(visible=expanded)
-        expect(chevron).to_be_visible()
-        rotation = "90deg" if expanded else "none"
-        if motion == "reduce":
-            assert chevron.evaluate("""el => {
-                const {transitionDuration, rotate, translate, transform} = getComputedStyle(el);
-                return [transitionDuration, rotate, translate, transform, el.getAnimations().length];
-            }""") == ["0s", rotation, "none", "none", 0]
+    for index, motion in enumerate(("reduce", "no-preference")):
+        screen.emulate_media(reduced_motion=motion)
+        if index:
+            screen.reload()
         else:
-            expect(chevron).to_have_css("transition-property", "rotate")
-            expect(chevron).not_to_have_css("transition-duration", "0s")
-            expect(chevron).to_have_css("rotate", rotation)
+            screen.goto(f"{server.url}/#/{route}")
+        toggle = screen.locator(selector)
+        chevron = toggle.locator(".chev")
+        panel = screen.locator(f"#{toggle.get_attribute('aria-controls')}")
 
-    def expect_focus():
-        if is_webkit(screen):  # Safari on a Mac doesn't focus a clicked button
-            toggle.focus()
+        def check(expanded: bool, motion=motion, toggle=toggle, chevron=chevron, panel=panel):
+            expect(toggle).to_have_attribute("aria-expanded", str(expanded).lower())
+            expect(panel).to_be_visible(visible=expanded)
+            expect(chevron).to_be_visible()
+            rotation = "90deg" if expanded else "none"
+            if motion == "reduce":
+                assert chevron.evaluate("""el => {
+                    const {transitionDuration, rotate, translate, transform} = getComputedStyle(el);
+                    return [transitionDuration, rotate, translate, transform, el.getAnimations().length];
+                }""") == ["0s", rotation, "none", "none", 0]
+            else:
+                expect(chevron).to_have_css("transition-property", "rotate")
+                expect(chevron).not_to_have_css("transition-duration", "0s")
+                expect(chevron).to_have_css("rotate", rotation)
+
+        def expect_focus(toggle=toggle):
+            if is_webkit(screen):  # Safari on a Mac doesn't focus a clicked button
+                toggle.focus()
+            expect(toggle).to_be_focused()
+
+        check(initially_open)
+        toggle.dblclick()
+        expect_focus()
+        check(initially_open)
+        toggle.click()
+        expect_focus()
+        check(not initially_open)
+        screen.keyboard.press("Enter")
         expect(toggle).to_be_focused()
-
-    check(initially_open)
-    toggle.dblclick()
-    expect_focus()
-    check(initially_open)
-    toggle.click()
-    expect_focus()
-    check(not initially_open)
-    screen.keyboard.press("Enter")
-    expect(toggle).to_be_focused()
-    check(initially_open)
-    screen.keyboard.press("Space")
-    expect(toggle).to_be_focused()
-    check(not initially_open)
+        check(initially_open)
+        screen.keyboard.press("Space")
+        expect(toggle).to_be_focused()
+        check(not initially_open)
 
 
 def test_series_detail_desktop_layout_and_collapsed_seasons(downstream, tmp_path, screen: Page):

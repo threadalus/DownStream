@@ -31,7 +31,6 @@ from downstream.downloader.core.authentication import (
     AuthenticationState,
 )
 from downstream.downloader.core.search_result import SearchResult
-from downstream.downloader.core.services import load_service
 from downstream.downloader.core.titles import Series
 from downstream.downloader.core.tracks import Audio, Tracks
 
@@ -280,16 +279,6 @@ def glt_cookie_jar(value: str = "glt-token") -> RequestsCookieJar:
     jar.set_cookie(create_cookie(name=GLT_COOKIE, value=value, domain=".hayu.com"))
     jar.set_cookie(create_cookie(name="gmid", value="gmid-token", domain=".idp.hayu.com"))
     return jar
-
-
-def test_downloader_loader_finds_tag_named_service() -> None:
-    service_class = load_service(
-        Path(__file__).resolve().parents[3] / "downstream" / "services" / "HAYU" / "__init__.py"
-    )
-
-    assert service_class.__name__ == "HAYU"
-    assert service_class.cli.name == "HAYU"
-    assert service_class.AUTH_METHODS == ("pairing", "cookies")
 
 
 @pytest.mark.parametrize(

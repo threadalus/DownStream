@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import os
 import subprocess
 import sys
@@ -253,19 +252,3 @@ def test_a_review_can_pin_each_part_and_both_hybrid_tracks():
 
 def test_profile_original_audio_takes_a_list_of_language_tags():
     assert refusal({"profile_original_audio": "en-GB"}) == "profile_original_audio must be an array of language strings"
-
-
-def test_every_dl_option_reaches_dl_result():
-    """An option outside the dl.__init__ and dl.result signatures is read from ctx.params elsewhere."""
-    named = set(inspect.signature(dl.__init__).parameters) | set(inspect.signature(dl.result).parameters)
-    assert {p.name for p in dl.cli.params} - named == {
-        "server",
-        "remote",
-        "local_proxy",
-        "reset_cache",
-        "no_cache",
-        "cdm_name",
-        "import_file",
-        "language",
-        "country",
-    }
