@@ -216,7 +216,9 @@ def test_back_to_the_scrolled_movie_shelf_restores_the_filters_and_focus(
     scroll = screen.locator(".scroll")
     top = scroll.evaluate("el => el.scrollTop")
     assert top > 0
-    screen.keyboard.press("Enter")
+    with screen.expect_response(re.compile(r"/api/movies$")) as detail_movies:
+        screen.keyboard.press("Enter")
+    assert detail_movies.value.finished() is None
     expect(main.get_by_role("heading", name="Harbor 34", exact=True)).to_be_visible()
     if change == "resize":
         screen.set_viewport_size({"width": 390 if screen.viewport_size["width"] == 1280 else 1280, "height": 800})
@@ -253,7 +255,9 @@ def test_back_after_a_movie_leaves_the_results_keeps_the_filters_until_cleared(d
     search = main.get_by_role("searchbox", name="Filter Movies")
     search.fill("Harbor")
     set_status_filter(page, "Missing")
-    main.locator('.lib-tile[data-item-key="700001"] .lib-open').click()
+    with page.expect_response(re.compile(r"/api/movies$")) as detail_movies:
+        main.locator('.lib-tile[data-item-key="700001"] .lib-open').click()
+    assert detail_movies.value.finished() is None
     expect(main.get_by_role("heading", name="The Long Harbor")).to_be_visible()
     server.sonarr.radarr = [{**FILM, "hasFile": True}, ON_DISK, NOWHERE]
     sync_movies(server)
