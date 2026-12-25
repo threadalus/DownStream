@@ -167,7 +167,9 @@ export function LanguagesScreen() {
   const isMounted = useCallback(() => mountedRef.current, []);
   const loadsRef = useRef(0);
   const focusSeqRef = useRef(0);
-  const dataRef = useRef<LanguagesPayload | null>(null);
+  const dataRef = useRef<LanguagesPayload | null>(
+    runtime.queryClient.getQueryData<LanguagesPayload>(languagesQueryKeys.list) ?? null,
+  );
   const takenRef = useRef(taken);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const pendingTriggerRef = useRef<{ at?: string; forceWasRunning?: boolean }>({});
@@ -291,6 +293,10 @@ export function LanguagesScreen() {
   });
 
   useEffect(() => {
+    dataRef.current = languagesQuery.data ?? null;
+  }, [languagesQuery.data]);
+
+  useEffect(() => {
     const sel = pendingLoadFocusRef.current;
     if (sel) {
       pendingLoadFocusRef.current = null;
@@ -298,15 +304,20 @@ export function LanguagesScreen() {
     }
   }, [focusSelector, languagesQuery.dataUpdatedAt, languagesQuery.errorUpdatedAt]);
 
-  useEffect(() => {
-    let active = true;
+  const goingSeqRef = useRef(0);
+  const runInitialGoing = useCallback(() => {
+    const seq = ++goingSeqRef.current;
     void readGoing().then((going) => {
-      if (!active || !mountedRef.current) return;
-      take(new Set(going));
+      if (!mountedRef.current || seq !== goingSeqRef.current) return;
+      if (going) take(new Set(going));
       setInitialGoingSettled(true);
     });
-    return () => { active = false; };
   }, [readGoing, take]);
+
+  useEffect(() => {
+    runInitialGoing();
+    return () => { goingSeqRef.current += 1; };
+  }, [runInitialGoing]);
 
   const refetchLanguages = languagesQuery.refetch;
   const load = useCallback(
@@ -334,10 +345,12 @@ export function LanguagesScreen() {
     : null;
   const initialLoad = useCallback(() => {
     setPollError('');
+    setInitialGoingSettled(false);
+    runInitialGoing();
     if (!languagesQuery.data || languagesQuery.isError) void languagesQuery.refetch();
     if (!inboxQuery.data || inboxQuery.isError) void inboxQuery.refetch();
     if (!configQuery.data || configQuery.isError) void configQuery.refetch();
-  }, [configQuery, inboxQuery, languagesQuery]);
+  }, [configQuery, inboxQuery, languagesQuery, runInitialGoing]);
   const questions = useMemo(() => (inboxQuery.data ? extractQuestions(inboxQuery.data) : []), [inboxQuery.data]);
   const prefer = useMemo(() => {
     const settings = configQuery.data?.config['settings'] as Record<string, unknown> | undefined;

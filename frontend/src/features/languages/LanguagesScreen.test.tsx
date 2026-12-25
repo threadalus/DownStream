@@ -139,4 +139,77 @@ describe('LanguagesScreen query and mutation integration', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect([runsCalls, container.textContent.includes('DownStream stopped answering'), container.querySelector('input[data-pick="1001"]'), Boolean(container.querySelector('input[data-pick="1002"]'))]).toEqual([2, false, null, true]);
   });
+
+  it('initializes dataRef from warm languages cache on remount so ended-run detection and post-Watch refresh work', async () => {
+    let runsCalls = 0;
+    let langCalls = 0;
+    let failLangs = false;
+    runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input) => {
+        const url = urlOf(input);
+        if (url === '/api/state') return Promise.resolve(json(STATE));
+        if (url === '/api/inbox') return Promise.resolve(json(makeInbox(false)));
+        if (url === '/api/ui/config') return Promise.resolve(json(UI_CONFIG));
+        if (url === '/api/runs?live=1') { runsCalls += 1; return Promise.resolve(json(runsCalls === 1 ? [] : [{ id: 'run-2', episodeId: 1001 }])); }
+        if (url === '/api/languages') {
+          langCalls += 1;
+          return failLangs ? Promise.resolve(text('Temporary 503', 503)) : Promise.resolve(json(makeLangs()));
+        }
+        return Promise.resolve(json({}));
+      }),
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.queryClient.setQueryData(queryKeys.inbox, makeInbox(false));
+    runtime.queryClient.setQueryData(queryKeys.config, UI_CONFIG);
+    runtime.queryClient.setQueryData(languagesQueryKeys.list, makeLangs({ scan: { running: true, done: 1, total: 2, series: 'Harbor Lights' }, checked: null }));
+    runtime.session.enterApp();
+
+    mount(runtime, <LanguagesScreen />); await flush();
+    await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+    expect(runsCalls).toBe(2);
+    expect(container.querySelector('input[data-pick="1001"]')).toBeNull();
+    expect(document.getElementById('live')?.textContent).toContain('1 episode without their audio');
+
+    act(() => { root?.unmount(); root = null; });
+    failLangs = true; langCalls = 0;
+    runtime.queryClient.setQueryData(languagesQueryKeys.list, makeLangs({ scan: { running: true, done: 1, total: 2, series: 'Harbor Lights' }, checked: null }));
+    mount(runtime, <LanguagesScreen />); await flush();
+    expect(langCalls).toBe(1);
+    act(() => { container.querySelector<HTMLInputElement>('input[data-pick="1002"]')?.click(); });
+    act(() => { container.querySelector<HTMLButtonElement>('button[data-go="preferred"]')?.click(); }); await flush();
+    expect(langCalls).toBe(2);
+  });
+
+  it('re-runs /api/runs?live=1 on Try Again after an initial outage so active downloads stay excluded', async () => {
+    let outage = true;
+    let runsCalls = 0;
+    runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input) => {
+        const url = urlOf(input);
+        if (url === '/api/state') return Promise.resolve(json(STATE));
+        if (url === '/api/inbox') return Promise.resolve(json(makeInbox(false)));
+        if (url === '/api/ui/config') return Promise.resolve(json(UI_CONFIG));
+        if (url === '/api/runs?live=1') {
+          runsCalls += 1;
+          return outage ? Promise.resolve(text('Server offline', 503)) : Promise.resolve(json([{ id: 'run-9', episodeId: 1001 }]));
+        }
+        if (url === '/api/languages') {
+          return outage ? Promise.resolve(text('Server offline', 503)) : Promise.resolve(json(makeLangs()));
+        }
+        return Promise.resolve(json({}));
+      }),
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.session.enterApp();
+
+    mount(runtime, <LanguagesScreen />); await flush();
+    expect(container.textContent).toContain('Server offline');
+    expect(runsCalls).toBe(1);
+
+    outage = false;
+    act(() => { Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent.includes('Try Again'))?.click(); }); await flush();
+    expect(runsCalls).toBe(2);
+    expect(container.querySelector('input[data-pick="1001"]')).toBeNull();
+    expect(container.querySelector('input[data-pick="1002"]')).not.toBeNull();
+  });
 });

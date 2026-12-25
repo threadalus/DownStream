@@ -99,12 +99,21 @@ describe('DevicesScreen query and mutation integration', () => {
 
     clickBtn('button[data-remote=""]'); await flush();
     const nameInput = document.querySelector<HTMLInputElement>('dialog input[name="name"]');
-    act(() => { if (nameInput) { Reflect.set(HTMLInputElement.prototype, 'value', 'labs2', nameInput); nameInput.dispatchEvent(new Event('input', { bubbles: true })); } });
+    const secretInput = document.querySelector<HTMLInputElement>('dialog input[name="secret"]');
+    act(() => {
+      if (nameInput) { Reflect.set(HTMLInputElement.prototype, 'value', 'labs2', nameInput); nameInput.dispatchEvent(new Event('input', { bubbles: true })); }
+      if (secretInput) { Reflect.set(HTMLInputElement.prototype, 'value', 'remote-secret-xyz', secretInput); secretInput.dispatchEvent(new Event('input', { bubbles: true })); }
+    });
     await flush(); clickDialog('Save'); await flush(); assertInvalidated('/api/cdm/remote-save');
 
     const fileInput = container.querySelector<HTMLInputElement>('input[data-add]');
     Object.defineProperty(fileInput, 'files', { configurable: true, value: [new File([new Uint8Array([1, 2])], 'added_wv.wvd')] });
     act(() => { fileInput?.dispatchEvent(new Event('change', { bubbles: true })); }); await flush(); assertInvalidated('/api/cdm/add');
+
+    const cachedVars = JSON.stringify(runtime.queryClient.getMutationCache().getAll().map((m) => m.state.variables));
+    expect(cachedVars).not.toContain('remote-secret-xyz');
+    expect(cachedVars).not.toContain('AQI=');
+    expect(cachedVars).not.toContain('added_wv.wvd');
   });
 
   it('preserves sequential Test All and recovers from /api/cdm failure on Retry', async () => {
@@ -170,5 +179,34 @@ describe('DevicesScreen query and mutation integration', () => {
     show(<DevicesScreen />); await flush(); clickBtn('button[data-remdel="0"]'); await flush(); clickDialog('Delete'); await flush();
     const before = cdmGets; show(<HomeCdmProbe />); await flush();
     expect(cdmGets).toBeGreaterThan(before); expect(container.querySelector('[data-home-count]')?.textContent).toBe('2');
+  });
+
+  it('clears cached routes when a snapshot omits routes and follow-up /api/cdm/routes fails', async () => {
+    let cdmState: Omit<ReturnType<typeof makeCdm>, 'routes'> & { routes?: ReturnType<typeof makeCdm>['routes'] } = makeCdm();
+    let routesOk = true;
+    runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input) => {
+        const url = urlOf(input);
+        if (url === '/api/state') return Promise.resolve(json(STATE));
+        if (url === '/api/cdm') return Promise.resolve(json(cdmState));
+        if (url === '/api/cdm/routes') return routesOk ? Promise.resolve(json({ routes: cdmState.routes ?? {} })) : Promise.resolve(text('Routes down', 503));
+        if (url === '/api/cdm/remote-delete') {
+          const next = makeCdm();
+          cdmState = { folder: next.folder, devices: next.devices, remote: [], services: next.services };
+          return Promise.resolve(json(cdmState));
+        }
+        return Promise.resolve(json({}));
+      }),
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.session.enterApp();
+
+    mount(runtime, <DevicesScreen />); await flush();
+    expect(container.querySelector<HTMLSelectElement>('select[data-r-wv="ATVP"]')?.value).toBe('pixel_l3');
+
+    routesOk = false;
+    clickBtn('button[data-remdel="0"]'); await flush(); clickDialog('Delete'); await flush();
+    expect(runtime.queryClient.getQueryData(devicesQueryKeys.routes)).toBeUndefined();
+    expect(container.querySelector<HTMLSelectElement>('select[data-r-wv="ATVP"]')?.value).toBe('');
   });
 });

@@ -2,6 +2,7 @@ import { queryOptions, useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HttpClient } from '../../api/index';
 import { useAppRuntime, useAppState, type AppRuntime } from '../../app/index';
+import { useSensitiveMutation } from '../../query/index';
 import {
   Banner,
   EmptyState,
@@ -113,17 +114,25 @@ function invalidateCdmCaches(runtime: AppRuntime): void {
 }
 function applyCdmSnapshot(runtime: AppRuntime, snapshot: CdmPayload): void {
   runtime.queryClient.setQueryData<CdmPayload>(devicesQueryKeys.cdm, snapshot);
-  runtime.queryClient.setQueryData<CdmRoutesPayload | undefined>(
-    devicesQueryKeys.routes,
-    snapshot.routes !== undefined ? { routes: snapshot.routes, ...(snapshot.map !== undefined ? { map: snapshot.map } : {}) } : undefined,
-  );
+  if (snapshot.routes !== undefined) {
+    runtime.queryClient.setQueryData<CdmRoutesPayload>(
+      devicesQueryKeys.routes,
+      { routes: snapshot.routes, ...(snapshot.map !== undefined ? { map: snapshot.map } : {}) },
+    );
+  } else {
+    runtime.queryClient.removeQueries({ queryKey: devicesQueryKeys.routes, exact: true });
+  }
   invalidateCdmCaches(runtime);
+}
+async function postCdmSnapshot(runtime: AppRuntime, path: string, body: unknown): Promise<CdmPayload> {
+  await runtime.queryClient.cancelQueries({ queryKey: devicesQueryKeys.all });
+  const answer = await runtime.http.request<CdmPayload>(path, { method: 'POST', body });
+  applyCdmSnapshot(runtime, answer);
+  return answer;
 }
 function useCdmSnapshotMutation<TVariables>(runtime: AppRuntime, path: string) {
   return useMutation<CdmPayload, Error, TVariables>({
-    mutationFn: (body) => runtime.http.request<CdmPayload>(path, { method: 'POST', body }),
-    onMutate: async () => { await runtime.queryClient.cancelQueries({ queryKey: devicesQueryKeys.all }); },
-    onSuccess: (answer) => { applyCdmSnapshot(runtime, answer); },
+    mutationFn: (body) => postCdmSnapshot(runtime, path, body),
   });
 }
 
@@ -181,7 +190,7 @@ function RemoteDeviceSheet({
   onSaved: (savedName: string) => void;
 }) {
   const runtime = useAppRuntime();
-  const saveRemoteMutation = useCdmSnapshotMutation<{ form: Record<string, unknown>; was: string | null }>(runtime, '/api/cdm/remote-save');
+  const saveRemoteMutation = useSensitiveMutation((body: { form: Record<string, unknown>; was: string | null }) => postCdmSnapshot(runtime, '/api/cdm/remote-save', body));
   const [name, setName] = useState(remote?.name ?? '');
   const [type, setType] = useState(remote?.type ?? 'decrypt_labs');
   const [host, setHost] = useState(remote?.host ?? '');
@@ -301,7 +310,7 @@ export function DevicesScreen() {
 
   const cdmQuery = useQuery(cdmQueryOptions(runtime.http));
   const routesQuery = useQuery(cdmRoutesQueryOptions(runtime.http));
-  const addCdmMutation = useCdmSnapshotMutation<{ filename: string; data: string }>(runtime, '/api/cdm/add');
+  const addCdmMutation = useSensitiveMutation((body: { filename: string; data: string }) => postCdmSnapshot(runtime, '/api/cdm/add', body));
   const deleteLocalMutation = useCdmSnapshotMutation<{ name: string; kind: string; folder?: string }>(runtime, '/api/cdm/delete');
   const deleteRemoteMutation = useCdmSnapshotMutation<{ name: string }>(runtime, '/api/cdm/remote-delete');
   const chooseCdmMutation = useCdmSnapshotMutation<{ service: string; device: string | null }>(runtime, '/api/cdm/choose');
