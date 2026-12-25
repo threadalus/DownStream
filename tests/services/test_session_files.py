@@ -494,9 +494,7 @@ def test_session_store_unsaved_cache_isolation_and_strict_write(
 
 
 def test_session_store_lock_polls_bridge_cancellation_and_ignores_no_user_bridge(tmp_path: Path) -> None:
-    class NoUserBridge:
-        def ensure_active(self) -> None:
-            raise RuntimeError("This login needs the user")
+    from downstream.downloader.core.api.input_bridge import NoUserBridge
 
     class CancelledBridge:
         def ensure_active(self) -> None:

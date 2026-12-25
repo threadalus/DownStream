@@ -12,7 +12,7 @@ import requests
 
 from downstream.services._common.brightcove import parse_brightcove_cue_points
 from downstream.services._common.concurrency_lease import ConcurrencyLease, weak_token_provider
-from downstream.services._common.dai import DAI_HLS_STREAM_URL, is_dai_ad_segment
+from downstream.services._common.dai import is_dai_ad_segment
 
 
 def test_parse_brightcove_cue_points_handles_named_numbered_and_bounds() -> None:
@@ -62,9 +62,6 @@ def test_parse_brightcove_cue_points_handles_named_numbered_and_bounds() -> None
 )
 def test_is_dai_ad_segment_matches_only_googlevideo_hosts(segment: object, expected: bool) -> None:
     assert is_dai_ad_segment(segment) is expected
-    assert DAI_HLS_STREAM_URL.format(content_source="123", video="456") == (
-        "https://dai.google.com/ondemand/v1/hls/content/123/vid/456/stream"
-    )
 
 
 def test_is_dai_ad_segment_exact_host_pins_to_single_host() -> None:

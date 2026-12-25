@@ -3518,8 +3518,6 @@ def test_identifier_and_release_pid_reject_traversal_and_query_injection() -> No
 
 @pytest.mark.parametrize("bad_expire", [float("nan"), float("inf"), float("-inf"), True, False, 1.5])
 def test_authorize_paired_device_rejects_non_finite_and_bool_expiry(bad_expire: object) -> None:
-    from downstream.services.HAYU.pairing import authorize_paired_device
-
     session = FakeSession(
         {
             ("POST", "https://api.example/device/auth?platform=androidtv"): {

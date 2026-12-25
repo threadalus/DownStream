@@ -55,10 +55,6 @@ BACKTICK_PATH_RE = re.compile(
 )
 
 
-def is_runtime_filename(rel: str) -> bool:
-    return rel in RUNTIME_FILENAMES
-
-
 def local_doc_path(target: str) -> str | None:
     """Return a local relative path from a markdown link, without query or fragment."""
     if target.startswith(("http://", "https://", "mailto:", "#")):
@@ -238,13 +234,6 @@ def test_backtick_path_re_matches_root_filenames() -> None:
     assert BACKTICK_PATH_RE.findall("`downstream/web/web.py::build_app`") == []
 
 
-def test_runtime_filenames_are_not_repo_paths() -> None:
-    assert is_runtime_filename("downstream.yaml")
-    assert not is_runtime_filename("docs/downstream.yaml")
-    assert not is_runtime_filename("README.md")
-    assert not is_runtime_filename("docs/web/module-map.md")
-
-
 def test_local_doc_path_strips_query_and_fragment() -> None:
     assert local_doc_path("README.md?plain=1") == "README.md"
     assert local_doc_path("AGENTS.md#section") == "AGENTS.md"
@@ -262,7 +251,7 @@ def test_repo_docs_reference_existing_paths(doc: Path) -> None:
         if rel and not (doc.parent / rel).exists():
             missing.append(rel)
     for rel in BACKTICK_PATH_RE.findall(text):
-        if is_runtime_filename(rel):
+        if rel in RUNTIME_FILENAMES:
             continue
         if not (REPO_ROOT / rel.rstrip("/")).exists():
             missing.append(rel)

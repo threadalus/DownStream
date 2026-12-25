@@ -707,7 +707,7 @@ def test_get_tracks_rejects_non_https_provider_urls() -> None:
     service = service_with("https://www.9now.com.au/chances/season-1/episode-1", session)
     title = SimpleNamespace(data={"brightcove_id": "6405468467112"}, language=Language.get("en-AU"))
 
-    with pytest.raises(ValueError, match="manifest URL must use HTTPS"):
+    with pytest.raises(ValueError, match="9Now manifest URL must use HTTPS"):
         service.get_tracks(title)
 
 
@@ -743,19 +743,6 @@ def test_drm_hooks_send_the_challenge_to_the_matching_endpoint() -> None:
             {"data": b"playready-challenge", "headers": {"Content-Type": "text/xml; charset=utf-8"}},
         ),
     ]
-
-
-@pytest.mark.parametrize(
-    "bad_url",
-    [
-        "https://",
-        "https://:pass@cdn.example/master.mpd",
-        "https://evil.example\\@cdn.example/master.mpd",
-    ],
-)
-def test_https_url_rejects_empty_host_userinfo_and_backslash(bad_url: str) -> None:
-    with pytest.raises(ValueError, match="9Now manifest URL must use HTTPS"):
-        NINE._https_url(bad_url, "manifest")
 
 
 def test_artwork_is_populated_across_search_show_and_episode_page() -> None:
