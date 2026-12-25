@@ -103,6 +103,8 @@ describe('useConfigUnit', () => {
     act(() => { h.unit().edit((cur) => ({ ...cur, audio: 'de', subs: 'en' })); });
     await h.run(() => { firstPut.resolve(jsonRes(audioCfg('v2', 'fr'))); return firstSave; });
     expect([h.unit().config?.versions['settings'], h.unit().draft, h.unit().isDirty]).toEqual(['v2', { audio: 'de', subs: 'en' }, true]);
+    act(() => { h.unit().edit((cur) => cur); });
+    expect(h.unit().draft).toEqual({ audio: 'de', subs: 'en' });
     await h.run(() => h.unit().save({ unit: 'notifications', edits: { targets: [] }, preserveDraft: true }));
     expect([putBodies[1]?.['base'], h.unit().draft, h.unit().isDirty]).toEqual([{ settings: 'v2' }, { audio: 'de', subs: 'en' }, true]);
     await h.run(() => h.unit().save({ unit: 'settings', edits: { audio_accept: 'de', subs_accept: 'en' } }));
