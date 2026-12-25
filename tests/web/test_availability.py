@@ -1427,6 +1427,121 @@ def test_apple_catalogs_probe_separately_and_keep_both_rows_on_refresh():
     assert (refreshed["display_service"], refreshed["name"], refreshed["label"]) == ("ITUNES", "iTunes", owned["label"])
 
 
+@pytest.mark.parametrize("saved", ["legacy", "itunes", "fresh", "both"])
+def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(saved):
+    first = "https://tv.apple.com/au/show/secret-city/umc.cmc.first"
+    second = "https://tv.apple.com/au/show/under-the-eagle/umc.cmc.second"
+    show: dict[str, Any] = {"managed": True}
+    if saved == "legacy":
+        show.update(service="ATVP", title=first)
+    if saved in ("itunes", "both"):
+        show["sources"] = [
+            {"service": "ATVP", "title": url, "service_options": {"--catalog": "itunes"}}
+            for url in ([first, second] if saved == "both" else [first])
+        ]
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        {**purchase, "title": "Secret City: Under the Eagle", "url": second, "label": "Purchase"},
+        {**purchase, "title": "Secret City", "url": first + "?l=en", "label": "2016 · Purchase"},
+        {**purchase, "title": "Secret City: Under the Eagle", "id": "umc.cmc.second"},
+    ]
+    searches, listings, tracks = [], [], []
+
+    def titles(source):
+        listings.append((source["title"], source["service_options"]["--catalog"]))
+        return _episode_list({2 if source["title"] == second else 1: 6})
+
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        {"title": "Secret City", "year": 2016, "seasonCount": 2},
+        show=show,
+        discover=True,
+        search_fn=lambda tag, query: searches.append((tag, query)) or offers,
+        list_titles_fn=titles,
+        list_tracks_fn=lambda source, key: tracks.append(key) or [],
+        title_key_fn=_simple_title_key,
+    )
+    base_url = first + "?l=en" if saved == "fresh" else first
+    rows = view["services"]
+    assert [row["url"] for row in rows] == [base_url, second]
+    assert searches == [("ATVP", "Secret City")]
+    assert listings == [(base_url, "itunes"), (second, "itunes")]
+    assert tracks == ["S01E06", "S02E06"]
+    assert len({r["listing_id"] for r in rows}) == 2
+    assert [{s: info["episodes"] for s, info in r["seasons"].items()} for r in rows] == [{"1": 6}, {"2": 6}]
+    assert rows[0]["match"] == "confident"
+    split = rows[1]
+    if saved == "both":
+        assert split["configured"] and split["match"] == "confident"
+        return
+    assert (split["display_service"], split["configured"], split["match"]) == ("ITUNES", False, "needs_confirmation")
+    assert split["eligibility"] == "needs_confirmation"
+    assert set(split["seasons"]["2"]["access"].values()) == {"needs_confirmation"}
+    assert "2" not in view["winners"] and "2" not in view["configured_winners"]
+    pinned = {"service": "ATVP", "title": base_url, "service_options": {"--catalog": "itunes"}}
+    unrelated = {**split, "url": "umc.cmc.other", "split_from": "umc.cmc.otherbase", "seasons": {}}
+    cached = availability.recompute_availability_view([*rows, unrelated], ladder=None, show=pinned, config={})
+    assert [r["url"] for r in cached["services"]] == [base_url, second]
+
+
+@pytest.mark.parametrize(
+    ("catalog", "title", "seasons", "sonarr", "expected_listings"),
+    [
+        ("subscription", "Example: Part Two", {2: 2}, {}, 1),
+        ("itunes", "Example Abroad", {2: 2}, {}, 1),
+        ("itunes", "Example: Part Two", {2: 2}, {"seasonCount": 1}, 1),
+        ("itunes", "Example: Part Two", {1: 1, 2: 2}, {}, 2),
+        ("itunes", "Example: Part Two", {3: 2}, {"seasonCount": 2}, 2),
+        ("itunes", "Example: Part Two", {}, {}, 2),
+    ],
+)
+def test_itunes_split_requires_purchase_title_and_later_sonarr_seasons(
+    catalog, title, seasons, sonarr, expected_listings
+):
+    listings, tracks = [], []
+    offers = [
+        {"title": "Example", "id": "umc.cmc.first", "catalog": catalog},
+        {"title": title, "id": "umc.cmc.second", "catalog": "itunes"},
+    ]
+
+    def titles(source):
+        listings.append(source["title"])
+        return _episode_list({1: 2} if source["title"] == "umc.cmc.first" else seasons)
+
+    rows = availability.probe_service_availability_rows(
+        {"tag": "ATVP"},
+        {"title": "Example", **sonarr},
+        search_fn=lambda *_: offers,
+        list_titles_fn=titles,
+        list_tracks_fn=lambda source, key: tracks.append(key) or [],
+        title_key_fn=_simple_title_key,
+    )
+    assert [row["url"] for row in rows] == ["umc.cmc.first"]
+    assert len(listings) == expected_listings
+    assert tracks == ["S01E02"]
+
+
+def test_itunes_split_discovery_shares_failed_search_with_subscription():
+    searches = []
+
+    def search(tag, title):
+        searches.append((tag, title))
+        raise RuntimeError("503")
+
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        {"title": "Example", "seasonCount": 2},
+        show={"service": "ATVP", "title": "umc.cmc.first", "service_options": {"--catalog": "itunes"}},
+        discover=True,
+        search_fn=search,
+        list_titles_fn=lambda _: _episode_list({1: 2}),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert searches == [("ATVP", "Example")]
+    assert [(row["url"], row["status"]) for row in view["services"]] == [("umc.cmc.first", "found"), ("", "error")]
+
+
 @pytest.mark.parametrize("lapse", ["preflight", "cookies expired", "upstream 503"])
 def test_managed_apple_series_recovers_its_catalog_after_a_failed_probe(lapse):
     svc = {"tag": "ATVP", "name": "Apple TV+"}

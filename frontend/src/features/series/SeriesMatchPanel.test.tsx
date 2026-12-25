@@ -1032,6 +1032,33 @@ describe('Available Services', () => {
     return { render, runtime };
   }
 
+  it('groups both purchases under iTunes and keeps the legacy Apple link editable', async () => {
+    const url = 'https://tv.apple.com/au/show/secret-city/umc.cmc.secret';
+    const config = { service: 'ATVP', title: url };
+    const purchase = {
+      service: 'ATVP', url, catalog: 'itunes', saved_catalog: 'subscription', status: 'found', configured: true,
+      seasons: { 1: { quality: { video: '1080p' } } },
+    };
+    const second = {
+      service: 'ATVP', url: 'umc.cmc.eagle', catalog: 'itunes', status: 'found',
+      title: 'Secret City: Under the Eagle', match: 'needs_confirmation',
+      seasons: { 2: { quality: { video: '1080p' }, access: { S02E01: 'eligible' } } },
+    };
+    const { render } = servicesView(config, { services: [purchase, second] });
+    await act(async () => {
+      mount(render(false));
+      await Promise.resolve();
+    });
+    expect([...appEl.querySelectorAll('.series-service h3')].map((h) => h.textContent)).toEqual(['iTunes']);
+    expect(appEl.textContent).toContain('Edit match');
+    expect(appEl.textContent).toContain('Secret City: Under the Eagle');
+    expect(appEl.textContent).toContain('Season 2');
+    expect(listingEdits(config, purchase, null, 'official').sources).toEqual([]);
+    const eps = [{ id: 1, seasonNumber: 2, episodeNumber: 1 }];
+    const listing = seriesAvailability(config, eps, null, { services: [purchase, second] });
+    expect(listing.episodes.get(1)).toMatchObject({ services: [], blocked: 'needs_confirmation' });
+  });
+
   it('shows one editable Hayu listing for saved aliases and keeps missing saved listings', async () => {
     const show = 'https://www.hayu.com/show/100';
     const episode = 'https://www.hayu.com/show/episode/200';
