@@ -304,7 +304,7 @@ class TestJwtParsing:
 
 
 class TestMakeSearchResult:
-    def test_make_search_result_passes_validated_image_when_supported(self) -> None:
+    def test_make_search_result_passes_validated_image(self) -> None:
         from downstream.downloader.core.search_result import SearchResult
 
         from downstream.services._common.payloads import make_search_result
@@ -328,38 +328,7 @@ class TestMakeSearchResult:
         )
         assert invalid.image is None
 
-    def test_make_search_result_omits_image_on_legacy_search_result_without_image_param(self) -> None:
-        from downstream.services._common.payloads import make_search_result
-
-        class LegacySearchResult:
-            def __init__(
-                self,
-                id_: str | int,
-                title: str,
-                description: str | None = None,
-                label: str | None = None,
-                url: str | None = None,
-            ) -> None:
-                self.id = id_
-                self.title = title
-                self.description = description
-                self.label = label
-                self.url = url
-
-        result = make_search_result(
-            LegacySearchResult,
-            id_="abc",
-            title="Legacy Show",
-            description="Desc",
-            label="Show",
-            url="https://example.test/show/abc",
-            image="https://cdn.example.test/poster.jpg",
-        )
-        assert result.id == "abc"
-        assert result.title == "Legacy Show"
-        assert not hasattr(result, "image")
-
-    def test_make_search_result_forwards_entitlement_and_channel_when_supported(self) -> None:
+    def test_make_search_result_trims_optional_fields(self) -> None:
         from downstream.downloader.core.search_result import SearchResult
 
         from downstream.services._common.payloads import make_search_result
@@ -368,8 +337,8 @@ class TestMakeSearchResult:
             SearchResult,
             id_="123",
             title="Show",
-            entitlement="Available",
-            channel="Paramount+",
+            entitlement=" Available ",
+            channel=" Paramount+ ",
             catalog=" itunes ",
         )
         assert result.entitlement == "Available"
@@ -387,40 +356,6 @@ class TestMakeSearchResult:
         assert blank.entitlement is None
         assert blank.channel is None
         assert blank.catalog is None
-
-    def test_make_search_result_omits_entitlement_and_channel_on_legacy_stub(self) -> None:
-        from downstream.services._common.payloads import make_search_result
-
-        class ImageOnlySearchResult:
-            def __init__(
-                self,
-                id_: str | int,
-                title: str,
-                description: str | None = None,
-                label: str | None = None,
-                url: str | None = None,
-                image: str | None = None,
-            ) -> None:
-                self.id = id_
-                self.title = title
-                self.description = description
-                self.label = label
-                self.url = url
-                self.image = image
-
-        result = make_search_result(
-            ImageOnlySearchResult,
-            id_="abc",
-            title="Legacy Show",
-            image="https://cdn.example.test/poster.jpg",
-            entitlement="Available",
-            channel="Paramount+",
-            catalog=" itunes ",
-        )
-        assert result.image == "https://cdn.example.test/poster.jpg"
-        assert not hasattr(result, "entitlement")
-        assert not hasattr(result, "channel")
-        assert not hasattr(result, "catalog")
 
 
 class TestServiceDefault:

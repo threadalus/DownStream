@@ -10,14 +10,12 @@ claim extraction that never retains raw tokens in exception chains.
 from __future__ import annotations
 
 import base64
-import inspect
 import json
 import math
 import re
 import time
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, TypeVar, cast
 from urllib.parse import SplitResult, urlsplit
 
@@ -263,11 +261,6 @@ def with_artwork(
     return result
 
 
-@lru_cache(maxsize=8)
-def _supported_search_kwargs(cls: type[Any]) -> frozenset[str]:
-    return frozenset(inspect.signature(cls.__init__).parameters)
-
-
 def _optional_trimmed_string(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -288,24 +281,17 @@ def make_search_result(
     channel: object = None,
     catalog: object = None,
 ) -> _T:
-    """Build a ``SearchResult``, omitting optional fields unsupported by the runtime."""
-    supported = _supported_search_kwargs(cls)
-    extra: dict[str, str | None] = {}
-    if "image" in supported:
-        extra["image"] = optional_https_url(image)
-    if "entitlement" in supported:
-        extra["entitlement"] = _optional_trimmed_string(entitlement)
-    if "channel" in supported:
-        extra["channel"] = _optional_trimmed_string(channel)
-    if "catalog" in supported:
-        extra["catalog"] = _optional_trimmed_string(catalog)
+    """Build a search result with validated artwork and trimmed optional fields."""
     return cls(
         id_=id_,
         title=title,
         description=description,
         label=label,
         url=url,
-        **extra,
+        image=optional_https_url(image),
+        entitlement=_optional_trimmed_string(entitlement),
+        channel=_optional_trimmed_string(channel),
+        catalog=_optional_trimmed_string(catalog),
     )
 
 
