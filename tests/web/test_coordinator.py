@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import importlib
 import json
 import os
 import threading
@@ -20,15 +19,7 @@ from downstream.downloader.core.engine import FakeEngine
 from downstream.web import jobs
 from downstream.web.config_store import ConfigStore
 from downstream.web.coordinator import JobCoordinator, LoopSupervisor, SlotCancelledError
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
+from tests.web.web_helpers import _reload_web
 
 
 # ---- ConfigStore tests ----
@@ -103,6 +94,18 @@ def test_config_store_external_reload_fires_once_and_ignores_own_writes(tmp_path
 
 
 # ---- Isolated JobCoordinator tests ----
+
+
+def test_web_and_sync_follow_each_reloaded_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    for country in ("AU", "NZ"):
+        data = tmp_path / country
+        data.mkdir()
+        (data / "config.yaml").write_text(f"settings:\n  country: {country}\n")
+
+        web = _reload_web(data, monkeypatch)
+        assert web.COORDINATOR is web.sonarr_sync.current_coordinator()
+        assert web.read_config()["settings"]["country"] == country
+        assert web.sonarr_sync.read_file()["settings"]["country"] == country
 
 
 def test_isolated_job_coordinators_do_not_share_state(tmp_path: Path):

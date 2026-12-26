@@ -31,6 +31,7 @@ from downstream.downloader.core.engine import (
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from tests.web.cache_helpers import seed_service_list
+from tests.web.web_helpers import _reload_web as reloaded_web
 from tests.web.yaml_helpers import save_downloader_yaml
 
 STATIC = Path(__file__).parents[2] / "downstream" / "web" / "static"
@@ -949,15 +950,6 @@ def test_stats_weeks_start_on_monday_in_the_app_s_time_zone(tmp_path, monkeypatc
         ("2026-11-02", 1),
         ("2026-11-09", 1),
     ]
-
-
-def reloaded_web(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
 
 
 def test_season_maps_are_suggested_by_dates_else_by_order(tmp_path, monkeypatch):

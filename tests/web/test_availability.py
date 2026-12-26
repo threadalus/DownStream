@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import secrets
 import threading
@@ -21,6 +20,7 @@ from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import availability, quality
 from downstream.web.coordinator import JobCoordinator
 from tests.web.cache_helpers import seed_availability
+from tests.web.web_helpers import _reload_web
 
 FOUR_K_LADDER: dict[str, Any] = {
     "name": "4K-1080p",
@@ -50,15 +50,6 @@ FBI_CONFIG: dict[str, Any] = {
     },
     "quality_ladders": [FOUR_K_LADDER, TEN_EIGHTY_LADDER],
 }
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
 
 
 def _simple_title_key(title: str) -> str:

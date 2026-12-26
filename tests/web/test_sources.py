@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import importlib
 import json
-from pathlib import Path
 
 import pytest
 import yaml
@@ -13,15 +12,7 @@ from aiohttp import web as aio_web
 
 from downstream.web import quality, sources
 from downstream.web.config_store import ConfigSnapshot
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
+from tests.web.web_helpers import _reload_web
 
 
 FOUR_K_LADDER = {

@@ -9,6 +9,7 @@ import pytest
 
 from downstream.web import availability, sources
 from tests.web.cache_helpers import seed_availability
+from tests.web.web_helpers import _reload_web
 
 SERIE = {"tvdbId": 911, "title": "9-1-1", "year": 2018}
 
@@ -363,7 +364,7 @@ def test_no_ladder_upgrade_requires_evidence_beyond_bitrate(
 async def test_managed_daily_refresh_and_due_discovery_use_separate_clocks(tmp_path, monkeypatch):
     from downstream.web import sonarr
     from downstream.web.coordinator import JobCoordinator
-    from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
+    from tests.web.test_availability import _seed_fbi_fake_engine
 
     ui = _reload_web(tmp_path, monkeypatch)
     engine = _seed_fbi_fake_engine(tmp_path)
@@ -416,7 +417,7 @@ async def test_the_daily_refresh_after_a_restart_checks_a_managed_series_with_no
     from downstream.downloader.core.api.errors import APIErrorCode, EngineError
     from downstream.web import sonarr
     from downstream.web.coordinator import JobCoordinator
-    from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
+    from tests.web.test_availability import _seed_fbi_fake_engine
 
     ui = _reload_web(tmp_path, monkeypatch)
     library = sonarr.FakeSonarr(series=[{"id": 1, "tvdbId": 349422, "title": "FBI", "year": 2018, "monitored": True}])

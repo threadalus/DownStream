@@ -10,6 +10,7 @@ from aiohttp import web
 from downstream.web import recheck, sonarr
 from downstream.web.coordinator import JobCoordinator
 from downstream.web.web import check_settings, checked_config
+from tests.web.web_helpers import _reload_web
 
 
 async def test_schedule_off_exact_due_time_manual_overlap_restart_and_isolation(tmp_path):
@@ -182,7 +183,7 @@ def test_partial_tv_selected_services_retry_errors_and_preserve_unselected_age()
 
 async def test_authenticated_tv_rechecks_reuse_cache(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
-    from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
+    from tests.web.test_availability import _seed_fbi_fake_engine
 
     default = tmp_path / "default"
     default.mkdir()
@@ -296,7 +297,7 @@ async def test_diffs_batch_only_probed_results_and_continue_past_a_failed_title(
 
 async def test_saved_schedule_starts_in_coordinator_and_stops_with_app(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
-    from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
+    from tests.web.test_availability import _seed_fbi_fake_engine
 
     default = tmp_path / "default"
     default.mkdir()
@@ -331,8 +332,6 @@ async def test_saved_schedule_starts_in_coordinator_and_stops_with_app(tmp_path,
 
 
 async def test_managed_refresh_does_not_block_schedules_and_queues_one_wakeup(tmp_path, monkeypatch, capsys):
-    from tests.web.test_availability import _reload_web
-
     ui = _reload_web(tmp_path, monkeypatch)
     coord = JobCoordinator(data_dir=tmp_path)
     started, release, retried, stopped = (asyncio.Event() for _ in range(4))
@@ -390,7 +389,7 @@ async def test_managed_refresh_does_not_block_schedules_and_queues_one_wakeup(tm
 @pytest.mark.parametrize("error", sonarr.SONARR_ERRORS)
 async def test_due_discovery_sonarr_failure_returns_control_to_sync(tmp_path, monkeypatch, capsys, error):
     from aiohttp.test_utils import TestClient, TestServer
-    from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
+    from tests.web.test_availability import _seed_fbi_fake_engine
 
     ui = _reload_web(tmp_path, monkeypatch)
     coord = JobCoordinator(data_dir=tmp_path, engine=_seed_fbi_fake_engine(tmp_path))
