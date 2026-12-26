@@ -2133,6 +2133,18 @@ def test_a_pairing_that_failed_to_save_is_renewed_from_the_run_tokens(
     assert service.access_token == "renewed-access"
 
 
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [("example/sh100000exa/video/tpv123", "episode"), ("movie/example/video/tpv123", "video")],
+)
+def test_direct_video_reports_the_right_malformed_response(path: str, kind: str) -> None:
+    session = FakeSession()
+    session.add("GET", f"{VIDEOS_URL}/tpv123", FakeResponse([]))
+    service = make_service(title=f"https://10.com.au/{path}", session=session)
+    with pytest.raises(ValueError, match=f"^TEN {kind} response was not an object$"):
+        service.get_titles()
+
+
 def test_artwork_is_populated_across_search_series_and_single_episode() -> None:
     from downstream.downloader.core.wire import serialize_title
 

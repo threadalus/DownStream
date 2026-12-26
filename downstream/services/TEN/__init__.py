@@ -307,7 +307,7 @@ class TEN(Service):
 
         episode_video_id = match.group("id") or match.group("show_video_id") or v3_video_id
         if episode_video_id:
-            return Series([self._episode(episode_video_id)])
+            return Series([self._episode_from_data(self._video(episode_video_id, kind="episode"))])
 
         show_code = match.group("show_code")
         if show_code:
@@ -909,7 +909,7 @@ class TEN(Service):
         normalized = value.strip() if isinstance(value, str) else value
         return optional_int(normalized, minimum=1888, allow_str=True)
 
-    def _video(self, video_id: str) -> dict[str, Any]:
+    def _video(self, video_id: str, *, kind: str = "video") -> dict[str, Any]:
         video_id = _PAYLOAD.path_segment(video_id, "video ID")
         response = self._request(
             "GET",
@@ -917,20 +917,10 @@ class TEN(Service):
             timeout=REQUEST_TIMEOUT,
         )
         if not isinstance(response, dict):
-            raise ValueError("TEN video response was not an object")
+            raise ValueError(f"TEN {kind} response was not an object")
         return response
 
-    def _episode(self, video_id: str) -> Episode:
-        response = self._request(
-            "GET",
-            f"{self.config['endpoints']['videos']}/{video_id}",
-            timeout=REQUEST_TIMEOUT,
-        )
-        if not isinstance(response, dict):
-            raise ValueError("TEN episode response was not an object")
-        return self._episode_from_data(response)
-
-    def _episode_from_data(self, episode: dict[str, Any], *, fallback_series_cover_url: str | None = None) -> Episode:
+    def _episode_from_data(self, episode: dict[str, Any]) -> Episode:
         vod_title = episode.get("vodTitle")
         name = (vod_title.removeprefix(f"{episode.get('tvShow')} - ") if isinstance(vod_title, str) else "") or None
         return Episode(
@@ -944,7 +934,7 @@ class TEN(Service):
             data=with_artwork(
                 episode,
                 cover_url=episode.get("imageUrl"),
-                series_cover_url=optional_https_url(episode.get("posterImageUrl")) or fallback_series_cover_url,
+                series_cover_url=episode.get("posterImageUrl"),
             ),
         )
 
