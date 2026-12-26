@@ -262,6 +262,9 @@ _WRONG_CHECKOUT = (
     "and reload the configuration or restart DownStream. "
     "Keep the old folder until you have saved your work."
 )
+_UNCHECKED_CHECKOUT = (
+    "DownStream could not check the service repo. Using the existing copy. Check Git and folder access."
+)
 
 
 def _repo_address(url: str) -> str:
@@ -657,9 +660,7 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
         return dest
     matches = _matches_checkout(dest, spec)
     if matches is None:
-        log.warning(
-            "DownStream could not check the service repo. Using the existing copy. Check Git and folder access."
-        )
+        log.warning(_UNCHECKED_CHECKOUT)
         return dest
     if not matches:
         log.error(_WRONG_CHECKOUT)
@@ -1548,8 +1549,12 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
 
 def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
     dest, name = staged.dest, shown_address(staged.spec)
-    if staged.live_head is not None and _matches_checkout(dest, staged.spec) is False:
-        raise PromotionError(_WRONG_CHECKOUT)
+    if staged.live_head is not None:
+        matches = _matches_checkout(dest, staged.spec)
+        if matches is False:
+            raise PromotionError(_WRONG_CHECKOUT)
+        if matches is None and staged.path != dest:
+            raise PromotionError(_UNCHECKED_CHECKOUT)
     if staged.path == dest:  # pinned: validation read the live clone as it is
         if head(dest) != staged.live_head or staged.live_state is None or _worktree_state(dest) != staged.live_state:
             raise PromotionError(_CHANGED_DURING_RELOAD)

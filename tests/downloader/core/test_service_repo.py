@@ -3658,6 +3658,31 @@ def test_promotion_rechecks_the_pin_at_the_same_revision(upstream, when):
     assert clone_state(upstream.dest) == before
 
 
+def test_cannot_reset_when_git_stops_verifying_the_checkout_after_staging(upstream, monkeypatch):
+    dest = live_clone(upstream)
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    run = service_repo._run_git
+
+    def timeout(args, **kwargs):
+        if "remote.origin.url" in args:
+            raise subprocess.TimeoutExpired(args, 1)
+        return run(args, **kwargs)
+
+    try:
+        staging.stage([upstream.spec], data_dir=upstream.data, force=True)
+        source = dest / "EXAMPLE" / "__init__.py"
+        source.write_text("local work")
+        before = clone_state(dest)
+        monkeypatch.setattr(service_repo, "_run_git", timeout)
+        with pytest.raises(service_repo.PromotionError, match="check the service repo"):
+            staging.promote()
+        assert clone_state(dest) == before
+        assert source.read_text() == "local work"
+    finally:
+        staging.cleanup()
+
+
 @pytest.mark.parametrize("git_available", [True, False])
 def test_reuse_requires_one_unambiguous_origin_and_fetch_ref(upstream, monkeypatch, git_available):
     monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
