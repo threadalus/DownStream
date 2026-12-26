@@ -6,6 +6,7 @@ import {
   type DownloadPreviewBody,
   type ProfileReport,
 } from '../../ui/index';
+import { useProfilePreviewMutation, useSeriesDownloadMutation } from './queries';
 import { asAppState } from './seriesHelpers';
 
 export interface AskDownloadOptions {
@@ -34,6 +35,8 @@ interface PendingReview {
 
 export function useDownloadAsk() {
   const runtime = useAppRuntime();
+  const { mutateAsync: preview } = useProfilePreviewMutation(runtime.http);
+  const { mutateAsync: download } = useSeriesDownloadMutation(runtime);
   const { state: rawState, svc } = useAppState();
   const state = asAppState(rawState);
   const [review, setReview] = useState<PendingReview | null>(null);
@@ -51,10 +54,7 @@ export function useDownloadAsk() {
 
   const reviewDownload = useCallback(
     async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await runtime.http.request<ProfileReport[]>('/api/profiles/preview', {
-        method: 'POST',
-        body,
-      });
+      const reports = await preview(body);
       if (!reports.length) {
         return [body];
       }
@@ -64,7 +64,7 @@ export function useDownloadAsk() {
         setReview(next);
       });
     },
-    [runtime],
+    [preview],
   );
 
   const ask = useCallback(
@@ -114,10 +114,7 @@ export function useDownloadAsk() {
             const finalGroup: DownloadPreviewBody = files
               ? { ...group, episodeFileIds: files(numericIds) }
               : group;
-            const res = await runtime.http.request<{ job_id?: string } | null>('/api/ui/download', {
-              method: 'POST',
-              body: finalGroup,
-            });
+            const res = await download(finalGroup);
             if (res?.job_id) {
               job = res.job_id;
             }
@@ -138,7 +135,7 @@ export function useDownloadAsk() {
 
       return { queued, job, refusal, words };
     },
-    [reviewDownload, runtime, state],
+    [download, reviewDownload, state],
   );
 
   const reviewSheet = (

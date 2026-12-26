@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-26
+
+### Fixed
+
+- Fixed duplicate Apple TV+ listings for iTunes purchases and missing seasons sold under a separate title. (#1017)
+- Fixed a missing sign-in prompt when a remote device request arrived at the same time. (#1024)
+
 ## [2.6.0] - 2026-12-26
 
 ### Added

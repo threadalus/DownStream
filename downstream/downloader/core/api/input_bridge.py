@@ -173,12 +173,24 @@ class InputBridge:
 
     def get_pending_cdm_ask(self) -> Ask | None:
         """Return the ask of the CDM call that service code waits on, if any, and mark it as fetched by a client."""
+        poll = self.poll_cdm()
+        return poll[0] if poll else None
+
+    def poll_cdm(self) -> tuple[Ask, str] | None:
+        """Claim only the CDM call and show older clients the prompt their answer would reach."""
         with self._lock:
-            ask = next((a for a in self._pollable() if a.cdm_call is not None), None)
-            if ask is not None:
-                ask.owner = POLL
-                ask.picked_up.set()
-            return ask
+            pending = self._pollable()
+            ask = next((a for a in pending if a.cdm_call is not None), None)
+            if ask is None:
+                return None
+            ask.owner = POLL
+            ask.picked_up.set()
+            return ask, self._legacy_target(pending).prompt
+
+    @staticmethod
+    def _legacy_target(pending: list[Ask]) -> Ask:
+        """Choose the oldest served ask, or the first pending ask if none has been served."""
+        return next((a for a in pending if a.owner == POLL), pending[0])
 
     def get_pending_prompt(self) -> str | None:
         """Return the prompt of the first ask the prompt routes can serve, and keep that ask on them."""
@@ -207,7 +219,7 @@ class InputBridge:
             if ask_id is not None:
                 ask = next((a for a in pending if a.id == ask_id and a.owner == POLL), None)
             else:
-                ask = next((a for a in pending if a.owner == POLL), pending[0] if pending else None)
+                ask = self._legacy_target(pending) if pending else None
             if ask is None:
                 return False
             self._answer(ask, response)
