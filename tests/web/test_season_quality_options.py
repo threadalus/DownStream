@@ -916,6 +916,45 @@ def test_an_upgrade_keeps_saved_qualities_until_a_season_changes(profiled_series
     assert app.hourly_pass(3) == []
 
 
+@pytest.mark.parametrize("show", [PAGED, PAGE_ON_BINGE], ids=["single", "multi"])
+def test_an_upgrade_keeps_a_season_whose_profile_comes_from_its_pages_service(profiled_series, show):
+    app = profiled_series
+    service = show.get("season_pages", {2: {"service": "BINGE"}})[2]["service"]
+
+    def configure(cfg):
+        cfg.update(config_for(""))
+        cfg["series"][TVDB] = {**show}
+        cfg["service_defaults"] = {service: {"ladder": "Maximum Quality"}}
+
+    app.save(configure)
+    app.hourly_pass()
+    seed_previous_listing(app)
+    row = app.row()
+    assert "profile_stamp" not in row and row["qualities"]["2"]["estimate"]
+    app.fake.calls.clear()
+    assert app.hourly_pass(1) == [] and app.hourly_pass(2) == []
+    assert not [name for name, *_ in app.fake.calls if name.startswith("catalogue.")]
+    assert app.get()["qualities"] == row["qualities"]
+
+
+def test_a_single_sources_unused_default_does_not_recheck_a_season(profiled_series):
+    app = profiled_series
+    app.listed["stan-show"] = [1, 2]
+
+    def configure(cfg):
+        cfg.update(config_for(""))
+        cfg["quality_ladders"].append({"name": "HD", "steps": [{"min": 1080}]})
+        cfg["series"][TVDB] = {**SINGLE, "season_ladders": {"2": "Maximum Quality"}}
+        cfg["service_defaults"] = {"STAN": {"ladder": "HD"}}
+
+    app.save(configure)
+    app.hourly_pass()
+    before = app.get()["qualities"]["2"]
+    app.save(lambda cfg: cfg["service_defaults"].pop("STAN"))
+    assert "STAN S02E01" not in app.hourly_pass(1)
+    assert app.get()["qualities"]["2"] == before
+
+
 def test_an_option_change_retries_a_missing_season_on_a_listing_without_stamps(install):
     app = install(PAGED)
     app.down.add("NF S02E01")

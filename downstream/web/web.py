@@ -11896,7 +11896,7 @@ def quality_stamps(
             own_ladder = sonarr_sync.profile_page(page, ladder, config).get("_source_ladder")
             selection.update(
                 ladder=_season_ladder_stamp(ladder),
-                own=_season_ladder_stamp(own_ladder),
+                own=_season_ladder_stamp(own_ladder) if multi else "",
                 audio=source["audio_accept"],
                 subs=source["subs_accept"],
             )
@@ -11987,7 +11987,12 @@ def _kept_qualities(hit: Mapping, stamps: Mapping | None, show: Mapping, config:
         unprofiled = not hit.get("profile_stamp") and not any(":" in pages.get("", "") for pages in then.values())
 
         def unchanged(season, winner=None):
-            if unprofiled and sonarr_sync.episode_profiles(show, config, int(season)):
+            # A saved estimate shows that a profile already chose this season.
+            if (
+                unprofiled
+                and not (winner or {}).get("estimate")
+                and sonarr_sync.episode_profiles(show, config, int(season))
+            ):
                 return False
             return _same_track_options(season, winner, then, now)
 
