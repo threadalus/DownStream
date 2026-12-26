@@ -782,11 +782,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     if (!retry || !chosen) throw new Error('Missing retry or series actions button');
     expect(retry.textContent).toBe('Try Again');
     scroll.scrollTop = 15;
-    await act(async () => {
+    act(() => {
       retry.click();
       chosen.focus();
-      await Promise.resolve();
     });
+    await flushQuery();
     expect(appEl.querySelector('[data-ep-link="101"]')).not.toBeNull();
     for (const resize of resizes) resize();
     expect(document.activeElement).toBe(chosen);
