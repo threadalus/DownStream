@@ -708,7 +708,7 @@ wheels = [
 
 [[package]]
 name = "downstream"
-version = "2.6.5"
+version = "2.6.6"
 source = { editable = "." }
 default-groups = ["dev", "test"]
 dependencies = [
