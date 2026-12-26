@@ -1,1 +1,0 @@
-../../.agents/bin/super-board-agy-lane.sh

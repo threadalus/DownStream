@@ -1,1 +1,0 @@
-../../.agents/hooks/cleanup-wt.py

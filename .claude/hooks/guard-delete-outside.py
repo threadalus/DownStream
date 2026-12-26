@@ -1,1 +1,0 @@
-../../.agents/hooks/guard-delete-outside.py
