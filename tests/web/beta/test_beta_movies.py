@@ -1266,7 +1266,9 @@ def test_failed_monitor_change_keeps_the_eye_and_a_conflict_refreshes_radarr(dow
 def test_escape_leaves_a_failed_search_with_its_movie(downstream, tmp_path, page):
     shelf(downstream, tmp_path, page)
     open_movies(page)
-    page.route("**/700001/search", lambda route: route.fulfill(status=502, body="Search failed", content_type="text/plain"))
+    page.route(
+        "**/700001/search", lambda route: route.fulfill(status=502, body="Search failed", content_type="text/plain")
+    )
     page.get_by_role("button", name="Choose download options for The Long Harbor").click()
     picker = page.get_by_role("dialog", name="The Long Harbor")
     picker.get_by_role("button", name="Check availability").click()

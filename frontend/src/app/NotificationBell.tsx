@@ -21,6 +21,7 @@ import {
   Icon,
   ServiceLogo,
   say,
+  unseatFrom,
   when,
   type GlyphTone,
   type IconName,
@@ -212,11 +213,6 @@ export function NotificationBell() {
     if (!dialog) {
       return;
     }
-    if (!isOpen) {
-      userPickedTabRef.current = false;
-      closeDialog(dialog);
-      return;
-    }
     openDialog(dialog);
     closeBtnRef.current?.focus({ preventScroll: true });
 
@@ -227,6 +223,8 @@ export function NotificationBell() {
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      userPickedTabRef.current = false;
+      unseatFrom(dialog);
       closeDialog(dialog);
     };
   }, [isOpen, closeBell]);

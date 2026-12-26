@@ -11,6 +11,7 @@ import {
   plural,
   qualityName,
   say,
+  unseatFrom,
 } from '../../ui/index';
 import {
   UNSEARCHED_FILE,
@@ -76,16 +77,11 @@ export function QuickPickerDialog({
   const movieDownloadMutation = useMutation<
     unknown,
     Error,
-    { key: string; tmdbId: number; title: string; body: Record<string, unknown> }
+    { key: string; tmdbId: number; body: Record<string, unknown> }
   >({
     mutationFn: ({ tmdbId, body }) =>
       runtime.http.request(`/api/movies/${String(tmdbId)}/download`, { method: 'POST', body }),
-    onSuccess: (_answer, vars) => {
-      say(`${vars.title} queued`);
-      notifyMoviesChanged(false);
-      setErrorMsg(null);
-      onClose();
-    },
+    onSuccess: () => { notifyMoviesChanged(false); },
     onError: (caught) => {
       setErrorMsg(caught.message);
     },
@@ -95,7 +91,6 @@ export function QuickPickerDialog({
     mutationFn: (item) =>
       runtime.http.request(`/api/movies/${String(item.tmdbId)}/search`, { method: 'POST', body: {} }),
     onSuccess: (answer, item) => {
-      say(`Checked availability for ${item.title}`);
       notifyMoviesChanged(searchedAnotherFile(answer, item));
     },
     onError: (caught) => {
@@ -130,6 +125,7 @@ export function QuickPickerDialog({
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      unseatFrom(dialog);
       closeNativeDialog(dialog);
     };
   }, [open, onClose]);
@@ -171,8 +167,12 @@ export function QuickPickerDialog({
       movieDownloadMutation.mutate({
         key: `dl:${hit.service}:${String(idx)}`,
         tmdbId: movie.tmdbId,
-        title: movie.title,
         body,
+      }, {
+        onSuccess: () => {
+          say(`${movie.title} queued`);
+          onClose();
+        },
       });
     };
 
@@ -181,7 +181,9 @@ export function QuickPickerDialog({
         return;
       }
       setErrorMsg(null);
-      movieSearchMutation.mutate(movie);
+      movieSearchMutation.mutate(movie, {
+        onSuccess: () => { say(`Checked availability for ${movie.title}`); },
+      });
     };
 
     return (

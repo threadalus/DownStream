@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { unseatFrom } from '../../ui/index';
 import { closeNativeDialog, openNativeDialog } from './libraryState';
 
 export interface BatchReviewItem {
@@ -18,8 +19,11 @@ export interface BatchReviewDialogProps {
   readonly onQueueDownloads?: (items: readonly BatchReviewItem[]) => Promise<void>;
 }
 
-export function BatchReviewDialog({
-  open,
+export function BatchReviewDialog(props: BatchReviewDialogProps) {
+  return props.open ? <BatchReview {...props} /> : null;
+}
+
+function BatchReview({
   items,
   onRemove,
   onClearAll,
@@ -36,10 +40,6 @@ export function BatchReviewDialog({
     if (!dialog) {
       return;
     }
-    if (!open) {
-      closeNativeDialog(dialog);
-      return;
-    }
     openNativeDialog(dialog);
     closeBtnRef.current?.focus({ preventScroll: true });
 
@@ -50,13 +50,10 @@ export function BatchReviewDialog({
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      unseatFrom(dialog);
       closeNativeDialog(dialog);
     };
-  }, [open, onClose]);
-
-  if (!open) {
-    return null;
-  }
+  }, [onClose]);
 
   const actionableItems = items.filter((item) => item.actionable);
 
@@ -68,8 +65,7 @@ export function BatchReviewDialog({
     setErrorMsg(null);
     void onQueueDownloads(actionableItems).then(
       () => {
-        setBusy(false);
-        onClose();
+        if (dialogRef.current) onClose();
       },
       (caught: unknown) => {
         setBusy(false);
