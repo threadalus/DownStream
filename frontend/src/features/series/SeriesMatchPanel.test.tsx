@@ -1037,7 +1037,7 @@ describe('Available Services', () => {
     const config = { service: 'ATVP', title: url };
     const purchase = {
       service: 'ATVP', url, catalog: 'itunes', saved_catalog: 'subscription', status: 'found', configured: true,
-      seasons: { 1: { quality: { video: '1080p' } } },
+      seasons: { 1: { quality: { video: '1080p' }, access: { S01E01: 'eligible' } } },
     };
     const second = {
       service: 'ATVP', url: 'umc.cmc.eagle', catalog: 'itunes', status: 'found',
@@ -1057,6 +1057,8 @@ describe('Available Services', () => {
     const eps = [{ id: 1, seasonNumber: 2, episodeNumber: 1 }];
     const listing = seriesAvailability(config, eps, null, { services: [purchase, second] });
     expect(listing.episodes.get(1)).toMatchObject({ services: [], blocked: 'needs_confirmation' });
+    const mapped = seriesAvailability({ ...config, season_map: { 2: 1 } }, eps, null, { services: [purchase] });
+    expect(mapped.episodes.get(1)?.services).toMatchObject([{ service: 'ITUNES' }]);
   });
 
   it('shows one editable Hayu listing for saved aliases and keeps missing saved listings', async () => {

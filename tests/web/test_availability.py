@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -1445,6 +1446,8 @@ def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(sa
         {**purchase, "title": "Secret City", "url": first + "?l=en", "label": "2016 · Purchase"},
         {**purchase, "title": "Secret City: Under the Eagle", "id": "umc.cmc.second"},
     ]
+    for kind in ("movie", "film", "episode", "MOVIE"):
+        offers.append({**purchase, "title": "Secret City: Other", "id": f"umc.cmc.{kind}", "type": kind})
     searches, listings, tracks = [], [], []
 
     def titles(source):
@@ -1504,9 +1507,7 @@ def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(sa
         ("itunes", "Example: Part Two", {}, {}, 2),
     ],
 )
-def test_itunes_split_requires_purchase_title_and_later_sonarr_seasons(
-    catalog, title, seasons, sonarr, expected_listings
-):
+def test_itunes_split_rejects_unrelated_offers(catalog, title, seasons, sonarr, expected_listings):
     listings, tracks = [], []
     offers = [
         {"title": "Example", "id": "umc.cmc.first", "catalog": catalog},
@@ -1548,12 +1549,7 @@ def test_itunes_split_discovery_keeps_earlier_seasons_returned_last(season_count
 
 
 def test_itunes_split_discovery_shares_failed_search_with_subscription():
-    searches = []
-
-    def search(tag, title):
-        searches.append((tag, title))
-        raise RuntimeError("503")
-
+    search = Mock(side_effect=RuntimeError("503"))
     view = availability.probe_series_availability(
         [{"tag": "ATVP"}],
         {"title": "Example", "seasonCount": 2},
@@ -1564,7 +1560,7 @@ def test_itunes_split_discovery_shares_failed_search_with_subscription():
         list_tracks_fn=lambda *_: [],
         title_key_fn=_simple_title_key,
     )
-    assert searches == [("ATVP", "Example")]
+    search.assert_called_once_with("ATVP", "Example")
     assert [(row["url"], row["status"]) for row in view["services"]] == [("umc.cmc.first", "found"), ("", "error")]
 
 
