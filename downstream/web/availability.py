@@ -1096,9 +1096,6 @@ def probe_service_availability_rows(
             if split["status"] == "found":
                 split.update(match="needs_confirmation", configured=False, source_url="", split_from=original["url"])
                 rows.append(split)
-                last = max(map(int, split["seasons"]))
-                if last == season_count:
-                    break
         return rows
 
     def reprobe(row: Mapping[str, Any]) -> dict:
