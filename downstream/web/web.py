@@ -16010,10 +16010,8 @@ def scan_upgrades(only: Iterable[UpgradeTarget | int | Mapping] | None = None) -
             )
             # the series checked (those with a file the ladder could better): Episodes then goes by what was found for them
             scanned = sorted((episodes.scanned if episodes else set()) | set(before.get("scanned") or []))
-            # a full check is dated from its start: a replace that ended during it is hidden as done. One a service
-            # failed keeps the last date, so the scheduled check tries again at the next slot. A series checked
-            # on its own never dates it (None until a full check), else the scheduler would think the rest were checked
-            checked = full_check_date(last) if targets or incomplete else now.isoformat()
+            completed_full_check = not targets and not incomplete
+            checked = now.isoformat() if completed_full_check else full_check_date(last)
             write_atomic(
                 UPGRADES_FILE,
                 json.dumps(
@@ -16680,7 +16678,6 @@ class UpgradeSchedule(NamedTuple):
 
 
 def upgrade_schedule(now: datetime, last: dict, settings: SettingsSnapshot) -> UpgradeSchedule:
-    """Find the next eligible full check, including a slot still open for a busy worker."""
     checked = full_check_date(last)
     every = float(settings.values.get("upgrade_check_days") or 0)
     if not every:
@@ -16698,7 +16695,11 @@ def upgrade_schedule(now: datetime, last: dict, settings: SettingsSnapshot) -> U
     grace = timedelta(minutes=15)
     day = (now - grace).astimezone(zone).date()
     if previous:
-        day = max(day, previous.astimezone(zone).date() + interval)
+        checked_day = previous.astimezone(zone).date()
+        prior_slot = datetime.combine(checked_day - timedelta(days=1), clock, zone).astimezone(timezone.utc)
+        if prior_slot <= previous < prior_slot + grace:
+            checked_day -= timedelta(days=1)
+        day = max(day, checked_day + interval)
     attempted = datetime.fromisoformat(last["attempted"]) if last.get("attempted") else None
     while True:
         # Pick the first occurrence of a repeated hour. A missing hour fails the round trip.
@@ -16735,7 +16736,6 @@ def run_scheduled_upgrades(now: datetime | None, check_pending: bool = True) -> 
 
 
 async def watch_upgrade_checks():
-    """Revisit fixed start times each minute. Keep elapsed and new-title checks hourly."""
     remaining = 300
     while True:
         await asyncio.sleep(60)

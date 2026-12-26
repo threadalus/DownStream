@@ -11427,6 +11427,8 @@ def test_upgrade_schedule_uses_local_days_and_one_short_start_window(tmp_path, m
     check("2026-10-03T16:30Z", "2026-10-04T15:30Z")
     monkeypatch.setitem(sync.SETTINGS, "upgrade_check_time", "23:55")
     check("2026-10-04T13:01Z", "2026-10-04T12:55Z", True)
+    check("2026-10-06T12:55Z", "2026-10-06T12:55Z", True, checked="2026-10-04T13:01Z")
+    check("2026-10-06T12:55Z", "2026-10-07T12:55Z", checked="2026-10-04T13:10Z")
     monkeypatch.setitem(sync.SETTINGS, "upgrade_check_time", "")
     check("2026-04-04T15:31Z", "2026-04-04T18:00Z", checked="2026-04-02T18:00Z")
     monkeypatch.setitem(sync.SETTINGS, "upgrade_check_days", 0)
