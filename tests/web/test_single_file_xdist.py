@@ -22,14 +22,14 @@ HERE = "tests/web/test_single_file_xdist.py"
     ],
 )
 def test_only_one_file_under_loadfile_drops_the_workers(request, dist, args, workers):
-    hook = next(
-        plugin.pytest_cmdline_main
+    drop_workers = next(
+        plugin._drop_workers_for_one_file
         for plugin in request.config.pluginmanager.get_plugins()
         if getattr(plugin, "__file__", None) == str(ROOT / "conftest.py")
     )
     option = SimpleNamespace(dist=dist, numprocesses=2)
 
-    hook(SimpleNamespace(option=option, args=args, invocation_params=SimpleNamespace(dir=ROOT)))
+    drop_workers(SimpleNamespace(option=option, args=args, invocation_params=SimpleNamespace(dir=ROOT)))
 
     assert option.numprocesses == workers
 

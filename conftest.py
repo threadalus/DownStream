@@ -46,9 +46,20 @@ def _isolate_downstream_services() -> None:
 _isolate_downstream_services()
 
 
+def _drop_workers_for_one_file(config: pytest.Config) -> None:
+    """Run one file in this process: --dist loadfile gives it to one worker, so starting workers only adds time."""
+    option = config.option
+    if getattr(option, "dist", None) != "loadfile" or not option.numprocesses:
+        return
+    files = {config.invocation_params.dir / arg.split("::", 1)[0] for arg in config.args}
+    if len(files) == 1 and files.pop().is_file():
+        option.numprocesses = 0  # xdist, which runs pytest_cmdline_main next, then starts no workers
+
+
 @pytest.hookimpl(tryfirst=True)  # before xdist counts workers, so a queued run counts the memory free after waiting
 def pytest_cmdline_main(config: pytest.Config) -> None:
     suite_lock.lock_suite(config)
+    _drop_workers_for_one_file(config)
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -60,17 +71,6 @@ def pytest_configure(config: pytest.Config) -> None:
     """Keep user-local downstream.yaml service directories out of collection."""
     del config
     _isolate_downstream_services()
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_cmdline_main(config: pytest.Config) -> None:
-    """Run one file in this process: --dist loadfile gives it to one worker, so starting workers only adds time."""
-    option = config.option
-    if getattr(option, "dist", None) != "loadfile" or not option.numprocesses:
-        return
-    files = {config.invocation_params.dir / arg.split("::", 1)[0] for arg in config.args}
-    if len(files) == 1 and files.pop().is_file():
-        option.numprocesses = 0  # xdist, which runs this hook next, then starts no workers
 
 
 def _matches_tag(module_name: str, tag: str) -> bool:
