@@ -17,7 +17,7 @@ from typing import Any
 
 from aiohttp import web
 
-from downstream.downloader.core import config as config_module, service_repo
+from downstream.downloader.core import config as config_module
 from downstream.downloader.core import login, services
 from downstream.downloader.core.api import api_proxy, http
 from downstream.downloader.core.api.compression import safe_inflate
@@ -281,8 +281,7 @@ def validate_server_accounts(
             and getattr(cfg, "directories", None) is not config_module.config.directories
             and has_candidate_dirs
         )
-    deferred = set()
-    for tag, spec in accounts.items():
+    for tag, spec in list(accounts.items()):
         if spec is not True and (not isinstance(spec, dict) or not spec):
             raise ValueError(f"serve.server_accounts.{tag}: expected true or a mapping of profile to regions")
         if use_candidate and candidate_metadata is None:
@@ -294,9 +293,8 @@ def validate_server_accounts(
                 if (
                     not candidate_metadata
                     and getattr(cfg, "directories", None) is config_module.config.directories
-                    and service_repo.has_pending_folder_errors(cfg.directories.services)
+                    and services.defer_account(accounts, tag)
                 ):
-                    deferred.add(tag)
                     continue
                 raise ValueError(
                     f"serve.server_accounts.{tag}: DownStream has no service with this tag or alias. Use the service's tag, "
@@ -319,8 +317,6 @@ def validate_server_accounts(
                     f"serve.server_accounts.{tag}.{profile}: no such profile under credentials.{canonical_tag} "
                     f"and no cookie file at {cookie_file}"
                 )
-    if deferred:
-        services.DEFERRED_ACCOUNTS = accounts, deferred
     return accounts
 
 

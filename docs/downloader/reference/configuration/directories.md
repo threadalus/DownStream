@@ -56,7 +56,7 @@ directories:
     `clone`, `fetch`, `pull`, and a local `reset`. **downstream never pushes anything**. Your
     existing git credential helper authenticates private repos, and downstream stores no
     tokens of its own. Clones live under `<first-local-services-dir>/_repos/<host>__<owner>__<repo>/`
-    (or the bundled `downstream/services`), and **downstream writes nothing to the cache directory**. After
+    or `<data>/services_repos/<host>__<owner>__<repo>/` if no local override is set. After
     the first clone downstream re-pulls **at most once every 24 h**, so it does not touch the
     network on every run.
 
@@ -79,8 +79,9 @@ directories:
     If Git has forgotten the old upstream commit, DownStream cannot tell it apart from an
     unpushed commit. In each clone, inspect `git status` and `git log '@{u}..HEAD'`.
     Back up the whole clone, including `.git`, before you decide. To recover only one repo,
-    move its folder outside the services directories and restart DownStream. Keep the old
-    folder until you have recovered your work. Manual refresh resets **all** configured repos.
+    move its folder outside the services directories. Reload the configuration or restart
+    DownStream. Keep the old folder until you have recovered your work. Manual refresh
+    resets **all** configured repos.
 
     A configuration reload also refreshes a clone that is due, and only moves it **forward**. If
     upstream rewrote its history, so that its newest commit does not descend from the one in the
@@ -90,11 +91,16 @@ directories:
     even if you chose an older tag or the maintainer moved it. If the tag no longer exists
     upstream, DownStream reports the failure and keeps the previous commit.
 
-    Use one branch, tag or default branch per repository in `directories.services`.
-    DownStream skips conflicting entries and refuses to reuse a clone that does not match.
-    To switch branches or switch between a tag and a branch, move that repository's clone
-    folder out of `_repos/` or `services_repos/` first. Restart DownStream to clone it again.
-    Keep the old folder until you've saved any local changes you need.
+    Use one branch or tag per repository in `directories.services`. An address with new
+    credentials or an optional `.git` suffix still names the same repo. You can also name
+    the default branch explicitly alongside an unpinned entry if the clone records that default.
+    DownStream skips conflicting entries. If Git cannot check a clone, DownStream warns
+    and keeps using the existing copy.
+
+    If DownStream reports a different checkout, move that clone out of `_repos/` or
+    `services_repos/`. Reload the configuration or restart DownStream to clone the version
+    in `downstream.yaml`. A service refresh alone still uses the server's previous settings.
+    Keep the old folder until you have saved your work.
 
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,
