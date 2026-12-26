@@ -676,6 +676,36 @@ def test_a_season_that_leaves_another_source_keeps_its_quality(install, listing)
     assert app.winners() == {"2": "STAN 2160"}  # Netflix's options count only where it has the season
 
 
+def test_generate_dv_rechecks_only_seasons_ranked_by_hybrid(install, monkeypatch):
+    app = install(MULTI)
+    list_tracks = app.sync.list_tracks
+
+    def with_hdr10_plus(page, *args, **kwargs):
+        parts = list_tracks(page, *args, **kwargs)
+        if page["service"] == "NF":
+            parts[0]["video"][0]["range"] = "HDR10P"
+        return parts
+
+    monkeypatch.setattr(app.sync, "list_tracks", with_hdr10_plus)
+
+    def configure(config):
+        config["settings"].update(quality_ladder="Hybrid", service_priority=["STAN", "NF"])
+        config["quality_ladders"] = [
+            {"name": "Hybrid", "steps": [{"range": "HYBRID", "min": 1080}, {"min": 1080}]},
+            {"name": "HD", "steps": [{"min": 1080}]},
+        ]
+        config["series"][TVDB]["season_ladders"] = {"1": "HD"}
+
+    app.save(configure)
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+    app.options("series", {"--generate-dv": True})
+    assert app.winners() == {"1": "STAN 1080"}
+    assert app.hourly_pass(1) == ["NF S02E01", "STAN S02E01"]
+    assert app.winners() == {"1": "STAN 1080", "2": "NF 1080"}
+    assert app.ask_page(refresh=True, seasons=[2])["qualities"]["2"]["service"] == "NF"
+
+
 @pytest.fixture
 def ranked_series(install):
     app = install(MULTI)

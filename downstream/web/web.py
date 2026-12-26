@@ -11876,7 +11876,13 @@ def quality_stamps(
     if (dl := settings()) is None:
         return None
 
-    def asked(page: Mapping) -> dict:
+    @functools.cache
+    def track_options(season: int | None) -> frozenset[str]:
+        if multi and quality.ladder_uses_hybrid(sonarr_sync.series_ladder_of(show, config, season)):
+            return sonarr_sync.TRACK_OPTIONS | {"generate_dv"}
+        return sonarr_sync.TRACK_OPTIONS
+
+    def asked(page: Mapping, season: int | None = None) -> dict:
         service = page["service"]
         worker = sonarr_sync.configured_worker_for_service(service, config)
         try:
@@ -11884,7 +11890,7 @@ def quality_stamps(
                 dl if multi or not worker else {},  # only a single service's qualities are asked of its worker
                 service,
                 options.config_flag_layers(config, service, page),
-                allowed=sonarr_sync.TRACK_OPTIONS,
+                allowed=track_options(season),
             )
         except ValueError:  # a value typed in the file that no download takes
             chosen = {"refused": True}
@@ -11894,13 +11900,12 @@ def quality_stamps(
 
     ordered = sources.ordered_sources(show, config) if multi else [sources.materialize_single_source(show)]
     unique = sources.unique_service_tags(ordered)
+    seasons = {int(s) for src in [show, *ordered] for s in src.get("season_pages") or {} if str(s).isdigit()}
+    if multi:
+        seasons.update(int(s) for s in show.get("season_ladders") or {} if str(s).isdigit())
     pages = {
         _source_key(src, unique) if multi else "": {"": asked(src)}
-        | {
-            str(season): asked(sonarr_sync.season_page(src, int(season)))
-            for season in src.get("season_pages") or {}
-            if str(season).isdigit()
-        }
+        | {str(season): asked(sonarr_sync.season_page(src, season), season) for season in seasons}
         for src in ordered
         if src.get("service")
     }
