@@ -16,7 +16,8 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import sonarr
 from downstream.web.coordinator import JobCoordinator
-from tests.web.test_availability import _probe_call_count, _reload_web, _seed_fbi_fake_engine
+from tests.web.test_availability import _probe_call_count, _seed_fbi_fake_engine
+from tests.web.web_helpers import _reload_web
 
 BUILT_IN = ""
 FBI = 349422

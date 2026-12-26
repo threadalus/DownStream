@@ -114,7 +114,6 @@ def held(page: Page, path: str) -> list[Route]:
     return routes
 
 
-<<<<<<< ours
 def settle_stale_read(page: Page, route: Route) -> None:
     """Cancellation can reach Playwright during fulfill, after the test checked for it."""
     request = route.request
@@ -124,33 +123,6 @@ def settle_stale_read(page: Page, route: Route) -> None:
         assert "abort" in failure.lower() or "cancel" in failure.lower(), failure
 
 
-def stream(page: Page) -> list[Route]:
-    """The live stream held silent: the test sends what it carries with sse()."""
-    routes: list[Route] = []
-    page.route(re.compile(r"/api/runs/live$"), lambda route: routes.append(route))
-    return routes
-
-
-def sse(*sends: list) -> dict:
-    """The stream's answer, a message for each send, then quiet: the page asks again only after ten minutes."""
-    return {
-        "status": 200,
-        "content_type": "text/event-stream",
-        "body": "retry: 600000\n\n" + "".join(f"data: {json.dumps(send)}\n\n" for send in sends),
-    }
-
-
-def until(page: Page, check) -> None:
-    """For what the page's own routes see: Playwright hands a request to its route only while the test waits on the page."""
-    for _ in range(100):
-        if check():
-            return
-        page.wait_for_timeout(50)
-    raise AssertionError("still not true after 5 s")
-
-
-=======
->>>>>>> theirs
 def card(episode: int = 1003, **more) -> dict:
     """A download of Harbor Lights going on, as the live stream carries it."""
     code = f"S01E{episode % 1000:02}"

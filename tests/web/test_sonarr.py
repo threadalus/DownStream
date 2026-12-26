@@ -3,7 +3,6 @@
 import asyncio
 import concurrent.futures
 import hashlib
-import importlib
 import json
 import threading
 from datetime import datetime, timezone
@@ -17,6 +16,7 @@ from downstream.downloader.core.engine import FakeEngine
 from downstream.web import sonarr
 from downstream.web.coordinator import JobCoordinator
 from downstream.web.sonarr import FakeSonarr, HttpSonarrClient, SonarrSeriesCache, SonarrTarget
+from tests.web.web_helpers import _reload_web
 
 URL = "http://sonarr:8989"
 KEY = "sonarr-key-for-the-unit-tests-0001"
@@ -33,15 +33,6 @@ def _http_error(status: int, headers: dict | None = None) -> requests.HTTPError:
     resp.url = f"{URL}/api/v5/system/status"
     resp.headers.update(headers or {})
     return requests.HTTPError(f"{status} Error for url: {resp.url}", response=resp)
-
-
-def _reload_web(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
 
 
 # ---- HTTP transport & sonarr_status ----

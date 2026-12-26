@@ -3,7 +3,6 @@
 import asyncio
 import concurrent.futures
 import copy
-import importlib
 import json
 import threading
 import time
@@ -14,14 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import aiohttp
 import pytest
 
-
-def _reload_web(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
+from tests.web.web_helpers import _reload_web
 
 
 def test_networks_concurrent_preserves_cache_deduplicates_and_does_not_starve_busy(tmp_path, monkeypatch):
@@ -2170,6 +2162,24 @@ async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_pa
         assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": incomplete}
 
 
+def _window_calendar(web, fake):
+    from datetime import timezone
+
+    def calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
+        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
+        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
+        rows = []
+        for ep in fake._episodes:
+            if include_unmonitored is False and not ep.get("monitored", True):
+                continue
+            air = ep.get("airDateUtc")
+            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
+                rows.append(fake._attach_subresources(ep, include_subresources))
+        return rows
+
+    return calendar
+
+
 async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream_calls(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from zoneinfo import ZoneInfo
@@ -2315,19 +2325,7 @@ async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream
     )
     fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
 
-    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
-        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
-        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
-        rows = []
-        for ep in fake._episodes:
-            if include_unmonitored is False and not ep.get("monitored", True):
-                continue
-            air = ep.get("airDateUtc")
-            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
-                rows.append(fake._attach_subresources(ep, include_subresources))
-        return rows
-
-    fake.on_call("calendar", _window_calendar)
+    fake.on_call("calendar", _window_calendar(web, fake))
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -2465,19 +2463,7 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
     )
     fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
 
-    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
-        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
-        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
-        rows = []
-        for ep in fake._episodes:
-            if include_unmonitored is False and not ep.get("monitored", True):
-                continue
-            air = ep.get("airDateUtc")
-            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
-                rows.append(fake._attach_subresources(ep, include_subresources))
-        return rows
-
-    fake.on_call("calendar", _window_calendar)
+    fake.on_call("calendar", _window_calendar(web, fake))
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -2685,19 +2671,7 @@ async def test_release_gap_plan_overlays_fresher_calendar_snapshot_without_upstr
     )
     fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
 
-    def _window_calendar(_target, start_s, end_s, *, include_unmonitored=None, include_subresources="series", **_kw):
-        start_dt = web.sonarr_sync.parse_time(start_s).astimezone(timezone.utc)
-        end_dt = web.sonarr_sync.parse_time(end_s).astimezone(timezone.utc)
-        rows = []
-        for ep in fake._episodes:
-            if include_unmonitored is False and not ep.get("monitored", True):
-                continue
-            air = ep.get("airDateUtc")
-            if air and start_dt <= web.sonarr_sync.parse_time(air).astimezone(timezone.utc) < end_dt:
-                rows.append(fake._attach_subresources(ep, include_subresources))
-        return rows
-
-    fake.on_call("calendar", _window_calendar)
+    fake.on_call("calendar", _window_calendar(web, fake))
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
