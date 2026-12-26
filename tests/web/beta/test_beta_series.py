@@ -382,7 +382,7 @@ def test_announcements_survive_leaving_series_actions(downstream, tmp_path, page
     if dismiss == "Escape":
         page.keyboard.press("Escape")
         expect(dialog).to_be_hidden()
-        expect(page.get_by_role("status")).to_have_text("Season 1 · 4 episodes")
+        expect(page.get_by_role("status").and_(page.locator("#live"))).to_have_text("Season 1 · 4 episodes")
     page.goto(f"{server.url}/#/series")
     page.get_by_role("searchbox", name="Filter TV Shows").fill("nothing like it")
     expect(page.get_by_role("status")).to_have_text("No Results for “nothing like it”")
