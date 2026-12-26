@@ -116,6 +116,31 @@ describe('DevicesScreen query and mutation integration', () => {
     expect(cachedVars).not.toContain('added_wv.wvd');
   });
 
+  it('posts only the service and no_cdm flag when No CDM replaces a device route', async () => {
+    const cdm = makeCdm();
+    const posts: unknown[] = [];
+    runtime = createAppRuntime({
+      fetchImpl: (input, init) => {
+        const url = urlOf(input);
+        if (url === '/api/cdm') return Promise.resolve(json(cdm));
+        if (url === '/api/cdm/routes') return Promise.resolve(json({ routes: cdm.routes }));
+        if (url === '/api/cdm/route' && init?.method === 'POST') {
+          posts.push(JSON.parse(typeof init.body === 'string' ? init.body : '{}'));
+          cdm.routes.ATVP = { no_cdm: true };
+          return Promise.resolve(json({ routes: cdm.routes }));
+        }
+        return Promise.resolve(json(STATE));
+      },
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.session.enterApp();
+    mount(runtime, <DevicesScreen />); await flush();
+
+    act(() => { container.querySelector<HTMLInputElement>('input[data-r-nocdm="ATVP"]')?.click(); });
+    await flush();
+    expect(posts).toEqual([{ service: 'ATVP', no_cdm: true }]);
+  });
+
   it('preserves sequential Test All and recovers from /api/cdm failure on Retry', async () => {
     let cdmState = makeCdm();
     let failInitial = true;

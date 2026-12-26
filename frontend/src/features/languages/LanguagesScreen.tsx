@@ -166,6 +166,8 @@ export function LanguagesScreen() {
   const mountedRef = useRef(true);
   const isMounted = useCallback(() => mountedRef.current, []);
   const loadsRef = useRef(0);
+  const goingSeqRef = useRef(0);
+  const queuedDuringLoadRef = useRef(new Set<number>());
   const focusSeqRef = useRef(0);
   const dataRef = useRef<LanguagesPayload | null>(
     runtime.queryClient.getQueryData<LanguagesPayload>(languagesQueryKeys.list) ?? null,
@@ -245,7 +247,7 @@ export function LanguagesScreen() {
       const trigger = pendingTriggerRef.current;
       pendingTriggerRef.current = {};
       const at = trigger.at ?? '';
-      const before = takenRef.current;
+      queuedDuringLoadRef.current.clear();
       const wasRunning = Boolean(trigger.forceWasRunning) || Boolean(dataRef.current?.scan.running);
       const stopHadFocus =
         document.activeElement instanceof HTMLElement &&
@@ -253,11 +255,13 @@ export function LanguagesScreen() {
       try {
         const got = await runtime.http.request<LanguagesPayload>('/api/languages', { signal });
         const finished = wasRunning && !got.scan.running;
+        const seq = goingSeqRef.current;
         const going = finished && mine === loadsRef.current ? await readGoing() : null;
         if (!mountedRef.current || mine !== loadsRef.current) return dataRef.current ?? got;
-        if (going) {
-          // What a new check still lists is offered, unless it is going on now or was queued while this loaded.
-          take(new Set([...going, ...[...takenRef.current].filter((id) => !before.has(id))]));
+        if (going && seq === goingSeqRef.current) {
+          goingSeqRef.current += 1;
+          take(new Set([...going, ...queuedDuringLoadRef.current]));
+          setInitialGoingSettled(true);
         }
         setPollError('');
         dataRef.current = got;
@@ -304,7 +308,6 @@ export function LanguagesScreen() {
     }
   }, [focusSelector, languagesQuery.dataUpdatedAt, languagesQuery.errorUpdatedAt]);
 
-  const goingSeqRef = useRef(0);
   const runInitialGoing = useCallback(() => {
     const seq = ++goingSeqRef.current;
     void readGoing().then((going) => {
@@ -563,6 +566,7 @@ export function LanguagesScreen() {
       } finally {
         if (mountedRef.current) {
           if (queued.size > 0) {
+            for (const id of queued) queuedDuringLoadRef.current.add(id);
             take(new Set([...takenRef.current, ...queued]));
           }
           end();

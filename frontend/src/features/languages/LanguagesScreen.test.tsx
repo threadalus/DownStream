@@ -18,7 +18,11 @@ const STATE = {
 };
 const UI_CONFIG = { config: { versions: { settings: 'v1' }, settings: { audio_accept: 'en', audio_prefer: 'fr' }, series: {} }, backups: { saved: [] }, dl_options: [], services: [], service_names: {} };
 const makeInbox = (withQuestion = true): InboxPayload => ({
-  items: withQuestion ? [{ id: 'audio:1004', action: { kind: 'confirm-audio', done: false, episode: 1004, service: 'ATVP', label: 'Harbor Lights S01E04', text: 'The French audio is on Apple TV+' } }] : [],
+  items: withQuestion ? [
+    { id: 'audio:1004', action: { kind: 'confirm-audio', done: false, episode: 1004, service: 'ATVP', label: 'Harbor Lights S01E04', text: 'The French audio is on Apple TV+' } },
+    { id: 'audio:1005', action: { kind: 'confirm-audio', done: false, episode: 1005, service: 'ATVP', label: 'Harbor Lights S01E05', text: 'The German audio is on Apple TV+' } },
+    { id: 'note:1', text: 'Download finished' },
+  ] : [],
 });
 const ACCEPTED = { tvdbId: 900001, series: 'Harbor Lights', episodeId: 1001, episodeFileId: 5001, season: 1, number: 1, sxxeyy: 'S01E01', file: 'Harbor Lights - S01E01.mkv', audio: ['ja'], forced: [], lacks: 'accepted' as const, want: 'en, fr', waiting: false };
 const PREFERRED = { tvdbId: 900001, series: 'Harbor Lights', episodeId: 1002, episodeFileId: 5002, season: 1, number: 2, sxxeyy: 'S01E02', file: 'Harbor Lights - S01E02.mkv', audio: ['en'], forced: [], lacks: 'preferred' as const, want: 'fr', waiting: false };
@@ -85,9 +89,11 @@ describe('LanguagesScreen query and mutation integration', () => {
     ].every((n) => (n ?? 0) > 0)).toBe(true);
     expect(container.textContent).toContain('The French audio is on Apple TV+');
 
-    act(() => { container.querySelector<HTMLButtonElement>('button[data-aq="add"]')?.click(); });
+    act(() => { container.querySelector<HTMLButtonElement>('[data-audio="1004"] button[data-aq="add"]')?.click(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 260)); });
-    expect([posts.includes('/api/audio-upgrade/1004'), runtime.queryClient.getQueryData<InboxPayload>(queryKeys.inbox)?.items.length]).toEqual([true, 0]);
+    expect(posts).toContain('/api/audio-upgrade/1004');
+    const inbox = runtime.queryClient.getQueryData<InboxPayload>(queryKeys.inbox);
+    expect(inbox?.items.map((item) => item.id)).toEqual(['audio:1005', 'note:1']);
 
     act(() => { container.querySelector<HTMLInputElement>('input[data-pick="1001"]')?.click(); container.querySelector<HTMLButtonElement>('button[data-go="accepted"]')?.click(); }); await flush();
     act(() => { Array.from(document.querySelectorAll<HTMLButtonElement>('dialog button')).find((b) => b.textContent === 'Replace')?.click(); }); await flush();
@@ -178,6 +184,36 @@ describe('LanguagesScreen query and mutation integration', () => {
     act(() => { container.querySelector<HTMLInputElement>('input[data-pick="1002"]')?.click(); });
     act(() => { container.querySelector<HTMLButtonElement>('button[data-go="preferred"]')?.click(); }); await flush();
     expect(langCalls).toBe(2);
+  });
+
+  it.each(['opening', 'completion'])('offers only episodes outside the latest queue when the %s read finishes last', async (last) => {
+    const reads: Array<(response: Response) => void> = [];
+    runtime = createAppRuntime({
+      fetchImpl: (input) => {
+        const url = urlOf(input);
+        if (url === '/api/languages') return Promise.resolve(json(makeLangs()));
+        if (url === '/api/runs?live=1') return new Promise<Response>((resolve) => { reads.push(resolve); });
+        if (url === '/api/inbox') return Promise.resolve(json(makeInbox(false)));
+        if (url === '/api/ui/config') return Promise.resolve(json(UI_CONFIG));
+        return Promise.resolve(json(STATE));
+      },
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.queryClient.setQueryData(languagesQueryKeys.list, makeLangs({ scan: { running: true, done: 1, total: 2 } }));
+    runtime.session.enterApp();
+    mount(runtime, <LanguagesScreen />); await flush();
+    expect(reads).toHaveLength(2);
+
+    const opening = () => reads[0]?.(json([{ id: 'old', episodeId: 1002 }]));
+    const completion = () => reads[1]?.(json([{ id: 'new', episodeId: 1001 }]));
+    const order = last === 'opening' ? [completion, opening] : [opening, completion];
+    for (const respond of order) {
+      respond();
+      await flush();
+    }
+
+    expect(container.querySelector('input[data-pick="1001"]')).toBeNull();
+    expect(container.querySelector('input[data-pick="1002"]')).not.toBeNull();
   });
 
   it('re-runs /api/runs?live=1 on Try Again after an initial outage so active downloads stay excluded', async () => {
