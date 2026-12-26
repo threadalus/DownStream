@@ -1,3 +1,5 @@
+import importlib.machinery
+import importlib.util
 import os
 import re
 import shutil
@@ -10,6 +12,18 @@ from tools.ci.constants import CI_PYTHON
 
 HOOK = Path(__file__).resolve().parents[2] / "tools/ci/pre-push"
 ROOT = HOOK.parents[2]
+
+
+def load_hook():
+    loader = importlib.machinery.SourceFileLoader("downstream_pre_push", str(HOOK))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+hook = load_hook()
 
 
 def prepare_repo(tmp_path, check_script=""):
@@ -44,7 +58,23 @@ with Path('../runs').open('a') as log:
     git("commit", "-m", "Install check stub")
     (work / ".git/hooks").mkdir()
     shutil.copy(HOOK, work / ".git/hooks/pre-push")
+    git.work = work
+    git.env = env
     return git
+
+
+def run_hook(git):
+    oid = git("rev-parse", "HEAD").stdout.strip()
+    payload = f"refs/heads/main {oid} refs/heads/main {'0' * len(oid)}\n"
+    return subprocess.run(
+        [str(git.work / ".git/hooks/pre-push"), "origin", str(git.work.parent / "remote.git")],
+        cwd=git.work,
+        env=git.env,
+        input=payload,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 def test_checks_once_per_push_including_annotated_tags_and_skips_deletions(tmp_path):
@@ -203,6 +233,96 @@ assert os.environ.get("NVM_DIR") == "/test/nvm"
     )
     git("--git-dir", str(tmp_path / "work/.git"), "--work-tree", str(tmp_path / "work"), "push", "origin", "main")
     assert (tmp_path / "runs").read_text() == "checked\n"
+
+
+def test_tool_bins_include_existing_user_and_homebrew_directories(tmp_path):
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    present = {str(local_bin), hook.HOMEBREW_BIN}
+    assert hook.tool_bin_directories(str(tmp_path), platform="linux", is_dir=present.__contains__) == [str(local_bin)]
+    assert hook.tool_bin_directories(str(tmp_path), platform="darwin", is_dir=present.__contains__) == [
+        str(local_bin),
+        hook.HOMEBREW_BIN,
+    ]
+    assert hook.tool_bin_directories(str(tmp_path), platform="darwin", is_dir=lambda path: path == str(local_bin)) == [
+        str(local_bin)
+    ]
+    assert hook.tool_bin_directories(None, platform="linux", is_dir=lambda _path: True) == []
+    assert hook.tool_bin_directories("", platform="darwin", is_dir=lambda _path: False) == []
+
+
+def test_path_with_tool_bins_prepends_missing_directories_without_duplication():
+    local_bin = "/home/example/.local/bin"
+    homebrew = hook.HOMEBREW_BIN
+    assert hook.path_with_tool_bins("/usr/bin:/bin", [local_bin]) == f"{local_bin}:/usr/bin:/bin"
+    assert hook.path_with_tool_bins(f"{local_bin}:/usr/bin:/bin", [local_bin]) == f"{local_bin}:/usr/bin:/bin"
+    assert hook.path_with_tool_bins(f"/usr/bin:{local_bin}:/bin", [local_bin]) == f"/usr/bin:{local_bin}:/bin"
+    assert hook.path_with_tool_bins("/usr/bin:/bin", [local_bin, homebrew]) == f"{local_bin}:{homebrew}:/usr/bin:/bin"
+    assert hook.path_with_tool_bins("", [local_bin]) == local_bin
+    assert hook.path_with_tool_bins("/usr/bin:/bin", []) == "/usr/bin:/bin"
+
+
+def test_hook_makes_user_bin_available_when_path_is_stripped(tmp_path, monkeypatch):
+    local_bin = tmp_path / "home" / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    git = prepare_repo(
+        tmp_path,
+        f"""import os
+from pathlib import Path
+Path('../path').write_text(os.environ['PATH'])
+assert {str(local_bin)!r} in os.environ['PATH'].split(os.pathsep)
+""",
+    )
+    result = run_hook(git)
+    assert result.returncode == 0, result.stderr
+    path = (tmp_path / "path").read_text().split(os.pathsep)
+    assert path[0] == str(local_bin)
+    assert path[-2:] == ["/usr/bin", "/bin"]
+    assert path.count(str(local_bin)) == 1
+
+
+def test_hook_keeps_an_existing_user_bin_without_duplication(tmp_path, monkeypatch):
+    local_bin = tmp_path / "home" / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    original = f"/usr/bin:{local_bin}:/bin"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", original)
+    git = prepare_repo(
+        tmp_path,
+        """import os
+from pathlib import Path
+Path('../path').write_text(os.environ['PATH'])
+""",
+    )
+    result = run_hook(git)
+    assert result.returncode == 0, result.stderr
+    entries = (tmp_path / "path").read_text().split(os.pathsep)
+    assert entries.count(str(local_bin)) == 1
+    remaining = iter(entries)
+    assert all(item in remaining for item in original.split(":"))
+
+
+def test_hook_handles_missing_home_without_failing(tmp_path, monkeypatch):
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    git = prepare_repo(
+        tmp_path,
+        """import os
+from pathlib import Path
+Path('../path').write_text(os.environ['PATH'])
+assert 'HOME' not in os.environ
+""",
+    )
+    result = run_hook(git)
+    assert result.returncode == 0, result.stderr
+    path = (tmp_path / "path").read_text().split(os.pathsep)
+    assert path[-2:] == ["/usr/bin", "/bin"]
+    extras = path[:-2]
+    if extras:
+        assert extras == [hook.HOMEBREW_BIN]
+        assert os.path.isdir(hook.HOMEBREW_BIN)
 
 
 def test_rejects_clean_checkout_if_head_moved_during_checks(tmp_path):
