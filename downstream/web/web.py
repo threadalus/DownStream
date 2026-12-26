@@ -12828,16 +12828,9 @@ async def probe_qualities(request):
                     )
                 raise
             patch = _build_patch()
-            if patch:
-                for k, v in patch.items():
-                    if v is None:
-                        merged.pop(k, None)
-                    else:
-                        merged[k] = v
-                whole = full_refresh or not prev_checked
-                if whole:
-                    qualities_checked = datetime.now(timezone.utc).isoformat()
-                if persistable and tvdb:
+            whole = full_refresh or not prev_checked
+            if persistable and tvdb:
+                if patch:
                     keep_service_list(
                         tvdb,
                         show,
@@ -12847,10 +12840,17 @@ async def probe_qualities(request):
                         advance_checked=whole,
                         qualities_stamps=stamps,
                     )
-            if persistable and tvdb:
-                if latest_hit := current_service_list(tvdb, _read_service_list_entry(tvdb, coord), show):
-                    merged = dict(latest_hit.get("qualities") or {})
-                    qualities_checked = latest_hit.get("qualities_checked") or qualities_checked
+                latest_hit = current_service_list(tvdb, _read_service_list_entry(tvdb, coord), show) or {}
+                merged = dict(latest_hit.get("qualities") or {})
+                qualities_checked = latest_hit.get("qualities_checked")
+            elif patch:
+                for k, v in patch.items():
+                    if v is None:
+                        merged.pop(k, None)
+                    else:
+                        merged[k] = v
+                if whole:
+                    qualities_checked = datetime.now(timezone.utc).isoformat()
         return {
             "qualities": merged,
             "qualities_checked": qualities_checked,

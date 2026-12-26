@@ -779,6 +779,20 @@ def profiled_series(install, monkeypatch):
     return app
 
 
+def test_refresh_returns_only_winners_still_valid_after_a_default_change(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.sync_lists()
+    app.after_answer = lambda: app.save(lambda cfg: cfg["settings"].update(quality_ladder="1080p Balanced"))
+    response = app.ask_page(refresh=True)
+    assert sorted(app.asked) == ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert response["qualities"] == {}
+    assert response["qualities_checked"] is None
+    assert not (app.get() or {}).get("qualities")
+    assert not app.row().get("qualities")
+    assert app.ask_page(refresh=True)["qualities"]["1"]["service"] == "NF"
+
+
 @pytest.mark.parametrize(("shared", "own"), [("", "4K HDR"), ("Maximum Quality", "HD only")])
 def test_a_season_page_inherits_its_own_services_ladder(profiled_series, shared, own):
     app = profiled_series
