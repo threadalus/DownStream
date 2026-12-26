@@ -6,6 +6,7 @@ import json
 import re
 import time
 from collections.abc import Generator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from http.cookiejar import CookieJar
 from typing import Any
@@ -129,26 +130,33 @@ class NINE(Service):
         self._access_token = access_token
         return True
 
-    def _refresh_saved_session(self, state: JsonObject) -> PairedResult[str] | None:
-        pairing_session = clone_session(self.session)
+    @contextmanager
+    def _device_pairing(self) -> Generator[DevicePairing, None, None]:
+        with closing(clone_session(self.session)) as session:
+            yield DevicePairing(
+                session,
+                login_url=self._text(self.config.get("login_url"), "login URL"),
+                client_id=self._text(self.config.get("client_id"), "client ID"),
+                approval_url=self._text(self.config.get("approval_url"), "approval URL"),
+            )
+
+    def _refresh(self, pairing: DevicePairing, state: JsonObject) -> PairedSession | None:
         try:
-            pairing = self._device_pairing(pairing_session)
-            try:
-                paired_session = pairing.refresh(self._text(state.get("refresh_token"), "saved refresh token"))
-            except RefreshDeniedError:
-                return None
-        finally:
-            pairing_session.close()
-        return PairedResult(session=paired_session.access_token, state=self._paired_state(paired_session))
+            return pairing.refresh(self._text(state.get("refresh_token"), "saved refresh token"))
+        except RefreshDeniedError:
+            return None
+
+    def _refresh_saved_session(self, state: JsonObject) -> PairedResult[str] | None:
+        with self._device_pairing() as pairing:
+            paired = self._refresh(pairing, state)
+        if paired is None:
+            return None
+        return PairedResult(session=paired.access_token, state=self._paired_state(paired))
 
     def _pair_session(self, _prior: JsonObject | None) -> PairedResult[str]:
-        pairing_session = clone_session(self.session)
-        try:
-            pairing = self._device_pairing(pairing_session)
-            paired_session = self._pair_interactively(pairing)
-        finally:
-            pairing_session.close()
-        return PairedResult(session=paired_session.access_token, state=self._paired_state(paired_session))
+        with self._device_pairing() as pairing:
+            paired = self._pair_interactively(pairing)
+        return PairedResult(session=paired.access_token, state=self._paired_state(paired))
 
     @staticmethod
     def _paired_state(paired_session: PairedSession) -> JsonObject:
@@ -159,23 +167,18 @@ class NINE(Service):
         }
 
     def _renew_session(self, state: JsonObject | None) -> None:
-        pairing_session = clone_session(self.session)
-        try:
-            pairing = self._device_pairing(pairing_session)
+        with self._device_pairing() as pairing:
+            paired = None
             if state is not None:
-                try:
-                    self._auth_lifecycle.renewing("pairing")
-                    paired_session = pairing.refresh(self._text(state.get("refresh_token"), "saved refresh token"))
-                except RefreshDeniedError:
+                self._auth_lifecycle.renewing("pairing")
+                paired = self._refresh(pairing, state)
+                if paired is None:
                     self._auth_lifecycle.session_rejected("pairing")
                     self._auth_lifecycle.repairing("pairing")
-                    paired_session = self._pair_interactively(pairing)
-            else:
-                paired_session = self._pair_interactively(pairing)
-        finally:
-            pairing_session.close()
-        self._install_paired_session(paired_session)
-        self._sessions.write(self._paired_state(paired_session))
+            if paired is None:
+                paired = self._pair_interactively(pairing)
+        self._install_session(paired.access_token)
+        self._sessions.write(self._paired_state(paired))
 
     def _pair_interactively(self, pairing: DevicePairing) -> PairedSession:
         def start() -> PairingPrompt[PairedSession]:
@@ -196,25 +199,9 @@ class NINE(Service):
             start=start,
         )
 
-    def _device_pairing(self, pairing_session: requests.Session) -> DevicePairing:
-        return DevicePairing(
-            pairing_session,
-            login_url=self._text(self.config.get("login_url"), "login URL"),
-            client_id=self._text(self.config.get("client_id"), "client ID"),
-            approval_url=self._text(self.config.get("approval_url"), "approval URL"),
-        )
-
     def _install_saved_session(self, state: JsonObject) -> bool:
-        expires_at = state.get("expires_at")
-        if not isinstance(expires_at, int) or isinstance(expires_at, bool):
-            raise ValueError("9Now session expiry is missing or invalid")
-        if expires_at <= time.time() + ACCESS_TOKEN_GUARD:
-            return False
-        self._access_token = self._text(state.get("access_token"), "saved access token")
-        return True
-
-    def _install_paired_session(self, paired_session: PairedSession) -> None:
-        self._access_token = paired_session.access_token
+        saved = self._inspect_saved_session(state)
+        return saved.session is not None and self._install_session(saved.session)
 
     def _provider_get(self, url: str, **kwargs: object) -> requests.Response:
         access_token = getattr(self, "_access_token", None)

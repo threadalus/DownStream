@@ -162,7 +162,7 @@ def install_pairing(tag: str, service: Any, pairing: SimpleNamespace, monkeypatc
         monkeypatch.setitem(service._auth.pair_interactively.__globals__, "DevicePairing", lambda *_: pairing)
         monkeypatch.setattr(service, "_load_endpoints", lambda: None)
         monkeypatch.setattr(service, "_endpoint", lambda *_: "https://example.invalid")
-    elif tag in {"AUBC", "BINGE", "NINE", "PMTP"}:
+    elif tag in {"AUBC", "BINGE", "PMTP"}:
         monkeypatch.setattr(service, "_device_pairing", lambda *_: pairing)
     elif tag == "SEVEN":
         monkeypatch.setattr("downstream.services.SEVEN.DevicePairing.start", lambda *_: pairing)
