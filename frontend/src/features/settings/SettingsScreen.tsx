@@ -807,7 +807,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       void loadData();
       return;
     }
-    if (!initialBoot.checkingDraft) store.setWarmCache(fresh);
+    if (!initialBoot.checkingDraft || completed) store.setWarmCache(fresh);
     const isClean = !touchedRef.current && !formRef.current?.contains(document.activeElement);
     if (!warm || (isClean && inFlightSaveRef.current === null && !store.getPending() && JSON.stringify(warm) !== JSON.stringify(fresh))) {
       present(fresh, hubDraftRef.current, completed);
