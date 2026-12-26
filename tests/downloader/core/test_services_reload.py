@@ -1287,3 +1287,51 @@ def test_unrelated_discovery_keeps_preferred_service_recovery(tmp_path, monkeypa
     assert services.MODULES["FOO"].VERSION == 2
     assert services.MODULES["OTHER"] is other
     assert services.refresh_and_reload({"FOO"})[1]["deferred"] == []
+
+
+@pytest.mark.parametrize("via", ["discovery", "refresh", "reload", "replaced"])
+def test_recovery_rechecks_only_deferred_accounts(service_dir, tmp_path, monkeypatch, caplog, via):
+    from downstream.downloader.core import service_repo
+    from downstream.downloader.core.api.auth_policy import server_account_spec, validate_server_accounts
+
+    root = tmp_path / "unreadable"
+    (root / "BACK").mkdir(parents=True)
+    alias = "'RETURNED'.lower()" if via != "discovery" else "'returned'"
+    (root / "BACK" / "__init__.py").write_text(
+        "from pathlib import Path\n"
+        "with Path(__file__).with_name('imports').open('a') as f: f.write('loaded\\n')\n"
+        f"class BACK: ALIASES = ({alias},)\n"
+    )
+    monkeypatch.setattr(config.directories, "services", [service_dir, root])
+    monkeypatch.setattr(config, "serve", {"server_accounts": {"FOO": True, "returned": True, "BACC": True}})
+    monkeypatch.setattr(config, "credentials", {"BACC": "private-login:secret-value"})
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
+    with monkeypatch.context() as startup:
+        startup.setattr(services, "_STARTUP_DISCOVERY", True)
+        deny_stat(startup, root)
+        services.discover_services()
+        accounts = validate_server_accounts()
+        assert accounts == {"FOO": True, "returned": True, "BACC": True}
+        services.discover_services()
+        assert "BACC" not in caplog.text
+    if via == "replaced":
+        config.serve = {"server_accounts": {"FOO": True}}
+        services.discover_services()
+        assert "BACC" not in caplog.text and accounts["BACC"] is True
+        return
+    if via == "refresh":
+        services.refresh_and_reload()
+    elif via == "reload":
+        assert services.reload_services(["BACK"]) == []
+    else:
+        services.discover_services()
+    assert "serve.server_accounts.BACC" in caplog.text and "no service" in caplog.text
+    assert "private-login" not in caplog.text and "secret-value" not in caplog.text
+    assert accounts == {"FOO": True, "returned": True}
+    assert server_account_spec("BACC") is None
+    assert server_account_spec("BACK") is True
+    assert (root / "BACK" / "imports").read_text() == "loaded\n"
+    caplog.clear()
+    assert services.reload_services(["BACK"]) == []
+    assert server_account_spec("BACK") is True and server_account_spec("FOO") is True
+    assert "BACC" not in caplog.text

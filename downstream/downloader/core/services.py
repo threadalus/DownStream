@@ -32,6 +32,7 @@ from downstream.downloader.core.service_repo import (
     clear_folder_error,
     clone_stat,
     configured_address,
+    has_pending_folder_errors,
     head,
     is_repo_spec,
     log_folder_error,
@@ -56,6 +57,7 @@ log = logging.getLogger("services")
 DIRTY_REPOS: list[str] = []
 SHADOWED: list[str] = []
 FOLDER_ERROR_RETRIES: set[tuple[str, str | None]] = set()
+DEFERRED_ACCOUNTS: tuple[dict[str, Any], set[str]] | None = None
 _STARTUP_DISCOVERY = False
 
 
@@ -698,10 +700,39 @@ class CandidateServiceMetadata:
         return value
 
 
+def has_account_service(canonical_tag: str, candidate: CandidateServiceMetadata | None = None) -> bool:
+    if candidate is not None:
+        return canonical_tag in candidate.get_tags()
+    broken = failed_tags(LOAD_ERRORS) - set(MODULES)
+    declared = CandidateServiceMetadata(path for path in SERVICES if path.parent.stem in broken)
+    return declared.get_tag(canonical_tag) in Services.get_tags()
+
+
+def _recheck_deferred_accounts(paths: list[Path]) -> None:
+    global DEFERRED_ACCOUNTS
+    if DEFERRED_ACCOUNTS is None:
+        return
+    accounts, deferred = DEFERRED_ACCOUNTS
+    DEFERRED_ACCOUNTS = None
+    if accounts is not (config.serve or {}).get("server_accounts"):
+        return
+    known = set(Services.get_tags())
+    SERVICES.extend(path for path in paths if path.parent.stem not in known)
+    for tag in deferred:
+        if accounts.get(tag) is True and not has_account_service(Services.get_tag(str(tag))):
+            del accounts[tag]
+            log.error(
+                "DownStream disabled serve.server_accounts.%s because no service has this tag or alias. "
+                "Check the service folder name and reload the configuration.",
+                no_credentials(tag),
+            )
+
+
 def discover_services(
     *,
     unavailable: dict[str, str] | None = None,
     operation: ServiceRefreshState | None = None,
+    recheck_accounts: bool = True,
 ) -> tuple[list[Path], list[str]]:
     """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
 
@@ -736,6 +767,8 @@ def discover_services(
         folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) and is_repo_spec(entry) else Path(entry)
         if folder not in failed_folders:
             clear_folder_error(entry)
+    if recheck_accounts and not failed_folders:
+        _recheck_deferred_accounts(paths)
     if unavailable is not None:
         for path in paths:
             if message := failed_folders.get(path.parent.parent):
@@ -978,7 +1011,7 @@ def reload_services(
         import downstream.services as services_pkg
 
         unavailable: dict[str, str] = {}
-        paths, shadowed = discover_services(unavailable=unavailable, operation=operation)
+        paths, shadowed = discover_services(unavailable=unavailable, operation=operation, recheck_accounts=False)
         skipped = wanted & unavailable.keys()
         if operation is not None:
             operation.skipped_tags.update(skipped)
@@ -1036,6 +1069,8 @@ def reload_services(
         # Only the tags that imported: a failed re-import keeps the old module running, so
         # stamping it with the new HEAD would name code that is not running.
         record_loaded_commits(imported)
+        if DEFERRED_ACCOUNTS is not None and not has_pending_folder_errors(config.directories.services):
+            _recheck_deferred_accounts(paths)
         if operation is None:
             return [f"{tag}: {unavailable[tag]}" for tag in sorted(skipped)] + errors
         return errors
@@ -1113,6 +1148,9 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
                 **({"folder_error_tags": skipped} if skipped else {}),
             }
         )
+    if DEFERRED_ACCOUNTS is not None and not operation.folder_errors:
+        with RELOAD_LOCK:
+            discover_services(operation=operation)
     for spec, result in zip(specs, repos, strict=True):
         message = operation.folder_errors.get(spec)
         result["folder_errors"] = [message] if message else []

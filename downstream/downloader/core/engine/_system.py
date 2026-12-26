@@ -129,7 +129,7 @@ class EmbeddedSystem:
                 "allow_job_credentials": bool(serve_cfg.get("allow_job_credentials", False)),
                 "server_accounts": {
                     tag: auth_policy.server_account_regions(tag)
-                    for tag in (serve_cfg.get("server_accounts") or {})
+                    for tag in tuple(serve_cfg.get("server_accounts") or {})
                     if eff_policy.allows("server_accounts", tag)
                 }
                 or None,
