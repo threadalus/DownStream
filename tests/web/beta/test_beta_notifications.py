@@ -69,6 +69,31 @@ def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_pa
     expect(bell).to_contain_text("No notifications")
 
 
+def test_a_failed_first_read_shows_on_updates_but_not_activity(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    expect(bell_button(page)).to_have_accessible_name("Notifications, 1 unread")
+    with closing(sqlite3.connect(server.data / "state.db")) as db:
+        db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+        bell_button(page).click()
+        bell = page.get_by_role("dialog")
+        expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
+        expect(bell).not_to_contain_text("Loading notifications")
+        expect(bell).not_to_contain_text("No notifications")
+        bell.get_by_role("button", name="Sync and app updates").click()
+        expect(bell.get_by_role("button", name="Back", exact=True)).to_be_visible()
+        expect(bell.get_by_role("button", name="Retry")).to_have_count(0)
+        expect(bell.get_by_role("alert")).to_have_count(0)
+        bell.get_by_role("button", name="Back", exact=True).click()
+        db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+    bell.get_by_role("button", name="Retry").click()
+    bell.get_by_role("button", name=re.compile("^Updates")).click()
+    expect(bell).to_contain_text("Harbor Lights")
+    expect(bell.get_by_role("alert")).to_have_count(0)
+
+
 def test_bell_announcements_continue_after_closing(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
     server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
