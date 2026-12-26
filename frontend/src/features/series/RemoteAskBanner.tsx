@@ -8,19 +8,12 @@ import { useRemoteLoginInputMutation } from './queries';
 import { asAppState } from './seriesHelpers';
 import type { SeriesItem } from './types';
 
-interface RemoteAskAction {
-  id?: string;
-  kind?: string;
-  login?: string;
-  service?: string;
-  remote?: string;
-  text?: string;
-  done?: boolean;
-}
-
 interface RemoteAskItem {
   id: string;
-  action: RemoteAskAction;
+  login: string;
+  text: string;
+  service: string;
+  remote: string;
 }
 
 export interface RemoteAskBannerProps {
@@ -56,14 +49,16 @@ function RemoteAskBannerActive({
     for (const raw of box.items) {
       const action = raw['action'];
       const id = typeof raw['id'] === 'string' ? raw['id'] : '';
-      if (id && isRecord(action) && action['kind'] === 'input' && !action['done']
-        && typeof action['id'] === 'string' && action['id'].startsWith('rl-')) {
-        open.push({ id, action });
-      }
+      if (!id || !isRecord(action) || action['kind'] !== 'input' || action['done']
+        || typeof action['id'] !== 'string' || !action['id'].startsWith('rl-')) continue;
+      const { login, text, service = '', remote = '' } = action;
+      if (typeof login !== 'string' || !login || typeof text !== 'string' || !text
+        || typeof service !== 'string' || typeof remote !== 'string') continue;
+      open.push({ id, login, text, service, remote });
     }
     return (
-      open.find((i) => i.action.service && allowed.includes(i.action.service)) ??
-      open.find((i) => !i.action.service || !knownServices.includes(i.action.service)) ??
+      open.find((i) => i.service && allowed.includes(i.service)) ??
+      open.find((i) => !i.service || !knownServices.includes(i.service)) ??
       null
     );
   }, [inboxQuery.data, servicesKey, state?.services]);
@@ -82,7 +77,7 @@ function RemoteAskBannerActive({
   useEffect(() => {
     if (shown && shown.id !== lastAnnouncedIdRef.current) {
       lastAnnouncedIdRef.current = shown.id;
-      if (shown.action.text) say(shown.action.text);
+      say(shown.text);
     }
   }, [shown]);
 
@@ -90,9 +85,7 @@ function RemoteAskBannerActive({
     return null;
   }
 
-  const action = shown.action;
-  const loginId = action.login ?? '';
-  const questionText = action.text ?? '';
+  const { login: loginId, text: questionText, service, remote } = shown;
   const headingId = `rq-${loginId}`;
   const isWaiting = sentId === shown.id;
   const sending = submitMutation.isPending;
@@ -101,7 +94,7 @@ function RemoteAskBannerActive({
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitMutation.isPending || !loginId) return;
+    if (submitMutation.isPending) return;
     submitMutation.mutate(
       { itemId: shown.id, loginId, response: answerText.trim() },
       {
@@ -130,8 +123,8 @@ function RemoteAskBannerActive({
             Needs Your Answer
           </div>
           <div className="ttl">
-            <b>{action.service ? svc(action.service) : ''}</b>
-            {action.remote ? ` · Remote server ${action.remote}` : ''}
+            <b>{service ? svc(service) : ''}</b>
+            {remote ? ` · Remote server ${remote}` : ''}
           </div>
           <h2
             className={Array.from(questionText).length > 90 ? 'q long' : 'q'}

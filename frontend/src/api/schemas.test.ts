@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   PayloadValidationError,
+  isSeriesSummary,
+  isSeriesWithId,
   parseBusyPayload,
   parseConfigSnapshot,
   parseCountsPayload,
@@ -339,6 +341,15 @@ describe('API boundary schemas', () => {
   });
 
   describe('shared query payload parsers', () => {
+    it('requires a valid series summary and a local ID only where needed', () => {
+      const summary = { tvdbId: 1, title: 'Severance' };
+      expect(isSeriesSummary({ ...summary, fanart: 42 })).toBe(false);
+      expect(isSeriesSummary({ tvdbId: 1 })).toBe(false);
+      expect(isSeriesSummary(summary)).toBe(true);
+      expect(isSeriesWithId(summary)).toBe(false);
+      expect(isSeriesWithId({ ...summary, id: 12 })).toBe(true);
+    });
+
     it('validates valid shared payloads and rejects malformed responses', () => {
       const state = parseStatePayload(JSON.parse('{"config":{"versions":{"settings":"v1"}},"series":[{"tvdbId":1}],"authentication":{"__proto__":{"signed_in":true}},"service_names":{"ATVP":"Apple TV+"},"health":{"sonarr":{"ok":true}},"services":["ATVP"],"downloader_error":null}'));
       expect(state.service_names?.['ATVP']).toBe('Apple TV+');
@@ -358,6 +369,7 @@ describe('API boundary schemas', () => {
       expect(parseServiceChecksPayload({ running: false, services: { ATVP: { ok: true } }, last_run: null }).running).toBe(false);
       const skipped = { running: false, services: { DEMO: { ok: null, failed: [], stages: {} } } };
       expect(parseServiceChecksPayload(skipped)).toEqual(skipped);
+      expect(() => parseServiceChecksPayload({ running: false, services: { DEMO: { stages: { login: { message: 42 } } } } })).toThrow(PayloadValidationError);
       expect(() => parseServiceChecksPayload({ running: false, services: { DEMO: { failed: 'no' } } })).toThrow(PayloadValidationError);
       for (const run of [
         () => parseStatePayload(null), () => parseStatePayload({ config: { versions: { settings: 1 } } }), () => parseStatePayload({ series: 'bad' }), () => parseStatePayload({ authentication: { ATVP: 'bad' } }),
