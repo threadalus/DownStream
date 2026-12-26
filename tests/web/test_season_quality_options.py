@@ -779,6 +779,98 @@ def profiled_series(install, monkeypatch):
     return app
 
 
+@pytest.mark.parametrize("scope", ["default", "season"])
+def test_a_profile_change_rechecks_seasons_without_a_winner(profiled_series, scope):
+    app = profiled_series
+    app.heights["NF"] = 2160
+    app.save(lambda cfg: cfg.update(config_for("1080p Balanced")))
+    both = ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert app.hourly_pass() == both
+    assert app.winners() == {}
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "1080p Balanced"}))
+    assert app.hourly_pass(1) == []
+
+    if scope == "default":
+        app.save(lambda cfg: cfg["series"][TVDB].pop("season_ladders"))
+        app.save(lambda cfg: cfg["settings"].update(quality_ladder="Maximum Quality"))
+        assert app.hourly_pass(2) == both
+        assert app.seasons() == {"1": "2160", "2": "2160"}
+    else:
+        app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "Maximum Quality"}))
+        assert app.hourly_pass(2) == ["BINGE S02E01", "NF S02E01"]
+        assert app.seasons() == {"2": "2160"}
+    assert app.hourly_pass(3) == []
+
+
+def seed_previous_listing(app, *, unstamped=False):
+    """The previous release saved the profile on the listing and hashed only track options."""
+    row = app.row()
+    cfg = app.web.read_config()
+    if stamp := app.web.profile_fingerprint(cfg["series"][TVDB], cfg, for_listing=True):
+        row["profile_stamp"] = stamp
+    if unstamped:
+        for winner in row["qualities"].values():
+            winner.pop("ladder_stamp")
+    row["qualities_stamps"] = {}
+    seed_service_list(TVDB, row)
+
+
+def test_a_relisted_winner_without_a_ladder_stamp_follows_the_profile(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+    seed_previous_listing(app, unstamped=True)
+    app.sync_lists()
+    assert app.hourly_pass(1) == []
+
+    app.save(lambda cfg: cfg["settings"].update(quality_ladder="1080p Balanced"))
+    assert app.hourly_pass(2) == ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert app.winners() == {"1": "NF 1080", "2": "NF 1080"}
+
+
+@pytest.mark.parametrize("setup", ["single", "audio", "hybrid"])
+def test_an_upgrade_keeps_saved_qualities_until_a_season_changes(profiled_series, setup):
+    app = profiled_series
+
+    def configure(cfg):
+        cfg.update(config_for("Maximum Quality"))
+        if setup == "single":
+            cfg["series"][TVDB] = PAGED
+        elif setup == "audio":
+            cfg["settings"]["audio_accept"] = "en"
+        else:
+            cfg["settings"]["quality_ladder"] = "Hybrid"
+            cfg["quality_ladders"].append({"name": "Hybrid", "steps": [{"range": "HYBRID"}, {"min": 1080}]})
+            cfg["series"][TVDB]["options"] = {"--generate-dv": True}
+
+    app.save(configure)
+    assert len(app.hourly_pass()) == (2 if setup == "single" else 4)
+    before = app.get()["qualities"]
+    assert set(before) == {"1", "2"}
+    seed_previous_listing(app)
+    app.fake.calls.clear()
+    assert app.hourly_pass(1) == []
+    assert not [name for name, *_ in app.fake.calls if name.startswith("catalogue.")]
+    assert app.get()["qualities"] == before
+
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "1080p Balanced"}))
+    assert app.hourly_pass(2) == (["NF S02E01"] if setup == "single" else ["BINGE S02E01", "NF S02E01"])
+    assert app.get()["qualities"]["1"] == before["1"]
+    assert app.seasons()["2"] == "1080"
+    assert app.hourly_pass(3) == []
+
+
+def test_an_upgrade_still_checks_the_saved_track_options(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    seed_previous_listing(app)
+    app.save(lambda cfg: cfg["service_defaults"].update(BINGE={"options": {"--profile": "second"}}))
+    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S02E01"]
+    assert app.hourly_pass(2) == []
+
+
 def test_only_a_changed_season_profile_needs_a_new_winner(profiled_series):
     app = profiled_series
     app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))

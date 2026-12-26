@@ -143,6 +143,7 @@ async def test_adding_the_tvdb_id_to_revisions_keeps_existing_episodes_and_quali
     assert await cache.tvdb_id(target, 3) is None
     revision = episode_cache.version({"tvdbId": 9003})
     cache.publish({key: (target, 3, revision)})
+    assert await cache.read(target, 3) == [episode]
     await cache.refresh()
     assert cache.heights(target, 3, revision) == [720]
     assert await cache.tvdb_id(target, 3) == 9003

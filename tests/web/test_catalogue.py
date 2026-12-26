@@ -68,6 +68,24 @@ async def test_cached_read_uses_only_the_matching_local_catalogue_during_sync(db
         assert await shelf.read_cached("one") is None
 
 
+async def test_cached_read_rechecks_source_after_saved_lookup(db, tmp_path, monkeypatch):
+    source = "one"
+    shelf = catalogue.Shelf(db, "tv", lambda: source, lambda: pytest.fail("live fetch"), artwork.Artwork(tmp_path))
+    db.set_cache_entry("catalogue.v1", "tv", {"source": source, "data": {"art": {}, "titles": ["One"]}})
+    read = db.get_cache_entry
+
+    def repoint(*args):
+        nonlocal source
+        saved = read(*args)
+        source = "two"
+        return saved
+
+    monkeypatch.setattr(db, "get_cache_entry", repoint)
+    async with shelf.lock:
+        assert await shelf.read_cached("one") is None
+    assert source == "two"
+
+
 async def test_repoint_during_fetch_does_not_publish_old_library(db, tmp_path):
     source = ["one"]
 
