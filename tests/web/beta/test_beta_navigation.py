@@ -659,7 +659,8 @@ def test_a_phone_reaches_the_places_inside_each_section(downstream, tmp_path, sc
 
     place(screen, "Settings").click()
     main = screen.get_by_role("navigation", name="Settings sections")
-    expect(main.get_by_role("link")).to_have_count(15)
+    expect(main.get_by_role("link")).to_have_count(16)
+    expect(main.get_by_role("link", name="Scheduler", exact=True)).to_have_attribute("href", "#/settings/scheduler")
     expect(main.get_by_role("link", name=re.compile(r"^Languages\b")).get_by_text("1", exact=True)).to_be_visible()
 
     main.get_by_role("link", name=re.compile(r"^Services\b")).click()
