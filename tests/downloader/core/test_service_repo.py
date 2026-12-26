@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
@@ -1110,6 +1111,59 @@ def test_promotion_refuses_a_clone_dirtied_after_staging(upstream):
     assert not service_repo.stamp_for(dest).exists()
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("folder", ["EXTRA", "certs (old)", "[x]", "c++", "my_repos", "privatefolder", "user@host"])
+def test_nested_repo_conflict_keeps_local_file_and_shows_only_safe_paths(upstream, monkeypatch, tracked, folder):
+    url = "https://git.invalid/privatefolder/files/services.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    dest = upstream.base / service_repo.parse_spec(url)[2]
+    path = f"{folder}/__init__.py"
+    (upstream.repo / folder).mkdir(exist_ok=True)
+    if tracked:
+        upstream.commit("X = 'old'\n", path)
+    service_repo.shallow_clone(url, "main", dest)
+    old = service_repo.head(dest)
+    upstream.commit("X = 'new'\n", path)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([url], data_dir=upstream.data)
+    run_git = service_repo._run_git
+
+    def edit_after_fetch(args, **kwargs):
+        result = run_git(args, **kwargs)
+        if args[1:4] == ["-C", str(dest), "fetch"]:
+            (dest / folder).mkdir(exist_ok=True)
+            (dest / path).write_text("my edits\n")
+        return result
+
+    monkeypatch.setattr(service_repo, "_run_git", edit_after_fetch)
+    with pytest.raises(service_repo.PromotionError) as failed:
+        staging.promote()
+    staging.cleanup()
+    assert (dest / path).read_text() == "my edits\n"
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    message = str(failed.value)
+    assert service_repo.HIDDEN_ADDRESS in message
+    assert "git.invalid" not in message and "privatefolder" not in message and "user@host" not in message
+    if folder not in ("privatefolder", "user@host"):
+        assert path in message and "reload the configuration" in message
+        assert ("Back up your edits" if tracked else "Move or rename") in message
+    else:
+        assert service_repo.HIDDEN_ERROR in message
+
+
+@pytest.mark.parametrize("path", ["{clone}/key.txt", "/private/key.txt", "C:/private/key.txt", "SVC/key.txt"])
+def test_conflict_path_hides_the_clone_name_and_absolute_paths(tmp_path, path):
+    spec = "https://github.com/team/providers"
+    dest = tmp_path / service_repo.parse_spec(spec)[2]
+    staged = service_repo.StagedServiceRepo(spec=spec, dest=dest, path=tmp_path / "staged", sha="0" * 40)
+    path = path.format(clone=dest.name)
+    said = f"error: The following untracked working tree files would be overwritten by checkout:\n\t{path}\n"
+    error = subprocess.CalledProcessError(1, ["git"], stderr=said.encode())
+    message = service_repo._checkout_conflict(error, staged)
+    assert message and (path in message) == (path == "SVC/key.txt")
+    assert (message == service_repo.HIDDEN_ERROR) == (path != "SVC/key.txt")
+
+
 def test_promotion_keeps_an_untracked_file_the_staged_commit_tracks(upstream):
     dest = live_clone(upstream)
     old = service_repo.head(dest)
@@ -1133,6 +1187,175 @@ def test_promotion_keeps_an_untracked_file_the_staged_commit_tracks(upstream):
     assert (dest / "notes.txt").read_text() == "theirs\n"
 
 
+@pytest.fixture
+def race_refresh(upstream, monkeypatch):
+    """Give a competing refresh the chance to finish while the reload is paused."""
+    settled = Event()
+    lock = service_repo.exclusive_file_lock
+
+    @contextmanager
+    def observe_contention(path, **kwargs):
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(lock(path, timeout=0, **kwargs))
+            except TimeoutError:
+                settled.set()
+                stack.enter_context(lock(path, **kwargs))
+            yield
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def race(spec=upstream.spec):
+            with monkeypatch.context() as patch:
+                patch.setattr(service_repo, "exclusive_file_lock", observe_contention)
+                pending = pool.submit(service_repo.refresh_repo, spec)
+                pending.add_done_callback(lambda _: settled.set())
+                assert settled.wait(timeout=10), "Refresh neither finished nor waited for the clone"
+                return pending
+
+        yield race
+
+
+@pytest.mark.parametrize("case", ["checkout", "force", "pinned", "other"])
+def test_promotion_excludes_refresh_after_reading_head(upstream, monkeypatch, race_refresh, case):
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    dest = live_clone(upstream)
+    spec = upstream.spec
+    refreshed = dest
+    if case == "other":
+        spec = "https://git.invalid/team/other.git"
+        set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", spec)
+        refreshed = service_repo.resolve_service_repo(spec)
+        assert refreshed and refreshed != dest
+    if case == "pinned":
+        service_repo.write_stamp(service_repo.stamp_for(dest))
+    staged = upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data, force=case == "force")
+    newer = upstream.commit("X = 3\n")
+    original_head = service_repo.head
+    pending = None
+
+    def pause_after_read(path):
+        nonlocal pending
+        revision = original_head(path)
+        if path == dest:
+            monkeypatch.setattr(service_repo, "head", original_head)
+            pending = race_refresh(spec)
+            if case == "other":
+                assert pending.done()
+            if case == "pinned":
+                assert original_head(dest) == revision
+        return revision
+
+    monkeypatch.setattr(service_repo, "head", pause_after_read)
+    finish_reload(staging)
+    assert pending.result(timeout=10)[0] == refreshed
+    assert service_repo.head(refreshed) == service_repo.head_of(refreshed, "@{u}") == newer
+    if case == "other":
+        assert service_repo.head(dest) == staged
+
+
+def test_pinned_reload_needs_no_lock_file(upstream):
+    dest = live_clone(upstream)
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    old = service_repo.head(dest)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    assert [repo.path for repo in staging.repos] == [dest]
+    lock = dest.with_name(f".lock-{dest.name}")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+    finish_reload(staging)
+    assert service_repo.head(dest) == old
+
+
+def test_promotion_explains_an_unavailable_lock(upstream):
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    lock = dest.with_name(f".lock-{dest.name}")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+    with pytest.raises(service_repo.PromotionError, match="Check write access to the services folder") as failed:
+        staging.promote()
+    staging.cleanup()
+    assert dest.name not in str(failed.value)
+    assert service_repo.head(dest) == old
+
+
+@pytest.mark.parametrize("new_clone", [False, True])
+def test_rollback_keeps_completed_refresh(upstream, monkeypatch, new_clone):
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    if not new_clone:
+        live_clone(upstream)
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    staging.promote()
+    newer = upstream.commit("X = 3\n")
+    dest, _ = service_repo.refresh_repo(upstream.spec)
+    assert dest == upstream.dest
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == newer
+    staging.cleanup()
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == newer
+
+
+def test_rollback_keeps_a_newer_fetch(upstream):
+    dest = live_clone(upstream)
+    staged = upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    staging.promote()
+    newer = upstream.commit("X = 3\n")
+    git_out(dest, "fetch", "origin")
+    staging.cleanup()
+    assert service_repo.head(dest) == staged
+    assert service_repo.head_of(dest, "@{u}") == newer
+
+
+@pytest.mark.parametrize("new_clone", [False, True])
+def test_rollback_excludes_refresh_after_reading_head(upstream, monkeypatch, race_refresh, new_clone):
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    if not new_clone:
+        live_clone(upstream)
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    staging.promote()
+    newer = upstream.commit("X = 3\n")
+    last_guard = "head" if new_clone else "head_of"
+    read = getattr(service_repo, last_guard)
+    pending = []
+
+    def pause_after_read(path, *ref):
+        revision = read(path, *ref)
+        if not pending and path == upstream.dest and ref != ("HEAD",):
+            pending.append(None)
+            pending[0] = race_refresh()
+        return revision
+
+    monkeypatch.setattr(service_repo, last_guard, pause_after_read)
+    staging.cleanup()
+    refreshed, _ = pending[0].result(timeout=20)
+    if new_clone:
+        assert refreshed is None and not upstream.dest.exists()
+    else:
+        assert refreshed == upstream.dest
+        assert service_repo.head(refreshed) == service_repo.head_of(refreshed, "@{u}") == newer
+
+
 def test_promotion_refuses_a_clone_whose_head_moved_after_staging(upstream):
     dest = live_clone(upstream)
     upstream.commit("X = 2\n")
@@ -1145,6 +1368,33 @@ def test_promotion_refuses_a_clone_whose_head_moved_after_staging(upstream):
         staging.promote()
     staging.cleanup()
     assert service_repo.head(dest) == newer  # never rolled back to the older staged revision
+
+
+def test_locked_index_hides_clone_on_update_and_restore_and_allows_retry(upstream, monkeypatch, caplog):
+    url = "https://git.invalid/team/providers.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    dest = upstream.base / service_repo.parse_spec(url)[2]
+    service_repo.shallow_clone(url, "main", dest)
+    old = service_repo.head(dest)
+    newer = upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([url], data_dir=upstream.data, force=True)
+    lock = dest / ".git/index.lock"
+    lock.touch()
+    with pytest.raises(service_repo.PromotionError) as failed:
+        staging.promote()
+    staging.cleanup()
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    assert lock.exists()
+    lock.unlink()
+    staging.stage([url], data_dir=upstream.data, force=True)
+    finish_reload(staging)
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == newer
+    assert "could not restore service repo" in caplog.text
+    for message in (str(failed.value), caplog.text):
+        assert str(dest.parent) not in message and dest.name not in message
+        assert "index" in message.lower() and "lock" in message.lower()
+        assert "try again" in message.lower()
 
 
 def test_failed_upstream_ref_update_puts_the_clone_head_back(upstream):
@@ -2013,6 +2263,33 @@ def test_promotion_uses_the_checked_commit_whatever_moves_after_staging(upstream
     finish_reload(staging)
     assert service_repo.head(dest) == checked
     assert (dest / "EXAMPLE" / "__init__.py").read_text() == "X = 2\n"
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_reload_imports_checked_revision_before_refresh(upstream, handmade, monkeypatch, race_refresh, pinned):
+    from downstream.downloader.core import services
+
+    (upstream.repo / "HANDMADE").mkdir()
+    path = "HANDMADE/__init__.py"
+    checked = upstream.commit("class HANDMADE:\n    ALIASES = ('checked',)\n", path)
+    if pinned:
+        assert service_repo.refresh_repo(upstream.spec)[0] == upstream.dest
+    commit = service_repo.StagedServiceRepos.commit
+    pending = None
+
+    def refresh_before_import(staging):
+        nonlocal pending
+        commit(staging)
+        assert service_repo.head(upstream.dest) == checked
+        upstream.commit("class HANDMADE:\n    ALIASES = ('unchecked',)\n", path)
+        pending = race_refresh()
+
+    monkeypatch.setattr(service_repo.StagedServiceRepos, "commit", refresh_before_import)
+    assert handmade.reload("checked", force=True, stale=not pinned) == ("HANDMADE",)
+    assert pending.result(timeout=10)[0] == upstream.dest
+    assert service_repo.head(upstream.dest) == service_repo.head(upstream.repo) != checked
+    assert services.MODULES["HANDMADE"].ALIASES == ("checked",)
+    assert services.LOADED_COMMITS["HANDMADE"] == checked
 
 
 def test_reload_never_checks_or_imports_a_rewritten_upstream(upstream, handmade, caplog, tmp_path):

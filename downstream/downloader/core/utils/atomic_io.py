@@ -29,6 +29,7 @@ __all__ = [
     "fsync_directory",
     "fsync_fd",
     "fsync_file",
+    "in_process_file_lock",
     "lock_fd",
     "shared_or_private",
     "unlock_fd",
@@ -410,6 +411,11 @@ def _get_lock(lock_path: Path | str, posix_backend: PosixLockBackend) -> _Reentr
             lock = _ReentrantFileLock(canonical, posix_backend)
             _LOCKS[key] = lock
         return lock
+
+
+def in_process_file_lock(lock_path: Path | str) -> threading.RLock:
+    """Share the thread lock of a default exclusive_file_lock without holding its OS lock."""
+    return _get_lock(lock_path, "lockf")._thread_lock
 
 
 @contextmanager

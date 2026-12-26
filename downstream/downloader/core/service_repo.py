@@ -26,7 +26,7 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 from downstream.downloader.core import binaries
-from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, lock_fd
+from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, in_process_file_lock, lock_fd
 from downstream.downloader.core.utils.redact import no_credentials, redact_text
 
 log = logging.getLogger("services")
@@ -108,8 +108,8 @@ def _run_git(
     workspace_fd: int | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     env = _git_env()
-    if "--no-overwrite-ignore" in args:
-        env["LC_ALL"] = "C"  # promotion reads Git's checkout diagnostics
+    if "--no-overwrite-ignore" in args or args[3:4] == ["reset"]:
+        env["LC_ALL"] = "C"  # promotion reads Git's checkout and reset diagnostics
     if "-C" in args[1:3]:
         dest = Path(args[args.index("-C", 1) + 1])
         try:
@@ -690,11 +690,15 @@ def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | 
             _publish(target, dest, _clone_address(url, branch))
 
 
+def _refresh_lock_path(dest: Path) -> Path:
+    return dest.with_name(f".lock-{dest.name}")
+
+
 @contextmanager
 def _refresh_lock(dest: Path) -> Iterator[None]:
     with ExitStack() as stack:
         try:
-            stack.enter_context(exclusive_file_lock(dest.with_name(f".lock-{dest.name}")))
+            stack.enter_context(exclusive_file_lock(_refresh_lock_path(dest)))
         except OSError:
             raise _RefreshLockError from None
         yield
@@ -1384,6 +1388,13 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
     and one whose HEAD or pinned working tree changed since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
     """
+    # a pinned clone is only read, so an unusable lock file must not stop its reload
+    pinned = staged.path == staged.dest
+    with in_process_file_lock(_refresh_lock_path(staged.dest)) if pinned else _refresh_lock(staged.dest):
+        return _promote_locked(staged)
+
+
+def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
     dest, name = staged.dest, shown_address(staged.spec)
     if staged.path == dest:  # pinned: validation read the live clone as it is
         if head(dest) != staged.live_head or staged.live_state is None or _worktree_state(dest) != staged.live_state:
@@ -1402,9 +1413,16 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
             if published.exact_ctime and published_root_xattrs is not None
             else None
         )
-        return lambda: _rollback_published_checkout(
-            dest, staged.path, name, published, published_root_meta, published_snapshot
-        )
+
+        def unpublish() -> str | None:
+            with _refresh_lock(dest):
+                if _is_published_checkout(dest, published) and (current := head(dest)) and current != staged.sha:
+                    return None
+                return _rollback_published_checkout(
+                    dest, staged.path, name, published, published_root_meta, published_snapshot
+                )
+
+        return unpublish
     git = [str(binaries.Git), "-C", str(dest)]
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
@@ -1430,30 +1448,19 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
         _run_git([*restore, str(staged.live_head), "--"], check=True)
 
     def undo() -> None:
-        restore_head()
-        if tracked and old_upstream:
-            _run_git([*git, "update-ref", tracked, old_upstream], check=True)
+        with _refresh_lock(dest):
+            if head(dest) != staged.sha or (tracked and head_of(dest, tracked) != staged.sha):
+                return
+            restore_head()
+            if tracked and old_upstream:
+                _run_git([*git, "update-ref", tracked, old_upstream], check=True)
 
     try:
         _run_git([*update, staged.sha, "--"], check=True)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        if not staged.force:
-            detail = stderr_text(error, dest, staged.spec, local=True)
-            if conflict := re.search(r"^error: .*untracked .*:\n\t(.+)", detail, re.MULTILINE):
-                raise PromotionError(
-                    f"DownStream would overwrite {no_credentials(conflict[1])!r}. "
-                    "Move or rename it and reload the configuration."
-                ) from None
-            if conflict := re.search(
-                r"^error: Your local changes to the following files would be overwritten by checkout:\n\t(.+)",
-                detail,
-                re.MULTILINE,
-            ):
-                raise PromotionError(
-                    f"DownStream would overwrite local changes to {no_credentials(conflict[1])!r}. "
-                    "Back up your edits and revert the file, or set services_repo_force to true to discard local "
-                    "changes. Then reload the configuration."
-                ) from None
+        if not staged.force and isinstance(error, subprocess.CalledProcessError):
+            if conflict := _checkout_conflict(error, staged):
+                raise PromotionError(conflict) from None
         try:
             restore_head()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -1473,6 +1480,29 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
             raise
 
     return undo
+
+
+def _checkout_conflict(error: subprocess.CalledProcessError, staged: StagedServiceRepo) -> str | None:
+    conflict = re.search(
+        r"^error: (?:(?P<untracked>.*untracked .*)|Your local changes to the following files would be "
+        r"overwritten by checkout):\n\t(?P<path>.+)",
+        (error.stderr or b"").decode(errors="replace"),
+        re.MULTILINE,
+    )
+    if not conflict:
+        return None
+    path = _safe_git_text(conflict["path"], staged.dest, (staged.spec,), local=True, repo_path=True)
+    plain = unquote(path)
+    if path == HIDDEN_ERROR or re.match(r"[\\/]|[A-Za-z]:[\\/]", plain) or staged.dest.name in plain:
+        return HIDDEN_ERROR
+    label = "a local file" if re.search(r"://|@", plain) else repr(no_credentials(path))
+    if conflict["untracked"]:
+        return f"DownStream would overwrite {label}. Move or rename it and reload the configuration."
+    return (
+        f"DownStream would overwrite local changes to {label}. "
+        "Back up your edits and revert the file, or set services_repo_force to true to discard local "
+        "changes. Then reload the configuration."
+    )
 
 
 def surviving_untracked_services(dest: Path, staged: Path) -> list[Path]:
@@ -1574,6 +1604,14 @@ class StagedServiceRepos:
             f"DownStream kept modified service repos in the service repos folder ({kept}). "
             "Review your changes there, then move or delete them."
         )
+
+    @contextmanager
+    def hold_for_import(self) -> Iterator[None]:
+        """Keep in-process refreshes out from the final revision check through import."""
+        with ExitStack() as stack:
+            for dest in sorted(repo.dest for repo in self.repos):
+                stack.enter_context(in_process_file_lock(_refresh_lock_path(dest)))
+            yield
 
     def promote(self) -> None:
         """Make every staged revision live, or none: on a failure, put back those before it and raise ``PromotionError``."""
@@ -1781,20 +1819,41 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     """
     if isinstance(e, subprocess.TimeoutExpired):
         return f"timed out after {e.timeout}s"
+    if isinstance(e, _RefreshLockError):
+        return str(e)
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__  # its full text names the folder
     if not isinstance(e, subprocess.CalledProcessError):
         return str(e)
     text = (e.stderr or b"").decode(errors="ignore").strip()
+    if local and re.search(r"[\\/]index\.lock': File exists", text):
+        return "Git's index is locked. Wait for the other Git operation to finish, then try again."
+    clone_dest = str(e.cmd[-1]) if isinstance(e.cmd, list) and e.cmd[1:2] == ["clone"] else None
+    return _safe_git_text(text, dest, addresses, local=local, clone_dest=clone_dest)
+
+
+def _safe_git_text(
+    text: str,
+    dest: Path,
+    addresses: tuple[str, ...],
+    *,
+    local: bool,
+    clone_dest: str | None = None,
+    repo_path: bool = False,
+) -> str:
     known = [match for address in addresses if (match := KNOWN_ADDRESS_RE.fullmatch(address))]
     unknown = len(known) < len(addresses)
     if (unknown and (not local or re.search("://|@", unquote(text)))) or may_name_folder(text, dest, addresses[0]):
         return HIDDEN_ERROR
+    if local and not repo_path:
+        text = text.replace(str(dest), "the service repo")
+        if FOLDER_PATH_RE.search(unquote(text)) or dest.name in unquote(text):
+            return HIDDEN_ERROR
     # `git` is the user name every ssh address has, and masking it would garble the message
     parts = [(part, match[part]) for match in known for part in ("user", "password")]
     secrets = {value for part, value in parts if value and (part, value) != ("user", "git")}
-    if isinstance(e.cmd, list) and e.cmd[1:2] == ["clone"]:
-        text = text.replace(str(e.cmd[-1]), "(download)")
+    if clone_dest:
+        text = text.replace(clone_dest, "(download)")
     text = redact_text(text, secrets)
     # a user name that is also the owner is printed in the repo's name anyway, but a password never counts as one
     owners = {_plain_spelling(match["owner"]) for match in known}
