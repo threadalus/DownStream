@@ -165,10 +165,6 @@ def waiting(tmdb: int, downloads: Path) -> list[Path]:
     return sonarr_sync.videos_in(root) if root.is_dir() and not root.is_symlink() else []
 
 
-def state_path(coord) -> Path:
-    return coord.data_path(STATE_FILE)
-
-
 def _ensure_movies_migrated(db: state_db.StateDB) -> None:
     db.ensure_store_migrated(
         state_db.MOVIES_STORE,

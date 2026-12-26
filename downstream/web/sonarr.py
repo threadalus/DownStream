@@ -8,7 +8,6 @@ repeats an invalid API key in error messages.
 from __future__ import annotations
 
 import copy
-import json
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -18,7 +17,6 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import requests
 
-from downstream.downloader.core.utils.redact import no_credentials
 from downstream.web import _arr_http
 
 T = TypeVar("T")
@@ -94,33 +92,17 @@ class SonarrTarget:
 def sonarr_answered(error: Exception) -> bool:
     """Whether Sonarr, or whatever is at its address, answered: an error status, an unreadable or non-JSON HTTP reply,
     or sonarr_status's missing /api/v5. Not a connection failure, timeout, bad URL, or invalid header before sending."""
-    if isinstance(error, requests.RequestException):
-        return error.response is not None or isinstance(
-            error,
-            (
-                requests.JSONDecodeError,
-                requests.exceptions.ContentDecodingError,
-                requests.exceptions.ChunkedEncodingError,
-            ),
-        )
-    return isinstance(error, (SonarrProtocolError, json.JSONDecodeError))
+    return _arr_http.arr_answered(error, SonarrProtocolError)
 
 
 def sonarr_failure(error: Exception) -> str:
     """Distinguish a rejected key or failed request from an unreachable Sonarr."""
-    if isinstance(error, SonarrKeyError):
-        return no_credentials(error)
-    detail = no_credentials(error)
-    if not sonarr_answered(error):
-        return f"Can't reach Sonarr. Check its address in Settings › Sonarr and that Sonarr is running, then try again. ({detail})"
-    if (
-        isinstance(error, requests.HTTPError)
-        and error.response is not None
-        and error.response.status_code == 401
-        and not error.response.headers.get("WWW-Authenticate", "").strip()
-    ):
-        return "Sonarr refused the API key. Copy it again from Sonarr's Settings › General, then try again."
-    return f"Sonarr answered with an error. Check its address and Sonarr's log, then try again. ({detail})"
+    return _arr_http.arr_failure(
+        error,
+        service="Sonarr",
+        key_error=SonarrKeyError,
+        protocol_error=SonarrProtocolError,
+    )
 
 
 def _request_raw(
@@ -933,19 +915,6 @@ class FakeSonarr:
         self._handlers: dict[str, Callable[..., Any]] = {}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.imports: list[tuple[list[dict[str, Any]], str]] = []
-
-    def add_series(self, serie: Mapping[str, Any]) -> None:
-        self._series.append(copy.deepcopy(dict(serie)))
-
-    def add_episode(self, ep: Mapping[str, Any]) -> None:
-        self._episodes.append(copy.deepcopy(dict(ep)))
-
-    def add_episode_file(self, ep_file: Mapping[str, Any]) -> None:
-        item = copy.deepcopy(dict(ep_file))
-        self._episode_files[int(item["id"])] = item
-
-    def set_status(self, version: str) -> None:
-        self._version = version
 
     def set_error(self, operation: str, error: Exception | None) -> None:
         if error is None:

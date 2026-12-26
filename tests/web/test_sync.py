@@ -4852,6 +4852,8 @@ def test_an_episode_its_number_misses_is_found_by_its_title(tmp_path, monkeypatc
     assert imported == [201]
     cards = {c["sxxeyy"]: c for c in sync.list_run_cards()}
     assert cards["S02E01"]["serviceEpisode"] == "S01E07"
+    assert "service" not in cards["S02E01"]["numbering"]
+    assert "title" not in cards["S02E01"]["numbering"]
     assert cards["S02E01"]["numbering"]["episode_map"] == {"S02E01": "S01E07"}  # a retry asks for S01E07 again
     assert cards["S02E02"]["outcome"] == "unavailable" and "numbering" not in cards["S02E02"]
 
@@ -9121,7 +9123,7 @@ def test_a_service_profile_is_not_the_account_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sync,
         "service_entry",
-        lambda tag, config=None, engine=None: {
+        lambda tag, engine=None: {
             "tag": tag,
             "cli_params": [
                 {

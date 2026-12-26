@@ -15,6 +15,7 @@ from downstream.downloader.core.engine import FakeEngine
 from downstream.downloader.core.engine.types import EnginePaths
 from downstream.web import availability, profiles, web
 from downstream.web.coordinator import JobCoordinator
+from tests.web.cache_helpers import seed_availability
 
 SERIE = {"id": 10, "tvdbId": 403, "title": "Made Up Show", "year": 2018}
 PAGES = {tag: f"https://{tag.lower()}.example/show" for tag in ("AAAA", "BBBB")}
@@ -115,7 +116,7 @@ class Series:
             for season in row["seasons"].values():
                 season["quality"].pop("sample_parts", None)
         entry["services"] = self.scored(entry["services"])["services"]
-        web._write_availability_entry(self.coord, "403", entry)
+        seed_availability(self.coord, "403", entry)
 
 
 @pytest.mark.parametrize("levels", BELOW_THE_SERIES.values(), ids=BELOW_THE_SERIES)
@@ -187,7 +188,7 @@ async def test_malformed_cached_seasons_do_not_stop_the_check_for_samples(tmp_pa
             "3": {"quality": 5},
             **row["seasons"],
         }
-    web._write_availability_entry(series.coord, "403", entry)
+    seed_availability(series.coord, "403", entry)
 
     assert (await series.view())["winners"] == fresh["winners"]
 
@@ -351,7 +352,7 @@ async def test_rejected_profile_preserves_probed_season_quality_and_recovers_bla
     for cached_row in entry["services"]:
         cached_row["seasons"]["1"]["quality"]["video"] = ""
         cached_row["seasons"]["1"]["quality"]["audio"] = ""
-    web._write_availability_entry(series.coord, "403", entry)
+    seed_availability(series.coord, "403", entry)
     series.asked()
 
     cached = await series.view(cached_only=True)

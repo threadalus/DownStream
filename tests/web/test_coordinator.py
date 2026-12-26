@@ -701,7 +701,7 @@ def test_service_list_handles_frozen_nested_numbering_mappings(tmp_path: Path, m
         "titles": [],
         "available": {},
     }
-    web.SERVICE_LISTS.write_text(__import__("json").dumps({"7": hit}), encoding="utf8")
+    web.COORDINATOR.data_path("service_lists.json").write_text(__import__("json").dumps({"7": hit}), encoding="utf8")
 
     req = SimpleNamespace(match_info={"tvdb": "7"}, app={"_coordinator": web.COORDINATOR})
     resp = asyncio.run(web.service_list(req))
@@ -2007,7 +2007,7 @@ def test_two_isolated_apps_sign_in_revoke_and_change_account_independently(
             assert resp.status == 200, await resp.text()
             session_b = resp.cookies[web.SESSION_COOKIE].value
             assert signed_with(session_b, "secret-auth-b")
-            assert web.failed_logins == {}  # the default app's tries are untouched
+            assert web.COORDINATOR.failed_logins == {}  # the default app's tries are untouched
 
             # 2. GET /api/session reads each app's own auth.
             assert await logged_in(client_a, {web.SESSION_COOKIE: session_a})
@@ -2027,7 +2027,7 @@ def test_two_isolated_apps_sign_in_revoke_and_change_account_independently(
             signature_a = web.read_session(session_a)[2]
             assert signature_a in json.loads(coord_a.logged_out_file().read_text())
             assert not coord_b.logged_out_file().exists()
-            assert not web.LOGGED_OUT_FILE.exists()
+            assert not web.COORDINATOR.logged_out_file().exists()
             assert not await logged_in(client_a, {web.SESSION_COOKIE: session_a})
             assert await logged_in(client_b, {web.SESSION_COOKIE: session_b})
             assert coord_a.push().subscriptions() == []
@@ -2095,13 +2095,13 @@ def test_two_isolated_apps_sign_in_revoke_and_change_account_independently(
                 assert (await login(client_a, "wrong-password")).status == 401
             assert (await login(client_a, "new-pass-a")).status == 429
             assert (await login(client_b, "pass-b-1234")).status == 200
-            assert web.failed_logins == {}
+            assert web.COORDINATOR.failed_logins == {}
 
     asyncio.run(exercise())
 
     # The process-default app saw none of it.
     assert web.read_config()["auth"] == default_before
-    assert not web.LOGGED_OUT_FILE.exists()
+    assert not web.COORDINATOR.logged_out_file().exists()
     assert "language" not in (web.read_config().get("settings") or {})
 
 
@@ -2140,8 +2140,8 @@ def test_an_isolated_coordinator_guards_its_config_and_logouts_with_its_own_lock
     coord = JobCoordinator(data_dir=tmp_path / "iso", engine=FakeEngine())
 
     assert coord.config_store.lock is not web.CONFIG_LOCK
-    assert coord.logged_out_file() != web.LOGGED_OUT_FILE
-    assert coord.logged_out_lock is not web.LOGGED_OUT_LOCK
+    assert coord.logged_out_file() != web.COORDINATOR.logged_out_file()
+    assert coord.logged_out_lock is not web.COORDINATOR.logged_out_lock
 
     # Two logouts at once on the one app: each reads the list then writes it back, and must not drop the other's.
     auth = {"secret": "iso-secret"}
@@ -2166,7 +2166,7 @@ def test_an_isolated_coordinator_guards_its_config_and_logouts_with_its_own_lock
         t.join(5)
     closed = real_read(coord.logged_out_file(), {})
     assert {first.rpartition(".")[2], second.rpartition(".")[2]} <= set(closed)
-    assert not web.LOGGED_OUT_FILE.exists()
+    assert not web.COORDINATOR.logged_out_file().exists()
 
 
 def test_coordinator_slot_reservations_and_worker_start_ownership(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -2980,7 +2980,7 @@ def test_setup_paths_rate_limit_wrong_setup_code(tmp_path: Path, monkeypatch: py
             # Next attempt hits 429 even with the valid setup code.
             blocked = await client.post("/api/setup/found", json={"setup_code": web.SETUP_CODE}, headers=headers)
             assert blocked.status == 429
-            assert web.failed_logins == {}  # isolated to coord, not global
+            assert web.COORDINATOR.failed_logins == {}  # isolated to coord, not global
 
     asyncio.run(exercise())
 
