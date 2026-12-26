@@ -1616,6 +1616,7 @@ def test_failed_tag_refresh_keeps_the_copy_and_reports_failure(upstream, tagged_
     ) in caplog.messages
     [result] = services.refresh_and_reload()
     assert result["updated"] is False and result["changes"] == []
+    assert service_repo.head_of(dest, "refs/tags/v2") == old
     assert service_repo.resolve_service_repo(f"{url}@v2", force=True, ttl=0) == dest
     assert service_repo.head(dest) == old
     for private in (url, dest.name, str(upstream.repo), "fatal:", "error:"):
@@ -3560,7 +3561,8 @@ def test_switching_pin_refuses_before_using_or_replacing_a_clone(upstream, monke
     assert "madeup" not in caplog.text and dest.name not in caplog.text
 
 
-def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstream, monkeypatch, caplog):
+@pytest.mark.parametrize("pins", [("@v1", "@v2"), ("", "@v2")])
+def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstream, monkeypatch, caplog, pins):
     from downstream.downloader.core.config import config
 
     url = "https://git.invalid/o/svc.git"
@@ -3569,7 +3571,7 @@ def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstre
     set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     upstream.git("config", "--file", str(cfg), "--add", f"url.{upstream.spec}.insteadOf", other)
     monkeypatch.setattr(config.directories, "data", upstream.data)
-    specs = [url + "@v1", url + "@v2"]
+    specs = [url + pin for pin in pins]
     monkeypatch.setattr(config.directories, "services", [*specs, other])
     upstream.git("tag", "v1")
     upstream.commit("X = 2\n")
@@ -3672,7 +3674,9 @@ def test_reuse_requires_one_unambiguous_origin_and_fetch_ref(upstream, monkeypat
     assert service_repo.resolve_service_repo(upstream.spec) is None
 
 
-@pytest.mark.parametrize("case", ["owner", "timeout", "symlink", "manual", "reftable", "remote", "no-config"])
+@pytest.mark.parametrize(
+    "case", ["owner", "timeout", "upstream-timeout", "symlink", "manual", "reftable", "remote", "no-config"]
+)
 def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypatch, caplog, case):
     from downstream.downloader.core import services
     from downstream.downloader.core.config import config
@@ -3695,10 +3699,13 @@ def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypat
         live_clone(upstream)
     if case == "owner":
         monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-    elif case == "timeout":
+    elif case in ("timeout", "upstream-timeout"):
+        run = service_repo._run_git
 
         def timeout(args, **kwargs):
-            raise subprocess.TimeoutExpired(args, 1)
+            if case == "timeout" or "@{u}" in args:
+                raise subprocess.TimeoutExpired(args, 1)
+            return run(args, **kwargs)
 
         monkeypatch.setattr(service_repo, "_run_git", timeout)
     elif case == "symlink":
@@ -3708,7 +3715,7 @@ def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypat
     service_repo.write_stamp(service_repo.stamp_for(dest))
     caplog.clear()
     assert services.discover_services() == ([dest / "EXAMPLE" / "__init__.py"], [])
-    if case in ("owner", "timeout", "symlink", "no-config"):
+    if case in ("owner", "timeout", "upstream-timeout", "symlink", "no-config"):
         [warning] = warnings_in(caplog)
         assert "existing copy" in warning and dest.name not in warning and str(upstream.repo) not in warning
 
