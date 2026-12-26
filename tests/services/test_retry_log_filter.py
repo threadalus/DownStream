@@ -6,6 +6,9 @@ import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
 
 from downstream.services._common import retry_log_filter  # noqa: F401  # importing installs the filter under test
 
@@ -15,11 +18,34 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2] / "downstream" / "services
 SERVICE_ENTRY_POINTS = sorted(REPOSITORY_ROOT.glob("*/__init__.py"))
 
 
-def test_refused_manifest_request_logs_the_path_and_no_query(retry_log_messages: Callable[..., list[str]]) -> None:
-    messages = retry_log_messages(FILTER_NAME, "GET", SIGNED_MANIFEST)
+@pytest.mark.parametrize(
+    ("method", "url", "kwargs"),
+    [
+        ("GET", SIGNED_MANIFEST, {}),
+        ("GET", "https://api.example.test/streams?jwToken=fake-stan-token&programId=1234", {}),
+        (
+            "POST",
+            "https://android.example.test/verify",
+            {
+                "params": {
+                    "userLoginId": "fake-user@example.test",
+                    "password": "fake-nf-password",
+                    "netflixId": "fake-netflix-id",
+                },
+                "data": "message",
+            },
+        ),
+    ],
+    ids=["signed-manifest", "session-token", "login-params"],
+)
+def test_retries_log_the_path_and_no_query(
+    retry_log_messages: Callable[..., list[str]], method: str, url: str, kwargs: dict[str, object]
+) -> None:
+    messages = retry_log_messages(FILTER_NAME, method, url, **kwargs)
 
-    assert any("/vod/stream.mpd" in message for message in messages)
-    assert not any("?" in message or "fake-signature" in message or "fake-key" in message for message in messages)
+    path = urlsplit(url).path
+    assert any(path in message for message in messages)
+    assert not any("?" in message or "fake-" in message for message in messages)
 
 
 def test_query_with_parentheses_and_apostrophes_leaves_no_suffix(retry_log_messages: Callable[..., list[str]]) -> None:

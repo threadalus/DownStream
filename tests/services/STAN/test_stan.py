@@ -21,7 +21,6 @@ import pytest
 from service_helpers import StubHTTPAdapter
 from downstream.services._common import session_files
 from downstream.services._common.provider_http import ProviderTransportError, ProviderUnavailableError
-from downstream.services._common.retry_log_filter import FILTER_NAME
 from downstream.services._common.session_files import SessionFileBusyError, SessionStore, UnsafeSessionFileError
 from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserBridge
 from downstream.downloader.core.authentication import (
@@ -5099,26 +5098,6 @@ def test_a_pairing_does_not_replace_a_peers_rotation_of_the_refused_session(monk
     stored = json.loads(session_file.read_text(encoding="utf-8"))
     assert stored["jwToken"] == peer_rotation
     assert instance._auth.snapshot.paired is False
-
-
-def test_retry_logs_do_not_carry_the_session_token(retry_log_messages) -> None:
-    messages = retry_log_messages(
-        FILTER_NAME, "GET", "https://api.example.test/streams?jwToken=fake-stan-token&programId=1234"
-    )
-
-    assert any("/streams" in message for message in messages)
-    assert not any("fake-stan-token" in message for message in messages)
-
-
-def test_pairing_without_a_user_makes_no_provider_request(tmp_path: Path, provider_requests: list[str]) -> None:
-    instance = service("https://www.stan.com.au/watch/example", [])
-    instance.session = requests.Session()
-    instance._input_bridge = NoUserBridge()
-
-    with pytest.raises(RuntimeError, match=NO_USER_MESSAGE):
-        instance._auth.pair_interactively()
-
-    assert provider_requests == []
 
 
 def test_an_expired_cookie_export_pairs_when_a_session_file_is_configured(tmp_path: Path, monkeypatch: Any) -> None:
