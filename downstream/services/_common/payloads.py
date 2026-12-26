@@ -338,9 +338,12 @@ class PayloadValidator:
 
     service: str
 
+    def _invalid_field(self, label: str) -> ValueError:
+        return ValueError(f"{self.service} returned invalid {label}")
+
     def object(self, value: object, label: str) -> JsonObject:
         if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
-            raise ValueError(f"{self.service} returned invalid {label}")
+            raise self._invalid_field(label)
         return cast(JsonObject, value)
 
     def optional_object(self, value: object, label: str) -> JsonObject:
@@ -349,12 +352,12 @@ class PayloadValidator:
 
     def list(self, value: object, label: str) -> list[object]:
         if not isinstance(value, list):
-            raise ValueError(f"{self.service} returned invalid {label}")
+            raise self._invalid_field(label)
         return value
 
     def string(self, value: object, label: str) -> str:
         if not isinstance(value, str) or not value:
-            raise ValueError(f"{self.service} returned invalid {label}")
+            raise self._invalid_field(label)
         return value
 
     def integer(
