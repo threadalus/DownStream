@@ -3561,8 +3561,7 @@ def test_switching_pin_refuses_before_using_or_replacing_a_clone(upstream, monke
     assert "madeup" not in caplog.text and dest.name not in caplog.text
 
 
-@pytest.mark.parametrize("pins", [("@v1", "@v2"), ("", "@v2")])
-def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstream, monkeypatch, caplog, pins):
+def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstream, monkeypatch, caplog):
     from downstream.downloader.core.config import config
 
     url = "https://git.invalid/o/svc.git"
@@ -3571,7 +3570,7 @@ def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstre
     set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     upstream.git("config", "--file", str(cfg), "--add", f"url.{upstream.spec}.insteadOf", other)
     monkeypatch.setattr(config.directories, "data", upstream.data)
-    specs = [url + pin for pin in pins]
+    specs = [url + "@v1", url + "@v2"]
     monkeypatch.setattr(config.directories, "services", [*specs, other])
     upstream.git("tag", "v1")
     upstream.commit("X = 2\n")
@@ -3911,3 +3910,52 @@ def test_incomplete_service_list_keeps_accounts_when_a_dirty_clone_returns(upstr
     service_repo.write_stamp(service_repo.stamp_for(dest))
     services.discover_services()
     assert accounts == {"EXAMPLE": True}
+
+
+@pytest.mark.parametrize("pin", ["main", "dev", "v2"])
+@pytest.mark.parametrize("pinned_first", [False, True])
+def test_a_first_clone_decides_whether_two_entries_agree(upstream, monkeypatch, caplog, pinned_first, pin):
+    from downstream.downloader.core import services
+    from downstream.downloader.core.config import config
+
+    upstream.git("branch", "dev")
+    upstream.git("tag", "v2")
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    entries = [url, f"{url}@{pin}"]
+    if pinned_first:
+        entries.reverse()
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", entries)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage(entries, data_dir=upstream.data)
+    finish_reload(staging)
+    paths, _ = services.discover_services()
+    if pin != "main" and not pinned_first:
+        assert paths == [] and "conflicting entries" in caplog.text
+        return
+    assert [path.parent.stem for path in paths] == ["EXAMPLE"]
+    assert services.discover_services()[0] == paths
+    [dest] = {path.parent.parent for path in paths}
+    assert git_out(dest, "branch", "--show-current").strip() == ("" if pin == "v2" else pin)
+    if pin != "main":
+        assert "could not match" in caplog.text
+
+
+def test_a_pinned_reload_survives_a_git_check_that_turns_inconclusive(upstream, monkeypatch):
+    dest = live_clone(upstream)
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    old = service_repo.head(dest)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    assert [repo.path for repo in staging.repos] == [dest]
+    run = service_repo._run_git
+
+    def timeout(args, **kwargs):
+        if "remote.origin.url" in args:
+            raise subprocess.TimeoutExpired(args, 1)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(service_repo, "_run_git", timeout)
+    finish_reload(staging)
+    assert service_repo.head(dest) == old

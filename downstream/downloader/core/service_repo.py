@@ -303,7 +303,9 @@ def _repo_specs(entries: Any, *, data_dir: Path | None = None) -> dict[str, str 
                 specs[name] = None
             elif pin != prior_pin:
                 dest = repos_base(entries, data_dir=data_dir) / name
-                if (pin and prior_pin) or _default_branch(dest) != (pin or prior_pin):
+                default = None if pin and prior_pin else _default_branch(dest)
+                # Without a recorded default, each entry is checked against the clone on its own.
+                if (pin and prior_pin) or (default and default != (pin or prior_pin)):
                     specs[name] = None
     return specs
 
