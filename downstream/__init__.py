@@ -1,3 +1,3 @@
 """DownStream — unified streaming archival downloader, adapters, and web scheduler."""
 
-__version__ = "2.6.2"
+__version__ = "2.6.3"
