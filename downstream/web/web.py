@@ -17391,24 +17391,23 @@ def _inbox_activity(*, include_unread: bool) -> dict:
         return {"inbox_error": "DownStream couldn’t read the inbox. Refresh the page to try again."}
 
 
-def _coordinator_running_count(coord: JobCoordinator) -> int:
-    return len(coord.active_runs) if coord.active_runs else coord.running_download_count()
+def _download_counts(coord: JobCoordinator) -> dict[str, int]:
+    running = len(coord.active_runs) if coord.active_runs else coord.running_download_count()
+    waiting = list(coord.waiting.values())
+    paused = sum(1 for card in waiting if card.get("paused"))
+    return {"running": running, "queued": len(waiting), **({"paused": paused} if paused else {})}
 
 
 async def counts(request):
     """What the page's navigation counts, asked on every view and as downloads go on. Unlike /api/busy it asks Downloader
     nothing and reads no sign-in's result: that is given once, to the screen that follows the sign-in."""
     coord = _coordinator(request)
-    waiting_map = coord.waiting
-    running_count = _coordinator_running_count(coord)
-
     with sonarr_sync.on_coordinator(coord):
         inbox = await asyncio.to_thread(_inbox_activity, include_unread=True)
         approvals = sonarr_sync.EpisodeRun.approvals()
     return web.json_response(
         {
-            "running": running_count,
-            "queued": len(waiting_map),
+            **_download_counts(coord),
             "approvals": approvals,
             **inbox,
         }
@@ -17418,8 +17417,6 @@ async def counts(request):
 async def busy(request):
     """How many downloads run and wait now: the menu's Activity says so, whatever page is open."""
     coord = _coordinator(request)
-    waiting_map = coord.waiting
-    running_count = _coordinator_running_count(coord)
 
     async def _relay_logins():
         try:
@@ -17459,8 +17456,7 @@ async def busy(request):
     ]
     return web.json_response(
         {
-            "running": running_count,
-            "queued": len(waiting_map),
+            **_download_counts(coord),
             "approvals": approvals,
             "authentication": authentication,
             "authentication_setups": setups,
