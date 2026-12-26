@@ -24,8 +24,8 @@ def test_a_duplicate_key_logs_its_lines_once_and_names_no_key_or_value(
     config_file: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     config_file.write_text(
-        "theme: rainbow\ncredentials:\n  EXAMPLE: first-secret\n  OTHER: other\n  EXAMPLE: second-secret\n"
-        "serve:\n  users:\n    key-secret: {tier: a}\n    key-secret: {tier: b}\n",
+        "theme: rainbow\ncredentials:\n  EXAMPLE: first-secret-sentinel\n  OTHER: other\n  EXAMPLE: second-secret-sentinel\n"
+        "serve:\n  users:\n    key-secret-sentinel: {tier: a}\n    key-secret-sentinel: {tier: b}\n",
         encoding="utf-8",
     )
     with caplog.at_level(logging.WARNING, logger="config"):
@@ -38,7 +38,8 @@ def test_a_duplicate_key_logs_its_lines_once_and_names_no_key_or_value(
     ]
     assert "Error" not in result.output and "lines" not in result.output
     for output in (result.output, caplog.text):
-        assert "secret" not in output and "EXAMPLE" not in output
+        for leaked in ("first-secret-sentinel", "second-secret-sentinel", "key-secret-sentinel", "EXAMPLE"):
+            assert leaked not in output
 
 
 def test_a_duplicate_key_blocks_a_write(config_file: Path) -> None:

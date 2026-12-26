@@ -21,13 +21,16 @@ def test_load_yaml_warns_once_with_lines_and_keeps_the_later_copy(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     path = tmp_path / "downstream.yaml"
-    path.write_text("credentials:\n  EXAMPLE: first-secret\n  EXAMPLE: second-secret\n", encoding="utf-8")
+    path.write_text(
+        "credentials:\n  EXAMPLE: first-secret-sentinel\n  EXAMPLE: second-secret-sentinel\n", encoding="utf-8"
+    )
     with caplog.at_level(logging.WARNING, logger="config"):
         data = load_yaml(path)
         load_yaml(path)
-    assert data == {"credentials": {"EXAMPLE": "second-secret"}}
+    assert data == {"credentials": {"EXAMPLE": "second-secret-sentinel"}}
     assert caplog.messages == [f"{path}: duplicate key on lines 2 and 3. DownStream uses the later one."]
-    assert "EXAMPLE" not in caplog.text and "secret" not in caplog.text
+    assert "EXAMPLE" not in caplog.text
+    assert "first-secret-sentinel" not in caplog.text and "second-secret-sentinel" not in caplog.text
 
 
 @pytest.mark.parametrize(

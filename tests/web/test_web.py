@@ -22558,7 +22558,9 @@ def test_an_unreadable_backups_folder_leaves_the_saved_config_readable(tmp_path,
 
     status, answer = asyncio.run(go())
     assert status == 200 and answer["config"]["versions"]["settings"]
-    assert answer["backups"] == {"error": f"Can’t read the backups folder {web.BACKUPS_DIR}: Permission denied"}
+    # Public errors hide $HOME as ~/ when pytest's tmp_path sits under the home directory.
+    shown = web.no_credentials(web.BACKUPS_DIR)
+    assert answer["backups"] == {"error": f"Can’t read the backups folder {shown}: Permission denied"}
 
 
 def test_a_service_used_only_as_a_fallback_is_in_use(tmp_path, monkeypatch):
