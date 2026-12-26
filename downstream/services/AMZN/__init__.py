@@ -296,7 +296,7 @@ class AMZN(Service):
 
     def _configure_account(self) -> None:
         configured_endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
-        home_url = self._https_url(configured_endpoints.get("home"), "home")
+        home_url = _PAYLOAD.https_url(configured_endpoints.get("home"), "home")
         home = self._request_authenticated_home(home_url)
         home.raise_for_status()
         stack_matches = set(re.findall(r"\batv-ps(?:-(na|eu|fe))?\.primevideo\.com\b", home.text))
@@ -318,10 +318,10 @@ class AMZN(Service):
 
         self.endpoints = {
             "home": home_url,
-            "details": self._https_url(configured_endpoints.get("details"), "details"),
-            "search": self._https_url(configured_endpoints.get("search"), "search"),
-            "widgets": self._https_url(configured_endpoints.get("widgets"), "widgets"),
-            "metadata": self._https_url(configured_endpoints.get("metadata"), "metadata"),
+            "details": _PAYLOAD.https_url(configured_endpoints.get("details"), "details"),
+            "search": _PAYLOAD.https_url(configured_endpoints.get("search"), "search"),
+            "widgets": _PAYLOAD.https_url(configured_endpoints.get("widgets"), "widgets"),
+            "metadata": _PAYLOAD.https_url(configured_endpoints.get("metadata"), "metadata"),
             "playback": playback_stack_url(configured_endpoints.get("playback", ""), "playback"),
             "widevine_license": playback_stack_url(
                 configured_endpoints.get("widevine_license", ""), "Widevine licence"
@@ -692,10 +692,6 @@ class AMZN(Service):
         self._paired_authentication = True
         self.cdm_client = "tv"
         self.follow_cdm_client()
-
-    @staticmethod
-    def _https_url(value: object, label: str) -> str:
-        return _PAYLOAD.https_url(value, label)
 
     def _details(self, title_id: str, sections: tuple[str, ...]) -> JsonObject:
         response = self._authenticated_request(
@@ -1567,7 +1563,7 @@ class AMZN(Service):
         manifest = self._select_manifest_candidate(candidates, playback_urls)
         if manifest is None:
             raise ValueError("Amazon returned no DASH manifest")
-        manifest_url = self._https_url(manifest.get("url"), "manifest")
+        manifest_url = _PAYLOAD.https_url(manifest.get("url"), "manifest")
         # _playback_urls requires a handoff for web or the Main playlist for TV.
         if isinstance(title, Episode):
             full_title = title.data.get("availability") == {"access": "granted"}
@@ -1598,7 +1594,7 @@ class AMZN(Service):
         )
         for raw_subtitle in subtitle_entries:
             subtitle = require_object(raw_subtitle, "subtitle")
-            subtitle_url = self._https_url(subtitle.get("url"), "subtitle")
+            subtitle_url = _PAYLOAD.https_url(subtitle.get("url"), "subtitle")
             if any(existing.url == subtitle_url for existing in tracks.subtitles):
                 continue
             suffix = PurePosixPath(urlsplit(subtitle_url).path).suffix.lower()

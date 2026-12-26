@@ -593,7 +593,7 @@ class SBS(Service):
 
     def _get_series_titles(self) -> Series:
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
-        catalogue_url = self._https_url(endpoints.get("catalogue"), "catalogue").format(slug=self.title_id)
+        catalogue_url = _PAYLOAD.https_url(endpoints.get("catalogue"), "catalogue").format(slug=self.title_id)
         response = self.session.get(
             catalogue_url,
             headers={"Accept-Language": "en"},
@@ -658,7 +658,7 @@ class SBS(Service):
         if provider is None:
             raise ValueError("SBS returned no direct HLS stream")
 
-        manifest_url = self._https_url(provider.get("url"), "manifest")
+        manifest_url = _PAYLOAD.https_url(provider.get("url"), "manifest")
         # unk, not None: the HLS parser can fail on the und fallback for an unknown language.
         tracks = load_manifest_tracks(
             HLS, manifest_url, session=self.session, service="SBS", language=title.language or "unk"
@@ -666,7 +666,7 @@ class SBS(Service):
 
         for raw_track in require_list(provider.get("textTracks"), "text tracks"):
             text_track = require_object(raw_track, "text track")
-            url = self._https_url(text_track.get("url"), "text track")
+            url = _PAYLOAD.https_url(text_track.get("url"), "text track")
             language = text_track.get("lang")
             track_format = text_track.get("format")
             codec = _subtitle_codec(track_format if isinstance(track_format, str) else "", url)
@@ -693,7 +693,7 @@ class SBS(Service):
         licence_url = drm.get(f"{system}LicenseURL")
         if not licence_url:
             raise ValueError(f"SBS returned no {system} licence URL")
-        licence_url = self._https_url(licence_url, "licence")
+        licence_url = _PAYLOAD.https_url(licence_url, "licence")
         # The licence request carries the stream's authentication XML; keep it on KeyOS.
         licence_url = _PAYLOAD.https_url(
             licence_url,
@@ -713,7 +713,9 @@ class SBS(Service):
             )
         )
         response.raise_for_status()
-        manifest_url = self._https_url(require_object(response.json(), "DAI stream").get("stream_manifest"), "manifest")
+        manifest_url = _PAYLOAD.https_url(
+            require_object(response.json(), "DAI stream").get("stream_manifest"), "manifest"
+        )
         tracks = load_manifest_tracks(
             HLS, manifest_url, session=self.session, service="SBS", language=title.language or "unk"
         )
@@ -778,7 +780,7 @@ class SBS(Service):
             return stream
 
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
-        playback_url = self._https_url(endpoints.get("playback"), "playback").format(id=mpx_media_id)
+        playback_url = _PAYLOAD.https_url(endpoints.get("playback"), "playback").format(id=mpx_media_id)
         drm_request = self._drm_request()
         body: JsonObject = {
             "deviceClass": "web",
@@ -805,7 +807,3 @@ class SBS(Service):
         stream = require_object(response.json(), "playback response")
         self._streams[mpx_media_id] = stream
         return stream
-
-    @staticmethod
-    def _https_url(value: object, name: str) -> str:
-        return _PAYLOAD.https_url(value, name)

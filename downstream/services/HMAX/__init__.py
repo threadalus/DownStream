@@ -170,10 +170,6 @@ class HMAX(Service):
             raise ValueError("Expected an HBO Max show or movie URL or type/ID")
         return content_type, parts[-1]
 
-    @staticmethod
-    def https_url(value: object, name: str) -> str:
-        return _PAYLOAD.https_url(value, name)
-
     @classmethod
     def _license_url(cls, value: object) -> str:
         return _PAYLOAD.https_url(
@@ -192,7 +188,7 @@ class HMAX(Service):
     def endpoint(self, name: str, **values: str) -> str:
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
         template = require_string(endpoints.get(name), f"{name} endpoint")
-        return self.https_url(template.format(**values), name)
+        return _PAYLOAD.https_url(template.format(**values), name)
 
     def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
         with self._get_auth_lock():
@@ -960,7 +956,7 @@ class HMAX(Service):
         title_data["hmax_license_urls"] = license_urls
         # The primary manifest, because HBO Max's fallback manifest caps streams at 720p AVC.
         manifest = require_object(playback.get("manifest"), "playback manifest")
-        manifest_url = self.https_url(manifest.get("url"), "manifest")
+        manifest_url = _PAYLOAD.https_url(manifest.get("url"), "manifest")
         # Playback is scoped to the requested edit. A trailer or an unrelated edit cannot qualify.
         record_episode_access(
             title,
