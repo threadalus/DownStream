@@ -81,7 +81,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const allLiveCards = useLiveMergedRuns();
 
   const now = useReleaseClock();
-  const { selectableEpisodes: episodes, error: loadError, reload: fetchEpisodes } = useSeriesEpisodes(runtime, series, u);
+  const { episodes, error: loadError, reload: fetchEpisodes } = useSeriesEpisodes(runtime, series, u);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set());

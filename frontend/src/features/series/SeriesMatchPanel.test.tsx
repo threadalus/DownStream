@@ -708,11 +708,12 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     await mountInRouter(runtime, key, () => <SeriesReturn />);
     if (!anchors) throw new Error('Missing series navigation');
     const hide = () => { act(() => { show('hidden'); }); };
-    const reveal = async () => {
-      act(() => { show('visible'); });
-      await flushQuery();
-    };
+    const reveal = () => act(async () => {
+      show('visible');
+      await Promise.resolve();
+    });
     await reveal();
+    await flushQuery();
     const scroll = appEl.querySelector<HTMLElement>('.scroll');
     if (!scroll) throw new Error('Missing series scroll container');
     const episode = appEl.querySelector('[data-ep-link="101"]');
@@ -777,14 +778,16 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     hide();
     episodes.mockRejectedValueOnce(new Error('offline'));
     await reveal();
+    await flushQuery();
     const retry = appEl.querySelector<HTMLButtonElement>('#episodes button');
     const chosen = appEl.querySelector<HTMLButtonElement>('button[aria-label="Series actions"]');
     if (!retry || !chosen) throw new Error('Missing retry or series actions button');
     expect(retry.textContent).toBe('Try Again');
     scroll.scrollTop = 15;
-    act(() => {
+    await act(async () => {
       retry.click();
       chosen.focus();
+      await Promise.resolve();
     });
     await flushQuery();
     expect(appEl.querySelector('[data-ep-link="101"]')).not.toBeNull();
@@ -895,20 +898,31 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     expect(appEl.querySelector('[data-offer-action="ATVP"]')?.textContent).toBe('Download');
   });
 
-  it('reloads episodes, upgrades and health only when a run of this series ends', async () => {
-    const state = makeState({ health: { '900001': { failing: 3 } } });
+  function seriesFixture(answer: (...args: Parameters<AppRuntime['http']['request']>) => unknown, state = makeState()) {
     const runtime = makeRuntime(state);
-    runtime.queryClient.setQueryData(queryKeys.missing, []);
-    let waiting = true;
-    const request = vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+    const upgrades: string[] = [];
+    const request = vi.spyOn(runtime.http, 'request').mockImplementation((url, opts) => {
       if (url === '/api/state') return Promise.resolve(state);
-      if (url === '/api/runs?live=1' && waiting) return Promise.resolve([{ id: 'queued', tvdbId: 900001, waiting: true }]);
-      if (url === '/api/ui/health') return Promise.resolve({});
-      if (url.includes('/upgrades')) return Promise.resolve({ scan: { running: false }, items: [] });
       if (url.includes('/availability')) return Promise.resolve({ services: [] });
+      if (url.startsWith('/api/upgrades')) upgrades.push(url);
+      const result = answer(url, opts);
+      if (result !== undefined) return Promise.resolve(result);
       if (url.includes('/episodes') || url.includes('/runs')) return Promise.resolve([]);
+      if (url === '/api/upgrades') return Promise.resolve({ scan: { running: false }, items: [] });
+      if (url.startsWith('/api/upgrades?')) return Promise.resolve({ items: [] });
       return Promise.resolve(null);
     });
+    return { runtime, request, upgrades };
+  }
+
+  it('reloads episodes, upgrades and health only when a run of this series ends', async () => {
+    const state = makeState({ health: { '900001': { failing: 3 } } });
+    let waiting = true;
+    const { runtime, request } = seriesFixture((url) => {
+      if (url === '/api/runs?live=1' && waiting) return [{ id: 'queued', tvdbId: 900001, waiting: true }];
+      return url === '/api/ui/health' ? {} : undefined;
+    }, state);
+    runtime.queryClient.setQueryData(queryKeys.missing, []);
     await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
     await flushQuery();
     expect(runtime.queryClient.getQueryData(queryKeys.runs.live)).toEqual([{ id: 'queued', tvdbId: 900001, waiting: true }]);
@@ -943,23 +957,15 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
   });
 
   it('keeps the running scan visible when returning from an episode while the next scan read is pending', async () => {
-    const state = makeState();
-    const runtime = makeRuntime(state);
-    const calls: string[] = [];
     let finishScan!: () => void;
     const pending = new Promise<void>((resolve) => { finishScan = resolve; });
     let firstScan = true;
-    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
-      if (url === '/api/state') return Promise.resolve(state);
-      if (url.includes('/availability')) return Promise.resolve({ services: [] });
-      if (url.includes('/runs')) return Promise.resolve([]);
-      if (url.includes('/episodes')) return Promise.resolve([{ id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Pilot' }]);
-      if (!url.startsWith('/api/upgrades')) return Promise.resolve(null);
-      calls.push(url);
-      if (url !== '/api/upgrades') return Promise.resolve({ items: [] });
+    const { runtime, upgrades: calls } = seriesFixture((url) => {
+      if (url.includes('/episodes')) return [{ id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Pilot' }];
+      if (url !== '/api/upgrades') return;
       if (!firstScan) return pending.then(() => ({ scan: { running: false } }));
       firstScan = false;
-      return Promise.resolve({ scan: { running: true, series: 'Severance' } });
+      return { scan: { running: true, series: 'Severance' } };
     });
     let showEpisode!: (detail: boolean) => void;
     function Switcher() {
@@ -987,24 +993,17 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
   });
 
   it('polls both upgrade reads every 1500 ms until the stopped scan finishes', async () => {
-    const state = makeState();
-    const runtime = makeRuntime(state);
     let running = false;
     let failScan = false;
-    const calls: string[] = [];
-    vi.spyOn(runtime.http, 'request').mockImplementation((url, opts) => {
-      if (url === '/api/state') return Promise.resolve(state);
-      if (url.includes('/availability')) return Promise.resolve({ services: [] });
-      if (url.includes('/episodes') || url.includes('/runs')) return Promise.resolve([]);
-      if (!url.includes('/upgrades')) return Promise.resolve(null);
-      calls.push(url);
+    const { runtime, upgrades: calls } = seriesFixture((url, opts) => {
+      if (!url.startsWith('/api/upgrades')) return;
       if (opts?.method === 'POST') {
         expect(opts.body).toEqual(url.endsWith('/check') ? { series: [900001] } : {});
         running = url.endsWith('/check');
-        return Promise.resolve({});
+        return {};
       }
       if (failScan) return Promise.reject(new Error('Scan unavailable'));
-      return Promise.resolve({ scan: { running, series: 'Severance' }, items: [] });
+      return { scan: { running, series: 'Severance' }, items: [] };
     });
     await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
     await flushQuery();
@@ -1047,26 +1046,16 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
   it('keeps mapped episodes separate and reloads the mapping after monitoring', async () => {
     const state = makeState();
     state.config.series = { '900001': { ...SAMPLE_CONFIG, episode_map: { '2x1': '1x1' } } };
-    const runtime = makeRuntime(state);
-    const urls: string[] = [];
     let monitored = true;
     const episode = { id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored };
-    vi.spyOn(runtime.http, 'request').mockImplementation((url, opts) => {
-      if (url === '/api/state') return Promise.resolve(state);
+    const { runtime, request } = seriesFixture((url, opts) => {
       if (url === '/api/series/900001/episodes/201/monitored') {
         expect(opts).toMatchObject({ method: 'PUT', body: { id: 12, expected: true, monitored: false } });
         monitored = false;
-        return Promise.resolve({ monitored });
+        return { monitored };
       }
-      if (url.startsWith('/api/series/12/episodes')) {
-        urls.push(url);
-        return Promise.resolve([{ ...episode, monitored }]);
-      }
-      if (url.includes('/upgrades')) return Promise.resolve({ items: [] });
-      if (url.includes('/runs')) return Promise.resolve([]);
-      if (url.includes('/availability')) return Promise.resolve({ services: [] });
-      return Promise.resolve(null);
-    });
+      return url.startsWith('/api/series/12/episodes') ? [{ ...episode, monitored }] : undefined;
+    }, state);
     await mountInRouter(runtime, '/series/900001/episodes/201', () => <EpisodeDetailView tvdb="900001" episodeId="201" />);
     await flushQuery();
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.episodes(12, { tvdbId: 900001 }))).toEqual([episode]);
@@ -1074,6 +1063,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     act(() => { appEl.querySelector<HTMLButtonElement>('button[aria-label="Monitored"]')?.click(); });
     await flushQuery();
     await flushQuery();
+    const urls = request.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/series/12/episodes'));
     expect(urls).toEqual(['/api/series/12/episodes?tvdb=900001', '/api/series/12/episodes?tvdb=900001']);
     expect(appEl.querySelector('[aria-label="Unmonitored"]')).not.toBeNull();
   });

@@ -487,7 +487,8 @@ def test_episodes_say_when_sonarr_lists_none_or_fails(downstream, tmp_path, scre
     assert_accessible(screen)
 
 
-def test_a_failed_episodes_read_blocks_cached_selections_until_retry(downstream, tmp_path, page):
+@pytest.mark.parametrize("pick", [1004, 1001], ids=["missing", "replace"])
+def test_a_failed_episodes_read_blocks_cached_selections_until_retry(downstream, tmp_path, page, pick):
     server = opened(downstream, tmp_path, page, "/900001")
     expect(page.locator("[data-batch-missing]")).to_have_text("Missing (2)")
     first = held(page, "series/1/episodes")
@@ -495,10 +496,19 @@ def test_a_failed_episodes_read_blocks_cached_selections_until_retry(downstream,
     until(page, lambda: first)
     missing = page.locator('input[data-kind="miss"]')
     expect(missing).to_have_count(2)
-    page.locator('[data-ep="1004"] input').check()
+    picked = page.locator(f'[data-ep="{pick}"] input')
+    picked.check()
     toolbar = page.get_by_role("toolbar", name="Selection")
     expect(toolbar.locator("[data-get]")).to_be_enabled()
+    sent = held(page, "ui/download")
+    if pick == 1001:
+        toolbar.get_by_role("button", name="Replace 1 Episode").click()
+        confirm = page.get_by_role("alertdialog")
+        expect(confirm).to_be_visible()
     first[0].fulfill(status=502, content_type="text/plain", body=DOWN)
+    if pick == 1001:
+        expect(page.locator("[data-reload]")).to_be_attached()
+        confirm.get_by_role("button", name="Replace").click()
     expect(heading(page, "Can’t Load Episodes")).to_be_visible()
     expect(on_screen(page, DOWN)).to_be_visible()
 
@@ -517,7 +527,8 @@ def test_a_failed_episodes_read_blocks_cached_selections_until_retry(downstream,
     retry[0].fulfill(response=response, json=[e for e in response.json() if e["id"] != 1003])
     expect(missing).to_have_count(1)
     expect(page.locator('[data-ep="1003"]')).to_have_count(0)
-    expect(missing).not_to_be_checked()
+    expect(picked).not_to_be_checked()
+    assert not sent
     missing.check()
     expect(toolbar.locator("[data-get]")).to_be_enabled()
 
@@ -956,7 +967,19 @@ def test_retrying_every_missing_episode_retries_each_as_it_was_asked(downstream,
 
 def test_a_refused_retry_queues_none_of_its_episodes_and_says_why(downstream, tmp_path, page):
     ran(tmp_path, "failed", 3)
-    opened(downstream, tmp_path, page, "/900001")
+    server = opened(downstream, tmp_path, page, "/900001/episodes")
+    expect(page.locator('input[data-kind="miss"]')).to_have_count(2)
+    replace(page, "series/1/episodes", 502, DOWN)
+    page.goto(f"{server.url}/#/series/900001")
+    expect(on_screen(page, DOWN)).to_be_visible()
+    expect(on_screen(page, "Last 3 Downloads Failed")).to_be_visible()
+    expect(page.locator("[data-retry-all]")).to_have_count(0)
+    retry = held(page, "series/1/episodes")
+    page.get_by_role("button", name="Try Again").click()
+    until(page, lambda: retry)
+    expect(on_screen(page, DOWN)).to_have_count(0)
+    expect(page.locator("[data-retry-all]")).to_have_count(0)
+    retry[0].fulfill(response=retry[0].fetch())
     asked = []
 
     def answer(route: Route):  # the server has no room: the one request for every episode is refused whole
