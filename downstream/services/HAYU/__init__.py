@@ -358,9 +358,6 @@ class HAYU(Service):
     def _complete_cookie_recovery(self) -> None:
         self._auth_lifecycle.complete_recovery(ok=self._mpx_auth_method == "cookies", key="cookies")
 
-    def _complete_cookie_playback_recovery(self) -> None:
-        self._auth_lifecycle.complete_recovery(ok=self._mpx_auth_method == "cookies", key="cookie_playback")
-
     def gigya_jwt(self) -> str:
         if self._jwt and time.time() < self._jwt_exp:
             return self._jwt
@@ -606,7 +603,7 @@ class HAYU(Service):
             manifest_url, release_pid, locked = self._retry_playback_with_cookies(media_url)
         except RequestException:
             raise ValueError("Hayu playback request failed") from None
-        self._complete_cookie_playback_recovery()
+        self._auth_lifecycle.complete_recovery(ok=self._mpx_auth_method == "cookies", key="cookie_playback")
         record_episode_access(title, granted=locked)
         # The parser needs a fallback for unlabelled video; "unk" preserves the absence of evidence.
         tracks = load_manifest_tracks(
