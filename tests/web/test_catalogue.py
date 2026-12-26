@@ -54,6 +54,20 @@ async def test_warm_read_during_refresh_restart_failure_and_removal(db, tmp_path
     assert len(calls) == 3
 
 
+async def test_cached_read_uses_only_the_matching_local_catalogue_during_sync(db, tmp_path):
+    source = ["one"]
+    shelf = catalogue.Shelf(db, "tv", lambda: source[0], lambda: pytest.fail("live fetch"), artwork.Artwork(tmp_path))
+    original = {"art": {}, "titles": ["One"]}
+    assert await shelf.read_cached() is None
+    db.set_cache_entry("catalogue.v1", "tv", {"source": "one", "data": original})
+    async with shelf.lock:
+        assert await asyncio.wait_for(shelf.read_cached("one"), 1) == original
+        assert await shelf.read_cached("two") is None
+        source[0] = "two"
+        assert await shelf.read_cached() is None
+        assert await shelf.read_cached("one") is None
+
+
 async def test_repoint_during_fetch_does_not_publish_old_library(db, tmp_path):
     source = ["one"]
 
@@ -689,6 +703,7 @@ async def test_cached_only_read_does_not_wait_on_locked_cold_refresh(db, tmp_pat
     try:
         assert await asyncio.to_thread(started.wait, 2)
         assert await asyncio.wait_for(shelf.read(cached_only=True), 1) is None
+        assert await asyncio.wait_for(shelf.read_cached(), 1) is None
     finally:
         release.set()
     assert await refreshing == {"art": {}, "movies": [{"tmdbId": 603}]}

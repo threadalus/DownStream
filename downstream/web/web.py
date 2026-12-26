@@ -3911,12 +3911,8 @@ async def series_availability(request):
     tv_shelf = shelves.get("tv") if isinstance(shelves, Mapping) else None
     snapshot: Mapping[str, object] | None = None
     serie: dict | None = None
-    if tv_shelf and (source := tv_shelf.source()):
-        snapshot = await tv_shelf.read(cached_only=True)
-        if snapshot is None and tv_shelf.lock.locked():
-            saved = await tv_shelf._saved_snapshot()
-            if saved.get("source") == source and tv_shelf.source() == source:
-                snapshot = saved.get("data")
+    if tv_shelf and tv_shelf.source():
+        snapshot = await tv_shelf.read_cached()
         if snapshot is None and cached_only:
             tv_shelf.wake.set()
             return web.json_response({"tvdb_id": tvdb, "cached": True, "services": []})
@@ -16191,29 +16187,11 @@ async def _movie_upgrade_items(request: web.Request, stored: list[dict]) -> list
     shelf = shelves.get("movies")
     if not shelf:
         return []
-    snapshot = await shelf.read(cached_only=True)
-    if not snapshot or shelf.current["source"] != catalogue.fingerprint((url, key)):
+    snapshot = await shelf.read_cached(catalogue.fingerprint((url, key)))
+    if not snapshot:
         shelf.wake.set()
         return []
     return await _run_ui_sync(movies.upgrade_listing, coord, snapshot["movies"], stored, url)
-
-
-async def _cached_shelf_snapshot(shelf: catalogue.Shelf | None, expected_source: str | None = None) -> dict | None:
-    if not shelf:
-        return None
-    source = expected_source if expected_source is not None else shelf.source()
-    if not source:
-        return None
-    snapshot = await shelf.read(cached_only=True)
-    if snapshot is not None:
-        if expected_source is None or (shelf.current and shelf.current["source"] == expected_source):
-            return snapshot
-        return None
-    if shelf.lock.locked():
-        saved = await shelf._saved_snapshot()
-        if saved.get("source") == source and shelf.source() == source:
-            return saved.get("data")
-    return None
 
 
 async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, list[catalogue.Shelf]]:
@@ -16238,7 +16216,7 @@ async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, li
     incomplete = False
     wakes: list[catalogue.Shelf] = []
     if skipped_tv and (tv_shelf := shelves.get("tv")) and coord.sonarr_target().url:
-        if snapshot := await _cached_shelf_snapshot(tv_shelf):
+        if snapshot := await tv_shelf.read_cached():
             for s in snapshot.get("series") or ():
                 if isinstance(tvdb := s.get("tvdbId"), int) and not isinstance(tvdb, bool) and tvdb in skipped_tv:
                     title, poster = str(s.get("title") or ""), s.get("poster")
@@ -16250,7 +16228,7 @@ async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, li
             wakes.append(tv_shelf)
     url, key = movies.radarr_setup(coord)
     if skipped_movies and (movie_shelf := shelves.get("movies")) and url:
-        if snapshot := await _cached_shelf_snapshot(movie_shelf, catalogue.fingerprint((url, key))):
+        if snapshot := await movie_shelf.read_cached(catalogue.fingerprint((url, key))):
             out.extend(movies.skipped_upgrades(cfg, snapshot["movies"]))
         else:
             incomplete = True
