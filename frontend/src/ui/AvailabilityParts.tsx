@@ -117,6 +117,8 @@ export interface ProbeListing {
 }
 
 export interface CachedAvailabilityService {
+  match?: string;
+  saved_catalog?: string;
   listing_id?: string;
   alias_of?: string;
   url?: string | null;
@@ -789,7 +791,7 @@ export function seriesAvailability(
           (c) =>
             c.service === row.service &&
             String(c.title) === row.url &&
-            catalogOf(c) === catalogOf(row),
+            catalogOf(c) === (row.saved_catalog ?? catalogOf(row)),
         );
         const pad = (value: number) => String(value).padStart(2, '0');
         const mapped: string | undefined = source?.episode_map?.['S' + pad(n) + 'E' + pad(e.episodeNumber)];
@@ -798,6 +800,10 @@ export function seriesAvailability(
         const info = row.seasons?.[Number(code.slice(1, code.indexOf('E')))];
         access.add(info?.access?.[code]);
         if (info?.access?.[code] !== 'eligible') continue;
+        if (row.match === 'needs_confirmation') {
+          access.add('needs_confirmation');
+          continue;
+        }
         const service = offerDisplayService(row);
         const video = info.verified?.[code];
         const change = row === target && upgrade && !upgrade.running ? upgradeChange(upgrade) : undefined;

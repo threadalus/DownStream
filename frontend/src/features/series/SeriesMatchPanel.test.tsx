@@ -1032,6 +1032,35 @@ describe('Available Services', () => {
     return { render, runtime };
   }
 
+  it('groups both purchases under iTunes and keeps the legacy Apple link editable', async () => {
+    const url = 'https://tv.apple.com/au/show/secret-city/umc.cmc.secret';
+    const config = { service: 'ATVP', title: url };
+    const purchase = {
+      service: 'ATVP', url, catalog: 'itunes', saved_catalog: 'subscription', status: 'found', configured: true,
+      seasons: { 1: { quality: { video: '1080p' }, access: { S01E01: 'eligible' } } },
+    };
+    const second = {
+      service: 'ATVP', url: 'umc.cmc.eagle', catalog: 'itunes', status: 'found',
+      title: 'Secret City: Under the Eagle', match: 'needs_confirmation',
+      seasons: { 2: { quality: { video: '1080p' }, access: { S02E01: 'eligible' } } },
+    };
+    const { render } = servicesView(config, { services: [purchase, second] });
+    await act(async () => {
+      mount(render(false));
+      await Promise.resolve();
+    });
+    expect([...appEl.querySelectorAll('.series-service h3')].map((h) => h.textContent)).toEqual(['iTunes']);
+    expect(appEl.textContent).toContain('Edit match');
+    expect(appEl.textContent).toContain('Secret City: Under the Eagle');
+    expect(appEl.textContent).toContain('Season 2');
+    expect(listingEdits(config, purchase, null, 'official').sources).toEqual([]);
+    const eps = [{ id: 1, seasonNumber: 2, episodeNumber: 1 }];
+    const listing = seriesAvailability(config, eps, null, { services: [purchase, second] });
+    expect(listing.episodes.get(1)).toMatchObject({ services: [], blocked: 'needs_confirmation' });
+    const mapped = seriesAvailability({ ...config, season_map: { 2: 1 } }, eps, null, { services: [purchase] });
+    expect(mapped.episodes.get(1)?.services).toMatchObject([{ service: 'ITUNES' }]);
+  });
+
   it('shows one editable Hayu listing for saved aliases and keeps missing saved listings', async () => {
     const show = 'https://www.hayu.com/show/100';
     const episode = 'https://www.hayu.com/show/episode/200';
@@ -1146,7 +1175,7 @@ describe('Available Services', () => {
   });
 
   it('restores a sign-in draft once when setup opens on the mounted overview', async () => {
-    const { render, runtime } = servicesView(SAMPLE_CONFIG, null);
+    const { render, runtime } = servicesView({ service: 'ATVP', title: 'saved' }, null);
     const navigate = async (focus: boolean) => {
       act(() => root?.render(render(focus)));
       await act(async () => {
@@ -1156,10 +1185,11 @@ describe('Available Services', () => {
     mount(render(false));
     const heading = appEl.querySelector('h2');
     if (heading) heading.scrollIntoView = vi.fn();
-    runtime.drafts.setSetupDraft(900001, { service: 'ATVP', catalog: 'itunes', title: 'Draft URL' });
+    runtime.drafts.setSetupDraft(900001, { service: 'ATVP', catalog: 'itunes', url: 'saved', saved_catalog: 'subscription', title: 'Draft URL' });
     await navigate(true);
     expect(appEl.querySelector<HTMLInputElement>('[aria-label="Listing URL or ID"]')?.value).toBe('Draft URL');
     expect(appEl.querySelector('dialog.match-panel')?.textContent).toContain('iTunes');
+    expect(appEl.querySelector('dialog.match-panel')?.textContent).toContain('Forget match');
     expect(runtime.drafts.getSetupDraft(900001)).toBeNull();
     fillMap('2: 1');
     await navigate(false);

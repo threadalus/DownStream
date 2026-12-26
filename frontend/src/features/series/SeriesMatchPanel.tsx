@@ -277,6 +277,7 @@ export function SeriesMatchPanel({
       title,
       numbering,
       ...(row.url ? { url: row.url } : {}),
+      ...(row.saved_catalog ? { saved_catalog: row.saved_catalog } : {}),
       ...(catalog ? { catalog } : {}),
     });
     const href = buildSignInHref(row.service, `#/series/${String(series.tvdbId)}/setup`);

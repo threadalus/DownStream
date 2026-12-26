@@ -213,6 +213,28 @@ def listing_id(entry: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(listing_key(entry)).encode()).hexdigest()
 
 
+def saved_listings(
+    entries: Iterable[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+) -> dict[tuple[str, str, str], Mapping[str, Any]]:
+    """Resolve pre-catalogue Apple links against the offers for that exact saved URL."""
+    saved = {listing_key(entry): entry for entry in entries}
+    resolved = {}
+    for key, entry in saved.items():
+        tag, _, url = key
+        purchase = ("ATVP", "itunes", url)
+        if tag == "ATVP" and purchase not in saved and not (entry.get("service_options") or {}).get("--catalog"):
+            offers = [r for r in rows if isinstance(r, Mapping) and r.get("service") == tag and r.get("url") == url]
+            if offers and all(
+                catalog_of(r) == "itunes"
+                and r.get("match") == "confident"
+                and r.get("status") in ("found", "needs_auth", "error")
+                for r in offers
+            ):
+                key = purchase
+        resolved[key] = entry
+    return resolved
+
+
 Access = Literal["eligible", "needs_confirmation", "payment_required", "denied"]
 
 
@@ -281,15 +303,13 @@ def selection_show(show: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -
     """Join discoveries to the user's corrections for this request only. Never save the result."""
     saved = show.get("sources") or [show, show.get("fallback")]
     entries = {}
-    for src in saved:
-        if not isinstance(src, Mapping) or not _clean_pair(src, allow_programmes=True):
-            continue
+    valid = (src for src in saved if isinstance(src, Mapping) and _clean_pair(src, allow_programmes=True))
+    for key, src in saved_listings(valid, rows).items():
         own = {k: _thaw(src[k]) for k in SOURCE_OWN_KEYS if k in src}
         if src is show:
             # The legacy primary shares these with every listing.
             own.pop("options", None)
             own.pop("ladder", None)
-        key = listing_key(src)
         if key[0] in DEFAULT_CATALOGS:
             own["service_options"] = {**(own.get("service_options") or {}), **catalog_service_options(*key[:2])}
         entries[key] = {**own, "_saved": True}
