@@ -63,11 +63,6 @@ def is_refusal(error: Exception) -> bool:
     return isinstance(error, Refused) or (isinstance(error, ValueError) and not isinstance(error, RequestException))
 
 
-def process_service_keys(from_vault: Vault, service: str, log: logging.Logger) -> dict[str, str]:
-    """Get and validate keys from a vault for a specific service."""
-    return without_null_keys(from_vault.get_keys(service), log)
-
-
 class _PaddedProgress(Progress):
     """Progress bar with a blank line above it and a left indent matching log rows."""
 
@@ -118,7 +113,7 @@ def copy_service_data(
     if service.lower() == "bad_keys":
         return 0
     try:
-        content_keys = process_service_keys(from_vault, service, log)
+        content_keys = without_null_keys(from_vault.get_keys(service), log)
     except Exception as e:
         log.warning(f"{service}: Could not read from {from_vault} ({brief(e)}), skipped")
         return 0

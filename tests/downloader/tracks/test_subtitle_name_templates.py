@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import cast
 
 import pytest
 from pymediainfo import MediaInfo
@@ -236,9 +236,10 @@ def test_sidecars_a_template_names_alike_keep_both_files(subtitle_config: dict, 
     subtitle_config["file_name_template"] = "{base}.{tag}"
     subs = [saved_sub(tmp_path, "full"), saved_sub(tmp_path, "sdh", sdh=True)]
     out = tmp_path / "out"
-    saved = downloader.output_subtitle_sidecars(subs, [(None, BASE, out)], "srt")
-    assert saved == {None: [out / f"{BASE}.EN.srt", out / f"{BASE}.EN.2.srt"]}
-    assert [path.read_text() for path in saved[None]] == ["full", "sdh"]
+    out.mkdir()
+    saved = downloader.output_target_sidecars(subs, BASE, out, "srt")
+    assert saved == [out / f"{BASE}.EN.srt", out / f"{BASE}.EN.2.srt"]
+    assert [path.read_text() for path in saved] == ["full", "sdh"]
 
 
 def test_no_mux_files_a_template_names_alike_keep_both_names(subtitle_config: dict, tmp_path: Path) -> None:
@@ -260,16 +261,14 @@ def test_each_mux_output_names_its_sidecars_from_its_own_base(
     subtitle_config["file_name_template"] = "{tag}.{base}{flag}"
     subs = [saved_sub(tmp_path, "full"), saved_sub(tmp_path, "sdh", sdh=True)]
     first, second = tmp_path / "1080p", tmp_path / "720p"
-    targets: list[tuple[Any, str, Path]] = [
-        (Path("a.mkv"), "Show.1080p.WEB", first),
-        (Path("b.mkv"), "Show.720p", second),
-    ]
-    saved = downloader.output_subtitle_sidecars(subs, targets, "srt")
-    assert saved == {
-        Path("a.mkv"): [first / "EN.Show.1080p.WEB.srt", first / "EN.Show.1080p.WEB.sdh.srt"],
-        Path("b.mkv"): [second / "EN.Show.720p.srt", second / "EN.Show.720p.sdh.srt"],
-    }
-    assert all(path.exists() for paths in saved.values() for path in paths)
+    first.mkdir()
+    second.mkdir()
+    used: set[Path] = set()
+    high = downloader.output_target_sidecars(subs, "Show.1080p.WEB", first, "srt", used=used)
+    low = downloader.output_target_sidecars(subs, "Show.720p", second, "srt", used=used)
+    assert high == [first / "EN.Show.1080p.WEB.srt", first / "EN.Show.1080p.WEB.sdh.srt"]
+    assert low == [second / "EN.Show.720p.srt", second / "EN.Show.720p.sdh.srt"]
+    assert all(path.exists() for path in high + low)
 
 
 def test_api_empty_template_turns_the_config_template_off(subtitle_config: dict) -> None:
@@ -311,12 +310,10 @@ def test_shared_directory_sidecars_across_mux_targets_do_not_overwrite_each_othe
     subtitle_config["file_name_template"] = "{tag}.{base}{flag}"
     subs = [saved_sub(tmp_path, "full"), saved_sub(tmp_path, "sdh", sdh=True)]
     out = tmp_path / "out"
-    targets: list[tuple[Any, str, Path]] = [
-        (Path("a.mkv"), "Show", out),
-        (Path("b.mkv"), "Show.sdh", out),
-    ]
-    saved = downloader.output_subtitle_sidecars(subs, targets, "srt")
-    all_paths = [p for paths in saved.values() for p in paths]
+    out.mkdir()
+    used: set[Path] = set()
+    all_paths = downloader.output_target_sidecars(subs, "Show", out, "srt", used=used)
+    all_paths += downloader.output_target_sidecars(subs, "Show.sdh", out, "srt", used=used)
     assert len(all_paths) == 4
     assert len(set(all_paths)) == 4
     assert (out / "EN.Show.sdh.srt").read_text() == "sdh"
@@ -351,9 +348,10 @@ def test_unique_path_treats_case_variants_as_collisions(tmp_path: Path) -> None:
 def test_mux_outputs_with_one_base_and_folder_each_get_their_own_sidecars(downloader: dl, tmp_path: Path) -> None:
     subs = [saved_sub(tmp_path, "full")]
     out = tmp_path / "out"
-    targets: list[tuple[Any, str, Path]] = [(Path("a.mkv"), BASE, out), (Path("b.mkv"), BASE, out)]
-    saved = downloader.output_subtitle_sidecars(subs, targets, "srt")
-    assert saved == {Path("a.mkv"): [out / f"{BASE}.en.srt"], Path("b.mkv"): [out / f"{BASE}.en.2.srt"]}
+    out.mkdir()
+    used: set[Path] = set()
+    assert downloader.output_target_sidecars(subs, BASE, out, "srt", used=used) == [out / f"{BASE}.en.srt"]
+    assert downloader.output_target_sidecars(subs, BASE, out, "srt", used=used) == [out / f"{BASE}.en.2.srt"]
     assert [p.read_text() for p in sorted(out.iterdir())] == ["full", "full"]
 
 
@@ -362,11 +360,11 @@ def test_a_counter_on_a_full_length_sidecar_name_trims_the_base_and_keeps_the_la
 ) -> None:
     base = "A" * (255 - len(".en.srt"))
     out = tmp_path / "out"
-    saved = downloader.output_subtitle_sidecars(
-        [saved_sub(tmp_path, "full"), saved_sub(tmp_path, "sdh")], [(None, base, out)], "srt"
-    )
-    assert saved == {None: [out / f"{base}.en.srt", out / f"{base[:-2]}.en.2.srt"]}
-    assert [p.read_text() for p in saved[None]] == ["full", "sdh"]
+    out.mkdir()
+    subs = [saved_sub(tmp_path, "full"), saved_sub(tmp_path, "sdh")]
+    saved = downloader.output_target_sidecars(subs, base, out, "srt")
+    assert saved == [out / f"{base}.en.srt", out / f"{base[:-2]}.en.2.srt"]
+    assert [p.read_text() for p in saved] == ["full", "sdh"]
 
 
 def test_a_counter_keeps_a_track_files_tail_unless_a_claim_counter_follows_it(tmp_path: Path) -> None:

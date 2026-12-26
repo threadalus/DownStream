@@ -34,7 +34,6 @@ def add(paths: list[Path]) -> None:
         elif dst_path.exists():
             log.error(f"WVD named '{path.stem}' already exists...")
         else:
-            # TODO: Check for and log errors
             _ = Device.load(path)  # test if WVD is valid
             dst_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(path, dst_path)
@@ -88,6 +87,10 @@ def parse(path: Path) -> None:
 
     device = Device.load(path)
 
+    _log_device(log, device)
+
+
+def _log_device(log: logging.Logger, device: Device) -> None:
     log.info(f"System ID: {device.system_id}")
     log.info(f"Security Level: {device.security_level}")
     log.info(f"Type: {device.type}")
@@ -183,7 +186,6 @@ def new(
         Also known as VMP, because VMP (Verified Media Path) assurance uses it.
     """
     try:
-        # TODO: Remove need for name, create name based on Client IDs ClientInfo values
         name = unidecode(name.strip().lower().replace(" ", "_"))
     except UnidecodeError as e:
         raise click.UsageError(f"name: Failed to sanitise name, {e}", ctx) from e
@@ -215,21 +217,4 @@ def new(
     log.info(f"Created binary WVD file, {out_path.name}")
     log.info(f" + Saved to: {out_path.absolute()}")
 
-    log.info(f"System ID: {device.system_id}")
-    log.info(f"Security Level: {device.security_level}")
-    log.info(f"Type: {device.type}")
-    log.info(f"Flags: {device.flags}")
-    log.info(f"Private Key: {bool(device.private_key)}")
-    log.info(f"Client ID: {bool(device.client_id)}")
-    log.info(f"VMP: {bool(device.client_id.vmp_data)}")
-
-    log.info("Client ID:")
-    log.info(device.client_id)
-
-    log.info("VMP:")
-    if device.client_id.vmp_data:
-        vmp = FileHashes()
-        vmp.ParseFromString(device.client_id.vmp_data)
-        log.info(str(vmp))
-    else:
-        log.info("None")
+    _log_device(log, device)

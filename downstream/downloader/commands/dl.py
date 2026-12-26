@@ -779,35 +779,6 @@ class dl:
             path = output_dir / fit_utf8_name(base_filename, f"{tail}.{extension}")
         return path if used is None else unique_path(path, used, tail)
 
-    def output_subtitle_sidecars(
-        self,
-        subtitles: list[Subtitle],
-        targets: list[tuple[Path | None, str, Path]],
-        sidecar_format: str,
-        original_paths: dict[str, Path] | None = None,
-        policy: str = "replace",
-    ) -> dict[Path | None, list[Path]]:
-        """
-        Output subtitles as sidecar files beside each (mux output, its base file name, its folder) target,
-        converting if needed, and return the files saved for each mux output.
-
-        Each target gets its own sidecars, named from its own base, and no two sidecars of the call share a name: the
-        later one gets .2, .3... before its extension. ``policy`` is the existing-file policy for each sidecar, see
-        ``place_output``.
-        """
-        saved: dict[Path | None, list[Path]] = {}
-        used: set[Path] = set()
-        for muxed_path, base_filename, output_dir in targets:
-            output_dir.mkdir(parents=True, exist_ok=True)
-            created_paths = self.output_target_sidecars(
-                subtitles, base_filename, output_dir, sidecar_format, original_paths, used, policy=policy
-            )
-            if created_paths:
-                saved[muxed_path] = created_paths
-                self.log.info(f"Saved {len(created_paths)} sidecar subtitle files")
-
-        return saved
-
     def output_target_sidecars(
         self,
         subtitles: list[Subtitle],
