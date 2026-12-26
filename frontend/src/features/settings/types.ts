@@ -5,6 +5,7 @@ export type SettingsPart =
   | 'connections'
   | 'downloads'
   | 'automation'
+  | 'scheduler'
   | 'availability'
   | 'maintenance'
   | 'account'
@@ -191,6 +192,7 @@ export const BOOL_FIELDS = new Set<string>([
 ]);
 
 export const NUM_FIELDS = new Set<string>([
+  'upgrade_check_days',
   'sync_every_hours',
   'auto_days',
   'burst_every_seconds',
@@ -299,6 +301,7 @@ export const PART_FIELDS: Record<SettingsPart, readonly string[]> = {
     'leftovers_days',
     'after_download_url',
   ],
+  scheduler: ['upgrade_check_days', 'upgrade_check_time'],
   availability: [
     'movies_recheck_days',
     'movies_recheck_mode',

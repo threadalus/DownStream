@@ -57,6 +57,7 @@ describe('TanStack hash router routes', () => {
     { path: '/settings/connections', expectedPath: '/settings/connections', expectedScreen: 'settings', expectedLabel: 'Connections' },
     { path: '/settings/downloads', expectedPath: '/settings/downloads', expectedScreen: 'settings', expectedLabel: 'Downloads' },
     { path: '/settings/automation', expectedPath: '/settings/automation', expectedScreen: 'settings', expectedLabel: 'Automation' },
+    { path: '/settings/scheduler', expectedPath: '/settings/scheduler', expectedScreen: 'settings', expectedLabel: 'Scheduler' },
     { path: '/settings/availability', expectedPath: '/settings/availability', expectedScreen: 'settings', expectedLabel: 'Availability' },
     { path: '/settings/maintenance', expectedPath: '/settings/maintenance', expectedScreen: 'settings', expectedLabel: 'Maintenance' },
     { path: '/settings/account', expectedPath: '/settings/account', expectedScreen: 'settings', expectedLabel: 'Account' },
