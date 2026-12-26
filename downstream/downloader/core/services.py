@@ -55,6 +55,7 @@ log = logging.getLogger("services")
 
 DIRTY_REPOS: list[str] = []
 SHADOWED: list[str] = []
+FOLDER_ERROR_RETRIES: set[tuple[str, str | None]] = set()
 _STARTUP_DISCOVERY = False
 
 
@@ -716,10 +717,10 @@ def discover_services(
             preserved[folder] = [path for path in SERVICES if path.parent.parent == folder]
 
     def on_error(entry: Path | str, exc: OSError) -> list[Path]:
+        if isinstance(entry, str) and (_STARTUP_DISCOVERY or operation is not None):
+            FOLDER_ERROR_RETRIES.add((entry, None))
         if operation is not None:
             message = operation.record_folder_error(entry, exc)
-            if isinstance(entry, str):
-                FOLDER_ERROR_RETRIES.add((entry, None))
         else:
             message = log_folder_error_once(entry, exc) if _STARTUP_DISCOVERY else log_folder_error(entry, exc)
         folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else entry
@@ -874,7 +875,6 @@ MODULES: dict[str, type[Service]] = {}
 LOAD_ERRORS: list[str] = []
 ALIASES: dict[str, tuple[str, ...]] = {}
 
-FOLDER_ERROR_RETRIES: set[tuple[str, str | None]] = set()
 PENDING: set[str] = set()
 PENDING_SINCE: dict[str, float] = {}
 LOADED_COMMITS: dict[str, str] = {}

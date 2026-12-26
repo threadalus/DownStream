@@ -1250,3 +1250,40 @@ def test_light_reload_rechecks_service_folders_at_the_apply_boundary(service_dir
     assert calls == 2
     assert reload_with_accounts.last_result.applied is False
     assert "Input/output error" in reload_with_accounts.last_result.error
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_unrelated_discovery_keeps_preferred_service_recovery(tmp_path, monkeypatch, busy):
+    from downstream.downloader.core import service_repo
+
+    specs = ["owner/first", "owner/preferred", "owner/fallback"]
+    roots = {spec: tmp_path / "services_repos" / service_repo.parse_spec(spec)[2] for spec in specs}
+    first, preferred, fallback = roots.values()
+    for tag in ("BAR", "OTHER"):
+        (first / tag).mkdir(parents=True)
+        (first / tag / "__init__.py").write_text(f"class {tag}: pass\n")
+    for root, version in ((preferred, 2), (fallback, 1)):
+        root.mkdir()
+        write_service(root, version)
+    monkeypatch.setattr(config.directories, "services", specs)
+    monkeypatch.setattr(config.directories, "data", tmp_path)
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
+    monkeypatch.setattr(services, "resolve_service_repo", lambda spec, **kw: roots[spec])
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (roots[spec], ["~BAR"] if roots[spec] == first else []))
+    with monkeypatch.context() as startup:
+        startup.setattr(services, "_STARTUP_DISCOVERY", True)
+        deny_stat(startup, preferred)
+        assert services.reload_services(["FOO", "OTHER"]) == []
+    assert services.service_source_dir("FOO") == fallback
+    assert services.MODULES["FOO"].VERSION == 1
+    other = services.MODULES["OTHER"]
+    _, result, _ = services.refresh_and_reload({"FOO"} if busy else set())
+    assert result["changes"] == []
+    if busy:
+        assert result["deferred"] == ["FOO"]
+        assert services.MODULES["FOO"].VERSION == 1
+        assert services.apply_pending() == ["FOO"]
+    assert services.service_source_dir("FOO") == preferred
+    assert services.MODULES["FOO"].VERSION == 2
+    assert services.MODULES["OTHER"] is other
+    assert services.refresh_and_reload({"FOO"})[1]["deferred"] == []
