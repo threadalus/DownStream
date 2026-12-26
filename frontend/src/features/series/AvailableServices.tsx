@@ -141,6 +141,7 @@ export function AvailableServices({
             status: 'draft',
             ...(draft.catalog ? { catalog: draft.catalog } : {}),
             ...(draft.url ? { url: draft.url } : {}),
+            ...(draft.saved_catalog ? { saved_catalog: draft.saved_catalog } : {}),
           },
         );
         return;

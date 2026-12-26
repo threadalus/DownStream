@@ -886,34 +886,19 @@ def _apple_locator(value: str) -> str:
 
 
 def _itunes_followups(
-    results: Sequence[Mapping[str, Any]],
-    base_url: str,
-    serie: Mapping[str, Any],
+    purchases: Sequence[Mapping[str, Any]],
+    locator: str,
+    base_key: str,
     show: Mapping[str, Any] | None,
     title_key_fn: Callable[[str], str],
 ) -> Iterable[dict[str, str]]:
-    """Check the purchased base title before trying a separate listing for a later season."""
-    purchases = [
-        r
-        for r in results
-        if isinstance(r, Mapping)
-        and display_services.search_result_catalog("ATVP", r) == "itunes"
-        and str(r.get("type") or "").lower() not in ("movie", "film", "episode")
-    ]
-    locator = _apple_locator(base_url)
-    if len(purchases) < 2 or not locator.startswith("umc.cmc."):
-        return
-    originals = [r for r in purchases if _apple_locator(str(r.get("url") or r.get("id") or "")) == locator]
-    match, _ = match_search_results(originals, str(serie["title"]), serie.get("year"), title_key_fn=title_key_fn)
-    if not match:
-        return
+    """Yield distinct subtitled purchases that still need a season check."""
     seen = {
         _apple_locator(src["title"])
         for src in sources.series_sources(show)
         if src["service"] == "ATVP" and src.get("service_options", {}).get("--catalog") != "subscription"
     }
     seen.add(locator)
-    base_key = title_key_fn(match["title"])
     for raw in purchases:
         candidate = _clean_candidate(raw)
         url = candidate["url"] or candidate["id"]
@@ -996,7 +981,14 @@ def probe_service_availability_rows(
     def failed_rows(problem: dict) -> list[dict]:
         if not displays or not cached:
             return [{**base, **problem}]
-        return [{**row, **base, **problem, "url": row["url"], "name": row.get("name") or name} for row in cached]
+        failed = [{**row, **base, **problem, "url": row["url"], "name": row.get("name") or name} for row in cached]
+        if configured:
+            failed.extend(
+                {**row, **problem, "probed_at": probed_at_iso}
+                for row in cached_all
+                if row.get("split_from") == configured_url
+            )
+        return failed
 
     if service_info.get("_needs_auth"):
         return failed_rows({"status": "needs_auth", "error": "Sign in required"})
@@ -1080,20 +1072,34 @@ def probe_service_availability_rows(
         if not original or not title:
             return rows
         last = max(map(int, original["seasons"]))
-        if season_count and last >= season_count:
-            return rows
         if results is None:
-            if not discover and not season_count:
+            if not discover and (not season_count or last >= season_count):
                 return rows
             try:
                 results = search_fn(tag, title)
             except Exception as err:
                 _log.warning("iTunes search failed: %s", _sanitize_error(err, sanitize_error_fn))
                 return rows
-        for candidate in _itunes_followups(results, original["url"], serie, show, title_key_fn):
+        purchases = [
+            r
+            for r in results
+            if isinstance(r, Mapping)
+            and display_services.search_result_catalog("ATVP", r) == "itunes"
+            and str(r.get("type") or "").lower() not in ("movie", "film", "episode")
+        ]
+        locator = _apple_locator(original["url"])
+        originals = [r for r in purchases if _apple_locator(str(r.get("url") or r.get("id") or "")) == locator]
+        if originals:
+            original["title"] = _clean_candidate(originals[0])["title"]
+        if not locator.startswith("umc.cmc.") or (season_count and last >= season_count):
+            return rows
+        match, _ = match_search_results(originals, title, serie.get("year"), title_key_fn=title_key_fn)
+        if not match:
+            return rows
+        for candidate in _itunes_followups(purchases, locator, title_key_fn(match["title"]), show, title_key_fn):
             url = candidate["url"] or candidate["id"]
             split = probe(url, candidate, [], cached_display(original), after_season=last)
-            if split["status"] == "found":
+            if split["status"] != "empty":
                 split.update(match="needs_confirmation", configured=False, source_url="", split_from=original["url"])
                 rows.append(split)
         return rows
@@ -1108,8 +1114,15 @@ def probe_service_availability_rows(
     stripped = TITLE_QUALIFIER.sub("", title).strip()
     queries = [title, stripped] if stripped and stripped != title else [title]
     if configured and (attached.get("service_options") or {}).get("--catalog"):
-        display = display_services.display_service_for(tag, {"catalog": attached["service_options"]["--catalog"]})
-        return with_itunes_splits([probe(configured_url, {}, [], display)])
+        rows = [
+            probe(
+                configured_url,
+                {},
+                [],
+                display_services.display_service_for(tag, {"catalog": attached["service_options"]["--catalog"]}),
+            )
+        ]
+        return with_itunes_splits(rows)
     if configured and displays:
         # Search first so managed series discover newly bought or lapsed catalogs; keep cached rows on outage or miss.
         locator = _apple_locator(configured_url)
@@ -1638,20 +1651,26 @@ def _mark_hayu_aliases(rows: list[dict], saved: dict[tuple[str, str, str], Mappi
 
 
 def _drop_duplicate_listings(rows: list[dict], saved: dict[tuple[str, str, str], Mapping[str, Any]]) -> list[dict]:
-    """Prefer saved listings within a catalog, retaining their separate, unconfirmed iTunes seasons."""
+    """Drop unconfigured rows on saved catalogs and collapse duplicate unconfigured rows.
+
+    When a user already saved a listing for a service catalog, stale or newly
+    discovered rows stay hidden except separate iTunes seasons awaiting confirmation
+    (while sibling catalogs such as Apple TV+ vs iTunes stay independent, and
+    multiple explicitly saved listings remain separate). Unconfigured rows that
+    describe the same episodes under two URL spellings still collapse to one.
+    """
     present_saved = {key for row in rows if (key := _row_key(row)) in saved}
     present_saved_catalogs = {key[:2] for key in present_saved}
     kept: list[dict] = []
     by_signature: dict[tuple, int] = {}
     for row in rows:
         row_key = _row_key(row)
+        split = row_key[:2] == ("ATVP", "itunes") and row.get("match") == "needs_confirmation" and row.get("split_from")
+        if split and (row_key[:2] not in present_saved_catalogs or ("ATVP", "itunes", str(split)) in present_saved):
+            kept.append(row)
+            continue
         if row_key not in saved and row_key[:2] in present_saved_catalogs:
-            if not (
-                row_key[:2] == ("ATVP", "itunes")
-                and row.get("match") == "needs_confirmation"
-                and ("ATVP", "itunes", str(row.get("split_from") or "")) in present_saved
-            ):
-                continue
+            continue
         signature = _episode_signature(row)
         if signature is None:
             kept.append(row)
@@ -1682,7 +1701,14 @@ def recompute_availability_view(
     """Recompute sorted service rows, active ladder steps, winners, and configured winners without probing."""
     saved = sources.saved_listings(sources.series_sources(show), service_results)
     rows = _drop_duplicate_listings(sort_service_results(service_results, show=show, config=config), saved)
-    sorted_rows, winners, configured_winners = _evaluate_rows(rows, ladder, show, config, generate_dv_fn, saved)
+    attached_tags = {key[0] for key in saved}
+    for row in rows:
+        key = _row_key(row)
+        row["configured"] = key in saved
+        row.pop("saved_catalog", None)
+        if key in saved and (original := sources.catalog_of(saved[key])) != key[1]:
+            row["saved_catalog"] = original
+    sorted_rows, winners, configured_winners = _evaluate_rows(rows, ladder, show, config, generate_dv_fn, attached_tags)
     _mark_hayu_aliases(sorted_rows, saved)
     return {
         "services": sorted_rows,
@@ -1699,7 +1725,7 @@ def _evaluate_rows(
     show: Mapping[str, Any] | None,
     config: Mapping[str, Any] | None,
     generate_dv_fn: Callable[[str], bool] | None,
-    saved: dict[tuple[str, str, str], Mapping[str, Any]] | None,
+    attached_tags: set[str] | None,
 ) -> tuple[list[dict], dict[str, dict], dict[str, dict]]:
     candidates: dict[str, list[dict]] = {}
     priorities: dict[str, int] = {}
@@ -1717,19 +1743,12 @@ def _evaluate_rows(
                 dv_cache[tag] = False
         return dv_cache[tag]
 
-    attached_tags = {key[0] for key in saved or ()}
     refreshed_rows: list[dict[str, Any]] = []
     for raw in service_results:
         if not isinstance(raw, Mapping) or (row := _read_cached_row(raw)) is None:
             continue
         tag = row["service"]
         priorities[tag] = sources.priority_rank(tag, show, config)
-        if saved is not None:
-            key = sources.listing_key(row)
-            row["configured"] = key in saved
-            row.pop("saved_catalog", None)
-            if key in saved and (original := sources.catalog_of(saved[key])) != key[1]:
-                row["saved_catalog"] = original
         row["excluded"] = tag in ((show or {}).get("excluded_services") or ())
         if row["excluded"]:
             row["eligibility"] = "excluded"
@@ -1776,7 +1795,7 @@ def _evaluate_rows(
                         step, track = None, None
                         video_label = quality.track_label(quality.best_track_from_quality(evidence)) or video_label
                         audio_label = quality.listed_audio_label(quality.best_audio_track(samples)) or audio_label
-                if saved is not None and evidence is not None:
+                if attached_tags is not None and evidence is not None:
                     updated = dict(evidence)
                     updated.pop("estimate", None)
                     updated["step"] = step
@@ -1799,12 +1818,9 @@ def _evaluate_rows(
                         if not updated.get("audio") and audio_label:
                             updated["audio"] = audio_label
                     rebuilt["quality"] = updated
-                if (
-                    row.get("excluded")
-                    or row.get("status") != "found"
-                    or row.get("match") == "needs_confirmation"
-                    or (choice and choice.reasons)
-                ):
+                if row.get("match") == "needs_confirmation":
+                    continue
+                if row.get("excluded") or row.get("status") != "found" or (choice and choice.reasons):
                     continue
                 candidates.setdefault(key, []).append(
                     {

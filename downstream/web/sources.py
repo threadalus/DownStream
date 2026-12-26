@@ -225,7 +225,9 @@ def saved_listings(
         if tag == "ATVP" and purchase not in saved and not (entry.get("service_options") or {}).get("--catalog"):
             offers = [r for r in rows if isinstance(r, Mapping) and r.get("service") == tag and r.get("url") == url]
             if offers and all(
-                catalog_of(r) == "itunes" and r.get("match") == "confident" and r.get("status") == "found"
+                catalog_of(r) == "itunes"
+                and r.get("match") == "confident"
+                and r.get("status") in ("found", "needs_auth", "error")
                 for r in offers
             ):
                 key = purchase
