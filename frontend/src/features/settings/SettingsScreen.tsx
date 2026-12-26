@@ -109,12 +109,41 @@ function audioSummary(settings: SettingsValues): string {
     .join(', ');
 }
 
-function backupsSummary(settings: SettingsValues): string {
-  const days = settings.backup_every_days;
-  if (!days) {
-    return 'Off';
-  }
-  return `Every ${String(days)} ${days === 1 ? 'Day' : 'Days'}`;
+function intervalSummary(value: number | undefined, unit = 'Day'): string {
+  return value ? `Every ${String(value)} ${unit}${value === 1 ? '' : 's'}` : 'Off';
+}
+
+interface UpgradeSchedule {
+  checked: string | null;
+  next: string | null;
+  due: boolean;
+  running: boolean;
+  stopping: boolean;
+  timezone: string;
+}
+
+function UpgradeStatus({ version }: { version: string | undefined }) {
+  const { http } = useAppRuntime();
+  const { data, error } = useQuery({
+    queryKey: ['upgrades', 'schedule', version],
+    queryFn: ({ signal }) => http.request<UpgradeSchedule>('/api/upgrades?schedule=1', { signal }),
+    refetchInterval: (q) => q.state.data?.running ? 3000 : 15000,
+  });
+  const stamp = (at: string) => day(at, {
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: data?.timezone,
+  });
+  return (
+    <>
+      {error ? <div className="cell bad" role="alert">{error.message}</div> : data && (
+        <>
+          <div className="cell">Last Full Check<span className="trail">{data.checked ? stamp(data.checked) : 'Never'}</span></div>
+          <div className="cell">Next Full Check<span className="trail">{data.due ? 'Due now' : data.next ? stamp(data.next) : 'Off'}</span></div>
+        </>
+      )}
+      <GoRow to="/downloads/upgrades" label="Upgrades"
+        trail={error ? null : !data ? 'Loading…' : data.stopping ? 'Stopping' : data.running ? 'Running' : 'Idle'} />
+    </>
+  );
 }
 
 function readPartFieldsFromSettings(
@@ -397,7 +426,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     const usableWarm = isWarmCacheUsable(warm, kept, needsSession, needsHealth, part)
       ? warm
       : null;
-    return { kept, warm: usableWarm };
+    const checkingDraft = part !== undefined && store.getSectionSave() !== null && !store.completedSave()
+      && isDraftHeld(splitDraftForPart(kept, part, true));
+    return { kept, warm: usableWarm, checkingDraft };
   });
 
   const initialWarmRef = useRef<SettingsWarmCache | null>(initialBoot.warm);
@@ -507,7 +538,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     downloader: 0,
   });
 
-  const uiConfigQuery = useQuery({ ...uiConfigQueryOptions(runtime.http), refetchOnMount: 'always' });
+  const draftReadId = useId();
+  const uiConfigQuery = useQuery({
+    ...uiConfigQueryOptions(runtime.http),
+    refetchOnMount: 'always',
+    ...(initialBoot.checkingDraft && { queryKey: ['settings', 'draft', draftReadId], gcTime: 0 }),
+  });
   const sessionQuery = useQuery({ ...sessionQueryOptions(runtime.http), enabled: needsSession, refetchOnMount: 'always' });
   const statusQuery = useQuery({ ...serviceStatusQueryOptions(runtime.http, 'default'), enabled: needsHealth, refetchOnMount: 'always' });
   const rechecksQuery = useQuery({
@@ -764,12 +800,19 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       health: (needsHealth && statusQuery.data ? toSettingsHealth(statusQuery.data) : null) ?? prevCache?.health ?? null,
       runs: (part === 'availability' ? rechecksQuery.data : null) ?? prevCache?.runs ?? null,
     };
-    store.setWarmCache(fresh);
+    const completed = part ? store.completedSave(part) : null;
+    if (initialBoot.checkingDraft && completed && (['settings', 'service_defaults'] as const).some(
+      (unit) => sameVersion(fresh.saved.config, completed.sent.baseConfig, unit) && !sameVersion(fresh.saved.config, completed.saved, unit),
+    )) {
+      void loadData();
+      return;
+    }
+    if (!initialBoot.checkingDraft || completed) store.setWarmCache(fresh);
     const isClean = !touchedRef.current && !formRef.current?.contains(document.activeElement);
     if (!warm || (isClean && inFlightSaveRef.current === null && !store.getPending() && JSON.stringify(warm) !== JSON.stringify(fresh))) {
-      present(fresh, hubDraftRef.current, part ? store.completedSave(part) : null);
+      present(fresh, hubDraftRef.current, completed);
     }
-  }, [needsHealth, needsSession, part, present, rechecksQuery.data, reqError, reqFetching, sessionQuery.data, statusQuery.data, store, uiConfigQuery.data]);
+  }, [initialBoot.checkingDraft, loadData, needsHealth, needsSession, part, present, rechecksQuery.data, reqError, reqFetching, sessionQuery.data, statusQuery.data, store, uiConfigQuery.data]);
 
   // Commit changes to server
   const commitSave = useCallback(
@@ -2340,6 +2383,33 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         </section>
       </>
     );
+  } else if (part === 'scheduler') {
+    const settings = config.settings;
+    leftCol = (
+      <section aria-labelledby="set-upgrades">
+        <div className="sec">
+          <h2 id="set-upgrades" data-edited={isDirty ? '' : undefined}>Full Library Upgrade Checks</h2>
+        </div>
+        <div className="group">
+          {renderField('upgrade_check_days', 'Check Every (days, 0 for off)', { type: 'number', min: 0, max: 365 })}
+          {renderField('upgrade_check_time', 'Start Time (optional)', { type: 'time' })}
+          <div className="cell">Time Zone<span className="trail">{settings.timezone}</span></div>
+          <UpgradeStatus version={config.versions['settings']} />
+        </div>
+      </section>
+    );
+    rightCol = (
+      <section aria-labelledby="set-schedules">
+        <div className="sec"><h2 id="set-schedules">Other Schedules</h2></div>
+        <div className="group">
+          <GoRow to="/settings/automation" label="Sync" trail={intervalSummary(settings.sync_every_hours, 'Hour')} />
+          <GoRow to="/settings/availability" label="Availability" subtitle={LIBRARIES.map(({ label, days }) =>
+            `${label} ${intervalSummary(settings[days]).toLowerCase()}`,
+          ).join(' · ')} />
+          <GoRow to="/settings/backups" label="Backups" trail={intervalSummary(settings.backup_every_days)} />
+        </div>
+      </section>
+    );
   } else if (part === 'availability') {
     const moviesLib = LIBRARIES[0];
     const tvLib = LIBRARIES[1];
@@ -2400,7 +2470,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             <GoRow
               to="/settings/backups"
               label="Automatic Backups"
-              trail={backupsSummary(config.settings)}
+              trail={intervalSummary(config.settings.backup_every_days)}
             />
           </div>
         </section>
