@@ -3529,31 +3529,22 @@ def test_artwork_is_populated_across_search_purchases_series_movie_and_episode()
 
 
 @pytest.mark.parametrize(
-    ("attributes", "configured", "home_url", "locale"),
+    ("country", "language", "home_url", "locale"),
     [
-        pytest.param({}, {}, "https://tv.apple.com/au", "en-AU", id="pre-49-runtime-keeps-itua-and-page-locale"),
-        pytest.param(
-            {"default_country": "GB", "default_language": "en-GB"},
-            {},
-            "https://tv.apple.com/gb",
-            "en-GB",
-            id="attribute",
-        ),
-        pytest.param(
-            {}, {"default_country": "US", "default_language": "es"}, "https://tv.apple.com/us", "es", id="config"
-        ),
+        (None, None, "https://tv.apple.com/au", "en-AU"),
+        ("GB", "en-GB", "https://tv.apple.com/gb", "en-GB"),
+        ("US", "es", "https://tv.apple.com/us", "es"),
     ],
 )
 def test_authenticate_uses_the_service_default_country_and_language(
-    attributes: dict[str, str], configured: dict[str, str], home_url: str, locale: str
+    country: str | None, language: str | None, home_url: str, locale: str
 ) -> None:
     cookies = account_cookies()
     session = FakeSession({("GET", home_url): FakeResponse(text=home_page())}, cookies)
     service = service_with(session)
-    service.config = {**CONFIG, **configured}
+    service.default_country = country
+    service.default_language = language
     service.observe_authentication = lambda observation: None
-    for name, value in attributes.items():
-        setattr(service, name, value)
 
     service.authenticate(cookies=cookies)
 
