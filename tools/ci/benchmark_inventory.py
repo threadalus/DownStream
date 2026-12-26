@@ -170,6 +170,7 @@ _GOALS = {
     "/settings/connections": "Saved connections and worker rows match the configuration.",
     "/settings/downloads": "Current download preferences and quality links are available.",
     "/settings/automation": "Saved automation and sync intervals populate the form.",
+    "/settings/scheduler": "The upgrade check interval, start time and time zone match the saved settings.",
     "/settings/availability": "Current availability settings populate the form.",
     "/settings/maintenance": "Current maintenance settings and actions are available.",
     "/settings/account": "Account and session controls reflect current permissions.",
