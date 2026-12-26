@@ -705,6 +705,13 @@ def test_generate_dv_rechecks_only_seasons_ranked_by_hybrid(install, monkeypatch
     assert app.winners() == {"1": "STAN 1080", "2": "NF 1080"}
     assert app.ask_page(refresh=True, seasons=[2])["qualities"]["2"]["service"] == "NF"
 
+    seed_previous_listing(app)
+    assert app.hourly_pass(2) == []
+    assert app.hourly_pass(WEEK) == BOTH_SOURCES
+    app.options("series", {})
+    assert app.hourly_pass(3) == ["NF S02E01", "STAN S02E01"]
+    assert app.winners() == {"1": "STAN 1080", "2": "STAN 1080"}
+
 
 @pytest.fixture
 def ranked_series(install):
@@ -861,14 +868,37 @@ def test_an_upgrade_keeps_saved_qualities_until_a_season_changes(profiled_series
     assert app.hourly_pass(3) == []
 
 
-def test_an_upgrade_still_checks_the_saved_track_options(profiled_series):
+def test_an_upgrade_still_checks_the_saved_track_options(profiled_series, monkeypatch):
     app = profiled_series
     app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
     app.hourly_pass()
     seed_previous_listing(app)
+    previous = app.row()
+    with monkeypatch.context() as patch:
+        refuse_settings(app, patch)
+        assert app.hourly_pass(1) == []
+    assert app.row() == previous
     app.save(lambda cfg: cfg["service_defaults"].update(BINGE={"options": {"--profile": "second"}}))
-    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S02E01"]
-    assert app.hourly_pass(2) == []
+    assert app.hourly_pass(2) == ["BINGE S02E01", "NF S02E01"]
+    assert app.hourly_pass(3) == []
+
+
+def test_an_upgrade_keeps_a_newer_listing_saved_during_the_pass(profiled_series, monkeypatch):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    seed_previous_listing(app)
+    newer = {**app.row(), "elsewhere": {"3": {"service": "ATVP"}}}
+    config = app.fake.system.config
+
+    def save_during_check(**kwargs):
+        seed_service_list(TVDB, newer)
+        return config(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.fake.system, "config", save_during_check)
+        assert app.hourly_pass(1) == []
+    assert app.get()["elsewhere"] == newer["elsewhere"]
 
 
 def test_only_a_changed_season_profile_needs_a_new_winner(profiled_series):
