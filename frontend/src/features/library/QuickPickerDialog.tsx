@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import {
@@ -61,6 +61,11 @@ export function QuickPickerDialog({
   const { svc } = useAppState();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -120,7 +125,7 @@ export function QuickPickerDialog({
 
     const onCancel = (event: Event) => {
       event.preventDefault();
-      onClose();
+      onCloseRef.current();
     };
     dialog.addEventListener('cancel', onCancel);
     return () => {
@@ -128,7 +133,7 @@ export function QuickPickerDialog({
       unseatFrom(dialog);
       closeNativeDialog(dialog);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!target) {
     return null;

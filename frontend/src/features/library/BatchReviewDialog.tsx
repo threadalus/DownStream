@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { unseatFrom } from '../../ui/index';
 import { closeNativeDialog, openNativeDialog } from './libraryState';
 
@@ -32,8 +32,13 @@ function BatchReview({
 }: BatchReviewDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -45,7 +50,7 @@ function BatchReview({
 
     const onCancel = (event: Event) => {
       event.preventDefault();
-      onClose();
+      onCloseRef.current();
     };
     dialog.addEventListener('cancel', onCancel);
     return () => {
@@ -53,7 +58,7 @@ function BatchReview({
       unseatFrom(dialog);
       closeNativeDialog(dialog);
     };
-  }, [onClose]);
+  }, []);
 
   const actionableItems = items.filter((item) => item.actionable);
 

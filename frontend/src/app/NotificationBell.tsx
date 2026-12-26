@@ -469,8 +469,14 @@ export function NotificationBell() {
             <button
               type="button"
               className="btn sm"
-              onClick={() => {
-                void inboxQuery.refetch();
+              onClick={(event) => {
+                const retry = event.currentTarget;
+                void inboxQuery.refetch().then(({ isError }) => {
+                  const focused = document.activeElement;
+                  if (!isError && (focused === retry || focused === document.body)) {
+                    closeBtnRef.current?.focus({ preventScroll: true });
+                  }
+                });
               }}
             >
               Retry

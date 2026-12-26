@@ -64,6 +64,7 @@ def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_pa
         db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
     bell.get_by_role("button", name="Retry").click()
     expect(bell.get_by_role("alert")).to_have_count(0)
+    expect(bell.get_by_role("button", name="Close")).to_be_focused()
     expect(rows).to_have_text(titles)
     bell.get_by_role("button", name="Clear completed").click()
     expect(bell).to_contain_text("No notifications")

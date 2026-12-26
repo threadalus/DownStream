@@ -1263,6 +1263,18 @@ def test_failed_monitor_change_keeps_the_eye_and_a_conflict_refreshes_radarr(dow
     assert not server.sonarr.radarr[0]["monitored"]
 
 
+def test_a_finished_check_is_announced_inside_the_open_picker(downstream, tmp_path, page):
+    shelf(downstream, tmp_path, page)
+    open_movies(page)
+    page.get_by_role("button", name="Choose download options for The Long Harbor").click()
+    picker = page.get_by_role("dialog", name="The Long Harbor")
+    with page.expect_response(re.compile(r"/api/movies(\?.*)?$")):
+        picker.get_by_role("button", name="Check availability").click()
+    expect(picker.locator("#live")).to_have_text("Checked availability for The Long Harbor")
+    page.wait_for_timeout(300)
+    expect(picker.locator("#live")).to_have_text("Checked availability for The Long Harbor", timeout=500)
+
+
 def test_escape_leaves_a_failed_search_with_its_movie(downstream, tmp_path, page):
     shelf(downstream, tmp_path, page)
     open_movies(page)
