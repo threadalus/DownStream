@@ -118,7 +118,19 @@ export function useDownloadsMutations(runtime: AppRuntime) {
   const retryDownload = useMutation<unknown, Error, { body: RetryPayload & { service?: string; options?: Record<string, unknown>; service_options?: Record<string, unknown> }; origins: ReadonlyArray<{ id: number; origin: string }> }>({
     ...m, mutationFn: async ({ body, origins }) => { const store = getDownloadsStore(runtime); store.markRetries(origins, true); try { const res = await post('/api/ui/download', { ...body, retry: true }); store.markRetries(origins, false); return res; } catch (err) { store.clearRetries(body.episodeIds); throw err; } },
   });
-  const jobControl = useMutation<unknown, Error, JobControlVariables>({ ...m, mutationFn: (v) => ('batch' in v ? (v.kind === 'delete' ? runtime.http.request(`/api/jobs/${encodeURIComponent(v.batch)}`, { method: 'DELETE' }) : post(`/api/jobs/${encodeURIComponent(v.batch)}/${v.kind}`)) : post(`/api/jobs/${v.kind}`)) });
+  const jobControl = useMutation<unknown, Error, JobControlVariables>({
+    ...m,
+    mutationFn: (v) => {
+      if (!('batch' in v)) return post(`/api/jobs/${v.kind}`);
+      const batch = encodeURIComponent(v.batch);
+      switch (v.kind) {
+        case 'pause': return post(`/api/jobs/${batch}/pause`);
+        case 'resume': return post(`/api/jobs/${batch}/resume`);
+        case 'stop': return post(`/api/jobs/${batch}/stop`);
+        case 'delete': return runtime.http.request(`/api/jobs/${batch}`, { method: 'DELETE' });
+      }
+    },
+  });
   const saveJobOptions = useMutation<unknown, Error, { batch: string; service: string; options: Record<string, unknown>; service_options: Record<string, unknown> }>({ networkMode: 'always', mutationFn: ({ batch, service, options, service_options }) => post(`/api/jobs/${encodeURIComponent(batch)}/options`, { service, options, service_options }), onSuccess: (_d, { batch }) => runtime.invalidateQueries({ queryKey: downloadsQueryKeys.jobOptions(batch), exact: true, refetchType: 'none' }) });
   const queue = useMutation<unknown, Error, QueueActionVariables>({ ...m, mutationFn: (v) => (v.kind === 'add' ? post(`/api/queue/${String(v.episodeId)}/add`, { batch: v.batch, run: v.run }) : post(`/api/queue/${String(v.episodeId)}/remove`)) });
   const leftover = useMutation<unknown, Error, { kind: 'import' | 'delete'; folder: string }>({ ...m, mutationFn: ({ kind, folder }) => post(`/api/leftovers/${kind}`, { folder }) });
