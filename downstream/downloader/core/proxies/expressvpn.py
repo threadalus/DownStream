@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import random
 import re
 import sys
@@ -14,7 +13,7 @@ from typing import Any
 import requests
 
 from downstream.downloader.core.config import config
-from downstream.downloader.core.proxies.proxy import Proxy, cached_catalogue
+from downstream.downloader.core.proxies.proxy import Proxy, cached_catalogue, load_token_cache, slugify, write_private
 
 log = logging.getLogger("proxies.expressvpn")
 
@@ -446,14 +445,7 @@ class ExpressVPN(Proxy):
         return receipts[0].get("srt") if receipts else None
 
     def load_cache(self) -> dict:
-        if not self.cache_path.is_file():
-            return {}
-        try:
-            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            log.warning("ExpressVPN: failed to read token cache %s: %s", self.cache_path, error)
-            return {}
-        return data if isinstance(data, dict) else {}
+        return load_token_cache(self.cache_path, "ExpressVPN", log)
 
     def save_cache(self, tokens: dict) -> None:
         self.tokens = tokens.copy()
@@ -492,10 +484,6 @@ class ExpressVPN(Proxy):
         return Path(config.directories.cache) / "vpn" / "expressvpn_tokens.json"
 
 
-def slugify(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-
-
 def jwt_payload(token: str | None) -> dict:
     if not token:
         return {}
@@ -517,20 +505,3 @@ def jwt_expired(token: str | None) -> bool:
     if not expires_at:
         return False
     return time.time() >= (int(expires_at) - 300)
-
-
-def write_private(path: Path, content: str) -> None:
-    """Write text to path. The new file has owner-only (0600) permissions."""
-    if hasattr(os, "fchmod"):
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, content.encode("utf-8"))
-        finally:
-            os.close(fd)
-    else:
-        path.write_text(content, encoding="utf-8")
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass

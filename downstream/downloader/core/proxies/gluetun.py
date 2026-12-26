@@ -376,8 +376,6 @@ class Gluetun(Proxy):
                     "city": city,
                     "hostname": hostname,
                 }
-                with cleanup_lock:
-                    gluetun_instances.add(self)
 
                 if not self.wait_for_container(container_name, timeout=60):
                     logs = self.get_container_logs(container_name, tail=30)
@@ -1274,10 +1272,7 @@ class Gluetun(Proxy):
                     wait_time = 2**attempt
                     time.sleep(wait_time)
         finally:
-            try:
-                session.close()
-            except Exception:
-                pass
+            session.close()
 
         duration_ms = (time.monotonic() - start_time) * 1000
         log_event(

@@ -1,7 +1,12 @@
 import functools
+import json
+import logging
+import os
+import re
 import time
 from abc import abstractmethod
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TypeVar
 
 CATALOGUE_TTL = 600.0
@@ -30,6 +35,38 @@ def cached_catalogue(fetch: F) -> F:
     return wrapper  # type: ignore[return-value]
 
 
+def slugify(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
+
+def load_token_cache(path: Path, provider: str, log: logging.Logger) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        log.warning("%s: failed to read token cache %s: %s", provider, path, error)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_private(path: Path, content: str) -> None:
+    """Write text to path. The new file has owner-only (0600) permissions."""
+    if hasattr(os, "fchmod"):
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, content.encode("utf-8"))
+        finally:
+            os.close(fd)
+    else:
+        path.write_text(content, encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+
 class Proxy:
     @abstractmethod
     def __init__(self, **kwargs: Any) -> None:
@@ -43,9 +80,7 @@ class Proxy:
     @abstractmethod
     def __repr__(self) -> str:
         """Return a string denoting a list of Countries and Servers (if possible)."""
-        countries = ...
-        servers = ...
-        return f"{countries} Countr{['ies', 'y'][countries == 1]} ({servers} Server{['s', ''][servers == 1]})"
+        return super().__repr__()
 
     @abstractmethod
     def get_proxy(self, query: str) -> str | None:

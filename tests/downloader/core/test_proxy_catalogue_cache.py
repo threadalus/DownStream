@@ -90,3 +90,33 @@ def test_expressvpn_does_not_return_expired_connection_token_when_refresh_fails(
 
     assert provider.get_connection_token() is None
     assert provider.get_proxy("us") is None
+
+
+@pytest.mark.parametrize("label", ["ExpressVPN", "Proton"])
+def test_provider_cache_rejects_invalid_data_and_restricts_rewrites(label, tmp_path, caplog):
+    import os
+    from stat import S_IMODE
+
+    from downstream.downloader.core.proxies import ExpressVPN, ProtonVPN
+
+    path = tmp_path / "session.json"
+    if label == "ExpressVPN":
+        provider = ExpressVPN(cache_path=str(path))
+    else:
+        provider = ProtonVPN(cache_path=str(path), cookie_path=str(tmp_path / "unused"))
+    assert provider.load_cache() == {}
+    path.write_text("[]")
+    assert provider.load_cache() == {}
+    path.write_text("{")
+    assert provider.load_cache() == {}
+    assert f"{label}: failed to read token cache" in caplog.text
+
+    path.chmod(0o644)
+    if isinstance(provider, ExpressVPN):
+        provider.save_cache({"access_token": "fixture"})
+    else:
+        provider.access_token = "fixture"
+        provider.save_session()
+    assert provider.load_cache()["access_token"] == "fixture"
+    if os.name == "posix":
+        assert S_IMODE(path.stat().st_mode) == 0o600
