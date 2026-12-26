@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.3] - 2026-12-26
+
+### Fixed
+
+- Kept sign-in prompts open on the Services screen when a background check finished or a refresh failed. (#1032)
+
 ## [2.6.2] - 2026-12-26
 
 ### Changed
