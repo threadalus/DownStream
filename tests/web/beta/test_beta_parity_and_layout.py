@@ -26,6 +26,7 @@ from playwright.sync_api import Page, expect
 import downstream.web
 import downstream.web.sync as web_sync
 import downstream.web.web as web_mod
+from tests.web.yaml_helpers import save_downloader_yaml
 from beta_harness import (
     series_action,
     airing,
@@ -1097,7 +1098,7 @@ def test_127_in_process_downloader_config_reloads_immediately_without_restart(tm
         # 1. Save non-serve downstream.yaml edit via save_downloader_yaml
         old_text = dl_yaml.read_text(encoding="utf8")
         new_text = old_text.replace("tag: BEFORE", "tag: AFTER")
-        res = web_mod.save_downloader_yaml(dl_yaml, old_text, new_text)
+        res = await save_downloader_yaml(dl_yaml, old_text, new_text, engine=engine)
         assert res["saved"] is True
         assert res["restart"] is False
         assert core_config_module.config.tag == "AFTER"
@@ -1185,7 +1186,9 @@ def test_127_in_process_downloader_config_reloads_immediately_without_restart(tm
 
             # 3. Hot-reloadable serve.api_secret applies live; startup-only topology change reports restart: True
             cur = dl_yaml.read_text(encoding="utf8")
-            res2 = web_mod.save_downloader_yaml(dl_yaml, cur, cur.replace("api_secret: s", "api_secret: s2"))
+            res2 = await save_downloader_yaml(
+                dl_yaml, cur, cur.replace("api_secret: s", "api_secret: s2"), engine=engine
+            )
             assert res2["reloaded"] is True
             assert res2["restart"] is False
             assert core_config_module.config.serve.get("api_secret") == "s2"
@@ -1193,10 +1196,11 @@ def test_127_in_process_downloader_config_reloads_immediately_without_restart(tm
             assert (await client.get("/api/health", headers={"X-Secret-Key": "s"})).status == 401
 
             cur2 = dl_yaml.read_text(encoding="utf8")
-            res3 = web_mod.save_downloader_yaml(
+            res3 = await save_downloader_yaml(
                 dl_yaml,
                 cur2,
                 cur2.replace("api_secret: s2", "api_secret: s3\n  remote_only: true"),
+                engine=engine,
             )
             assert res3["restart"] is True
             assert res3["reloaded"] is False

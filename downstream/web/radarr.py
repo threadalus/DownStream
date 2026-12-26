@@ -4,12 +4,10 @@ Every call takes the address and API key it uses, so a key only ever goes to the
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import requests
 
-from downstream.downloader.core.utils.redact import no_credentials
 from downstream.web import _arr_http
 
 RADARR_API = "api/v3"
@@ -154,33 +152,14 @@ def manual_import(url: str, key: str, files: list[dict], *, import_mode: str = "
 def radarr_answered(error: Exception) -> bool:
     """Whether Radarr, or whatever is at its address, answered: an error status or an unreadable reply.
     Not a connection failure, timeout, bad URL, or invalid header before sending."""
-    if isinstance(error, requests.RequestException):
-        return error.response is not None or isinstance(
-            error,
-            (
-                requests.JSONDecodeError,
-                requests.exceptions.ContentDecodingError,
-                requests.exceptions.ChunkedEncodingError,
-            ),
-        )
-    return isinstance(error, (RadarrProtocolError, json.JSONDecodeError))
+    return _arr_http.arr_answered(error, RadarrProtocolError)
 
 
 def radarr_failure(error: Exception) -> str:
     """Why a request to Radarr failed, in words to act on, with no credentials in them."""
-    if isinstance(error, RadarrKeyError):
-        return no_credentials(error)
-    detail = no_credentials(error)
-    if not radarr_answered(error):
-        return (
-            "Can't reach Radarr. Check its address in Settings › Radarr and that Radarr is running, "
-            f"then try again. ({detail})"
-        )
-    if (
-        isinstance(error, requests.HTTPError)
-        and error.response is not None
-        and error.response.status_code == 401
-        and not error.response.headers.get("WWW-Authenticate", "").strip()
-    ):
-        return "Radarr refused the API key. Copy it again from Radarr's Settings › General, then try again."
-    return f"Radarr answered with an error. Check its address and Radarr's log, then try again. ({detail})"
+    return _arr_http.arr_failure(
+        error,
+        service="Radarr",
+        key_error=RadarrKeyError,
+        protocol_error=RadarrProtocolError,
+    )

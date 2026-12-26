@@ -130,7 +130,6 @@ from downstream.web.config_store import (
     SettingsSnapshot,
     series_by_id,
 )
-from downstream.web.coordinator import RETRY_FIRST as RETRY_FIRST
 from downstream.web.coordinator import JobCoordinator, StartReservation
 from downstream.web.files import (
     FSYNC_UNSUPPORTED_ERRNOS,
@@ -145,9 +144,6 @@ from downstream.web.sonarr import (
 )
 from downstream.web.sonarr import (
     READ_TIMEOUT as SONARR_READ_TIMEOUT,
-)
-from downstream.web.sonarr import (
-    SONARR_API as SONARR_API,
 )
 from downstream.web.sonarr import (
     SONARR_ERRORS as SONARR_ERRORS,
@@ -300,17 +296,13 @@ def resolve_web_config_read_path(canonical: Path | None = None) -> Path:
     return source
 
 
-def _default_job_store() -> jobs.JobStore:
+def job_store() -> jobs.JobStore:
     path = (
         JOBS_FILE
         if JOBS_FILE != _DEFAULT_JOBS_FILE or JOBS_FILE.parent == QUEUE_FILE.parent
         else QUEUE_FILE.with_name("jobs.json")
     )
     return COORDINATOR.job_store_for_path(path)
-
-
-def job_store() -> jobs.JobStore:
-    return _default_job_store()
 
 
 def _trace_sonarr_response(method: str, path: str, params: Mapping | None, response: requests.Response) -> None:
@@ -1114,7 +1106,6 @@ waiting: dict[str, dict] = COORDINATOR._waiting
 unqueued: set[tuple[str | None, str]] = COORDINATOR.unqueued
 running_jobs: dict[str, dict] = COORDINATOR.running_jobs
 jobs_lock = COORDINATOR.jobs_lock
-capacity_lock = COORDINATOR.capacity_lock
 reserved_starts: set[str] = COORDINATOR.reserved_starts
 paused_jobs: set[str] = COORDINATOR.paused_jobs
 batch_jobs: dict[str, list[dict]] = COORDINATOR.batch_jobs
@@ -1132,9 +1123,6 @@ def release_reserved_start(batch: str) -> None:
 def with_job_options(show: dict, batch: str | None, *, coordinator: JobCoordinator | None = None) -> dict:
     """The series as this job downloads it: the options set for the job over the series' own (false turns one off)."""
     return with_options(show, current_coordinator(coordinator).get_job_options(batch))
-
-
-_show_option_layers = options.item_option_layers
 
 
 _MANUAL_TRACK_YAML_KEYS: frozenset[str] = frozenset(
@@ -1224,7 +1212,7 @@ def with_options(show: dict, extra: dict | None) -> dict:
         base_show = {
             k: v for k, v in show.items() if k not in ("sources", "options", "_option_layers", "_option_layers_merged")
         }
-        top_layers = _show_option_layers(show)
+        top_layers = options.item_option_layers(show)
         new_sources = []
         for src in raw_sources:
             if not isinstance(src, Mapping):
@@ -1232,7 +1220,7 @@ def with_options(show: dict, extra: dict | None) -> dict:
                 continue
             src_dict = dict(src)
             if top_layers:
-                src_layers = (*top_layers, *_show_option_layers(src_dict))
+                src_layers = (*top_layers, *options.item_option_layers(src_dict))
                 src_merged = options.merge_flag_layers(*src_layers, clear_opposite_proxy=True)
                 src_dict = {
                     **src_dict,
@@ -1252,9 +1240,12 @@ def with_options(show: dict, extra: dict | None) -> dict:
     raw_extra_opts = extra.get("options") if isinstance(extra.get("options"), Mapping) else {}
     strip_gen_dv = bypass_ladder and not _manual_requests_hybrid(raw_extra_opts)
     base_layers = (
-        tuple(_strip_manual_track_flags(layer, strip_generate_dv=strip_gen_dv) for layer in _show_option_layers(show))
+        tuple(
+            _strip_manual_track_flags(layer, strip_generate_dv=strip_gen_dv)
+            for layer in options.item_option_layers(show)
+        )
         if bypass_ladder
-        else _show_option_layers(show)
+        else options.item_option_layers(show)
     )
     if extra_opts := extra.get("options"):
         layers = (*base_layers, extra_opts)
@@ -1299,12 +1290,6 @@ def with_options(show: dict, extra: dict | None) -> dict:
             for src in raw_sources
         ]
     return merged
-
-
-def ensure_durable_store_migrated(
-    store: jobs.JobStore,
-) -> tuple[jobs.DownstreamJob, ...]:
-    return current_coordinator().ensure_migrated(store)
 
 
 def save_queue(last: str | None = None) -> str:
@@ -3224,15 +3209,17 @@ def probe_authentication(
     return record if isinstance(record, Mapping) else {"state": "unknown"}
 
 
-def _parse_utc_timestamp(value: str) -> datetime | None:
+def parse_utc_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
     text = value.strip()
     if not text:
         return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
@@ -3252,7 +3239,7 @@ def probe_authentication_cleared_at(
     for key, at in entries.items():
         if not (isinstance(key, str) and isinstance(at, str) and (key == ALL_SERVICES or key.casefold() == wanted)):
             continue
-        parsed = _parse_utc_timestamp(at)
+        parsed = parse_utc_timestamp(at)
         if parsed is not None and (latest is None or parsed > latest[0]):
             latest = (parsed, parsed.isoformat())
     return latest[1] if latest is not None else ""
@@ -5313,7 +5300,6 @@ def early_episodes(
 
 
 busy_episodes: set[str] = COORDINATOR.busy_episodes
-busy_lock = COORDINATOR.busy_lock
 
 
 class _EpisodeLock:
@@ -5559,7 +5545,7 @@ def stacked(show: dict, config: dict) -> tuple[dict, dict]:
     dl = options.merge_flag_layers(
         defaults_layer,
         service_layer,
-        *_show_option_layers(show),
+        *options.item_option_layers(show),
         clear_opposite_proxy=True,
     )
     own = options.config_service_options(config, service_tag, show)
@@ -5601,7 +5587,7 @@ def downloader_command(show: dict, config: dict, service_sxxeyy: str, out: Path)
     ]
 
 
-def service_entry(tag: str, config: dict | None = None, engine: SyncEngine | None = None) -> dict:
+def service_entry(tag: str, engine: SyncEngine | None = None) -> dict:
     return next(
         (s for s in (engine or current_coordinator().engine).catalogue.list_services().services if s["tag"] == tag),
         {},
@@ -5775,7 +5761,7 @@ def serve_params(show: dict, config: dict, engine: SyncEngine | None = None) -> 
     params = sign_in_params(show, config, eng)
     if service := options.to_params(
         stacked(show, config)[1],
-        options.service_specs(service_entry(show["service"], config, eng)),
+        options.service_specs(service_entry(show["service"], eng)),
     ):
         params["service_params"] = service
     return params
@@ -5810,7 +5796,6 @@ def programme_for(
         return find_programme(
             show,
             ep,
-            config,
             key,
             sxxeyy,
             pasted,
@@ -5858,7 +5843,6 @@ def episode_in_brands(
 def find_programme(
     show: dict,
     ep: dict,
-    config: dict,
     key: str,
     sxxeyy: str,
     pasted: str | None,
@@ -5961,7 +5945,7 @@ def download_request(
     # A device named for the run needs no service-to-device mapping.
     if not dl.get("--cdm") and (why := no_cdm(show["service"], config, eng)):
         raise ValueError(why)
-    service = options.to_params(own, options.service_specs(service_entry(show["service"], config, eng)))
+    service = options.to_params(own, options.service_specs(service_entry(show["service"], eng)))
     service_opts = ((config.get("service_defaults") or {}).get(show["service"]) or {}).get("options") or {}
     raw_dl = eng.system.config().dl
     bypass_defaults = bool(show.get("_bypass_track_defaults"))
@@ -5982,7 +5966,7 @@ def download_request(
     request = options.resolve_dl_params(
         raw_dl if isinstance(raw_dl, Mapping) else {},
         show["service"],
-        (defaults_layer, service_layer, *_show_option_layers(show)),
+        (defaults_layer, service_layer, *options.item_option_layers(show)),
         drop_yaml_keys=drop_yaml,
     )
     if int(show.get("parts") or 0) > 1:
@@ -6001,7 +5985,7 @@ def download_request(
     }
 
 
-def setup_of(request: dict, engine: SyncEngine | None = None, *, backend: str = "") -> dict:
+def setup_of(request: dict, *, backend: str = "") -> dict:
     """What Activity shows of a download before the Engine says more: where it runs, the proxy asked, command."""
     if request.get("remote"):
         via = f"remote server {request['server']}" if request.get("server") else "remote server"
@@ -10811,7 +10795,6 @@ def _publish_staged_direct_outputs(
     require_video: bool,
     no_mux: bool = False,
     policy: str = "refuse",
-    overwrite: bool = False,
 ) -> tuple[Literal["downloaded", "kept"], list[str]]:
     """Validate staged outputs, enforce attempt ownership and destination locks, and publish atomically."""
     if not files:
@@ -10827,7 +10810,7 @@ def _publish_staged_direct_outputs(
         raise JobFailed(f"Failed to recover an interrupted publish: {no_credentials(exc)}") from exc
     if kept:
         return "downloaded", kept
-    effective_policy = "replace" if overwrite else str(policy or "refuse").strip().lower()
+    effective_policy = str(policy or "refuse").strip().lower()
     if effective_policy not in ("replace", "skip", "keep_both", "refuse"):
         effective_policy = "refuse"
     prefix = remote_staging.replace("\\", "/").rstrip("/") + "/"
@@ -11934,7 +11917,6 @@ def _run_episodes_in_context(
                 print(f"{label}: already being downloaded by another run")
                 continue
             handed, run = False, None
-            sibling_lock = None
             try:
                 if batch and durable and len(group) > 1:
                     try:
@@ -12261,9 +12243,7 @@ def _run_episodes_in_context(
                         )  # no proxy password in the log
                         is_remote_worker = bool(backend_name and not coord.is_builtin_backend(backend_name))
                         run.card["setup"] = (
-                            setup_of(request, active_engine, backend=backend_name)
-                            if is_remote_worker
-                            else setup_of(request, active_engine)
+                            setup_of(request, backend=backend_name) if is_remote_worker else setup_of(request)
                         )
                         run.save()  # serve's run_job hands this to Activity, whose Stop action cancels it
                         try:
@@ -12282,9 +12262,9 @@ def _run_episodes_in_context(
                                 raise
                             run.say(f"{label}: unlisted codec unavailable, trying the listed ladder step")
                             run.card["setup"] = (
-                                setup_of(listed_fallback, active_engine, backend=backend_name)
+                                setup_of(listed_fallback, backend=backend_name)
                                 if is_remote_worker
-                                else setup_of(listed_fallback, active_engine)
+                                else setup_of(listed_fallback)
                             )
                             run.save()
                             if is_remote_worker:
@@ -12307,15 +12287,22 @@ def _run_episodes_in_context(
                             forget_download_answer(mid)
                     run.observe_authentication(use["service"], backend_name, "validated")
 
-                def _release_sibling_lock() -> None:
-                    nonlocal sibling_lock
-                    if hasattr(lock, "shrink_to_base"):
-                        lock.shrink_to_base()
-                    if sibling_lock is not None:
-                        try:
-                            sibling_lock.__exit__(None, None, None)
-                        finally:
-                            sibling_lock = None
+                def _record_episode_remap(
+                    target_show: dict,
+                    from_code: str,
+                    to_code: str,
+                    *,
+                    include_source: bool = False,
+                ) -> None:
+                    own = {k: target_show[k] for k in NUMBERING if k in target_show}
+                    numbering_card: dict[str, object] = {
+                        **own,
+                        "episode_map": {**(own.get("episode_map") or {}), from_code: to_code},
+                    }
+                    if include_source:
+                        numbering_card["service"] = target_show["service"]
+                        numbering_card["title"] = str(target_show.get("title") or "")
+                    run.card.update(serviceEpisode=to_code, numbering=numbering_card)
 
                 def _release_durable_claim() -> None:
                     if batch and durable:
@@ -12325,7 +12312,7 @@ def _run_episodes_in_context(
                     nonlocal ep, group, sxxeyy, label
                     # A single automatic listing owns its group for the whole run, across profile retries.
                     if not combined_known:
-                        _release_sibling_lock()
+                        lock.shrink_to_base()
                         ep, group, sxxeyy, label = base_ep, [base_ep], base_sxxeyy, base_label
                     if not videos_in(out):
                         _clear_ended_attempt(run, coord)
@@ -12336,7 +12323,7 @@ def _run_episodes_in_context(
 
                 def _prepare_combined_for(cand_show: dict) -> str | None:
                     """Resolve combined episodes for ``cand_show``; return an error reason if unavailable."""
-                    nonlocal ep, group, sxxeyy, label, sibling_lock, handled_meanwhile, lost_lock
+                    nonlocal ep, group, sxxeyy, label, handled_meanwhile, lost_lock
                     if combined_known:
                         return None
                     _reset_multi_attempt()
@@ -12347,28 +12334,19 @@ def _run_episodes_in_context(
                     cand_group = [selected.get(m["id"], m) for m in cand_group]
                     cand_siblings = tuple(episode_folder(m) for m in cand_group if m["id"] != base_ep["id"])
                     if cand_siblings:
-                        if hasattr(lock, "expand"):
-                            acquired = lock.expand(
-                                cand_siblings,
-                                wait_until=(lambda: coord.durable_work_pending(batch, base_ep["id"]))
-                                if durable
-                                else None,
-                            )
-                            if not acquired:
-                                if not lock.held:
-                                    lost_lock = True
-                                    return "stopped"
-                                return "combined episode is already being downloaded by another run"
-                        else:
-                            sib_lock = episode_lock(cand_siblings[0], covered=cand_siblings[1:])
-                            if not sib_lock.__enter__():
-                                sib_lock.__exit__(None, None, None)
-                                return "combined episode is already being downloaded by another run"
-                            sibling_lock = sib_lock
+                        acquired = lock.expand(
+                            cand_siblings,
+                            wait_until=(lambda: coord.durable_work_pending(batch, base_ep["id"])) if durable else None,
+                        )
+                        if not acquired:
+                            if not lock.held:
+                                lost_lock = True
+                                return "stopped"
+                            return "combined episode is already being downloaded by another run"
                         with coord.jobs_lock:
                             already_grouped_now = base_ep["id"] in grouped
                         if already_grouped_now or (imported_map.get(base_ep["id"], 0) > started and not replace):
-                            _release_sibling_lock()
+                            lock.shrink_to_base()
                             handled_meanwhile = True
                             return "handled"
                         waiting_sib = (
@@ -12387,7 +12365,7 @@ def _run_episodes_in_context(
                             )
                         )
                         if waiting_sib is not None:
-                            _release_sibling_lock()
+                            lock.shrink_to_base()
                             return f"a combined download already waits in {seen_by('sonarr_downloads', waiting_sib)}"
                     group = cand_group
                     sxxeyy = multi_sxxeyy(cand_group)
@@ -12604,38 +12582,14 @@ def _run_episodes_in_context(
                                     else f"{orig_code} on {cand_show['service']} is a different episode"
                                 )
                                 run.say(f"{label}: {what}; found by {how} as {cand_sxxeyy} instead")
-                                own = {k: cand_show[k] for k in NUMBERING if k in cand_show}
-                                run.card.update(
-                                    serviceEpisode=cand_sxxeyy,
-                                    numbering={
-                                        **own,
-                                        "service": cand_show["service"],
-                                        "title": str(cand_show.get("title") or ""),
-                                        "episode_map": {
-                                            **(own.get("episode_map") or {}),
-                                            base_sxxeyy: cand_sxxeyy,
-                                        },
-                                    },
-                                )
+                                _record_episode_remap(cand_show, base_sxxeyy, cand_sxxeyy, include_source=True)
                             elif title_hit := cand.get("title_match"):
                                 how = "its absolute number" if title_hit.get("match") == "absolute" else "its title"
                                 orig_code = cand.get("orig_sxxeyy") or base_sxxeyy
                                 run.say(
                                     f"{label}: not on {cand_show['service']} as {orig_code}, found by {how} as {cand_sxxeyy}"
                                 )
-                                own = {k: cand_show[k] for k in NUMBERING if k in cand_show}
-                                run.card.update(
-                                    serviceEpisode=cand_sxxeyy,
-                                    numbering={
-                                        **own,
-                                        "service": cand_show["service"],
-                                        "title": str(cand_show.get("title") or ""),
-                                        "episode_map": {
-                                            **(own.get("episode_map") or {}),
-                                            base_sxxeyy: cand_sxxeyy,
-                                        },
-                                    },
-                                )
+                                _record_episode_remap(cand_show, base_sxxeyy, cand_sxxeyy, include_source=True)
                             wanted_langs = {
                                 "audio": accepted_audio(cand_show, config, ep.get("series"))
                                 if not cand_show.get("_bypass_audio_accept")
@@ -12704,19 +12658,7 @@ def _run_episodes_in_context(
                                         else f"{cand_sxxeyy} on {cand_show['service']} is a different episode"
                                     )
                                     run.say(f"{label}: {what}; found by {how} as {wrong['service']} instead")
-                                    own = {k: cand_show[k] for k in NUMBERING if k in cand_show}
-                                    run.card.update(
-                                        serviceEpisode=wrong["service"],
-                                        numbering={
-                                            **own,
-                                            "service": cand_show["service"],
-                                            "title": str(cand_show.get("title") or ""),
-                                            "episode_map": {
-                                                **(own.get("episode_map") or {}),
-                                                base_sxxeyy: wrong["service"],
-                                            },
-                                        },
-                                    )
+                                    _record_episode_remap(cand_show, base_sxxeyy, wrong["service"], include_source=True)
                                     cand_sxxeyy = service_sxxeyy = wrong["service"]
                                     cand_parts = None
 
@@ -12750,19 +12692,7 @@ def _run_episodes_in_context(
                                         f"{label}: not on {cand_show['service']} as {cand_sxxeyy}, found by {how} as {other}"
                                     )
                                     cand_sxxeyy = service_sxxeyy = other
-                                    own = {k: cand_show[k] for k in NUMBERING if k in cand_show}
-                                    run.card.update(
-                                        serviceEpisode=other,
-                                        numbering={
-                                            **own,
-                                            "service": cand_show["service"],
-                                            "title": str(cand_show.get("title") or ""),
-                                            "episode_map": {
-                                                **(own.get("episode_map") or {}),
-                                                base_sxxeyy: other,
-                                            },
-                                        },
-                                    )
+                                    _record_episode_remap(cand_show, base_sxxeyy, other, include_source=True)
                                     ask(
                                         other,
                                         use=cand_show,
@@ -12778,7 +12708,7 @@ def _run_episodes_in_context(
                                 if landed or archived_hit:
                                     _claim_winning_combined()
                                     if not landed and not combined_known:
-                                        _release_sibling_lock()
+                                        lock.shrink_to_base()
                                     missed = None
                                     error = cause = None
                                     error_code = ""
@@ -12920,17 +12850,7 @@ def _run_episodes_in_context(
                                         else f"{service_sxxeyy} on {show['service']} is a different episode"
                                     )
                                     run.say(f"{label}: {what}; found by {how} as {wrong['service']} instead")
-                                    own = {k: show[k] for k in NUMBERING if k in show}  # a retry asks the same again
-                                    run.card.update(
-                                        serviceEpisode=wrong["service"],
-                                        numbering={
-                                            **own,
-                                            "episode_map": {
-                                                **(own.get("episode_map") or {}),
-                                                sxxeyy: wrong["service"],
-                                            },
-                                        },
-                                    )
+                                    _record_episode_remap(show, sxxeyy, wrong["service"])  # a retry asks the same again
                                     service_sxxeyy = wrong["service"]
                             if not skip_primary:
                                 ask(service_sxxeyy)
@@ -12948,17 +12868,7 @@ def _run_episodes_in_context(
                                         f"{label}: not on {show['service']} as {service_sxxeyy}, found by {how} as {other}"
                                     )
                                     service_sxxeyy = other
-                                    own = {k: show[k] for k in NUMBERING if k in show}  # a retry asks the same again
-                                    run.card.update(
-                                        serviceEpisode=other,
-                                        numbering={
-                                            **own,
-                                            "episode_map": {
-                                                **(own.get("episode_map") or {}),
-                                                sxxeyy: other,
-                                            },
-                                        },
-                                    )
+                                    _record_episode_remap(show, sxxeyy, other)  # a retry asks the same again
                                     ask(other)
                         except Missing as e:
                             if not fallback_show(show):
@@ -13257,19 +13167,7 @@ def _run_episodes_in_context(
                 if durable:
                     finish(run, ep, show, out, label, sxxeyy)
                 else:
-                    handoff_lock = lock
-                    if sibling_lock is not None:
-                        _outer_lock, _sib_lock = lock, sibling_lock
-
-                        class _PairLock:
-                            def __exit__(self, exc_type, exc, tb) -> None:
-                                try:
-                                    _sib_lock.__exit__(exc_type, exc, tb)
-                                finally:
-                                    _outer_lock.__exit__(exc_type, exc, tb)
-
-                        handoff_lock = _PairLock()
-                    finishing.put((run, ep, show, out, label, sxxeyy, handoff_lock))
+                    finishing.put((run, ep, show, out, label, sxxeyy, lock))
                     handed = True
                     current.run = None
             except Exception as e:  # never a run left "running", nor the rest of the job dropped
@@ -13289,11 +13187,7 @@ def _run_episodes_in_context(
                 )
             finally:
                 if not handed:
-                    try:
-                        if sibling_lock is not None:
-                            sibling_lock.__exit__(None, None, None)
-                    finally:
-                        lock.__exit__(None, None, None)
+                    lock.__exit__(None, None, None)
 
     finally:  # what was downloaded is finished, whatever stopped the loop
         finishing.put(None)
