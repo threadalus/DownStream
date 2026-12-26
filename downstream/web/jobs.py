@@ -40,7 +40,6 @@ EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ALLOWED_PARTS = ("2", "3", "4")
 EPISODE_NAME_MODES = ("joined", "keep", "always")
 EPISODE_RE = re.compile(r"S(\d+)E(\d+)(\.\d+)?")
-STORE_UPDATE_ATTEMPTS = 8
 DEFAULT_MAX_TERMINAL_JOBS = 300
 JobState = Literal[
     "waiting",
@@ -3400,22 +3399,6 @@ def _reconcile_staged_job(
         state=next_state,
         updated_at=max(prior.updated_at, incoming.updated_at),
     )
-
-
-def convert_legacy_queue_file(
-    source_path: Path, target: JobStore | Path, *, converted_at: datetime | None = None
-) -> tuple[DownstreamJob, ...]:
-    store = target if isinstance(target, JobStore) else JobStore(target)
-    _require(store._target_path() != source_path.resolve(), "Invalid staging target")
-
-    def merge(existing: StoreDocument) -> StoreDocument:
-        _require(store._target_path() != source_path.resolve(), "Invalid staging target")
-        return _merge_legacy(
-            existing,
-            convert_legacy_queue(source_path.read_bytes(), converted_at=converted_at),
-        )
-
-    return store._update(merge, initialize=True)
 
 
 def _merge_legacy(existing: StoreDocument, records: Sequence[DownstreamJob], *, live: bool = False) -> StoreDocument:

@@ -295,7 +295,9 @@ async def test_canary_backups_export_zero_secrets_and_restore_preserves_local_st
         assert r_url_change.status == 200, await r_url_change.text()
         assert not web_mod.read_config()["settings"].get("sonarr_api_key")
         assert not web_mod.read_config()["settings"].get("radarr_api_key")
-        rollback_doc = yaml.safe_load(web_mod.BEFORE_RESTORE.read_text(encoding="utf-8"))
+        rollback_doc = yaml.safe_load(
+            web_mod.COORDINATOR.data_path("config-before-restore.yaml").read_text(encoding="utf-8")
+        )
         assert "auth" not in rollback_doc
         assert rollback_doc["settings"]["sonarr_api_key"] == CANARY_SENTINELS["sonarr_api_key"]
         assert rollback_doc["settings"]["radarr_api_key"] == CANARY_SENTINELS["radarr_api_key"]

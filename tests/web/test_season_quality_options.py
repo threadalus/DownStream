@@ -15,6 +15,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.engine import EngineConfig, FakeEngine, TrackList
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from tests.web.test_stream_profiles import config_for
+from tests.web.cache_helpers import seed_service_list
 
 TVDB = 7
 SERIE = {"id": 8, "tvdbId": TVDB, "title": "Show"}
@@ -893,7 +894,7 @@ def test_older_winners_keep_their_week_until_each_is_checked(ranked_series):
     old = app.row()
     for winner in old["qualities"].values():
         winner.pop("ladder_stamp", None)
-    app.web._write_service_list_entry(TVDB, old)
+    seed_service_list(TVDB, old)
     app.ask_page(seasons=[1], refresh=True)
     app.save(lambda cfg: cfg["series"][TVDB].update(ladder="HD only"))
     assert app.winners() == {"2": "NF 2160"}
@@ -919,7 +920,7 @@ def test_a_row_from_before_keeps_a_season_that_left_until_its_next_pass(install,
     app = install(show)
     app.heights = {"STAN": 2160, "NF": 720}
     app.hourly_pass()
-    app.web._write_service_list_entry(TVDB, as_saved_before(app.row()))
+    seed_service_list(TVDB, as_saved_before(app.row()))
     app.listed = {"STAN": [1], "NF": [1, 2] if netflix else [1]}
     app.sync_lists()
     assert app.seasons() == {"1": "2160", "2": "2160"}
@@ -935,7 +936,7 @@ def test_a_row_from_before_keeps_a_season_that_left_until_its_next_pass(install,
 def test_a_row_from_before_is_judged_like_any_other_after_its_next_pass(install, show):
     app = install(show)
     app.hourly_pass()
-    app.web._write_service_list_entry(TVDB, as_saved_before(app.row()))
+    seed_service_list(TVDB, as_saved_before(app.row()))
     app.hourly_pass(WEEK)
     app.listed = {"STAN": [1], "NF": [1]}
     app.sync_lists()
@@ -1243,7 +1244,7 @@ def test_a_row_from_before_the_stamps_loads_and_is_asked_once_more_at_most(insta
     app.hourly_pass()
     old = as_saved_before(app.row())
     if source == "database":
-        app.web._write_service_list_entry(TVDB, old)
+        seed_service_list(TVDB, old)
     else:
         app = install(show, "after")
         app.options("series", options)
