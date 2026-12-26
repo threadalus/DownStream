@@ -14,6 +14,7 @@ from beta_harness import (
     series_action,
     NOW,
     SERIES,
+    SETTLED,
     assert_accessible,
     checked,
     configured,
@@ -29,7 +30,6 @@ DISNEY = {"service": "DSNP", "title": "harbor-lights"}
 
 SLOW = 5_000  # a running check is read again every 1.5 s
 BETTER = "Upgrade to 1080p"
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 BUSY = "A check of Sonarr is running: The Long Field. Try again once it ends."
 
 

@@ -21,7 +21,9 @@ from beta_harness import (
     PASTED_TITLE,
     SEEDED,
     SERIES,
+    SETTLED,
     SIGN_IN_PROMPT,
+    _until_route as until,
     activate,
     assert_accessible,
     configured,
@@ -32,6 +34,8 @@ from beta_harness import (
     on_screen,
     rich,
     save_config,
+    sse,
+    stream,
     tab_key,
     wait_until,
 )
@@ -110,6 +114,7 @@ def held(page: Page, path: str) -> list[Route]:
     return routes
 
 
+<<<<<<< ours
 def settle_stale_read(page: Page, route: Route) -> None:
     """Cancellation can reach Playwright during fulfill, after the test checked for it."""
     request = route.request
@@ -144,6 +149,8 @@ def until(page: Page, check) -> None:
     raise AssertionError("still not true after 5 s")
 
 
+=======
+>>>>>>> theirs
 def card(episode: int = 1003, **more) -> dict:
     """A download of Harbor Lights going on, as the live stream carries it."""
     code = f"S01E{episode % 1000:02}"
@@ -210,9 +217,6 @@ def ep(season: int, number: int, airs: str, has_file: bool = False, **more) -> d
         "file": {"height": 1080, "size": 2e9} if has_file else None,
         **more,
     }
-
-
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 
 
 def start_and_edit(page: Page, server):

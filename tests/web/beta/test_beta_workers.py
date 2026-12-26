@@ -9,6 +9,7 @@ from playwright.sync_api import Page, expect
 
 from beta_harness import (
     assert_accessible,
+    closed,
     configured,
     on_screen,
     wait_until,
@@ -57,12 +58,6 @@ def mock_worker_server(*, services: list[str] | None = None):
         yield url, state
     finally:
         stop()
-
-
-def closed(page: Page) -> None:
-    expect(page.locator("dialog[open]")).to_have_count(1)
-    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
-    page.wait_for_function("() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)")
 
 
 def test_workers_crud_test_routing_and_rollback(downstream, tmp_path, screen: Page):

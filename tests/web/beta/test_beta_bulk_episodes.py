@@ -12,6 +12,7 @@ from beta_harness import (
     NOW,
     SERIES,
     activate,
+    SETTLED,
     assert_accessible,
     checked,
     configured,
@@ -20,7 +21,6 @@ from beta_harness import (
     upgradable,
 )
 
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 ATVP_URL = SERIES[0][3]
 DSNP_URL = "https://disneyplus.com/series/harbor-lights"
 
