@@ -323,14 +323,14 @@ def _preferred_local_storage(storage: dict[str, dict[str, str]], hosts: list[str
 def get_firefox_cookies(service_settings: dict) -> FirefoxCookieJar | None:
     """
     Extracts cookies and optionally localStorage from Firefox based on provided host patterns.
-    Implements security hardening and data consistency (it copies the WAL and SHM sidecars) as per PR review.
+    Implements security hardening and data consistency (it copies the WAL and SHM sidecars).
 
     Each LocalStorage key becomes one cookie on LOCAL_STORAGE_DOMAIN, valued from its preferred origin (see
     _preferred_local_storage), which the cookie's ``origin`` attribute names. The jar's ``local_storage`` holds
     every origin's values.
     """
     raw_hosts = service_settings.get("hosts", [])
-    # Filter empty or dangerously short hosts to prevent full store dumps (Finding #3)
+    # Filter empty or dangerously short hosts to prevent full store dumps
     priority_hosts = [h.strip().lower() for h in raw_hosts if h and len(h.strip()) >= 3]
     use_local_storage = service_settings.get("local_storage", False)
 
@@ -351,12 +351,12 @@ def get_firefox_cookies(service_settings: dict) -> FirefoxCookieJar | None:
         temp_db = tmp_dir_path / "cookies.sqlite"
 
         try:
-            # Copy main DB with its WAL and SHM sidecars to ensure fresh data capture (Finding #5)
+            # Copy main DB with its WAL and SHM sidecars to ensure fresh data capture
             _snapshot_sqlite(profile_path / "cookies.sqlite", temp_db)
 
             with closing(sqlite3.connect(temp_db)) as conn:
                 cursor = conn.cursor()
-                # Precise matching: exact host or dot-prefixed domain suffix (Finding #2)
+                # Precise matching: exact host or dot-prefixed domain suffix
                 query = """
                     SELECT host, name, value, path, expiry, isSecure, isHttpOnly
                     FROM moz_cookies

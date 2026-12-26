@@ -1,12 +1,5 @@
-import itertools
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
-
-
-def as_lists(*args: Any) -> Iterator[Any]:
-    """Converts any input objects to list objects."""
-    for item in args:
-        yield item if isinstance(item, list) else [item]
 
 
 def as_list(*args: Any) -> list:
@@ -17,7 +10,7 @@ def as_list(*args: Any) -> list:
         >>> as_list('foo', ['buzz', 'bizz'], 'bazz', 'bozz', ['bar'], ['bur'])
         ['foo', 'buzz', 'bizz', 'bazz', 'bozz', 'bar', 'bur']
     """
-    return list(itertools.chain.from_iterable(as_lists(*args)))
+    return [value for item in args for value in (item if isinstance(item, list) else [item])]
 
 
 def flatten(items: Any, ignore_types: type | tuple[type, ...] = str) -> Iterator:

@@ -20,12 +20,12 @@ from fractions import Fraction
 from functools import cache
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal, overload
 from urllib.parse import ParseResult, urlparse
 from uuid import uuid4
 
 import pycountry
-from construct import ValidationError
+from construct import Container, ValidationError
 from fontTools import ttLib
 from langcodes import Language, closest_match
 from langcodes.data_dicts import LIKELY_SUBTAGS
@@ -36,29 +36,6 @@ from unidecode import unidecode
 from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import LANGUAGE_EXACT_DISTANCE, LANGUAGE_MAX_DISTANCE
 from downstream.downloader.core.utils.redact import redact_all
-
-"""
-Utility functions for the downstream media archival tool.
-
-This module provides various utility functions including:
-- Font discovery and fallback system for subtitle rendering
-- Cross-platform system font scanning with Windows → Linux font family mapping
-- IP geolocation with caching and provider rotation
-- Language matching utilities
-- MP4/ISOBMFF box parsing
-- File sanitization and path handling
-- Structured JSON debug logging
-
-Font System:
-    The font subsystem enables cross-platform font discovery for ASS/SSA subtitles.
-    On Linux, it scans standard font directories and maps Windows font names (Arial,
-    Times New Roman) to their Linux equivalents (Liberation Sans, Liberation Serif).
-
-Main Font Functions:
-    - get_system_fonts(): Discover installed fonts across platforms
-    - find_font_with_fallbacks(): Match fonts with intelligent fallback strategies
-    - suggest_font_packages(): Recommend packages to install for missing fonts
-"""
 
 
 def import_module_by_path(path: Path, *, service: bool = False) -> ModuleType:
@@ -577,7 +554,19 @@ def resolve_sort_langs(
 PYMP4_LOCK = threading.Lock()
 
 
-def get_boxes(data: bytes, box_type: bytes, as_bytes: bool = False) -> Box:  # type: ignore
+@overload
+def get_boxes(data: bytes, box_type: bytes, as_bytes: Literal[False] = False) -> Iterator[Container]: ...
+
+
+@overload
+def get_boxes(data: bytes, box_type: bytes, as_bytes: Literal[True]) -> Iterator[bytes]: ...
+
+
+@overload
+def get_boxes(data: bytes, box_type: bytes, as_bytes: bool) -> Iterator[Container | bytes]: ...
+
+
+def get_boxes(data: bytes, box_type: bytes, as_bytes: bool = False) -> Iterator[Container | bytes]:
     """
     Scan a byte array for a wanted MP4/ISOBMFF box, then parse and yield each find.
 
@@ -642,58 +631,6 @@ def get_boxes(data: bytes, box_type: bytes, as_bytes: bool = False) -> Box:  # t
                 offset = pos + len(box_type)
                 continue
             raise e
-
-
-def ap_case(text: str, keep_spaces: bool = False, stop_words: tuple[str, ...] | None = None) -> str:
-    """
-    Convert a string to title case using AP/APA style.
-    Based on https://github.com/words/ap-style-title-case
-
-    Parameters:
-        text: The text string to title case with AP/APA style.
-        keep_spaces: To keep the original whitespace, or to use a normal space.
-            You need this only if you have special whitespace between words.
-        stop_words: Override the default stop words with your own ones.
-    """
-    if not text:
-        return ""
-
-    if not stop_words:
-        stop_words = (
-            "a",
-            "an",
-            "and",
-            "at",
-            "but",
-            "by",
-            "for",
-            "in",
-            "nor",
-            "of",
-            "on",
-            "or",
-            "so",
-            "the",
-            "to",
-            "up",
-            "yet",
-        )
-
-    splitter = re.compile(r"(\s+|[-‑–—])")
-    words = splitter.split(text)
-
-    return "".join(
-        [
-            [" ", word][keep_spaces]
-            if re.match(r"\s+", word)
-            else word
-            if splitter.match(word)
-            else word.lower()
-            if i != 0 and i != len(words) - 1 and word.lower() in stop_words
-            else word.capitalize()
-            for i, word in enumerate(words)
-        ]
-    )
 
 
 # Common country code aliases that differ from ISO 3166-1 alpha-2
@@ -1146,14 +1083,6 @@ class FPS(ast.NodeVisitor):
         rate = Fraction(fps)
         ntsc = Fraction(round(rate * Fraction(1001, 1000)) * 1000, 1001)
         return ntsc if abs(rate - ntsc) < rate / 2000 else rate.limit_denominator(1001)
-
-
-"""
-Structured JSON debug logging for downstream.
-
-Provides comprehensive debugging information for service developers and troubleshooting.
-When enabled, logs all operations, requests, responses, DRM operations, and errors in JSON format.
-"""
 
 
 class DebugLogger:

@@ -85,61 +85,11 @@ class MultipleVideoCodecChoice(VideoCodecChoice):
 
 
 class SubtitleCodecChoice(click.Choice):
-    """
-    A custom Choice type for subtitle codecs that accepts both enum names, values, and common aliases.
-
-    Accepts:
-    - Enum names: subrip, substationalpha, substationalphav4, timedtextmarkuplang, webvtt, ftml, fvtt
-    - Enum values: SRT, SSA, ASS, TTML, VTT, STPP, WVTT
-    - Common aliases: srt (for SubRip)
-    """
+    """Accept a subtitle codec name, file extension, or the original format."""
 
     def __init__(self, codec_enum: type[Subtitle.Codec]) -> None:
-        self.codec_enum = codec_enum
-        choices = []
-        aliases = {}
-
-        for codec in codec_enum:
-            choices.append(codec.name.lower())  # e.g., "subrip", "webvtt"
-
-            value_lower = codec.value.lower()
-
-            if codec.name == "SubRip":
-                if "srt" not in choices:
-                    choices.append("srt")
-                aliases["srt"] = codec
-            elif codec.name == "WebVTT":
-                if "vtt" not in choices:
-                    choices.append("vtt")
-                aliases["vtt"] = codec
-                if value_lower != "vtt" and value_lower not in choices:
-                    choices.append(value_lower)
-            elif codec.name == "SubStationAlpha":
-                if "ssa" not in choices:
-                    choices.append("ssa")
-                aliases["ssa"] = codec
-                if value_lower != "ssa" and value_lower not in choices:
-                    choices.append(value_lower)
-            elif codec.name == "SubStationAlphav4":
-                if "ass" not in choices:
-                    choices.append("ass")
-                aliases["ass"] = codec
-                if value_lower != "ass" and value_lower not in choices:
-                    choices.append(value_lower)
-            elif codec.name == "TimedTextMarkupLang":
-                if "ttml" not in choices:
-                    choices.append("ttml")
-                aliases["ttml"] = codec
-                if value_lower != "ttml" and value_lower not in choices:
-                    choices.append(value_lower)
-            else:
-                if value_lower not in choices:
-                    choices.append(value_lower)
-
-        choices.append("original")
-
-        self.aliases = aliases
-        super().__init__(choices, case_sensitive=False)
+        self._codecs = {key.lower(): codec for codec in codec_enum for key in (codec.name, codec.value)}
+        super().__init__([*self._codecs, "original"], case_sensitive=False)
 
     def convert(
         self, value: Any, param: click.Parameter | None = None, ctx: click.Context | None = None
@@ -150,18 +100,7 @@ class SubtitleCodecChoice(click.Choice):
         if str(value).lower() == "original":
             return "original"
 
-        converted_value = super().convert(value, param, ctx)
-
-        if converted_value.lower() in self.aliases:
-            return self.aliases[converted_value.lower()]
-
-        for codec in self.codec_enum:
-            if converted_value.lower() == codec.name.lower():
-                return codec
-            if converted_value.lower() == codec.value.lower():
-                return codec
-
-        self.fail(f"'{value}' is not a valid subtitle codec", param, ctx)
+        return self._codecs[super().convert(value, param, ctx).lower()]
 
 
 class ContextData:
@@ -386,12 +325,6 @@ class QualityList(click.ParamType):
         for resolution in value:
             try:
                 resolutions.append(int(str(resolution).lower().rstrip("p")))
-            except TypeError:
-                self.fail(
-                    f"Expected string for int() conversion, got {resolution!r} of type {type(resolution).__name__}",
-                    param,
-                    ctx,
-                )
             except ValueError:
                 self.fail(f"{resolution!r} is not a valid integer", param, ctx)
         return sorted(resolutions, reverse=True)

@@ -17,3 +17,8 @@ def test_get_boxes_finds_the_tenc() -> None:
     kid = uuid4()
     (box,) = get_boxes(tenc_init(kid, 1, 0x19), b"tenc")
     assert box.key_ID == kid
+
+
+def test_get_boxes_can_yield_serialized_bytes() -> None:
+    data = tenc_init(uuid4(), 1, 0x19)
+    assert list(get_boxes(data, b"tenc", as_bytes=True)) == [data[8:]]
