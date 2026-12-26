@@ -1125,7 +1125,7 @@ class TestSectionPagination:
         service = make_service(session=FakeClient(*responses))
         return fetch_section_items(
             service._authenticated_get,
-            service._get_params,
+            service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             section_id="sec-1",
@@ -1174,7 +1174,7 @@ class TestConfigFallback:
         service = make_service(session=FakeClient(*responses))
         return fetch_from_configs(
             service._authenticated_get,
-            service._get_params,
+            service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             show_id="show-1",
@@ -1550,7 +1550,7 @@ class TestGetSeasons:
             data,
             "show-1",
             authenticated_get=service._authenticated_get,
-            make_params=service._get_params,
+            make_params=service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             log=service.log,
@@ -1789,7 +1789,7 @@ class TestRequestFailuresHideTheAtToken:
         with pytest.raises(EnvironmentError, match="page 1") as raised:
             fetch_section_items(
                 service._authenticated_get,
-                service._get_params,
+                service._api.params,
                 base_url="https://example.test",
                 device_type="androidphone",
                 section_id="sec-1",
@@ -1812,7 +1812,7 @@ class TestRequestFailuresHideTheAtToken:
 
         result = fetch_section_items(
             service._authenticated_get,
-            service._get_params,
+            service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             section_id="sec-1",
@@ -2082,7 +2082,7 @@ class TestApiCallsUseTheRetryingSession:
     def test_an_api_get_goes_through_the_session_with_the_app_headers(self) -> None:
         service = self.make_service()
 
-        service._send("get", "https://example.test/api", headers={"Cache-Control": "no-cache"})
+        service._api.send("get", "https://example.test/api", headers={"Cache-Control": "no-cache"})
 
         _, url, kwargs = service.session.calls[0]
         assert url == "https://example.test/api"

@@ -14,7 +14,7 @@ import requests
 from langcodes import Language
 
 from downstream.downloader.core.authentication import AuthenticationFailure
-from downstream.downloader.core.cdm.detect import is_playready_cdm, is_widevine_cdm
+from downstream.downloader.core.cdm.detect import cdm_system
 from downstream.downloader.core.constants import AnyTrack
 from downstream.downloader.core.manifests import DASH, HLS
 from downstream.downloader.core.search_result import SearchResult
@@ -144,19 +144,14 @@ class PMTP(Service):
         self.title = title
         self.clips = clips
 
-        # super().__init__ wires up self.config, self.log, self.session (rnet TLS),
-        # self.cache, self.title_cache, self.request_input, self.current_region,
-        # and builds self.track_request from the global `dl` flags.
         super().__init__(ctx)
 
         self.cdm = ctx.obj.cdm
 
-        self.is_playready = is_playready_cdm(self.cdm)
-        self.is_widevine = is_widevine_cdm(self.cdm)
-
-        if self.is_playready:
+        system = cdm_system(self.cdm)
+        if system == "playready":
             self.log.info(" + PlayReady CDM detected")
-        elif self.is_widevine:
+        elif system == "widevine":
             self.log.info(" + Widevine CDM detected")
 
         if self.config is None:
@@ -196,12 +191,6 @@ class PMTP(Service):
             self._fail(f" - Paramount+ {operation} returned an unexpected response")
         return data
 
-    def _send(self, method: str, url: str, *, single_shot: bool = False, **kwargs: object) -> requests.Response:
-        return self._api.send(method, url, single_shot=single_shot, **kwargs)
-
-    def _get_params(self, extra: dict | None = None) -> dict:
-        return self._api.params(extra)
-
     def _locale(self) -> str:
         # Only the language: the INTL platform stays fixed because playback is Australia-only (#417).
         return (self.default_language or "en-us").lower()
@@ -210,7 +199,7 @@ class PMTP(Service):
         response = self._authenticated_get(
             url=self.endpoints["search"],
             authenticated_operation=True,
-            params=self._get_params(
+            params=self._api.params(
                 {
                     "term": self.title,
                     "showCanVids": "false",
@@ -480,7 +469,7 @@ class PMTP(Service):
 
         return execute_with_auth_retry(
             self._auth_lifecycle,
-            lambda: self._send("get", url, **kwargs),
+            lambda: self._api.send("get", url, **kwargs),
             is_rejected=lambda response: (
                 getattr(self, "_using_paired_session", False) and self._authentication_rejected(response)
             ),
@@ -506,7 +495,7 @@ class PMTP(Service):
     def _fetch_menu(self, show_id: str) -> MenuResult:
         return fetch_menu(
             self._authenticated_get,
-            self._get_params,
+            self._api.params,
             self.endpoints["menu"].format(show_id=show_id),
             log=self.log,
         )
@@ -538,7 +527,7 @@ class PMTP(Service):
         response = self._authenticated_get(
             video_cid_url,
             authenticated_operation=True,
-            params=self._get_params({"locale": self._locale()}),
+            params=self._api.params({"locale": self._locale()}),
             headers={"Cache-Control": "no-cache", "Accept-Encoding": "gzip"},
         )
 
@@ -605,7 +594,7 @@ class PMTP(Service):
     def _get_movie(self, content_id: str) -> Movies:
         url = self.endpoints["movie"].format(title_id=content_id)
 
-        params = self._get_params(
+        params = self._api.params(
             {
                 "locale": self._locale(),
                 "includeTrailerInfo": False,
@@ -665,7 +654,7 @@ class PMTP(Service):
         response = self._authenticated_get(
             url,
             authenticated_operation=True,
-            params=self._get_params({"locale": self._locale()}),
+            params=self._api.params({"locale": self._locale()}),
         )
 
         if response.status_code == 404:
@@ -689,7 +678,7 @@ class PMTP(Service):
             data,
             show_id,
             authenticated_get=self._authenticated_get,
-            make_params=self._get_params,
+            make_params=self._api.params,
             base_url=base_url,
             device_type=device_type,
             log=self.log,
@@ -714,7 +703,7 @@ class PMTP(Service):
             self.log.debug(f" + Found menu configs: {menu_configs}")
             episodes = fetch_from_configs(
                 self._authenticated_get,
-                self._get_params,
+                self._api.params,
                 base_url=base_url,
                 device_type=device_type,
                 show_id=show_id,
@@ -931,7 +920,7 @@ class PMTP(Service):
             platform = device_cfg.get("platform", "PP_AndroidApp")
             app_version = device_cfg.get("app_version", "17.2.0")
 
-            params = self._get_params(
+            params = self._api.params(
                 {
                     "contentId": content_id,
                     "model": device_cfg.get("model", "SM-S911B"),
@@ -985,7 +974,7 @@ class PMTP(Service):
     ) -> requests.Response:
         content_id = title.data.get("contentId") or title.data.get("content_id")
         token = self._get_irdeto_session(content_id)
-        params = self._get_params(
+        params = self._api.params(
             {
                 "CrmId": "cbsi",
                 "AccountId": "cbsi",
@@ -1001,7 +990,7 @@ class PMTP(Service):
             "Authorization": f"Bearer {token}",
             "X-DEVICE-CAPS": "GAAAGA",
         }
-        return self._send(
+        return self._api.send(
             "post",
             self.endpoints[endpoint],
             single_shot=True,
