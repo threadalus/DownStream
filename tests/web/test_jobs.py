@@ -272,8 +272,7 @@ def test_stage_failure_is_atomic(
             raise state_db.StateDBError("interrupted before commit")
         pytest.fail("Save published an unverified payload")
 
-    if failure in ("crash", "io", "corrupt", "naive timestamp", "mismatch", "corrupt target"):
-        monkeypatch.setattr(jobs.JobStore, "_update_locked", interrupted_update)
+    monkeypatch.setattr(jobs.JobStore, "_update_locked", interrupted_update)
 
     with pytest.raises(error):
         when = CONVERTED.replace(tzinfo=None) if failure == "naive timestamp" else None

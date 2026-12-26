@@ -23,7 +23,6 @@ from downstream.downloader.core.engine import (
 from downstream.web.coordinator import JobCoordinator
 from tools.ci import benchmark_live as live
 
-SHOWN = {"inbox_in_database": True, "no_sign_in_waiting": True, "sources_answer": True, "work_count": 7}
 QUESTION = {"kind": "confirm-audio", "id": "audio:1", "episode": 1, "service": "STAN", "label": "x", "text": "x"}
 SESSION = {"service": "RTLP", "backend": "", "session_id": "session-one"}
 APPROVAL = RelayLogin(id="login-1", remote="vault", service="HMAX", approval={"message": "Approve"})
@@ -202,6 +201,3 @@ def test_activity_read_closes_a_leftover_sign_in_and_still_looks_idle(server):
     assert files == {"authentication-sessions.json": b"{}"}
     assert rows == before[1]
     assert calls == ["auth.list_relay_logins", "auth.close_session"]
-
-
-# ---- What the check answers ----

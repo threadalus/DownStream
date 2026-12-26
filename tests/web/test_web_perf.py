@@ -1554,8 +1554,6 @@ def test_cards_on_disk_serializes_concurrent_readers_without_stampede(tmp_path, 
 
 
 def test_web_handlers_offload_blocking_disk_io_and_open_paths_fast_path(tmp_path, monkeypatch):
-    from unittest.mock import AsyncMock
-
     from downstream.downloader.core.engine import FakeEngine
 
     web = _reload_web(tmp_path, monkeypatch)

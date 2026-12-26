@@ -1253,7 +1253,7 @@ def test_radarr_down_stops_the_movie_sync_told_once_without_the_key(env):
 
 
 @responses.activate
-def test_without_radarr_nothing_is_asked_and_the_movies_survive_a_save_of_the_page(env, monkeypatch, tmp_path):
+def test_without_radarr_nothing_is_asked_and_the_movies_survive_a_save_of_the_page(env, monkeypatch):
     sync, movies, _, fake, _ = env
     monkeypatch.setitem(sync.SETTINGS, "radarr_url", "")
     assert movies.sync_movies() == 0
@@ -2279,8 +2279,6 @@ def test_search_route_rejects_signed_in_post_without_csrf_header_before_searchin
 
 
 def test_download_preflight_falls_back_when_adapter_rejects_range_filters(env):
-    from downstream.downloader.core.engine.types import TrackList
-
     sync, movies, downloads, fake, _ = env
     set_config(sync, quality_ladders=[LADDER], settings={"quality_ladder": "4K first"})
     on_services(fake, {"AA": [video(2160, "DV", 24000)]})
@@ -4187,7 +4185,6 @@ def test_the_upgrade_check_searches_again_for_a_file_changed_without_a_profile(p
 
 @pytest.mark.parametrize("code_name", ["NOT_ENTITLED", "GEOFENCE"])
 def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monkeypatch, code_name):
-    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
     from downstream.web import recheck
 
     sync, movies, _, fake, _ = env
@@ -4226,7 +4223,6 @@ def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monk
 
 
 def test_recheck_retains_legacy_failed_match_without_probe_failed_key(env, monkeypatch):
-    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
     from downstream.web import recheck
 
     sync, movies, _, fake, _ = env

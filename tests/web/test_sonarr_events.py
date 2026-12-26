@@ -296,7 +296,6 @@ def test_ack_and_coalesced_authoritative_refresh_within_five_seconds(tmp_path, m
                 assert queue.pending() and not calls
                 await asyncio.wait_for(seen.wait(), timeout=5)
                 elapsed = loop.time() - start
-                print(f"max ACK {max(times) * 1000:.1f} ms, refresh {elapsed:.3f} s")
                 assert max(times) < 0.2 and elapsed < 5
                 assert calls == [[{"id": 444}]]
             finally:

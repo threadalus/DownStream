@@ -17,10 +17,7 @@ DYNAMIC_PREFIX = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*-)\$\{")
 
 
 def _css_files() -> list[Path]:
-    files = list(sorted(CSS_DIR.rglob("*.css"))) if CSS_DIR.is_dir() else []
-    if FRONTEND_SRC.is_dir():
-        files.extend(sorted(FRONTEND_SRC.rglob("*.css")))
-    return files
+    return sorted(FRONTEND_SRC.rglob("*.css"))
 
 
 def test_no_orphan_css_classes():

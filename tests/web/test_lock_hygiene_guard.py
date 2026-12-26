@@ -50,9 +50,7 @@ def _source_files() -> list[Path]:
     return files
 
 
-def _is_lock_name(name: str, extra_lock_names: frozenset[str] = frozenset()) -> bool:
-    if name in extra_lock_names:
-        return True
+def _is_lock_name(name: str) -> bool:
     tokens = [tok.lower() for part in name.split("_") for tok in TOKEN_SPLIT_RE.findall(part)]
     return any(tok in LOCK_TOKENS for tok in tokens)
 

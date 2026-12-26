@@ -162,17 +162,6 @@ def test_the_downloader_test_needs_the_setup_code_before_the_setup(tmp_path, mon
     assert len(fake.recorded("catalogue.list_services")) == 1  # nothing ran for the request without the code
 
 
-def shut_down(web):
-    """The app's cleanup of its Downloader, as aiohttp runs it when the server stops."""
-
-    async def go():
-        hook = web.stop_downloader(None)
-        await anext(hook)
-        await anext(hook, None)
-
-    asyncio.run(go())
-
-
 def test_service_sites_come_from_url_and_help_and_survive_odd_urls(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -962,9 +951,6 @@ def test_stats_weeks_start_on_monday_in_the_app_s_time_zone(tmp_path, monkeypatc
     ]
 
 
-# Runs one of the page's own functions, so its previews are held to what the server does.
-
-
 def reloaded_web(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -972,18 +958,6 @@ def reloaded_web(tmp_path, monkeypatch):
 
     importlib.reload(downstream.web.sync)
     return importlib.reload(downstream.web.web)
-
-
-# Runs the page's real fetchDays against a /api/calendar that, like the route, answers by air date only.
-
-
-# Runs the Schedule's real week, month and details helpers in Europe/Paris: DST ended 2026-10-25 and began 2026-03-29.
-
-
-# Runs the page's real liveTick and openActivity with a /api/runs that answers only when the test says so.
-
-
-# Runs the page's real numbering handlers and hideSeries against the save bar.
 
 
 def test_season_maps_are_suggested_by_dates_else_by_order(tmp_path, monkeypatch):
@@ -8499,7 +8473,6 @@ def test_a_job_serve_never_confirmed_stopped_is_asked_about_first(monkeypatch):
         return {"status": status["s"]}
 
     fake = FakeEngine()
-    fake.on_call("jobs.get", get_job)
     web.sonarr_sync.set_engine(fake)
     fake.on_call("jobs.get", lambda *_a, **_kw: {"status": "cancelled", "completed_time": None})
     assert "still downloading" in web.still_on_serve([5])
@@ -10232,11 +10205,6 @@ def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
     assert _raises(lambda: web.local_dirs("tv")) and _raises(lambda: web.local_dirs("/a/../b"))
     series = {1: {"id": 7, "path": "/data/tv/Show", "statistics": {"episodeFileCount": 1}}}
     monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: series)
-    monkeypatch.setattr(
-        web.sonarr_sync,
-        "sonarr_get",
-        lambda path, **p: [{"path": "/data/tv/"}] if path == "rootfolder" else [{"path": "/data/tv/Show/S01E01.mkv"}],
-    )
     asked = []
     monkeypatch.setattr(
         web.sonarr_sync,
@@ -13492,7 +13460,6 @@ def test_the_cdm_option_offers_the_devices_downloader_has(tmp_path, monkeypatch)
         ("route", {"service": "NF", "widevine": "my_l3"}),
     ],
 )
-@responses.activate
 def test_a_cdm_action_makes_the_next_download_read_downloaders_config_again(tmp_path, monkeypatch, action, body):
     # sync.no_cdm reads serve's config kept for 10 minutes: picking a device must not leave "No CDM" standing for that long
     from aiohttp.test_utils import TestClient, TestServer
@@ -16808,7 +16775,6 @@ def language_check_web(tmp_path, monkeypatch, status):
     return web, asked, ended
 
 
-@responses.activate
 def test_a_language_check_stopped_while_sonarr_is_asked_scans_nothing(tmp_path, monkeypatch):
     # Stop clicked while Sonarr's status is on its way: the check that follows ends at once, said stopped (#507)
     from aiohttp.test_utils import TestClient, TestServer

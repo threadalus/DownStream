@@ -359,8 +359,6 @@ async def test_refresh_calendar_respects_cadence_for_success_and_errors(db, monk
 
 
 async def test_sync_cycle_hydrates_index_once_and_prunes_stale_orphans(db, monkeypatch):
-    import asyncio
-
     target = sonarr.SonarrTarget("https://one", "a")
     orphan_key = episode_cache.Episodes.key(target, 99)
     db.set_cache_entry(episode_cache.ROWS, orphan_key, [EPISODE])

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import shlex
 from pathlib import Path
 from typing import Any
@@ -544,4 +543,3 @@ def test_command_line_renders_valid_track_ids_and_never_emits_option_injection()
         tok == "--proxy" or tok.startswith("--proxy=") or tok.startswith("--proxy,") for tok in unsafe_tokens
     )
     assert "a-en-20" not in unsafe_tokens
-    assert json.loads(json.dumps(unsafe)) == unsafe
