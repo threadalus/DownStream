@@ -3723,6 +3723,7 @@ def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypat
     else:
         live_clone(upstream)
     if case == "owner":
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")  # GitHub's runners trust every folder in the system config
         monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     elif case in ("timeout", "upstream-timeout"):
         run = service_repo._run_git
