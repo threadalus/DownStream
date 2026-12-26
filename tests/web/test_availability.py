@@ -1521,6 +1521,23 @@ def test_itunes_split_requires_purchase_title_and_later_sonarr_seasons(
     assert tracks == ["S01E02"]
 
 
+@pytest.mark.parametrize("season_count", [3, None])
+def test_itunes_split_discovery_keeps_earlier_seasons_returned_last(season_count):
+    offers = [
+        {"title": title, "id": f"umc.cmc.{n}", "catalog": "itunes"}
+        for n, title in [(1, "Example"), (3, "Example: Finale"), (2, "Example: Return")]
+    ]
+    rows = availability.probe_service_availability_rows(
+        {"tag": "ATVP"},
+        {"title": "Example", "seasonCount": season_count},
+        search_fn=lambda *_: offers,
+        list_titles_fn=lambda source: _episode_list({int(source["title"][-1]): 6}),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert sorted(s for row in rows for s in row["seasons"]) == ["1", "2", "3"]
+
+
 def test_itunes_split_discovery_shares_failed_search_with_subscription():
     searches = []
 
