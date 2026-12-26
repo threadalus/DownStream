@@ -3605,6 +3605,7 @@ def test_offline_reuse_refuses_an_unverified_annotated_tag(upstream, tagged_repo
     upstream.git("tag", "-f", "-a", "-m", "release", "v1", "v1^{}")
     assert service_repo.refresh_repo(f"{url}@v1") == (dest, ["~EXAMPLE"])
     monkeypatch.setattr(service_repo.binaries, "Git", None)
+    assert service_repo.resolve_service_repo(f"{url}@v1") is None
     assert service_repo.resolve_service_repo(f"{url}@v2") is None
     upstream.git("-C", str(dest), "pack-refs", "--all")
     assert service_repo.resolve_service_repo(f"{url}@v1") == dest
@@ -3669,3 +3670,200 @@ def test_reuse_requires_one_unambiguous_origin_and_fetch_ref(upstream, monkeypat
     upstream.git("-C", str(dest), "config", "--unset", "remote.origin.fetch", "other")
     upstream.git("-C", str(dest), "remote", "set-url", "origin", "https://git.invalid/another/repo")
     assert service_repo.resolve_service_repo(upstream.spec) is None
+
+
+@pytest.mark.parametrize("case", ["owner", "timeout", "symlink", "manual", "reftable", "remote", "no-config"])
+def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypatch, caplog, case):
+    from downstream.downloader.core import services
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    if case == "remote":
+        set_git_config(monkeypatch, upstream.repo.parent, "clone.defaultRemoteName", "custom")
+    if case == "reftable":
+        if (
+            "ref-format"
+            not in subprocess.run([service_repo.binaries.Git, "clone", "-h"], capture_output=True, text=True).stdout
+        ):
+            pytest.skip("Git does not support reftable")
+        monkeypatch.setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+    dest = upstream.dest
+    if case == "manual":
+        upstream.git("clone", "-q", upstream.spec, str(dest))
+    else:
+        live_clone(upstream)
+    if case == "owner":
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    elif case == "timeout":
+
+        def timeout(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, 1)
+
+        monkeypatch.setattr(service_repo, "_run_git", timeout)
+    elif case == "symlink":
+        dest.symlink_to(dest.rename(dest.with_name("elsewhere")), target_is_directory=True)
+    elif case == "no-config":
+        (dest / ".git" / "config").unlink()
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    caplog.clear()
+    assert services.discover_services() == ([dest / "EXAMPLE" / "__init__.py"], [])
+    if case in ("owner", "timeout", "symlink", "no-config"):
+        [warning] = warnings_in(caplog)
+        assert "existing copy" in warning and dest.name not in warning and str(upstream.repo) not in warning
+
+
+@pytest.mark.parametrize("alternate", ["default", "suffix", "password", "token"])
+def test_equivalent_repo_entries_share_the_existing_checkout(upstream, monkeypatch, alternate):
+    from downstream.downloader.core.config import config
+
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    other = {
+        "default": url + "@main",
+        "suffix": url.removesuffix(".git"),
+        "password": url.replace("://", "://user:madeup@"),
+        "token": url.replace("://", "://madeup@"),
+    }[alternate]
+    monkeypatch.setattr(config.directories, "services", [url])
+    dest = service_repo.resolve_service_repo(url)
+    assert dest is not None
+    for entries in ([other], [url, other], [other, url]):
+        config.directories.services = entries
+        for spec in entries:
+            assert service_repo.resolve_service_repo(spec) == dest
+        staging = service_repo.StagedServiceRepos()
+        try:
+            staging.stage(entries, data_dir=upstream.data)
+            assert [repo.dest for repo in staging.repos] == [dest]
+            staging.promote()
+        finally:
+            staging.cleanup()
+
+
+def test_attached_branch_at_the_requested_tag_is_not_a_tag_checkout(tagged_repo, monkeypatch):
+    url, dest = tagged_repo
+    git_out(dest, "checkout", "-qb", "mine")
+    before = clone_state(dest)
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+    assert service_repo.refresh_repo(f"{url}@v2") == (None, [])
+    assert clone_state(dest) == before
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_tag_promotion_and_rollback_preserve_the_tag_object(upstream, tagged_repo, annotated):
+    url, dest = tagged_repo
+    spec = f"{url}@v1"
+    if annotated:
+        upstream.git("tag", "-fa", "-m", "first", "v1", "v1^{}")
+    assert service_repo.refresh_repo(spec) == (dest, ["~EXAMPLE"])
+    old, old_tag = service_repo.head(dest), service_repo.head_of(dest, "refs/tags/v1")
+    upstream.git("tag", "-f", *(["-a", "-m", "second"] if annotated else []), "v1")
+    new_tag = service_repo.head_of(upstream.repo, "refs/tags/v1")
+    service_repo.stamp_for(dest).unlink()
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage([spec], data_dir=upstream.data)
+        staging.promote()
+        assert service_repo.head(dest) == service_repo.head(upstream.repo)
+        assert service_repo.head_of(dest, "refs/tags/v1") == new_tag
+        service_repo.write_stamp(service_repo.stamp_for(dest))
+        assert service_repo.resolve_service_repo(spec) == dest
+    finally:
+        staging.cleanup()
+    assert service_repo.head(dest) == old
+    assert service_repo.head_of(dest, "refs/tags/v1") == old_tag
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+
+
+def test_running_server_recovers_a_refused_pin_and_follows_a_moved_tag(upstream, handmade, monkeypatch):
+    import asyncio
+
+    import yaml
+
+    from downstream.downloader.core import config as config_module
+    from downstream.downloader.core import services
+    from downstream.downloader.core.engine import EmbeddedEngine, EngineError
+
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    (upstream.repo / "RELEASE").mkdir()
+    for version in (1, 2):
+        upstream.commit(f"class RELEASE: VERSION = {version}\n", "RELEASE/__init__.py")
+        upstream.git("tag", f"v{version}")
+    local = upstream.dest.parent.parent
+    dest = local / "_repos" / service_repo.slug(url)
+    engine = EmbeddedEngine()
+
+    def reload(pin):
+        entries = [str(local), f"{url}@{pin}"]
+        config_module.get_config_path().write_text(yaml.safe_dump({"directories": {"services": entries}}))
+        assert asyncio.run(engine.system.reload()).applied
+        return services.MODULES["RELEASE"].VERSION
+
+    try:
+        assert reload("v1") == 1
+        (dest / "notes").write_text("keep")
+        with pytest.raises(EngineError) as error:
+            reload("v2")
+        assert "move the clone folder aside" in str(error.value)
+        assert services.MODULES["RELEASE"].VERSION == 1
+        saved = dest.rename(upstream.repo.parent / "saved")
+        assert reload("v2") == 2
+        assert (saved / "notes").read_text() == "keep"
+
+        assert service_repo.refresh_repo(f"{url}@v1") == (dest, ["~RELEASE"])
+        assert reload("v1") == 1
+        upstream.commit("class RELEASE: VERSION = 3\n", "RELEASE/__init__.py")
+        upstream.git("tag", "-f", "v1")
+        service_repo.stamp_for(dest).unlink()
+        assert reload("v1") == 3
+        assert reload("v1") == 3
+        with pytest.raises(EngineError):
+            reload("v2")
+        assert services.MODULES["RELEASE"].VERSION == 3
+        assert "reload the configuration" in str(error.value)
+    finally:
+        sys.modules.pop("downstream.services.RELEASE", None)
+
+
+@pytest.mark.parametrize("via", ["refresh", "discovery", "reload"])
+def test_incomplete_service_list_keeps_accounts_when_a_dirty_clone_returns(upstream, monkeypatch, via):
+    from downstream.downloader.core import services
+    from downstream.downloader.core.api.auth_policy import validate_server_accounts
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    monkeypatch.setattr(config, "serve", {"server_accounts": {"EXAMPLE": True, "TYPO": True}})
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
+    monkeypatch.setattr(services, "DEFERRED_ACCOUNTS", None)
+    for name in ("SERVICES", "MODULES", "ALIASES", "DIRTY_REPOS", "FOLDER_ERROR_RETRIES", "SHADOWED"):
+        monkeypatch.setattr(services, name, type(getattr(services, name))())
+    dest = live_clone(upstream)
+    source = dest / "EXAMPLE" / "__init__.py"
+    source.write_text("class EXAMPLE: pass\n")
+    with monkeypatch.context() as startup:
+        startup.setattr(services, "_STARTUP_DISCOVERY", True)
+
+        def denied(*args, **kwargs):
+            raise PermissionError(errno.EACCES, "unreadable")
+
+        startup.setattr(services, "resolve_service_repo", denied)
+        assert services.discover_services() == ([], [])
+        accounts = validate_server_accounts()
+    upstream.repo.rename(upstream.repo.with_name("offline.git"))
+    if via == "refresh":
+        assert services.refresh_and_reload()[0]["updated"] is False
+    elif via == "reload":
+        services.reload_services(["UNRELATED"])
+    else:
+        services.discover_services()
+    assert accounts == {"EXAMPLE": True, "TYPO": True}
+    assert source.read_text() == "class EXAMPLE: pass\n"
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    services.discover_services()
+    assert accounts == {"EXAMPLE": True}

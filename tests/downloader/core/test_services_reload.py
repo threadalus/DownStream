@@ -33,6 +33,7 @@ def write_service(root: Path, version: int) -> None:
 
 @pytest.fixture(autouse=True)
 def isolate_registry(monkeypatch):
+    monkeypatch.setattr(services, "DEFERRED_ACCOUNTS", None)
     for name in (
         "SERVICES",
         "MODULES",
@@ -1335,3 +1336,96 @@ def test_recovery_rechecks_only_deferred_accounts(service_dir, tmp_path, monkeyp
     assert services.reload_services(["BACK"]) == []
     assert server_account_spec("BACK") is True and server_account_spec("FOO") is True
     assert "BACC" not in caplog.text
+
+
+def test_reload_leaves_builtin_bytecode_alone(service_dir, monkeypatch):
+    monkeypatch.setattr(config.directories, "builtin_services", service_dir)
+    source = service_dir / "FOO" / "unused.py"
+    source.write_text("VALUE = 1\n")
+    compiled = Path(py_compile.compile(str(source), doraise=True))
+    assert services.reload_services(["FOO"]) == []
+    assert compiled.is_file()
+
+
+@pytest.fixture
+def incomplete_accounts(service_dir, tmp_path, monkeypatch):
+    from downstream.downloader.core import service_repo
+
+    root = tmp_path / "returning"
+    (root / "BACK").mkdir(parents=True)
+    (root / "BACK" / "__init__.py").write_text("class BACK: pass\n")
+    accounts = {"BACK": True, "TYPO": True, "FOO": True}
+    monkeypatch.setattr(config.directories, "services", [service_dir, root])
+    monkeypatch.setattr(config, "serve", {"server_accounts": accounts})
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
+    with monkeypatch.context() as startup:
+        startup.setattr(services, "_STARTUP_DISCOVERY", True)
+        deny_stat(startup, root)
+        services.discover_services()
+    return root, accounts
+
+
+def test_rechecking_accounts_waits_for_the_last_unreadable_folder(incomplete_accounts, monkeypatch):
+    from downstream.downloader.core.api.auth_policy import validate_server_accounts
+
+    root, accounts = incomplete_accounts
+    validate_server_accounts()
+    with monkeypatch.context() as patch:
+        deny_stat(patch, root)
+        services.reload_services(["FOO"])
+        assert accounts == {"BACK": True, "TYPO": True, "FOO": True}
+    services.reload_services(["BACK"])
+    assert accounts == {"BACK": True, "FOO": True}
+
+
+@pytest.mark.parametrize("read", ["validation", "lookup"])
+def test_account_read_can_finish_during_recovery(incomplete_accounts, monkeypatch, read):
+    from downstream.downloader.core.api.auth_policy import server_account_spec, validate_server_accounts
+
+    _, accounts = incomplete_accounts
+    validate_server_accounts()
+    get_tag = services.Services.get_tag
+
+    def recover(value):
+        if value == ("FOO" if read == "validation" else "BACK"):
+            monkeypatch.setattr(services.Services, "get_tag", get_tag)
+            services.discover_services()
+        return get_tag(value)
+
+    monkeypatch.setattr(services.Services, "get_tag", recover)
+    if read == "validation":
+        assert validate_server_accounts() is accounts
+    else:
+        assert server_account_spec("FOO") is True
+    assert accounts == {"BACK": True, "FOO": True}
+
+
+def test_non_strict_startup_keeps_account_deferrals_on_later_error(incomplete_accounts, caplog):
+    from downstream.downloader.core.server_runtime import ServerRuntime, ServerRuntimeOptions
+
+    _, accounts = incomplete_accounts
+    accounts["BAD"] = False
+    runtime = ServerRuntime(ServerRuntimeOptions(), strict_startup=False, sync_live_config=False)
+    assert "server_accounts.BAD" in caplog.text
+    assert runtime.server_accounts["TYPO"] is True
+    services.discover_services()
+    assert runtime.server_accounts == {"BACK": True, "FOO": True, "BAD": False}
+
+
+def test_account_recheck_does_not_fetch_again_under_the_reload_lock(incomplete_accounts, monkeypatch):
+    from downstream.downloader.core.api.auth_policy import validate_server_accounts
+
+    _, accounts = incomplete_accounts
+    validate_server_accounts()
+    repo = services.repos_base() / "github.com__owner__empty"
+    repo.mkdir(parents=True)
+    monkeypatch.setattr(services, "refresh_repo", lambda spec: (repo, []))
+
+    def resolve(*args, **kwargs):
+        pytest.fail("a deferred account check must not trigger a second fetch")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config.directories, "services", [*config.directories.services, "owner/empty"])
+        patch.setattr(services, "resolve_service_repo", resolve)
+        services.refresh_and_reload()
+    assert accounts == {"BACK": True, "FOO": True}
