@@ -82,6 +82,21 @@ log = logging.getLogger("api")
 CLIENT_OUTDATED_MESSAGE = "This client is older than the server accepts: update downstream to the latest dev build"
 
 
+def session_title_id(service: object, auth_only: object, title_id: object) -> str | None:
+    """Validate session inputs and return None for a sign-in-only session."""
+    if not isinstance(service, str) or not service.strip():
+        raise APIError(APIErrorCode.INVALID_INPUT, "Missing required parameter: service")
+    if not isinstance(auth_only, bool):
+        raise APIError(APIErrorCode.INVALID_INPUT, "auth_only must be a boolean")
+    if auth_only:
+        if title_id is not None and (not isinstance(title_id, str) or title_id.strip()):
+            raise APIError(APIErrorCode.INVALID_INPUT, "auth_only sessions must not provide title_id")
+        return None
+    if not isinstance(title_id, str) or not title_id.strip():
+        raise APIError(APIErrorCode.INVALID_INPUT, "Missing required parameter: title_id")
+    return title_id
+
+
 def new_session_id(data: dict[str, Any]) -> str:
     """The id of the remote session to make: the one its client named, as a canonical UUID version 4, else a new one."""
     if "cdm_relay" in data:
@@ -376,17 +391,7 @@ async def session_create(request: web.Request) -> web.Response:
     data = await json_body(request, http.MAX_LOGIN_BODY_BYTES)
     service = data.get("service")
     auth_only = data.get("auth_only", False)
-    title_id = data.get("title_id")
-    if not isinstance(service, str) or not service.strip():
-        raise APIError(APIErrorCode.INVALID_INPUT, "Missing required parameter: service")
-    if not isinstance(auth_only, bool):
-        raise APIError(APIErrorCode.INVALID_INPUT, "auth_only must be a boolean")
-    if auth_only:
-        if title_id is not None and (not isinstance(title_id, str) or title_id.strip()):
-            raise APIError(APIErrorCode.INVALID_INPUT, "auth_only sessions must not provide title_id")
-        title_id = None
-    elif not isinstance(title_id, str) or not title_id.strip():
-        raise APIError(APIErrorCode.INVALID_INPUT, "Missing required parameter: title_id")
+    title_id = session_title_id(service, auth_only, data.get("title_id"))
     created = await request_engine(request).auth.create_session(
         service,
         title_id=title_id,

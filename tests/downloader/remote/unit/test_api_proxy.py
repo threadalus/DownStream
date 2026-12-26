@@ -2,6 +2,7 @@
 
 import socket
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -56,6 +57,16 @@ def providers(monkeypatch):
 @pytest.fixture
 def no_providers(monkeypatch):
     monkeypatch.setattr(api_proxy, "initialize_proxy_providers", lambda **_: pytest.fail("providers loaded"))
+
+
+def test_failed_region_lookup_keeps_diagnostics_private(monkeypatch, caplog):
+    unavailable = Mock(side_effect=OSError("private lookup details"))
+    monkeypatch.setattr(ip_info, "get_ip_info", unavailable)
+    with caplog.at_level("DEBUG", logger="api"):
+        assert decide(PLAIN, "EXAMPLE", client_region="ca") == (None, [])
+    unavailable.assert_called_once_with(None, cached=True)
+    assert "Server region lookup failed" in caplog.text
+    assert "private lookup details" not in caplog.text
 
 
 def test_region_mismatch_is_refused_without_naming_the_server_region(server_region):

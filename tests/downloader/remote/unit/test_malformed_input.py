@@ -301,3 +301,37 @@ def test_a_relayed_licence_with_no_licence_is_one_click_error(answer: dict[str, 
     track = SimpleNamespace(id="v1", drm=[])
     with pytest.raises(click.ClickException, match="no valid licence for track v1"):
         service.proxy_license(b"challenge", cast(Any, track), "widevine")
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({}, "Missing required parameter: service"),
+        ({"service": "TEST", "auth_only": 1}, "auth_only must be a boolean"),
+        ({"service": "TEST", "auth_only": True, "title_id": "x"}, "auth_only sessions must not provide title_id"),
+        ({"service": "TEST", "title_id": " "}, "Missing required parameter: title_id"),
+    ],
+)
+async def test_session_refuses_invalid_fields_before_client_session_id_or_profile(
+    aiohttp_client: Any, payload: dict, message: str
+) -> None:
+    app = web.Application()
+    setup_routes(app)
+    client = await aiohttp_client(app)
+    response = await client.post("/api/session/create", json={**payload, "session_id": "bad", "profile": ".."})
+    assert response.status == 400
+    assert (await response.json())["message"].startswith(message)
+
+
+async def test_invalid_wanted_is_refused_before_dispatch_to_the_app_engine(aiohttp_client: Any) -> None:
+    app = web.Application()
+    app["engine"] = Mock()
+    setup_routes(app)
+    client = await aiohttp_client(app)
+    response = await client.post("/api/list-tracks", json={"service": "TEST", "title_id": "x", "wanted": ["1", 2]})
+    assert response.status == 400
+    body = await response.json()
+    assert body["error_code"] == "INVALID_PARAMETERS"
+    assert body["message"].startswith("Invalid wanted parameter: must be a string or list of strings")
+    assert "details" not in body
+    app["engine"].catalogue.list_tracks.assert_not_called()

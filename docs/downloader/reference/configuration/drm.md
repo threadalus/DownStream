@@ -174,7 +174,6 @@ downstream uses PlayReady mode when `device_type` is `PLAYREADY` or `device_name
 | `endpoints` | dict | `get_request` and `decrypt_response`, each `{path, method, timeout}` |
 | `request_mapping` | dict | Per endpoint: `param_names`, `static_params`, `conditional_params`, `transforms`, `nested_params`, `exclude_params` |
 | `response_mapping` | dict | Per endpoint: `fields`, `transforms`, `response_types`, `success_conditions`, `error_fields`, `key_fields` |
-| `legacy` | dict | Legacy mode options. |
 | `timeout` | int | Default `30`. Request timeout in seconds. |
 
 Transforms cover base64/hex/JSON encoding and `kid:key` parsing. downstream uses PlayReady mode

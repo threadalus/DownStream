@@ -20,6 +20,7 @@ from aiohttp import web
 from downstream.downloader.core import config as config_module, service_repo
 from downstream.downloader.core import login, services
 from downstream.downloader.core.api import api_proxy, http
+from downstream.downloader.core.api.api_proxy import server_region
 from downstream.downloader.core.api.compression import safe_inflate
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.http import DASHBOARD_PREFIX
@@ -367,17 +368,6 @@ def server_account_regions(service: str) -> dict[str, Any] | None:
     for value in spec.values():
         union |= _regions(value)
     return {"regions": sorted(union - {"global"}), "global": "global" in union}
-
-
-def server_region() -> str | None:
-    """The server's own country code, from the cached IP lookup; None when unknown."""
-    try:
-        from downstream.downloader.core.utils.ip_info import get_ip_info
-
-        info = get_ip_info(None, cached=True)
-        return (info.get("country") or "").lower() or None if info else None
-    except Exception:
-        return None
 
 
 def server_account_pool(service: str, region: str | None) -> list[str | None] | None:

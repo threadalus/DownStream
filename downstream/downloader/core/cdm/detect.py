@@ -86,8 +86,3 @@ def is_remote_cdm(cdm: Any) -> bool:
     from pywidevine.remotecdm import RemoteCdm as WidevineRemoteCdm
 
     return isinstance(cdm, (PlayReadyRemoteCdm, WidevineRemoteCdm))
-
-
-def is_remote_playready_cdm(cdm: Any) -> bool:
-    """True for a PlayReady CDM whose device runs on another machine."""
-    return is_playready_cdm(cdm) and is_remote_cdm(cdm)

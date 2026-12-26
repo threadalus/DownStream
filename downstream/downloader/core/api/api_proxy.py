@@ -178,17 +178,21 @@ def decide(
     return ProxyDecision(resolved, providers)
 
 
-def region_proxy(grant: ProxyGrant, service: str, client_region: str, providers: list) -> str | None:
-    """The auto-proxy for a client in ``client_region`` that sends no proxy, after the geoblock and region checks."""
+def server_region() -> str | None:
+    """The server's own country code, from the cached IP lookup; None when unknown."""
     try:
         from downstream.downloader.core.utils.ip_info import get_ip_info
 
-        server_ip_info = get_ip_info(None, cached=True)
-        server_region = server_ip_info.get("country", "").lower() if server_ip_info else None
-    except Exception as e:
-        log.debug(f"Server region lookup failed: {e!r}")
-        server_region = None
+        info = get_ip_info(None, cached=True)
+        return (info.get("country") or "").lower() or None if info else None
+    except Exception:
+        log.debug("Server region lookup failed")
+        return None
 
+
+def region_proxy(grant: ProxyGrant, service: str, client_region: str, providers: list) -> str | None:
+    """The auto-proxy for a client in ``client_region`` that sends no proxy, after the geoblock and region checks."""
+    region = server_region()
     geoblock: Any = ()
     with suppress(KeyError):  # a relayed tag need not be installed on this server
         geoblock = getattr(Services.load(service), "GEOBLOCK", ()) or ()
@@ -199,9 +203,9 @@ def region_proxy(grant: ProxyGrant, service: str, client_region: str, providers:
             details={"service": service},
         )
 
-    in_client_region = bool(server_region) and server_region == client_region.lower()
+    in_client_region = bool(region) and region == client_region.lower()
     if not grant.server_proxy:
-        if server_region and not in_client_region:
+        if region and not in_client_region:
             raise APIError(
                 APIErrorCode.INVALID_PROXY,
                 "This server is in a different region from yours, pass --proxy or --no-proxy",

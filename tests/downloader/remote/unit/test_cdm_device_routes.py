@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from stat import S_IMODE
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -263,3 +263,32 @@ async def test_denied_key_follows_a_config_installed_after_import(
         await catalogue_handlers.list_cdm_devices(request)
 
     assert error.value.error_code == APIErrorCode.FORBIDDEN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "denied", "allowed"),
+    [
+        (catalogue_handlers.test_cdm_device, "denied", "scoped"),
+        (catalogue_handlers.reprovision_cdm_device, "scoped", "maintenance"),
+    ],
+)
+async def test_device_routes_authorize_before_parsing_and_keep_parser_details_private(
+    device_paths: Path, monkeypatch: pytest.MonkeyPatch, handler, denied: str, allowed: str
+) -> None:
+    body = AsyncMock(side_effect=ValueError("private input"))
+    request = make_mocked_request("POST", "/", headers={"X-Secret-Key": denied})
+    monkeypatch.setattr(request, "json", body)
+    with pytest.raises(APIError) as error:
+        await handler(request)
+    assert error.value.error_code == APIErrorCode.FORBIDDEN
+    body.assert_not_awaited()
+
+    request = make_mocked_request("POST", "/", headers={"X-Secret-Key": allowed})
+    monkeypatch.setattr(request, "json", body)
+    with pytest.raises(APIError) as error:
+        await handler(request)
+    assert error.value.error_code == APIErrorCode.INVALID_INPUT
+    assert error.value.message == "Invalid JSON body"
+    assert error.value.details == {}
+    body.assert_awaited_once()

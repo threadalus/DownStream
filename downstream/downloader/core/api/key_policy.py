@@ -238,7 +238,10 @@ class KeyPolicy:
         return [d.stem if hasattr(d, "stem") else str(d) for d in (self.serve.get(kind) or [])]
 
     def device_scope(self, kind: Literal["widevine", "playready"]) -> frozenset[str] | None:
-        """Device allowlist for ``kind``, or None when unrestricted (internal or unconfigured admin)."""
+        """Internal and unlisted callers have unrestricted access (None).
+
+        A listed key without an allowlist for this kind has no devices of that kind.
+        """
         if self.is_internal or not self.configured:
             return None
         allowed = self.devices("devices" if kind == "widevine" else "playready_devices")
