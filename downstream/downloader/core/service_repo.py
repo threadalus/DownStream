@@ -26,7 +26,7 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 from downstream.downloader.core import binaries
-from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, lock_fd
+from downstream.downloader.core.utils.atomic_io import exclusive_file_lock, in_process_file_lock, lock_fd
 from downstream.downloader.core.utils.redact import no_credentials, redact_text
 
 log = logging.getLogger("services")
@@ -690,11 +690,15 @@ def shallow_clone(url: str, branch: str | None, dest: Path, workspace_fd: int | 
             _publish(target, dest, _clone_address(url, branch))
 
 
+def _refresh_lock_path(dest: Path) -> Path:
+    return dest.with_name(f".lock-{dest.name}")
+
+
 @contextmanager
 def _refresh_lock(dest: Path) -> Iterator[None]:
     with ExitStack() as stack:
         try:
-            stack.enter_context(exclusive_file_lock(dest.with_name(f".lock-{dest.name}")))
+            stack.enter_context(exclusive_file_lock(_refresh_lock_path(dest)))
         except OSError:
             raise _RefreshLockError from None
         yield
@@ -1589,6 +1593,14 @@ class StagedServiceRepos:
             f"DownStream kept modified service repos in the service repos folder ({kept}). "
             "Review your changes there, then move or delete them."
         )
+
+    @contextmanager
+    def hold_for_import(self) -> Iterator[None]:
+        """Keep in-process refreshes out from the final revision check through import."""
+        with ExitStack() as stack:
+            for dest in sorted(repo.dest for repo in self.repos):
+                stack.enter_context(in_process_file_lock(_refresh_lock_path(dest)))
+            yield
 
     def promote(self) -> None:
         """Make every staged revision live, or none: on a failure, put back those before it and raise ``PromotionError``."""

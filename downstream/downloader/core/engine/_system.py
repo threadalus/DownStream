@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -274,10 +274,6 @@ class EmbeddedSystem:
                 manager = get_download_manager()
                 staging = service_repo.StagedServiceRepos()
 
-                def _promote() -> None:
-                    with services_module.RELOAD_LOCK:  # no lazy service import reads a clone mid-reset
-                        staging.promote()
-
                 def _cleanup_off_loop() -> None:
                     with services_module.RELOAD_LOCK:
                         staging.cleanup()
@@ -364,25 +360,31 @@ class EmbeddedSystem:
                         # edits for a rejected reload) and before it applies, so a failed promotion keeps
                         # the previous config.
                         def _apply_and_commit() -> tuple[ConfigReloadOutcome, tuple[str, ...]]:
-                            applied_outcome = server_runtime.apply_config_reload(
-                                reloaded,
-                                config_path=resolved_path,
-                                resolve_candidate_services=reload_services,
-                                candidate_services=candidate_services,
-                                before_apply=_promote if reload_services else None,
-                            )
-                            changed_tags: tuple[str, ...] = ()
-                            if applied_outcome.applied:
-                                if reload_services:
-                                    staging.commit()
-                                self._runtime.invalidate_relay_cache()
-                                self._runtime.proxy_refused = ""
-                                if reload_services:
-                                    changed_tags = _reload_services_off_loop()
-                            elif reload_services:
-                                with services_module.RELOAD_LOCK:
+                            with ExitStack() as locks:
+
+                                def _promote() -> None:
+                                    locks.enter_context(services_module.RELOAD_LOCK)
+                                    locks.enter_context(staging.hold_for_import())
+                                    staging.promote()
+
+                                applied_outcome = server_runtime.apply_config_reload(
+                                    reloaded,
+                                    config_path=resolved_path,
+                                    resolve_candidate_services=reload_services,
+                                    candidate_services=candidate_services,
+                                    before_apply=_promote if reload_services else None,
+                                )
+                                changed_tags: tuple[str, ...] = ()
+                                if applied_outcome.applied:
+                                    if reload_services:
+                                        staging.commit()
+                                    self._runtime.invalidate_relay_cache()
+                                    self._runtime.proxy_refused = ""
+                                    if reload_services:
+                                        changed_tags = _reload_services_off_loop()
+                                elif reload_services:
                                     staging.rollback()
-                            return applied_outcome, changed_tags
+                                return applied_outcome, changed_tags
 
                         try:
                             outcome, changed = await _finish_off_loop(_apply_and_commit)

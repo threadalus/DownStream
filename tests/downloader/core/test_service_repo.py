@@ -2108,6 +2108,33 @@ def test_promotion_uses_the_checked_commit_whatever_moves_after_staging(upstream
     assert (dest / "EXAMPLE" / "__init__.py").read_text() == "X = 2\n"
 
 
+@pytest.mark.parametrize("pinned", [False, True])
+def test_reload_imports_checked_revision_before_refresh(upstream, handmade, monkeypatch, race_refresh, pinned):
+    from downstream.downloader.core import services
+
+    (upstream.repo / "HANDMADE").mkdir()
+    path = "HANDMADE/__init__.py"
+    checked = upstream.commit("class HANDMADE:\n    ALIASES = ('checked',)\n", path)
+    if pinned:
+        assert service_repo.refresh_repo(upstream.spec)[0] == upstream.dest
+    commit = service_repo.StagedServiceRepos.commit
+    pending = None
+
+    def refresh_before_import(staging):
+        nonlocal pending
+        commit(staging)
+        assert service_repo.head(upstream.dest) == checked
+        upstream.commit("class HANDMADE:\n    ALIASES = ('unchecked',)\n", path)
+        pending = race_refresh()
+
+    monkeypatch.setattr(service_repo.StagedServiceRepos, "commit", refresh_before_import)
+    assert handmade.reload("checked", force=True, stale=not pinned) == ("HANDMADE",)
+    assert pending.result(timeout=10)[0] == upstream.dest
+    assert service_repo.head(upstream.dest) == service_repo.head(upstream.repo) != checked
+    assert services.MODULES["HANDMADE"].ALIASES == ("checked",)
+    assert services.LOADED_COMMITS["HANDMADE"] == checked
+
+
 def test_reload_never_checks_or_imports_a_rewritten_upstream(upstream, handmade, caplog, tmp_path):
     from downstream.downloader.core import services
     from downstream.downloader.core.engine import EngineError
