@@ -31,7 +31,6 @@ from downstream.downloader.core.engine import (
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from tests.web.cache_helpers import seed_service_list
-from tests.web.yaml_helpers import save_downloader_yaml
 
 STATIC = Path(__file__).parents[2] / "downstream" / "web" / "static"
 STYLESHEET_LINK = re.compile(r'<link\b[^>]*rel="stylesheet"[^>]*href="(/assets/[^"]+\.css)"')
@@ -1254,9 +1253,11 @@ def test_config_fallback_reports_only_the_parse_error_type(tmp_path, capsys):
     assert "private-value" not in output
 
 
-async def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch):
+async def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch, aiohttp_client):
     import os
     import stat
+    import yaml
+    from aiohttp import web as aiohttp_web
     from downstream.downloader.core.engine.types import ReloadResult
     from downstream.web import web
 
@@ -1264,25 +1265,43 @@ async def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tm
     assert web.yaml_problem("- a\n- b\n").startswith("downstream.yaml must hold settings")
     assert web.yaml_problem("") is None and web.yaml_problem("cdm:\n  default: x\n") is None
     monkeypatch.setattr(web, "CONFIG_HISTORY", tmp_path / "history")
-    fake = FakeEngine()
     conf = tmp_path / "downstream.yaml"
     conf.write_text("serve:\n  api_secret: a\n")
     os.chmod(conf, 0o664)
-    text = conf.read_text()
+    monkeypatch.setattr(web, "cdm_paths", lambda: (conf, None, None))
+    monkeypatch.setattr(web, "reauth", AsyncMock())
+    reloaded = []
+    outcome = ReloadResult(applied=True)
+
+    def reload_config(config_path, **_):
+        reloaded.append(yaml.safe_load(config_path.read_text()))
+        return outcome
+
+    fake = FakeEngine()
+    fake.on_call("system.reload", reload_config)
+    app = aiohttp_web.Application()
+    app["_explicit_engine"] = fake
+    app.add_routes(web.UI_ROUTES)
+    client = await aiohttp_client(app)
     for i in range(12):
-        new = f"serve:\n  api_secret: a\ntag: T{i}\n"
-        answer = await save_downloader_yaml(conf, text, new, engine=fake)
-        text = new
+        response = await client.put("/api/downloader/settings", json={"settings": {"tag": f"T{i}"}})
+        assert response.status == 200, await response.text()
+        answer = await response.json()
+    assert reloaded == [{"serve": {"api_secret": "a"}, "tag": f"T{i}"} for i in range(12)]
     assert conf.read_text().endswith("tag: T11\n") and stat.S_IMODE(conf.stat().st_mode) == 0o664  # its own permissions
     assert len(answer["versions"]) == 10 and answer["restart"] is False and answer["reloaded"] is True
     kept = tmp_path / "history" / f"{answer['versions'][0]['id']}.yaml"
     assert (
         kept.read_text().endswith("tag: T10\n") and stat.S_IMODE(kept.stat().st_mode) == 0o600
     )  # a secret: owner only
-    fake._system.reload_result = ReloadResult(applied=False, restart_required=("serve.remote_only",))
-    restart_answer = await save_downloader_yaml(
-        conf, text, "serve:\n  api_secret: b\n  remote_only: true\n", engine=fake
+    outcome = ReloadResult(applied=False, restart_required=("serve.remote_only",))
+    response = await client.post(
+        "/api/downloader/config-file/apply",
+        json={"base": answer["base"], "fields": {"serve": {"api_secret": "b", "remote_only": True}}},
     )
+    assert response.status == 200, await response.text()
+    restart_answer = await response.json()
+    assert reloaded[-1] == {"serve": {"api_secret": "b", "remote_only": True}}
     assert restart_answer["restart"] is True and restart_answer["reloaded"] is False
 
 
@@ -21681,6 +21700,7 @@ def test_cdm_diagnostic_paths_mask_short_credentials(tmp_path, monkeypatch, sour
     if source == "alert":
         sent = []
         settings = {"events": {"disk": False, "cookies": False, "precheck": False, "cdm": True}}
+        monkeypatch.setattr(web.sonarr_sync.current_coordinator(), "data_dir", lambda: tmp_path)
         monkeypatch.setattr(web, "read_config", lambda: {"notifications": settings})
         monkeypatch.setattr(
             web.sonarr_sync,
