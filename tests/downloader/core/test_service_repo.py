@@ -1246,6 +1246,22 @@ def test_promotion_excludes_refresh_after_reading_head(upstream, monkeypatch, ra
         assert service_repo.head(dest) == staged
 
 
+def test_promotion_explains_an_unavailable_lock(upstream):
+    dest = live_clone(upstream)
+    old = service_repo.head(dest)
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    lock = dest.with_name(f".lock-{dest.name}")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+    with pytest.raises(service_repo.PromotionError, match="Check write access to the services folder") as failed:
+        staging.promote()
+    staging.cleanup()
+    assert dest.name not in str(failed.value)
+    assert service_repo.head(dest) == old
+
+
 @pytest.mark.parametrize("new_clone", [False, True])
 def test_rollback_keeps_completed_refresh(upstream, monkeypatch, new_clone):
     from downstream.downloader.core.config import config

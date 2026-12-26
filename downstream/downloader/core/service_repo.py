@@ -1816,6 +1816,8 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     """
     if isinstance(e, subprocess.TimeoutExpired):
         return f"timed out after {e.timeout}s"
+    if isinstance(e, _RefreshLockError):
+        return str(e)
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__  # its full text names the folder
     if not isinstance(e, subprocess.CalledProcessError):
