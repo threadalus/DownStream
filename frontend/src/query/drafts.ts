@@ -7,6 +7,7 @@ export interface SetupDraft {
   service: string;
   title: string;
   catalog?: string;
+  saved_catalog?: string;
   url?: string;
   numbering?: {
     season_map: string;

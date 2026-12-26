@@ -31,6 +31,30 @@ def discover(show, listings):
     )["services"]
 
 
+def test_legacy_apple_link_follows_a_purchase_only_match_without_losing_numbering():
+    url = "https://tv.apple.com/au/show/secret-city/umc.cmc.secret"
+    saved = {"service": "ATVP", "title": url, "season_map": {1: 1}, "service_options": {"--lang": "en"}}
+    purchase = {"service": "ATVP", "url": url, "catalog": "itunes", "status": "found", "match": "confident"}
+    subscription = {**purchase, "catalog": "subscription"}
+    view = availability.recompute_availability_view([purchase], ladder=None, show=saved, config=None)
+    (row,) = view["services"]
+    assert row["configured"] is True
+    assert row["saved_catalog"] == "subscription"
+    (source,) = sources.selection_show(saved, [row])["sources"]
+    assert source["service_options"] == {"--lang": "en", "--catalog": "itunes"}
+    assert source["season_map"] == {1: 1}
+    assert saved["service_options"] == {"--lang": "en"}
+
+    pinned = {**saved, "service_options": {"--catalog": "subscription"}}
+    for show, results in [(pinned, [purchase]), (saved, [subscription, purchase])]:
+        joined = sources.selection_show(show, results)["sources"]
+        assert [s["service_options"]["--catalog"] for s in joined] == ["subscription", "itunes"]
+
+    bought = {**saved, "service_options": {"--catalog": "itunes"}, "season_map": {1: 2}}
+    joined = sources.selection_show({"sources": [saved, bought]}, [purchase])["sources"]
+    assert [s["season_map"] for s in joined] == [{1: 1}, {1: 2}]
+
+
 def test_911_saved_listing_does_not_own_newer_season():
     saved = {"service": "DSNP", "title": "original", "season_map": {1: 2}, "audio_accept": "en"}
     previous = deepcopy(saved)

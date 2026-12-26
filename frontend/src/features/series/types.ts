@@ -216,6 +216,8 @@ export interface EpisodeCheck {
 }
 
 export interface AvailabilityServiceRow {
+  title?: string;
+  saved_catalog?: string;
   listing_id?: string;
   alias_of?: string;
   catalog?: string;
