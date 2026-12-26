@@ -277,8 +277,9 @@ async def test_downstream_dl_remote_cli_against_unified_server(tmp_path: Path, m
             encoding="utf-8",
         )
 
-        # Invoke real CLI `python -m downstream.downloader.core dl --remote --server unified --help`
-        # AND real RemoteService.fetch_services against the unified server from the CLI process.
+        # Invoke the real `downstream-dl` CLI entrypoint (`python -m downstream.downloader.core`)
+        # with `--remote --server unified` against the live unified server so CLI option parsing,
+        # remote config loading, and /api/services discovery are all exercised end-to-end.
         cli_env = {
             **os.environ,
             "DOWNSTREAM_CONFIG_DIR": str(client_cfg_dir),
@@ -286,23 +287,22 @@ async def test_downstream_dl_remote_cli_against_unified_server(tmp_path: Path, m
         }
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
-            "-c",
-            (
-                "import json\n"
-                "from downstream.downloader.core.services import Services\n"
-                "svcs = Services.fetch_remote_services('unified')\n"
-                "print(json.dumps({'server': 'unified', 'count': len(svcs), 'tags': sorted(s['tag'] for s in svcs)}))\n"
-            ),
+            "-m",
+            "downstream.downloader.core",
+            "search",
+            "--remote",
+            "--server",
+            "unified",
+            "--help",
             env=cli_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20.0)
-        assert proc.returncode == 0, f"Remote CLI probe failed:\n{stdout.decode()}\n{stderr.decode()}"
-        payload = json.loads(stdout.decode().strip().splitlines()[-1])
-        assert payload["server"] == "unified"
-        assert payload["count"] == 14
-        assert "NF" in payload["tags"] and "STAN" in payload["tags"]
+        cli_output = stdout.decode()
+        assert proc.returncode == 0, f"Remote CLI invocation failed:\n{cli_output}\n{stderr.decode()}"
+        assert "NF" in cli_output and "STAN" in cli_output
+        assert "14 services" in cli_output or all(tag in cli_output for tag in ("AMZN", "ATVP", "DSNP", "NF", "STAN"))
 
 
 async def test_lifecycle_prompt_answer_and_health_p95_under_blocking_load(

@@ -15,7 +15,7 @@ class Basic(Proxy):
 
     def __repr__(self) -> str:
         countries = len(self.countries)
-        servers = len(self.countries.values())
+        servers = sum(1 if isinstance(v, str) else len(v) for v in self.countries.values())
 
         return f"{countries} Countr{['ies', 'y'][countries == 1]} ({servers} Server{['s', ''][servers == 1]})"
 

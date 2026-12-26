@@ -6,6 +6,59 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-26
+
+### Fixed
+
+- Fixed duplicate Apple TV+ listings for iTunes purchases and missing seasons sold under a separate title. (#1017)
+- Fixed a missing sign-in prompt when a remote device request arrived at the same time. (#1024)
+
+## [2.6.0] - 2026-12-26
+
+### Added
+
+- Added Settings › Scheduler to choose a local start time for full-library upgrade checks and see when the next check is due. (#1018)
+
+### Fixed
+
+- Fixed missing conflict warnings and outdated schedule summaries when reopening a draft while a save finished. (#1018)
+
+## [2.5.6] - 2026-12-26
+
+### Fixed
+
+- Fixed remote HTTP CDM adapters skipping `cached_keys` responses and re-requesting licenses unnecessarily. (#1013)
+- Fixed SIMKL and TMDB cached title metadata dropping item kinds and enriched external IDs on cache hits. (#1013)
+- Fixed Gluetun container discovery for hyphenated provider/region names and prevented crashes when container country metadata is `None`. (#1013)
+- Fixed ExpressVPN proxy setup returning expired connection tokens when refresh credentials are missing, and fixed Basic proxy server counts. (#1013)
+
+## [2.5.5] - 2026-12-26
+
+### Fixed
+
+- Fixed Paramount+ URL parsing for `/shows/<slug>/video/<id>`, `/movies/<slug>/<id>`, and query strings containing `/video/`. (#1012)
+- Fixed SQLite vault hyphenated KID lookups and prevented empty or invalid `add_keys` calls from creating empty SQLite/MySQL tables. (#1012)
+- Fixed MySQL vault permission checks to scope to the target database and preserve dots inside quoted grant identifiers. (#1012)
+- Fixed letterbox crop calculation in `util crop` (`aspect_w / aspect_h`). (#1012)
+- Fixed HLS SPS resolution probing with emulation-prevention bytes, `EXT-X-MAP` byte-range offset advancement, and `TRACK_DECRYPTED` event segment paths for AES-128 tracks. (#1012)
+- Fixed `Attachment` empty-URL validation, `Video.Codec.from_mime` VVC (`vvc1`/`vvi1`) detection, `Chapter` float timestamp rounding and 100+ hour parsing, and SQLite connection cleanup on Firefox cookie query errors. (#1012)
+
+## [2.5.4] - 2026-12-26
+
+### Fixed
+
+- Fixed downloader init-segment byte-range checks so multi-digit ranges such as `20-100` succeed and reversed or malformed ranges fail fast. (#941)
+- Added structured warning logging when post-decryption fragment verification encounters unparseable MP4 boxes or read errors. (#941)
+- Ranked unset-ladder movie sources by configured Service priority before bitrate when resolution and dynamic range tie. (#942)
+- None (#976)
+- ELI5: Six screens used to run their own 3-second download timers, and Movies and Schedule each kept separate copies of the movie list. Now they all share one cached live-runs query, one shared Movies cache, and typed mutations so changes in one screen update every other screen automatically. (#976)
+- Diagnostic bundles now omit private worker URLs, download paths, and API keys, and background error logs redact credentials consistently. (#1010)
+- The `/api/v1/downloads` endpoint now accepts episode requests for automatically managed series without a legacy top-level service field. (#1010)
+- Audio-track upgrades no longer leave stuck active runs when a library file becomes unreachable or the job store errors. (#1010)
+- Geo-block failure hints and notifications now name the fallback service that refused the video files. (#1010)
+- Quality profile comparisons now recognize SDR files from Sonarr and Radarr instead of treating them as unknown video format. (#1010)
+- Daily service checks now cover secondary sources on multi-source series and run against configured remote workers. (#1010)
+
 ## [2.5.3] - 2026-12-24
 
 ### Fixed

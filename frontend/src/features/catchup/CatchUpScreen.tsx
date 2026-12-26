@@ -1,3 +1,7 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { parseRunsListPayload } from '../../api/index';
+import { queryKeys } from '../../query/index';
+import { invalidateMissing, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -68,25 +72,17 @@ function asSeriesList(raw: unknown): SeriesArtItem[] {
   return Array.isArray(raw) ? (raw as SeriesArtItem[]) : [];
 }
 
-function asRunList(raw: unknown): RunCardLike[] {
-  return Array.isArray(raw) ? (raw as RunCardLike[]) : [];
-}
-
 export function CatchUpScreen() {
   const runtime = useAppRuntime();
   const { state: appState, svc } = useAppState();
 
-  const [items, setItems] = useState<MissingEpisode[] | null>(null);
-  const [incomplete, setIncomplete] = useState(false);
   const [days, setDays] = useState('');
   const [refusal, setRefusal] = useState('');
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [going, setGoing] = useState<Set<number>>(() => new Set());
-  const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
+  const [sent, setSent] = useState<Map<number, string | undefined>>(() => new Map());
   const [downloading, setDownloading] = useState(false);
-  const [filterDisabled, setFilterDisabled] = useState(true);
   const [review, setReview] = useState<MissingEpisode[] | null>(null);
   const [result, setResult] = useState('');
   const [reviewPending, setReviewPending] = useState<ProfileReviewPending | null>(null);
@@ -94,200 +90,112 @@ export function CatchUpScreen() {
   const mountedRef = useRef(true);
   const isMounted = () => mountedRef.current;
   const askedRef = useRef(0);
-  const staleRef = useRef(false);
-  const itemsRef = useRef<MissingEpisode[] | null>(null);
-  const daysRef = useRef('');
+  const endedRef = useRef(0);
   const goingRef = useRef<Set<number>>(new Set());
   const sentRef = useRef<Map<number, string | undefined>>(new Map());
   const seenDuringDownloadRef = useRef<Set<number> | null>(null);
-  const checkTimerRef = useRef<number | null>(null);
   const filterRef = useRef<HTMLSelectElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const restoreFilterFocusRef = useRef(false);
-
-  useEffect(() => {
-    itemsRef.current = items;
-  }, [items]);
-
-  useEffect(() => {
-    daysRef.current = days;
-  }, [days]);
+  const pendingFilter = useRef<{ focus: boolean } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (checkTimerRef.current !== null) {
-        window.clearTimeout(checkTimerRef.current);
-        checkTimerRef.current = null;
-      }
-    };
+    return () => { mountedRef.current = false; };
   }, []);
 
-  // Restore focus to Aired select right after it becomes enabled again.
-  useEffect(() => {
-    if (!filterDisabled && restoreFilterFocusRef.current) {
-      restoreFilterFocusRef.current = false;
-      filterRef.current?.focus();
-    }
-  }, [filterDisabled, items]);
-
-  const computeOffered = useCallback(
-    (
-      source: MissingEpisode[] | null,
-      goingSet: ReadonlySet<number>,
-      sentSet: ReadonlySet<number>,
-    ): MissingEpisode[] | null => {
-      if (source === null) {
-        return null;
-      }
-      return source.filter((e) => !sentSet.has(e.episodeId) && !goingSet.has(e.episodeId));
+  const path = `/api/missing${days ? `?days=${encodeURIComponent(days)}` : ''}`;
+  const queryKey = [...queryKeys.missing, days] as const;
+  const { data, error, isFetching, refetch } = useQuery<MissingResponse>({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      // A run ending during the first read can make that entire snapshot obsolete.
+      let answer: MissingResponse;
+      let ended: number;
+      do {
+        ended = endedRef.current;
+        askedRef.current += 1;
+        answer = await runtime.http.request<MissingResponse>(path, { signal });
+        signal.throwIfAborted();
+      } while (ended !== endedRef.current);
+      return answer;
     },
-    [],
-  );
-
-  const loadRef = useRef<
-    (nextDays: string, told?: boolean, quiet?: boolean, focused?: boolean) => void
-  >(() => {});
-
-  const fetchMissing = useCallback(
-    (nextDays: string, told = false, focused = false) => {
-      const mine = ++askedRef.current;
-      staleRef.current = false;
-      const url = `/api/missing${nextDays ? `?days=${encodeURIComponent(nextDays)}` : ''}`;
-      void runtime.http.request<MissingResponse>(url).then(
-        (answer) => {
-          if (!mountedRef.current || mine !== askedRef.current) {
-            return;
-          }
-          if (staleRef.current) {
-            loadRef.current(nextDays, told, true, focused);
-            return;
-          }
-          const nextItems = Array.isArray(answer.items) ? answer.items : [];
-          itemsRef.current = nextItems;
-          setItems(nextItems);
-          const stillChecking = answer.incomplete === true;
-          setIncomplete(stillChecking);
-          setLoadError(null);
-          if (focused) {
-            restoreFilterFocusRef.current = true;
-          }
-          setFilterDisabled(false);
-          if (told) {
-            const shownCount =
-              computeOffered(nextItems, goingRef.current, new Set(sentRef.current.keys()))
-                ?.length ?? 0;
-            say(stillChecking ? CHECKING : plural(shownCount, 'missing episode'));
-          }
-        },
-        (caught: unknown) => {
-          if (!mountedRef.current || mine !== askedRef.current) {
-            return;
-          }
-          const message = caught instanceof Error ? caught.message : String(caught);
-          setLoadError(message);
-        },
-      );
+    refetchInterval: ({ state }) => {
+      if (downloading || state.fetchStatus !== 'idle' || state.error || !state.data?.incomplete) return false;
+      return askedRef.current === 1 ? 1000 : 30_000;
     },
-    [computeOffered, runtime.http],
-  );
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const verify = useMutation({
+    mutationFn: () => runtime.http.request<MissingResponse>(path),
+  });
+  const check = useMutation({
+    mutationFn: (episodeIds: number[]) => runtime.http.request<{ episodeIds: number[] }>('/api/missing/check', {
+      method: 'POST', body: { episodeIds },
+    }),
+    onSuccess: () => { invalidateMissing(runtime); },
+  });
+  const { mutateAsync: preview } = useProfilePreviewMutation(runtime);
+  const { mutateAsync: download } = useDownloadMutation(runtime);
+  const loadError = !isFetching && error?.message;
+  const incomplete = data?.incomplete === true;
+  const offered = useMemo(() => {
+    if (!data) return null;
+    return (Array.isArray(data.items) ? data.items : []).filter((e) => !sent.has(e.episodeId) && !going.has(e.episodeId));
+  }, [data, going, sent]);
 
-  const load = useCallback(
-    (nextDays: string, told = false, quiet = false, focused?: boolean) => {
-      const shouldFocus =
-        focused ?? (!quiet && document.activeElement === filterRef.current);
-      if (!quiet) {
-        setItems(null);
-        itemsRef.current = null;
-        setIncomplete(false);
-        setRefusal('');
-        setLoadError(null);
-        setFilterDisabled(true);
+  function changeDays(next: string, focus: boolean) {
+    pendingFilter.current = { focus };
+    setSelected(new Set());
+    setRefusal('');
+    setDays(next);
+  }
+
+  useEffect(() => {
+    if (!pendingFilter.current || isFetching || !offered || error) return;
+    if (pendingFilter.current.focus) filterRef.current?.focus();
+    pendingFilter.current = null;
+    say(incomplete ? CHECKING : plural(offered.length, 'missing episode'));
+  }, [error, incomplete, isFetching, offered]);
+
+  const reloadAfterRun = useCallback(() => {
+    endedRef.current += 1;
+    void refetch({ cancelRefetch: false });
+  }, [refetch]);
+
+  const batches = [...new Set(sent.values())].filter((b): b is string => Boolean(b));
+  // Give the live stream two seconds to report a job before consulting history.
+  useQuery<RunCardLike[]>({
+    queryKey: queryKeys.runs.batch(batches),
+    enabled: sent.size > 0,
+    initialData: [],
+    staleTime: 'static',
+    gcTime: 0,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: ({ state }) => state.fetchStatus === 'idle' ? 2000 : false,
+    refetchIntervalInBackground: true,
+    queryFn: async ({ signal }) => {
+      const url = batches.length ? `/api/runs?batch=${batches.map(encodeURIComponent).join(',')}` : '/api/runs';
+      const cards = await runtime.http.request<RunCardLike[]>(url, { signal, validate: parseRunsListPayload });
+      signal.throwIfAborted();
+      let ended = false;
+      for (const [id, job] of sentRef.current) {
+        const matching = cards.filter((c) => c.batch === job && c.episodeId === id);
+        if (matching.length && !matching.some((c) => c.outcome === 'running')) {
+          sentRef.current.delete(id);
+          ended = true;
+        }
       }
-      fetchMissing(nextDays, told, shouldFocus);
+      if (ended) {
+        setSent(new Map(sentRef.current));
+        reloadAfterRun();
+      }
+      return cards;
     },
-    [fetchMissing],
-  );
-
-  useEffect(() => {
-    loadRef.current = load;
-  }, [load]);
-
-  // Initial load on mount (initial state is already loading, so no sync setState in effect).
-  useEffect(() => {
-    fetchMissing('', false, false);
-  }, [fetchMissing]);
-
-  useEffect(() => {
-    if (!incomplete || !items || downloading) return;
-    const timer = window.setTimeout(() => {
-      load(days, false, true);
-    }, askedRef.current === 1 ? 1_000 : 30_000);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [days, downloading, incomplete, items, load]);
-
-  // Schedule 2s /api/runs check for sent episodes not yet observed on SSE.
-  const scheduleSentCheckRef = useRef<() => void>(() => {});
-  const scheduleSentCheck = useCallback(() => {
-    if (checkTimerRef.current !== null || sentRef.current.size === 0 || !mountedRef.current) {
-      return;
-    }
-    checkTimerRef.current = window.setTimeout(() => {
-      if (!mountedRef.current) {
-        checkTimerRef.current = null;
-        return;
-      }
-      const batches = [...new Set(sentRef.current.values())].filter((b): b is string => Boolean(b));
-      const runsUrl =
-        batches.length > 0
-          ? `/api/runs?batch=${batches.map(encodeURIComponent).join(',')}`
-          : '/api/runs';
-      void runtime.http
-        .request(runsUrl)
-        .then(
-          (raw) => {
-            if (!mountedRef.current) {
-              return;
-            }
-            const cards = asRunList(raw);
-            const over: number[] = [];
-            for (const [id, job] of sentRef.current.entries()) {
-              const matching = cards.filter((c) => c.batch === job && c.episodeId === id);
-              if (matching.length > 0 && !matching.some((c) => c.outcome === 'running')) {
-                over.push(id);
-              }
-            }
-            if (over.length > 0) {
-              for (const id of over) {
-                sentRef.current.delete(id);
-              }
-              setSentIds(new Set(sentRef.current.keys()));
-              if (itemsRef.current) {
-                loadRef.current(daysRef.current, false, true, false);
-              } else {
-                staleRef.current = true;
-              }
-            }
-          },
-          () => {
-            // Keep retrying while sent items remain.
-          },
-        )
-        .finally(() => {
-          checkTimerRef.current = null;
-          if (mountedRef.current && sentRef.current.size > 0) {
-            scheduleSentCheckRef.current();
-          }
-        });
-    }, 2000);
-  }, [runtime.http]);
-
-  useEffect(() => {
-    scheduleSentCheckRef.current = scheduleSentCheck;
-  }, [scheduleSentCheck]);
+  });
 
   // What is going on or waiting is not offered, and the list is read again when a download ends.
   const takeLiveRuns = useCallback((combined: readonly MergedRunCard[]) => {
@@ -307,7 +215,7 @@ export function CatchUpScreen() {
       seenDuringDownloadRef.current?.add(id);
     }
     if (sentChanged) {
-      setSentIds(new Set(sentRef.current.keys()));
+      setSent(new Map(sentRef.current));
     }
 
     const prevSig = [...prevGoing].join(',');
@@ -329,12 +237,8 @@ export function CatchUpScreen() {
       }
       return changed ? next : prev;
     });
-    if (ended && !itemsRef.current) {
-      staleRef.current = true;
-    } else if (itemsRef.current && ended) {
-      loadRef.current(daysRef.current, false, true, false);
-    }
-  }, []);
+    if (ended) reloadAfterRun();
+  }, [reloadAfterRun]);
   useLiveRunCards(takeLiveRuns);
 
   const seriesByTvdb = useMemo(() => {
@@ -344,11 +248,6 @@ export function CatchUpScreen() {
     }
     return map;
   }, [appState?.series]);
-
-  const offered = useMemo(
-    () => computeOffered(items, going, sentIds),
-    [computeOffered, going, items, sentIds],
-  );
 
   const effectiveSelected = useMemo(() => {
     if (!offered) {
@@ -387,10 +286,7 @@ export function CatchUpScreen() {
 
   const reviewDownload = useCallback(
     async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await runtime.http.request<ProfileReport[]>('/api/profiles/preview', {
-        method: 'POST',
-        body,
-      });
+      const reports = await preview(body);
       if (!Array.isArray(reports) || reports.length === 0) {
         return [body];
       }
@@ -398,7 +294,7 @@ export function CatchUpScreen() {
         setReviewPending({ body, reports, resolve });
       });
     },
-    [runtime.http],
+    [preview],
   );
 
   const handleDownload = async (approved: MissingEpisode[]) => {
@@ -418,28 +314,23 @@ export function CatchUpScreen() {
 
     try {
       const mine = ++askedRef.current;
-      const current = await runtime.http.request<MissingResponse>(
-        `/api/missing${days ? `?days=${encodeURIComponent(days)}` : ''}`,
-      );
+      await runtime.queryClient.cancelQueries({ queryKey, exact: true });
+      if (!isMounted()) return;
+      const current = await verify.mutateAsync();
       if (!isMounted()) return;
       const missing = new Set(current.items.map((item) => item.episodeId));
       const selectedIds = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
       const checked = selectedIds.length
-        ? await runtime.http.request<{ episodeIds: number[] }>('/api/missing/check', {
-            method: 'POST',
-            body: { episodeIds: selectedIds },
-          })
+        ? await check.mutateAsync(selectedIds)
         : { episodeIds: [] };
       if (!isMounted()) return;
       const valid = checked.episodeIds;
       invalidCount = episodeIds.length - valid.length;
-      if (mine === askedRef.current && days === daysRef.current) {
+      if (mine === askedRef.current) {
         const skippedIds = new Set(selectedIds);
         for (const id of valid) skippedIds.delete(id);
         const remaining = current.items.filter((item) => !skippedIds.has(item.episodeId));
-        itemsRef.current = remaining;
-        setItems(remaining);
-        setIncomplete(current.incomplete === true);
+        runtime.queryClient.setQueryData(queryKey, { ...current, items: remaining });
       }
       const body: DownloadPreviewBody = { episodeIds: valid };
       const groups = !valid.length ? [] : hasProfileLadder ? await reviewDownload(body) : [body];
@@ -448,10 +339,7 @@ export function CatchUpScreen() {
         if (group.episodeIds.some((id) => ran.has(Number(id)) || sentRef.current.has(Number(id)))) {
           throw new Error('The selection changed. Review the missing episodes again.');
         }
-        const res = await runtime.http.request<{ job_id?: string } | null>('/api/ui/download', {
-          method: 'POST',
-          body: { ...group, catchup: true },
-        });
+        const res = await download({ body: { ...group, catchup: true } });
         for (const id of group.episodeIds) {
           jobById.set(Number(id), res?.job_id);
           queued.push(Number(id));
@@ -474,7 +362,7 @@ export function CatchUpScreen() {
       }
     }
     if (sentMutated) {
-      setSentIds(new Set(sentRef.current.keys()));
+      setSent(new Map(sentRef.current));
     }
     setSelected((prev) => {
       const next = new Set<number>();
@@ -485,7 +373,6 @@ export function CatchUpScreen() {
       }
       return next;
     });
-    scheduleSentCheck();
     const skipped = (review?.length ?? approved.length) - approved.length + invalidCount;
     if (queued.length || skipped) setResult(`${String(queued.length)} queued · ${String(skipped)} skipped`);
     setRefusal(no);
@@ -531,7 +418,7 @@ export function CatchUpScreen() {
           title="Can’t Load Missing Episodes"
           message={loadError}
           onRetry={() => {
-            load(days, false, false, false);
+            void refetch();
           }}
         />
       </>
@@ -578,13 +465,10 @@ export function CatchUpScreen() {
           ref={filterRef}
           className="field"
           id="cu-days"
-          disabled={filterDisabled}
+          disabled={!data}
           value={days}
           onChange={(e) => {
-            const nextDays = e.target.value;
-            setDays(nextDays);
-            setSelected(new Set());
-            load(nextDays, true, false, document.activeElement === e.currentTarget);
+            changeDays(e.target.value, document.activeElement === e.currentTarget);
           }}
         >
           {DAYS.map(([v, lbl]) => (
@@ -787,9 +671,7 @@ export function CatchUpScreen() {
                 type="button"
                 data-alltime=""
                 onClick={() => {
-                  setDays('');
-                  setSelected(new Set());
-                  load('', true, false, true);
+                  changeDays('', true);
                 }}
               >
                 Show All Time

@@ -1,8 +1,15 @@
-import { queryOptions, useMutation } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef } from 'react';
 import type { ConfigSnapshot, HttpClient } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload, type UiConfigPayload } from '../../query/index';
-import type { AvailabilityResponse, ProbeResult, SearchResultItem, SeasonTrackData, SeriesConfigEntry, SeriesSourceEntry, TrackServiceOption } from './types';
+import type { DownloadPreviewBody, ProfileReport } from '../../ui/index';
+import { episodeRequest } from './seriesHelpers';
+import type {
+  AppStateData, AvailabilityResponse, MergedRunCard, ProbeResult, SearchResultItem, SeasonTrackData,
+  SeriesConfigEntry, SeriesEpisode, SeriesItem, SeriesSourceEntry, TrackServiceOption,
+  UpgradesAllResponse, UpgradesSeriesResponse,
+} from './types';
 
 export interface ReleaseSuggestion { time: string; day?: number }
 export interface ReleaseApiResponse { suggestion?: ReleaseSuggestion | null; seen?: number }
@@ -65,12 +72,148 @@ export const seriesQueryKeys = {
   episodes: (seriesId: number, p: SeriesEpisodesParams = {}) =>
     ['series', 'episodes', seriesId, p.tvdbId ?? null, Boolean(p.refresh)] as const,
   upgradesAll: ['series', 'upgrades', 'all'] as const,
-  upgrades: (tvdbId: number) => ['series', tvdbId, 'upgrades'] as const,
+  upgrades: (tvdbId: number, watchScan = true) => watchScan
+    ? (['series', tvdbId, 'upgrades'] as const)
+    : (['series', tvdbId, 'upgrades', 'detail'] as const),
   health: ['series', 'health'] as const,
   release: (tvdbId: number, zone?: string | null) => ['series', tvdbId, 'release', zone ?? null] as const,
   profiles: (service: string) => ['series', 'profiles', service] as const,
   services: (service: string) => ['series', 'services', service] as const,
 } as const;
+
+export function seriesEpisodesQueryOptions(http: HttpClient, series: SeriesItem, config?: SeriesConfigEntry, refresh = false) {
+  const request = episodeRequest(series, config, refresh);
+  return queryOptions<SeriesEpisode[]>({
+    queryKey: seriesQueryKeys.episodes(series.id, request),
+    queryFn: ({ signal }) => http.request<SeriesEpisode[]>(request.path, { signal }),
+    staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+}
+
+export function useSeriesEpisodes(runtime: AppRuntime, series: SeriesItem, config?: SeriesConfigEntry) {
+  const { queryClient, http } = runtime;
+  const normal = seriesEpisodesQueryOptions(http, series, config);
+  const episodes = useQuery(normal);
+  const refresh = seriesEpisodesQueryOptions(http, series, config, true);
+  const recovery = useQuery({ ...refresh, enabled: false });
+  const { refetch } = episodes;
+  const reload = useCallback(() => {
+    // A refetch alone would join a still-pending first read from before the run ended.
+    void queryClient.cancelQueries({ queryKey: seriesQueryKeys.episodesAll(series.id) });
+    void refetch();
+  }, [queryClient, series.id, refetch]);
+
+  function reviewAgain(onFresh?: () => void) {
+    void queryClient.cancelQueries({ queryKey: normal.queryKey, exact: true });
+    // Cancellation can resolve a refetch with its previous answer. Never reuse a past recovery.
+    void queryClient.resetQueries({ queryKey: refresh.queryKey, exact: true });
+    void recovery.refetch({ throwOnError: true }).then(({ data }) => {
+      queryClient.setQueryData(normal.queryKey, data);
+      onFresh?.();
+    }, () => {});
+  }
+
+  const error = recovery.errorUpdatedAt > Math.max(episodes.dataUpdatedAt, episodes.errorUpdatedAt)
+    ? recovery.error : episodes.error;
+  return {
+    // A retry hides the message, but cached episodes stay unsafe until a successful read.
+    episodes: error || recovery.isFetching ? null : episodes.data ?? null,
+    isFetchedAfterMount: episodes.isFetchedAfterMount,
+    error: episodes.isFetching || recovery.isFetching ? '' : error?.message ?? '',
+    reload,
+    reviewAgain,
+  };
+}
+
+export function useSeriesUpgrades(runtime: AppRuntime, tvdbId: number, managed: boolean, watchScan = true) {
+  const { http, queryClient } = runtime;
+  const { refetch: readScan } = useQuery({
+    queryKey: seriesQueryKeys.upgradesAll,
+    enabled: false,
+    queryFn: ({ signal }) => http.request<UpgradesAllResponse>('/api/upgrades', { signal }),
+  });
+  const query = useQuery<UpgradesSeriesResponse & { all: UpgradesAllResponse | undefined }>({
+    queryKey: seriesQueryKeys.upgrades(tvdbId, watchScan),
+    enabled: managed,
+    refetchOnWindowFocus: false, refetchOnReconnect: false,
+    refetchInterval: ({ state }) => watchScan && state.data?.all?.scan.running ? 1500 : false,
+    refetchIntervalInBackground: true,
+    queryFn: async ({ signal }) => {
+      // Read the scan first so the last poll includes the final candidates.
+      const all = watchScan ? (await readScan({ throwOnError: true, cancelRefetch: false })).data : undefined;
+      signal.throwIfAborted();
+      const result = await http.request<UpgradesSeriesResponse>(`/api/upgrades?tvdb=${String(tvdbId)}`, { signal });
+      return { ...result, all };
+    },
+  });
+  const { refetch } = query;
+  const reload = useCallback(async () => {
+    if (!managed) return false;
+    void queryClient.cancelQueries({ queryKey: seriesQueryKeys.upgrades(tvdbId, watchScan), exact: true });
+    if (watchScan) void queryClient.cancelQueries({ queryKey: seriesQueryKeys.upgradesAll, exact: true });
+    return (await refetch()).isSuccess;
+  }, [managed, queryClient, refetch, tvdbId, watchScan]);
+  return { data: managed ? query.data : undefined, read: !managed || query.isFetched, reload };
+}
+
+export function useSeriesRunRefresh(
+  runtime: AppRuntime, seriesCards: MergedRunCard[], reloadEpisodes: () => void, reloadUpgrades: () => Promise<boolean>,
+) {
+  const previous = useRef<MergedRunCard[]>([]);
+  const { refetch: loadHealth } = useQuery({
+    queryKey: seriesQueryKeys.health,
+    enabled: false,
+    queryFn: async ({ signal }) => {
+      const health = await runtime.http.request<AppStateData['health']>('/api/ui/health', { signal });
+      if (!signal.aborted) {
+        runtime.queryClient.setQueryData<StatePayload>(queryKeys.state, (prev) => prev && { ...prev, health });
+      }
+      return health;
+    },
+  });
+  useEffect(() => {
+    const ids = new Set(seriesCards.map((card) => card.id));
+    const ended = previous.current.some((card) => !card.waiting && !ids.has(card.id));
+    previous.current = seriesCards;
+    if (!ended) return;
+    reloadEpisodes();
+    void reloadUpgrades();
+    void runtime.queryClient.cancelQueries({ queryKey: seriesQueryKeys.health });
+    void loadHealth();
+    void runtime.invalidateQueries({ queryKey: queryKeys.missing });
+  }, [seriesCards, reloadEpisodes, reloadUpgrades, loadHealth, runtime]);
+}
+
+export const useSeriesUpgradeMutation = (runtime: AppRuntime, tvdbId: number) =>
+  useMutation<unknown, Error, 'check' | 'stop'>({
+    mutationFn: (kind) => runtime.http.request(`/api/upgrades/${kind}`, {
+      method: 'POST', body: kind === 'stop' ? {} : { series: [tvdbId] },
+    }),
+    onSuccess: () => {
+      void runtime.invalidateQueries({ queryKey: seriesQueryKeys.upgradesAll, refetchType: 'none' });
+      void runtime.invalidateQueries({ queryKey: seriesQueryKeys.upgrades(tvdbId), refetchType: 'none' });
+    },
+  });
+
+export const useProfilePreviewMutation = (http: HttpClient) =>
+  useMutation<ProfileReport[], Error, DownloadPreviewBody>({
+    mutationFn: (body) => http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body }),
+  });
+
+export const useSeriesDownloadMutation = (runtime: AppRuntime) =>
+  useMutation<{ job_id?: string } | null, Error, DownloadPreviewBody>({
+    mutationFn: (body) => runtime.http.request<{ job_id?: string } | null>('/api/ui/download', { method: 'POST', body }),
+    onSuccess: () => {
+      void runtime.invalidateQueries({ queryKey: queryKeys.runs.all });
+      void runtime.invalidateQueries({ queryKey: queryKeys.missing });
+      void runtime.invalidateQueries({ queryKey: seriesQueryKeys.upgradesAll });
+      void runtime.invalidateQueries({
+        queryKey: seriesQueryKeys.all,
+        predicate: ({ queryKey }) => queryKey[1] === 'episodes' || queryKey[2] === 'upgrades',
+        refetchType: 'none',
+      });
+    },
+  });
 
 export function seriesAvailabilitySearch(p: SeriesAvailabilityParams): string {
   if (p.mode === 'cached') return '?cached=1';

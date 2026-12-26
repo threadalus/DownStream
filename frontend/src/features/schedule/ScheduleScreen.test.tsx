@@ -1,6 +1,8 @@
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAppQueryClient, queryKeys, type MoviesPayload } from '../../query/index';
 import { localDayKey, shiftLocalDayKey } from './scheduleHelpers';
 
 const mockOpenBell = vi.fn();
@@ -11,10 +13,13 @@ const mockConsumeReturnAnchor = vi.fn(() => undefined);
 const mockAsk = vi.fn(() => Promise.resolve({ queued: [999], words: 'Queued' }));
 
 const requestMock = vi.fn<(path: string, opts?: unknown) => Promise<unknown>>();
+const invalidateQueriesMock = vi.fn<(filters?: unknown) => Promise<void>>(() => Promise.resolve());
 const resetHooks = new Set<() => void>();
+let queryClient: QueryClient;
 
 const mockState = {
   config: {
+    versions: { settings: 'v1' },
     settings: { timezone: 'Australia/Melbourne' },
     series: {
       '101': { service: 'ATVP' },
@@ -32,7 +37,12 @@ const mockState = {
 
 const mockRuntime = {
   http: { request: requestMock },
-  queryClient: { setQueryData: vi.fn() },
+  get queryClient() {
+    return queryClient;
+  },
+  fetchMovies: (refresh = false) =>
+    requestMock(refresh ? '/api/movies?refresh=1' : '/api/movies') as Promise<MoviesPayload>,
+  invalidateQueries: invalidateQueriesMock,
   registerResetHook: (fn: () => void) => {
     resetHooks.add(fn);
     return () => {
@@ -77,20 +87,33 @@ let root: Root | null = null;
 function mountScreen(): void {
   act(() => {
     root = createRoot(container);
-    root.render(<ScheduleScreen />);
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <ScheduleScreen />
+      </QueryClientProvider>,
+    );
   });
 }
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
     await Promise.resolve();
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  queryClient = createAppQueryClient();
+  queryClient.setQueryData(queryKeys.state, mockState);
+  queryClient.setQueryData(queryKeys.config, {
+    config: { versions: { settings: 'v1' }, hidden_series: [] },
+    backups: { saved: [] },
+    dl_options: [],
+    services: [],
+    service_names: {},
+  });
   for (const hook of resetHooks) {
     hook();
   }
@@ -170,6 +193,7 @@ describe('ScheduleScreen', () => {
           return Promise.reject(new Error('Radarr offline'));
         }
         return Promise.resolve({
+          radarr: true,
           movies: [
             {
               tmdbId: 501,
@@ -178,6 +202,9 @@ describe('ScheduleScreen', () => {
             },
           ],
         });
+      }
+      if (path === '/api/hidden') {
+        return Promise.resolve([102]);
       }
       return Promise.resolve({});
     });
@@ -269,5 +296,24 @@ describe('ScheduleScreen', () => {
     expect(
       container.querySelector('button[data-day="0"]')?.getAttribute('aria-pressed'),
     ).toBe('true');
+
+    // Shared movies, schedule, and calendar caches are populated via TanStack Query.
+    expect(queryClient.getQueryData(queryKeys.movies)).toMatchObject({ radarr: true });
+    expect(queryClient.getQueryData(['schedule'])).toMatchObject({ nextSync: nextSyncIso });
+    expect(queryClient.getQueryData([...queryKeys.calendar, 'schedule', todayKey])).toHaveLength(2);
+
+    // Toggling a hidden series updates both queryKeys.state and queryKeys.config.
+    const hiddenBtn = container.querySelector<HTMLButtonElement>('button[data-sheet]');
+    act(() => {
+      hiddenBtn?.click();
+    });
+    const siloSwitch = container.querySelector<HTMLInputElement>('input[data-tvdb="102"]');
+    act(() => {
+      siloSwitch?.click();
+    });
+    await flush();
+    expect(queryClient.getQueryData<{ config?: { hidden_series?: number[] } }>(queryKeys.state)?.config?.hidden_series).toEqual([102]);
+    expect(queryClient.getQueryData<{ config?: { hidden_series?: number[] } }>(queryKeys.config)?.config?.hidden_series).toEqual([102]);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: queryKeys.config, exact: true });
   });
 });

@@ -22,6 +22,7 @@ class FakeServer:
 
     def __init__(self) -> None:
         self.tables: dict[str, list[tuple[str, str]]] = {"EXAMPLE": [(KID.upper(), KEY)]}
+        self.grants: list[str] = ["GRANT ALL PRIVILEGES ON *.* TO `user`@`%`"]
         self.connects = 0
         self.kwargs: dict[str, Any] = {}
         self.pings = 0
@@ -83,7 +84,7 @@ class FakeCursor:
             raise self.connection.dropped_with
         tables = self.server.tables
         if sql == "SHOW GRANTS":
-            self.rows = [{"Grants": "GRANT ALL PRIVILEGES ON *.* TO `user`@`%`"}]
+            self.rows = [{"Grants": grant} for grant in self.server.grants]
         elif "UPPER(TABLE_NAME)" in sql:
             self.rows = [{"TABLE_NAME": t} for t in tables if t.upper() == args[1].upper()]
         elif "count(TABLE_NAME)" in sql:
@@ -218,3 +219,10 @@ def test_get_keys_frees_the_connection_before_it_yields(server: FakeServer) -> N
     thread.start()
     thread.join(timeout=10)
     assert found == [KEY]
+
+
+def test_init_requires_select_permission_on_target_database(server: FakeServer) -> None:
+    server.grants = ["GRANT SELECT ON `otherdb`.* TO `user`@`%`"]
+    with pytest.raises(PermissionError, match="no SELECT permission"):
+        make_vault()
+    assert server.closes == 1

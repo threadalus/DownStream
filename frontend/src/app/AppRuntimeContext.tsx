@@ -134,6 +134,9 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
   let prevQueue = '';
   let prevMovieIds = '';
   let prevMovieEnded = '';
+  let seenMovieEnded: number | null = null;
+  let lastLiveMovieEnded: number | null = null;
+  let recheckedMovieEnded: number | null = null;
   let checkingResume: Promise<boolean> | null = null;
   let resumeSeq = 0;
   let disposed = false;
@@ -148,6 +151,9 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     prevQueue = '';
     prevMovieIds = '';
     prevMovieEnded = '';
+    seenMovieEnded = null;
+    lastLiveMovieEnded = null;
+    recheckedMovieEnded = null;
     cachedLiveRuns = { runs: null, queue: '' };
   }
 
@@ -197,6 +203,8 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
       .join(',');
     const nextMovieIds = movieRunIds(cards);
     const nextMovieEnded = movieEndedMarker(queue);
+    const nextMovieEndedNum = Number(nextMovieEnded || 0);
+    lastLiveMovieEnded = nextMovieEndedNum;
 
     if (hasSeenLiveFrame) {
       const runIdsChanged = nextRunIds !== prevRunIds;
@@ -218,6 +226,13 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
         }
       }
       if (movieChanged) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
+      }
+    } else {
+      if (nextRunIds !== '' || queue !== '') {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.runs.live, exact: true });
+      }
+      if (seenMovieEnded !== null ? nextMovieEndedNum !== seenMovieEnded : nextMovieEndedNum > 0 && moviesAsked > 0) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
       }
     }
@@ -280,22 +295,42 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
 
   /** Every screen that shares the movie list asks here: once a newer answer is saved, an older one gives that instead. */
   async function fetchMovies(refresh = false): Promise<MoviesPayload> {
+    const startGen = session.getGeneration();
     const mine = ++moviesAsked;
     const newer = () =>
       mine < moviesSaved ? queryClient.getQueryData<MoviesPayload>(queryKeys.movies) : undefined;
     try {
-      const answer = await session.http.request(
+      const answer: MoviesPayload = await session.http.request(
         refresh ? '/api/movies?refresh=1' : '/api/movies',
         { validate: parseMoviesPayload },
       );
+      if (!session.isCurrent(startGen)) {
+        return answer;
+      }
       const saved = newer();
       if (saved) {
         return saved;
       }
       moviesSaved = mine;
+      seenMovieEnded = answer.ended ?? 0;
       queryClient.setQueryData(queryKeys.movies, answer);
+      if (
+        lastLiveMovieEnded !== null &&
+        seenMovieEnded !== lastLiveMovieEnded &&
+        recheckedMovieEnded !== lastLiveMovieEnded
+      ) {
+        recheckedMovieEnded = lastLiveMovieEnded;
+        queueMicrotask(() => {
+          if (session.isCurrent(startGen)) {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
+          }
+        });
+      }
       return answer;
     } catch (error: unknown) {
+      if (!session.isCurrent(startGen)) {
+        throw error;
+      }
       const saved = newer();
       if (saved) {
         return saved;
@@ -384,6 +419,8 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     signInLock.reset();
     saveSeq = 0;
     appliedSaveSeq = 0;
+    moviesAsked = 0;
+    moviesSaved = 0;
     signInsEpoch = 0;
     latestSignIns = null;
     resetLiveTrackers();

@@ -125,7 +125,13 @@ class PMTP(Service):
     AUTH_METHODS = ("pairing", "cookies")
     ANONYMOUS_SEARCH = False
 
-    TITLE_RE = r"https?://(?:[a-z0-9-]+\.)*paramountplus\.com(?:/[a-z]{2})?/(?P<type>movies|shows)/(?:video/)?(?P<p1>[a-zA-Z0-9_-]+)(?:/(?P<p2>[a-zA-Z0-9_-]+))?"
+    TITLE_RE = (
+        r"https?://(?:[a-z0-9-]+\.)*paramountplus\.com(?:/[a-z]{2})?/"
+        r"(?P<type>movies|shows)/"
+        r"(?P<video>video/)?"
+        r"(?P<p1>[a-zA-Z0-9_-]+)"
+        r"(?:/video/(?P<video_id>[a-zA-Z0-9_-]+)|/(?P<p2>(?!video(?:/|$))[a-zA-Z0-9_-]+))?"
+    )
 
     @staticmethod
     @click.command(name="PMTP", short_help="https://paramountplus.com")
@@ -515,9 +521,15 @@ class PMTP(Service):
             )
 
         p1 = match.group("p1")
+        video_id = match.group("video_id")
+        p2 = match.group("p2")
+        has_video_prefix = bool(match.group("video"))
         if match.group("type") == "movies":
-            return self._get_movie(p1)
-        if "/video/" in self.title:
+            movie_id = p1 if has_video_prefix else (video_id or p2 or p1)
+            return self._get_movie(movie_id)
+        if video_id:
+            return self._single_video(video_id)
+        if has_video_prefix:
             return self._single_video(p1)
         return self._get_series(p1)
 

@@ -659,7 +659,8 @@ def test_a_phone_reaches_the_places_inside_each_section(downstream, tmp_path, sc
 
     place(screen, "Settings").click()
     main = screen.get_by_role("navigation", name="Settings sections")
-    expect(main.get_by_role("link")).to_have_count(15)
+    expect(main.get_by_role("link")).to_have_count(16)
+    expect(main.get_by_role("link", name="Scheduler", exact=True)).to_have_attribute("href", "#/settings/scheduler")
     expect(main.get_by_role("link", name=re.compile(r"^Languages\b")).get_by_text("1", exact=True)).to_be_visible()
 
     main.get_by_role("link", name=re.compile(r"^Services\b")).click()
@@ -1156,6 +1157,7 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
 def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path, page, incomplete):
     server = downstream(with_radarr(tmp_path))
     server.sonarr.radarr = [FILM]
+    server.warm_catalogue()
     server.log_in(page)
     if incomplete:
         page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}))

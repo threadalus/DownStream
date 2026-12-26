@@ -14,6 +14,7 @@ Enforces:
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -156,47 +157,35 @@ def _setting_wired_in_js(key: str, js_files: dict[str, str]) -> bool:
 
 
 def _parse_series_settings() -> set[str]:
-    text = WEB_PY.read_text(encoding="utf8")
-    checked_m = re.search(r"def checked_config\(.*?\n(?=def |async def |\Z)", text, re.S)
-    num_m = re.search(r"def check_numbering\(.*?\n(?=def |async def |\Z)", text, re.S)
-    assert checked_m and num_m
-    series_keys = {
-        "service",
-        "title",
-        "options",
-        "service_options",
-        "sonarr_order",
-        "since",
-        "release_day",
-        "release_time",
-        "release_gap",
-        "broadcast",
-        "audio_accept",
-        "subs_accept",
-        "audio_prefer",
-        "fallback_profiles",
-        "fallback",
-        "notify",
-        "spoiler_free",
-        "download_only",
-        "ladder",
-        "skip_upgrades",
-        "programmes",
-        "programme_map",
-        "season_pages",
-        "season_map",
-        "season_offset",
-        "season_offset_from",
-        "episode_offset",
-        "episode_map",
-        "parts",
-        "join_parts",
-        "episode_name",
-        "file_name",
-        "sources",
-        "service_priority",
-        "upgrade_by_service_priority",
-    }
+    tree = ast.parse(WEB_PY.read_text(encoding="utf8"), filename=str(WEB_PY))
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    normalise_fn = functions.get("normalise_title_entry")
+    numbering_fn = functions.get("check_numbering")
+    assert normalise_fn is not None and numbering_fn is not None
+
+    def _collect_dict_keys(fn: ast.FunctionDef, var_name: str) -> set[str]:
+        keys: set[str] = set()
+        for node in ast.walk(fn):
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == var_name
+                and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)
+            ):
+                keys.add(node.slice.value)
+            if isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(isinstance(t, ast.Name) and t.id == var_name for t in targets) and isinstance(
+                    node.value, ast.Dict
+                ):
+                    for key_node in node.value.keys:
+                        if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                            keys.add(key_node.value)
+        return keys
+
+    series_keys = _collect_dict_keys(normalise_fn, "out") | _collect_dict_keys(numbering_fn, "numbering")
+    assert {"managed", "excluded_services", "release_zone", "season_ladders"} <= series_keys
     return series_keys
 
 

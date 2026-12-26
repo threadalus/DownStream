@@ -1,5 +1,6 @@
 import { RiEyeLine, RiEyeOffLine } from '@remixicon/react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { useId, useState } from 'react';
 import { useAppRuntime } from '../../app/index';
 import { HttpError } from '../../api/index';
 import { say } from '../announcer';
@@ -46,46 +47,39 @@ interface MonitorProps {
 
 export function MonitorButton({ url, id, monitored, refresh }: MonitorProps) {
   const runtime = useAppRuntime();
-  const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  if (!id || typeof monitored !== 'boolean') return null;
-  const label = monitored ? 'Monitored' : 'Unmonitored';
-  const change = async () => {
-    if (pending) return;
-    setPending(true);
-    setError('');
-    try {
-      const saved = await runtime.http.request<{ monitored: boolean }>(url, {
-        method: 'PUT',
-        body: { id, expected: monitored, monitored: !monitored },
-      });
-      if (!mounted.current) return;
-      if (saved.monitored !== !monitored) throw new Error('Monitoring change was not confirmed.');
+  const mutation = useMutation<
+    { monitored: boolean },
+    Error,
+    { id: number; expected: boolean; monitored: boolean }
+  >({
+    mutationFn: (body) =>
+      runtime.http.request<{ monitored: boolean }>(url, { method: 'PUT', body }),
+    onSuccess: (saved, vars) => {
+      if (saved.monitored !== vars.monitored) {
+        setError('Monitoring change was not confirmed.');
+        return;
+      }
       say(saved.monitored ? 'Monitored' : 'Unmonitored');
       refresh();
-    } catch (cause) {
-      if (!mounted.current) return;
-      setError(cause instanceof Error ? cause.message : 'Could not change monitoring.');
+    },
+    onError: (cause) => {
+      setError(cause.message || 'Could not change monitoring.');
       if (cause instanceof HttpError && cause.status === 409) refresh();
-    } finally {
-      if (mounted.current) setPending(false);
-    }
-  };
+    },
+  });
+  if (!id || typeof monitored !== 'boolean') return null;
+  const label = monitored ? 'Monitored' : 'Unmonitored';
   return (
     <EyeToggle
       active={monitored}
       label={label}
-      pending={pending}
+      pending={mutation.isPending}
       error={error}
       onToggle={() => {
-        void change();
+        if (mutation.isPending) return;
+        setError('');
+        mutation.mutate({ id, expected: monitored, monitored: !monitored });
       }}
     />
   );

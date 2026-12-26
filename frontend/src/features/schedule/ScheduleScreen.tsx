@@ -1,6 +1,13 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
-import { queryKeys, type MoviesPayload, type StatePayload } from '../../query/index';
+import {
+  moviesQueryOptions,
+  queryKeys,
+  type MoviesPayload,
+  type StatePayload,
+  type UiConfigPayload,
+} from '../../query/index';
 import {
   EmptyState,
   Icon,
@@ -46,13 +53,6 @@ const FINALE: Record<string, string> = {
   midseason: 'Mid-Season finale',
 };
 
-interface WeekData {
-  start: string;
-  cal: CalendarEpisode[];
-  sch: SchedulePayload;
-  fetchedAt: number;
-}
-
 interface SavedScheduleUiState {
   start: string;
   mode: ScheduleViewMode;
@@ -61,7 +61,6 @@ interface SavedScheduleUiState {
   issuesExpanded: boolean;
 }
 
-let cachedWeek: WeekData | null = null;
 let savedUiState: SavedScheduleUiState | null = null;
 
 function readScrollTop(): number {
@@ -97,13 +96,6 @@ export function ScheduleScreen() {
     () => savedUiState?.issuesExpanded ?? false,
   );
 
-  const [data, setData] = useState<WeekData | null>(() =>
-    cachedWeek?.start === (savedUiState?.start ?? today) && state ? cachedWeek : null,
-  );
-  const [error, setError] = useState('');
-  const [movies, setMovies] = useState<ScheduleMovie[]>([]);
-  const [moviesError, setMoviesError] = useState('');
-  const [moviesRetrying, setMoviesRetrying] = useState(false);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [busyId, setBusyId] = useState<number | null>(null);
   const [clockTick, setClockTick] = useState(() => Date.now());
@@ -113,8 +105,6 @@ export function ScheduleScreen() {
   const [pendingSwitchChecked, setPendingSwitchChecked] = useState<Record<number, boolean>>({});
 
   const mountedRef = useRef(true);
-  const askedRef = useRef(0);
-  const moviesAskRef = useRef(0);
   const savingChainRef = useRef<Promise<void>>(Promise.resolve());
   const lastSeqRef = useRef<Map<number, number>>(new Map());
   const sheetOpenRef = useRef(false);
@@ -138,7 +128,6 @@ export function ScheduleScreen() {
 
   useEffect(() => {
     return runtime.registerResetHook(() => {
-      cachedWeek = null;
       savedUiState = null;
     });
   }, [runtime]);
@@ -154,11 +143,6 @@ export function ScheduleScreen() {
     };
   }, []);
 
-  const stateRef = useRef(state);
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
-
   const resolveServiceName = useCallback(
     (tag: string) => state?.service_names[tag] ?? tag,
     [state?.service_names],
@@ -172,81 +156,62 @@ export function ScheduleScreen() {
     [state?.series],
   );
 
-  const loadWeek = useCallback(
-    (targetStart: string) => {
-      const mine = ++askedRef.current;
-      const snap = cachedWeek?.start === targetStart && stateRef.current ? cachedWeek : null;
-      setData(snap);
-      setError('');
+  const calendarPath = releaseCalendarPath(start, 7);
+  const calendarQuery = useQuery<CalendarEpisode[]>({
+    queryKey: [...queryKeys.calendar, 'schedule', start],
+    queryFn: ({ signal }) => runtime.http.request<CalendarEpisode[]>(calendarPath, { signal }),
+  });
 
-      void Promise.all([
-        runtime.http.request<CalendarEpisode[]>(releaseCalendarPath(targetStart, 7)),
-        runtime.http.request<SchedulePayload>('/api/schedule'),
-      ]).then(
-        ([cal, sch]) => {
-          if (!mountedRef.current || mine !== askedRef.current) {
-            return;
-          }
-          const nextWeek: WeekData = {
-            start: targetStart,
-            cal,
-            sch,
-            fetchedAt: Date.now(),
-          };
-          cachedWeek = nextWeek;
-          setData(nextWeek);
-          setClockTick(Date.now());
-        },
-        (caught: unknown) => {
-          if (!mountedRef.current || mine !== askedRef.current) {
-            return;
-          }
-          const msg = caught instanceof Error ? caught.message : String(caught);
-          setError(msg);
-          say(msg);
-          headingRef.current?.focus({ preventScroll: true });
-        },
-      );
-    },
-    [runtime],
-  );
+  const scheduleQuery = useQuery<SchedulePayload>({
+    queryKey: ['schedule'],
+    queryFn: ({ signal }) => runtime.http.request<SchedulePayload>('/api/schedule', { signal }),
+  });
 
+  const moviesQuery = useQuery<MoviesPayload>({
+    ...moviesQueryOptions(runtime.http),
+    queryFn: () => runtime.fetchMovies(),
+  });
+
+  const weekErrorObj = calendarQuery.error ?? scheduleQuery.error;
+  const weekLoading = calendarQuery.isFetching || scheduleQuery.isFetching;
+  const error =
+    !weekLoading && weekErrorObj
+      ? weekErrorObj instanceof Error
+        ? weekErrorObj.message
+        : String(weekErrorObj)
+      : '';
+
+  const announcedErrorRef = useRef('');
   useEffect(() => {
-    loadWeek(start);
-  }, [start, loadWeek]);
+    if (error && error !== announcedErrorRef.current) {
+      announcedErrorRef.current = error;
+      say(error);
+      headingRef.current?.focus({ preventScroll: true });
+    } else if (!error) {
+      announcedErrorRef.current = '';
+    }
+  }, [error]);
 
-  const fetchMovies = useCallback(() => {
-    const mine = ++moviesAskRef.current;
-    void runtime.http.request<MoviesPayload>('/api/movies').then(
-      (res) => {
-        if (!mountedRef.current || mine !== moviesAskRef.current) {
-          return;
-        }
-        const list = (res.movies as unknown as ScheduleMovie[]).filter((m) =>
-          Boolean(m.digitalRelease),
-        );
-        setMovies(list);
-        setMoviesError('');
-        setMoviesRetrying(false);
-      },
-      (caught: unknown) => {
-        if (!mountedRef.current || mine !== moviesAskRef.current) {
-          return;
-        }
-        setMoviesError(caught instanceof Error ? caught.message : String(caught));
-        setMoviesRetrying(false);
-      },
-    );
-  }, [runtime]);
+  const handleRetryWeek = useCallback(() => {
+    void calendarQuery.refetch();
+    void scheduleQuery.refetch();
+  }, [calendarQuery, scheduleQuery]);
 
   const handleRetryMovies = useCallback(() => {
-    setMoviesRetrying(true);
-    fetchMovies();
-  }, [fetchMovies]);
+    void moviesQuery.refetch();
+  }, [moviesQuery]);
 
-  useEffect(() => {
-    fetchMovies();
-  }, [fetchMovies]);
+  const radarrOffline = moviesQuery.isError;
+  const moviesRetrying = moviesQuery.isFetching;
+  const movies = useMemo<ScheduleMovie[]>(
+    () =>
+      radarrOffline
+        ? []
+        : ((moviesQuery.data?.movies ?? []) as unknown as ScheduleMovie[]).filter((m) =>
+            Boolean(m.digitalRelease),
+          ),
+    [radarrOffline, moviesQuery.data],
+  );
 
   const hiddenSeries = useMemo(
     () => state?.config.hidden_series ?? [],
@@ -255,17 +220,23 @@ export function ScheduleScreen() {
 
   const hiddenSet = useMemo(() => new Set(hiddenSeries), [hiddenSeries]);
 
-  const activeData = data?.start === start ? data : null;
-  const radarrOffline = Boolean(moviesError);
+  const activeData = useMemo(
+    () =>
+      !error && calendarQuery.data && scheduleQuery.data
+        ? { start, cal: calendarQuery.data, sch: scheduleQuery.data }
+        : null,
+    [error, calendarQuery.data, scheduleQuery.data, start],
+  );
 
   const visibleLate = useMemo(
     () => (activeData?.sch.missing ?? []).filter((e) => !hiddenSet.has(e.tvdbId)),
     [activeData?.sch.missing, hiddenSet],
   );
 
+  const effectiveNow = Math.max(clockTick, scheduleQuery.dataUpdatedAt);
   const nextSyncText = useMemo(
-    () => formatNextSyncLabel(activeData?.sch.nextSync, clockTick),
-    [activeData?.sch.nextSync, clockTick],
+    () => formatNextSyncLabel(activeData?.sch.nextSync, effectiveNow),
+    [activeData?.sch.nextSync, effectiveNow],
   );
 
   useEffect(() => {
@@ -334,6 +305,23 @@ export function ScheduleScreen() {
     }
   };
 
+  const toggleHiddenMutation = useMutation<number[], Error, { tvdbId: number; hidden: boolean }>({
+    mutationFn: (vars) =>
+      runtime.http.request<number[]>('/api/hidden', {
+        method: 'POST',
+        body: vars,
+      }),
+    onSuccess: (list) => {
+      runtime.queryClient.setQueryData<StatePayload | undefined>(queryKeys.state, (prev) =>
+        prev?.config ? { ...prev, config: { ...prev.config, hidden_series: list } } : prev,
+      );
+      runtime.queryClient.setQueryData<UiConfigPayload | undefined>(queryKeys.config, (prev) =>
+        prev?.config ? { ...prev, config: { ...prev.config, hidden_series: list } } : prev,
+      );
+      void runtime.invalidateQueries({ queryKey: queryKeys.config, exact: true });
+    },
+  });
+
   const handleToggleHidden = (tvdbId: number, checked: boolean) => {
     const hidden = !checked;
     const mine = (lastSeqRef.current.get(tvdbId) ?? 0) + 1;
@@ -344,16 +332,7 @@ export function ScheduleScreen() {
     savingChainRef.current = savingChainRef.current.then(async () => {
       let saveErr: Error | null = null;
       try {
-        const list = await runtime.http.request<number[]>('/api/hidden', {
-          method: 'POST',
-          body: { tvdbId, hidden },
-        });
-        if (!mountedRef.current) {
-          return;
-        }
-        runtime.queryClient.setQueryData<StatePayload | undefined>(queryKeys.state, (prev) =>
-          prev?.config ? { ...prev, config: { ...prev.config, hidden_series: list } } : prev,
-        );
+        await toggleHiddenMutation.mutateAsync({ tvdbId, hidden });
       } catch (caught: unknown) {
         saveErr = caught instanceof Error ? caught : new Error(String(caught));
       }
@@ -795,9 +774,7 @@ export function ScheduleScreen() {
                 className="btn primary"
                 type="button"
                 data-again=""
-                onClick={() => {
-                  loadWeek(start);
-                }}
+                onClick={handleRetryWeek}
               >
                 Try Again
               </button>

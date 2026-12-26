@@ -504,9 +504,37 @@ def test_library_hdr_range_aliases_preserve_unknowns_and_hdr10_plus():
     from downstream.web import profiles
 
     ladder = movies.movie_ladder({}, config_for())
-    for alias, expected in (("HDR", "HDR10"), ("PQ", "HDR10"), ("HDR10P", "HDR10P"), ("HDR10+", "HDR10P"), ("", "")):
+    for alias, expected in (("HDR", "HDR10"), ("PQ", "HDR10"), ("HDR10P", "HDR10P"), ("HDR10+", "HDR10P"), ("", "SDR")):
         result = profiles.disk(ladder, {"mediaInfo": {"videoDynamicRangeType": alias}})
         assert result["parts"][0]["video"]["range"] == expected
+    assert profiles.disk(ladder, {"mediaInfo": {"videoDynamicRange": ""}})["parts"][0]["video"]["range"] == "SDR"
+    assert (
+        profiles.disk(ladder, {"mediaInfo": {"videoDynamicRangeType": "", "videoDynamicRange": "HDR"}})["parts"][0][
+            "video"
+        ]["range"]
+        == "HDR10"
+    )
+    assert profiles.disk(ladder, {"mediaInfo": {}})["parts"][0]["video"]["range"] == ""
+    assert profiles.disk(ladder, {"mediaInfo": {"videoDynamicRangeType": None}})["parts"][0]["video"]["range"] == ""
+    sdr_file = profiles.disk(
+        ladder,
+        {
+            "sourceService": "NF",
+            "mediaInfo": {
+                "resolution": "1920x1080",
+                "videoCodec": "AVC",
+                "videoDynamicRangeType": "",
+                "videoBitrate": 8_000_000,
+                "audioStreams": [
+                    {"language": "fra", "codec": "eac3", "channels": "5.1", "atmos": False, "isOriginal": True}
+                ],
+                "subtitleStreams": [{"language": "eng"}],
+            },
+        },
+    )
+    assert sdr_file["parts"][0]["video"]["range"] == "SDR"
+    assert "Video format" not in sdr_file["unknown"]
+    assert sdr_file["score"] is not None
 
 
 def test_all_and_inherited_audio_languages_survive_queue_selection():

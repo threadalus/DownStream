@@ -189,12 +189,23 @@ export function nextEp(eps: readonly SeriesEpisode[]): SeriesEpisode | undefined
     .sort((a, b) => epAtMs(a) - epAtMs(b))[0];
 }
 
+export function episodeRequest(
+  series: Pick<SeriesItem, 'id' | 'tvdbId'>,
+  config?: { episode_map?: Record<string, unknown> },
+  refresh = false,
+) {
+  const tvdbId = config?.episode_map && Object.keys(config.episode_map).length ? series.tvdbId : null;
+  const search = new URLSearchParams();
+  if (tvdbId !== null) search.set('tvdb', String(tvdbId));
+  if (refresh) search.set('refresh', '1');
+  return { tvdbId, refresh, path: `/api/series/${String(series.id)}/episodes${search.size ? `?${search.toString()}` : ''}` };
+}
+
 export function episodesPath(
   series: Pick<SeriesItem, 'id' | 'tvdbId'>,
   config?: { episode_map?: Record<string, unknown> },
 ): string {
-  const mapped = config?.episode_map && Object.keys(config.episode_map).length > 0;
-  return `/api/series/${String(series.id)}/episodes${mapped ? `?tvdb=${String(series.tvdbId)}` : ''}`;
+  return episodeRequest(series, config).path;
 }
 
 const NUMBERING_KEYS = [

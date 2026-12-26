@@ -681,6 +681,60 @@ class TestGetTitlesDispatch:
         assert service.get_titles() == "video-result"
         assert called["video"] == "abc123"
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://www.paramountplus.com/shows/landman/video/abc123/",
+            "https://www.paramountplus.com/shows/landman/video/abc123/episode-slug/",
+        ],
+    )
+    def test_show_slug_video_url_dispatches_video_id_not_slug(self, url: str) -> None:
+        service = self.make_titles_service()
+        service.title = url
+        called = {}
+
+        def fake_single_video(content_id: str) -> str:
+            called["video"] = content_id
+            return "video-result"
+
+        service._single_video = fake_single_video
+        assert service.get_titles() == "video-result"
+        assert called["video"] == "abc123"
+
+    def test_show_url_with_video_in_query_string_still_dispatches_to_series(self) -> None:
+        service = self.make_titles_service()
+        service.title = "https://www.paramountplus.com/shows/landman/?ref=/video/foo"
+        called = {}
+
+        def fake_get_series(slug: str) -> str:
+            called["series"] = slug
+            return "series-result"
+
+        service._get_series = fake_get_series
+        assert service.get_titles() == "series-result"
+        assert called["series"] == "landman"
+
+    @pytest.mark.parametrize(
+        ("url", "expected_id"),
+        [
+            ("https://www.paramountplus.com/movies/example-movie/abc123/", "abc123"),
+            ("https://www.paramountplus.com/movies/video/abc123/example-movie/", "abc123"),
+            ("https://www.paramountplus.com/movies/example-movie/video/abc123/", "abc123"),
+        ],
+    )
+    def test_movie_url_with_slug_and_id_passes_content_id(self, url: str, expected_id: str) -> None:
+        service = self.make_titles_service()
+        service.title = url
+        called = {}
+
+        def fake_get_movie(content_id: str) -> str:
+            called["movie"] = content_id
+            return "movie-result"
+
+        service._get_movie = fake_get_movie
+        assert service.get_titles() == "movie-result"
+        assert called["movie"] == expected_id
+
     def test_a_pasted_link_with_surrounding_whitespace_still_opens(self) -> None:
         service = self.make_titles_service()
         service.title = " https://www.paramountplus.com/shows/landman/\n"

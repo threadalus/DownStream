@@ -270,3 +270,37 @@ def test_http_cdm_and_decrypt_labs_strip_secret_headers_on_cross_origin_redirect
     dl_cdm._http_session.post = fake_post  # type: ignore[method-assign]
     assert dl_cdm._post("/challenge", {"secret": "body"}, "fail") == {"ok": True}
     assert seen_kwargs["allow_redirects"] is False
+
+
+def test_custom_remote_cdm_uses_mapped_cached_keys() -> None:
+    cdm = CustomRemoteCDM(
+        host="https://cdm.example",
+        response_mapping={
+            "get_request": {
+                "fields": {"cached_keys": "data.cached"},
+                "key_fields": {"kid": "kid", "key": "key"},
+            }
+        },
+    )
+    cdm._call = lambda _endpoint, _params, _failure: {  # type: ignore[method-assign]
+        "data": {"cached": [{"kid": KID_A.hex, "key": KEY_A}]}
+    }
+
+    session_id = cdm.open()
+    cdm.set_required_kids([KID_A], session_id=session_id)
+    challenge = cdm.get_license_challenge(session_id, PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[KID_A]))
+
+    assert challenge == b""
+    assert {k.kid: k.key.hex() for k in cdm.get_keys(session_id, "CONTENT")} == {KID_A: KEY_A}
+
+
+def test_parse_license_is_noop_when_cached_keys_satisfied_all_kids() -> None:
+    cdm = StubCdm(cached=[key(KID_A, KEY_A)])
+    session_id = cdm.open()
+    cdm.set_required_kids([KID_A], session_id=session_id)
+
+    assert cdm.get_license_challenge(session_id, PSSH.new(system_id=PSSH.SystemId.Widevine, key_ids=[KID_A])) == b""
+    cdm.parse_license(session_id, b"unused-licence")
+
+    assert cdm.bodies == []
+    assert {k.kid: k.key.hex() for k in cdm.get_keys(session_id, "CONTENT")} == {KID_A: KEY_A}

@@ -330,7 +330,7 @@ class HttpCdm(ABC):
         """
         session = self._session(session_id)
 
-        if session["keys"] and "cached_keys" not in session:
+        if session["keys"] and not session.get("cached_keys"):
             return
 
         if not session.get("challenge") or not session.get("remote_session_id"):

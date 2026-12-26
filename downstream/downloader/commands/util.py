@@ -138,7 +138,7 @@ def crop(path: Path, aspect: str, letter: bool, offset: int, preview: bool) -> N
 
         aspect_w, aspect_h = list(map(float, aspect.split(":")))
         if letter:
-            crop_value = (video_track.height - (video_track.width / (aspect_w * aspect_h))) / 2
+            crop_value = (video_track.height - (video_track.width / (aspect_w / aspect_h))) / 2
             left, top, right, bottom = map(int, [0, crop_value + offset, 0, crop_value - offset])
         else:
             crop_value = (video_track.width - (video_track.height * (aspect_w / aspect_h))) / 2

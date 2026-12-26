@@ -1296,3 +1296,99 @@ def test_a_sonarr_whose_connection_changes_mid_check_gives_no_kept_programme(che
     fake.on_call("series_list", moved)
 
     assert check.run_check(NOW)["services"]["IP"]["skipped"] == "programmes"
+
+
+def test_multi_source_series_checks_all_configured_services(check, tmp_path):
+    write_atomic(
+        tmp_path / "config.yaml",
+        "series:\n"
+        "  111:\n"
+        "    sources:\n"
+        "      - {service: RTLP, title: show-1}\n"
+        "      - {service: MLT, title: show-2}\n"
+        "notifications: {urls: []}\n",
+    )
+
+    results = check.run_check(NOW)["services"]
+
+    assert set(results) == {"RTLP", "MLT"}
+    assert results["RTLP"]["ok"] is True
+    assert results["MLT"]["ok"] is True
+
+
+def test_remote_worker_service_routes_check_and_records_backend(check, tmp_path, monkeypatch):
+    remote = Serve()
+    write_atomic(
+        tmp_path / "config.yaml",
+        "series:\n"
+        "  111: {service: RTLP, title: show-1}\n"
+        "  222: {service: MLT, title: show-2}\n"
+        "service_defaults:\n"
+        "  MLT: {worker: eu}\n"
+        "settings:\n"
+        "  workers:\n"
+        "    - {name: eu, url: http://eu.lan:8786, enabled: true}\n"
+        "notifications: {urls: []}\n",
+    )
+
+    def fake_resolve(service, config=None, *, coordinator=None, require_service=True):
+        if service == "MLT":
+            return "eu", remote.engine
+        return "", check.serve.engine
+
+    monkeypatch.setattr(check.sync, "resolve_worker", fake_resolve)
+
+    results = check.run_check(NOW)["services"]
+
+    assert results["RTLP"]["ok"] is True and results["RTLP"]["backend"] == ""
+    assert results["MLT"]["ok"] is True and results["MLT"]["backend"] == "eu"
+    assert any(p.get("service") == "MLT" for _, p in remote.calls)
+    assert all(p.get("service") != "MLT" for _, p in check.serve.calls)
+
+
+def test_remote_worker_unavailable_fails_only_that_service_with_backend(check, tmp_path, monkeypatch):
+    write_atomic(
+        tmp_path / "config.yaml",
+        "series:\n"
+        "  111: {service: RTLP, title: show-1}\n"
+        "  222: {service: MLT, title: show-2}\n"
+        "service_defaults:\n"
+        "  MLT: {worker: eu}\n"
+        "settings:\n"
+        "  workers:\n"
+        "    - {name: eu, url: http://eu.lan:8786, enabled: false}\n"
+        "notifications: {urls: []}\n",
+    )
+
+    def fake_resolve(service, config=None, *, coordinator=None, require_service=True):
+        if service == "MLT":
+            raise check.sync.JobFailed("Worker eu is disabled", error_code="WORKER_DISABLED")
+        return "", check.serve.engine
+
+    monkeypatch.setattr(check.sync, "resolve_worker", fake_resolve)
+
+    results = check.run_check(NOW)["services"]
+
+    assert results["RTLP"]["ok"] is True and results["RTLP"]["backend"] == ""
+    assert results["MLT"]["ok"] is False and results["MLT"]["backend"] == "eu"
+    assert results["MLT"]["stages"]["list"]["code"] == "WORKER_DISABLED"
+
+
+def test_programmes_only_source_in_sources_does_not_inherit_parent_title(check, tmp_path):
+    write_atomic(
+        tmp_path / "config.yaml",
+        "series:\n"
+        "  111:\n"
+        "    service: RTLP\n"
+        "    title: show-1\n"
+        "    sources:\n"
+        "      - {service: RTLP, title: show-1}\n"
+        "      - {service: IP, programmes: true}\n"
+        "notifications: {urls: []}\n",
+    )
+
+    results = check.run_check(NOW)["services"]
+
+    assert results["RTLP"]["ok"] is True
+    assert results["IP"]["skipped"] == "programmes"
+    assert all(p.get("service") != "IP" for _, p in check.serve.calls)

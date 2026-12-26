@@ -261,11 +261,18 @@ def find_lock_hygiene_violations(
     violations: list[str] = []
 
     class _LockBodyScanner(ast.NodeVisitor):
-        def __init__(self, lock_expr: str, *, is_async_lock: bool, http_vars: set[str]) -> None:
+        def __init__(
+            self,
+            lock_expr: str,
+            *,
+            is_async_lock: bool,
+            http_vars: set[str],
+            enclosing_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None,
+        ) -> None:
             self.lock_expr = lock_expr
             self.is_async_lock = is_async_lock
             self.http_vars = set(http_vars)
-            self.nested_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+            self.nested_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = dict(enclosing_defs or {})
             self.scanned_nested: set[str] = set()
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -344,16 +351,25 @@ def find_lock_hygiene_violations(
                 self.http_vars = saved_http
             self.generic_visit(node)
 
-    def _scan_block(stmts: list[ast.stmt], http_vars: set[str]) -> None:
+    def _scan_block(
+        stmts: list[ast.stmt],
+        http_vars: set[str],
+        enclosing_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None,
+        *,
+        in_function: bool = False,
+    ) -> None:
         current_http = set(http_vars)
+        current_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = dict(enclosing_defs or {})
         for stmt in stmts:
             if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+                if in_function:
+                    current_defs[stmt.name] = stmt
                 fn_http = set(current_http)
                 for arg in (*stmt.args.posonlyargs, *stmt.args.args, *stmt.args.kwonlyargs):
                     fn_http.discard(arg.arg)
-                _scan_block(stmt.body, fn_http)
+                _scan_block(stmt.body, fn_http, current_defs if in_function else {}, in_function=True)
             elif isinstance(stmt, ast.ClassDef):
-                _scan_block(stmt.body, set())
+                _scan_block(stmt.body, set(), {}, in_function=False)
             elif isinstance(stmt, ast.Assign):
                 is_http = _is_http_session_expr(stmt.value, current_http, module_aliases, symbol_imports)
                 for target in stmt.targets:
@@ -385,24 +401,32 @@ def find_lock_hygiene_violations(
                         else:
                             inner_http.discard(item.optional_vars.id)
                 for lock_expr in locks:
-                    scanner = _LockBodyScanner(lock_expr, is_async_lock=is_async, http_vars=inner_http)
+                    scanner = _LockBodyScanner(
+                        lock_expr,
+                        is_async_lock=is_async,
+                        http_vars=inner_http,
+                        enclosing_defs=current_defs,
+                    )
                     for body_stmt in stmt.body:
                         scanner.visit(body_stmt)
-                _scan_block(stmt.body, inner_http)
+                _scan_block(stmt.body, inner_http, current_defs, in_function=in_function)
             elif isinstance(stmt, ast.If | ast.While):
-                _scan_block(stmt.body, set(current_http))
-                _scan_block(stmt.orelse, set(current_http))
+                _scan_block(stmt.body, set(current_http), current_defs, in_function=in_function)
+                _scan_block(stmt.orelse, set(current_http), current_defs, in_function=in_function)
             elif isinstance(stmt, ast.For | ast.AsyncFor):
-                _scan_block(stmt.body, set(current_http))
-                _scan_block(stmt.orelse, set(current_http))
-            elif isinstance(stmt, ast.Try):
-                _scan_block(stmt.body, set(current_http))
+                _scan_block(stmt.body, set(current_http), current_defs, in_function=in_function)
+                _scan_block(stmt.orelse, set(current_http), current_defs, in_function=in_function)
+            elif isinstance(stmt, ast.Try | ast.TryStar):
+                _scan_block(stmt.body, set(current_http), current_defs, in_function=in_function)
                 for handler in stmt.handlers:
-                    _scan_block(handler.body, set(current_http))
-                _scan_block(stmt.orelse, set(current_http))
-                _scan_block(stmt.finalbody, set(current_http))
+                    _scan_block(handler.body, set(current_http), current_defs, in_function=in_function)
+                _scan_block(stmt.orelse, set(current_http), current_defs, in_function=in_function)
+                _scan_block(stmt.finalbody, set(current_http), current_defs, in_function=in_function)
+            elif isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    _scan_block(case.body, set(current_http), current_defs, in_function=in_function)
 
-    _scan_block(tree.body, set())
+    _scan_block(tree.body, set(), {}, in_function=False)
     return violations
 
 
@@ -552,3 +576,32 @@ async def safe_patterns(session, clock):
     return value
 """
     assert find_lock_hygiene_violations(sample, "downstream/web/safe.py") == []
+
+
+def test_guard_catches_locks_in_match_trystar_and_predefined_helpers() -> None:
+    """Prove match/case, try/except*, and helpers defined before `with` are scanned."""
+    sample = """
+import asyncio
+import requests
+
+async def outer(mode):
+    def helper():
+        return requests.get("https://example.invalid/from-helper")
+
+    match mode:
+        case "a":
+            with CONFIG_LOCK:
+                await asyncio.sleep(0)
+        case "b":
+            try:
+                with CONFIG_LOCK:
+                    helper()
+            except* ValueError:
+                with CONFIG_LOCK:
+                    requests.post("https://example.invalid/in-trystar")
+"""
+    hits = find_lock_hygiene_violations(sample, "downstream/web/example.py")
+    assert len(hits) == 3
+    assert any("`await`" in h for h in hits)
+    assert any("requests.get()" in h for h in hits)
+    assert any("requests.post()" in h for h in hits)

@@ -508,7 +508,7 @@ async function mountInRouter(
 ): Promise<void> {
   const rootRoute = createRootRoute({
     component: () => (
-      <AppRuntimeProvider runtime={runtime}>
+      <AppRuntimeProvider runtime={runtime} autoBoot={false}>
         <NavigationProvider>{renderScreen()}</NavigationProvider>
       </AppRuntimeProvider>
     ),
@@ -530,8 +530,8 @@ async function mountInRouter(
   await router.load();
   mount(<RouterProvider router={router} />);
   await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
     await Promise.resolve();
   });
 }
@@ -713,6 +713,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       await Promise.resolve();
     });
     await reveal();
+    await flushQuery();
     const scroll = appEl.querySelector<HTMLElement>('.scroll');
     if (!scroll) throw new Error('Missing series scroll container');
     const episode = appEl.querySelector('[data-ep-link="101"]');
@@ -777,6 +778,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     hide();
     episodes.mockRejectedValueOnce(new Error('offline'));
     await reveal();
+    await flushQuery();
     const retry = appEl.querySelector<HTMLButtonElement>('#episodes button');
     const chosen = appEl.querySelector<HTMLButtonElement>('button[aria-label="Series actions"]');
     if (!retry || !chosen) throw new Error('Missing retry or series actions button');
@@ -787,6 +789,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       chosen.focus();
       await Promise.resolve();
     });
+    await flushQuery();
     expect(appEl.querySelector('[data-ep-link="101"]')).not.toBeNull();
     for (const resize of resizes) resize();
     expect(document.activeElement).toBe(chosen);
@@ -895,9 +898,184 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     expect(appEl.querySelector('[data-offer-action="ATVP"]')?.textContent).toBe('Download');
   });
 
-  it('renders EpisodeDetailView with poster, status pills, and ServiceOfferList download preview', async () => {
-    const state = makeState();
+  function seriesFixture(answer: (...args: Parameters<AppRuntime['http']['request']>) => unknown, state = makeState()) {
     const runtime = makeRuntime(state);
+    const upgrades: string[] = [];
+    const request = vi.spyOn(runtime.http, 'request').mockImplementation((url, opts) => {
+      if (url === '/api/state') return Promise.resolve(state);
+      if (url.includes('/availability')) return Promise.resolve({ services: [] });
+      if (url.startsWith('/api/upgrades')) upgrades.push(url);
+      const result = answer(url, opts);
+      if (result !== undefined) return Promise.resolve(result);
+      if (url.includes('/episodes') || url.includes('/runs')) return Promise.resolve([]);
+      if (url === '/api/upgrades') return Promise.resolve({ scan: { running: false }, items: [] });
+      if (url.startsWith('/api/upgrades?')) return Promise.resolve({ items: [] });
+      return Promise.resolve(null);
+    });
+    return { runtime, request, upgrades };
+  }
+
+  it('reloads episodes, upgrades and health only when a run of this series ends', async () => {
+    const state = makeState({ health: { '900001': { failing: 3 } } });
+    let waiting = true;
+    const { runtime, request } = seriesFixture((url) => {
+      if (url === '/api/runs?live=1' && waiting) return [{ id: 'queued', tvdbId: 900001, waiting: true }];
+      return url === '/api/ui/health' ? {} : undefined;
+    }, state);
+    runtime.queryClient.setQueryData(queryKeys.missing, []);
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+    expect(runtime.queryClient.getQueryData(queryKeys.runs.live)).toEqual([{ id: 'queued', tvdbId: 900001, waiting: true }]);
+    request.mockClear();
+    waiting = false;
+    // The live coordinator retains a departed waiting card for one extra poll.
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => { await runtime.queryClient.refetchQueries({ queryKey: queryKeys.runs.live, exact: true }); });
+      await flushQuery();
+    }
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/runs?live=1', '/api/runs?live=1']);
+    expect(runtime.queryClient.getQueryState(queryKeys.missing)?.isInvalidated).toBe(false);
+    const frame = async (runs: { id: string; tvdbId: number }[]) => {
+      act(() => { runtime.queryClient.setQueryData(queryKeys.runs.live, runs); });
+      await flushQuery();
+      await flushQuery();
+    };
+    const ours = { id: 'our-run', tvdbId: 900001 };
+    await frame([ours, { id: 'other', tvdbId: 900002 }]);
+    request.mockClear();
+    await frame([ours]);
+    expect(request).not.toHaveBeenCalled();
+    expect(appEl.textContent).toContain('Last 3 Downloads Failed');
+    await frame([]);
+    expect(request.mock.calls.map(([url]) => url).sort()).toEqual([
+      '/api/series/12/episodes', '/api/ui/health', '/api/upgrades', '/api/upgrades?tvdb=900001',
+    ]);
+    expect(appEl.textContent).not.toContain('Last 3 Downloads Failed');
+    expect(runtime.queryClient.getQueryState(queryKeys.missing)?.isInvalidated).toBe(true);
+    expect(runtime.queryClient.getQueryData(seriesQueryKeys.health)).toEqual({});
+    expect(runtime.queryClient.getQueryData(seriesQueryKeys.upgrades(900001))).toMatchObject({ items: [] });
+  });
+
+  it('keeps the running scan visible when returning from an episode while the next scan read is pending', async () => {
+    let finishScan!: () => void;
+    const pending = new Promise<void>((resolve) => { finishScan = resolve; });
+    let firstScan = true;
+    const { runtime, upgrades: calls } = seriesFixture((url) => {
+      if (url.includes('/episodes')) return [{ id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Pilot' }];
+      if (url !== '/api/upgrades') return;
+      if (!firstScan) return pending.then(() => ({ scan: { running: false } }));
+      firstScan = false;
+      return { scan: { running: true, series: 'Severance' } };
+    });
+    let showEpisode!: (detail: boolean) => void;
+    function Switcher() {
+      const [detail, setDetail] = useState(false);
+      useEffect(() => { showEpisode = setDetail; }, []);
+      return detail ? <EpisodeDetailView tvdb="900001" episodeId="201" /> : <SeriesDetailScreen tvdb="900001" />;
+    }
+    await mountInRouter(runtime, '/series/900001', () => <Switcher />);
+    await flushQuery();
+    expect(appEl.querySelector('[data-upstop]')).not.toBeNull();
+    expect(calls.splice(0)).toEqual(['/api/upgrades', '/api/upgrades?tvdb=900001']);
+    act(() => { showEpisode(true); });
+    await flushQuery();
+    expect(calls.splice(0)).toEqual(['/api/upgrades?tvdb=900001']);
+    act(() => { showEpisode(false); });
+    await flushQuery();
+    expect(calls.splice(0)).toEqual(['/api/upgrades']);
+    expect(appEl.querySelector('[data-upstop]')).not.toBeNull();
+    finishScan();
+    await vi.waitFor(async () => {
+      await flushQuery();
+      expect(appEl.querySelector('[data-upstop]')).toBeNull();
+    });
+    expect(calls).toEqual(['/api/upgrades?tvdb=900001']);
+  });
+
+  it('polls both upgrade reads every 1500 ms until the stopped scan finishes', async () => {
+    let running = false;
+    let failScan = false;
+    const { runtime, upgrades: calls } = seriesFixture((url, opts) => {
+      if (!url.startsWith('/api/upgrades')) return;
+      if (opts?.method === 'POST') {
+        expect(opts.body).toEqual(url.endsWith('/check') ? { series: [900001] } : {});
+        running = url.endsWith('/check');
+        return {};
+      }
+      if (failScan) return Promise.reject(new Error('Scan unavailable'));
+      return { scan: { running, series: 'Severance' }, items: [] };
+    });
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+    const pair = ['/api/upgrades', '/api/upgrades?tvdb=900001'];
+    expect(calls).toEqual(pair);
+    const dialog = appEl.querySelector<HTMLDialogElement>('dialog.series-actions');
+    if (dialog && typeof dialog.close !== 'function') dialog.close = vi.fn();
+    const detailKey = seriesQueryKeys.upgrades(900001, false);
+    let finishDetail!: () => void;
+    const detail = runtime.queryClient.query({
+      queryKey: detailKey,
+      queryFn: () => new Promise((resolve) => { finishDetail = () => { resolve({ items: [] }); }; }),
+    });
+    vi.useFakeTimers();
+    try {
+      const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+      act(() => { appEl.querySelector<HTMLButtonElement>('[data-upcheck]')?.click(); });
+      await advance(1499);
+      expect(calls.splice(0)).toEqual([...pair, '/api/upgrades/check', ...pair]);
+      expect(runtime.queryClient.getQueryState(detailKey)).toMatchObject({ isInvalidated: true, fetchStatus: 'fetching' });
+      finishDetail();
+      await detail;
+      await advance(1);
+      expect(calls.splice(0)).toEqual(pair);
+      act(() => { appEl.querySelector<HTMLButtonElement>('[data-upstop]')?.click(); });
+      await advance(3100);
+      expect(calls.splice(0)).toEqual(['/api/upgrades/stop', ...pair]);
+      expect(runtime.queryClient.getQueryData(seriesQueryKeys.upgradesAll)).toMatchObject({ scan: { running: false } });
+      resetAnnouncer();
+      failScan = true;
+      act(() => { appEl.querySelector<HTMLButtonElement>('[data-upcheck]')?.click(); });
+      await advance(100);
+      expect(calls).toEqual(['/api/upgrades/check', '/api/upgrades']);
+      expect(liveEl.textContent).not.toContain('No upgrades found');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps mapped episodes separate and reloads the mapping after monitoring', async () => {
+    const state = makeState();
+    state.config.series = { '900001': { ...SAMPLE_CONFIG, episode_map: { '2x1': '1x1' } } };
+    let monitored = true;
+    const episode = { id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored };
+    const { runtime, request } = seriesFixture((url, opts) => {
+      if (url === '/api/series/900001/episodes/201/monitored') {
+        expect(opts).toMatchObject({ method: 'PUT', body: { id: 12, expected: true, monitored: false } });
+        monitored = false;
+        return { monitored };
+      }
+      return url.startsWith('/api/series/12/episodes') ? [{ ...episode, monitored }] : undefined;
+    }, state);
+    await mountInRouter(runtime, '/series/900001/episodes/201', () => <EpisodeDetailView tvdb="900001" episodeId="201" />);
+    await flushQuery();
+    expect(runtime.queryClient.getQueryData(seriesQueryKeys.episodes(12, { tvdbId: 900001 }))).toEqual([episode]);
+    expect(runtime.queryClient.getQueryData(seriesQueryKeys.episodes(12))).toBeUndefined();
+    act(() => { appEl.querySelector<HTMLButtonElement>('button[aria-label="Monitored"]')?.click(); });
+    await flushQuery();
+    await flushQuery();
+    const urls = request.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/series/12/episodes'));
+    expect(urls).toEqual(['/api/series/12/episodes?tvdb=900001', '/api/series/12/episodes?tvdb=900001']);
+    expect(appEl.querySelector('[aria-label="Unmonitored"]')).not.toBeNull();
+  });
+
+  it.each(['queued', 'mapped conflict'])('previews a download on the episode detail screen (%s)', async (outcome) => {
+    const state = makeState();
+    const mapped = outcome === 'mapped conflict';
+    if (mapped) state.config.series = { '900001': { ...SAMPLE_CONFIG, episode_map: { S02E01: 'S01E01' } } };
+    state.config.quality_ladders = [{ name: 'Best', profile: {} }];
+    const runtime = makeRuntime(state);
+    const release = runtime.signInLock.begin();
+    for (const key of [queryKeys.missing, queryKeys.runs.list, queryKeys.busy]) runtime.queryClient.setQueryData(key, []);
     const episodes: SeriesEpisode[] = [
       {
         id: 201,
@@ -918,11 +1096,14 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       if (url.includes('/runs') || url.includes('/jobs')) {
         return Promise.resolve([]);
       }
+      if (url === '/api/profiles/preview') return Promise.resolve([]);
       if (url === '/api/ui/download') {
         downloaded.push({ url, body: opts?.body });
+        if (mapped) return Promise.reject(new HttpError('Episode changed', 409));
         return Promise.resolve({ job_id: 'job-1' });
       }
       if (url.includes('/episodes')) {
+        if (url.endsWith('&refresh=1')) return Promise.resolve(episodes.map((ep) => ({ ...ep, title: 'Updated' })));
         return Promise.resolve(episodes);
       }
       if (url.includes('/availability')) {
@@ -962,8 +1143,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       <EpisodeDetailView tvdb="900001" episodeId="201" />
     ));
 
-    expect(request).toHaveBeenCalledWith('/api/series/12/episodes');
-    expect(request).not.toHaveBeenCalledWith('/api/series/900001/availability?episode=201');
+    const episodeKey = seriesQueryKeys.episodes(12, { tvdbId: mapped ? 900001 : null });
+    expect(runtime.queryClient.getQueryData(episodeKey)).toEqual(episodes);
+    expect(request.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/upgrades')))
+      .toEqual(['/api/upgrades?tvdb=900001']);
+    expect(request.mock.calls.map(([url]) => url)).not.toContain('/api/series/900001/availability?episode=201');
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-check]')?.click();
     });
@@ -989,8 +1173,28 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(request).toHaveBeenCalledWith('/api/profiles/preview', { method: 'POST', body: downloaded[0]?.body });
+    expect(runtime.queryClient.getQueryState(queryKeys.missing)?.isInvalidated).toBe(!mapped);
+    expect(runtime.queryClient.getQueryState(queryKeys.runs.list)?.isInvalidated).toBe(!mapped);
+    expect(runtime.queryClient.getQueryState(episodeKey)?.isInvalidated).toBe(!mapped);
+    expect(runtime.queryClient.getQueryState(queryKeys.busy)?.isInvalidated).toBe(false);
+    release();
     expect(downloaded).toHaveLength(1);
     expect(downloaded[0]?.body).toEqual({ episodeIds: [201], service: 'ATVP', listing_id: 'apple-1' });
+    if (mapped) {
+      act(() => { appEl.querySelector<HTMLButtonElement>('[role="alert"] button')?.click(); });
+      await flushQuery();
+      await flushQuery();
+      const fresh = seriesQueryKeys.episodes(12, { tvdbId: 900001, refresh: true });
+      expect(runtime.queryClient.getQueryData(fresh)).toMatchObject([{ title: 'Updated' }]);
+      expect(runtime.queryClient.getQueryData(episodeKey)).toEqual(runtime.queryClient.getQueryData(fresh));
+      expect(appEl.querySelector('h1')?.textContent).toBe('Updated');
+      await act(async () => { await runtime.invalidateQueries({ queryKey: seriesQueryKeys.episodesAll(12) }); });
+      expect(request.mock.calls.map(([url]) => url).filter((url) => url.includes('/episodes'))).toEqual([
+        '/api/series/12/episodes?tvdb=900001', '/api/series/12/episodes?tvdb=900001&refresh=1',
+        '/api/series/12/episodes?tvdb=900001',
+      ]);
+    }
   });
 });
 
@@ -1019,7 +1223,6 @@ describe('Available Services', () => {
             checked: false,
             check: vi.fn(),
             probe: null,
-            setUpgrades: vi.fn(),
             onProbeChecked: vi.fn(),
             resetForSave: vi.fn(),
           }}
@@ -1031,6 +1234,35 @@ describe('Available Services', () => {
     );
     return { render, runtime };
   }
+
+  it('groups both purchases under iTunes and keeps the legacy Apple link editable', async () => {
+    const url = 'https://tv.apple.com/au/show/secret-city/umc.cmc.secret';
+    const config = { service: 'ATVP', title: url };
+    const purchase = {
+      service: 'ATVP', url, catalog: 'itunes', saved_catalog: 'subscription', status: 'found', configured: true,
+      seasons: { 1: { quality: { video: '1080p' }, access: { S01E01: 'eligible' } } },
+    };
+    const second = {
+      service: 'ATVP', url: 'umc.cmc.eagle', catalog: 'itunes', status: 'found',
+      title: 'Secret City: Under the Eagle', match: 'needs_confirmation',
+      seasons: { 2: { quality: { video: '1080p' }, access: { S02E01: 'eligible' } } },
+    };
+    const { render } = servicesView(config, { services: [purchase, second] });
+    await act(async () => {
+      mount(render(false));
+      await Promise.resolve();
+    });
+    expect([...appEl.querySelectorAll('.series-service h3')].map((h) => h.textContent)).toEqual(['iTunes']);
+    expect(appEl.textContent).toContain('Edit match');
+    expect(appEl.textContent).toContain('Secret City: Under the Eagle');
+    expect(appEl.textContent).toContain('Season 2');
+    expect(listingEdits(config, purchase, null, 'official').sources).toEqual([]);
+    const eps = [{ id: 1, seasonNumber: 2, episodeNumber: 1 }];
+    const listing = seriesAvailability(config, eps, null, { services: [purchase, second] });
+    expect(listing.episodes.get(1)).toMatchObject({ services: [], blocked: 'needs_confirmation' });
+    const mapped = seriesAvailability({ ...config, season_map: { 2: 1 } }, eps, null, { services: [purchase] });
+    expect(mapped.episodes.get(1)?.services).toMatchObject([{ service: 'ITUNES' }]);
+  });
 
   it('shows one editable Hayu listing for saved aliases and keeps missing saved listings', async () => {
     const show = 'https://www.hayu.com/show/100';
@@ -1146,7 +1378,7 @@ describe('Available Services', () => {
   });
 
   it('restores a sign-in draft once when setup opens on the mounted overview', async () => {
-    const { render, runtime } = servicesView(SAMPLE_CONFIG, null);
+    const { render, runtime } = servicesView({ service: 'ATVP', title: 'saved' }, null);
     const navigate = async (focus: boolean) => {
       act(() => root?.render(render(focus)));
       await act(async () => {
@@ -1156,10 +1388,11 @@ describe('Available Services', () => {
     mount(render(false));
     const heading = appEl.querySelector('h2');
     if (heading) heading.scrollIntoView = vi.fn();
-    runtime.drafts.setSetupDraft(900001, { service: 'ATVP', catalog: 'itunes', title: 'Draft URL' });
+    runtime.drafts.setSetupDraft(900001, { service: 'ATVP', catalog: 'itunes', url: 'saved', saved_catalog: 'subscription', title: 'Draft URL' });
     await navigate(true);
     expect(appEl.querySelector<HTMLInputElement>('[aria-label="Listing URL or ID"]')?.value).toBe('Draft URL');
     expect(appEl.querySelector('dialog.match-panel')?.textContent).toContain('iTunes');
+    expect(appEl.querySelector('dialog.match-panel')?.textContent).toContain('Forget match');
     expect(runtime.drafts.getSetupDraft(900001)).toBeNull();
     fillMap('2: 1');
     await navigate(false);
@@ -2022,11 +2255,13 @@ describe('SeriesDetailScreen save preservation', () => {
       appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads off"]')?.getAttribute('aria-pressed'),
     ).toBe('false');
 
+    requestedUrls.length = 0;
     act(() => {
       appEl.querySelector<HTMLButtonElement>('button[aria-label="Auto-downloads off"]')?.click();
     });
     await flush();
 
+    expect(requestedUrls.filter((url) => url.startsWith('/api/probe/'))).toEqual(['/api/probe/900001']);
     expect(savedEdits).toEqual([
       { scope: 'series:900001', edits: { managed: false } },
       { scope: 'series:900001', edits: { managed: true } },
@@ -2086,7 +2321,6 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
             checked: true,
             check: vi.fn(),
             probe: null,
-            setUpgrades: vi.fn(),
             onProbeChecked: vi.fn(),
             resetForSave: vi.fn(),
           }}
@@ -2156,7 +2390,6 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
             checked: true,
             check: vi.fn(),
             probe: null,
-            setUpgrades: vi.fn(),
             onProbeChecked: vi.fn(),
             resetForSave: vi.fn(),
           }}
@@ -2735,7 +2968,7 @@ describe('Apple TV+ vs iTunes TV display-service separation', () => {
             listing: seriesAvailability({}, [], null, { services: [] }), availability: { services: [] },
             refreshing: false, refresh: vi.fn(), availabilityError: null, probeError: null, error: '',
             checking: false, ready: true, unchecked: new Set(), incomplete: false, checked: true,
-            check: vi.fn(), probe: null, setUpgrades: vi.fn(), onProbeChecked: vi.fn(), resetForSave: vi.fn(),
+            check: vi.fn(), probe: null, onProbeChecked: vi.fn(), resetForSave: vi.fn(),
           }}
           focusServices={false} onSaved={onSaved} onSavedForRecheck={vi.fn()}
         />

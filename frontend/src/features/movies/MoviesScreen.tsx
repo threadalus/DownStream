@@ -1,8 +1,9 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { queryKeys } from '../../query/index';
+import { moviesQueryOptions, queryKeys } from '../../query/index';
 import {
   EmptyState,
   FailedScreen,
@@ -43,13 +44,10 @@ import {
   asMoviesPayload,
   bestHit,
   displayTag,
-  endedMarker,
   isUpgradeHit,
-  movieRunIds,
   searchCoversFile,
   statusWord,
   type MovieItem,
-  type TypedMoviesPayload,
 } from './movieHelpers';
 
 export interface MoviesScreenProps {
@@ -135,104 +133,17 @@ function MoviesShelfView() {
   const runtime = useAppRuntime();
   const { svc, hasRadarr } = useAppState();
 
-  const cachedPayload = asMoviesPayload(runtime.queryClient.getQueryData(queryKeys.movies));
-  const [payload, setPayload] = useState<TypedMoviesPayload | null>(
-    cachedPayload?.radarr ? cachedPayload : null,
-  );
-  const [loadError, setLoadError] = useState<Error | null>(null);
   const [pickerTmdb, setPickerTmdb] = useState<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const mountedRef = useRef(true);
-  const askedRef = useRef(0);
-  const shownRef = useRef(0); // the newest refresh that succeeded: only then is an older answer stale
-  const seenEndedRef = useRef<number | null>(null);
-  const lastEndedRef = useRef<number | null>(null);
-
-  const fetchMovies = useCallback(
-    (initialSnapshot: TypedMoviesPayload | null = null, refresh = false) => {
-      const run = (snapshot: TypedMoviesPayload | null) => {
-        const now = ++askedRef.current;
-        const source = snapshot
-          ? Promise.resolve(snapshot)
-          : runtime
-              .fetchMovies(refresh)
-              .then((res) => asMoviesPayload(res) ?? { radarr: false, movies: [] });
-
-        void source.then(
-          (data) => {
-            if (!mountedRef.current || now <= shownRef.current) {
-              return;
-            }
-            shownRef.current = now;
-            const isFirst = seenEndedRef.current === null;
-            if (!snapshot) {
-              seenEndedRef.current = data.ended ?? 0;
-            }
-            setLoadError(null);
-            setPayload((prev) => {
-              if (
-                prev &&
-                prev.radarr === data.radarr &&
-                JSON.stringify(prev.movies) === JSON.stringify(data.movies)
-              ) {
-                return prev;
-              }
-              return data;
-            });
-
-            if (snapshot) {
-              run(null);
-              return;
-            }
-            // any difference, not only a higher count: a restarted server can count from lower down
-            if (isFirst && lastEndedRef.current !== null && lastEndedRef.current !== seenEndedRef.current) {
-              seenEndedRef.current = lastEndedRef.current;
-              run(null);
-            }
-          },
-          (caught: unknown) => {
-            if (!mountedRef.current || now !== askedRef.current) {
-              return;
-            }
-            const err = caught instanceof Error ? caught : new Error(String(caught));
-            setLoadError(err);
-          },
-        );
-      };
-      run(initialSnapshot);
-    },
-    [runtime],
-  );
-
-  useEffect(() => {
-    mountedRef.current = true;
-    const initialSnap = asMoviesPayload(runtime.queryClient.getQueryData(queryKeys.movies));
-    fetchMovies(initialSnap?.radarr ? initialSnap : null);
-
-    let lastIds: string | null = null;
-    const stopLive = runtime.live.subscribe((cards, queue) => {
-      const nowIds = movieRunIds(cards);
-      const nextEnded = endedMarker(queue);
-      // no answer yet, and none may come if the server restarted: the stream's own last count is compared
-      const more = nextEnded !== (seenEndedRef.current ?? lastEndedRef.current ?? nextEnded);
-      lastEndedRef.current = nextEnded;
-      if (more || (lastIds !== null && nowIds !== lastIds)) {
-        if (more) {
-          seenEndedRef.current = nextEnded;
-        }
-        fetchMovies(null);
-      }
-      lastIds = nowIds;
-    });
-
-    return () => {
-      mountedRef.current = false;
-      stopLive();
-    };
-  }, [runtime, fetchMovies]);
+  const moviesQuery = useQuery({
+    ...moviesQueryOptions(runtime.http),
+    queryFn: () => runtime.fetchMovies(),
+  });
+  const payload = asMoviesPayload(moviesQuery.data) ?? null;
+  const loadError = moviesQuery.error instanceof Error ? moviesQuery.error : null;
 
   const movies = payload?.radarr ? payload.movies : null;
 
@@ -404,18 +315,14 @@ function MoviesShelfView() {
     return out;
   }, [controller.selectedIds, recordByKey, svc]);
 
-  const handleQueueBatch = useCallback(
-    async (items: readonly BatchReviewItem[]) => {
+  const batchDownloadMutation = useMutation<number, Error, readonly BatchReviewItem[]>({
+    mutationFn: async (items) => {
       let queuedCount = 0;
       for (const item of items) {
         const rec = recordByKey.get(item.key);
-        if (!rec) {
-          continue;
-        }
+        if (!rec) continue;
         const hit = bestHit(rec.movie);
-        if (!hit || rec.movie.status === 'downloading') {
-          continue;
-        }
+        if (!hit || rec.movie.status === 'downloading') continue;
         const imported = rec.movie.status === 'imported';
         const body: Record<string, unknown> = {
           service: hit.service,
@@ -433,15 +340,24 @@ function MoviesShelfView() {
         });
         queuedCount += 1;
       }
+      return queuedCount;
+    },
+    onSuccess: (queuedCount) => {
       controller.clearSelection();
-      fetchMovies(null);
+      void runtime.invalidateQueries({ queryKey: queryKeys.movies, exact: true });
       say(
         queuedCount > 0
           ? `Queued ${plural(queuedCount, 'movie', 'movies')}`
           : 'No movies queued',
       );
     },
-    [recordByKey, runtime, controller, fetchMovies],
+  });
+
+  const handleQueueBatch = useCallback(
+    async (items: readonly BatchReviewItem[]) => {
+      await batchDownloadMutation.mutateAsync(items);
+    },
+    [batchDownloadMutation],
   );
 
   const pickerTarget = useMemo<QuickPickerTarget | null>(() => {
@@ -472,7 +388,7 @@ function MoviesShelfView() {
         title={status === 502 ? 'Can’t Reach Radarr' : 'Can’t Load Movies'}
         message={loadError.message}
         onRetry={() => {
-          fetchMovies(null);
+          void moviesQuery.refetch();
         }}
       />
     );
@@ -779,9 +695,6 @@ function MoviesShelfView() {
         target={pickerTarget}
         onClose={() => {
           setPickerTmdb(null);
-        }}
-        onMoviesChanged={(refresh) => {
-          fetchMovies(null, refresh);
         }}
         onNavigateDetail={(to, key) => {
           controller.handleOpenTitleAnchor(key);

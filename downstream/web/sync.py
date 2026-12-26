@@ -2325,29 +2325,79 @@ def _finish_authentication_setup(key: str, session: dict) -> dict:
     return _terminal_authentication_setup(session)
 
 
+def _configured_source_entries(show: dict) -> list[dict]:
+    """Return materialized source dicts for ``show``, supporting both ``sources`` and legacy primary/fallback."""
+    raw_sources = show.get("sources")
+    if isinstance(raw_sources, (list, tuple)) and raw_sources:
+        entries = sources.series_sources(show)
+        seen = {sources.listing_key(entry) for entry in entries}
+        for raw in raw_sources:
+            if not isinstance(raw, dict):
+                continue
+            service = str(raw.get("service") or "").strip()
+            if not service:
+                continue
+            key = sources.listing_key(raw)
+            if key in seen:
+                continue
+            title = raw.get("title") or raw.get("url")
+            has_title = isinstance(title, str) and bool(title.strip())
+            if has_title or raw.get("programmes") is True:
+                seen.add(key)
+                inherited = {
+                    k: v
+                    for k, v in show.items()
+                    if k
+                    not in (
+                        "sources",
+                        "fallback",
+                        "service",
+                        "title",
+                        "url",
+                        "season_pages",
+                        "programmes",
+                        "programme_map",
+                        "service_options",
+                    )
+                }
+                merged = {
+                    **inherited,
+                    **raw,
+                    "service": service,
+                }
+                if has_title:
+                    merged["title"] = title.strip()
+                entries.append(merged)
+        return entries
+    return [c for c in (show, fallback_show(show)) if isinstance(c, dict)]
+
+
 def configured_controls(config: dict):
     """(TVDB id, the series as one title of one service) for each title the series config names, in order: the
-    series' page, its fallback's, each season page's, and each programme a programmes series maps."""
+    series' page(s), its fallback's, each season page's, and each programme a programmes series maps."""
     series = config.get("series") or {}
     for tvdb, show in series.items() if isinstance(series, dict) else []:
         if not isinstance(show, dict):
             continue
-        candidates = [show, fallback_show(show)]
-        pages = show.get("season_pages")
-        if isinstance(pages, dict):
-            candidates.extend(season_page(show, season) for season in pages)
+        base_entries = _configured_source_entries(show)
+        candidates = list(base_entries)
+        for entry in base_entries:
+            pages = entry.get("season_pages")
+            if isinstance(pages, dict):
+                candidates.extend(season_page(entry, season) for season in pages)
         for candidate in candidates:
             if not isinstance(candidate, dict):
                 continue
             title = candidate.get("title") or candidate.get("url")
             if isinstance(title, str) and title.strip():
                 yield tvdb, {**candidate, "title": title.strip()}
-        if show.get("programmes") is True:
-            programme_map = show.get("programme_map") or {}
-            if isinstance(programme_map, dict):
-                for title in programme_map.values():
-                    if isinstance(title, str) and title.strip():
-                        yield tvdb, {**show, "title": title.strip()}
+        for entry in base_entries:
+            if entry.get("programmes") is True:
+                programme_map = entry.get("programme_map") or {}
+                if isinstance(programme_map, dict):
+                    for title in programme_map.values():
+                        if isinstance(title, str) and title.strip():
+                            yield tvdb, {**entry, "title": title.strip()}
 
 
 def _authentication_setup_control(service: str) -> tuple[dict, dict]:
@@ -2839,9 +2889,16 @@ class EpisodeRun:
         detail: str = "",
         *,
         auth_failed: bool = False,
+        update_durable: bool = True,
     ) -> None:
         with on_coordinator(self.coordinator):
-            self._finish_in_context(outcome, cause, detail, auth_failed=auth_failed)
+            self._finish_in_context(
+                outcome,
+                cause,
+                detail,
+                auth_failed=auth_failed,
+                update_durable=update_durable,
+            )
 
     def _finish_in_context(
         self,
@@ -2850,6 +2907,7 @@ class EpisodeRun:
         detail: str = "",
         *,
         auth_failed: bool = False,
+        update_durable: bool = True,
     ) -> None:
         if asked := self.card.pop("prompt", None):  # failed or stopped mid-question: nobody can answer it now
             close_question(asked["id"])
@@ -2861,7 +2919,7 @@ class EpisodeRun:
             current.run = None
         stale = outcome == "stale"
         try:
-            if not stale:
+            if not stale and update_durable:
                 self.finish_durable(outcome, cause, auth_failed)
         except jobs.AttemptConflict as conflict:
             stale = True
@@ -6823,10 +6881,14 @@ def add_track_outcome(episode_id: int, want: str, anyway: bool = False) -> Audio
                     need_submit = False
             while not have.is_file():
                 if not batch or not coord.durable_work_pending(batch, episode_id):
-                    print(
-                        f"Add the audio: {have} is out of reach here, the episode is downloaded again",
-                        flush=True,
-                    )
+                    current_child = coord.durable_child(batch, episode_id) if batch else None
+                    if current_child is not None and current_child.state in ("stopped", "cancelled"):
+                        run.say(f"\r\n{label}: stopped")
+                        run.finish(current_child.state, update_durable=False)
+                        return "handled"
+                    reason = f"{have} is out of reach here, the episode is downloaded again"
+                    run.say(f"Add the audio: {reason}")
+                    run.finish("stale", reason)
                     return "fallback"
                 run.say(f"{label}: {have} is out of reach here; paused until the library file is reachable")
                 with on_coordinator(coord):
@@ -6947,7 +7009,10 @@ def add_track_outcome(episode_id: int, want: str, anyway: bool = False) -> Audio
         except jobs.AttemptConflict as conflict:
             run.finish("stale", no_credentials(conflict))
             return "handled"
-        except jobs.JobStoreError:
+        except jobs.JobStoreError as error:
+            if not run.card.get("ended"):
+                outcome = "failed" if (not batch or run.attempt_generation is not None) else "stale"
+                run.finish(outcome, no_credentials(error))
             raise
         except (
             RuntimeError,
@@ -6982,7 +7047,10 @@ def add_track_outcome(episode_id: int, want: str, anyway: bool = False) -> Audio
             )
             return "handled" if batch else "added"
         finally:
-            pending = (durable := run.durable_child()) and (durable.attempt_job_id or durable.submission)
+            try:
+                pending = (durable := run.durable_child()) and (durable.attempt_job_id or durable.submission)
+            except jobs.JobStoreError:
+                pending = True
             if not videos_in(out) and not run.card.get("unconfirmed_job") and not pending:
                 shutil.rmtree(out, ignore_errors=True)
 
@@ -13081,7 +13149,7 @@ def _run_episodes_in_context(
                             failures += 1
                         run.say(f"\r\n\x1b[31m{label}: Downloader FAILED\x1b[0m\n{error}".replace("\n", "\r\n"))
                         if FILES_REFUSED.search(cause):
-                            hint = f"{show['service']} refused the video files: they must come from its country. Remove --no-proxy-download, or set --proxy-download."
+                            hint = f"{asked_from['service']} refused the video files: they must come from its country. Remove --no-proxy-download, or set --proxy-download."
                             tell_failure(
                                 run,
                                 cause,
@@ -13092,7 +13160,7 @@ def _run_episodes_in_context(
                                     f"Failed: {label}",
                                     f"{hint}\n{cause[:1200]}",
                                     batch=batch,
-                                    details=episode_details(ep, show),
+                                    details=episode_details(ep, asked_from),
                                 ),
                             )
                             run.finish("failed", cause, hint)

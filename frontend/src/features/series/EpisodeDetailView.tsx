@@ -9,6 +9,7 @@ import {
   useState,
   type SyntheticEvent,
 } from 'react';
+import { queryKeys } from '../../query/index';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import {
@@ -35,7 +36,6 @@ import {
   due,
   asAppState,
   code,
-  episodesPath,
   isManaged,
   later,
   release,
@@ -43,10 +43,9 @@ import {
 import type {
   MergedRunCard,
   SeriesConfigEntry,
-  SeriesEpisode,
   SeriesItem,
-  UpgradesSeriesResponse,
 } from './types';
+import { useSeriesEpisodes, useSeriesRunRefresh, useSeriesUpgrades } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
@@ -104,17 +103,15 @@ function EpisodeDetailLoaded({
   const managed = isManaged(config);
 
   const now = useReleaseClock();
-  const [episodes, setEpisodes] = useState<SeriesEpisode[] | null>(null);
-  const [episodesError, setEpisodesError] = useState('');
+  const { episodes, error: episodesError, reload: fetchEpisodes, reviewAgain } = useSeriesEpisodes(runtime, series, config);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [busyTag, setBusyTag] = useState<string | null>(null);
-  const [upgradesRead, setUpgradesRead] = useState(!managed);
+  const upgrades = useSeriesUpgrades(runtime, series.tvdbId, managed, false);
   const [offerRevision, setOfferRevision] = useState(0);
   const [downloadError, setDownloadError] = useState('');
   const [pendingOffer, setPendingOffer] = useState<EpisodeChoice | null>(null);
 
   const mountedRef = useRef(true);
-  const episodesSeqRef = useRef(0);
   const previewDialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
@@ -127,56 +124,14 @@ function EpisodeDetailLoaded({
   const qt = useQualityTracker({
     series,
     config: config ?? EMPTY_CONFIG,
+    upgrades: upgrades.data?.items,
     episodes,
   });
-  const qtRef = useRef(qt);
-  useEffect(() => {
-    qtRef.current = qt;
-  }, [qt]);
-
-  const epUrl = episodesPath(series, config);
-  const fetchEpisodes = useCallback((refresh = false) => {
-    const mine = ++episodesSeqRef.current;
-    const url = refresh ? epUrl + (epUrl.includes('?') ? '&' : '?') + 'refresh=1' : epUrl;
-    void runtime.http.request<SeriesEpisode[]>(url).then(
-      (answer) => {
-        if (!mountedRef.current || mine !== episodesSeqRef.current) {
-          return;
-        }
-        setEpisodesError('');
-        setEpisodes(answer);
-        if (refresh) setOfferRevision((revision) => revision + 1);
-      },
-      (caught: unknown) => {
-        if (!mountedRef.current || mine !== episodesSeqRef.current) {
-          return;
-        }
-        setEpisodes(null);
-        setEpisodesError(caught instanceof Error ? caught.message : String(caught));
-      },
-    );
-  }, [runtime, epUrl]);
-
-  useEffect(() => {
-    fetchEpisodes();
-    if (managed) {
-      void runtime.http
-        .request<UpgradesSeriesResponse>(`/api/upgrades?tvdb=${String(series.tvdbId)}`)
-        .then(
-          (answer) => {
-            if (mountedRef.current) {
-              qtRef.current.setUpgrades(answer.items);
-            }
-          },
-          () => {},
-        )
-        .finally(() => {
-          if (mountedRef.current) {
-            setUpgradesRead(true);
-          }
-        });
-    }
-  }, [fetchEpisodes, managed, runtime, series.tvdbId]);
+  const seriesCards = useMemo(
+    () => allLiveCards.filter((card) => card.tvdbId === series.tvdbId),
+    [allLiveCards, series.tvdbId],
+  );
+  useSeriesRunRefresh(runtime, seriesCards, fetchEpisodes, upgrades.reload);
 
   const episode = useMemo(
     () => (episodes ?? []).find((e) => e.id === numericEpisodeId) ?? null,
@@ -193,13 +148,13 @@ function EpisodeDetailLoaded({
 
   const cardMap = useMemo(() => {
     const map = new Map<number, MergedRunCard>();
-    for (const c of allLiveCards) {
-      if (c.tvdbId === series.tvdbId && c.episodeId != null && !map.has(c.episodeId)) {
+    for (const c of seriesCards) {
+      if (c.episodeId != null && !map.has(c.episodeId)) {
         map.set(c.episodeId, c);
       }
     }
     return map;
-  }, [allLiveCards, series.tvdbId]);
+  }, [seriesCards]);
 
   const closePreview = useCallback(() => {
     setPendingOffer(null);
@@ -348,7 +303,10 @@ function EpisodeDetailLoaded({
           {`Back to ${series.title}`}
         </a>
         <MonitorButton key={episode.id} url={`/api/series/${String(series.tvdbId)}/episodes/${String(episode.id)}/monitored`} id={series.id}
-          monitored={episode.monitored} refresh={fetchEpisodes} />
+          monitored={episode.monitored} refresh={() => {
+            fetchEpisodes();
+            void runtime.invalidateQueries({ queryKey: queryKeys.missing });
+          }} />
       </div>
 
       <section className="detail-head" aria-labelledby="view-h">
@@ -393,7 +351,7 @@ function EpisodeDetailLoaded({
             </div>
           )}
           saved={<>
-            {!(qt.ready && upgradesRead) && !qt.error ? (
+            {!(qt.ready && upgrades.read) && !qt.error ? (
               <Skeleton rows={1} />
             ) : savedOffers.length ? (
               savedOffers.map(({ tracks, ...offer }) => {
@@ -428,8 +386,7 @@ function EpisodeDetailLoaded({
             {downloadError}
             <button type="button" className="btn sm" onClick={() => {
               setDownloadError('');
-              setEpisodes(null);
-              fetchEpisodes(true);
+              reviewAgain(() => { setOfferRevision((revision) => revision + 1); });
               qt.refresh('?cached=1');
             }}>Review again</button>
           </p>

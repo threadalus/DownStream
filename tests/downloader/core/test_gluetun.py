@@ -210,3 +210,94 @@ def test_get_proxy_cleans_up_and_unregisters_on_start_failure(monkeypatch: pytes
     assert removed == ["downstream-gluetun-nordvpn-us"]
     assert provider.active_containers == {}
     assert provider not in gluetun_mod.gluetun_instances
+
+
+def test_verify_container_handles_city_only_region_without_country(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _make_gluetun(
+        monkeypatch,
+        providers={
+            "nordvpn": {
+                "vpn_type": "wireguard",
+                "credentials": {"private_key": "test-private-key"},
+                "server_cities": {"nyc": "New York"},
+            }
+        },
+    )
+    provider.verify_ip = True
+    removed: list[str] = []
+    monkeypatch.setattr(provider, "remove_container", lambda name: removed.append(name))
+    monkeypatch.setattr(provider, "remove_stopped_container", lambda _name: False)
+    monkeypatch.setattr(provider, "get_existing_container_info", lambda _name: None)
+    monkeypatch.setattr(provider, "get_available_port", lambda: 8893)
+    monkeypatch.setattr(provider, "create_container", lambda **_kw: None)
+    monkeypatch.setattr(provider, "wait_for_container", lambda *_a, **_kw: True)
+    monkeypatch.setattr(gluetun_mod, "get_ip_info", lambda _session: {"ip": "1.2.3.4", "country": "US"})
+
+    try:
+        assert provider.get_proxy("nordvpn:nyc") == "http://localhost:8893"
+        assert removed == []
+        assert provider.active_containers["nordvpn:nyc"]["country"] is None
+        assert provider.active_containers["nordvpn:nyc"]["city"] == "New York"
+    finally:
+        provider.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("providers", "container_name", "expected_provider", "expected_region", "expected_country"),
+    [
+        (
+            {
+                "windscribe": {
+                    "vpn_type": "wireguard",
+                    "credentials": {
+                        "private_key": "k",
+                        "preshared_key": "",
+                        "addresses": "10.0.0.2/32",
+                    },
+                    "server_countries": {"us-east": "United States"},
+                }
+            },
+            "downstream-gluetun-windscribe-us-east",
+            "windscribe",
+            "us-east",
+            "United States",
+        ),
+        (
+            {
+                "private-internet-access": {
+                    "vpn_type": "wireguard",
+                    "credentials": {"private_key": "k"},
+                    "server_countries": {"us-east": "United States"},
+                }
+            },
+            "downstream-gluetun-private-internet-access-us-east",
+            "private-internet-access",
+            "us-east",
+            "United States",
+        ),
+    ],
+)
+def test_get_existing_container_info_parses_hyphenated_regions_and_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    providers: dict[str, Any],
+    container_name: str,
+    expected_provider: str,
+    expected_region: str,
+    expected_country: str,
+) -> None:
+    provider = _make_gluetun(monkeypatch, providers=providers)
+    monkeypatch.setattr(provider, "is_container_running", lambda _name: True)
+    monkeypatch.setattr(
+        gluetun_mod.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="map[8888/tcp:[{127.0.0.1 8894}]]", stderr=""
+        ),
+    )
+
+    info = provider.get_existing_container_info(container_name)
+    assert info is not None
+    assert info["provider"] == expected_provider
+    assert info["region"] == expected_region
+    assert info["country"] == expected_country
+    assert info["port"] == 8894

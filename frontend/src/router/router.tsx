@@ -460,6 +460,7 @@ const settingsRoute = createRoute({
 const settingsConnectionsRoute = createSettingsSectionRoute('connections');
 const settingsDownloadsRoute = createSettingsSectionRoute('downloads');
 const settingsAutomationRoute = createSettingsSectionRoute('automation');
+const settingsSchedulerRoute = createSettingsSectionRoute('scheduler');
 const settingsAvailabilityRoute = createSettingsSectionRoute('availability');
 const settingsMaintenanceRoute = createSettingsSectionRoute('maintenance');
 const settingsAccountRoute = createSettingsSectionRoute('account');
@@ -619,6 +620,7 @@ export const routeTree = rootRoute.addChildren([
   settingsConnectionsRoute,
   settingsDownloadsRoute,
   settingsAutomationRoute,
+  settingsSchedulerRoute,
   settingsAvailabilityRoute,
   settingsMaintenanceRoute,
   settingsAccountRoute,

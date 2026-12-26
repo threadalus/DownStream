@@ -216,7 +216,9 @@ def test_back_to_the_scrolled_movie_shelf_restores_the_filters_and_focus(
     scroll = screen.locator(".scroll")
     top = scroll.evaluate("el => el.scrollTop")
     assert top > 0
-    screen.keyboard.press("Enter")
+    with screen.expect_response(re.compile(r"/api/movies$")) as detail_movies:
+        screen.keyboard.press("Enter")
+    assert detail_movies.value.finished() is None
     expect(main.get_by_role("heading", name="Harbor 34", exact=True)).to_be_visible()
     if change == "resize":
         screen.set_viewport_size({"width": 390 if screen.viewport_size["width"] == 1280 else 1280, "height": 800})
@@ -253,7 +255,9 @@ def test_back_after_a_movie_leaves_the_results_keeps_the_filters_until_cleared(d
     search = main.get_by_role("searchbox", name="Filter Movies")
     search.fill("Harbor")
     set_status_filter(page, "Missing")
-    main.locator('.lib-tile[data-item-key="700001"] .lib-open').click()
+    with page.expect_response(re.compile(r"/api/movies$")) as detail_movies:
+        main.locator('.lib-tile[data-item-key="700001"] .lib-open').click()
+    assert detail_movies.value.finished() is None
     expect(main.get_by_role("heading", name="The Long Harbor")).to_be_visible()
     server.sonarr.radarr = [{**FILM, "hasFile": True}, ON_DISK, NOWHERE]
     sync_movies(server)
@@ -911,10 +915,11 @@ def test_a_refresh_left_over_from_another_movie_never_shows_on_this_one(downstre
     expect(status_on(page, "movie", "Downloading")).to_be_visible()
     held = two_refreshes(server, page, monkeypatch)
     page.evaluate(f"location.hash = '#/movies/{ON_DISK['tmdbId']}'")
-    _until_route(page, lambda: len(held) == 3)  # Night Ferry's own, not answered yet
+    expect(page.get_by_role("heading", name=ON_DISK["title"], level=1)).to_be_visible()
+    assert len(held) == 2  # Night Ferry shares the in-flight queryKeys.movies refresh
     answer(server, page, held[0], "imported")
     expect(page.get_by_role("heading", name=FILM["title"], level=1)).to_have_count(0)
-    answer(server, page, held[2], "imported")
+    answer(server, page, held[1], "imported")
     expect(page.get_by_role("heading", name=ON_DISK["title"], level=1)).to_be_visible()
 
 

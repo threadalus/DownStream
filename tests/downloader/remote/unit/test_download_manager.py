@@ -39,7 +39,8 @@ def fake_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[st
         worker = tmp_path / "worker.py"
         worker.write_text(source, encoding="utf-8")
         spawn = asyncio.create_subprocess_exec
-        source_root = str(Path(__file__).resolve().parents[3])
+        source_root = str(Path(__file__).resolve().parents[4])
+        assert (Path(source_root) / "pyproject.toml").is_file()
 
         async def spawn_fake_worker(
             executable: str, *args: str, env: dict[str, str] | None = None, **kwargs: Any

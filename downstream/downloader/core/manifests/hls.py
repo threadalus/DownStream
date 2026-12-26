@@ -58,6 +58,7 @@ from downstream.downloader.core.manifests.dash import (
     rebase_webvtt_files,
 )
 from downstream.downloader.core.manifests.hls_keys import ReadInit, key_spans, keyformat, uri_key
+from downstream.downloader.core.manifests.ism_init import remove_emulation_prevention
 from downstream.downloader.core.manifests.segment_pipeline import (
     append_segment,
     check_decrypted,
@@ -530,11 +531,11 @@ class HLS:
 
             # H.264 SPS (NAL type 7)
             if h264_type == 7:
-                sps = data[offset : offset + 64]
+                sps = data[offset : offset + 128]
                 if len(sps) < 5:
                     continue
                 try:
-                    r = _BitReader(sps[1:])  # skip NAL header byte
+                    r = _BitReader(remove_emulation_prevention(sps[1:]))  # skip NAL header byte
                     profile = r.bits(8)
                     r.bits(8)  # constraint flags
                     r.bits(8)  # level
@@ -592,7 +593,7 @@ class HLS:
                 if len(sps) < 10:
                     continue
                 try:
-                    r = _BitReader(sps[2:])  # skip 2-byte NAL header
+                    r = _BitReader(remove_emulation_prevention(sps[2:]))  # skip 2-byte NAL header
                     r.bits(4)  # sps_video_parameter_set_id
                     max_sub_layers = r.bits(3)
                     r.bits(1)  # sps_temporal_id_nesting
@@ -649,7 +650,7 @@ class HLS:
         """Download an EXT-X-MAP init segment. Returns its bytes and the next range offset."""
         if init_section.byterange:
             init_byte_range = HLS.calculate_byte_range(init_section.byterange, range_offset)
-            range_offset = int(init_byte_range.split("-")[0])
+            range_offset = int(init_byte_range.split("-")[1]) + 1
             init_range_header = {"Range": f"bytes={init_byte_range}"}
         else:
             init_range_header = {}
@@ -997,9 +998,9 @@ class HLS:
                 merge(to=merged_path, via=files, delete=True, include_map_data=True)
 
             spans.append(output)
-            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=decrypted_path)
+            events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=output)
 
-            return decrypted_path
+            return output
 
         def merge_clear(last_segment_i: int) -> None:
             """

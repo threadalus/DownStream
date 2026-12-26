@@ -65,3 +65,28 @@ def test_login_bound_providers_fetch_once_across_builds(monkeypatch: pytest.Monk
         assert proton.get_max_tier() == 0
 
     assert sorted(requests_made) == ["/vpn", "/vpn/v1/logicals", "express"]
+
+
+def test_expressvpn_does_not_return_expired_connection_token_when_refresh_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import time
+
+    import jwt
+
+    from downstream.downloader.core.proxies.expressvpn import ExpressVPN
+
+    expired = jwt.encode(
+        {"exp": int(time.time()) - 300},
+        "test-only-hmac-signing-key-32-bytes!",
+        algorithm="HS256",
+    )
+    provider = ExpressVPN(
+        connection_token=expired,
+        cache_path=str(tmp_path / "express.json"),
+        server_map={"us": "us-nyc.expressprovider.com"},
+    )
+    monkeypatch.setattr(provider, "get_srt", lambda: None)
+
+    assert provider.get_connection_token() is None
+    assert provider.get_proxy("us") is None

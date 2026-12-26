@@ -28,3 +28,8 @@ def test_single_entry_region(basic: Basic) -> None:
 @pytest.mark.parametrize("query", ["us-bos", "yul", "us:seattle", "us150", "us0", "ca"])
 def test_query_it_cannot_serve_returns_none(basic: Basic, query: str) -> None:
     assert basic.get_proxy(query) is None
+
+
+def test_repr_counts_all_servers_across_lists(basic: Basic) -> None:
+    assert repr(basic) == "2 Countries (3 Servers)"
+    assert repr(Basic(gb="http://gb.example:8080")) == "1 Country (1 Server)"

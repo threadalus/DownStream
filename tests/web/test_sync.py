@@ -9020,6 +9020,50 @@ def test_video_files_refused_are_not_called_expired_cookies(tmp_path, monkeypatc
     assert "refused the video files" in message and "--no-proxy-download" in message and "Cookies" not in message
 
 
+@responses.activate
+def test_video_files_refused_on_fallback_names_the_fallback_service(tmp_path, monkeypatch):
+    sync = load(
+        tmp_path,
+        monkeypatch,
+        verified=[("RTLP", "https://rtl/show", 2, 5), ("MLT", "https://mlt/show", 2, 5)],
+    )
+    (tmp_path / "config.yaml").write_text(
+        f"series:\n"
+        f"  111:\n"
+        f"    service: RTLP\n"
+        f"    title: https://rtl/show\n"
+        f"    since: '{SINCE}'\n"
+        f"    service_priority: [RTLP, MLT]\n"
+        f"    fallback: {{service: MLT, title: https://mlt/show}}\n"
+        f"notifications: {{urls: ['{WEBHOOK}']}}\n"
+    )
+    responses.get(f"{SONARR}/api/v5/calendar", json=[episode(111, 2, 5)])
+    seen_details = []
+    seen_messages = []
+
+    def capture_notify(show, settings, level, title, message, **kw):
+        seen_messages.append(message)
+        seen_details.append(kw.get("details"))
+        return True
+
+    monkeypatch.setattr(sync, "notify_series", capture_notify)
+
+    def refused(payload, run=None):
+        if payload.get("service") == "RTLP":
+            return  # no file downloaded -> falls back to MLT
+        raise sync.JobFailed(
+            "x",
+            "failed",
+            "download worker failed: HTTPError: 403 Client Error: FORBIDDEN for url: redacted.mp4",
+        )
+
+    monkeypatch.setattr(sync, "run_job", refused)
+    assert sync.main() == 1
+    assert any("MLT refused the video files" in msg for msg in seen_messages), seen_messages
+    assert all("RTLP refused the video files" not in msg for msg in seen_messages), seen_messages
+    assert seen_details and seen_details[-1]["service"] == "MLT"
+
+
 def test_a_numbering_set_for_another_episode_order_is_said(tmp_path, monkeypatch):
     # Sonarr 5: a series numbered in its Netflix order since its numbering here was set for the aired one
     sync = load(tmp_path, monkeypatch)
@@ -11708,6 +11752,124 @@ def test_audio_add_outcome_returns_handled_on_failure(tmp_path, monkeypatch):
         del sync.current.audio_batch
 
     assert store.get_job(batch).children[0].state == "failed"
+
+
+def test_audio_add_closes_episode_run_on_fallback_and_job_store_error(tmp_path, monkeypatch):
+    from downstream.web import jobs
+
+    sync = load(tmp_path, monkeypatch)
+    library = tmp_path / "lib" / "Show" / "Season 02"
+    library.mkdir(parents=True)
+    lib_file = library / "Show - S02E05.mkv"
+    lib_file.write_bytes(b"video")
+    sync.SETTINGS.update(library_sonarr_root="/tv", library_local_root=str(tmp_path / "lib"))
+    ep = {**episode(111, 2, 5), "episodeFileId": 9}
+    monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [ep])
+    monkeypatch.setattr(
+        sync,
+        "sonarr_get",
+        lambda path, **params: {
+            "path": "/tv/Show/Season 02/Show - S02E05.mkv",
+            "sceneName": "Show.S02E05.1080p.RTLP.WEB-DL",
+        },
+    )
+
+    # 1. File vanishes after EpisodeRun starts -> returns "fallback" without leaking EpisodeRun.
+    orig_init = sync.EpisodeRun.__init__
+
+    def vanish_after_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        lib_file.unlink(missing_ok=True)
+
+    monkeypatch.setattr(sync.EpisodeRun, "__init__", vanish_after_init)
+    assert sync.add_track_outcome(205, "fr") == "fallback"
+    coord = sync.current_coordinator()
+    assert not coord.active_runs
+    assert not coord.active_run_cards
+    assert getattr(sync.current, "run", None) is None
+    runs = [card for _, card in coord.state_db().list_runs_by_episode_with_ids(111, "S02E05", ascending=True)]
+    assert runs and runs[-1]["ended"] and runs[-1]["outcome"] == "stale"
+
+    # 2. JobStoreError inside add_audio -> propagates without leaking EpisodeRun.
+    monkeypatch.setattr(sync.EpisodeRun, "__init__", orig_init)
+    lib_file.write_bytes(b"video")
+    monkeypatch.setattr(
+        sync,
+        "download_request",
+        lambda *a, **kw: {
+            "service": "RTLP",
+            "title_id": "t",
+            "output_dir": str(sync.episode_folder(ep)),
+            "wanted": ["S02E05"],
+        },
+    )
+    monkeypatch.setattr(
+        sync,
+        "run_job_retrying",
+        lambda *a, **kw: (_ for _ in ()).throw(jobs.JobStoreError("disk full")),
+    )
+    with pytest.raises(jobs.JobStoreError, match="disk full"):
+        sync.add_track_outcome(205, "fr")
+    assert not coord.active_runs
+    assert not coord.active_run_cards
+    assert getattr(sync.current, "run", None) is None
+    runs = [card for _, card in coord.state_db().list_runs_by_episode_with_ids(111, "S02E05", ascending=True)]
+    assert runs[-1]["ended"] and runs[-1]["outcome"] == "failed"
+
+    # 3. JobStoreError in finally (durable_child fails) keeps output folder intact and does not mask fallback.
+    monkeypatch.setattr(sync.EpisodeRun, "__init__", vanish_after_init)
+    monkeypatch.setattr(
+        sync.EpisodeRun,
+        "durable_child",
+        lambda self: (_ for _ in ()).throw(jobs.JobStoreError("store unavailable")),
+    )
+    lib_file.write_bytes(b"video")
+    assert sync.add_track_outcome(205, "fr") == "fallback"
+    assert sync.episode_folder(ep).exists()
+    assert not coord.active_runs
+
+    # 4. Stopped durable child when file is missing finishes stopped and returns "handled" (no fallback).
+    monkeypatch.undo()
+    sync = load(tmp_path, monkeypatch)
+    lib_file.parent.mkdir(parents=True, exist_ok=True)
+    lib_file.write_bytes(b"video")
+    sync.SETTINGS.update(library_sonarr_root="/tv", library_local_root=str(tmp_path / "lib"))
+    monkeypatch.setattr(sync, "chosen_episodes", lambda ids: [ep])
+    monkeypatch.setattr(
+        sync,
+        "sonarr_get",
+        lambda path, **params: {
+            "path": "/tv/Show/Season 02/Show - S02E05.mkv",
+            "sceneName": "Show.S02E05.1080p.RTLP.WEB-DL",
+        },
+    )
+    store = sync.job_store()
+    batch = "20261021-121219-44e7e1"
+    item = jobs.episode_item(ep["id"])
+    store.admit(
+        jobs.NormalizedJobRequest(None, None, (item,), {"kind": "audio_add", "audio": "fr"}),
+        job_id=batch,
+    )
+    orig_init_2 = sync.EpisodeRun.__init__
+
+    def stop_and_vanish(self, *args, **kwargs):
+        orig_init_2(self, *args, **kwargs)
+        store.stop_child(batch, item.id)
+        lib_file.unlink(missing_ok=True)
+
+    monkeypatch.setattr(sync.EpisodeRun, "__init__", stop_and_vanish)
+    called_durable = []
+    monkeypatch.setattr(sync.EpisodeRun, "finish_durable", lambda self, *a, **kw: called_durable.append(a))
+    sync.current.audio_batch = batch
+    try:
+        assert sync.add_track_outcome(205, "fr") == "handled"
+    finally:
+        del sync.current.audio_batch
+    coord2 = sync.current_coordinator()
+    assert not coord2.active_runs
+    assert not called_durable  # already terminal: never re-stops a concurrent retry
+    runs2 = [card for _, card in coord2.state_db().list_runs_by_episode_with_ids(111, "S02E05", ascending=True)]
+    assert runs2 and runs2[-1]["outcome"] == "stopped"
 
 
 @pytest.mark.parametrize("has_card", [True, False])

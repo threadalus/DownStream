@@ -18,6 +18,7 @@ export interface QualityTrackerOptions {
   series: SeriesItem;
   config: SeriesConfigEntry;
   episodes: readonly SeriesEpisode[] | null;
+  upgrades: readonly UpgradeCandidate[] | undefined;
   liveAvailability?: boolean;
   saveEpoch?: number;
   deferRefresh?: boolean;
@@ -52,7 +53,6 @@ export interface QualityTrackerHandle {
   checked: boolean;
   check: () => void;
   probe: ProbeResult | null;
-  setUpgrades: (items: UpgradeCandidate[]) => void;
   onProbeChecked: (result: ProbeResult | ProbeFailure | null) => void;
   resetForSave: () => void;
 }
@@ -61,6 +61,7 @@ export function useQualityTracker({
   series,
   config,
   episodes,
+  upgrades,
   liveAvailability = false,
   saveEpoch = 0,
   deferRefresh = false,
@@ -72,7 +73,6 @@ export function useQualityTracker({
   const [refreshing, setRefreshing] = useState(true);
   const [availabilityError, setAvailabilityError] = useState<AvailabilityFailure | null>(null);
   const [probeError, setProbeError] = useState<ProbeFailure | null>(null);
-  const [upgrades, setUpgrades] = useState<UpgradeCandidate[]>([]);
   const [checking, setChecking] = useState(false);
   const [probeLoaded, setProbeLoaded] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -347,7 +347,6 @@ export function useQualityTracker({
       refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
     },
     probe,
-    setUpgrades,
     onProbeChecked,
     resetForSave,
   };

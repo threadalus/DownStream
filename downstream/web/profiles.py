@@ -885,7 +885,15 @@ def disk(ladder: Row, file: Row, service: str = "") -> dict:
     info = file.get("mediaInfo") or {}
     service = file.get("sourceService") or info.get("sourceService") or service
     width, _, height = str(info.get("resolution") or "").partition("x")
-    dynamic = str(info.get("videoDynamicRangeType") or info.get("videoDynamicRange") or "").upper()
+    raw_dynamic = info.get("videoDynamicRangeType")
+    if not raw_dynamic and "videoDynamicRange" in info and info.get("videoDynamicRange") is not None:
+        raw_dynamic = info.get("videoDynamicRange")
+    if raw_dynamic is None:
+        dynamic = ""
+    else:
+        dynamic = str(raw_dynamic).strip().upper()
+        if not dynamic:
+            dynamic = "SDR"
     if "DV" in dynamic or "DOLBY VISION" in dynamic:
         dynamic = "DV"
     elif "HDR10+" in dynamic or "HDR10P" in dynamic:
