@@ -36,8 +36,10 @@ from pathlib import Path
 
 try:
     from tools.ci.constants import EXPECTED_SERVICES
+    from tools.ci.runtime_assets import verify_runtime_assets
 except ModuleNotFoundError:
     from constants import EXPECTED_SERVICES  # type: ignore[import-not-found,no-redef]
+    from runtime_assets import verify_runtime_assets  # type: ignore[import-not-found,no-redef]
 
 PRIVATE_IP_RE = re.compile(r"\b(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b")
 
@@ -439,20 +441,7 @@ def verify_container(image: str, *, uid_gid: str = "1026:100") -> None:
             logs = _run_docker(["logs", cid], check=False)
             raise RuntimeError(f"Timed out waiting for /health (last={last_status}):\n{logs.stdout}\n{logs.stderr}")
 
-        # Verify Web GUI serves cleanly through the Vite production build.
-        code, body = _http_get(f"{base_url}/")
-        assert code == 200 and b"DownStream" in body, f"Unexpected GET /: HTTP {code}"
-        html_text = body.decode("utf-8")
-        script_match = re.search(r'<script\b[^>]*\bsrc="(/assets/[^"]+\.js)"', html_text)
-        assert script_match is not None, f"Missing Vite entry script in GET /: {html_text[:400]!r}"
-        style_match = re.search(r'<link\b[^>]*rel="stylesheet"[^>]*\bhref="(/assets/[^"]+\.css)"', html_text)
-        assert style_match is not None, f"Missing Vite entry stylesheet in GET /: {html_text[:400]!r}"
-        code, js_body = _http_get(f"{base_url}{script_match.group(1)}")
-        assert code == 200 and len(js_body) > 500, f"Unexpected GET {script_match.group(1)}: HTTP {code}"
-        code, css_body = _http_get(f"{base_url}{style_match.group(1)}")
-        assert code == 200 and len(css_body) > 100, f"Unexpected GET {style_match.group(1)}: HTTP {code}"
-        code, _ = _http_get(f"{base_url}/assets/stale-nonexistent.js")
-        assert code == 404, f"Expected 404 for stale asset, got HTTP {code}"
+        verify_runtime_assets(base_url, _http_get, artifact="container")
 
         # Verify external Downloader REST API auth enforcement (401 without/wrong key, 200 with valid key).
         code, _ = _http_get(f"{base_url}/api/health")

@@ -101,6 +101,7 @@ def test_changed_files_cover_the_whole_branch_and_both_sides_of_renames(tmp_path
     ("path", "image"),
     [
         ("tools/ci/check_wheel_manifest.py", "false"),
+        ("tools/ci/runtime_assets.py", "true"),
         (".github/workflows/ci.yml", "true"),
         (".github/actions/setup/action.yml", "true"),
     ],

@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tools.ci import verify_container_runtime as vcr
+from tools.ci.runtime_assets import verify_runtime_assets
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -140,6 +143,68 @@ def test_verify_container_runtime_expected_services_match_wheel_manifest() -> No
     assert verify_wheel_runtime.EXPECTED_SERVICES is constants.EXPECTED_SERVICES
     assert set(constants.EXPECTED_SERVICES) == disk_services
     assert len(constants.EXPECTED_SERVICES) == 14
+
+
+@pytest.mark.parametrize("artifact", ["wheel", "container"])
+def test_runtime_verifiers_import_standalone(tmp_path, artifact):
+    script = ROOT / "tools" / "ci" / f"verify_{artifact}_runtime.py"
+    result = subprocess.run(
+        [sys.executable, "-E", "-S", str(script), "--help"], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    assert script.name in result.stdout
+
+
+@pytest.fixture
+def vite_responses():
+    return {
+        "http://localhost/": (
+            200,
+            b'DownStream<script type="module" src="/assets/index-ab.js"></script>'
+            b'<link rel="stylesheet" crossorigin href="/assets/index-cd.css">',
+        ),
+        "http://localhost/assets/index-ab.js": (200, b"j" * 501),
+        "http://localhost/assets/index-cd.css": (200, b"c" * 101),
+        "http://localhost/assets/stale-nonexistent.js": (404, b""),
+    }
+
+
+@pytest.mark.parametrize("artifact", ["wheel", "container"])
+@pytest.mark.parametrize("stale_code", [404, 200, 500])
+def test_runtime_assets_require_stale_404(vite_responses, artifact, stale_code):
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        if url.endswith("stale-nonexistent.js"):
+            if artifact == "wheel" and stale_code >= 400:
+                raise urllib.error.HTTPError(url, stale_code, "error", {}, None)
+            return stale_code, b""
+        return vite_responses[url]
+
+    if stale_code == 404:
+        verify_runtime_assets("http://localhost", get, artifact=artifact)
+    else:
+        with pytest.raises(AssertionError, match=f"Expected 404 .*{stale_code}"):
+            verify_runtime_assets("http://localhost", get, artifact=artifact)
+    assert calls == list(vite_responses)
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "body", "message"),
+    [
+        ("/", 200, b"Sign in", "Unexpected"),
+        ("/", 200, b"DownStream", "Missing Vite entry script"),
+        ("/", 200, b'DownStream<script src="/assets/app.js"></script>', "Missing Vite entry stylesheet"),
+        ("/assets/index-ab.js", 200, b"j" * 500, "index-ab.js"),
+        ("/assets/index-cd.css", 200, b"c" * 100, "index-cd.css"),
+        ("/assets/index-ab.js", 404, b"j" * 501, "HTTP 404"),
+        ("/assets/index-cd.css", 500, b"c" * 101, "HTTP 500"),
+    ],
+)
+def test_runtime_assets_reject_missing_or_invalid_bundle(vite_responses, path, code, body, message):
+    vite_responses["http://localhost" + path] = (code, body)
+    with pytest.raises(AssertionError, match=message):
+        verify_runtime_assets("http://localhost", vite_responses.__getitem__, artifact="container")
 
 
 def test_verify_wheel_runtime_terminate_process_tree_posix_and_windows(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -48,6 +48,7 @@ BUILD = {
     "Dockerfile",
     ".dockerignore",
     "docker-compose.yml",
+    "tools/ci/runtime_assets.py",
     ".github/workflows/ci.yml",
     ".github/actions/setup/action.yml",
 }

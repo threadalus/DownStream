@@ -17,7 +17,6 @@ import argparse
 import http.cookiejar
 import json
 import os
-import re
 import secrets
 import shutil
 import signal
@@ -32,13 +31,13 @@ from pathlib import Path
 
 try:
     from tools.ci.constants import EXPECTED_SERVICES
+    from tools.ci.runtime_assets import verify_runtime_assets
 except ModuleNotFoundError:
     from constants import EXPECTED_SERVICES  # type: ignore[import-not-found,no-redef]
+    from runtime_assets import verify_runtime_assets  # type: ignore[import-not-found,no-redef]
 
 DISCOVERY_AND_OVERRIDE_SCRIPT = """
-import importlib
 import os
-import secrets
 import shutil
 import sys
 from pathlib import Path
@@ -466,27 +465,7 @@ def verify_wheel(wheel_path: Path, python_version: str = "3.13") -> None:
                 urllib.request.HTTPCookieProcessor(jar),
             )
 
-            code, html = http_request(f"{base_url}/", opener=opener)
-            assert code == 200 and b"DownStream" in html, f"Unexpected / response ({code})"
-            html_text = html.decode("utf-8")
-            script_match = re.search(r'<script\b[^>]*\bsrc="(/assets/[^"]+\.js)"', html_text)
-            assert script_match is not None, f"Missing Vite entry script in /: {html_text[:400]!r}"
-            style_match = re.search(r'<link\b[^>]*rel="stylesheet"[^>]*\bhref="(/assets/[^"]+\.css)"', html_text)
-            assert style_match is not None, f"Missing Vite entry stylesheet in /: {html_text[:400]!r}"
-
-            code, js = http_request(f"{base_url}{script_match.group(1)}", opener=opener)
-            assert code == 200 and len(js) > 500, (
-                f"Unexpected {script_match.group(1)} response ({code}, {len(js)} bytes)"
-            )
-
-            code, css = http_request(f"{base_url}{style_match.group(1)}", opener=opener)
-            assert code == 200 and len(css) > 100, f"Unexpected {style_match.group(1)} response ({code})"
-
-            try:
-                stale_code, _ = http_request(f"{base_url}/assets/stale-nonexistent.js", opener=opener)
-            except urllib.error.HTTPError as exc:
-                stale_code = exc.code
-            assert stale_code == 404, f"Expected 404 for stale chunk, got {stale_code}"
+            verify_runtime_assets(base_url, lambda url: http_request(url, opener=opener), artifact="wheel")
 
             code, _ = http_request(
                 f"{base_url}/api/login",
