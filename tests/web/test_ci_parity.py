@@ -97,41 +97,21 @@ def test_changed_files_cover_the_whole_branch_and_both_sides_of_renames(tmp_path
     assert check_local.changed_files(["HEAD"]) == set()
 
 
-def test_ci_writes_outputs_and_runs_only_the_browser_tests_a_change_reaches(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("path", "image"),
+    [
+        ("tools/ci/check_wheel_manifest.py", "false"),
+        (".github/workflows/ci.yml", "true"),
+        (".github/actions/setup/action.yml", "true"),
+    ],
+)
+def test_github_plan_selects_affected_artifacts(tmp_path, path, image):
     output = tmp_path / "output"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github", "--base", "base"])
-    changes = {"docs/guide.md"}
-    monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: changes)
-    calls = []
-    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
-    check_local.main()
-    assert not calls
-    assert output.read_text() == "image=false\nwheel=false\n"
-
-    changes.add("tools/ci/check_wheel_manifest.py")
-    output.write_text("")
-    check_local.main()
-    assert output.read_text() == "image=false\nwheel=true\n"
-    assert not calls
-
-    for path in (".github/workflows/ci.yml", ".github/actions/setup/action.yml"):
-        changes.clear()
-        changes.add(path)
-        output.write_text("")
-        check_local.main()
-        assert output.read_text() == "image=true\nwheel=true\n"
-        assert not calls
-
-    changes.clear()
-    changes.add("frontend/src/features/detail/DetailPage.tsx")
-    output.write_text("")
-    check_local.main()
-    assert output.read_text() == "image=true\nwheel=true\n"
-    install, browser, late = calls
-    assert "playwright" in install and "chromium" in install
-    assert "no:asyncio" in browser and BETA + "test_beta_series.py" in browser
-    assert late[-3:] == ("-k", "series/900001", BETA + "test_beta_late_answers.py")
+    check_local.write_github_plan({path}, str(output))
+    plan = _parse_github_output(output.read_text())
+    assert plan["image"] == image
+    assert plan["wheel"] == "true"
+    assert plan["run_browser"] == "false"
 
 
 def test_run_uses_ci_python_when_the_host_prefers_another_minor(tmp_path, monkeypatch, capsys):
@@ -274,14 +254,12 @@ def test_browser_worker_count_ignores_missing_cgroup_files(tmp_path, monkeypatch
     assert check_local.browser_worker_count(env={}) == 1
 
 
-def test_run_browser_tests_uses_browser_worker_count(monkeypatch):
-    calls = []
-    monkeypatch.setattr(check_local, "browser_worker_count", lambda: 1)
-    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
-    check_local.run_browser_tests({BETA + "test_beta_movies.py"}, set())
-    _, browser = calls
-    idx = browser.index("-n")
-    assert browser[idx + 1] == "1"
+def test_removed_github_flag_cannot_silently_select_plan(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github"])
+    with pytest.raises(SystemExit) as error:
+        check_local.main()
+    assert error.value.code == 2
+    assert "unrecognized arguments: --github" in capsys.readouterr().err
 
 
 def test_ensure_frontend_dist_auto_build_guards(request, tmp_path, monkeypatch):

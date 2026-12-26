@@ -75,16 +75,17 @@ def test_missing_installed_hook_warns_with_safe_install_command(tmp_path, monkey
     assert not hook.exists()
 
 
-def test_github_run_skips_the_missing_hook_warning(tmp_path, monkeypatch, capsys):
+def test_github_plan_skips_the_missing_hook_warning(tmp_path, monkeypatch, capsys):
     _, hook, _ = prepare_repo(tmp_path, monkeypatch)
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github", "--base", "HEAD"])
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--base", "HEAD"])
     monkeypatch.setattr(check_local, "run", lambda *args: None)
     check_local.main()
     assert capsys.readouterr().err == ""
     assert not hook.exists()
-    assert output.read_text() == "image=false\nwheel=false\n"
+    plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert plan["image"] == plan["wheel"] == plan["run_browser"] == "false"
 
 
 def test_local_main_warns_when_hook_is_missing_and_still_lints(tmp_path, monkeypatch, capsys):
@@ -148,15 +149,16 @@ def test_list_warns_on_stderr_and_still_prints_selected_tests(tmp_path, monkeypa
     assert "differs from tools/ci/pre-push" in captured.err
 
 
-def test_github_run_skips_the_installed_hook_check(tmp_path, monkeypatch, capsys):
+def test_github_plan_skips_the_installed_hook_check(tmp_path, monkeypatch, capsys):
     prepare_repo(tmp_path, monkeypatch, drifted_copy())
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github", "--base", "HEAD"])
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--base", "HEAD"])
     monkeypatch.setattr(check_local, "run", lambda *args: None)
     check_local.main()
     assert "differs from tools/ci/pre-push" not in capsys.readouterr().err
-    assert output.read_text() == "image=false\nwheel=false\n"
+    plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert plan["image"] == plan["wheel"] == plan["run_browser"] == "false"
 
 
 def test_local_lint_still_runs_when_the_installed_hook_has_drifted(tmp_path, monkeypatch, capsys):

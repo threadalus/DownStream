@@ -1,4 +1,4 @@
-"""Lint changed files before a push, or pick and run the browser tests a PR changes. CI runs every suite on release tags."""
+"""Lint changed files before a push, or select the browser tests affected by a PR. CI runs every suite on release tags."""
 
 from __future__ import annotations
 
@@ -321,19 +321,6 @@ def browser_worker_count(mem_bytes: int | None = None, env: Mapping[str, str] | 
     return 2
 
 
-def run_browser_tests(tests: set[str], changes: set[str]) -> None:
-    if not tests:
-        return
-    pytest = ("uv", "run", "--group", "test", "pytest", "-c", "pyproject.toml", "-q")
-    browser = ("-p", "no:asyncio", "-p", "no:aiohttp", "-o", "pythonpath=. tests/web/beta")
-    run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", "chromium")
-    run(*pytest, *browser, "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests))
-    late_answers = BETA + "test_beta_late_answers.py"
-    routes = leaf_route_filters(changes)
-    if routes and late_answers not in tests:
-        run(*pytest, *browser, "-k", " or ".join(routes), late_answers)
-
-
 def installed_pre_push_path() -> Path | None:
     try:
         raw = git("rev-parse", "--git-path", "hooks/pre-push").strip()
@@ -459,11 +446,10 @@ def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--base", action="append", default=[], help="compare HEAD with this revision")
     parser.add_argument("--new-branch", action="store_true", help="include changes since the branch point")
     parser.add_argument("--list", action="store_true", help="print the browser tests a PR with these changes runs")
-    parser.add_argument("--github", action="store_true", help="write the workflow outputs and run the browser tests")
     parser.add_argument(
         "--github-plan",
         action="store_true",
@@ -475,7 +461,7 @@ def main() -> None:
         help="with --github-plan, schedule the full tests/web/beta suite across all browser shards",
     )
     args = parser.parse_args()
-    if not args.github and not args.github_plan:
+    if not args.github_plan:
         warn_if_pre_push_drifted()
     if args.github_plan and args.all_browser and not args.base and not args.new_branch:
         changes: set[str] = set()
@@ -484,18 +470,10 @@ def main() -> None:
     if args.github_plan:
         write_github_plan(changes, os.environ["GITHUB_OUTPUT"], all_browser=args.all_browser)
         return
-    tests = select_tests(changes)
     if args.list:
-        print(*sorted(tests), sep="\n")
+        print(*sorted(select_tests(changes)), sep="\n")
         return
-    if not args.github:
-        lint(changes)
-        return
-    image = is_image_affected(changes)
-    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"image={str(image).lower()}", file=output)
-        print(f"wheel={str(image or bool(changes & WHEEL_CHECKS)).lower()}", file=output)
-    run_browser_tests(tests, changes)
+    lint(changes)
 
 
 if __name__ == "__main__":
