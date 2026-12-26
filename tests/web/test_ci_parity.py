@@ -1,9 +1,11 @@
 import os
 import subprocess
 import sys
+from importlib.metadata import version as package_version
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tools.ci import check_local
 
@@ -499,3 +501,45 @@ def test_write_github_plan_blocks_newline_injection_into_github_output(tmp_path,
     assert parsed["image"] == "true"
     assert parsed["wheel"] == "true"
     assert malicious_test in parsed["browser_tests"]
+
+
+def _playwright_version_script() -> str:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    return next(step["run"] for step in workflow["jobs"]["test-playwright"]["steps"] if step.get("id") == "pw-version")
+
+
+def _run_playwright_version_step(
+    tmp_path: Path, *, path: str | None = None
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    output = tmp_path / "github_output"
+    output.touch()
+    env = {**os.environ, "GITHUB_OUTPUT": str(output), "UV_NO_SYNC": "1"}
+    if path is not None:
+        env["PATH"] = path
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", _playwright_version_script()],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return result, output.read_text()
+
+
+def test_playwright_version_step_writes_the_installed_version(tmp_path):
+    result, written = _run_playwright_version_step(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert written == f"version={package_version('playwright')}\n"
+
+
+@pytest.mark.parametrize("stub", ["exit 1", "exit 0"])
+def test_playwright_version_step_fails_before_writing_an_empty_version(tmp_path, stub):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    uv = bin_dir / "uv"
+    uv.write_text(f"#!/bin/sh\n{stub}\n")
+    uv.chmod(0o755)
+    result, written = _run_playwright_version_step(tmp_path, path=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode != 0
+    assert written == ""
