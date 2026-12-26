@@ -1,5 +1,5 @@
 import {
-  RiAppsLine, RiBarChartLine, RiCalendarCheckLine, RiCloseLine, RiCloudLine,
+  RiAppsLine, RiBarChartLine, RiCalendarCheckLine, RiCloseLine, RiCloudLine, RiTimeLine,
   RiDeviceLine, RiDownloadLine, RiHeadphoneLine, RiNotificationLine, RiPaletteLine,
   RiPlugLine, RiStackLine, RiTimerLine, RiToolsLine, RiTranslate, RiUserLine,
 } from '@remixicon/react';
@@ -37,6 +37,7 @@ const groups: readonly { label: string; items: readonly Destination[] }[] = [
   ] },
   { label: 'Downloads', items: [
     { label: 'Automation', icon: RiTimerLine, to: '/settings/automation', part: 'automation' },
+    { label: 'Scheduler', icon: RiTimeLine, to: '/settings/scheduler', part: 'scheduler' },
     { label: 'Download Profiles', icon: RiStackLine, to: '/settings/profiles', nested: ['/settings/quality'] },
     { label: 'Downloader', icon: RiDownloadLine, to: '/settings/downloader', part: 'downloads', nested: ['/settings/downloads', '/settings/options'] },
     { label: 'Statistics', icon: RiBarChartLine, to: '/downloads/stats' },

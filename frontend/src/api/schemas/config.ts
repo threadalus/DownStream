@@ -14,7 +14,8 @@ export interface ConfigSettings {
   backup_every_days?: number; backup_keep?: number;
   backup_remote?: string; backup_remote_url?: string; backup_remote_user?: string; backup_remote_bucket?: string; backup_remote_region?: string;
   quality_ladder?: string; movie_quality_ladder?: string; radarr_url?: string;
-  upgrade_check_days?: number; upgrade_recheck_days?: number; upgrade_recheck_spread?: number; upgrade_max_age_years?: number;
+  upgrade_check_days?: number; upgrade_check_time?: string;
+  upgrade_recheck_days?: number; upgrade_recheck_spread?: number; upgrade_max_age_years?: number;
   upgrade_check_new?: boolean; upgrade_other_groups?: boolean; upgrade_by_service_priority?: boolean;
   [key: string]: unknown;
 }

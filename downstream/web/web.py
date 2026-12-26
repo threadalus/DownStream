@@ -93,6 +93,7 @@ from downstream.web import (
 from downstream.web.config_store import (
     ConfigCorruptError,
     ConfigStore,
+    SettingsSnapshot,
     _freeze_value,
     entries_by_id,
     entry_id,
@@ -3131,6 +3132,12 @@ def check_settings(body: dict, previous: dict) -> dict:
     settings["upgrade_other_groups"] = body.get("upgrade_other_groups") is True
     settings["upgrade_check_new"] = body.get("upgrade_check_new") is True
     every, keep = settings["upgrade_check_days"], settings["upgrade_recheck_days"]
+    start = body.get("upgrade_check_time", previous.get("upgrade_check_time", ""))
+    if not isinstance(start, str) or (start and not (start.isascii() and CLOCK_TIME.fullmatch(start))):
+        raise web.HTTPBadRequest(text="Enter the upgrade start time as HH:MM, like 02:00, or leave it blank.")
+    if start and not isinstance(every, int):
+        raise web.HTTPBadRequest(text="For a fixed upgrade start time, set Check Every to a whole number of days.")
+    settings["upgrade_check_time"] = start
     was = lambda k: previous.get(k, sonarr_sync.SETTINGS_DEFAULTS[k])
     changed = (every, keep) != (
         was("upgrade_check_days"),
@@ -16003,15 +16010,14 @@ def scan_upgrades(only: Iterable[UpgradeTarget | int | Mapping] | None = None) -
             )
             # the series checked (those with a file the ladder could better): Episodes then goes by what was found for them
             scanned = sorted((episodes.scanned if episodes else set()) | set(before.get("scanned") or []))
-            # a full check is dated from its start: a replace that ended during it is hidden as done. One a service
-            # failed keeps the last date, so the scheduled check tries again at the next hourly look. A series checked
-            # on its own never dates it (None until a full check), else the scheduler would think the rest were checked
-            checked = full_check_date(last) if targets or incomplete else now.isoformat()
+            completed_full_check = not targets and not incomplete
+            checked = now.isoformat() if completed_full_check else full_check_date(last)
             write_atomic(
                 UPGRADES_FILE,
                 json.dumps(
                     {
                         "checked": checked,
+                        "attempted": last.get("attempted") if targets else now.isoformat(),
                         "items": found,
                         "stopped": upgrade_scan["stop"] or bool(before.get("stopped")),
                         "series_checked": alone,
@@ -16549,6 +16555,20 @@ async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, li
 async def upgrades(request):
     """Show the last completed check and the progress of any current check."""
     _reject_sonarr_selector(request.query)
+    if request.query.get("schedule") == "1":
+        last = await asyncio.to_thread(read_json_cached, UPGRADES_FILE, {})
+        settings = _coordinator(request).settings_snapshot()
+        plan = upgrade_schedule(datetime.now(timezone.utc), last, settings)
+        return web.json_response(
+            {
+                "checked": plan.checked,
+                "next": utc_iso(plan.next_check) if plan.next_check else None,
+                "due": plan.due,
+                "running": upgrade_scan["running"],
+                "stopping": upgrade_scan["running"] and upgrade_scan["stop"],
+                "timezone": str(settings.timezone),
+            }
+        )
     scan, errors = dict(upgrade_scan), upgrade_errors
     last = await asyncio.to_thread(read_json, UPGRADES_FILE, {})
     cards = await asyncio.to_thread(run_cards)
@@ -16651,20 +16671,57 @@ def download_answer_fits(hit: dict, added: str | None) -> bool:
     return then <= at <= then + timedelta(days=2)
 
 
+class UpgradeSchedule(NamedTuple):
+    checked: str | None
+    next_check: datetime | None
+    due: bool
+
+
+def upgrade_schedule(now: datetime, last: dict, settings: SettingsSnapshot) -> UpgradeSchedule:
+    checked = full_check_date(last)
+    every = float(settings.values.get("upgrade_check_days") or 0)
+    if not every:
+        return UpgradeSchedule(checked, None, False)
+    now = now.astimezone(timezone.utc)
+    previous = datetime.fromisoformat(checked) if checked else None
+    interval = timedelta(days=every)
+    start = settings.values.get("upgrade_check_time")
+    if not start:
+        due = previous.astimezone(timezone.utc) + interval if previous else now
+        return UpgradeSchedule(checked, due, due <= now)
+
+    zone = settings.timezone
+    clock = datetime.strptime(start, "%H:%M").time()
+    grace = timedelta(minutes=15)
+    day = (now - grace).astimezone(zone).date()
+    if previous:
+        checked_day = previous.astimezone(zone).date()
+        prior_slot = datetime.combine(checked_day - timedelta(days=1), clock, zone).astimezone(timezone.utc)
+        if prior_slot <= previous < prior_slot + grace:
+            checked_day -= timedelta(days=1)
+        day = max(day, checked_day + interval)
+    attempted = datetime.fromisoformat(last["attempted"]) if last.get("attempted") else None
+    while True:
+        # Pick the first occurrence of a repeated hour. A missing hour fails the round trip.
+        local = datetime.combine(day, clock, zone)
+        slot = local.astimezone(timezone.utc)
+        if slot.astimezone(zone) == local and now < slot + grace and (not attempted or attempted < slot):
+            return UpgradeSchedule(checked, slot, slot <= now)
+        day += timedelta(days=1)
+
+
 def upgrade_check_due(now: datetime) -> set[UpgradeTarget] | None:
     """Return the targets to check, an empty set for a full check, or None when nothing is due."""
-    every = float(sonarr_sync.SETTINGS.get("upgrade_check_days") or 0)
-    if every:
-        last = full_check_date(read_json(UPGRADES_FILE, {}))
-        if not last or now - datetime.fromisoformat(last) >= timedelta(days=every):
-            return set()
+    settings = sonarr_sync.current_coordinator().settings_snapshot()
+    if upgrade_schedule(now, read_json_cached(UPGRADES_FILE, {}), settings).due:
+        return set()
     return normalize_upgrade_scope(upgrade_pending) or None
 
 
-def run_scheduled_upgrades(now: datetime) -> None:
+def run_scheduled_upgrades(now: datetime | None, check_pending: bool = True) -> None:
     pending = set(upgrade_pending)
-    only = upgrade_check_due(now)
-    if only is None:
+    only = upgrade_check_due(now or datetime.now(timezone.utc))
+    if only is None or (only and not check_pending):
         return
     with upgrade_claim:
         if upgrade_scan["running"]:
@@ -16679,20 +16736,29 @@ def run_scheduled_upgrades(now: datetime) -> None:
 
 
 async def watch_upgrade_checks():
-    """Every hour: the scheduled Upgrades check when it is due, and the series set up since (by mj23au)."""
+    remaining = 300
     while True:
-        await asyncio.sleep(300)  # not at start: Sonarr and the services settle first
+        await asyncio.sleep(60)
+        remaining -= 60
+        hourly = remaining <= 0
+        if hourly:
+            remaining = 3600
         try:
             coord = sonarr_sync.current_coordinator()
+            settings = coord.settings_snapshot()
+            if not hourly and (
+                not settings.values.get("upgrade_check_time")
+                or not upgrade_schedule(datetime.now(timezone.utc), {}, settings).due
+            ):
+                continue
             if (
                 await asyncio.to_thread(read_auth)
-                and (coord.settings_snapshot().sonarr_url or movies.radarr_setup(coord)[0])
+                and (settings.sonarr_url or movies.radarr_setup(coord)[0])
                 and not upgrade_scan["running"]
             ):
-                await _run_ui_sync(run_scheduled_upgrades, datetime.now(timezone.utc))
+                await _run_ui_sync(run_scheduled_upgrades, None, hourly)
         except Exception as e:
             print(f"Scheduled upgrades check: {type(e).__name__}: {no_credentials(e)}", flush=True)
-        await asyncio.sleep(3300)
 
 
 async def missing(request):

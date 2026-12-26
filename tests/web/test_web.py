@@ -11399,6 +11399,142 @@ def test_words_alike_in_two_languages_do_not_make_a_service_speak_ours(tmp_path,
     assert len(found) == 23
 
 
+def test_upgrade_schedule_uses_local_days_and_one_short_start_window(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    monkeypatch.setattr(sync, "LOCAL", ZoneInfo("Australia/Melbourne"))
+    monkeypatch.setitem(sync.SETTINGS, "upgrade_check_days", 2)
+    monkeypatch.setitem(sync.SETTINGS, "upgrade_check_time", "02:30")
+
+    def check(now, expected, due=False, **last):
+        plan = web.upgrade_schedule(datetime.fromisoformat(now), last, sync.COORDINATOR.settings_snapshot())
+        assert plan.next_check == (datetime.fromisoformat(expected) if expected else None)
+        assert plan.due is due
+
+    # April 5 repeats 02:30. Only the first occurrence is a start, even with no prior full check.
+    first = "2026-04-04T15:30Z"
+    check("2026-04-04T15:29Z", first)
+    check(first, first, True, checked="2026-04-02T18:00Z")
+    check("2026-04-04T15:44:59Z", first, True)
+    check("2026-04-04T15:45Z", "2026-04-05T16:30Z")
+    check("2026-04-04T16:30Z", "2026-04-05T16:30Z")
+    check("2026-04-04T15:31Z", "2026-04-06T16:30Z", checked=first)
+    check("2026-04-04T15:31Z", first, True, checked=first, series_checked={"1": first})
+    # October 4 skips 02:30. Don't shift the check to 03:30.
+    check("2026-10-03T16:30Z", "2026-10-04T15:30Z")
+    monkeypatch.setitem(sync.SETTINGS, "upgrade_check_time", "23:55")
+    check("2026-10-04T13:01Z", "2026-10-04T12:55Z", True)
+    check("2026-10-06T12:55Z", "2026-10-06T12:55Z", True, checked="2026-10-04T13:01Z")
+    check("2026-10-06T12:55Z", "2026-10-07T12:55Z", checked="2026-10-04T13:10Z")
+    monkeypatch.setitem(sync.SETTINGS, "upgrade_check_time", "")
+    check("2026-04-04T15:31Z", "2026-04-04T18:00Z", checked="2026-04-02T18:00Z")
+    monkeypatch.setitem(sync.SETTINGS, "upgrade_check_days", 0)
+    check(first, None)
+
+
+def test_upgrade_time_validation(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    assert web.check_settings({}, {})["upgrade_check_time"] == ""
+    assert web.check_settings({}, {"upgrade_check_time": "00:00"})["upgrade_check_time"] == "00:00"
+    for bad in ("2:00", "24:00", "01:60", " 02:00", "02:00:00", 0, None):
+        with pytest.raises(web.web.HTTPBadRequest) as error:
+            web.check_settings({"upgrade_check_time": bad}, {})
+        assert "HH:MM" in error.value.text
+    assert web.check_settings({"upgrade_check_days": 1.5}, {})["upgrade_check_days"] == 1.5
+    with pytest.raises(web.web.HTTPBadRequest) as error:
+        web.check_settings({"upgrade_check_days": 1.5, "upgrade_check_time": "23:59"}, {})
+    assert "whole number of days" in error.value.text
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_timed_upgrade_waits_for_a_free_worker_and_does_not_retry_an_incomplete_scan(tmp_path, monkeypatch, stop):
+    from datetime import datetime, timedelta
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    now = datetime(2026, 3, 8, 2, 30, tzinfo=web.sonarr_sync.LOCAL)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(web, "datetime", Clock)
+    monkeypatch.setitem(web.sonarr_sync.SETTINGS, "upgrade_check_time", now.strftime("%H:%M"))
+    monkeypatch.setitem(web.sonarr_sync.SETTINGS, "upgrade_check_days", 7)
+
+    def scan(only, *_):
+        if only:
+            return web._EpisodeUpgrades(only, [], set(), {}, False)
+        if stop:
+            web.upgrade_scan["stop"] = True
+            return web._EpisodeUpgrades(set(), [], set(), {}, False)
+        return None
+
+    monkeypatch.setattr(web, "_scan_episode_upgrades", scan)
+    monkeypatch.setattr(web, "_scan_movie_upgrades", lambda *args, **kwargs: ([], set(), set()))
+    previous = (now - timedelta(days=1)).isoformat()
+    web.write_atomic(web.UPGRADES_FILE, json.dumps({"attempted": previous}))
+    assert web.scan_upgrades({42})
+    assert web.read_json(web.UPGRADES_FILE, {})["attempted"] == previous
+    assert web.upgrade_check_due(now) == set()
+    web.upgrade_scan["running"] = True
+    web.run_scheduled_upgrades(now)
+    web.upgrade_scan["running"] = False
+    assert web.upgrade_check_due(now) == set()
+    web.run_scheduled_upgrades(now)
+    assert web.upgrade_check_due(now + timedelta(minutes=1)) is None
+    assert web.upgrade_check_due(now + timedelta(days=1)) == set()
+    summary = json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={"schedule": "1"}))).text)
+    assert summary["next"] == web.utc_iso(now + timedelta(days=1))
+    assert summary["checked"] is None and not summary["due"] and not summary["running"]
+    assert "items" not in summary
+
+
+@pytest.mark.parametrize("start, full_due", [("02:00", True), ("02:00", False), ("", False)])
+def test_upgrade_worker_runs_timed_checks_between_hourly_pending_rounds(tmp_path, monkeypatch, start, full_due):
+    from datetime import datetime, timedelta, timezone
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    monkeypatch.setattr(sync, "LOCAL", timezone.utc)
+    monkeypatch.setattr(sync, "SONARR", "http://sonarr.invalid")
+    monkeypatch.setattr(web, "read_auth", lambda: {"user": "set"})
+    now = datetime(2026, 2, 1, 1, 50, tzinfo=timezone.utc)
+    scans = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    async def sleep(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+        if (now.hour, now.minute) == (1, 56):
+            sync.SETTINGS["upgrade_check_time"] = start
+            web.upgrade_pending.add(42)
+        if (now.hour, now.minute) == (2, 1) and not full_due:
+            assert not scans and web.upgrade_pending == {42}
+        if (now.hour, now.minute) >= (2, 56):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(web, "datetime", Clock)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(web, "scan_upgrades", lambda only: scans.append((now.isoformat(), only)))
+    checked = "2026-01-25T02:00:00Z" if full_due else "2026-01-31T02:00:00Z"
+    web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": checked}))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(web.watch_upgrade_checks())
+    if full_due:
+        assert scans == [("2026-02-01T02:00:00+00:00", None)]
+    else:
+        assert scans == [("2026-02-01T02:55:00+00:00", {web.UpgradeTarget("series", 42)})]
+    assert not web.upgrade_pending
+
+
 def test_upgrades_are_checked_by_themselves_their_answers_spread_and_a_new_series_checked_once(tmp_path, monkeypatch):
     # by mj23au: a full check every upgrade_check_days, answers kept up to upgrade_recheck_spread % less, so they come due
     # over several checks; a series set up with files on disk checked once at its Save (upgrade_check_new)

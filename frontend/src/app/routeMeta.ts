@@ -21,7 +21,7 @@ const ROUTE_RULES: ReadonlyArray<readonly [RegExp, RouteMeta]> = [
   [/^\/services$/, { label: 'Services', screen: 'services' }],
   [/^\/services\/devices$/, { label: 'Devices', screen: 'devices' }],
   [
-    /^\/settings(?:\/(?:connections|downloads|automation|availability|maintenance|account|display))?$/,
+    /^\/settings(?:\/(?:connections|downloads|automation|scheduler|availability|maintenance|account|display))?$/,
     { label: 'Display', screen: 'settings' },
   ],
   [/^\/settings\/quality(?:\/(?:new|\d+))?$/, { label: 'Quality', screen: 'quality' }],
@@ -46,6 +46,7 @@ const SETTINGS_PART_LABELS: Readonly<Record<string, string>> = {
   '/settings/connections': 'Connections',
   '/settings/downloads': 'Downloads',
   '/settings/automation': 'Automation',
+  '/settings/scheduler': 'Scheduler',
   '/settings/availability': 'Availability',
   '/settings/maintenance': 'Maintenance',
   '/settings/account': 'Account',
