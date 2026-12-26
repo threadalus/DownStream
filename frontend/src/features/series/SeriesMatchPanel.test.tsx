@@ -1012,7 +1012,7 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     if (dialog && typeof dialog.close !== 'function') dialog.close = vi.fn();
     const detailKey = seriesQueryKeys.upgrades(900001, false);
     let finishDetail!: () => void;
-    const detail = runtime.queryClient.prefetchQuery({
+    const detail = runtime.queryClient.query({
       queryKey: detailKey,
       queryFn: () => new Promise((resolve) => { finishDetail = () => { resolve({ items: [] }); }; }),
     });
