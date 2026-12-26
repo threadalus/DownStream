@@ -13063,11 +13063,16 @@ async def push_unsubscribe(request):
 
 # ---- The bell: every notification, the actions waiting for the person first ----
 
+INBOX_READ_ERROR = "DownStream couldn’t read the inbox. Try again."
+
 
 async def inbox(request):
     coord = _coordinator(request)
     with sonarr_sync.on_coordinator(coord):
-        box = await asyncio.to_thread(sonarr_sync.read_inbox)
+        try:
+            box = await asyncio.to_thread(sonarr_sync.read_inbox, strict=True)
+        except OSError:
+            raise web.HTTPServiceUnavailable(text=INBOX_READ_ERROR) from None
         due = next_sync(datetime.now(timezone.utc))
     read_at = box.get("read_at") or ""
     return web.json_response(
@@ -17105,24 +17110,23 @@ def _inbox_activity(*, include_unread: bool) -> dict:
         return {"inbox_error": "DownStream couldn’t read the inbox. Refresh the page to try again."}
 
 
-def _coordinator_running_count(coord: JobCoordinator) -> int:
-    return len(coord.active_runs) if coord.active_runs else coord.running_download_count()
+def _download_counts(coord: JobCoordinator) -> dict[str, int]:
+    running = len(coord.active_runs) if coord.active_runs else coord.running_download_count()
+    waiting = list(coord.waiting.values())
+    paused = sum(1 for card in waiting if card.get("paused"))
+    return {"running": running, "queued": len(waiting), **({"paused": paused} if paused else {})}
 
 
 async def counts(request):
     """What the page's navigation counts, asked on every view and as downloads go on. Unlike /api/busy it asks Downloader
     nothing and reads no sign-in's result: that is given once, to the screen that follows the sign-in."""
     coord = _coordinator(request)
-    waiting_map = coord.waiting
-    running_count = _coordinator_running_count(coord)
-
     with sonarr_sync.on_coordinator(coord):
         inbox = await asyncio.to_thread(_inbox_activity, include_unread=True)
         approvals = sonarr_sync.EpisodeRun.approvals()
     return web.json_response(
         {
-            "running": running_count,
-            "queued": len(waiting_map),
+            **_download_counts(coord),
             "approvals": approvals,
             **inbox,
         }
@@ -17132,8 +17136,6 @@ async def counts(request):
 async def busy(request):
     """How many downloads run and wait now: the menu's Activity says so, whatever page is open."""
     coord = _coordinator(request)
-    waiting_map = coord.waiting
-    running_count = _coordinator_running_count(coord)
 
     async def _relay_logins():
         try:
@@ -17173,8 +17175,7 @@ async def busy(request):
     ]
     return web.json_response(
         {
-            "running": running_count,
-            "queued": len(waiting_map),
+            **_download_counts(coord),
             "approvals": approvals,
             "authentication": authentication,
             "authentication_setups": setups,
@@ -17988,16 +17989,11 @@ def v1_download(card: dict) -> dict:
 
 async def v1_status(request):
     coord = _coordinator(request)
-
-    def _unread() -> int:
-        if sonarr_sync.read_inbox is sonarr_sync._READ_INBOX_IMPL:
-            return sonarr_sync.inbox_unread_count()
-        box = sonarr_sync.read_inbox()
-        read_at = box.get("read_at") or ""
-        return sum(1 for i in box["items"] if i["at"] > read_at)
-
-    with sonarr_sync.on_coordinator(coord):
-        unread = await asyncio.to_thread(_unread)
+    try:
+        unread = await asyncio.to_thread(sonarr_sync.inbox_unread_count, coord)
+        inbox_status: dict[str, int | str] = {"unread": unread}
+    except OSError:
+        inbox_status = {"unread": 0, "inbox_error": INBOX_READ_ERROR}
     last_ran = coord.last_sync
     waiting_map = coord.waiting
     return web.json_response(
@@ -18015,7 +18011,7 @@ async def v1_status(request):
                 "running": len(coord.active_runs),
                 "queued": len(waiting_map),
             },
-            "unread": unread,
+            **inbox_status,
         }
     )
 

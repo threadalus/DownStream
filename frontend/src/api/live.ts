@@ -206,7 +206,11 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     const next: CountsPayload = counts && request < queueRequest
       ? { ...counts }
       : { ...counts, running, queued, approvals };
-    queueRequest = Math.max(queueRequest, request);
+    if (request >= queueRequest) {
+      queueRequest = request;
+      if (answer.paused !== undefined) next.paused = answer.paused;
+      else delete next.paused;
+    }
     if (freshInbox) {
       inboxRequest = request;
       if (!inbox_error && audio_questions !== undefined) next.audio_questions = audio_questions;
@@ -307,6 +311,8 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     }
     answer.running = latest.running;
     answer.queued = latest.queued;
+    if (latest.paused !== undefined) answer.paused = latest.paused;
+    else delete answer.paused;
     if (latest.audio_questions !== undefined) answer.audio_questions = latest.audio_questions;
     else delete answer.audio_questions;
     if (latest.inbox_error) answer.inbox_error = latest.inbox_error;
