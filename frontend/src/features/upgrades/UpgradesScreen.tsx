@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { queryKeys } from '../../query/index';
-import { invalidateUpgrades, useDownloadMutation, useProfilePreviewMutation } from '../downloads/queries';
+import { invalidateUpgrades, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';

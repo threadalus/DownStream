@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { parseRunsListPayload } from '../../api/index';
 import { queryKeys } from '../../query/index';
-import { invalidateMissing, useDownloadMutation, useProfilePreviewMutation } from '../downloads/queries';
+import { invalidateMissing, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
