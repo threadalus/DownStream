@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import base64
 import gc
 import json
 import threading
 import time
 import weakref
 from collections.abc import Callable
-from http.cookiejar import Cookie, CookieJar
+from functools import partial
+from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
 
 import pytest
 import requests
 from service_helpers import StubHTTPAdapter, make_response
+from stan_helpers import encoded_session, stan_cookies
 from downstream.services._common.provider_http import ProviderTransportError, ProviderUnavailableError
 from downstream.services._common.session_files import SessionStore
 from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
@@ -69,41 +70,7 @@ class FakeTransport:
         self.closed = True
 
 
-def _jwt(expiry: int) -> str:
-    def encode(value: dict[str, object]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(value).encode("utf-8")).decode("ascii").rstrip("=")
-
-    return f"{encode({'alg': 'none'})}.{encode({'exp': expiry})}.signature"
-
-
-def _cookie_jar(token: str, *, device_id: str = "web-device", profile_id: str = "web-profile") -> CookieJar:
-    jar = CookieJar()
-    for name, value in (
-        ("streamco_token", token),
-        ("streamco_device_id", device_id),
-        ("streamco_profileid", profile_id),
-    ):
-        jar.set_cookie(
-            Cookie(
-                version=0,
-                name=name,
-                value=value,
-                port=None,
-                port_specified=False,
-                domain=".stan.com.au",
-                domain_specified=True,
-                domain_initial_dot=True,
-                path="/",
-                path_specified=True,
-                secure=True,
-                expires=None,
-                discard=False,
-                comment=None,
-                comment_url=None,
-                rest={},
-            )
-        )
-    return jar
+web_cookies = partial(stan_cookies, device_id="web-device", profile_id="web-profile")
 
 
 def _write_paired_file(path: Path, state: dict[str, object]) -> None:
@@ -391,7 +358,7 @@ class TestStanSessionDirect:
 
     def test_authenticate_adopts_fresh_paired_session_without_re_pairing(self, tmp_path: Path) -> None:
         session_file = tmp_path / "stan-session.json"
-        token = _jwt(int(time.time()) + 3600)
+        token = encoded_session(int(time.time()) + 3600)
         _write_paired_file(
             session_file,
             {
@@ -417,8 +384,8 @@ class TestStanSessionDirect:
         assert AuthenticationState.AUTHENTICATED in states
 
     def test_switching_paired_identity_invokes_on_identity_change_before_install(self, tmp_path: Path) -> None:
-        token_a = _jwt(int(time.time()) + 3600)
-        token_b = _jwt(int(time.time()) + 7200)
+        token_a = encoded_session(int(time.time()) + 3600)
+        token_b = encoded_session(int(time.time()) + 7200)
         initial = SessionSnapshot(
             paired=True,
             session_value=token_a,
@@ -479,7 +446,7 @@ class TestStanSessionDirect:
                 gc.enable()
 
     def test_prepare_stream_allocation_retries_when_identity_changes_mid_mint(self, tmp_path: Path) -> None:
-        fresh_token = _jwt(int(time.time()) + 3600)
+        fresh_token = encoded_session(int(time.time()) + 3600)
         initial = SessionSnapshot(
             paired=True,
             session_value="old-token",
@@ -520,7 +487,7 @@ class TestStanSessionDirect:
     def test_playback_profile_discards_stale_lookup_when_cookie_profile_changes_with_same_token(
         self, tmp_path: Path
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
+        cookie_token = encoded_session(int(time.time()) + 3600)
         initial = SessionSnapshot(
             paired=False,
             session_value=cookie_token,
@@ -550,7 +517,7 @@ class TestStanSessionDirect:
             auth.playback_session = lambda **_kw: (_ for _ in ()).throw(ValueError("deferred"))  # type: ignore[method-assign]
             try:
                 auth.authenticate_cookies(
-                    _cookie_jar(cookie_token, device_id="web-device", profile_id="profile-new"),
+                    web_cookies(cookie_token, profile_id="profile-new"),
                     cookie_token,
                 )
             finally:
@@ -567,8 +534,8 @@ class TestStanSessionDirect:
     def test_playback_session_discards_stale_exchange_when_cookie_profile_changes_with_same_token(
         self, tmp_path: Path
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
-        old_profile_token = _jwt(int(time.time()) + 7200)
+        cookie_token = encoded_session(int(time.time()) + 3600)
+        old_profile_token = encoded_session(int(time.time()) + 7200)
         initial = SessionSnapshot(
             paired=False,
             session_value=cookie_token,
@@ -589,7 +556,7 @@ class TestStanSessionDirect:
             auth.playback_session = lambda **_kw: (_ for _ in ()).throw(ValueError("deferred"))  # type: ignore[method-assign]
             try:
                 auth.authenticate_cookies(
-                    _cookie_jar(cookie_token, device_id="web-device", profile_id="profile-new"),
+                    web_cookies(cookie_token, profile_id="profile-new"),
                     cookie_token,
                 )
             finally:
@@ -604,8 +571,8 @@ class TestStanSessionDirect:
         assert auth.snapshot.playback_token == ""
 
     def test_fallback_to_cookies_switches_from_paired_to_cookie_identity(self, tmp_path: Path) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
-        exchanged_token = _jwt(int(time.time()) + 7200)
+        cookie_token = encoded_session(int(time.time()) + 3600)
+        exchanged_token = encoded_session(int(time.time()) + 7200)
         transport = FakeTransport(
             [
                 FakeResponse([{"id": "web-profile", "userId": "web-user", "isPrimary": True}]),
@@ -624,12 +591,13 @@ class TestStanSessionDirect:
             paired_device_id="tv-device",
         )
         auth, events = _make_stan_session(tmp_path, transport, initial_state=initial, has_active_leases=True)
-        auth.set_fallback_cookies(_cookie_jar(cookie_token))
+        auth.set_fallback_cookies(web_cookies(cookie_token))
 
         assert auth.fallback_to_cookies("dead-paired-token") is True
         assert auth.snapshot.paired is False
         assert auth.snapshot.playback_token == exchanged_token
         assert auth.snapshot.client_id == "web-device"
+        assert auth.snapshot.cookie_profile_id == "web-profile"
         assert events["identity_changes"] == 1
         assert auth.fallback_cookies is None
 
@@ -804,7 +772,7 @@ class TestStanSessionDirect:
         tmp_path: Path,
         outcome: object,
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
+        cookie_token = encoded_session(int(time.time()) + 3600)
         adapter = StubHTTPAdapter()
         adapter.add(
             "GET",
@@ -813,7 +781,7 @@ class TestStanSessionDirect:
         )
         auth, _ = _make_stan_session(tmp_path, adapter.session())
 
-        auth.authenticate_cookies(_cookie_jar(cookie_token), cookie_token)
+        auth.authenticate_cookies(web_cookies(cookie_token), cookie_token)
 
         assert auth.snapshot.cookie_token == cookie_token
         assert auth.snapshot.playback_token == ""
@@ -833,7 +801,7 @@ class TestStanSessionDirect:
         status_code: int,
         body: bytes,
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
+        cookie_token = encoded_session(int(time.time()) + 3600)
         with pytest.raises(SessionDeniedError) as raised:
             self._run_sign_in_request(
                 tmp_path,
@@ -847,7 +815,7 @@ class TestStanSessionDirect:
         assert classified.http_status == 401
 
     def test_fallback_to_cookies_rejects_refused_cookie_and_preserves_paired_state(self, tmp_path: Path) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
+        cookie_token = encoded_session(int(time.time()) + 3600)
         transport = FakeTransport(
             [
                 FakeResponse([{"id": "web-profile", "userId": "web-user", "isPrimary": True}]),
@@ -868,7 +836,7 @@ class TestStanSessionDirect:
         observations: list[object] = []
         auth, _ = _make_stan_session(tmp_path, transport, initial_state=initial)
         auth._observe = observations.append
-        auth.set_fallback_cookies(_cookie_jar(cookie_token))
+        auth.set_fallback_cookies(web_cookies(cookie_token))
 
         assert auth.fallback_to_cookies("dead-paired-token") is False
         assert auth.snapshot.paired is True
@@ -882,8 +850,8 @@ class TestStanSessionDirect:
     def test_authenticate_pairs_when_stored_pairing_and_cookie_exchange_are_both_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
-        paired_token = _jwt(int(time.time()) + 7200)
+        cookie_token = encoded_session(int(time.time()) + 3600)
+        paired_token = encoded_session(int(time.time()) + 7200)
         session_file = tmp_path / "stan-session.json"
         session_file.write_text(
             json.dumps(
@@ -907,7 +875,7 @@ class TestStanSessionDirect:
         paired_calls: list[bool] = []
         monkeypatch.setattr(auth, "pair_interactively", lambda: paired_calls.append(True))
 
-        auth.authenticate(_cookie_jar(cookie_token), None)
+        auth.authenticate(web_cookies(cookie_token), None)
 
         assert paired_calls == [True]
         assert list(transport.cookies) == []
@@ -930,8 +898,8 @@ class TestStanSessionDirect:
         status_code: int,
         body: dict[str, object],
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
-        paired_token = _jwt(int(time.time()) + 7200)
+        cookie_token = encoded_session(int(time.time()) + 3600)
+        paired_token = encoded_session(int(time.time()) + 7200)
         session_file = tmp_path / "stan-session.json"
         session_file.write_text(
             json.dumps(
@@ -955,7 +923,7 @@ class TestStanSessionDirect:
         paired_calls: list[bool] = []
         monkeypatch.setattr(auth, "pair_interactively", lambda: paired_calls.append(True))
 
-        auth.authenticate(_cookie_jar(cookie_token), None)
+        auth.authenticate(web_cookies(cookie_token), None)
 
         assert paired_calls == []
         assert auth.snapshot.paired is False
@@ -965,8 +933,8 @@ class TestStanSessionDirect:
     def test_mid_run_refused_cookie_fallback_proceeds_to_paired_session_repair(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
-        paired_token = _jwt(int(time.time()) + 7200)
+        cookie_token = encoded_session(int(time.time()) + 3600)
+        paired_token = encoded_session(int(time.time()) + 7200)
         session_file = tmp_path / "stan-session.json"
         stored_state = {
             "jwToken": paired_token,
@@ -996,7 +964,7 @@ class TestStanSessionDirect:
         )
         auth, _ = _make_stan_session(tmp_path, transport, session_file=session_file, initial_state=initial)
         auth._persisted_state = dict(stored_state)
-        auth.set_fallback_cookies(_cookie_jar(cookie_token))
+        auth.set_fallback_cookies(web_cookies(cookie_token))
         repaired_calls: list[bool] = []
         monkeypatch.setattr(auth, "pair_interactively", lambda: repaired_calls.append(True))
 
@@ -1008,8 +976,8 @@ class TestStanSessionDirect:
     def test_refused_cookie_fallback_does_not_clobber_newer_concurrent_session(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        cookie_token = _jwt(int(time.time()) + 3600)
-        newer_paired_token = _jwt(int(time.time()) + 10800)
+        cookie_token = encoded_session(int(time.time()) + 3600)
+        newer_paired_token = encoded_session(int(time.time()) + 10800)
         transport = FakeTransport([])
         initial = SessionSnapshot(
             paired=True,
@@ -1023,7 +991,7 @@ class TestStanSessionDirect:
             paired_device_id="tv-device",
         )
         auth, _ = _make_stan_session(tmp_path, transport, initial_state=initial)
-        auth.set_fallback_cookies(_cookie_jar(cookie_token))
+        auth.set_fallback_cookies(web_cookies(cookie_token))
 
         def concurrent_switch_then_deny() -> str:
             # Simulate a newer session being installed while cookie exchange was in flight.
