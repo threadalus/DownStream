@@ -18,6 +18,7 @@ import {
   say,
   type ChosenFile,
 } from '../../ui/index';
+import { setupApi, type FoundDefaults, type RestoredSummary, type SavedBackup, type SetupConnections } from './setupApi';
 
 export interface SetupWizardScreenProps {
   setup?: SessionSetupInfo | null;
@@ -62,51 +63,12 @@ const FALLBACK_TIMEZONES = [
   'UTC',
 ] as const;
 
-interface SetupValues {
-  setup_code: string;
+interface SetupValues extends SetupConnections {
   password: string;
   confirm: string;
-  sonarr_url: string;
-  sonarr_api_key: string;
-  sonarr_downloads: string;
-  downloader_mode: string;
-  downloader_url: string;
-  downloader_api_key: string;
-  downloader_command: string;
   timezone: string;
   backup: string;
   passphrase: string | undefined;
-}
-
-interface FoundDefaults {
-  sonarr_url?: string;
-  sonarr_downloads?: string;
-  downloader_url?: string;
-  downloader_command?: string;
-  sonarr_api_key_set?: boolean;
-  downloader_api_key_set?: boolean;
-}
-
-interface SavedBackup {
-  name: string;
-  at: string;
-}
-
-interface ConnectionOutcome {
-  ok: boolean;
-  error?: string;
-}
-
-interface RestoredSummary {
-  series: number;
-  sonarr: ConnectionOutcome;
-  downloader: ConnectionOutcome;
-  timezone?: string;
-}
-
-interface TestAnswer {
-  version?: string | null;
-  services?: number;
 }
 
 const ADDRESS = /^https?:\/\/[^\s/]+(\/\S*)?$/i;
@@ -373,15 +335,6 @@ export function SetupWizardScreen({ setup, onComplete }: SetupWizardScreenProps)
     }
   };
 
-  const pickPayload = (names: readonly (keyof SetupValues)[]): Record<string, string> => {
-    const current = valuesRef.current;
-    const result: Record<string, string> = {};
-    for (const name of names) {
-      result[name] = current[name] ?? '';
-    }
-    return result;
-  };
-
   const keyFieldFor = (targetStep: 'sonarr' | 'downloader'): string =>
     targetStep === 'sonarr'
       ? 'sonarr_api_key'
@@ -405,20 +358,9 @@ export function SetupWizardScreen({ setup, onComplete }: SetupWizardScreenProps)
     setTestingStep(targetStep);
     setErrors({});
     const asked = changesRef.current;
-    const body = {
-      setup_code: current.setup_code,
-      ...pickPayload(
-        targetStep === 'sonarr'
-          ? ['sonarr_url', 'sonarr_api_key', 'sonarr_downloads']
-          : ['downloader_mode', 'downloader_url', 'downloader_api_key', 'downloader_command'],
-      ),
-    };
 
     try {
-      const answer = await runtime.http.request<TestAnswer>(`/api/${targetStep}/test`, {
-        method: 'POST',
-        body,
-      });
+      const answer = await setupApi.test(runtime.http, targetStep, current);
       if (asked !== changesRef.current) {
         setTestingStep((prev) => (prev === targetStep ? null : prev));
         return false;
@@ -450,11 +392,7 @@ export function SetupWizardScreen({ setup, onComplete }: SetupWizardScreenProps)
       const asked = changesRef.current;
       setBusyButton('submit');
       setBusyLabel('Checking');
-      void runtime.http
-        .request<FoundDefaults>('/api/setup/found', {
-          method: 'POST',
-          body: { setup_code: current.setup_code },
-        })
+      void setupApi.found(runtime.http, current.setup_code)
         .then(
           (answer) => {
             setBusyButton(null);
@@ -544,23 +482,7 @@ export function SetupWizardScreen({ setup, onComplete }: SetupWizardScreenProps)
       const derivedCountry = start.zone_countries?.[chosenTimezone] || start.country;
       setBusyButton('submit');
       setBusyLabel('Finishing setup');
-      void runtime.http
-        .request('/api/setup', {
-          method: 'POST',
-          body: {
-            setup_code: current.setup_code,
-            password: current.password,
-            ...pickPayload(['sonarr_url', 'sonarr_api_key', 'sonarr_downloads']),
-            ...pickPayload([
-              'downloader_mode',
-              'downloader_url',
-              'downloader_api_key',
-              'downloader_command',
-            ]),
-            timezone: chosenTimezone,
-            country: derivedCountry,
-          },
-        })
+      void setupApi.finish(runtime.http, current, { timezone: chosenTimezone, country: derivedCountry })
         .then(
           () => {
             setBusyButton(null);
@@ -592,16 +514,12 @@ export function SetupWizardScreen({ setup, onComplete }: SetupWizardScreenProps)
       const asked = changesRef.current;
       setBusyButton('submit');
       setBusyLabel('Restoring');
-      void runtime.http
-        .request<RestoredSummary>('/api/setup/restore', {
-          method: 'POST',
-          body: {
-            setup_code: current.setup_code,
-            password: current.password,
-            passphrase: current.passphrase ?? '',
-            ...from,
-          },
-        })
+      void setupApi.restore(runtime.http, {
+        setup_code: current.setup_code,
+        password: current.password,
+        passphrase: current.passphrase ?? '',
+        ...from,
+      })
         .then(
           (answer) => {
             setBusyButton(null);
@@ -638,11 +556,7 @@ export function SetupWizardScreen({ setup, onComplete }: SetupWizardScreenProps)
     const asked = changesRef.current;
     setBusyButton('backups');
     setBusyLabel('Checking');
-    void runtime.http
-      .request<{ saved: SavedBackup[] }>('/api/setup/backups', {
-        method: 'POST',
-        body: { setup_code: valuesRef.current.setup_code },
-      })
+    void setupApi.backups(runtime.http, valuesRef.current.setup_code)
       .then(
         (answer) => {
           setBusyButton(null);

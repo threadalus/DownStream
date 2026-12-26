@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
+import { useSensitiveMutation } from '../../query/index';
 import { Field, Icon, PasswordSheet, Sheet, say, when } from '../../ui/index';
 import type { DownloaderSettingsPayload } from './DownloaderScreen';
 
@@ -357,33 +358,46 @@ export function AdvancedSettings({ onClose, onSaved }: AdvancedSettingsProps) {
   const [prompt, setPrompt] = useState<Prompt | null>({ action: 'open' });
   const [error, setError] = useState('');
 
-  const confirm = async (password: string) => {
-    try {
-      if (prompt?.action === 'save' && snapshot) {
-        const result = await runtime.http.request<DownloaderSettingsPayload>(
-          '/api/downloader/config-file/apply',
-          {
-            method: 'POST',
-            body: { password, base: snapshot.base, fields: snapshot.fields, id: version, removed: removedItems.current },
-          },
-        );
-        if (!section.current) return;
-        onSaved(result);
-        say('Downloader settings saved');
-      } else {
-        const id = prompt?.action === 'version' ? prompt.id : undefined;
-        const next = await runtime.http.request<Snapshot>('/api/downloader/config-file/fields', {
+  // Only the prompt goes in mutation state, even while the request is pending.
+  const submittedPassword = useRef('');
+  const configFile = useSensitiveMutation(async (request: Prompt) => {
+    const password = submittedPassword.current;
+    submittedPassword.current = '';
+    if (request.action === 'save') {
+      if (!snapshot) return;
+      const result = await runtime.http.request<DownloaderSettingsPayload>(
+        '/api/downloader/config-file/apply',
+        {
           method: 'POST',
-          body: { password, id },
-        });
-        removedItems.current = [];
-        setSnapshot(id && snapshot ? { ...next, base: snapshot.base } : next);
-        setVersion(id);
-        setError('');
-      }
+          body: { password, base: snapshot.base, fields: snapshot.fields, id: version, removed: removedItems.current },
+        },
+      );
+      if (!section.current) return;
+      onSaved(result);
+      say('Downloader settings saved');
+    } else {
+      const id = request.action === 'version' ? request.id : undefined;
+      const next = await runtime.http.request<Snapshot>('/api/downloader/config-file/fields', {
+        method: 'POST',
+        body: { password, id },
+      });
+      removedItems.current = [];
+      setSnapshot(id && snapshot ? { ...next, base: snapshot.base } : next);
+      setVersion(id);
+      setError('');
+    }
+  }, { networkMode: 'always' });
+
+  const confirm = async (password: string) => {
+    if (!prompt) return;
+    submittedPassword.current = password;
+    try {
+      await configFile.mutateAsync(prompt);
     } catch (caught) {
       if (caught instanceof HttpError && caught.status === 403) throw caught;
       setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      submittedPassword.current = '';
     }
     opened.current = true;
   };
