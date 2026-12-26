@@ -86,14 +86,17 @@ export interface ServiceChecksPayload {
 export const queryKeys = {
   session: ['session'] as const,
   state: ['state'] as const,
+  upgrades: ['upgrades', 'list'] as const,
   missing: ['missing'] as const,
   calendar: ['calendar'] as const,
   counts: ['counts'] as const,
+  stats: ['stats'] as const,
   busy: ['busy'] as const,
   runs: {
     all: ['runs'] as const,
     list: ['runs', 'list'] as const,
     live: ['runs', 'live'] as const,
+    batch: (batches: readonly string[]) => ['runs', 'batch', batches] as const,
   },
   leftovers: ['leftovers'] as const,
   movies: ['movies'] as const,

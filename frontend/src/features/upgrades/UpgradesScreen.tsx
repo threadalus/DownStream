@@ -1,3 +1,6 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { queryKeys } from '../../query/index';
+import { invalidateUpgrades, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -123,8 +126,36 @@ export function UpgradesScreen() {
   const { state: appState, svc } = useAppState();
   const { runs: liveCards, queue } = useLiveRuns();
 
-  const [data, setData] = useState<UpgradesPayload | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const incompleteReads = useRef(0);
+  const { data, error, refetch } = useQuery<UpgradesPayload>({
+    queryKey: queryKeys.upgrades,
+    queryFn: async ({ signal }) => {
+      const answer = await runtime.http.request<UpgradesPayload>('/api/upgrades', { signal });
+      signal.throwIfAborted();
+      // Count completed reads, even when structural sharing preserves the previous object.
+      incompleteReads.current = !answer.scan.running && answer.notCheckedIncomplete ? incompleteReads.current + 1 : 0;
+      return answer;
+    },
+    refetchInterval: ({ state }) => {
+      if (state.fetchStatus !== 'idle' || state.error) return false;
+      if (state.data?.scan.running) return 1500;
+      if (!state.data?.notCheckedIncomplete) return false;
+      return incompleteReads.current <= 3 ? 400 : incompleteReads.current <= 6 ? 1500 : 30_000;
+    },
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const scan = useMutation({
+    mutationFn: (kind: 'check' | 'stop') => runtime.http.request(`/api/upgrades/${kind}`, { method: 'POST', body: {} }),
+    onSuccess: () => { invalidateUpgrades(runtime); },
+  });
+  const verify = useMutation({
+    mutationFn: () => runtime.http.request<UpgradesPayload>('/api/upgrades'),
+  });
+  const { mutateAsync: preview } = useProfilePreviewMutation(runtime);
+  const { mutateAsync: download } = useDownloadMutation(runtime);
+  const loadError = !data && error?.message;
   const [err, setErr] = useState('');
   const [refused, setRefused] = useState('');
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -136,17 +167,44 @@ export function UpgradesScreen() {
 
   const mountedRef = useRef(true);
   const isMounted = useCallback(() => mountedRef.current, []);
-  const askedRef = useRef(0);
   const timerRef = useRef<number | null>(null);
-  const notCheckedRetriesRef = useRef(0);
-  const dataRef = useRef<UpgradesPayload | null>(null);
+  const dataRef = useRef<UpgradesPayload | undefined>(undefined);
   const sentRef = useRef<Set<string>>(new Set());
   const runningRef = useRef(new Set<number>());
   const prevLiveIdsRef = useRef<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
+    const wasRunning = dataRef.current?.scan.running;
     dataRef.current = data;
+    if (!data) return;
+    const runningIds = new Set(data.items.filter((i) => i.running).map(itemKey));
+    const itemIds = new Set(data.items.map(itemKey));
+    const nextSent = new Set([...sentRef.current].filter((id) => itemIds.has(id) && !runningIds.has(id)));
+    sentRef.current = nextSent;
+    setSent(nextSent);
+
+    setPicked((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (itemIds.has(id) && !runningIds.has(id) && !nextSent.has(id)) {
+          next.add(id);
+        }
+      }
+      return next;
+    });
+
+    if (!data.scan.running && wasRunning) {
+      say(
+        data.stopped
+          ? 'Check stopped'
+          : data.items.length > 0
+            ? `${plural(data.items.length, 'upgrade')} found`
+            : data.errors
+              ? 'Check incomplete'
+              : 'No upgrades found',
+      );
+    }
   }, [data]);
 
   useEffect(() => {
@@ -164,115 +222,13 @@ export function UpgradesScreen() {
     };
   }, []);
 
-  const loadRef = useRef<() => Promise<void>>(async () => {});
-
-  const scheduleRefresh = useCallback((answer: UpgradesPayload) => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    if (answer.scan.running) {
-      notCheckedRetriesRef.current = 0;
-      timerRef.current = window.setTimeout(() => {
-        void loadRef.current();
-      }, 1500);
-    } else if (answer.notCheckedIncomplete) {
-      const attempt = notCheckedRetriesRef.current++;
-      const delay = attempt < 3 ? 400 : attempt < 6 ? 1500 : 30_000;
-      timerRef.current = window.setTimeout(() => {
-        void loadRef.current();
-      }, delay);
-    } else {
-      notCheckedRetriesRef.current = 0;
-    }
-  }, []);
-
-  const load = useCallback(async () => {
-    const mine = ++askedRef.current;
-    const wasRunning = Boolean(dataRef.current?.scan.running);
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    try {
-      const answer = await runtime.http.request<UpgradesPayload>('/api/upgrades');
-      if (!mountedRef.current || mine !== askedRef.current) {
-        return;
-      }
-      dataRef.current = answer;
-      setData(answer);
-      setLoadError(null);
-      setErr('');
-
-      const runningIds = new Set(answer.items.filter((i) => i.running).map(itemKey));
-      const itemIds = new Set(answer.items.map(itemKey));
-      const nextSent = new Set([...sentRef.current].filter((id) => itemIds.has(id) && !runningIds.has(id)));
-      sentRef.current = nextSent;
-      setSent(nextSent);
-
-      setPicked((prev) => {
-        const next = new Set<string>();
-        for (const id of prev) {
-          if (itemIds.has(id) && !runningIds.has(id) && !nextSent.has(id)) {
-            next.add(id);
-          }
-        }
-        return next;
-      });
-
-      scheduleRefresh(answer);
-      if (!answer.scan.running && wasRunning) {
-        say(
-          answer.stopped
-            ? 'Check stopped'
-            : answer.items.length > 0
-              ? `${plural(answer.items.length, 'upgrade')} found`
-              : answer.errors
-                ? 'Check incomplete'
-                : 'No upgrades found',
-        );
-      }
-    } catch (caught: unknown) {
-      if (!mountedRef.current || mine !== askedRef.current) {
-        return;
-      }
-      const message = caught instanceof Error ? caught.message : String(caught);
-      if (!dataRef.current) {
-        setLoadError(message);
-      } else {
-        setErr(message);
-      }
-    }
-  }, [runtime.http, scheduleRefresh]);
-
-  useEffect(() => {
-    loadRef.current = load;
-  }, [load]);
-
-  useEffect(() => {
-    let active = true;
-    const mine = ++askedRef.current;
-    void runtime.http.request<UpgradesPayload>('/api/upgrades').then(
-      (answer) => {
-        if (!active || !isMounted() || mine !== askedRef.current) {
-          return;
-        }
-        dataRef.current = answer;
-        setData(answer);
-        setLoadError(null);
-        scheduleRefresh(answer);
-      },
-      (caught: unknown) => {
-        if (!active || !isMounted() || mine !== askedRef.current) {
-          return;
-        }
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [isMounted, runtime.http, scheduleRefresh]);
+  const load = useCallback(() => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    // A first read with no cached data would otherwise be joined after a live update.
+    void runtime.queryClient.cancelQueries({ queryKey: queryKeys.upgrades });
+    setErr('');
+    return refetch();
+  }, [refetch, runtime.queryClient]);
 
   // A movie can finish importing after its download leaves the live runs.
   useEffect(() => {
@@ -323,10 +279,7 @@ export function UpgradesScreen() {
 
   const reviewDownload = useCallback(
     async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await runtime.http.request<ProfileReport[]>('/api/profiles/preview', {
-        method: 'POST',
-        body,
-      });
+      const reports = await preview(body);
       if (!Array.isArray(reports) || reports.length === 0) {
         return [body];
       }
@@ -334,7 +287,7 @@ export function UpgradesScreen() {
         setReviewPending({ body, reports, resolve });
       });
     },
-    [runtime.http],
+    [preview],
   );
 
   const handleScanAction = useCallback(
@@ -346,28 +299,26 @@ export function UpgradesScreen() {
       const prevChecked = dataRef.current?.checked ?? null;
       let actionError: Error | null = null;
       try {
-        await runtime.http.request(`/api/upgrades/${what}`, {
-          method: 'POST',
-          body: {},
-        });
+        await scan.mutateAsync(what);
       } catch (caught: unknown) {
         actionError = caught instanceof Error ? caught : new Error(String(caught));
       }
       if (!isMounted()) {
         return;
       }
-      await load();
+      const refreshed = await load();
       if (!isMounted()) {
         return;
       }
       if (
         what === 'check' &&
         !actionError &&
-        !dataRef.current?.scan.running &&
-        (dataRef.current?.checked ?? null) === prevChecked
+        refreshed.data &&
+        !refreshed.data.scan.running &&
+        (refreshed.data.checked ?? null) === prevChecked
       ) {
         timerRef.current = window.setTimeout(() => {
-          void loadRef.current();
+          void load();
         }, 150);
       }
       setBusyAction(null);
@@ -376,7 +327,7 @@ export function UpgradesScreen() {
         say(actionError.message);
       }
     },
-    [busyAction, isMounted, load, runtime.http],
+    [busyAction, isMounted, load, scan],
   );
 
   const handleDownload = async (items: UpgradeItem[]) => {
@@ -387,7 +338,7 @@ export function UpgradesScreen() {
     setResult('');
     let fresh: UpgradesPayload;
     try {
-      fresh = await runtime.http.request<UpgradesPayload>('/api/upgrades');
+      fresh = await verify.mutateAsync();
     } catch (error) {
       setRefused(error instanceof Error ? error.message : 'Could not verify upgrades.');
       setBusyAction(null);
@@ -458,10 +409,7 @@ export function UpgradesScreen() {
             throw new Error('The selected files changed. Review the upgrades again.');
           }
           group.episodeFileIds = filesFor(group.episodeIds);
-          await runtime.http.request('/api/ui/download', {
-            method: 'POST',
-            body: group,
-          });
+          await download({ body: group });
           for (const id of group.episodeIds) {
             queued.add(`ep:${String(id)}`);
           }
@@ -478,8 +426,8 @@ export function UpgradesScreen() {
     for (const movie of movies) {
       if (cancelled || !isMounted()) break;
       try {
-        await runtime.http.request(`/api/movies/${String(movie.tmdbId)}/download`, {
-          method: 'POST',
+        await download({
+          tmdbId: movie.tmdbId,
           body: {
             service: movie.service,
             title: movie.title_id,
@@ -711,10 +659,10 @@ export function UpgradesScreen() {
           </div>
         ) : (
           <>
-            {err ? (
+            {err || error ? (
               <p className="fnote bad stamp">
                 <Icon name="alert" />
-                {err}
+                {err || error?.message}
               </p>
             ) : null}
             {data.errors ? (

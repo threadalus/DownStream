@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { queryKeys } from '../../query/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   EmptyState,
@@ -174,34 +175,12 @@ function LegendKey({ cls, word }: { cls: 'ok' | 'bad' | 'warn'; word: string }) 
 export function StatsScreen() {
   const runtime = useAppRuntime();
   const { svc } = useAppState();
-  const [data, setData] = useState<StatsPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [reloadSeq, setReloadSeq] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-    void runtime.http.request<StatsPayload>('/api/stats').then(
-      (payload) => {
-        if (active) {
-          setData(payload);
-        }
-      },
-      (caught: unknown) => {
-        if (active) {
-          setError(caught instanceof Error ? caught.message : String(caught));
-        }
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [runtime.http, reloadSeq]);
-
-  const handleRetry = useCallback(() => {
-    setError(null);
-    setData(null);
-    setReloadSeq((n) => n + 1);
-  }, []);
+  const { data, error, refetch } = useQuery<StatsPayload>({
+    queryKey: queryKeys.stats,
+    queryFn: ({ signal }) => runtime.http.request<StatsPayload>('/api/stats', { signal }),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
 
   const backNav = (
     <div className="navrow narrow-only">
@@ -219,8 +198,8 @@ export function StatsScreen() {
         <FailedScreen
           label="Stats"
           title="Can’t Load Stats"
-          message={error}
-          onRetry={handleRetry}
+          message={error.message}
+          onRetry={() => { void refetch(); }}
         />
       </>
     );

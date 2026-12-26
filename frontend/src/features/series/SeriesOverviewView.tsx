@@ -179,12 +179,19 @@ export function SeriesOverviewView({
   const trackerConfig = u ?? EMPTY_CONFIG;
 
   const now = useReleaseClock();
-  const { episodes, error: episodesError, reload: fetchEpisodes, reviewAgain } = useSeriesEpisodes(runtime, series, u);
+  const {
+    episodes: fetchedEpisodes,
+    isFetchedAfterMount,
+    error: episodesError,
+    reload: fetchEpisodes,
+    reviewAgain,
+  } = useSeriesEpisodes(runtime, series, u);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const routeKey = `/series/${String(series.tvdbId)}`;
   const [returnAnchor] = useState(() => peekReturnAnchor(routeKey));
   const [selectedSeason, setSelectedSeason] = useState<number | null>(returnAnchor?.season ?? null);
+  const episodes = returnAnchor?.focusSelector && !isFetchedAfterMount ? null : fetchedEpisodes;
   const health = state.health[String(series.tvdbId)];
 
   const [settingsOpen, setSettingsOpen] = useState(false);

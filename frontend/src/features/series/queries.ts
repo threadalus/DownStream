@@ -118,6 +118,7 @@ export function useSeriesEpisodes(runtime: AppRuntime, series: SeriesItem, confi
   return {
     // A retry hides the message, but cached episodes stay unsafe until a successful read.
     episodes: error || recovery.isFetching ? null : episodes.data ?? null,
+    isFetchedAfterMount: episodes.isFetchedAfterMount,
     error: episodes.isFetching || recovery.isFetching ? '' : error?.message ?? '',
     reload,
     reviewAgain,
