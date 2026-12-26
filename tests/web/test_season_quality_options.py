@@ -810,6 +810,25 @@ def test_a_profile_change_rechecks_seasons_without_a_winner(profiled_series, sco
     assert app.hourly_pass(3) == []
 
 
+def test_relaxing_one_sources_profile_rechecks_seasons_without_a_winner(profiled_series):
+    app = profiled_series
+    app.heights["NF"] = 2160
+    strict = {"ladder": "1080p Balanced"}
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.save(lambda cfg: cfg["service_defaults"].update(NF=strict, STAN=strict, BINGE=strict))
+    both = ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert app.hourly_pass() == both
+    assert app.winners() == {}
+    assert app.hourly_pass(1) == []
+    app.save(lambda cfg: cfg["service_defaults"].pop("BINGE"))
+    assert app.hourly_pass(2) == ["BINGE S02E01", "NF S02E01"]
+    assert app.seasons() == {"2": "2160"}
+    app.save(lambda cfg: cfg["service_defaults"].pop("NF"))
+    assert app.hourly_pass(3) == both
+    assert app.seasons() == {"1": "2160", "2": "2160"}
+    assert app.hourly_pass(4) == []
+
+
 def seed_previous_listing(app, *, unstamped=False):
     """The previous release saved the profile on the listing and hashed only track options."""
     row = app.row()

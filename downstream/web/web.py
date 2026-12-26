@@ -11893,8 +11893,12 @@ def quality_stamps(
         ladder = shared or sonarr_sync.ladder_of(page, config)
         if ladder and "profile" in ladder:
             source = sonarr_sync.profile_source(page, config)
+            own_ladder = sonarr_sync.profile_page(page, ladder, config).get("_source_ladder")
             selection.update(
-                ladder=_season_ladder_stamp(ladder), audio=source["audio_accept"], subs=source["subs_accept"]
+                ladder=_season_ladder_stamp(ladder),
+                own=_season_ladder_stamp(own_ladder),
+                audio=source["audio_accept"],
+                subs=source["subs_accept"],
             )
         own = options.config_service_options(config, service, page)
         chosen |= {"worker": worker, "service": {k: v for k, v in own.items() if v not in (None, False, "")}}
