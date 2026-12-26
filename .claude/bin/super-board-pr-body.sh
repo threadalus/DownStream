@@ -1,1 +1,0 @@
-../../.agents/bin/super-board-pr-body.sh
