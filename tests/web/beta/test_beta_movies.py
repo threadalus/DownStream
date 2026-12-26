@@ -1263,6 +1263,23 @@ def test_failed_monitor_change_keeps_the_eye_and_a_conflict_refreshes_radarr(dow
     assert not server.sonarr.radarr[0]["monitored"]
 
 
+def test_a_refresh_leaves_focus_and_announcements_in_the_open_review(downstream, tmp_path, page, monkeypatch):
+    server = waiting_on_radarr(downstream, tmp_path, page)
+    add_harbor_movies(server)
+    page.goto(f"{server.url}/#/movies")
+    page.get_by_role("button", name="Select", exact=True).click()
+    page.get_by_role("button", name="Select Harbor 12").click()
+    page.get_by_role("button", name="Review downloads").click()
+    review = page.get_by_role("dialog", name=re.compile("^Review downloads"))
+    clear = review.get_by_role("button", name="Clear selection")
+    clear.focus()
+    page.evaluate("document.querySelector('dialog[open]').append(document.getElementById('live'))")
+    import_ends(server, monkeypatch)
+    expect(page.locator('.lib-tile[data-item-key="700001"] .lib-status-pill')).to_have_text("On disk")
+    expect(clear).to_be_focused()
+    expect(review.locator("#live")).to_be_attached()
+
+
 def test_a_finished_check_is_announced_inside_the_open_picker(downstream, tmp_path, page):
     shelf(downstream, tmp_path, page)
     open_movies(page)

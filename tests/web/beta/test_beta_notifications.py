@@ -61,6 +61,11 @@ def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_pa
         expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
         expect(rows).to_have_text(titles)
         expect(bell).not_to_contain_text("No notifications")
+        with screen.expect_response("**/api/inbox") as failed:
+            bell.get_by_role("button", name="Retry").click()
+        assert failed.value.status == 503
+        screen.wait_for_timeout(200)
+        expect(bell.get_by_role("button", name="Retry")).to_be_focused()
         db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
     bell.get_by_role("button", name="Retry").click()
     expect(bell.get_by_role("alert")).to_have_count(0)
@@ -68,6 +73,27 @@ def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_pa
     expect(rows).to_have_text(titles)
     bell.get_by_role("button", name="Clear completed").click()
     expect(bell).to_contain_text("No notifications")
+
+
+def test_a_successful_retry_leaves_moved_focus_alone(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    expect(bell_button(page)).to_have_accessible_name("Notifications, 1 unread")
+    held = []
+    answers = iter([lambda route: route.fulfill(status=503, body="Unreadable", content_type="text/plain"), held.append])
+    page.route("**/api/inbox", lambda route: next(answers, lambda late: late.continue_())(route))
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    with page.expect_request("**/api/inbox"):
+        bell.get_by_role("button", name="Retry").click()
+    requests = bell.get_by_role("button", name=re.compile("^Requests"))
+    requests.focus()
+    held.pop().continue_()
+    expect(bell.get_by_role("button", name=re.compile("^Updates"))).to_contain_text("1")
+    page.wait_for_timeout(200)
+    expect(requests).to_be_focused()
 
 
 def test_a_failed_first_read_shows_on_updates_but_not_activity(downstream, tmp_path, page):
