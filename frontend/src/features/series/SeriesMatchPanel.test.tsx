@@ -979,9 +979,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     expect(calls.splice(0)).toEqual(['/api/upgrades']);
     expect(appEl.querySelector('[data-upstop]')).not.toBeNull();
     finishScan();
-    await flushQuery();
+    await vi.waitFor(async () => {
+      await flushQuery();
+      expect(appEl.querySelector('[data-upstop]')).toBeNull();
+    });
     expect(calls).toEqual(['/api/upgrades?tvdb=900001']);
-    expect(appEl.querySelector('[data-upstop]')).toBeNull();
   });
 
   it('polls both upgrade reads every 1500 ms until the stopped scan finishes', async () => {
