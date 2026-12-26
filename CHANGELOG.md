@@ -6,6 +6,17 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-26
+
+### Changed
+
+- Refreshed open episode details when a download finished. (#1025)
+
+### Fixed
+
+- Restored keyboard focus and scroll position after retrying a failed episode list when returning to a series. (#1030)
+- Kept typed answers and the selected history filter in Downloads when opening and closing a run log. (#996)
+
 ## [2.6.1] - 2026-12-26
 
 ### Fixed
