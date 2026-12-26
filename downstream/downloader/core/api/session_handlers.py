@@ -744,10 +744,12 @@ async def remote_login_input(request: web.Request) -> web.Response:
     return web.json_response({"status": "accepted"})
 
 
-async def session_channel_handler(session_id: str, request: web.Request) -> web.StreamResponse:
+@api_handler
+async def session_channel(request: web.Request) -> web.StreamResponse:
     """Attach the caller's session channel, which carries the messages the server starts for the remote session."""
     from downstream.downloader.core.api.session_store import get_session_store
 
+    session_id = request.match_info["session_id"]
     session = await get_validated_session(session_id, auth_policy.request_policy(request), needs_channel=False)
     ws = web.WebSocketResponse(heartbeat=HEARTBEAT)
     await ws.prepare(request)
@@ -756,12 +758,7 @@ async def session_channel_handler(session_id: str, request: web.Request) -> web.
 
 
 @api_handler
-async def session_channel(request: web.Request) -> web.StreamResponse:
-    """HTTP adapter for ``GET /api/session/{session_id}/channel``."""
-    return await session_channel_handler(request.match_info["session_id"], request)
-
-
-async def tunnel_handler(request: web.Request) -> web.StreamResponse:
+async def tunnel(request: web.Request) -> web.StreamResponse:
     """Open a ``--local-proxy`` tunnel, or reattach to the caller's tunnel named by ``?id=``."""
     policy = auth_policy.request_policy(request)
     owner = http.request_secret_key(request)
@@ -782,12 +779,7 @@ async def tunnel_handler(request: web.Request) -> web.StreamResponse:
 
 
 @api_handler
-async def tunnel(request: web.Request) -> web.StreamResponse:
-    """HTTP adapter for ``GET /api/tunnel``."""
-    return await tunnel_handler(request)
-
-
-async def tunnel_check_handler(request: web.Request) -> web.Response:
+async def tunnel_check(request: web.Request) -> web.Response:
     """Look up the exit IP through the caller's tunnel ``?id=``."""
     import requests
 
@@ -812,9 +804,3 @@ async def tunnel_check_handler(request: web.Request) -> web.Response:
         )
     ms = round((time.perf_counter() - started) * 1000)
     return web.json_response({"ip": info.get("ip"), "country": info.get("country"), "ms": ms})
-
-
-@api_handler
-async def tunnel_check(request: web.Request) -> web.Response:
-    """HTTP adapter for ``GET /api/tunnel/check``."""
-    return await tunnel_check_handler(request)
