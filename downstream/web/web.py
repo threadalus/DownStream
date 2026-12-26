@@ -18281,16 +18281,11 @@ def v1_download(card: dict) -> dict:
 
 async def v1_status(request):
     coord = _coordinator(request)
-
-    def _unread() -> int:
-        if sonarr_sync.read_inbox is sonarr_sync._READ_INBOX_IMPL:
-            return sonarr_sync.inbox_unread_count()
-        box = sonarr_sync.read_inbox()
-        read_at = box.get("read_at") or ""
-        return sum(1 for i in box["items"] if i["at"] > read_at)
-
-    with sonarr_sync.on_coordinator(coord):
-        unread = await asyncio.to_thread(_unread)
+    try:
+        unread = await asyncio.to_thread(sonarr_sync.inbox_unread_count, coord)
+        inbox_status: dict[str, int | str] = {"unread": unread}
+    except OSError:
+        inbox_status = {"unread": 0, "inbox_error": INBOX_READ_ERROR}
     last_ran = coord.last_sync
     waiting_map = coord.waiting
     return web.json_response(
@@ -18308,7 +18303,7 @@ async def v1_status(request):
                 "running": len(coord.active_runs),
                 "queued": len(waiting_map),
             },
-            "unread": unread,
+            **inbox_status,
         }
     )
 
