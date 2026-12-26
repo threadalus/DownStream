@@ -1282,6 +1282,53 @@ def test_rollback_keeps_completed_refresh(upstream, monkeypatch, new_clone):
     assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == newer
 
 
+def test_rollback_keeps_a_newer_fetch(upstream):
+    dest = live_clone(upstream)
+    staged = upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    staging.promote()
+    newer = upstream.commit("X = 3\n")
+    git_out(dest, "fetch", "origin")
+    staging.cleanup()
+    assert service_repo.head(dest) == staged
+    assert service_repo.head_of(dest, "@{u}") == newer
+
+
+@pytest.mark.parametrize("new_clone", [False, True])
+def test_rollback_excludes_refresh_after_reading_head(upstream, monkeypatch, race_refresh, new_clone):
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    if not new_clone:
+        live_clone(upstream)
+    upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    staging.promote()
+    newer = upstream.commit("X = 3\n")
+    last_guard = "head" if new_clone else "head_of"
+    read = getattr(service_repo, last_guard)
+    pending = []
+
+    def pause_after_read(path, *ref):
+        revision = read(path, *ref)
+        if not pending and path == upstream.dest and ref != ("HEAD",):
+            pending.append(None)
+            pending[0] = race_refresh()
+        return revision
+
+    monkeypatch.setattr(service_repo, last_guard, pause_after_read)
+    staging.cleanup()
+    refreshed, _ = pending[0].result(timeout=20)
+    if new_clone:
+        assert refreshed is None and not upstream.dest.exists()
+    else:
+        assert refreshed == upstream.dest
+        assert service_repo.head(refreshed) == service_repo.head_of(refreshed, "@{u}") == newer
+
+
 def test_promotion_refuses_a_clone_whose_head_moved_after_staging(upstream):
     dest = live_clone(upstream)
     upstream.commit("X = 2\n")
