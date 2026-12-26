@@ -1412,7 +1412,8 @@ def test_non_strict_startup_keeps_account_deferrals_on_later_error(incomplete_ac
     assert runtime.server_accounts == {"BACK": True, "FOO": True, "BAD": False}
 
 
-def test_account_recheck_does_not_fetch_again_under_the_reload_lock(incomplete_accounts, monkeypatch):
+@pytest.mark.parametrize("readable", [False, True])
+def test_account_recheck_does_not_fetch_again_under_the_reload_lock(incomplete_accounts, monkeypatch, caplog, readable):
     from downstream.downloader.core.api.auth_policy import validate_server_accounts
 
     _, accounts = incomplete_accounts
@@ -1427,5 +1428,11 @@ def test_account_recheck_does_not_fetch_again_under_the_reload_lock(incomplete_a
     with monkeypatch.context() as patch:
         patch.setattr(config.directories, "services", [*config.directories.services, "owner/empty"])
         patch.setattr(services, "resolve_service_repo", resolve)
-        services.refresh_and_reload()
-    assert accounts == {"BACK": True, "FOO": True}
+        if not readable:
+            deny_stat(patch, repo)
+        [result] = services.refresh_and_reload()
+    if readable:
+        assert accounts == {"BACK": True, "FOO": True}
+    else:
+        assert accounts == {"BACK": True, "TYPO": True, "FOO": True}
+        assert result["folder_errors"] and repo.name not in caplog.text
