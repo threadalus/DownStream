@@ -79,7 +79,6 @@ fi
 # 1. Synthetic downloader benchmark (offline, deterministic)
 run scripts/bench_downloader.py --segments 64 --workers 1,2,4,8,16 --runs 3
 run scripts/bench_downloader.py --segments 64 --workers 1,2,4,8,16 --adaptive
-run scripts/bench_downloader.py --workers 4,8,16 --no-read1
 
 # 2. Fault paths (fast timeouts; --fault-stall is EXPECTED to fail + exit non-zero)
 run scripts/bench_downloader.py --fault-503 2 --fast-timeouts --segments 8
