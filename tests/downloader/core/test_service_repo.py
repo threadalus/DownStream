@@ -3703,7 +3703,7 @@ def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypat
         run = service_repo._run_git
 
         def timeout(args, **kwargs):
-            if case == "timeout" or "@{u}" in args:
+            if case == "timeout" or ("rev-parse" in args and "@{u}" in args):
                 raise subprocess.TimeoutExpired(args, 1)
             return run(args, **kwargs)
 
@@ -3715,9 +3715,20 @@ def test_existing_service_survives_an_inconclusive_git_check(upstream, monkeypat
     service_repo.write_stamp(service_repo.stamp_for(dest))
     caplog.clear()
     assert services.discover_services() == ([dest / "EXAMPLE" / "__init__.py"], [])
-    if case in ("owner", "timeout", "upstream-timeout", "symlink", "no-config"):
+    if case in ("owner", "timeout", "upstream-timeout", "symlink", "no-config", "remote"):
         [warning] = warnings_in(caplog)
         assert "existing copy" in warning and dest.name not in warning and str(upstream.repo) not in warning
+        source = dest / "EXAMPLE" / "__init__.py"
+        source.write_text("local work")
+        service_repo.stamp_for(dest).unlink()
+        assert service_repo.resolve_service_repo(upstream.spec, force=True) == dest
+        staging = service_repo.StagedServiceRepos()
+        try:
+            staging.stage([upstream.spec], data_dir=upstream.data, force=True)
+            staging.promote()
+            assert source.read_text() == "local work"
+        finally:
+            staging.cleanup()
 
 
 @pytest.mark.parametrize("alternate", ["default", "suffix", "password", "token"])
@@ -3817,6 +3828,7 @@ def test_running_server_recovers_a_refused_pin_and_follows_a_moved_tag(upstream,
         with pytest.raises(EngineError) as error:
             reload("v2")
         assert "move the clone folder aside" in str(error.value)
+        assert "reload the configuration" in str(error.value)
         assert services.MODULES["RELEASE"].VERSION == 1
         saved = dest.rename(upstream.repo.parent / "saved")
         assert reload("v2") == 2
@@ -3832,7 +3844,6 @@ def test_running_server_recovers_a_refused_pin_and_follows_a_moved_tag(upstream,
         with pytest.raises(EngineError):
             reload("v2")
         assert services.MODULES["RELEASE"].VERSION == 3
-        assert "reload the configuration" in str(error.value)
     finally:
         sys.modules.pop("downstream.services.RELEASE", None)
 

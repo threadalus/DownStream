@@ -1376,6 +1376,9 @@ def test_rechecking_accounts_waits_for_the_last_unreadable_folder(incomplete_acc
         assert accounts == {"BACK": True, "TYPO": True, "FOO": True}
     services.reload_services(["BACK"])
     assert accounts == {"BACK": True, "FOO": True}
+    accounts["TYPO"] = True
+    with pytest.raises(ValueError, match="server_accounts.TYPO"):
+        validate_server_accounts()
 
 
 @pytest.mark.parametrize("read", ["validation", "lookup"])
