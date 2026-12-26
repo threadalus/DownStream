@@ -182,7 +182,6 @@ def test_partial_tv_selected_services_retry_errors_and_preserve_unselected_age()
 
 async def test_authenticated_tv_rechecks_reuse_cache(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
-    from downstream.web import sonarr
     from tests.web.test_availability import _reload_web, _seed_fbi_fake_engine
 
     default = tmp_path / "default"
