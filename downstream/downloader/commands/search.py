@@ -93,7 +93,6 @@ def search(
     log = logging.getLogger("search")
 
     service = Services.get_tag(ctx.invoked_subcommand)
-    profile = profile
 
     if profile:
         log.info(f"Using profile: '{profile}'")
