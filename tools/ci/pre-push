@@ -8,6 +8,8 @@ import sys
 # Keep in sync with tools/ci/constants.py CI_PYTHON and .github/actions/setup/action.yml.
 # Set inside the sanitized environment; never copy UV_PYTHON from the pushing shell.
 CI_PYTHON = "3.13"
+# Noninteractive SSH omits these from PATH, so uv and pnpm disappear on Titan and Apple Silicon.
+HOMEBREW_BIN = "/opt/homebrew/bin"
 
 
 def git(*args):
@@ -19,6 +21,31 @@ def require_clean_head(tips):
         sys.exit("Push blocked. Commit or stash all changes, including untracked files, and retry.")
     if tips != {git("rev-parse", "--verify", "HEAD")}:
         sys.exit("Push blocked. Push only branches and tags pointing to the checked-out commit.")
+
+
+def tool_bin_directories(home, *, platform=None, is_dir=os.path.isdir):
+    """Existing user and Homebrew bins that a stripped PATH often leaves out."""
+    platform = sys.platform if platform is None else platform
+    directories = []
+    if home:
+        local_bin = os.path.join(home, ".local", "bin")
+        if is_dir(local_bin):
+            directories.append(local_bin)
+    if platform == "darwin" and is_dir(HOMEBREW_BIN):
+        directories.append(HOMEBREW_BIN)
+    return directories
+
+
+def path_with_tool_bins(path, directories):
+    """Put missing tool bins first and keep the original PATH order without duplicates."""
+    entries = path.split(os.pathsep) if path else []
+    seen = set(entries)
+    prefix = []
+    for directory in directories:
+        if directory and directory not in seen:
+            prefix.append(directory)
+            seen.add(directory)
+    return os.pathsep.join([*prefix, *entries])
 
 
 def main():
@@ -64,6 +91,7 @@ def main():
             "NVM_DIR",
         )
         env = {key: os.environ[key] for key in allowed if key in os.environ}
+        env["PATH"] = path_with_tool_bins(env.get("PATH", ""), tool_bin_directories(env.get("HOME")))
         env["UV_PYTHON"] = CI_PYTHON
         env["UV_PYTHON_PREFERENCE"] = "managed"
         env["UV_PYTHON_DOWNLOADS"] = "automatic"
