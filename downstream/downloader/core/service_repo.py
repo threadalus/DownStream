@@ -1384,6 +1384,11 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
     and one whose HEAD or pinned working tree changed since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
     """
+    with _refresh_lock(staged.dest):
+        return _promote_locked(staged)
+
+
+def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
     dest, name = staged.dest, shown_address(staged.spec)
     if staged.path == dest:  # pinned: validation read the live clone as it is
         if head(dest) != staged.live_head or staged.live_state is None or _worktree_state(dest) != staged.live_state:
@@ -1402,9 +1407,16 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
             if published.exact_ctime and published_root_xattrs is not None
             else None
         )
-        return lambda: _rollback_published_checkout(
-            dest, staged.path, name, published, published_root_meta, published_snapshot
-        )
+
+        def unpublish() -> str | None:
+            with _refresh_lock(dest):
+                if _is_published_checkout(dest, published) and (current := head(dest)) and current != staged.sha:
+                    return None
+                return _rollback_published_checkout(
+                    dest, staged.path, name, published, published_root_meta, published_snapshot
+                )
+
+        return unpublish
     git = [str(binaries.Git), "-C", str(dest)]
     discard_junk_workdir(dest)
     if not staged.force and is_dirty(dest):
@@ -1430,9 +1442,12 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
         _run_git([*restore, str(staged.live_head), "--"], check=True)
 
     def undo() -> None:
-        restore_head()
-        if tracked and old_upstream:
-            _run_git([*git, "update-ref", tracked, old_upstream], check=True)
+        with _refresh_lock(dest):
+            if head(dest) != staged.sha or (tracked and head_of(dest, tracked) != staged.sha):
+                return
+            restore_head()
+            if tracked and old_upstream:
+                _run_git([*git, "update-ref", tracked, old_upstream], check=True)
 
     try:
         _run_git([*update, staged.sha, "--"], check=True)

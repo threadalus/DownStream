@@ -1105,6 +1105,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
     monkeypatch.setattr(service_repo.subprocess, "run", git.run)
     git.fails = set()
     staging.promote()
+    monkeypatch.setattr(service_repo, "head_of", lambda dest, ref: staged.sha)
     git.fails = {restore}
     staging.rollback()
     [second] = caplog.messages
