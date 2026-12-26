@@ -97,7 +97,7 @@ def test_permanent_auth_denials_end_deferred_retry_after_three_attempts() -> Non
     waits = deque([False, False, False, False, False])
     wait_args: list[float] = []
     lease = _make_lease(transport)
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda interval: (wait_args.append(interval), waits.popleft())[1],
         is_set=lambda: False,
         set=lambda: None,
@@ -135,7 +135,7 @@ def test_dead_weak_provider_during_deferral_exits_retry_instead_of_looping_forev
     transport.add("DELETE", release_url, FakeResponse(status_code=204))
     waits = deque([False, False, True])
     lease = _make_lease(transport, initial_token="last-bearer")
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda _interval: waits.popleft(),
         is_set=lambda: False,
         set=lambda: None,
@@ -173,11 +173,11 @@ def test_close_from_own_heartbeat_thread_does_not_raise_cannot_join_current_thre
     release_url = f"{CONCURRENCY_URL}/lock-id"
     transport.add("DELETE", release_url, FakeResponse(status_code=204))
     lease = _make_lease(transport)
-    lease.thread = threading.current_thread()
+    lease._thread = threading.current_thread()
 
     lease.close()
 
-    assert lease.stopped.is_set() is True
+    assert lease._stopped.is_set() is True
 
 
 def test_autostart_false_and_injected_transport_release_once_on_double_close() -> None:
@@ -194,7 +194,7 @@ def test_autostart_false_and_injected_transport_release_once_on_double_close() -
     transport.request = spy  # type: ignore[method-assign]
     lease = _make_lease(transport, initial_token="initial-bearer", autostart=False)
 
-    assert lease.thread is None
+    assert lease._thread is None
     lease.close()
     lease.close()
 
@@ -279,10 +279,10 @@ def test_start_is_idempotent_and_start_after_close_is_a_noop() -> None:
     lease = _make_lease(transport, autostart=False)
 
     lease.start()
-    first = lease.thread
+    first = lease._thread
     assert first is not None and first.is_alive()
     lease.start()
-    assert lease.thread is first
+    assert lease._thread is first
 
     lease.close()
     assert not first.is_alive()
@@ -293,7 +293,7 @@ def test_start_is_idempotent_and_start_after_close_is_a_noop() -> None:
     closed_lease = _make_lease(transport2, autostart=False)
     closed_lease.close()
     closed_lease.start()
-    assert closed_lease.thread is None
+    assert closed_lease._thread is None
 
 
 def test_concurrent_close_during_start_cannot_join_unstarted_thread(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,7 +417,7 @@ def test_service_refresh_denial_releases_deferred_lease_after_three_attempts(
         initial_token=expiring_token,
         autostart=False,
     )
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda _interval: waits.popleft(),
         is_set=lambda: False,
         set=lambda: None,
@@ -443,7 +443,7 @@ def test_playback_lease_requires_source_or_transport() -> None:
 
 def _beating_lease(transport: FakeTransport) -> PlaybackLease:
     lease = _make_lease(transport)
-    lease.stopped = SimpleNamespace(wait=lambda _interval: False, is_set=lambda: False)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: False, is_set=lambda: False)  # type: ignore[assignment]
     return lease
 
 
@@ -455,7 +455,7 @@ def test_playback_lease_refreshes_then_releases_the_lock() -> None:
     transport.add("DELETE", release_url, FakeResponse(status_code=204))
     waits = deque([False, True])
     lease = _make_lease(transport)
-    lease.stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
 
     lease._run()
 
@@ -506,7 +506,7 @@ def test_playback_lease_heartbeats_use_the_refreshed_access_token() -> None:
     transport.add("DELETE", release_url, FakeResponse(status_code=204))
     waits = deque([False, True])
     lease = _make_lease(transport, token_provider=lambda: "fresh-token", initial_token="stale-token")
-    lease.stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
 
     sent: list[object] = []
     original_request = transport.request
@@ -534,7 +534,7 @@ def test_playback_lease_keeps_beating_when_refresh_persistence_fails(caplog: pyt
         raise OSError("session file write failed")
 
     lease = _make_lease(transport, token_provider=fail_write, initial_token="stale-token")
-    lease.stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
 
     with caplog.at_level(logging.WARNING, logger="BINGE"):
         lease._run()
@@ -561,7 +561,7 @@ def test_playback_lease_skips_the_beat_when_the_refresh_is_deferred() -> None:
         ]
     )
     lease = _make_lease(transport, token_provider=lambda: providers.popleft()(), initial_token="current-token")
-    lease.stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: waits.popleft(), is_set=lambda: False)  # type: ignore[assignment]
 
     lease._run()
 
@@ -588,7 +588,7 @@ def test_playback_lease_retries_a_deferred_refresh_within_the_beat() -> None:
         ]
     )
     lease = _make_lease(transport, token_provider=lambda: providers.popleft()(), initial_token="stale-token")
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda interval: (wait_args.append(interval), waits.popleft())[1],
         is_set=lambda: False,
     )  # type: ignore[assignment]
@@ -627,7 +627,7 @@ def test_playback_lease_stays_deferred_through_a_transient_refresh_error() -> No
         ]
     )
     lease = _make_lease(transport, token_provider=lambda: providers.popleft()(), initial_token="stale-token")
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda interval: (wait_args.append(interval), waits.popleft())[1],
         is_set=lambda: False,
     )  # type: ignore[assignment]
@@ -662,7 +662,7 @@ def test_playback_lease_backs_off_a_persistently_deferred_retry() -> None:
         ]
     )
     lease = _make_lease(transport, token_provider=lambda: providers.popleft()(), initial_token="stale-token")
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda interval: (wait_args.append(interval), waits.popleft())[1],
         is_set=lambda: False,
     )  # type: ignore[assignment]
@@ -687,7 +687,7 @@ def test_playback_lease_stops_a_deferred_retry_promptly_on_close() -> None:
         transport,
         token_provider=lambda: (_ for _ in ()).throw(RefreshDeferred("another run holds the session file")),
     )
-    lease.stopped = SimpleNamespace(
+    lease._stopped = SimpleNamespace(
         wait=lambda interval: (wait_args.append(interval), waits.popleft())[1],
         is_set=lambda: True,
     )  # type: ignore[assignment]
@@ -701,9 +701,9 @@ def test_playback_lease_stops_a_deferred_retry_promptly_on_close() -> None:
 def test_close_join_deadline_covers_a_slow_refresh_beat(monkeypatch: pytest.MonkeyPatch) -> None:
     transport = FakeTransport()
     lease = _make_lease(transport)
-    lease.thread = threading.Thread(target=lambda: None)
+    lease._thread = threading.Thread(target=lambda: None)
     joins: list[float | None] = []
-    monkeypatch.setattr(lease.thread, "join", lambda timeout=None: joins.append(timeout))
+    monkeypatch.setattr(lease._thread, "join", lambda timeout=None: joins.append(timeout))
 
     lease.close()
 
@@ -723,7 +723,7 @@ def test_playback_lease_skips_the_put_when_close_lands_mid_refresh() -> None:
         return "fresh-token"
 
     lease = _make_lease(transport, token_provider=close_during_refresh)
-    lease.stopped = SimpleNamespace(wait=lambda _interval: stopped.is_set(), is_set=stopped.is_set)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: stopped.is_set(), is_set=stopped.is_set)  # type: ignore[assignment]
 
     lease._run()
 
@@ -756,7 +756,7 @@ def test_playback_lease_deferrals_preserve_heartbeat_failure_budget() -> None:
     transport.add("PUT", refresh_url, *(requests.ConnectionError("down") for _ in range(3)))
     transport.add("DELETE", release_url, FakeResponse(status_code=204))
     lease = _make_lease(transport)
-    lease.stopped = SimpleNamespace(wait=lambda _interval: False, is_set=lambda: False)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: False, is_set=lambda: False)  # type: ignore[assignment]
     beats = 0
 
     def provider() -> str:
@@ -777,7 +777,7 @@ def test_session_denied_on_normal_beat_terminates_lease_promptly() -> None:
     release_url = f"{CONCURRENCY_URL}/lock-id"
     transport.add("DELETE", release_url, FakeResponse(status_code=204))
     lease = _make_lease(transport)
-    lease.stopped = SimpleNamespace(wait=lambda _interval: False, is_set=lambda: False, set=lambda: None)  # type: ignore[assignment]
+    lease._stopped = SimpleNamespace(wait=lambda _interval: False, is_set=lambda: False, set=lambda: None)  # type: ignore[assignment]
     calls = 0
 
     def provider() -> str:

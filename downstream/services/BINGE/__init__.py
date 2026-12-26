@@ -568,9 +568,6 @@ class BINGE(Service):
         # slug starting with "watch" (e.g. /watchmen) must not match.
         return match.group("id"), "watch" in parsed.path.split("/")
 
-    def _parse_title(self) -> tuple[str, bool]:
-        return self._parse_title_value(self.title)
-
     def _image_url(self, container: object, preferred_keys: tuple[str, ...]) -> str | None:
         if not isinstance(container, dict):
             return None
@@ -696,7 +693,7 @@ class BINGE(Service):
         )
 
     def get_titles(self) -> Titles_T:
-        asset_id, direct_episode = self._parse_title()
+        asset_id, direct_episode = self._parse_title_value(self.title)
         if direct_episode:
             item = self._request_json(
                 "GET",
