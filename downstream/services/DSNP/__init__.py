@@ -21,6 +21,7 @@ from downstream.downloader.core.titles import Episode, Movie, Movies, Series, Ti
 from downstream.downloader.core.tracks import Chapter, Chapters, Tracks
 from downstream.downloader.core.utilities import is_close_match
 from downstream.services._common.availability import record_episode_access
+from downstream.services._common.manifest_language import apply_manifest_language
 from downstream.services._common.payloads import (
     JsonObject,
     PayloadValidator,
@@ -633,16 +634,7 @@ class DSNP(Service):
             data = title.data if isinstance(title.data, dict) else {}
             if not data.get("language_inferred"):
                 return
-        previous = title.language
-        title.language = manifest_language
-        for video in tracks.videos:
-            inherited = str(video.language) in {"und", "unk"} or (
-                previous is not None and is_close_match(video.language, [previous])
-            )
-            if inherited:
-                video.language = manifest_language
-        for track in tracks:
-            track.is_original_lang = is_close_match(track.language, [manifest_language])
+        apply_manifest_language(title, tracks, manifest_language)
 
     def get_chapters(self, title: Title_T) -> Chapters:
         playback = self._playback.get(str(title.id))

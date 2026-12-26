@@ -25,6 +25,7 @@ from downstream.downloader.core.utilities import is_close_match
 
 from downstream.services._common import retry_log_filter  # noqa: F401
 from downstream.services._common.availability import record_episode_access
+from downstream.services._common.manifest_language import apply_manifest_language
 from downstream.services._common.payloads import (
     JsonObject,
     decode_jwt_claims,
@@ -847,16 +848,7 @@ class PMTP(Service):
         manifest_language = Language.get(languages.pop())
         if title.language is not None and is_close_match(manifest_language, [title.language]):
             return
-        previous = title.language
-        title.language = manifest_language
-        for video in tracks.videos:
-            inherited = str(video.language) in {"und", "unk"} or (
-                previous is not None and is_close_match(video.language, [previous])
-            )
-            if inherited:
-                video.language = manifest_language
-        for track in tracks:
-            track.is_original_lang = is_close_match(track.language, [manifest_language])
+        apply_manifest_language(title, tracks, manifest_language)
 
     def _replace_asset_type(self, url: str) -> str:
         """Normalize manifest URL and probe `cenc_` when a `cenc_precon_` path is offered."""

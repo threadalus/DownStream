@@ -1653,6 +1653,21 @@ class TestGetTracksLanguage:
         assert tracks.videos[0].is_original_lang is True
         assert tracks.audio[0].is_original_lang is True
 
+    @pytest.mark.parametrize(
+        ("video_language", "expected"), [("en-AU", "es"), ("und", "es"), ("unk", "es"), ("fr", "fr")]
+    )
+    def test_relabels_only_inherited_or_unlabelled_video(self, video_language: str, expected: str) -> None:
+        video = Video(url="https://cdn.example/v.mp4", language=Language.get(video_language))
+        audio = Audio(url="https://cdn.example/a.mp4", language=Language.get("es"), channels=2.0)
+        title = self.make_title("en")
+
+        self.run_tracks(Tracks(video, audio), title)
+
+        assert str(title.language) == "es"
+        assert str(video.language) == expected
+        assert video.is_original_lang is (expected == "es")
+        assert audio.is_original_lang is True
+
     def test_keeps_the_title_language_when_the_manifest_has_several(self) -> None:
         video = Video(url="https://cdn.example/v.mp4", language=Language.get("en"))
         tracks = Tracks(
