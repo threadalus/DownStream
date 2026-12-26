@@ -1157,6 +1157,7 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
 def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path, page, incomplete):
     server = downstream(with_radarr(tmp_path))
     server.sonarr.radarr = [FILM]
+    server.warm_catalogue()
     server.log_in(page)
     if incomplete:
         page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}))
