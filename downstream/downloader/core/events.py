@@ -8,7 +8,6 @@ from typing import Any
 
 class Events:
     class Types(Enum):
-        _reserved = 0
         SEGMENT_DOWNLOADED = 1
         TRACK_DOWNLOADED = 2
         TRACK_DECRYPTED = 3

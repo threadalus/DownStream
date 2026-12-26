@@ -58,12 +58,6 @@ PRIVATE_PARAM_NAME_RE = re.compile(rf"(?i)(?:{_PRIVATE_NAME_PART}|^(?:amp;)?(?:{
 KEY_EQ_RE = re.compile(
     r"(?:%(?:25)?[0-7][0-9A-F]|\\u00[0-7][0-9A-F]|(?<![\w-]))([\w-]+)(?=(=|%(?:25)?3D))", re.IGNORECASE
 )
-# Exported compatibility pattern for callers referencing the combined regex.
-SENSITIVE_QUERY_PARAM_RE = re.compile(
-    rf"(?i)(?<![\w-])((?:[\w-]*(?:{_PRIVATE_NAME_PART})[\w-]*|{_PRIVATE_NAME})=)([^&#\s\"]+)"
-)
-# Legacy alias used by web/files.py re-exports.
-SENSITIVE_QUERY = SENSITIVE_QUERY_PARAM_RE
 
 # An Authorization header echoed into free text ("Authorization: Bearer <token>",
 # {"authorization": "Basic <b64>"}), and a bare "Bearer <token>".
@@ -94,13 +88,6 @@ API_KEY_HEADER_RE = re.compile(r"(?i)\b((?:X-Api-Key|X-Secret-Key|X-DownStream-S
 COOKIE_HEADER_JSON_DQ_RE = re.compile(r'(?i)\b((?:Set-)?Cookie["\'][ \t]*:[ \t]*")(?:\\.|[^"\\\r\n])+')
 COOKIE_HEADER_JSON_SQ_RE = re.compile(r"(?i)\b((?:Set-)?Cookie[\"'][ \t]*:[ \t]*')(?:\\.|[^'\\\r\n])+")
 COOKIE_HEADER_RE = re.compile(r"(?i)\b((?:Set-)?Cookie:)[ \t]*[^\r\n]+")
-
-# Combined raw HTTP header pattern kept exported for compatibility with web/files.py.
-SENSITIVE_HEADER = re.compile(
-    r"\b(Authorization:[ \t]*(?:Bearer|Basic)[ \t]+|(?:X-Api-Key|X-Secret-Key|X-DownStream-Sonarr|Api-Key):[ \t]*)\S+"
-    r"|\b((?:Set-)?Cookie:)[ \t]*[^\r\n]+",
-    re.IGNORECASE,
-)
 
 # A query after anything (absolute URL, relative URL like "/seg.mp4?...", JSON-escaped URL, bare filename),
 # never the ? ending a sentence; a fragment after a path, or one carrying a value. Strictly linear on any text.

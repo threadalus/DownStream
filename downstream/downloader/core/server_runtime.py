@@ -1292,16 +1292,6 @@ class ServerRuntime:
                     blocking.append("playready_devices (last PRD device removed)")
         return blocking, deferred
 
-    def check_reload_topology(
-        self,
-        candidate_config: Any | None = None,
-        *,
-        prepared: PreparedServeConfig | None = None,
-    ) -> list[str]:
-        """Return startup-only mount/task changes that require a process restart."""
-        blocking, deferred = self._classify_reload_topology(candidate_config, prepared=prepared)
-        return [*blocking, *deferred]
-
     def _swap_runtime_state(self, prepared: PreparedServeConfig) -> tuple[set[str], set[str], set[str], set[str]]:
         old_users = set(self._serve_config.get("users") or {})
         old_devices = _device_stems(self._raw_serve)

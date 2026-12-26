@@ -146,91 +146,6 @@ def search_metadata(
     return None
 
 
-def get_title_by_id(
-    tmdb_id: int,
-    kind: str,
-    title_cacher: TitleCacher | None = None,
-    cache_title_id: str | None = None,
-    cache_region: str | None = None,
-    cache_account_hash: str | None = None,
-) -> str | None:
-    """Get title name by TMDB ID."""
-    if title_cacher and cache_title_id:
-        cached = title_cacher.get_cached_provider("tmdb", cache_title_id, kind, cache_region, cache_account_hash)
-        if cached and cached.get("detail"):
-            detail = cached["detail"]
-            tmdb_title = detail.get("title") or detail.get("name")
-            if tmdb_title:
-                log.debug("Using cached TMDB title: %r", tmdb_title)
-                return tmdb_title
-
-    tmdb = get_provider("tmdb")
-    if not tmdb:
-        return None
-    result = tmdb.get_by_id(tmdb_id, kind)
-    if not result:
-        return None
-
-    if title_cacher and cache_title_id and result.raw:
-        try:
-            ext_ids = tmdb.get_external_ids(tmdb_id, kind)
-            title_cacher.cache_provider(
-                "tmdb",
-                cache_title_id,
-                {"detail": result.raw, "external_ids": external_ids_to_dict(ext_ids)},
-                kind,
-                cache_region,
-                cache_account_hash,
-            )
-        except Exception as exc:
-            log.debug("Failed to cache TMDB data: %s", exc)
-
-    return result.title
-
-
-def get_year_by_id(
-    tmdb_id: int,
-    kind: str,
-    title_cacher: TitleCacher | None = None,
-    cache_title_id: str | None = None,
-    cache_region: str | None = None,
-    cache_account_hash: str | None = None,
-) -> int | None:
-    """Get release year by TMDB ID."""
-    if title_cacher and cache_title_id:
-        cached = title_cacher.get_cached_provider("tmdb", cache_title_id, kind, cache_region, cache_account_hash)
-        if cached and cached.get("detail"):
-            detail = cached["detail"]
-            date = detail.get("release_date") or detail.get("first_air_date")
-            if date and len(date) >= 4 and date[:4].isdigit():
-                year = int(date[:4])
-                log.debug("Using cached TMDB year: %d", year)
-                return year
-
-    tmdb = get_provider("tmdb")
-    if not tmdb:
-        return None
-    result = tmdb.get_by_id(tmdb_id, kind)
-    if not result:
-        return None
-
-    if title_cacher and cache_title_id and result.raw:
-        try:
-            ext_ids = tmdb.get_external_ids(tmdb_id, kind)
-            title_cacher.cache_provider(
-                "tmdb",
-                cache_title_id,
-                {"detail": result.raw, "external_ids": external_ids_to_dict(ext_ids)},
-                kind,
-                cache_region,
-                cache_account_hash,
-            )
-        except Exception as exc:
-            log.debug("Failed to cache TMDB data: %s", exc)
-
-    return result.year
-
-
 def fetch_external_ids(
     tmdb_id: int,
     kind: str,
@@ -628,8 +543,6 @@ __all__ = [
     "fuzzy_match",
     "get_available_providers",
     "get_provider",
-    "get_title_by_id",
-    "get_year_by_id",
     "provider_order",
     "resolve_by_ids",
     "result_matches",
