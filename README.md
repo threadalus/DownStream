@@ -1,6 +1,6 @@
 # DownStream
 
-![Version](https://img.shields.io/badge/version-2.5.6-blue)
+![Version](https://img.shields.io/badge/version-2.6.0-blue)
 
 Unified streaming archival downloader, built-in service adapters, web UI, and Sonarr automation application.
 
