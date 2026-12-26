@@ -749,7 +749,7 @@ def click_scrolled_to(link: Locator, scroller: str) -> int:
     return top
 
 
-def open_from_search(page: Page, kind: str) -> int:
+def open_from_search(page: Page, kind: str, *, wait_for_titles: bool = False) -> int:
     """Opens the title from Search everything, scrolled down to it: returns how far."""
     title, key, _, _ = TITLES[kind]
     page.get_by_role("button", name="Search everything").click()
@@ -757,6 +757,10 @@ def open_from_search(page: Page, kind: str) -> int:
     search = dialog.get_by_role("searchbox")
     expect(search).to_be_focused()  # WebKit can lose what is typed before this
     search.fill("Harbor")
+    if wait_for_titles:
+        # Measure the scroll position with the same groups above the episode as on return.
+        expect(dialog.locator('[data-gs-item="movie:700001"]')).to_be_attached()
+        expect(dialog.locator('[data-gs-item="series:900001"]')).to_be_attached()
     top = click_scrolled_to(dialog.locator(f'[data-gs-item="{kind}:{key}"]'), ".gs-body")
     expect(page.get_by_role("main").get_by_role("heading", name=title, exact=True)).to_be_visible()
     expect(dialog).to_have_count(0)
@@ -1477,7 +1481,7 @@ def test_a_result_that_arrives_late_is_gone_back_to(downstream, tmp_path, page, 
     harbor(downstream, tmp_path, page, monkeypatch)
     page.unroute(EPISODES)
     answer_missing(page, *range(6, 30))
-    top = open_from_search(page, "ep")
+    top = open_from_search(page, "ep", wait_for_titles=True)
     late = hold(page, "/api/missing")
     back(page, TITLES["ep"][3])
     expect(page.get_by_role("dialog", name="Search everything").get_by_role("searchbox")).to_be_focused()
