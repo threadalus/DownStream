@@ -11465,7 +11465,9 @@ def test_timed_upgrade_waits_for_a_free_worker_and_does_not_retry_an_incomplete_
     monkeypatch.setitem(web.sonarr_sync.SETTINGS, "upgrade_check_time", now.strftime("%H:%M"))
     monkeypatch.setitem(web.sonarr_sync.SETTINGS, "upgrade_check_days", 7)
 
-    def scan(*_):
+    def scan(only, *_):
+        if only:
+            return web._EpisodeUpgrades(only, [], set(), {}, False)
         if stop:
             web.upgrade_scan["stop"] = True
             return web._EpisodeUpgrades(set(), [], set(), {}, False)
@@ -11473,6 +11475,11 @@ def test_timed_upgrade_waits_for_a_free_worker_and_does_not_retry_an_incomplete_
 
     monkeypatch.setattr(web, "_scan_episode_upgrades", scan)
     monkeypatch.setattr(web, "_scan_movie_upgrades", lambda *args, **kwargs: ([], set(), set()))
+    previous = (now - timedelta(days=1)).isoformat()
+    web.write_atomic(web.UPGRADES_FILE, json.dumps({"attempted": previous}))
+    assert web.scan_upgrades({42})
+    assert web.read_json(web.UPGRADES_FILE, {})["attempted"] == previous
+    assert web.upgrade_check_due(now) == set()
     web.upgrade_scan["running"] = True
     web.run_scheduled_upgrades(now)
     web.upgrade_scan["running"] = False
@@ -11486,7 +11493,8 @@ def test_timed_upgrade_waits_for_a_free_worker_and_does_not_retry_an_incomplete_
     assert "items" not in summary
 
 
-def test_enabling_a_timed_check_wakes_the_worker_before_the_next_hourly_round(tmp_path, monkeypatch):
+@pytest.mark.parametrize("start, full_due", [("02:00", True), ("02:00", False), ("", False)])
+def test_upgrade_worker_runs_timed_checks_between_hourly_pending_rounds(tmp_path, monkeypatch, start, full_due):
     from datetime import datetime, timedelta, timezone
 
     web = reloaded_web(tmp_path, monkeypatch)
@@ -11505,19 +11513,26 @@ def test_enabling_a_timed_check_wakes_the_worker_before_the_next_hourly_round(tm
     async def sleep(seconds):
         nonlocal now
         now += timedelta(seconds=seconds)
-        if now.minute >= 56:
-            sync.SETTINGS["upgrade_check_time"] = "02:00"
+        if (now.hour, now.minute) == (1, 56):
+            sync.SETTINGS["upgrade_check_time"] = start
             web.upgrade_pending.add(42)
-        if now.hour >= 2 and now.minute >= 2:
+        if (now.hour, now.minute) == (2, 1) and not full_due:
+            assert not scans and web.upgrade_pending == {42}
+        if (now.hour, now.minute) >= (2, 56):
             raise asyncio.CancelledError
 
     monkeypatch.setattr(web, "datetime", Clock)
     monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(web, "scan_upgrades", lambda only: scans.append((now.isoformat(), only)))
-    web.write_atomic(web.UPGRADES_FILE, '{"checked":"2026-01-25T02:00:00Z"}')
+    checked = "2026-01-25T02:00:00Z" if full_due else "2026-01-31T02:00:00Z"
+    web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": checked}))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(web.watch_upgrade_checks())
-    assert scans == [("2026-02-01T02:00:00+00:00", None)]
+    if full_due:
+        assert scans == [("2026-02-01T02:00:00+00:00", None)]
+    else:
+        assert scans == [("2026-02-01T02:55:00+00:00", {web.UpgradeTarget("series", 42)})]
+    assert not web.upgrade_pending
 
 
 def test_upgrades_are_checked_by_themselves_their_answers_spread_and_a_new_series_checked_once(tmp_path, monkeypatch):
