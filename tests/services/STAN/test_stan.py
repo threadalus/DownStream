@@ -138,6 +138,17 @@ def profiles_response() -> list[dict[str, object]]:
     return [{"id": PROFILE_ID, "userId": USER_ID, "isPrimary": True}]
 
 
+class CountingLease:
+    def __init__(self) -> None:
+        self.closes = 0
+
+    def request_close(self) -> None:
+        pass
+
+    def close(self, *, timeout: float | None = None) -> None:
+        self.closes += 1
+
+
 def service(title: str, responses: list[StubResponse]) -> STAN:
     instance = object.__new__(STAN)
     instance.title = title
@@ -368,13 +379,8 @@ def test_reauthentication_without_a_device_cookie_keeps_the_fallback_id_for_leas
     instance._auth.replace_snapshot(cookie_device_id="")
     instance._auth.replace_snapshot(cookie_profile_id=PROFILE_ID)
     instance._auth.replace_snapshot(device_id="pinned-fallback-id")
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     jar = CookieJar()
@@ -385,7 +391,7 @@ def test_reauthentication_without_a_device_cookie_keeps_the_fallback_id_for_leas
     # The re-export keeps the session and its identity, so retained leases
     # survive and the exchanges refreshing their tokens mint for the same
     # fallback id their locks were granted under.
-    assert closed == []
+    assert lease.closes == 0
     assert len(instance._stream_leases) == 1
     assert instance._auth.playback_device_id() == "pinned-fallback-id"
 
@@ -467,20 +473,15 @@ def test_authentication_closes_stream_leases_from_the_previous_session() -> None
             StubResponse({"jwToken": encoded_session(future)}),
         ],
     )
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     instance.authenticate(cookie_jar(encoded_session(future)), None)
 
     # Locks allocated under the old session cannot be maintained with the new
     # session's playback tokens, so re-authentication releases them first.
-    assert closed == ["closed"]
+    assert lease.closes == 1
     assert instance._stream_leases == []
 
 
@@ -498,20 +499,15 @@ def test_authentication_with_the_same_cookie_keeps_stream_leases() -> None:
     instance._auth.replace_snapshot(cookie_token=same_cookie)
     instance._auth.replace_snapshot(cookie_device_id=DEVICE_ID)
     instance._auth.replace_snapshot(cookie_profile_id=PROFILE_ID)
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     instance.authenticate(cookie_jar(same_cookie), None)
 
     # Re-authenticating the current session and its playback identity must
     # not interrupt its streams.
-    assert closed == []
+    assert lease.closes == 0
     assert len(instance._stream_leases) == 1
 
 
@@ -530,20 +526,15 @@ def test_authentication_releases_leases_when_the_playback_identity_changes() -> 
     # A re-export kept the session cookie but carried a different device.
     instance._auth.replace_snapshot(cookie_device_id="previous-device-id")
     instance._auth.replace_snapshot(cookie_profile_id=PROFILE_ID)
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     instance.authenticate(cookie_jar(same_cookie), None)
 
     # Retained leases heartbeat under the old identity; a changed device or
     # profile severs them exactly like a changed session.
-    assert closed == ["closed"]
+    assert lease.closes == 1
     assert instance._stream_leases == []
 
 
@@ -845,7 +836,7 @@ def test_tracks_honour_avc_and_attach_playback(monkeypatch: Any) -> None:
             lease_args.append(args)
             lease_kwargs.append(kwargs)
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
         def request_close(self) -> None:
@@ -921,7 +912,7 @@ def test_tracks_fetch_each_requested_codec_and_keep_variant_drm(monkeypatch: Any
         def __init__(self, *args: object, **kwargs: object) -> None:
             leases.append(args)
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
         def request_close(self) -> None:
@@ -2411,7 +2402,7 @@ def test_paired_tracks_request_the_android_tv_stream_body(monkeypatch: Any, tmp_
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
         def request_close(self) -> None:
@@ -2473,7 +2464,7 @@ def test_stream_request_names_the_drm_system_of_the_configured_cdm(
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
         def request_close(self) -> None:
@@ -2626,7 +2617,7 @@ def test_paired_stream_rejection_falls_back_to_cookies_once(
         def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             pass
 
         def request_close(self) -> None:
@@ -2781,7 +2772,10 @@ def test_paired_repair_releases_discarded_variant_leases_before_restart(
     calls = 0
 
     class DiscardedLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             released.append(True)
 
     def fetch_once(_title: Any, codec: Video.Codec | None, range_: Video.Range) -> Tracks:
@@ -3476,20 +3470,15 @@ def test_adopting_a_different_paired_identity_releases_leases(tmp_path: Path) ->
     instance._auth.replace_snapshot(paired=True)
     instance._auth.replace_snapshot(cookie_token="previous-paired-token")
     instance._auth.replace_snapshot(device_id="previous-client-id")
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     instance.authenticate(None, None)
 
     # Locks granted to the previous paired identity cannot be heartbeated
     # with the new identity's token and device.
-    assert closed == ["closed"]
+    assert lease.closes == 1
     assert instance._stream_leases == []
 
 
@@ -3552,7 +3541,7 @@ def test_stream_request_follows_the_post_mint_identity_snapshot(monkeypatch: Any
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
         def request_close(self) -> None:
@@ -3659,20 +3648,15 @@ def test_a_renewed_token_for_the_same_identity_keeps_active_leases(tmp_path: Pat
     instance._auth.replace_snapshot(device_id="paired-client")
     instance._auth.replace_snapshot(paired_profile_id="paired-profile")
     instance._auth.replace_snapshot(paired_device_id="paired-device")
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     instance.authenticate(None, None)
 
     # Restoring a renewed rotation of the same paired identity must not
     # interrupt its active streams.
-    assert closed == []
+    assert lease.closes == 0
     assert len(instance._stream_leases) == 1
 
 
@@ -3686,20 +3670,15 @@ def test_a_changed_paired_device_releases_leases(tmp_path: Path) -> None:
     instance._auth.replace_snapshot(device_id="paired-client")
     instance._auth.replace_snapshot(paired_profile_id="paired-profile")
     instance._auth.replace_snapshot(paired_device_id="previous-login-device")
-    closed: list[str] = []
-
-    class FakeLease:
-        def close(self) -> None:
-            closed.append("closed")
-
-    instance._stream_leases.append(FakeLease())
+    lease = CountingLease()
+    instance._stream_leases.append(lease)
     instance._stream_cleanups.append(weakref.finalize(instance, lambda: None))
 
     instance.authenticate(None, None)
 
     # The login device id is part of the paired identity: a change severs the
     # locks granted to the previous device.
-    assert closed == ["closed"]
+    assert lease.closes == 1
 
 
 def test_a_session_switch_during_lease_registration_releases_the_new_lease(monkeypatch: Any) -> None:
@@ -3722,7 +3701,7 @@ def test_a_session_switch_during_lease_registration_releases_the_new_lease(monke
             with instance._auth.lock:
                 instance._auth._generation += 1
 
-        def close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
         def request_close(self) -> None:
@@ -4193,7 +4172,10 @@ def test_the_identity_transition_is_marked_before_releasing_leases(tmp_path: Pat
     generations_at_close: list[int] = []
 
     class ObservingLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             generations_at_close.append(instance._auth.generation)
 
     instance._stream_leases.append(ObservingLease())
@@ -7075,7 +7057,10 @@ def test_stan_get_chapters_rejects_non_finite_negative_and_bool_starts(bad_start
         instance.get_chapters(title)
 
 
-def test_stan_close_signals_all_leases_and_shares_one_cleanup_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("fail", [False, True])
+def test_stan_close_signals_all_leases_and_shares_one_cleanup_deadline(
+    monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
     from downstream.services.STAN.session import StreamLease
 
     instance = service("51543", [])
@@ -7092,13 +7077,19 @@ def test_stan_close_signals_all_leases_and_shares_one_cleanup_deadline(monkeypat
         def close(self, *, timeout: float | None = None) -> None:
             events.append(f"join:{self.name}")
             timeouts.append(timeout)
+            if fail and self.name != "b":
+                raise ValueError(f"failed {self.name}")
 
     instance._stream_leases = [RecordingLease("a"), RecordingLease("b"), RecordingLease("c")]
     clock = iter([100.0, 100.0, 125.0, 170.0])
     monkeypatch.setattr("downstream.services.STAN.time.monotonic", lambda: next(clock))
     monkeypatch.setattr("downstream.services.STAN.CLEANUP_TIMEOUT_SECONDS", 60.0)
 
-    instance.close()
+    if fail:
+        with pytest.raises(ValueError, match="^failed a$"):
+            instance.close()
+    else:
+        instance.close()
 
     assert events == ["signal:a", "signal:b", "signal:c", "join:a", "join:b", "join:c"]
     assert timeouts == [60.0, 35.0, 0.0]

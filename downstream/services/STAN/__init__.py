@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import inspect
 import json
 import math
 import re
@@ -506,19 +505,14 @@ class STAN(Service):
             cleanup.detach()
 
         for lease in leases:
-            request_close = getattr(lease, "request_close", None)
-            if callable(request_close):
-                request_close()
+            lease.request_close()
 
         deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
         cleanup_error: ValueError | None = None
         for lease in leases:
             try:
                 remaining = max(0.0, deadline - time.monotonic())
-                if "timeout" in inspect.signature(lease.close).parameters:
-                    lease.close(timeout=remaining)
-                else:
-                    lease.close()
+                lease.close(timeout=remaining)
             except ValueError as error:
                 cleanup_error = cleanup_error or error
         if cleanup_error is not None:

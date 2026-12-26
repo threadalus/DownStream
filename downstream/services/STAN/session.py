@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import time
 from collections.abc import Callable
 
 import requests
@@ -13,9 +12,6 @@ from downstream.services._common.concurrency_lease import (
     CLEANUP_TIMEOUT_SECONDS,
     MAX_UPDATE_INTERVAL_SECONDS,
     ConcurrencyLease,
-    _ATEXIT_LEASES,
-    _ATEXIT_LOCK,
-    _close_leases_at_exit,
 )
 from downstream.services._common.provider_http import ProviderRequestError, clone_session
 
@@ -26,10 +22,6 @@ __all__ = [
     "MAX_UPDATE_INTERVAL_SECONDS",
     "RenewalDeferred",
     "StreamLease",
-    "_ATEXIT_LEASES",
-    "_ATEXIT_LOCK",
-    "_close_leases_at_exit",
-    "time",
 ]
 
 
