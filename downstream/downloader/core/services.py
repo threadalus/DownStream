@@ -1192,6 +1192,16 @@ def _can_refresh_repo(spec: str) -> bool:
 SUMMARY_LOGGED = False
 
 
+def _local_work_warning() -> str:
+    repos = "\n".join(f"  - {repo}" for repo in DIRTY_REPOS)
+    return (
+        f"DownStream skipped service repos that may have local changes:\n{repos}\n"
+        "Git may no longer remember a previous upstream commit. In each clone, run git status and "
+        "git log '@{u}..HEAD' to inspect edits and commits. Back up any work you want to keep in all service repos. "
+        "Run downstream-dl util refresh-services only if you want to discard local changes in all of them."
+    )
+
+
 def log_load_issues() -> None:
     """Log every service load problem without raising - for long-running hosts like serve.
 
@@ -1201,8 +1211,8 @@ def log_load_issues() -> None:
     log.info(f"Loaded {len(MODULES)} services" + (f" ({len(SHADOWED)} duplicate(s) ignored)" if SHADOWED else ""))
     for shadow in SHADOWED:
         log.debug("%s", shadow)
-    for repo in DIRTY_REPOS:
-        log.warning(f"Service repo has local changes, not refreshed: {repo}")
+    if DIRTY_REPOS:
+        log.warning("%s", _local_work_warning())
     for err in LOAD_ERRORS:
         log.error(f"Service skipped: {err}")
 
@@ -1219,8 +1229,7 @@ def check_load_errors(tag: str | None = None) -> None:
     only a duplicate of that tag.
     """
     if DIRTY_REPOS:
-        joined = "\n".join(f"  - {p}" for p in DIRTY_REPOS)
-        raise click.ClickException("Service repo has local changes, not refreshing:\n" + joined)
+        raise click.ClickException(_local_work_warning())
     errors = [err for err in LOAD_ERRORS if tag is None or err.startswith(f"{tag}: ")]
     if errors:
         joined = "\n".join(f"  - {err}" for err in errors)

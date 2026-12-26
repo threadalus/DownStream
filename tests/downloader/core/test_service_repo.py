@@ -3488,3 +3488,31 @@ def test_refresh_runs_same_second_change(upstream, monkeypatch, ref):
     finally:
         config.directories.services = []
         services.reload_services(["EXAMPLE", "OTHER"])
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["unchanged", "local-commit"])
+def test_forgotten_upstream_explains_how_to_keep_local_work(upstream, monkeypatch, commit):
+    import click
+
+    from downstream.downloader.core import services
+    from downstream.downloader.core.config import config
+
+    monkeypatch.setattr(config.directories, "services", [upstream.spec])
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(services, "DIRTY_REPOS", [])
+    dest = live_clone(upstream)
+    if commit:
+        (dest / "EXAMPLE" / "__init__.py").write_text("X = 'mine'\n")
+        upstream.git("-C", str(dest), "commit", "-qam", "mine")
+    rewrite_last_commit(upstream)
+    git_out(dest, "fetch", "origin")
+    git_out(dest, "reflog", "expire", "--expire=now", "--all")
+    before = clone_state(dest)
+    assert services.discover_services() == ([], [])
+    with pytest.raises(click.ClickException) as refused:
+        services.check_load_errors()
+    assert clone_state(dest) == before
+    message = refused.value.message
+    assert "git log" in message and "git status" in message
+    assert "back up" in message.lower() and "refresh-services" in message and "discard" in message
+    assert dest.name not in message and upstream.spec not in message

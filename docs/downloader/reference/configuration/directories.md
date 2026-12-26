@@ -76,6 +76,12 @@ directories:
     `downstream-dl util refresh-services` command instead **hard-resets** the clone to upstream,
     discarding any local edits.
 
+    If Git has forgotten the old upstream commit, DownStream cannot tell it apart from an
+    unpushed commit. In each clone, inspect `git status` and `git log '@{u}..HEAD'`.
+    Back up the whole clone, including `.git`, before you decide. To recover only one repo,
+    move its folder outside the services directories and restart DownStream. Keep the old
+    folder until you have recovered your work. Manual refresh resets **all** configured repos.
+
     A configuration reload also refreshes a clone that is due, and only moves it **forward**. If
     upstream rewrote its history, so that its newest commit does not descend from the one in the
     clone, downstream keeps the clone as it is and logs a warning, which names the clone by its
