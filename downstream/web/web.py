@@ -3911,12 +3911,8 @@ async def series_availability(request):
     tv_shelf = shelves.get("tv") if isinstance(shelves, Mapping) else None
     snapshot: Mapping[str, object] | None = None
     serie: dict | None = None
-    if tv_shelf and (source := tv_shelf.source()):
-        snapshot = await tv_shelf.read(cached_only=True)
-        if snapshot is None and tv_shelf.lock.locked():
-            saved = await tv_shelf._saved_snapshot()
-            if saved.get("source") == source and tv_shelf.source() == source:
-                snapshot = saved.get("data")
+    if tv_shelf and tv_shelf.source():
+        snapshot = await tv_shelf.read_cached()
         if snapshot is None and cached_only:
             tv_shelf.wake.set()
             return web.json_response({"tvdb_id": tvdb, "cached": True, "services": []})
@@ -11501,7 +11497,7 @@ def keep_service_list(
                     return None
                 now = datetime.now(timezone.utc).isoformat()
                 kept = _kept_qualities(was, stamps, saved_show, cfg)
-                stamps = kept.get("qualities_stamps") or {}
+                stamps = kept.get("qualities_stamps", stamps) or {}
                 asked_with = stamps if qualities_stamps is None else qualities_stamps
                 merged_q = dict(kept.get("qualities") or {})
                 q_at = dict(kept.get("qualities_at") or {})
@@ -11548,7 +11544,6 @@ def keep_service_list(
 
     started = found.get("_probe_started", 0)
     multi = sonarr_sync.is_multi_source(show)
-    profile_stamp = profile_fingerprint(show, cfg, for_listing=True)
     if multi:
         ordered = sources.ordered_sources(show, cfg)
         primary_service = show.get("service") or (ordered[0]["service"] if ordered else "")
@@ -11579,7 +11574,7 @@ def keep_service_list(
                 **{k: was[k] for k in ("elsewhere", "elsewhere_checked", "elsewhere_started") if k in was},
                 **_kept_qualities(was, stamps, saved_show, cfg),
             }
-            stamps = kept.get("qualities_stamps") or {}
+            stamps = kept.get("qualities_stamps", stamps) or {}
             asked_with = stamps if qualities_stamps is None else qualities_stamps
             whole = qualities is not None and asked_with == stamps
             if qualities is not None:
@@ -11620,7 +11615,6 @@ def keep_service_list(
                 "service": primary_service,
                 "title": primary_title,
                 "numbering": numbering,
-                **({"profile_stamp": profile_stamp} if profile_stamp else {}),
                 "pages": {
                     k: {"url": v["url"], "count": v["count"]}
                     for k, v in (found.get("pages") or {}).items()
@@ -11812,7 +11806,7 @@ def same_listing(hit: dict | None, show: dict, config: Mapping | None = None) ->
         return False
     cfg = config if config is not None else _read_config_raw()
     stamp = hit.get("profile_stamp", "")
-    if stamp != profile_fingerprint(show, cfg, for_listing=True) and stamp != profile_fingerprint(show, cfg):
+    if stamp and stamp != profile_fingerprint(show, cfg, for_listing=True) and stamp != profile_fingerprint(show, cfg):
         return False
     if sonarr_sync.is_multi_source(show):
         return hit.get("sources_signature") == _sources_signature(show, cfg)
@@ -11868,48 +11862,67 @@ def _download_settings() -> Mapping | None:
 def quality_stamps(
     show: Mapping, config: Mapping, settings: Callable[[], Mapping | None] = _download_settings
 ) -> dict[str, dict[str, str]] | None:
-    """The options each source's tracks are listed with, as a keyed hash: {"NF": {"": its main page, "2": season 2's
-    own page}}, the source as the listing names it ("" for a series' only one), "" where none is set, {} when none is
-    anywhere. Keyed, as a proxy's password could be guessed from a plain hash. Nothing is asked of a worker: one's own
-    downstream.yaml is not in it. None when downstream.yaml's settings can't be read: that is no change."""
+    """Each source's pages map to two keyed hashes, "track options:selection rules". Older rows have only the first.
+    The empty key names the only source or a source's default page. A plain hash could expose proxy passwords.
+    Ignore local downloader settings for workers. None means the settings could not be read."""
     multi = sonarr_sync.is_multi_source(show)
     if (dl := settings()) is None:
         return None
 
-    def asked(page: Mapping) -> dict:
+    @functools.cache
+    def shared_ladder(season: int | None) -> Mapping | None:
+        return sonarr_sync.series_ladder_of(show, config, season) if multi else None
+
+    def asked(page: Mapping, season: int | None = None) -> tuple[dict, dict]:
         service = page["service"]
         worker = sonarr_sync.configured_worker_for_service(service, config)
+        shared = shared_ladder(season)
+        allowed = sonarr_sync.TRACK_OPTIONS
+        if quality.ladder_uses_hybrid(shared):
+            allowed = allowed | {"generate_dv"}
         try:
             chosen = options.resolve_dl_params(
                 dl if multi or not worker else {},  # only a single service's qualities are asked of its worker
                 service,
                 options.config_flag_layers(config, service, page),
-                allowed=sonarr_sync.TRACK_OPTIONS,
+                allowed=allowed,
             )
         except ValueError:  # a value typed in the file that no download takes
             chosen = {"refused": True}
+        selection = {"generate_dv": chosen.pop("generate_dv", None)}
+        ladder = shared or sonarr_sync.ladder_of(page, config)
+        if ladder and "profile" in ladder:
+            source = sonarr_sync.profile_source(page, config)
+            own_ladder = sonarr_sync.profile_page(page, ladder, config).get("_source_ladder")
+            selection.update(
+                ladder=_season_ladder_stamp(ladder),
+                own=_season_ladder_stamp(own_ladder) if multi else "",
+                audio=source["audio_accept"],
+                subs=source["subs_accept"],
+            )
         own = options.config_service_options(config, service, page)
         chosen |= {"worker": worker, "service": {k: v for k, v in own.items() if v not in (None, False, "")}}
-        return {k: v for k, v in chosen.items() if v}
+        return {k: v for k, v in chosen.items() if v}, {k: v for k, v in selection.items() if v}
 
     ordered = sources.ordered_sources(show, config) if multi else [sources.materialize_single_source(show)]
     unique = sources.unique_service_tags(ordered)
+    seasons = {int(s) for src in [show, *ordered] for s in src.get("season_pages") or {} if str(s).isdigit()}
+    seasons.update(int(s) for s in show.get("season_ladders") or {} if str(s).isdigit())
     pages = {
         _source_key(src, unique) if multi else "": {"": asked(src)}
-        | {
-            str(season): asked(sonarr_sync.season_page(src, int(season)))
-            for season in src.get("season_pages") or {}
-            if str(season).isdigit()
-        }
+        | {str(season): asked(sonarr_sync.season_page(src, season), season) for season in seasons}
         for src in ordered
         if src.get("service")
     }
-    if not any(page for own in pages.values() for page in own.values()):
-        return {}
+    if not any(track or selection for own in pages.values() for track, selection in own.values()):
+        return {source: {"": ":"} for source in pages}
     key = _quality_stamp_key(sonarr_sync.current_coordinator())
     text = lambda page: json.dumps(json.loads(json.dumps(sources.thaw(page), default=str)), sort_keys=True)
     stamp = lambda page: hmac.new(key, text(page).encode(), "sha256").hexdigest() if page else ""
-    return {source: {season: stamp(page) for season, page in own.items()} for source, own in pages.items()}
+    return {
+        source: {season: f"{stamp(track)}:{stamp(selection)}" for season, (track, selection) in own.items()}
+        for source, own in pages.items()
+    }
 
 
 def _saved_quality_show(tvdb: int | str, show: Mapping, config: Mapping) -> Mapping:
@@ -11958,7 +11971,11 @@ def _same_track_options(season: str, found: Mapping | None, then: Mapping, now: 
     """Whether the sources that list a season are asked for its tracks with the same options in both quality_stamps."""
     of = lambda stamps, source: (own := stamps.get(source) or {}).get(season, own.get("", ""))
     listed_on = (found or {}).get("listed_on") or {*then, *now}
-    return all(of(then, source) == of(now, source) for source in listed_on)
+    for source in listed_on:
+        previous, current = of(then, source), of(now, source)
+        if previous != current and previous != current.partition(":")[0]:
+            return False
+    return True
 
 
 def _kept_qualities(hit: Mapping, stamps: Mapping | None, show: Mapping, config: Mapping) -> dict:
@@ -11966,10 +11983,26 @@ def _kept_qualities(hit: Mapping, stamps: Mapping | None, show: Mapping, config:
     now = then if stamps is None else stamps
     kept = {k: hit[k] for k in QUALITY_FIELDS if k in hit}
     if then != now:
+        # Before per-season selection stamps, a missing listing fingerprint meant no profile.
+        unprofiled = not hit.get("profile_stamp") and not any(":" in pages.get("", "") for pages in then.values())
+
+        def unchanged(season, winner=None):
+            # A saved estimate shows that a profile already chose this season.
+            if (
+                unprofiled
+                and not (winner or {}).get("estimate")
+                and sonarr_sync.episode_profiles(show, config, int(season))
+            ):
+                return False
+            return _same_track_options(season, winner, then, now)
+
         saved = kept.get("qualities") or {}
-        holding = {k: v for k, v in saved.items() if _same_track_options(k, v, then, now)}
-        left = dict.fromkeys([*(hit.get("qualities_left") or ()), *(saved.keys() - holding.keys())], True)
-        kept |= {"qualities_stamps": now, "qualities": holding, "qualities_left": left}
+        holding = {k: v for k, v in saved.items() if unchanged(k, v)}
+        previous_left = hit.get("qualities_left") or {}
+        left = {season: due or not unchanged(season) for season, due in previous_left.items()}
+        left.update(dict.fromkeys(saved.keys() - holding.keys(), True))
+        if "qualities_stamps" in hit or holding != saved or left != previous_left:
+            kept |= {"qualities_stamps": now, "qualities": holding, "qualities_left": left}
     saved = kept.get("qualities") or {}
     stale = {k for k, v in saved.items() if not _same_season_ladder(k, v, show, config)}
     if stale:
@@ -12367,13 +12400,30 @@ def refresh_service_lists(now: datetime) -> int:
     due, rematch = [], []
     settings = functools.cache(_download_settings)  # one read for every series looked at
     for tvdb in watched:
-        hit = current_service_list(tvdb, lists.get(str(tvdb)), series[tvdb], cfg_full, settings) or {}
+        saved = lists.get(str(tvdb))
+        hit = current_service_list(tvdb, saved, series[tvdb], cfg_full, settings) or {}
         if not (fresh(hit, "checked") and fresh(hit, "qualities_checked") and fresh(hit, "elsewhere_checked")) or any(
             (hit.get("qualities_left") or {}).values()
         ):
             due.append(tvdb)
         elif hit.get("matching") != SERVICE_LIST_MATCHING:
             rematch.append(tvdb)
+        elif saved and hit.get("profile_stamp"):
+            # Only a matching series fingerprint tells us the original rules for each season.
+            stamps = quality_stamps(series[tvdb], cfg_full, settings)
+            if stamps is None:
+                continue
+            key = str(tvdb)
+            db, store, _ = _cache_target(SERVICE_LISTS_STORE, coord)
+            try:
+                with db.write() as conn:
+                    if db.get_cache_entry_in(conn, store, key) != saved:
+                        continue
+                    updated = {**saved, "qualities_stamps": stamps}
+                    updated.pop("profile_stamp")
+                    db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_checked_updated_at(saved))
+            except OSError as error:
+                print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
     if rematch:
         passes = max(1, int(SERVICE_LIST_EVERY // timedelta(hours=1)))
         limit = (len(watched) + passes - 1) // passes
@@ -12823,16 +12873,9 @@ async def probe_qualities(request):
                     )
                 raise
             patch = _build_patch()
-            if patch:
-                for k, v in patch.items():
-                    if v is None:
-                        merged.pop(k, None)
-                    else:
-                        merged[k] = v
-                whole = full_refresh or not prev_checked
-                if whole:
-                    qualities_checked = datetime.now(timezone.utc).isoformat()
-                if persistable and tvdb:
+            whole = full_refresh or not prev_checked
+            if persistable and tvdb:
+                if patch:
                     keep_service_list(
                         tvdb,
                         show,
@@ -12842,10 +12885,17 @@ async def probe_qualities(request):
                         advance_checked=whole,
                         qualities_stamps=stamps,
                     )
-            if persistable and tvdb:
-                if latest_hit := current_service_list(tvdb, _read_service_list_entry(tvdb, coord), show):
-                    merged = dict(latest_hit.get("qualities") or {})
-                    qualities_checked = latest_hit.get("qualities_checked") or qualities_checked
+                latest_hit = current_service_list(tvdb, _read_service_list_entry(tvdb, coord), show) or {}
+                merged = dict(latest_hit.get("qualities") or {})
+                qualities_checked = latest_hit.get("qualities_checked")
+            elif patch:
+                for k, v in patch.items():
+                    if v is None:
+                        merged.pop(k, None)
+                    else:
+                        merged[k] = v
+                if whole:
+                    qualities_checked = datetime.now(timezone.utc).isoformat()
         return {
             "qualities": merged,
             "qualities_checked": qualities_checked,
@@ -16181,29 +16231,11 @@ async def _movie_upgrade_items(request: web.Request, stored: list[dict]) -> list
     shelf = shelves.get("movies")
     if not shelf:
         return []
-    snapshot = await shelf.read(cached_only=True)
-    if not snapshot or shelf.current["source"] != catalogue.fingerprint((url, key)):
+    snapshot = await shelf.read_cached(catalogue.fingerprint((url, key)))
+    if not snapshot:
         shelf.wake.set()
         return []
     return await _run_ui_sync(movies.upgrade_listing, coord, snapshot["movies"], stored, url)
-
-
-async def _cached_shelf_snapshot(shelf: catalogue.Shelf | None, expected_source: str | None = None) -> dict | None:
-    if not shelf:
-        return None
-    source = expected_source if expected_source is not None else shelf.source()
-    if not source:
-        return None
-    snapshot = await shelf.read(cached_only=True)
-    if snapshot is not None:
-        if expected_source is None or (shelf.current and shelf.current["source"] == expected_source):
-            return snapshot
-        return None
-    if shelf.lock.locked():
-        saved = await shelf._saved_snapshot()
-        if saved.get("source") == source and shelf.source() == source:
-            return saved.get("data")
-    return None
 
 
 async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, list[catalogue.Shelf]]:
@@ -16228,7 +16260,7 @@ async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, li
     incomplete = False
     wakes: list[catalogue.Shelf] = []
     if skipped_tv and (tv_shelf := shelves.get("tv")) and coord.sonarr_target().url:
-        if snapshot := await _cached_shelf_snapshot(tv_shelf):
+        if snapshot := await tv_shelf.read_cached():
             for s in snapshot.get("series") or ():
                 if isinstance(tvdb := s.get("tvdbId"), int) and not isinstance(tvdb, bool) and tvdb in skipped_tv:
                     title, poster = str(s.get("title") or ""), s.get("poster")
@@ -16240,7 +16272,7 @@ async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, li
             wakes.append(tv_shelf)
     url, key = movies.radarr_setup(coord)
     if skipped_movies and (movie_shelf := shelves.get("movies")) and url:
-        if snapshot := await _cached_shelf_snapshot(movie_shelf, catalogue.fingerprint((url, key))):
+        if snapshot := await movie_shelf.read_cached(catalogue.fingerprint((url, key))):
             out.extend(movies.skipped_upgrades(cfg, snapshot["movies"]))
         else:
             incomplete = True
