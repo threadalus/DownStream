@@ -1244,6 +1244,14 @@ def test_reopened_section_uses_its_own_save(downstream, tmp_path, page: Page, wi
         assert server.config()["settings"]["history_days"] == 45
 
 
+def hold_reopened_settings_read(page: Page, section: str):
+    reads = []
+    page.route("**/api/ui/config", lambda route: reads.append(route), times=1)
+    settings_place(page, section)
+    _until_route(page, lambda: bool(reads))
+    return reads[0]
+
+
 @pytest.mark.parametrize("reply_pending", [False, True])
 @pytest.mark.parametrize("other_client", [False, True])
 def test_reopened_section_recognizes_its_own_save_during_load(
@@ -1251,12 +1259,8 @@ def test_reopened_section_recognizes_its_own_save_during_load(
 ):
     server = visit(downstream, tmp_path, page, "settings/automation")
     sent = edit_late_warning_during_save(page)
-    reads = []
-    page.route("**/api/ui/config", lambda route: reads.append(route))
     main = page.get_by_role("main")
-    settings_place(page, "Automation")
-    wait_until(lambda: page.evaluate("true") and reads)
-    page.unroute("**/api/ui/config")
+    read = hold_reopened_settings_read(page, "Automation")
     if reply_pending:
         reply = sent.fetch()
         assert reply.ok
@@ -1266,11 +1270,32 @@ def test_reopened_section_recognizes_its_own_save_during_load(
     assert server.config()["settings"]["late_warning_hours"] == 37
     if other_client:
         change_settings_elsewhere(page, server, late_warning_hours=50)
-    reads[0].continue_()
+    read.continue_()
     expect(main.get_by_label("Late Warning (hours)")).to_have_value("38")
     expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible(visible=other_client)
     if reply_pending:
         answer_late(page, sent, reply)
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["external-change", "stale-read"])
+def test_reopened_scheduler_checks_for_changes_after_its_own_save(downstream, tmp_path, page: Page, stale):
+    server = visit(downstream, tmp_path, page, "settings/scheduler")
+    label = "Check Every (days, 0 for off)"
+    sent = edit_again_while_saving(page, label, "4", "5")
+    open_settings_link(page, "Display")
+    read = hold_reopened_settings_read(page, "Scheduler")
+    before = read.fetch() if stale else None
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["upgrade_check_days"] == 4
+    if before:
+        read.fulfill(response=before)
+    else:
+        change_settings_elsewhere(page, server, upgrade_check_days=6)
+        read.continue_()
+    main = page.get_by_role("main")
+    expect(main.get_by_label(label)).to_have_value("5")
+    expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible(visible=not stale)
 
 
 @pytest.mark.parametrize("save_section_first", [False, True])

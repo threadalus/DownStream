@@ -426,7 +426,9 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     const usableWarm = isWarmCacheUsable(warm, kept, needsSession, needsHealth, part)
       ? warm
       : null;
-    return { kept, warm: usableWarm };
+    const checkingDraft = part !== undefined && store.getSectionSave() !== null && !store.completedSave()
+      && isDraftHeld(splitDraftForPart(kept, part, true));
+    return { kept, warm: usableWarm, checkingDraft };
   });
 
   const initialWarmRef = useRef<SettingsWarmCache | null>(initialBoot.warm);
@@ -536,7 +538,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     downloader: 0,
   });
 
-  const uiConfigQuery = useQuery({ ...uiConfigQueryOptions(runtime.http), refetchOnMount: 'always' });
+  const draftReadId = useId();
+  const uiConfigQuery = useQuery({
+    ...uiConfigQueryOptions(runtime.http),
+    refetchOnMount: 'always',
+    ...(initialBoot.checkingDraft && { queryKey: ['settings', 'draft', draftReadId], gcTime: 0 }),
+  });
   const sessionQuery = useQuery({ ...sessionQueryOptions(runtime.http), enabled: needsSession, refetchOnMount: 'always' });
   const statusQuery = useQuery({ ...serviceStatusQueryOptions(runtime.http, 'default'), enabled: needsHealth, refetchOnMount: 'always' });
   const rechecksQuery = useQuery({
@@ -793,12 +800,19 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       health: (needsHealth && statusQuery.data ? toSettingsHealth(statusQuery.data) : null) ?? prevCache?.health ?? null,
       runs: (part === 'availability' ? rechecksQuery.data : null) ?? prevCache?.runs ?? null,
     };
-    store.setWarmCache(fresh);
+    const completed = part ? store.completedSave(part) : null;
+    if (initialBoot.checkingDraft && completed && (['settings', 'service_defaults'] as const).some(
+      (unit) => sameVersion(fresh.saved.config, completed.sent.baseConfig, unit) && !sameVersion(fresh.saved.config, completed.saved, unit),
+    )) {
+      void loadData();
+      return;
+    }
+    if (!initialBoot.checkingDraft) store.setWarmCache(fresh);
     const isClean = !touchedRef.current && !formRef.current?.contains(document.activeElement);
     if (!warm || (isClean && inFlightSaveRef.current === null && !store.getPending() && JSON.stringify(warm) !== JSON.stringify(fresh))) {
-      present(fresh, hubDraftRef.current, part ? store.completedSave(part) : null);
+      present(fresh, hubDraftRef.current, completed);
     }
-  }, [needsHealth, needsSession, part, present, rechecksQuery.data, reqError, reqFetching, sessionQuery.data, statusQuery.data, store, uiConfigQuery.data]);
+  }, [initialBoot.checkingDraft, loadData, needsHealth, needsSession, part, present, rechecksQuery.data, reqError, reqFetching, sessionQuery.data, statusQuery.data, store, uiConfigQuery.data]);
 
   // Commit changes to server
   const commitSave = useCallback(
