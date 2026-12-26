@@ -1534,6 +1534,7 @@ def test_saved_release_time_updates_home_and_library(downstream, tmp_path, page)
     config, before = evening_release(tmp_path)
     config["series"][900001]["release_time"] = "20:00"
     server = signed_in(downstream, tmp_path, page, config)
+    server.warm_catalogue()
     page.clock.set_fixed_time(before - timedelta(hours=2))
     page.goto(server.url)
     expect(page.locator("[data-home-hero]")).to_contain_text("Today 20:00")
