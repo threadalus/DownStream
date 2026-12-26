@@ -1,4 +1,3 @@
-import re
 from abc import ABC
 from collections.abc import Collection, Iterable, Sequence
 from typing import Any
@@ -11,7 +10,7 @@ from sortedcontainers import SortedKeyList
 from downstream.downloader.core.config import config
 from downstream.downloader.core.titles.title import Title, wanted_selects
 from downstream.downloader.core.utilities import sanitize_filename
-from downstream.downloader.core.utils.template_formatter import TemplateFormatter, detect_spacer
+from downstream.downloader.core.utils.template_formatter import TemplateFormatter, format_folder
 
 SONG_FIELDS = (
     "artist",
@@ -290,13 +289,7 @@ class Song(Title):
             template = config.get_folder_template("albums") or config.get_folder_template("songs")
             if template:
                 context = self.build_template_context(media_info, show_service)
-                spacer = detect_spacer(template)
-                segments = [
-                    TemplateFormatter(seg, spacer).format(context)
-                    for seg in re.split(r"[\\/]", template)
-                    if seg.strip()
-                ]
-                return "/".join(s for s in segments if s)
+                return format_folder(template, context)
             name = f"{self.artist} - {self.album}"
             if self.year:
                 name += f" ({self.year})"

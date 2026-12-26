@@ -1,4 +1,3 @@
-import re
 from abc import ABC
 from collections.abc import Iterable
 from typing import Any
@@ -12,7 +11,7 @@ from sortedcontainers import SortedKeyList
 from downstream.downloader.core.config import config
 from downstream.downloader.core.titles.title import Title
 from downstream.downloader.core.utilities import sanitize_filename
-from downstream.downloader.core.utils.template_formatter import TemplateFormatter, detect_spacer
+from downstream.downloader.core.utils.template_formatter import TemplateFormatter, format_folder
 
 
 class Movie(Title):
@@ -72,13 +71,7 @@ class Movie(Title):
             template: str | None = config.get_folder_template("movies")
             if template:
                 context = self.build_template_context(media_info, show_service)
-                spacer = detect_spacer(template)  # one style for the whole path
-                segments = [
-                    TemplateFormatter(seg, spacer).format(context)
-                    for seg in re.split(r"[\\/]", template)
-                    if seg.strip()
-                ]
-                return "/".join(s for s in segments if s)
+                return format_folder(template, context)
             name = f"{self.name}"
             if self.year:
                 name += f" ({self.year})"
@@ -100,7 +93,6 @@ class Movies(SortedKeyList, ABC):
     def __str__(self) -> str:
         if not self:
             return super().__str__()
-        # TODO: Assumes there's only one movie
         return self[0].name + (f" ({self[0].year})" if self[0].year else "")
 
     def tree(self, verbose: bool = False) -> RenderableType:

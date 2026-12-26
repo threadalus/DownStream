@@ -19,6 +19,15 @@ def detect_spacer(template: str) -> str:
     return " " if separator_text.count(" ") > separator_text.count(".") else "."
 
 
+def format_folder(template: str, context: dict[str, Any]) -> str:
+    """Apply one separator style across all nonempty segments of a folder template."""
+    spacer = detect_spacer(template)
+    segments = (
+        TemplateFormatter(part, spacer).format(context) for part in re.split(r"[\\/]", template) if part.strip()
+    )
+    return "/".join(segment for segment in segments if segment)
+
+
 class TemplateFormatter:
     """
     Template formatter for custom filename patterns.
