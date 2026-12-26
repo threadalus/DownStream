@@ -60,3 +60,15 @@ def test_filter_subs_converts_before_stripping(tmp_path, monkeypatch):
     text = sub.path.read_text(encoding="utf8")
     assert "MUSIC PLAYING" not in text
     assert "Plain dialogue stays." in text
+
+
+def test_cue_identifier_removal_keeps_line_endings_and_non_identifiers():
+    timing = "00:00:01.000 --> 00:00:02.000"
+    for newline in ("\n", "\r\n"):
+        kept = newline.join(["WEBVTT", "", timing, "Q7", "spoken text", ""])
+        assert not Subtitle.has_webvtt_cue_identifiers(kept)
+        assert Subtitle.sanitize_webvtt_cue_identifiers(kept) == kept
+        identified = newline.join(["WEBVTT", "Q1", "", timing, "Q7", "spoken text", ""])
+        assert Subtitle.has_webvtt_cue_identifiers(identified)
+        assert Subtitle.sanitize_webvtt_cue_identifiers(identified) == kept
+    assert Subtitle.sanitize_webvtt_cue_identifiers("") == ""
