@@ -1151,6 +1151,19 @@ def test_nested_repo_conflict_keeps_local_file_and_shows_only_safe_paths(upstrea
         assert service_repo.HIDDEN_ERROR in message
 
 
+@pytest.mark.parametrize("path", ["{clone}/key.txt", "/private/key.txt", "C:/private/key.txt", "SVC/key.txt"])
+def test_conflict_path_hides_the_clone_name_and_absolute_paths(tmp_path, path):
+    spec = "https://github.com/team/providers"
+    dest = tmp_path / service_repo.parse_spec(spec)[2]
+    staged = service_repo.StagedServiceRepo(spec=spec, dest=dest, path=tmp_path / "staged", sha="0" * 40)
+    path = path.format(clone=dest.name)
+    said = f"error: The following untracked working tree files would be overwritten by checkout:\n\t{path}\n"
+    error = subprocess.CalledProcessError(1, ["git"], stderr=said.encode())
+    message = service_repo._checkout_conflict(error, staged)
+    assert message and (path in message) == (path == "SVC/key.txt")
+    assert (message == service_repo.HIDDEN_ERROR) == (path != "SVC/key.txt")
+
+
 def test_promotion_keeps_an_untracked_file_the_staged_commit_tracks(upstream):
     dest = live_clone(upstream)
     old = service_repo.head(dest)
