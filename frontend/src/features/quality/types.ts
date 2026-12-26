@@ -1,4 +1,4 @@
-import type { ConfigDownloadProfile, ConfigQualityLadder, ConfigQualityStep, ConfigScoringRule, ConfigSeriesEntry, ConfigSnapshot, HttpClient } from '../../api/index';
+import type { ConfigDownloadProfile, ConfigQualityLadder, ConfigQualityStep, ConfigScoringRule, ConfigSeriesEntry, ConfigSnapshot, HttpClient, SeriesSummary } from '../../api/index';
 import { codecName } from '../../ui/codecs';
 import { plural, type ProfileReport } from '../../ui/index';
 
@@ -29,13 +29,7 @@ export const previewProfile = (http: HttpClient, payload: ProfilePreviewInput) =
 export const fetchEpisodeOptions = (http: HttpClient, path: string, signal?: AbortSignal) =>
   http.request<EpisodeOption[]>(path, signal ? { signal } : undefined);
 
-export interface SeriesItem {
-  tvdbId: number;
-  id: number;
-  title: string;
-  poster?: string;
-  [key: string]: unknown;
-}
+export interface SeriesItem extends SeriesSummary { id: number }
 
 export interface UpgradeGroup {
   group: string;

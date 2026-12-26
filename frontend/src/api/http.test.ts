@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   HttpError,
   NO_ANSWER_MESSAGE,
@@ -7,7 +7,6 @@ import {
   buildSaveConfigBody,
   createHttpClient,
   isMutationMethod,
-  saveConfig,
   type SessionScope,
 } from './http';
 import { PayloadValidationError, parseConfigSnapshot } from './schemas';
@@ -264,7 +263,7 @@ describe('typed HTTP client', () => {
       .fn<typeof fetch>()
       .mockResolvedValue(jsonResponse({ ...config, versions: { settings: 'v2' } }));
     const client = createHttpClient({ fetchImpl: fetchMock });
-    const saved = await saveConfig(client, config, {
+    const saved = await client.saveConfig(config, {
       settings: { sonarr_downloads: '/moved' },
       'series:900001': null,
     });
@@ -285,20 +284,24 @@ describe('typed HTTP client', () => {
   it('preserves unknown YAML keys across parse/buildSaveConfigBody and validates PUT /api/ui/config', async () => {
     const parsed = parseConfigSnapshot({
       versions: { settings: 'v1', 'series:900001': 'v2', movies: 'v3' },
+      extension: { custom: 'keep' },
       settings: { sonarr_url: 'http://sonarr', custom_setting: 'keep' },
       series: { '900001': { service: 'ATVP', custom_series_flag: true } },
       movies: { '603': null, custom_note: 'keep-me' },
     });
+    expectTypeOf<string>().not.toExtend<keyof typeof parsed>();
     const body = buildSaveConfigBody(parsed, {
+      extension: { added: true },
       settings: { sonarr_url: 'http://sonarr-2' },
       'series:900001': { title: 'Updated' },
       movies: { '604': { ladder: '4K' } },
     });
+    expect(body['extension']).toEqual({ custom: 'keep', added: true });
     expect(body['settings']).toEqual({ sonarr_url: 'http://sonarr-2', custom_setting: 'keep' });
     expect(body['series']).toEqual({ '900001': { service: 'ATVP', title: 'Updated', custom_series_flag: true } });
     expect(body['movies']).toEqual({ '603': null, custom_note: 'keep-me', '604': { ladder: '4K' } });
 
     const client = createHttpClient({ fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ versions: { settings: 42 } })) });
-    await expect(saveConfig(client, parsed, 'settings', { sonarr_url: 'http://sonarr-2' })).rejects.toThrow(PayloadValidationError);
+    await expect(client.saveConfig(parsed, 'settings', { sonarr_url: 'http://sonarr-2' })).rejects.toThrow(PayloadValidationError);
   });
 });

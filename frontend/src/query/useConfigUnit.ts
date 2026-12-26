@@ -5,9 +5,7 @@ import { queryKeys, uiConfigQueryOptions } from './keys';
 
 export interface ConfigUnitRuntime {
   readonly http: HttpClient;
-  saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
-    config: ConfigSnapshot, unit: string | Record<string, unknown>, edits?: unknown, extra?: Record<string, unknown>,
-  ): Promise<T>;
+  saveConfig: HttpClient['saveConfig'];
   registerResetHook?(hook: () => void): () => void;
   registerConfigRestoreHook?(hook: () => void): () => void;
 }

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { parseRunsListPayload } from '../../api/index';
+import { isSeriesSummary, parseRunsListPayload, type SeriesSummary } from '../../api/index';
 import { queryKeys } from '../../query/index';
 import { invalidateMissing, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
@@ -47,14 +47,6 @@ interface RunCardLike {
   outcome?: string | null;
 }
 
-interface SeriesArtItem {
-  tvdbId: number;
-  title?: string;
-  fanart?: string | null;
-  poster?: string | null;
-  clearlogo?: string | null;
-}
-
 interface ProfileReviewPending {
   body: DownloadPreviewBody;
   reports: ProfileReport[];
@@ -67,10 +59,6 @@ const DAYS: readonly (readonly [string, string])[] = [
   ['30', 'Last 30 Days'],
   ['90', 'Last 90 Days'],
 ];
-
-function asSeriesList(raw: unknown): SeriesArtItem[] {
-  return Array.isArray(raw) ? (raw as SeriesArtItem[]) : [];
-}
 
 export function CatchUpScreen() {
   const runtime = useAppRuntime();
@@ -242,8 +230,8 @@ export function CatchUpScreen() {
   useLiveRunCards(takeLiveRuns);
 
   const seriesByTvdb = useMemo(() => {
-    const map = new Map<number, SeriesArtItem>();
-    for (const s of asSeriesList(appState?.series)) {
+    const map = new Map<number, SeriesSummary>();
+    for (const s of appState?.series?.filter(isSeriesSummary) ?? []) {
       map.set(s.tvdbId, s);
     }
     return map;
@@ -277,11 +265,7 @@ export function CatchUpScreen() {
   }, [offered]);
 
   const hasProfileLadder = useMemo(() => {
-    const ladders = appState?.config?.quality_ladders;
-    return (
-      Array.isArray(ladders) &&
-      ladders.some((l) => Boolean(l && typeof l === 'object' && (l as Record<string, unknown>)['profile']))
-    );
+    return appState?.config?.quality_ladders?.some((ladder) => Boolean(ladder.profile)) ?? false;
   }, [appState?.config?.quality_ladders]);
 
   const reviewDownload = useCallback(

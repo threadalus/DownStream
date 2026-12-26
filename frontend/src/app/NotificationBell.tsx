@@ -115,7 +115,9 @@ function asTypedInbox(raw: InboxPayload | undefined): TypedInboxPayload | null {
   }
   return {
     ...raw,
-    items: raw.items as unknown as InboxItem[],
+    items: raw.items.filter((item): item is InboxItem & Record<string, unknown> =>
+      typeof item['at'] === 'string' && typeof item['title'] === 'string',
+    ),
   };
 }
 

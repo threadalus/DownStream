@@ -64,6 +64,25 @@ function mountApp(fetchImpl: typeof fetch, node: ReactNode, seed = false) {
 }
 
 describe('Shared Inbox query and Series sheets', () => {
+  it('skips malformed remote questions without hiding the next valid login', async () => {
+    const broken = [{ login: 42 }, { text: {} }, { remote: [] }].map((fields, i) => ({
+      ...ASK, id: `broken-${String(i)}`, action: { ...ASK.action, login: 'wrong', ...fields },
+    }));
+    const inbox = makeInbox([...broken, ASK]);
+    const { container, runtime } = mountApp(
+      (input) => json(urlOf(input) === '/api/inbox' ? inbox : makeState()),
+      <RemoteAskBanner active series={SERIES} services={['ATVP']} waitingLabel="Checking match" />,
+    );
+    await flush();
+    expect(container.querySelector('form')?.dataset['remote']).toBe(ASK.action.login);
+    expect(container.querySelector('[data-ask] h2')?.textContent).toBe(ASK.action.text);
+
+    const badService = { ...ASK, id: 'broken-service', action: { ...ASK.action, service: 1 } };
+    act(() => { runtime.queryClient.setQueryData(queryKeys.inbox, makeInbox([badService])); });
+    await flush();
+    expect(container.querySelector('[data-ask]')).toBeNull();
+  });
+
   it('shares queryKeys.inbox across NotificationBell (15s) and RemoteAskBanner (2s) with deduplicated reads', async () => {
     vi.useFakeTimers();
     let inboxCalls = 0, resolveFirst: ((r: Response) => void) | null = null;

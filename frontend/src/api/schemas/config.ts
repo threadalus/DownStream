@@ -6,6 +6,7 @@ import {
 export type ConfigOptionsMap = Record<string, unknown>;
 export type ConfigWorkerEntry = { name: string; url: string; api_key?: string; api_key_set?: boolean; downloads?: string; max_concurrent?: number; enabled?: boolean };
 export interface ConfigSettings {
+  sonarr_url?: string; sonarr_public_url?: string; timezone?: string;
   sonarr_api_key_set?: boolean; radarr_api_key_set?: boolean; tmdb_api_key_set?: boolean;
   backup_remote_secret_set?: boolean; backup_passphrase_set?: boolean; downloader_api_key_set?: boolean;
   workers?: ConfigWorkerEntry[]; service_priority?: string[];
@@ -41,11 +42,11 @@ export interface ConfigSnapshot {
   movies?: Record<string, ConfigMovieValue | undefined>;
   notifications?: ConfigNotifications; tmdb_countries?: string[]; hidden_series?: number[];
   quality_ladders?: ConfigQualityLadder[]; scoring_rules?: ConfigScoringRule[];
-  [section: string]: unknown;
 }
 
 const OPTION_FIELDS: Readonly<Record<string, FieldKind>> = { ladder: 'string', options: 'record', service_options: 'record' };
 const SETTINGS_SPECS: Readonly<Record<string, FieldKind>> = {
+  sonarr_url: 'string', sonarr_public_url: 'string', timezone: 'string',
   sonarr_api_key_set: 'boolean', radarr_api_key_set: 'boolean', tmdb_api_key_set: 'boolean',
   backup_remote_secret_set: 'boolean', backup_passphrase_set: 'boolean', downloader_api_key_set: 'boolean',
   service_priority: 'string[]',

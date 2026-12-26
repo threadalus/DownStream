@@ -1,4 +1,5 @@
 import { parseConfigSnapshot, type ConfigSnapshot } from './schemas/config';
+import { isRecord } from './schemas/primitives';
 
 export type { ConfigSnapshot };
 
@@ -38,8 +39,7 @@ export function buildSaveConfigBody(
   edits?: unknown,
   extra: Record<string, unknown> = {},
 ): Record<string, unknown> {
-  const versions: unknown = config.versions;
-  if (typeof versions !== 'object' || versions === null || Array.isArray(versions)) {
+  if (!isRecord(config) || !isRecord(config.versions)) {
     throw new TypeError('Config snapshot is missing versions');
   }
   const units: Record<string, unknown> = typeof unit === 'string' ? { [unit]: edits } : unit;
@@ -58,18 +58,11 @@ export function buildSaveConfigBody(
       value = changes;
     } else {
       const existing = tvdb ? config.series?.[tvdb] : config[section];
-      const baseSection =
-        existing && typeof existing === 'object' && !Array.isArray(existing)
-          ? (existing as Record<string, unknown>)
-          : {};
-      value = { ...baseSection, ...(changes as Record<string, unknown>) };
+      value = { ...(isRecord(existing) ? existing : {}), ...changes };
     }
     if (tvdb) {
       const existingSeries = body['series'];
-      const seriesMap: Record<string, unknown> =
-        existingSeries && typeof existingSeries === 'object' && !Array.isArray(existingSeries)
-          ? (existingSeries as Record<string, unknown>)
-          : {};
+      const seriesMap = isRecord(existingSeries) ? existingSeries : {};
       seriesMap[tvdb] = value;
       body['series'] = seriesMap;
     } else {
@@ -101,12 +94,12 @@ export interface HttpClientOptions {
 
 export interface HttpClient {
   request<T = unknown>(path: string, options?: RequestOptions<T>): Promise<T>;
-  saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
+  saveConfig(
     config: ConfigSnapshot,
     unit: string | Record<string, unknown>,
     edits?: unknown,
     extra?: Record<string, unknown>,
-  ): Promise<T>;
+  ): Promise<ConfigSnapshot>;
 }
 
 const SESSION_EXEMPT_PATHS = new Set<string>(['/api/login', '/api/session']);
@@ -278,28 +271,18 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       return execute(path, requestOptions);
     },
 
-    saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
+    saveConfig(
       config: ConfigSnapshot,
       unit: string | Record<string, unknown>,
       edits?: unknown,
       extra: Record<string, unknown> = {},
-    ): Promise<T> {
+    ): Promise<ConfigSnapshot> {
       const body = buildSaveConfigBody(config, unit, edits, extra);
-      return execute<T>('/api/ui/config', {
+      return execute('/api/ui/config', {
         method: 'PUT',
         body,
-        validate: (payload) => parseConfigSnapshot(payload) as T,
+        validate: parseConfigSnapshot,
       });
     },
   };
-}
-
-export function saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
-  client: Pick<HttpClient, 'saveConfig'>,
-  config: ConfigSnapshot,
-  unit: string | Record<string, unknown>,
-  edits?: unknown,
-  extra: Record<string, unknown> = {},
-): Promise<T> {
-  return client.saveConfig<T>(config, unit, edits, extra);
 }

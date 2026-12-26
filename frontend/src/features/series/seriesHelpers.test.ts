@@ -46,12 +46,13 @@ describe('episode releases', () => {
     const first = '2026-07-13T20:00Z';
     const last = '2026-07-13T20:35Z';
     const series = {
+      id: 1, tvdbId: 900001, title: 'Harbor Lights',
       nextAiring: '2026-07-14T20:00Z',
       nextRelease: first,
       missing: 1,
       upcomingReleases: [{ at: first, newMissing: 2 }, { at: last, newMissing: 0 }],
     };
-    const snapshot = { config: {}, series: [series] };
+    const snapshot = { config: { versions: {} }, series: [series] };
     const at = (time: string) => asAppState(snapshot, Date.parse(time))?.series[0];
     expect(at(first)).toMatchObject({ missing: 3, nextRelease: last });
     const finished = at(last);

@@ -1,10 +1,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isRecord } from '../../api/schemas/primitives';
 import { parseServiceChecksPayload, type BusyPayload } from '../../api/index';
 import { useAppRuntime, useAppState, useSignInLock } from '../../app/index';
 import {
   queryKeys,
   serviceChecksQueryOptions,
+  type ServiceChecksPayload,
   serviceCookiesQueryOptions,
   serviceStatusQueryOptions,
   uiConfigQueryOptions,
@@ -40,15 +42,11 @@ interface CookieFileInfo {
   expires?: number | null;
 }
 
-interface ServiceCheckStage {
-  message?: string;
-}
-
-interface ServiceCheckResult {
-  ok?: boolean;
-  checked?: string;
-  failed?: string[];
-  stages?: Record<string, ServiceCheckStage | undefined>;
+function isCookieFile(file: unknown): file is CookieFileInfo {
+  return isRecord(file) && typeof file['profile'] === 'string'
+    && (file['expires'] == null || typeof file['expires'] === 'number')
+    && (file['expired'] === undefined || typeof file['expired'] === 'boolean')
+    && (file['unreadable'] === undefined || typeof file['unreadable'] === 'boolean');
 }
 
 interface AuthSetupItem {
@@ -70,10 +68,7 @@ interface ServicesSnapshot {
     files: Record<string, CookieFileInfo[]>;
     error?: string;
   };
-  checks: {
-    running: boolean;
-    services: Record<string, ServiceCheckResult | undefined>;
-  };
+  checks: ServiceChecksPayload;
   busy: BusyPayload;
 }
 
@@ -142,7 +137,7 @@ function parseAuthSetups(raw: unknown): AuthSetupItem[] {
   }
   return raw.filter(
     (item): item is AuthSetupItem =>
-      Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>)['service'] === 'string'),
+      isRecord(item) && typeof item['service'] === 'string',
   );
 }
 
@@ -379,8 +374,11 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       downloader: { ...status.data.downloader, ok: true },
       auth: status.data.authentication ?? {},
       methods: status.data.authentication_methods ?? {},
-      cookies: { ...cookies.data, files: cookies.data.files as Record<string, CookieFileInfo[]> },
-      checks: checks.data as ServicesSnapshot['checks'],
+      cookies: {
+        ...cookies.data,
+        files: Object.fromEntries(Object.entries(cookies.data.files).map(([tag, files]) => [tag, files.filter(isCookieFile)])),
+      },
+      checks: checks.data,
       busy: busy.data,
     };
   }, [ready, names, status.data, cookies.data, checks.data, busy.data]);
@@ -654,17 +652,16 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
 
       setSignInModal(null);
 
-      const endState = end && 'state' in end ? end.state : undefined;
-      if (endState && endState !== 'authenticated') {
+      if (end?.state && end.state !== 'authenticated') {
         setToldModal({
           title,
-          text: formatEnding(end as AuthSetupItem),
+          text: formatEnding(end),
           onCloseFocus: focusTarget,
         });
         return;
       }
 
-      if (endState) {
+      if (end?.state) {
         say('Signed in');
       }
 

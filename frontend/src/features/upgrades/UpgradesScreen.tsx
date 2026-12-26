@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { isSeriesSummary, type SeriesSummary } from '../../api/index';
 import { queryKeys } from '../../query/index';
 import { invalidateUpgrades, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
@@ -7,7 +8,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppRuntime, useAppState, useLiveRuns } from '../../app/index';
 import { endedMarker } from '../movies/movieHelpers';
 import { isManaged } from '../series/seriesHelpers';
-import type { SeriesConfigEntry } from '../series/types';
 import {
   DecisionView,
   EmptyState,
@@ -88,14 +88,6 @@ interface UpgradesPayload {
   scan: UpgradeScanState;
 }
 
-interface SeriesEntry {
-  tvdbId: number;
-  title: string;
-  fanart?: string | null;
-  poster?: string | null;
-  clearlogo?: string | null;
-}
-
 interface ProfileReviewPending {
   body: DownloadPreviewBody;
   reports: ProfileReport[];
@@ -115,10 +107,6 @@ function sameOffer(item: UpgradeItem, current: UpgradeItem): boolean {
   }
   return item.tvdbId === current.tvdbId && item.episodeFileId === current.episodeFileId &&
     item.listing_id === current.listing_id;
-}
-
-function asSeriesEntries(raw: unknown): SeriesEntry[] {
-  return Array.isArray(raw) ? (raw as SeriesEntry[]) : [];
 }
 
 export function UpgradesScreen() {
@@ -244,9 +232,9 @@ export function UpgradesScreen() {
     prevLiveIdsRef.current = nextIds;
   }, [liveCards, load, queue]);
 
-  const seriesList = useMemo(() => asSeriesEntries(appState?.series), [appState?.series]);
+  const seriesList = useMemo(() => appState?.series?.filter(isSeriesSummary) ?? [], [appState?.series]);
   const seriesByTvdb = useMemo(() => {
-    const map = new Map<number, SeriesEntry>();
+    const map = new Map<number, SeriesSummary>();
     for (const s of seriesList) {
       map.set(s.tvdbId, s);
     }
@@ -257,7 +245,7 @@ export function UpgradesScreen() {
     const seriesMap = appState?.config?.series;
     const clientSeries: NotCheckedItem[] = seriesList
       .filter((series) => {
-        const c = seriesMap?.[String(series.tvdbId)] as SeriesConfigEntry | undefined;
+        const c = seriesMap?.[String(series.tvdbId)];
         return isManaged(c) && c?.skip_upgrades;
       })
       .map((s) => ({ kind: 'series', id: s.tvdbId, title: s.title, poster: s.poster ?? null, reason: 'Upgrades Off' }));
@@ -270,11 +258,7 @@ export function UpgradesScreen() {
   }, [appState?.config, data, seriesList]);
 
   const hasProfileLadder = useMemo(() => {
-    const ladders = appState?.config?.quality_ladders;
-    return (
-      Array.isArray(ladders) &&
-      ladders.some((l) => Boolean(l && typeof l === 'object' && (l as Record<string, unknown>)['profile']))
-    );
+    return appState?.config?.quality_ladders?.some((ladder) => Boolean(ladder.profile)) ?? false;
   }, [appState?.config?.quality_ladders]);
 
   const reviewDownload = useCallback(

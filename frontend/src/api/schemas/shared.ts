@@ -1,6 +1,6 @@
 import type { LiveRunCard } from '../schemas';
 import { parseConfigSnapshot, type ConfigSnapshot } from './config';
-import { PayloadValidationError, checkFields, defineOwn, expectArray, expectRecord, expectStringArray, expectStringRecord, isFiniteNumber, parseRecords } from './primitives';
+import { PayloadValidationError, checkFields, defineOwn, expectArray, expectRecord, expectStringArray, expectStringRecord, isFiniteNumber, isRecord, parseRecords } from './primitives';
 
 const nullableStr = (v: unknown, label: string): void => {
   if (v !== undefined && v !== null && typeof v !== 'string') throw new PayloadValidationError(`${label} must be a string or null`);
@@ -11,7 +11,25 @@ const mapValues = <T>(raw: unknown, field: string, fn: (v: unknown, label: strin
   return out;
 };
 const copyRec = (v: unknown, p: string) => ({ ...expectRecord(v, p) });
-type StateOut = { config?: ConfigSnapshot; series?: unknown[]; authentication?: Record<string, Record<string, unknown>>; service_names?: Record<string, string>; health?: Record<string, unknown>; [key: string]: unknown };
+
+export interface SeriesSummary {
+  tvdbId: number;
+  title: string;
+  fanart?: string | null;
+  poster?: string | null;
+  clearlogo?: string | null;
+}
+
+export function isSeriesSummary(item: unknown): item is SeriesSummary {
+  return isRecord(item) && isFiniteNumber(item['tvdbId']) && typeof item['title'] === 'string'
+    && ['fanart', 'poster', 'clearlogo'].every((key) => item[key] == null || typeof item[key] === 'string');
+}
+
+export function isSeriesWithId(item: unknown): item is SeriesSummary & { id: number } {
+  return isSeriesSummary(item) && 'id' in item && isFiniteNumber(item.id);
+}
+
+type StateOut = { config?: ConfigSnapshot; series?: unknown[]; services?: string[]; authentication?: Record<string, Record<string, unknown>>; service_names?: Record<string, string>; health?: Record<string, unknown>; [key: string]: unknown };
 type StatusOut = { downloader?: { ok: boolean | null; error?: string; proxy_refused?: string | number | null; [key: string]: unknown }; authentication?: Record<string, Record<string, unknown>>; authentication_methods?: Record<string, string[]>; [key: string]: unknown };
 
 export function parseStatePayload(raw: unknown): StateOut {
@@ -70,9 +88,29 @@ export function parseServiceCookiesPayload(raw: unknown) {
   nullableStr(rec['folder'], 'cookies.folder');
   return { ...rec, used: expectStringArray(rec['used'], 'cookies.used'), files: mapValues(rec['files'], 'cookies.files', expectArray) };
 }
+export interface ServiceCheckResult {
+  ok?: boolean | null;
+  checked?: string;
+  failed?: string[];
+  stages?: Record<string, { message?: string } | undefined>;
+}
+
 export function parseServiceChecksPayload(raw: unknown) {
   const rec = expectRecord(raw, 'service_checks');
   checkFields(rec, 'service_checks', { running: 'boolean' }, true);
   nullableStr(rec['last_run'], 'service_checks.last_run');
-  return { ...rec, running: rec['running'] as boolean, services: copyRec(rec['services'], 'service_checks.services') };
+  const services = mapValues<ServiceCheckResult>(rec['services'], 'service_checks.services', (value, path) => {
+    const check = expectRecord(value, path);
+    checkFields(check, path, { checked: 'string', failed: 'string[]' });
+    if (check['ok'] !== null) checkFields(check, path, { ok: 'boolean' });
+    if (check['stages'] !== undefined) {
+      const stages = expectRecord(check['stages'], path + '.stages');
+      for (const [name, stage] of Object.entries(stages)) {
+        const label = path + '.stages.' + name;
+        checkFields(expectRecord(stage, label), label, { message: 'string' });
+      }
+    }
+    return check;
+  });
+  return { ...rec, running: rec['running'] as boolean, services };
 }

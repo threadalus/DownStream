@@ -86,28 +86,8 @@ export interface SeriesConfigEntry extends SeriesSourceConfig {
   [key: string]: unknown;
 }
 
-export interface QualityLadderEntry {
-  name: string;
-  profile?: unknown;
-  [key: string]: unknown;
-}
-
-export interface AppSettingsConfig {
-  timezone?: string;
-  quality_ladder?: string;
-  service_priority?: string[];
-  sonarr_url?: string;
-  sonarr_public_url?: string;
-  radarr_url?: string;
-  [key: string]: unknown;
-}
-
 export interface AppConfigSnapshot extends ConfigSnapshot {
-  settings?: AppSettingsConfig;
   series?: Record<string, SeriesConfigEntry | undefined>;
-  service_defaults?: Record<string, { ladder?: string; options?: Record<string, unknown>; service_options?: Record<string, unknown> } | undefined>;
-  quality_ladders?: QualityLadderEntry[];
-  hidden_series?: number[];
 }
 
 export interface SeriesItem {

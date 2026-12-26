@@ -1124,6 +1124,7 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
     server = downstream(with_radarr(tmp_path))
     airing(server.sonarr, 1, 6, 1)
     airing(server.sonarr, 1, 7, -1)
+    server.warm_catalogue()
     server.log_in(page)
     page.goto(f"{server.url}/#/movies")
     dialog = page.get_by_role("dialog", name="Search everything")

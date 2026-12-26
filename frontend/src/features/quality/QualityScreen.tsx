@@ -10,7 +10,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { isManaged } from '../series/seriesHelpers';
-import type { ConfigSnapshot } from '../../api/index';
+import { isSeriesWithId, type ConfigSnapshot } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { isConfigConflictError, stateQueryOptions, useConfigUnit, type ConfigSaveExtra } from '../../query/index';
 import {
@@ -760,10 +760,10 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const serviceNames = useMemo(() => configUnit.data?.service_names ?? effectiveState?.service_names ?? {}, [effectiveState?.service_names, configUnit.data?.service_names]);
   const svc = useCallback((tag: string) => serviceNames[tag] ?? appState?.service_names?.[tag] ?? tag, [appState?.service_names, serviceNames]);
   const servicesList = useMemo(() => {
-    const stateServices = (effectiveState as { services?: string[] } | undefined)?.services ?? [];
+    const stateServices = effectiveState?.services ?? [];
     return [...new Set(configUnit.data?.services ?? stateServices)].sort((a, b) => svc(a).localeCompare(svc(b)));
   }, [effectiveState, svc, configUnit.data?.services]);
-  const seriesList = useMemo(() => ((effectiveState?.series ?? []) as SeriesItem[]).filter(Boolean), [effectiveState?.series]);
+  const seriesList = useMemo(() => effectiveState?.series?.filter(isSeriesWithId) ?? [], [effectiveState?.series]);
   const groups = groupsQuery.data ?? EMPTY_GROUPS;
   const templates = templatesData ?? null;
 

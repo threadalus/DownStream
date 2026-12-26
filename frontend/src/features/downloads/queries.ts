@@ -1,9 +1,10 @@
 import { useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
-import type { BusyPayload, HttpClient } from '../../api/index';
+import { isRecord, isFiniteNumber, PayloadValidationError } from '../../api/schemas/primitives';
+import { UNREADABLE_ANSWER_MESSAGE, type BusyPayload, type HttpClient } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
 import { leftoversQueryOptions, queryKeys, useSensitiveMutation } from '../../query/index';
-import { PAGE_SIZE, type DownloadRun, type LeftoverItem, type PaginatedRunsResponse } from './downloadsModel';
+import { PAGE_SIZE, isDownloadRun, type DownloadRun, type LeftoverItem, type PaginatedRunsResponse } from './downloadsModel';
 import type { RetryPayload } from './JobOptionsSheet';
 
 export type RunsPagePayload = { readonly kind: 'raw'; readonly runs: DownloadRun[] } | { readonly kind: 'paginated'; readonly page: PaginatedRunsResponse };
@@ -64,7 +65,26 @@ export function buildRunsUrl(limit: number, offset: number, outcome: string, run
   if (runId) q.set('run_id', runId);
   return `/api/runs?${q.toString()}`;
 }
-const parseRunsPage = (raw: unknown): RunsPagePayload => Array.isArray(raw) ? { kind: 'raw', runs: raw as DownloadRun[] } : raw && typeof raw === 'object' ? { kind: 'paginated', page: raw as PaginatedRunsResponse } : { kind: 'raw', runs: [] };
+function isLeftover(item: unknown): item is LeftoverItem {
+  return isRecord(item) && typeof item['folder'] === 'string'
+    && isFiniteNumber(item['size']) && isFiniteNumber(item['since']);
+}
+
+function isRunList(value: unknown): value is DownloadRun[] {
+  return Array.isArray(value) && value.every(isDownloadRun);
+}
+
+function isRunsPage(value: unknown): value is PaginatedRunsResponse {
+  return isRecord(value) && isFiniteNumber(value['total']) && isRunList(value['items'])
+    && (value['queued'] === undefined || isRunList(value['queued']))
+    && (value['selected'] == null || isDownloadRun(value['selected']));
+}
+
+export function parseRunsPage(raw: unknown): RunsPagePayload {
+  if (isRunList(raw)) return { kind: 'raw', runs: raw };
+  if (isRunsPage(raw)) return { kind: 'paginated', page: raw };
+  throw new PayloadValidationError(UNREADABLE_ANSWER_MESSAGE);
+}
 
 export function mergeRunsPages(pages: readonly RunsPagePayload[] | undefined): { paginatedRuns: PaginatedRunsResponse | null; rawRuns: DownloadRun[] | null } {
   const first = pages?.[0];
@@ -89,12 +109,12 @@ const collectInfinite = (data: InfiniteData<RunsPagePayload, number>): DownloadR
 export const useDownloadsRunsQuery = (runtime: AppRuntime, outcome: string, runId: string | null) =>
   useInfiniteQuery<RunsPagePayload, Error, InfiniteData<RunsPagePayload, number>, ReturnType<typeof downloadsQueryKeys.runs>, number>({
     queryKey: downloadsQueryKeys.runs(outcome, runId), initialPageParam: 0, initialDataUpdatedAt: 0, ...Q_OPTS,
-    queryFn: async ({ pageParam, signal }) => parseRunsPage(await runtime.http.request(buildRunsUrl(PAGE_SIZE, pageParam, outcome, runId), { signal })),
+    queryFn: ({ pageParam, signal }) => runtime.http.request(buildRunsUrl(PAGE_SIZE, pageParam, outcome, runId), { signal, validate: parseRunsPage }),
     getNextPageParam: (last, all) => (last.kind !== 'paginated' || !last.page.items.length ? undefined : ((n) => (n < last.page.total ? n : undefined))(mergeRunsPages(all).paginatedRuns?.items.length ?? 0)),
     initialData: () => runtime.queryClient.getQueriesData<InfiniteData<RunsPagePayload, number>>({ queryKey: ['runs', 'paginated', outcome] }).map(([, c]) => c).find((c) => c && (!runId || collectInfinite(c).some((r) => r.id === runId))),
     placeholderData: (prev) => (!prev || (runId && !collectInfinite(prev).some((r) => r.id === runId)) ? undefined : prev),
   });
-export const useDownloadsLeftoversQuery = (http: HttpClient) => useQuery({ ...leftoversQueryOptions(http), select: (data): LeftoverItem[] => (Array.isArray(data.items) ? (data.items as LeftoverItem[]) : []), ...Q_OPTS });
+export const useDownloadsLeftoversQuery = (http: HttpClient) => useQuery({ ...leftoversQueryOptions(http), select: (data) => data.items.filter(isLeftover), ...Q_OPTS });
 export const useDownloadsBusyQuery = (runtime: AppRuntime) => useQuery<BusyPayload>({ queryKey: downloadsQueryKeys.busy, enabled: false, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, networkMode: 'always', queryFn: () => (runtime.signInLock.isActive() ? Promise.resolve(runtime.queryClient.getQueryData<BusyPayload>(downloadsQueryKeys.busy) ?? EMPTY_BUSY) : runtime.live.askBusy()) });
 export const useJobOptionsQuery = (http: HttpClient, batch: string, enabled: boolean) => useQuery<JobOptionsPayload>({ queryKey: downloadsQueryKeys.jobOptions(batch), enabled, ...Q_OPTS, queryFn: async ({ signal }) => { const raw = await http.request<{ options?: Record<string, unknown>; service_options?: Record<string, unknown> }>(`/api/jobs/${encodeURIComponent(batch)}/options`, { signal }); return { options: raw.options ?? {}, service_options: raw.service_options ?? {} }; } });
 export const useDownloaderLogQuery = (http: HttpClient, refCode: string, enabled: boolean) => useQuery<DownloaderLogPayload>({ queryKey: downloadsQueryKeys.downloaderLog(refCode), enabled, ...Q_OPTS, queryFn: ({ signal }) => http.request<DownloaderLogPayload>(`/api/downloader/log?ref=${encodeURIComponent(refCode)}`, { signal }) });
