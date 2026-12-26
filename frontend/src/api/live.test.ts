@@ -101,6 +101,19 @@ describe('session-scoped live SSE and counts controller', () => {
     vi.useRealTimers();
   });
 
+  it('updates paused downloads with the latest queue even during an inbox failure', async () => {
+    const base = { running: 0, queued: 2, approvals: [], inbox_error: 'Inbox unavailable' };
+    const { live } = activitySession(vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ...base, paused: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ ...base, paused: 2 }))
+      .mockResolvedValueOnce(jsonResponse(base)));
+    expect(await live.askCounts()).toEqual({ ...base, paused: 1 });
+    await live.askBusy();
+    expect(live.getCounts()).toEqual({ ...base, paused: 2 });
+    await live.askBusy();
+    expect(live.getCounts()).toEqual(base);
+  });
+
   it('keeps unavailable inbox activity until counts recover', async () => {
     const remote = { service: 'STAN', message: 'Approve on TV' };
     const progress = { service: 'HMAX', observation: { state: 'renewing' } };

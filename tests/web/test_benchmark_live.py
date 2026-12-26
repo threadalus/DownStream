@@ -179,6 +179,13 @@ def test_counts_reports_an_unreadable_inbox_and_keeps_the_queue_and_run_approval
     assert server.counts() == {"running": 1, "queued": 2, "approvals": [approval], "inbox_error": INBOX_ERROR}
 
 
+def test_activity_counts_paused_episodes_within_the_queue(server):
+    idle(server)
+    server.coordinator.waiting.update({1: {"paused": True}, 2: {"paused": False}})
+    for reply in (server.counts(), server.activity()):
+        assert reply["queued"] == 2 and reply["paused"] == 1
+
+
 def test_v1_status_distinguishes_an_unreadable_inbox_from_zero(server):
     def status():
         request = make_mocked_request("GET", "/api/v1/status", app=server.app)
