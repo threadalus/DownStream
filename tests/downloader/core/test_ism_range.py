@@ -57,4 +57,4 @@ def test_dv_track_from_real_smooth_cpd() -> None:
     # FourCC short-circuit is the only thing standing between DV and SDR.
     video = parse_video(VIDEO_HEVC_DV_CPD, fourcc="dvhe")
     assert video.range == Video.Range.DV
-    assert ISM.get_video_range("hvc1", VIDEO_HEVC_DV_CPD) == Video.Range.SDR
+    assert ISM.get_video_range_and_fps("hvc1", VIDEO_HEVC_DV_CPD)[0] == Video.Range.SDR

@@ -106,6 +106,12 @@ def test_parse_ts_video_info_strips_emulation_prevention_bytes_for_h264_and_h265
     assert HLS.parse_ts_video_info(h265_ts) == (1920, 1080, Video.Codec.HEVC)
 
 
+def test_parse_ts_video_info_skips_a_malformed_sps_before_a_valid_one() -> None:
+    truncated = b"\x00\x00\x01\x67\x42" + bytes(128)
+    assert HLS.parse_ts_video_info(truncated) is None
+    assert HLS.parse_ts_video_info(truncated + _build_h265_sps_with_epb(1920, 1080)) == (1920, 1080, Video.Codec.HEVC)
+
+
 def test_fetch_init_section_returns_next_byterange_offset() -> None:
     seen_ranges: list[str | None] = []
 
