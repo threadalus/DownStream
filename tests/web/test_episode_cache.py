@@ -33,6 +33,44 @@ async def test_cache_restarts_and_separates_sonarr_connections(db):
     assert client.episodes.call_count == 2
 
 
+@pytest.mark.parametrize("during_read", [False, True], ids=["saved", "saved while waiting"])
+async def test_reused_sonarr_id_hides_the_previous_shows_episodes_until_background_refresh(db, during_read):
+    target = sonarr.SonarrTarget("https://one", "a")
+    replacement = {**EPISODE, "id": 2}
+    fetch = Mock(return_value=[replacement])
+    cache = episode_cache.Episodes(db, fetch)
+    key = cache.key(target, 3)
+    cache.publish({key: (target, 3, "202:new")})
+    cache.ready.clear()
+
+    if during_read:
+        waiting = asyncio.Event()
+
+        class SeriesLock(asyncio.Lock):
+            async def acquire(self):
+                if self.locked():
+                    waiting.set()
+                return await super().acquire()
+
+        lock = cache.locks[key] = SeriesLock()
+        async with lock:
+            read = asyncio.create_task(cache.read(target, 3))
+            await asyncio.wait_for(waiting.wait(), 2)
+            cache.save(key, [EPISODE], "101:old")
+        assert await read == []
+    else:
+        cache.save(key, [EPISODE], "101:old")
+        assert await cache.read(target, 3) == []
+
+    fetch.assert_not_called()
+    assert cache.ready.is_set()
+    await cache.refresh()
+    assert await cache.read(target, 3) == [replacement]
+    cache.publish({key: (target, 3, "202:changed")})
+    assert await cache.read(target, 3) == [replacement]
+    fetch.assert_called_once_with(target, 3)
+
+
 async def test_only_new_changed_or_due_series_refresh_and_outages_keep_existing_rows(db, monkeypatch):
     client = Mock()
     target = sonarr.SonarrTarget("https://one", "a")
