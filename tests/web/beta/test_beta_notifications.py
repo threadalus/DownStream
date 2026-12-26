@@ -4,6 +4,8 @@ masked, and this device's Web Push on, off and revoked. The browser's push servi
 offline has none to subscribe to."""
 
 import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -35,6 +37,36 @@ FAKE_PUSH = (
 
 def bell_button(page: Page):
     return page.get_by_role("button", name=re.compile(r"^Notifications\b"))
+
+
+def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_path, screen):
+    server = downstream(configured(tmp_path))
+    sync = server.web.sonarr_sync
+    for i in range(5):
+        sync.inbox_add("success", f"Harbor Lights S01E0{i + 1}", "Downloaded")
+    server.log_in(screen)
+    screen.goto(server.url)
+    expect(bell_button(screen)).to_have_accessible_name("Notifications, 5 unread")
+    bell_button(screen).click()
+    bell = screen.get_by_role("dialog", name="Notifications")
+    rows = bell.get_by_role("listitem")
+    expect(rows).to_have_count(5)
+    titles = rows.all_text_contents()
+    screen.keyboard.press("Escape")
+    with closing(sqlite3.connect(server.data / "state.db")) as db:
+        db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+        with screen.expect_response("**/api/inbox") as failed:
+            bell_button(screen).click()
+        assert failed.value.status == 503
+        expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
+        expect(rows).to_have_text(titles)
+        expect(bell).not_to_contain_text("No notifications")
+        db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+    bell.get_by_role("button", name="Retry").click()
+    expect(bell.get_by_role("alert")).to_have_count(0)
+    expect(rows).to_have_text(titles)
+    bell.get_by_role("button", name="Clear completed").click()
+    expect(bell).to_contain_text("No notifications")
 
 
 def test_the_inbox_shows_what_waits_first_and_marks_read_and_clears(downstream, tmp_path, screen):
