@@ -1173,7 +1173,7 @@ describe('Available Services', () => {
   });
 
   it('restores a sign-in draft once when setup opens on the mounted overview', async () => {
-    const { render, runtime } = servicesView(SAMPLE_CONFIG, null);
+    const { render, runtime } = servicesView({ service: 'ATVP', title: 'saved' }, null);
     const navigate = async (focus: boolean) => {
       act(() => root?.render(render(focus)));
       await act(async () => {
@@ -1183,10 +1183,11 @@ describe('Available Services', () => {
     mount(render(false));
     const heading = appEl.querySelector('h2');
     if (heading) heading.scrollIntoView = vi.fn();
-    runtime.drafts.setSetupDraft(900001, { service: 'ATVP', catalog: 'itunes', title: 'Draft URL' });
+    runtime.drafts.setSetupDraft(900001, { service: 'ATVP', catalog: 'itunes', url: 'saved', saved_catalog: 'subscription', title: 'Draft URL' });
     await navigate(true);
     expect(appEl.querySelector<HTMLInputElement>('[aria-label="Listing URL or ID"]')?.value).toBe('Draft URL');
     expect(appEl.querySelector('dialog.match-panel')?.textContent).toContain('iTunes');
+    expect(appEl.querySelector('dialog.match-panel')?.textContent).toContain('Forget match');
     expect(runtime.drafts.getSetupDraft(900001)).toBeNull();
     fillMap('2: 1');
     await navigate(false);

@@ -1427,12 +1427,12 @@ def test_apple_catalogs_probe_separately_and_keep_both_rows_on_refresh():
     assert (refreshed["display_service"], refreshed["name"], refreshed["label"]) == ("ITUNES", "iTunes", owned["label"])
 
 
-@pytest.mark.parametrize("saved", ["legacy", "itunes", "fresh", "both"])
+@pytest.mark.parametrize("saved", ["legacy", "itunes", "fresh", "both", "error", "needs_auth"])
 def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(saved):
     first = "https://tv.apple.com/au/show/secret-city/umc.cmc.first"
     second = "https://tv.apple.com/au/show/under-the-eagle/umc.cmc.second"
     show: dict[str, Any] = {"managed": True}
-    if saved == "legacy":
+    if saved in ("legacy", "error", "needs_auth"):
         show.update(service="ATVP", title=first)
     if saved in ("itunes", "both"):
         show["sources"] = [
@@ -1449,6 +1449,8 @@ def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(sa
 
     def titles(source):
         listings.append((source["title"], source["service_options"]["--catalog"]))
+        if source["title"] == second and saved in ("error", "needs_auth"):
+            raise RuntimeError("503" if saved == "error" else "cookies expired")
         return _episode_list({2 if source["title"] == second else 1: 6})
 
     view = availability.probe_series_availability(
@@ -1466,6 +1468,10 @@ def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(sa
     assert [row["url"] for row in rows] == [base_url, second]
     assert searches == [("ATVP", "Secret City")]
     assert listings == [(base_url, "itunes"), (second, "itunes")]
+    if saved in ("error", "needs_auth"):
+        assert rows[1]["status"] == saved and rows[1]["eligibility"] == "check_incomplete"
+        return
+    assert [r["title"] for r in rows] == ["Secret City", "Secret City: Under the Eagle"]
     assert tracks == ["S01E06", "S02E06"]
     assert len({r["listing_id"] for r in rows}) == 2
     assert [{s: info["episodes"] for s, info in r["seasons"].items()} for r in rows] == [{"1": 6}, {"2": 6}]
@@ -1479,9 +1485,12 @@ def test_itunes_split_seasons_keep_separate_listings_and_require_confirmation(sa
     assert set(split["seasons"]["2"]["access"].values()) == {"needs_confirmation"}
     assert "2" not in view["winners"] and "2" not in view["configured_winners"]
     pinned = {"service": "ATVP", "title": base_url, "service_options": {"--catalog": "itunes"}}
+    competing = {**split, "url": "umc.cmc.competing", "title": "Secret City: Other"}
     unrelated = {**split, "url": "umc.cmc.other", "split_from": "umc.cmc.otherbase", "seasons": {}}
-    cached = availability.recompute_availability_view([*rows, unrelated], ladder=None, show=pinned, config={})
-    assert [r["url"] for r in cached["services"]] == [base_url, second]
+    cached = availability.recompute_availability_view(
+        [*rows, competing, unrelated], ladder=None, show=pinned, config={}
+    )
+    assert [r["url"] for r in cached["services"]] == [base_url, second, competing["url"]]
 
 
 @pytest.mark.parametrize(
@@ -1597,6 +1606,10 @@ def test_managed_apple_series_recovers_its_catalog_after_a_failed_probe(lapse):
     assert managed["status"] == "found"
     failed = probe({**svc, "_needs_auth": lapse == "preflight"}, managed, fail)
     assert failed["status"] == ("error" if "503" in lapse else "needs_auth")
+    view = availability.recompute_availability_view(
+        [failed], show={"service": "ATVP", "title": url}, ladder=None, config={}
+    )
+    assert view["services"][0]["configured"]
     assert probe(svc, failed, titles)["status"] == "found"
     expected_searches = 2 if lapse == "preflight" else 3
     assert searches == [("ATVP", "FBI")] * expected_searches
