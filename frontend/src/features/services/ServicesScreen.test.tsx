@@ -7,7 +7,7 @@ import { createAppRouter } from '../../App';
 import { AppRuntimeProvider, createAppRuntime } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import { ConfirmProvider } from '../../ui/index';
-import { ServicesScreen } from './ServicesScreen';
+import { ServicesScreen, type ServicesScreenProps } from './ServicesScreen';
 
 const auth = '/api/downloader/authentication/DEMO';
 const statusUrl = '/api/status?auth=1';
@@ -27,7 +27,7 @@ const click = (selector: string) => act(async () => {
 
 async function mount(
   respond: (path: string, init: RequestInit) => Response | Promise<Response> | undefined,
-  locked = false,
+  { locked = false, ...props }: ServicesScreenProps & { locked?: boolean } = {},
 ) {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -72,7 +72,7 @@ async function mount(
     root.render(
       <AppRuntimeProvider runtime={runtime} autoBoot={false}>
         <RouterContextProvider router={createAppRouter()}>
-          <ConfirmProvider><ServicesScreen /></ConfirmProvider>
+          <ConfirmProvider><ServicesScreen {...props} /></ConfirmProvider>
         </RouterContextProvider>
       </AppRuntimeProvider>,
     );
@@ -116,7 +116,7 @@ it('keeps the one-second sign-in poll exclusive when a two-second service check 
 });
 
 it('does not consume a sign-in owned by another screen, then loads after the last release', async () => {
-  const { count, release, container } = await mount(() => undefined, true);
+  const { count, release, container } = await mount(() => undefined, { locked: true });
   expect(count(statusUrl)).toBe(0);
   expect(count('/api/busy')).toBe(0);
   act(() => { release?.(); });
@@ -124,6 +124,19 @@ it('does not consume a sign-in owned by another screen, then loads after the las
   expect(count(statusUrl)).toBe(1);
   expect(count('/api/busy')).toBe(1);
   expect(container.textContent).toContain('Demo');
+});
+
+it.each([
+  { methods: ['cookies'], message: 'Demo Cookies', textareas: 1 },
+  { methods: [], message: 'Demo has no sign-in here.', textareas: 0 },
+])('opens "$message" from a sign-in link without starting authentication', async ({ methods, message, textareas }) => {
+  const { requests } = await mount((path) => path === statusUrl
+    ? Response.json({ downloader: { ok: true }, authentication_methods: { DEMO: methods } })
+    : undefined, { signin: 'DEMO' });
+  const dialog = document.querySelector('dialog[open]');
+  expect(dialog?.textContent ?? '').toContain(message);
+  expect(dialog?.querySelectorAll('textarea')).toHaveLength(textareas);
+  expect(requests.filter((request) => request.startsWith('POST /api/downloader/authentication/'))).toEqual([]);
 });
 
 it('keeps fresh authentication when an older state request completes and caches the typed reads', async () => {
@@ -237,10 +250,14 @@ it('releases the lock when start fails and aborts an outstanding busy read on un
 
 it('cancels conflicting reads before starting and preserves the prompt across failed background refreshes', async () => {
   const pending: AbortSignal[] = [];
+  let abortedAtPost: boolean[] | undefined;
   let refresh = false;
   let signing = false;
   const { runtime } = await mount((path, init) => {
-    if (path === auth) signing = init.method === 'POST';
+    if (path === auth) {
+      signing = init.method === 'POST';
+      if (signing) abortedAtPost = pending.map((signal) => signal.aborted);
+    }
     if (path === '/api/busy' && signing) return Response.json(waiting);
     if (refresh && (path === statusUrl || path === '/api/busy') && init.signal) {
       pending.push(init.signal);
@@ -255,8 +272,8 @@ it('cancels conflicting reads before starting and preserves the prompt across fa
   const previous = runtime.invalidateQueries();
   expect(pending).toHaveLength(2);
   await click('[data-signin]');
+  expect(abortedAtPost).toEqual([true, true]);
   await previous;
-  expect(pending.map((signal) => signal.aborted)).toEqual([true, true]);
   fill('dialog input', 'synthetic-draft');
   await act(async () => { await runtime.invalidateQueries(); });
   await advance(10);
