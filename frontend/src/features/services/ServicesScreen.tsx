@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BusyPayload } from '../../api/index';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { parseServiceChecksPayload, type BusyPayload } from '../../api/index';
 import { useAppRuntime, useAppState, useSignInLock } from '../../app/index';
-import type {
-  ServiceChecksPayload,
-  ServiceCookiesPayload,
-  ServiceStatusPayload,
-  UiConfigPayload,
+import {
+  queryKeys,
+  serviceChecksQueryOptions,
+  serviceCookiesQueryOptions,
+  serviceStatusQueryOptions,
+  uiConfigQueryOptions,
+  useSensitiveMutation,
 } from '../../query/index';
 import {
   EmptyState,
@@ -103,7 +106,12 @@ const STAGES: Record<string, string> = {
 
 const ENDED = new Set(['authenticated', 'timed_out', 'cancelled', 'error']);
 
-const waitMs = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+const noOfflineQueue = { networkMode: 'always' } as const;
+const readOptions = {
+  ...noOfflineQueue,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
 
 function splitServiceKey(t: string): readonly [string, string] {
   const i = t.indexOf('@');
@@ -150,6 +158,11 @@ function CookiesSheetContent({
   const runtime = useAppRuntime();
   const [profile, setProfile] = useState('');
   const [text, setText] = useState('');
+  const upload = useSensitiveMutation(
+    (body: { service: string; profile: string; text: string }) =>
+      runtime.http.request('/api/cookies', { method: 'POST', body }),
+    noOfflineQueue,
+  );
 
   return (
     <Sheet
@@ -158,14 +171,7 @@ function CookiesSheetContent({
       action="Save"
       onClose={onClose}
       onSubmit={async () => {
-        await runtime.http.request('/api/cookies', {
-          method: 'POST',
-          body: {
-            service: modal.tag,
-            profile: profile.trim(),
-            text,
-          },
-        });
+        await upload.mutateAsync({ service: modal.tag, profile: profile.trim(), text });
         onSaved(modal.serviceKey);
       }}
     >
@@ -314,8 +320,75 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
   const signInLock = useSignInLock();
   const { state: appState, updateSignIns } = useAppState();
 
-  const [snapshot, setSnapshot] = useState<ServicesSnapshot | null>(null);
-  const [loadError, setLoadError] = useState<{ title: string; message: string } | null>(null);
+  const exclusive = { ...readOptions, enabled: () => !signInLock.isActive() };
+  const status = useQuery({ ...serviceStatusQueryOptions(runtime.http, 'auth'), ...exclusive });
+  const busy = useQuery({
+    queryKey: queryKeys.busy,
+    queryFn: ({ signal }) => runtime.live.askBusy(signal),
+    ...exclusive,
+  });
+  const cookies = useQuery({ ...serviceCookiesQueryOptions(runtime.http), ...readOptions });
+  const checks = useQuery({
+    ...serviceChecksQueryOptions(runtime.http),
+    ...readOptions,
+    refetchInterval: (query) => query.state.data?.running ? 2000 : false,
+    refetchIntervalInBackground: true,
+  });
+  const config = useQuery({
+    ...uiConfigQueryOptions(runtime.http),
+    ...readOptions,
+    enabled: !appState?.service_names,
+  });
+
+  const { mutateAsync: authenticate } = useMutation({
+    ...noOfflineQueue,
+    mutationFn: async ({ url, method }: { url: string; method: 'POST' | 'DELETE' }) => {
+      await runtime.http.request(url, { method, body: {} });
+    },
+  });
+  const { mutateAsync: sendInput } = useSensitiveMutation(
+    ({ url, response, signal }: { url: string; response: string; signal: AbortSignal }) =>
+      runtime.http.request(`${url}/input`, { method: 'POST', body: { response }, signal }),
+    noOfflineQueue,
+  );
+  const deleteCookies = useSensitiveMutation(
+    (body: { service: string; profile: string }) => runtime.http.request('/api/cookies/delete', { method: 'POST', body }),
+    noOfflineQueue,
+  );
+  const startChecks = useMutation({
+    ...noOfflineQueue,
+    mutationFn: () => runtime.http.request('/api/service-checks', {
+      method: 'POST', body: {}, validate: parseServiceChecksPayload,
+    }),
+  });
+  const allowProxies = useMutation({
+    ...noOfflineQueue,
+    mutationFn: () => runtime.http.request('/api/downloader/allow-proxies', { method: 'POST', body: {} }),
+  });
+
+  const readError = status.error ?? cookies.error ?? busy.error ?? (checks.data?.running ? null : checks.error);
+  const names = appState?.service_names ?? config.data?.service_names;
+  const ready = status.isFetchedAfterMount && busy.isFetchedAfterMount && cookies.isFetchedAfterMount &&
+    checks.isFetchedAfterMount && (names !== undefined || config.isError);
+  const snapshot = useMemo<ServicesSnapshot | null>(() => {
+    if (!ready || !status.data?.downloader?.ok || !cookies.data || !checks.data || !busy.data) return null;
+    return {
+      names: names ?? {},
+      downloader: { ...status.data.downloader, ok: true },
+      auth: status.data.authentication ?? {},
+      methods: status.data.authentication_methods ?? {},
+      cookies: { ...cookies.data, files: cookies.data.files as Record<string, CookieFileInfo[]> },
+      checks: checks.data as ServicesSnapshot['checks'],
+      busy: busy.data,
+    };
+  }, [ready, names, status.data, cookies.data, checks.data, busy.data]);
+
+  useEffect(() => {
+    if (status.isFetchedAfterMount && status.data?.downloader?.ok && !status.isError) {
+      updateSignIns(status.data.authentication ?? {});
+    }
+  }, [status.data, status.dataUpdatedAt, status.isFetchedAfterMount, status.isError, updateSignIns]);
+
   const [errText, setErrText] = useState('');
   const [signingKey, setSigningKey] = useState('');
   const [busyBtn, setBusyBtn] = useState<string | null>(null);
@@ -326,11 +399,9 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
 
   const mountedRef = useRef(true);
   const isMounted = useCallback(() => mountedRef.current, []);
-  const followingRef = useRef(false);
+  const checkingRef = useRef(false);
   const focusSeqRef = useRef(0);
   const signingRef = useRef('');
-  const snapshotRef = useRef<ServicesSnapshot | null>(null);
-  const namesPromiseRef = useRef<Promise<Record<string, string>> | null>(null);
   const startSigninRef = useRef<string>(signin ?? '');
   const backTargetRef = useRef<{ service: string; returnHash: string } | null>(
     signin && returnTo && /^#\/[\w/-]*$/.test(returnTo)
@@ -341,10 +412,6 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     cancel: () => void;
     submitInput: (response: string) => Promise<void>;
   } | null>(null);
-
-  useEffect(() => {
-    snapshotRef.current = snapshot;
-  }, [snapshot]);
 
   // Strip query parameters from hash immediately so a reload does not re-trigger sign-in.
   useEffect(() => {
@@ -398,12 +465,6 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     return back.service === t || back.service === tag ? back.returnHash : '';
   }, []);
 
-  const followChecksRef = useRef<() => Promise<void>>(async () => {});
-  const loadRef = useRef<(at?: string) => Promise<void>>(async () => {});
-  const startSignInRef = useRef<(t: string, snap: ServicesSnapshot) => Promise<void>>(
-    async () => {},
-  );
-
   const openCookiesSheet = useCallback(
     (t: string, snap: ServicesSnapshot) => {
       const title = getName(snap, t);
@@ -417,172 +478,47 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     [getName],
   );
 
-  const load = useCallback(
-    async (at = '') => {
-      if (!isMounted()) {
-        return;
-      }
-      if (!namesPromiseRef.current) {
-        const initialNames = appState?.service_names;
-        namesPromiseRef.current = initialNames
-          ? Promise.resolve(initialNames)
-          : runtime.http
-              .request<UiConfigPayload>('/api/ui/config')
-              .then((c) => c.service_names, () => ({}));
-      }
+  const load = useCallback(async (at = '', includeChecks = true) => {
+    if (!isMounted()) return;
+    await Promise.all([
+      runtime.invalidateQueries({ queryKey: queryKeys.services.status('auth'), exact: true }),
+      runtime.invalidateQueries({ queryKey: queryKeys.busy, exact: true }),
+      runtime.invalidateQueries({ queryKey: queryKeys.services.cookies, exact: true }),
+      includeChecks && runtime.invalidateQueries({ queryKey: queryKeys.services.checks, exact: true }),
+    ]);
+    if (at && isMounted()) focusSelector(at);
+  }, [focusSelector, isMounted, runtime]);
 
-      let status: ServiceStatusPayload;
-      let cookies: ServiceCookiesPayload;
-      let checks: ServiceChecksPayload;
-      let busyNow: BusyPayload;
-      let names: Record<string, string>;
+  // A previous screen can still own its final busy request when this one mounts.
+  useEffect(() => {
+    if (!signInLock.isActive()) return;
+    const timer = window.setInterval(() => {
+      if (signInLock.isActive()) return;
+      window.clearInterval(timer);
+      void load();
+    }, 1000);
+    return () => { window.clearInterval(timer); };
+  }, [load, signInLock]);
 
-      try {
-        [status, cookies, checks, busyNow, names] = await Promise.all([
-          runtime.http.request<ServiceStatusPayload>('/api/status?auth=1'),
-          runtime.http.request<ServiceCookiesPayload>('/api/cookies'),
-          runtime.http.request<ServiceChecksPayload>('/api/service-checks'),
-          runtime.live.askBusy(),
-          namesPromiseRef.current,
-        ]);
-      } catch (caught: unknown) {
-        if (isMounted()) {
-          setLoadError({
-            title: 'Can’t Load Services',
-            message: caught instanceof Error ? caught.message : String(caught),
-          });
-        }
-        return;
-      }
-
-      if (!isMounted()) {
-        return;
-      }
-
-      if (!status.downloader?.ok) {
-        setLoadError({
-          title: 'Can’t Reach Downloader',
-          message: status.downloader?.error || 'Downloader unreachable',
-        });
-        return;
-      }
-
-      const authMap = (status.authentication ?? {}) as ServicesSnapshot['auth'];
-      const nextSnap: ServicesSnapshot = {
-        names,
-        downloader: {
-          ok: true,
-          ...(status.downloader.error !== undefined ? { error: status.downloader.error } : {}),
-          ...(status.downloader.proxy_refused !== undefined
-            ? { proxy_refused: status.downloader.proxy_refused }
-            : {}),
-        },
-        auth: authMap,
-        methods: status.authentication_methods ?? {},
-        cookies: {
-          used: Array.isArray(cookies.used) ? cookies.used : [],
-          files: cookies.files as Record<string, CookieFileInfo[]>,
-          ...(cookies.error !== undefined ? { error: cookies.error } : {}),
-        },
-        checks: {
-          running: checks.running,
-          services: checks.services as Record<string, ServiceCheckResult | undefined>,
-        },
-        busy: busyNow,
-      };
-
-      const previous = snapshotRef.current;
-      const hadFocusInMain =
-        previous !== null &&
-        document.activeElement instanceof HTMLElement &&
-        Boolean(document.getElementById('main')?.contains(document.activeElement));
-
-      snapshotRef.current = nextSnap;
-      setSnapshot(nextSnap);
-      setLoadError(null);
-      updateSignIns(status.authentication ?? {});
-
-      if (at) {
-        focusSelector(at);
-      } else if (hadFocusInMain && JSON.stringify(previous) !== JSON.stringify(nextSnap)) {
-        focusSelector('#view-h');
-      }
-
-      if (nextSnap.checks.running) {
-        void followChecksRef.current();
-      }
-
-      const requested = startSigninRef.current;
-      if (requested) {
-        startSigninRef.current = '';
-        const keys = Object.keys(nextSnap.methods)
-          .filter((k) => k === requested || k.startsWith(`${requested}@`))
-          .sort((a, b) => Number(b === requested) - Number(a === requested));
-        const target =
-          keys.find((k) => Boolean(nextSnap.auth[k]?.needs_user_action)) ??
-          keys[0] ??
-          requested;
-        const [, backend] = splitServiceKey(target);
-        const methods = nextSnap.methods[target] ?? [];
-        if (backend || methods.some((m) => m !== 'cookies')) {
-          void startSignInRef.current(target, nextSnap);
-        } else if (methods.includes('cookies')) {
-          openCookiesSheet(target, nextSnap);
-        } else if (target) {
-          const title = getName(nextSnap, target);
-          setToldModal({ title, text: `${title} has no sign-in here.` });
-        }
-      }
-    },
-    [appState, focusSelector, getName, isMounted, openCookiesSheet, runtime.http, runtime.live, updateSignIns],
-  );
+  const finishChecks = useCallback(async () => {
+    const focused = document.activeElement;
+    const target = focused?.matches('[data-checkall]')
+      ? '[data-checkall]'
+      : document.getElementById('main')?.contains(focused) ? '#view-h' : '';
+    await load(target, false);
+    if (isMounted()) say('Check finished');
+  }, [isMounted, load]);
 
   useEffect(() => {
-    loadRef.current = load;
-  }, [load]);
-
-  const followChecks = useCallback(async () => {
-    if (followingRef.current) {
-      return;
-    }
-    followingRef.current = true;
-    try {
-      let running = Boolean(snapshotRef.current?.checks.running);
-      while (isMounted() && running) {
-        await waitMs(2000);
-        if (!isMounted()) {
-          return;
-        }
-        const nextChecks = await runtime.http
-          .request<ServiceChecksPayload>('/api/service-checks')
-          .catch(() => null);
-        if (!isMounted() || !nextChecks) {
-          continue;
-        }
-        running = nextChecks.running;
-      }
-    } finally {
-      followingRef.current = false;
-    }
-    if (!isMounted()) {
-      return;
-    }
-    const checkAllFocused =
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement.matches('[data-checkall]');
-    await loadRef.current(checkAllFocused ? '[data-checkall]' : '');
-    if (isMounted()) {
-      say('Check finished');
-    }
-  }, [isMounted, runtime.http]);
-
-  useEffect(() => {
-    followChecksRef.current = followChecks;
-  }, [followChecks]);
+    if (!checks.isFetchedAfterMount || !checks.data) return;
+    const wasRunning = checkingRef.current;
+    checkingRef.current = checks.data.running;
+    if (wasRunning && !checks.data.running) void finishChecks();
+  }, [checks.data, checks.isFetchedAfterMount, finishChecks]);
 
   const startSignIn = useCallback(
     async (t: string, snap: ServicesSnapshot) => {
-      if (signingRef.current) {
+      if (signingRef.current || signInLock.isActive()) {
         return;
       }
       const [tag, backend] = splitServiceKey(t);
@@ -601,10 +537,14 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       signingRef.current = t;
       setSigningKey(t);
       setErrText('');
-      const releaseSignIn = signInLock.begin(t);
+      const releaseSignIn = signInLock.begin(tag);
 
       try {
-        await runtime.http.request(url, { method: 'POST', body: {} });
+        await Promise.all([
+          runtime.queryClient.cancelQueries({ queryKey: queryKeys.services.status('auth'), exact: true }),
+          runtime.queryClient.cancelQueries({ queryKey: queryKeys.busy, exact: true }),
+        ]);
+        await authenticate({ url, method: 'POST' });
       } catch (caught: unknown) {
         releaseSignIn();
         signingRef.current = '';
@@ -616,8 +556,8 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         return;
       }
 
-      let quit = false;
-      const isQuit = () => quit;
+      const poll = new AbortController();
+      const isQuit = () => poll.signal.aborted;
       let shown: string | null = '';
       let sent = 0;
       let promptVersion = 0;
@@ -628,15 +568,13 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
 
       activeSignInControlRef.current = {
         cancel() {
-          quit = true;
+          poll.abort();
           setSignInModal(null);
           wake();
         },
         async submitInput(response: string) {
-          await runtime.http.request(
-            `/api/downloader/authentication/${encodeURIComponent(tag)}/input`,
-            { method: 'POST', body: { response } },
-          );
+          await sendInput({ url, response, signal: poll.signal });
+          if (isQuit() || !isMounted() || end) return;
           shown = null;
           sent += 1;
           await new Promise<void>((resolve) => {
@@ -648,12 +586,9 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       try {
         while (!end && isMounted() && !isQuit()) {
           const n = sent;
-          const now = await runtime.live.askBusy().catch(() => null);
+          const now = await runtime.live.askBusy(poll.signal).catch(() => null);
           if (!isMounted() || isQuit()) {
             break;
-          }
-          if (now) {
-            setSnapshot((previous) => previous && { ...previous, busy: now });
           }
           const setup = parseAuthSetups(now?.authentication_setups).find(
             (s) => s.service === tag && (s.backend || '') === backend,
@@ -681,8 +616,8 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
           }
           if (!end) {
             await new Promise<void>((resolve) => {
-              wake = resolve;
-              window.setTimeout(resolve, 1000);
+              const timer = window.setTimeout(resolve, 1000);
+              wake = () => { window.clearTimeout(timer); resolve(); };
             });
           }
         }
@@ -697,19 +632,18 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       }
 
       if (!isMounted()) {
-        void runtime.http.request(url, { method: 'DELETE', body: {} }).catch(() => {});
+        void authenticate({ url, method: 'DELETE' }).catch(() => {});
         return;
       }
 
       if (isQuit()) {
         setSignInModal(null);
-        const refused = await runtime.http
-          .request(url, { method: 'DELETE', body: {} })
+        const refused = await authenticate({ url, method: 'DELETE' })
           .then(
             () => null,
             (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
           );
-        await loadRef.current(focusTarget);
+        await load(focusTarget);
         if (refused && isMounted()) {
           setErrText(refused.message);
         }
@@ -738,18 +672,30 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
         window.location.hash = to;
         return;
       }
-      await loadRef.current(focusTarget);
+      await load(focusTarget);
     },
-    [focusSelector, getName, getReturnHash, isMounted, runtime.http, runtime.live, signInLock],
+    [authenticate, focusSelector, getName, getReturnHash, isMounted, load, runtime, sendInput, signInLock],
   );
 
   useEffect(() => {
-    startSignInRef.current = startSignIn;
-  }, [startSignIn]);
-
-  useEffect(() => {
-    void loadRef.current();
-  }, []);
+    const requested = startSigninRef.current;
+    if (!requested || !snapshot || readError || signInLock.isActive()) return;
+    startSigninRef.current = '';
+    const keys = Object.keys(snapshot.methods)
+      .filter((k) => k === requested || k.startsWith(`${requested}@`))
+      .sort((a, b) => Number(b === requested) - Number(a === requested));
+    const target = keys.find((k) => Boolean(snapshot.auth[k]?.needs_user_action)) ?? keys[0] ?? requested;
+    const [, backend] = splitServiceKey(target);
+    const methods = snapshot.methods[target] ?? [];
+    if (backend || methods.some((m) => m !== 'cookies')) {
+      void startSignIn(target, snapshot);
+    } else if (methods.includes('cookies')) {
+      openCookiesSheet(target, snapshot);
+    } else {
+      const title = getName(snapshot, target);
+      setToldModal({ title, text: `${title} has no sign-in here.` });
+    }
+  }, [getName, openCookiesSheet, readError, signInLock, snapshot, startSignIn]);
 
   const handleCheckAll = async () => {
     if (!snapshot || snapshot.cookies.used.length === 0 || busyBtn !== null) {
@@ -760,27 +706,16 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       document.activeElement.matches('[data-checkall]');
     setBusyBtn('checkall');
     try {
-      const checks = await runtime.http.request<ServiceChecksPayload>('/api/service-checks', {
-        method: 'POST',
-        body: {},
-      });
+      const result = await startChecks.mutateAsync();
+      if (!isMounted()) return;
+      await runtime.queryClient.cancelQueries({ queryKey: queryKeys.services.checks, exact: true });
       if (!isMounted()) {
         return;
       }
       setErrText('');
-      const updated: ServicesSnapshot = {
-        ...snapshot,
-        checks: {
-          running: checks.running,
-          services: checks.services as Record<string, ServiceCheckResult | undefined>,
-        },
-      };
-      snapshotRef.current = updated;
-      setSnapshot(updated);
-      if (wasFocused) {
-        focusSelector('[data-checkall]');
-      }
-      void followChecks();
+      runtime.queryClient.setQueryData(queryKeys.services.checks, result);
+      if (wasFocused) focusSelector('[data-checkall]');
+      if (!result.running) void finishChecks();
     } catch (caught: unknown) {
       if (isMounted()) {
         setErrText(caught instanceof Error ? caught.message : String(caught));
@@ -798,10 +733,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     }
     setBusyBtn('allow');
     try {
-      await runtime.http.request('/api/downloader/allow-proxies', {
-        method: 'POST',
-        body: {},
-      });
+      await allowProxies.mutateAsync();
       if (!isMounted()) {
         return;
       }
@@ -834,10 +766,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     setBusyBtn(key);
     try {
       const [tag] = splitServiceKey(t);
-      await runtime.http.request('/api/cookies/delete', {
-        method: 'POST',
-        body: { service: tag, profile },
-      });
+      await deleteCookies.mutateAsync({ service: tag, profile });
       if (!isMounted()) {
         return;
       }
@@ -863,15 +792,16 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     </nav>
   );
 
-  if (loadError) {
+  const unreachable = status.isFetchedAfterMount && status.isSuccess && !status.data.downloader?.ok;
+  const keepSheet = snapshot && (signingKey || cookiesModal || toldModal);
+  if ((readError || unreachable) && !keepSheet) {
     return (
       <>
         <FailedScreen
           label="Services"
-          title={loadError.title}
-          message={loadError.message}
+          title={readError ? 'Can’t Load Services' : 'Can’t Reach Downloader'}
+          message={readError?.message ?? (status.data?.downloader?.error || 'Downloader unreachable')}
           onRetry={() => {
-            setLoadError(null);
             void load();
           }}
         />
@@ -1230,6 +1160,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
             setCookiesModal(null);
           }}
           onSaved={(serviceKey) => {
+            if (!isMounted()) return;
             say('Cookies saved');
             const to = getReturnHash(serviceKey);
             if (to) {

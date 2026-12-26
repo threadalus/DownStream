@@ -60,7 +60,7 @@ export interface LiveController {
   subscribeCounts(listener: CountsListener): () => void;
   subscribeConnection(listener: ConnectionListener): () => void;
   askCounts(): Promise<CountsPayload | null>;
-  askBusy(): Promise<BusyPayload>;
+  askBusy(signal?: AbortSignal): Promise<BusyPayload>;
   reconnectNow(): void;
   getRuns(): LiveRunCard[] | null;
   getQueueMarker(): string;
@@ -266,11 +266,14 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     return requestPromise;
   }
 
-  async function askBusy(): Promise<BusyPayload> {
+  async function askBusy(signal?: AbortSignal): Promise<BusyPayload> {
     const gen = session.getGeneration();
     const request = ++activityRequest;
-    const answer = await session.http.request('/api/busy', { validate: parseBusyPayload });
-    if (!session.isCurrent(gen) || !isAuthenticated()) {
+    const answer = await session.http.request('/api/busy', {
+      validate: parseBusyPayload,
+      ...(signal && { signal }),
+    });
+    if (signal?.aborted || !session.isCurrent(gen) || !isAuthenticated()) {
       return answer;
     }
 
