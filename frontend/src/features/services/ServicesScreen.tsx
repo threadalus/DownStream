@@ -347,8 +347,10 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
     },
   });
   const { mutateAsync: sendInput } = useSensitiveMutation(
-    ({ url, response, signal }: { url: string; response: string; signal: AbortSignal }) =>
-      runtime.http.request(`${url}/input`, { method: 'POST', body: { response }, signal }),
+    ({ tag, response, signal }: { tag: string; response: string; signal: AbortSignal }) =>
+      runtime.http.request(`/api/downloader/authentication/${encodeURIComponent(tag)}/input`, {
+        method: 'POST', body: { response }, signal,
+      }),
     noOfflineQueue,
   );
   const deleteCookies = useSensitiveMutation(
@@ -573,7 +575,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
           wake();
         },
         async submitInput(response: string) {
-          await sendInput({ url, response, signal: poll.signal });
+          await sendInput({ tag, response, signal: poll.signal });
           if (isQuit() || !isMounted() || end) return;
           shown = null;
           sent += 1;
