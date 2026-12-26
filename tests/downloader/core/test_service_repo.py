@@ -1240,6 +1240,33 @@ def test_promotion_refuses_a_clone_whose_head_moved_after_staging(upstream):
     assert service_repo.head(dest) == newer  # never rolled back to the older staged revision
 
 
+def test_locked_index_hides_clone_on_update_and_restore_and_allows_retry(upstream, monkeypatch, caplog):
+    url = "https://git.invalid/team/providers.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    dest = upstream.base / service_repo.parse_spec(url)[2]
+    service_repo.shallow_clone(url, "main", dest)
+    old = service_repo.head(dest)
+    newer = upstream.commit("X = 2\n")
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([url], data_dir=upstream.data, force=True)
+    lock = dest / ".git/index.lock"
+    lock.touch()
+    with pytest.raises(service_repo.PromotionError) as failed:
+        staging.promote()
+    staging.cleanup()
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    assert lock.exists()
+    lock.unlink()
+    staging.stage([url], data_dir=upstream.data, force=True)
+    finish_reload(staging)
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == newer
+    assert "could not restore service repo" in caplog.text
+    for message in (str(failed.value), caplog.text):
+        assert str(dest.parent) not in message and dest.name not in message
+        assert "index" in message.lower() and "lock" in message.lower()
+        assert "try again" in message.lower()
+
+
 def test_failed_upstream_ref_update_puts_the_clone_head_back(upstream):
     """Checkout already moved HEAD when update-ref fails, and the caller never gets this clone's undo."""
     dest = live_clone(upstream)

@@ -1116,6 +1116,7 @@ def test_a_failed_restore_does_not_name_the_folder(spec, name, base, monkeypatch
         assert line.startswith(start)
         assert (line == start + service_repo.HIDDEN_ERROR) is hidden
         assert hidden or "no such host" in line
+        assert str(base) not in line and dest.name not in line
         assert "madeup" not in line and "someuser" not in line
 
 

@@ -108,8 +108,8 @@ def _run_git(
     workspace_fd: int | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     env = _git_env()
-    if "--no-overwrite-ignore" in args:
-        env["LC_ALL"] = "C"  # promotion reads Git's checkout diagnostics
+    if "--no-overwrite-ignore" in args or args[3:4] == ["reset"]:
+        env["LC_ALL"] = "C"  # promotion reads Git's checkout and reset diagnostics
     if "-C" in args[1:3]:
         dest = Path(args[args.index("-C", 1) + 1])
         try:
@@ -1813,10 +1813,16 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     if not isinstance(e, subprocess.CalledProcessError):
         return str(e)
     text = (e.stderr or b"").decode(errors="ignore").strip()
+    if local and re.search(r"[\\/]index\.lock': File exists", text):
+        return "Git's index is locked. Wait for the other Git operation to finish, then try again."
     known = [match for address in addresses if (match := KNOWN_ADDRESS_RE.fullmatch(address))]
     unknown = len(known) < len(addresses)
     if (unknown and (not local or re.search("://|@", unquote(text)))) or may_name_folder(text, dest, addresses[0]):
         return HIDDEN_ERROR
+    if local:
+        text = text.replace(str(dest), "the service repo")
+        if FOLDER_PATH_RE.search(unquote(text)) or dest.name in unquote(text):
+            return HIDDEN_ERROR
     # `git` is the user name every ssh address has, and masking it would garble the message
     parts = [(part, match[part]) for match in known for part in ("user", "password")]
     secrets = {value for part, value in parts if value and (part, value) != ("user", "git")}
