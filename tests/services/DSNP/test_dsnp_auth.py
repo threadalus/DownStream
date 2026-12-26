@@ -1474,7 +1474,6 @@ def test_login_without_a_user_or_credential_does_not_register_a_device() -> None
     with (
         patch.object(auth, "_web_client", return_value=("client-id", "client-key")),
         patch.object(auth, "_set_bamsdk_headers"),
-        patch.object(auth, "_restore_session", return_value=None),
         patch.object(
             auth,
             "_graphql_response",

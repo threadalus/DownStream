@@ -320,12 +320,6 @@ class DsnpAuth:
             self._token_expires_at = time.time() + expires_in if expires_in is not None and expires_in > 0 else None
             self._session_refresh_token = optional_string(token.get("refreshToken"))
 
-    def _renew_token(self) -> None:
-        with self._token_lock:
-            pending_save = self._renew_token_locked()
-        if pending_save is not None:
-            self._persist_renewed_session(*pending_save)
-
     def _renew_token_locked(self) -> tuple[JsonObject, str, str | None] | None:
         if not self._session_refresh_token:
             return None
@@ -458,27 +452,6 @@ class DsnpAuth:
         if classified is not None:
             raise classified
         return None
-
-    def _restore_session(self, client_key: str, *, account: str | None = None) -> tuple[JsonObject, str] | None:
-        stored = self.sessions.read(from_disk=True)
-        if stored is None:
-            return None
-        parsed = self._parse_stored_session(stored, account=account)
-        if parsed is None:
-            return None
-        method, refresh_token, stored_profile_index = parsed
-        self._lifecycle.session_present(method)
-        self._lifecycle.renewing(method)
-        refreshed = self._refresh_stored_token(
-            refresh_token,
-            client_key,
-            method=method,
-            stored_profile_index=stored_profile_index,
-        )
-        if refreshed is None:
-            self._lifecycle.session_rejected(method)
-            return None
-        return refreshed, method
 
     def _store_session(
         self,
