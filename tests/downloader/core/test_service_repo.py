@@ -1111,6 +1111,46 @@ def test_promotion_refuses_a_clone_dirtied_after_staging(upstream):
     assert not service_repo.stamp_for(dest).exists()
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("folder", ["EXTRA", "privatefolder", "user@host"])
+def test_nested_repo_conflict_keeps_local_file_and_shows_only_safe_paths(upstream, monkeypatch, tracked, folder):
+    url = "https://git.invalid/privatefolder/files/services.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    dest = upstream.base / service_repo.parse_spec(url)[2]
+    path = f"{folder}/__init__.py"
+    (upstream.repo / folder).mkdir(exist_ok=True)
+    if tracked:
+        upstream.commit("X = 'old'\n", path)
+    service_repo.shallow_clone(url, "main", dest)
+    old = service_repo.head(dest)
+    upstream.commit("X = 'new'\n", path)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([url], data_dir=upstream.data)
+    run_git = service_repo._run_git
+
+    def edit_after_fetch(args, **kwargs):
+        result = run_git(args, **kwargs)
+        if args[1:4] == ["-C", str(dest), "fetch"]:
+            (dest / folder).mkdir(exist_ok=True)
+            (dest / path).write_text("my edits\n")
+        return result
+
+    monkeypatch.setattr(service_repo, "_run_git", edit_after_fetch)
+    with pytest.raises(service_repo.PromotionError) as failed:
+        staging.promote()
+    staging.cleanup()
+    assert (dest / path).read_text() == "my edits\n"
+    assert service_repo.head(dest) == service_repo.head_of(dest, "@{u}") == old
+    message = str(failed.value)
+    assert service_repo.HIDDEN_ADDRESS in message
+    assert "git.invalid" not in message and "privatefolder" not in message and "user@host" not in message
+    if folder == "EXTRA":
+        assert path in message and "reload the configuration" in message
+        assert ("Back up your edits" if tracked else "Move or rename") in message
+    else:
+        assert service_repo.HIDDEN_ERROR in message
+
+
 def test_promotion_keeps_an_untracked_file_the_staged_commit_tracks(upstream):
     dest = live_clone(upstream)
     old = service_repo.head(dest)

@@ -1456,23 +1456,9 @@ def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
     try:
         _run_git([*update, staged.sha, "--"], check=True)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        if not staged.force:
-            detail = stderr_text(error, dest, staged.spec, local=True)
-            if conflict := re.search(r"^error: .*untracked .*:\n\t(.+)", detail, re.MULTILINE):
-                raise PromotionError(
-                    f"DownStream would overwrite {no_credentials(conflict[1])!r}. "
-                    "Move or rename it and reload the configuration."
-                ) from None
-            if conflict := re.search(
-                r"^error: Your local changes to the following files would be overwritten by checkout:\n\t(.+)",
-                detail,
-                re.MULTILINE,
-            ):
-                raise PromotionError(
-                    f"DownStream would overwrite local changes to {no_credentials(conflict[1])!r}. "
-                    "Back up your edits and revert the file, or set services_repo_force to true to discard local "
-                    "changes. Then reload the configuration."
-                ) from None
+        if not staged.force and isinstance(error, subprocess.CalledProcessError):
+            if conflict := _checkout_conflict(error, staged):
+                raise PromotionError(conflict) from None
         try:
             restore_head()
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -1492,6 +1478,28 @@ def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
             raise
 
     return undo
+
+
+def _checkout_conflict(error: subprocess.CalledProcessError, staged: StagedServiceRepo) -> str | None:
+    conflict = re.search(
+        r"^error: (?:(?P<untracked>.*untracked .*)|Your local changes to the following files would be "
+        r"overwritten by checkout):\n\t(?P<path>.+)",
+        (error.stderr or b"").decode(errors="replace"),
+        re.MULTILINE,
+    )
+    if not conflict:
+        return None
+    path = _safe_git_text(conflict["path"], staged.dest, (staged.spec,), local=True)
+    if path == HIDDEN_ERROR:
+        return HIDDEN_ERROR
+    label = "a local file" if re.search(r"://|@", unquote(path)) else repr(no_credentials(path))
+    if conflict["untracked"]:
+        return f"DownStream would overwrite {label}. Move or rename it and reload the configuration."
+    return (
+        f"DownStream would overwrite local changes to {label}. "
+        "Back up your edits and revert the file, or set services_repo_force to true to discard local "
+        "changes. Then reload the configuration."
+    )
 
 
 def surviving_untracked_services(dest: Path, staged: Path) -> list[Path]:
@@ -1815,6 +1823,13 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     text = (e.stderr or b"").decode(errors="ignore").strip()
     if local and re.search(r"[\\/]index\.lock': File exists", text):
         return "Git's index is locked. Wait for the other Git operation to finish, then try again."
+    clone_dest = str(e.cmd[-1]) if isinstance(e.cmd, list) and e.cmd[1:2] == ["clone"] else None
+    return _safe_git_text(text, dest, addresses, local=local, clone_dest=clone_dest)
+
+
+def _safe_git_text(
+    text: str, dest: Path, addresses: tuple[str, ...], *, local: bool, clone_dest: str | None = None
+) -> str:
     known = [match for address in addresses if (match := KNOWN_ADDRESS_RE.fullmatch(address))]
     unknown = len(known) < len(addresses)
     if (unknown and (not local or re.search("://|@", unquote(text)))) or may_name_folder(text, dest, addresses[0]):
@@ -1826,8 +1841,8 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
     # `git` is the user name every ssh address has, and masking it would garble the message
     parts = [(part, match[part]) for match in known for part in ("user", "password")]
     secrets = {value for part, value in parts if value and (part, value) != ("user", "git")}
-    if isinstance(e.cmd, list) and e.cmd[1:2] == ["clone"]:
-        text = text.replace(str(e.cmd[-1]), "(download)")
+    if clone_dest:
+        text = text.replace(clone_dest, "(download)")
     text = redact_text(text, secrets)
     # a user name that is also the owner is printed in the repo's name anyway, but a password never counts as one
     owners = {_plain_spelling(match["owner"]) for match in known}
