@@ -42,7 +42,6 @@ from downstream.services._common.payloads import (
     PayloadValidator,
     cookie_dict,
     optional_https_url,
-    service_default,
     optional_string,
     parse_secure_url,
     make_search_result,
@@ -521,7 +520,7 @@ class NF(Service):
                 "drmSystem": "widevine",
                 "isWatchlistEnabled": False,
                 "isShortformEnabled": False,
-                "languages": service_default(self, "default_language") or "en-US",
+                "languages": self.default_language or "en-US",
             },
         )
         if response.status_code == 401:

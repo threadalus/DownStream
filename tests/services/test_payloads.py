@@ -6,7 +6,6 @@ import base64
 import json
 import math
 import traceback
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +17,6 @@ from downstream.services._common.payloads import (
     optional_int,
     optional_string,
     parse_secure_url,
-    service_default,
     with_artwork,
 )
 
@@ -356,31 +354,6 @@ class TestMakeSearchResult:
         assert blank.entitlement is None
         assert blank.channel is None
         assert blank.catalog is None
-
-
-class TestServiceDefault:
-    """DownStream #49 per-service default_language/default_country, safe on pre-#49 runtimes."""
-
-    def test_service_attribute_wins_over_config(self) -> None:
-        service = SimpleNamespace(default_language="de", config={"default_language": "en-AU"})
-        assert service_default(service, "default_language") == "de"
-
-    def test_config_value_is_used_when_the_runtime_has_no_attribute(self) -> None:
-        service = SimpleNamespace(config={"default_country": "GB"})
-        assert service_default(service, "default_country") == "GB"
-
-    @pytest.mark.parametrize("value", [None, "", "   ", 3, ["en"]])
-    def test_blank_or_non_string_values_are_unset(self, value: object) -> None:
-        service = SimpleNamespace(default_language=value, config={"default_language": value})
-        assert service_default(service, "default_language") is None
-
-    def test_blank_attribute_falls_back_to_config(self) -> None:
-        service = SimpleNamespace(default_language="  ", config={"default_language": " en-GB "})
-        assert service_default(service, "default_language") == "en-GB"
-
-    @pytest.mark.parametrize("service", [object(), SimpleNamespace(config=None), SimpleNamespace(config="bad")])
-    def test_missing_attribute_and_config_never_raise(self, service: object) -> None:
-        assert service_default(service, "default_language") is None
 
 
 class TestCookieHelpers:

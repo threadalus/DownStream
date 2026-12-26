@@ -27,7 +27,6 @@ from downstream.services._common.payloads import (
     cookie_value,
     optional_https_url,
     make_search_result,
-    service_default,
     with_artwork,
 )
 from downstream.services._common.provider_http import load_manifest_tracks, raise_if_outage, request as provider_request
@@ -276,7 +275,7 @@ class HMAX(Service):
         api_headers.update(
             {key: value.format(device_id=device_id) for key, value in cast(dict[str, str], device_headers).items()}
         )
-        language = service_default(self, "default_language")
+        language = self.default_language
         if language:
             api_headers["x-wbd-preferred-language"] = language
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

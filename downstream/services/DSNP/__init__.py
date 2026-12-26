@@ -25,7 +25,6 @@ from downstream.services._common.payloads import (
     JsonObject,
     PayloadValidator,
     optional_https_url,
-    service_default,
     optional_int as _optional_int,
     optional_string,
     parse_secure_url,
@@ -215,8 +214,8 @@ class DSNP(Service):
         response = self.session.get(
             self._endpoint(
                 "legacy_search",
-                region=service_default(self, "default_country") or "AU",
-                language=service_default(self, "default_language") or "en",
+                region=self.default_country or "AU",
+                language=self.default_language or "en",
                 query=quote(slug.replace("-", " "), safe=""),
             ),
             headers={"Authorization": device_authorization},

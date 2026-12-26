@@ -33,7 +33,6 @@ from downstream.services._common.payloads import (
     optional_int,
     parse_secure_url,
     make_search_result,
-    service_default,
     with_artwork,
 )
 from downstream.services._common.provider_http import (
@@ -205,7 +204,7 @@ class PMTP(Service):
 
     def _locale(self) -> str:
         # Only the language: the INTL platform stays fixed because playback is Australia-only (#417).
-        return (service_default(self, "default_language") or "en-us").lower()
+        return (self.default_language or "en-us").lower()
 
     def search(self) -> Generator[SearchResult, None, None]:
         response = self._authenticated_get(

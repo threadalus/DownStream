@@ -35,7 +35,6 @@ from downstream.services._common.payloads import (
     optional_https_url,
     optional_int,
     make_search_result,
-    service_default,
     with_artwork,
 )
 from downstream.services._common.provider_http import (
@@ -1391,7 +1390,7 @@ class AMZN(Service):
 
     def _ux_locale(self) -> str:
         # Only the language: the playback region stays the account's Australian fe stack (#447).
-        language = service_default(self, "default_language")
+        language = self.default_language
         return language.replace("-", "_") if language else "en_EN"
 
     def _living_room_playback_params(self, title: Title_T) -> JsonObject:

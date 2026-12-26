@@ -1879,9 +1879,9 @@ def test_artwork_is_populated_across_search_series_and_movie() -> None:
 @pytest.mark.parametrize(
     ("attribute", "configured", "expected"),
     [
-        pytest.param(None, None, "en-US", id="pre-49-runtime-keeps-en-US"),
+        pytest.param(None, None, "en-US", id="unset"),
         pytest.param("en-AU", None, "en-AU", id="service-attribute"),
-        pytest.param(None, "de", "de", id="service-config"),
+        pytest.param("de", "de", "de", id="service-config"),
         pytest.param("fr", "de", "fr", id="attribute-beats-config"),
     ],
 )
@@ -1889,8 +1889,7 @@ def test_get_titles_requests_metadata_in_the_service_default_language(
     attribute: str | None, configured: str | None, expected: str
 ) -> None:
     service = make_service(FakeResponse({"video": {"id": 1, "type": "movie", "title": "M", "year": 2025}}))
-    if attribute is not None:
-        service.default_language = attribute
+    service.default_language = attribute
     if configured is not None:
         service.config["default_language"] = configured
 

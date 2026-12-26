@@ -2228,24 +2228,17 @@ class TestServiceDefaultLanguage:
     """#550: Paramount+ requests carry the per-service default language as their locale."""
 
     @pytest.mark.parametrize(
-        ("attributes", "config", "expected"),
-        [
-            pytest.param({}, None, "en-us", id="pre-49-runtime-keeps-en-us"),
-            pytest.param({"default_language": "en-AU"}, None, "en-au", id="service-attribute"),
-            pytest.param({}, {"default_language": "en-GB"}, "en-gb", id="service-config"),
-        ],
+        ("language", "expected"),
+        [(None, "en-us"), ("en-AU", "en-au"), ("en-GB", "en-gb")],
     )
-    def test_search_locale_follows_the_service_default_language(
-        self, attributes: dict[str, str], config: dict[str, str] | None, expected: str
-    ) -> None:
+    def test_search_locale_follows_the_service_default_language(self, language: str | None, expected: str) -> None:
         session = FakeClient(FakeResponse({"terms": []}))
         service = make_service(
             title="landman",
             endpoints={"search": "https://example.test/search"},
             region_config={"base_url": "https://www.intl.paramountplus.com"},
             session=session,
-            config=config,
-            **attributes,
+            default_language=language,
         )
 
         assert list(service.search()) == []
