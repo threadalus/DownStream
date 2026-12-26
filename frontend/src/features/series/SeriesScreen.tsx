@@ -38,7 +38,6 @@ import {
   due,
   asAppState,
   displayUses,
-  episodesPath,
   held,
   isManaged,
   nextReleaseMs,
@@ -55,9 +54,9 @@ import type {
   AppStateData,
   MergedRunCard,
   SeriesConfigEntry,
-  SeriesEpisode,
   SeriesItem,
 } from './types';
+import { seriesEpisodesQueryOptions } from './queries';
 import { useDownloadAsk } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
@@ -382,8 +381,8 @@ export function SeriesScreen() {
       }
       setDlBusyTvdb(s.tvdbId);
       try {
-        const eps = await runtime.http.request<SeriesEpisode[]>(
-          episodesPath(s, state.config.series?.[String(s.tvdbId)]),
+        const eps = await runtime.queryClient.query(
+          seriesEpisodesQueryOptions(runtime.http, s, state.config.series?.[String(s.tvdbId)]),
         );
         const active = new Set(cards.map((c) => c.episodeId));
         const ids = eps
@@ -449,7 +448,7 @@ export function SeriesScreen() {
         if (!rec || !rec.config) {
           continue;
         }
-        const eps = await runtime.http.request<SeriesEpisode[]>(episodesPath(rec.series, rec.config));
+        const eps = await runtime.queryClient.query(seriesEpisodesQueryOptions(runtime.http, rec.series, rec.config));
         const active = new Set(cards.map((c) => c.episodeId));
         const ids = eps
           .filter(

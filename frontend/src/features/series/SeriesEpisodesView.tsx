@@ -18,7 +18,6 @@ import { TrackPickerSheet } from './TrackPickerSheet';
 import {
   due,
   code,
-  episodesPath,
   formatEpisodeSpans,
   later,
   parseRangeExpr,
@@ -34,9 +33,8 @@ import type {
   SeriesEpisode,
   SeriesItem,
   TrackPlan,
-  UpgradesAllResponse,
-  UpgradesSeriesResponse,
 } from './types';
+import { useSeriesEpisodes, useSeriesRunRefresh, useSeriesUpgrades } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
@@ -83,8 +81,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const allLiveCards = useLiveMergedRuns();
 
   const now = useReleaseClock();
-  const [episodes, setEpisodes] = useState<SeriesEpisode[] | null>(null);
-  const [loadError, setLoadError] = useState('');
+  const { episodes, error: loadError, reload: fetchEpisodes } = useSeriesEpisodes(runtime, series, u);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set());
@@ -94,13 +91,10 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const [downloadError, setDownloadError] = useState('');
   const [tracksOpen, setTracksOpen] = useState(false);
   const [tracksEps, setTracksEps] = useState<SeriesEpisode[]>([]);
+  if (!episodes && selected.size) setSelected(new Set());
+  if (!episodes && tracksOpen) setTracksOpen(false);
 
   const mountedRef = useRef(true);
-  const episodesSeqRef = useRef(0);
-  const upgradesSeqRef = useRef(0);
-  const upgradesTimerRef = useRef(0);
-  const upgradesRunningRef = useRef(false);
-  const prevCardsRef = useRef<MergedRunCard[]>([]);
   const lastClickedIdRef = useRef<number | null>(null);
   const shiftHeldRef = useRef(false);
 
@@ -108,11 +102,12 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      window.clearTimeout(upgradesTimerRef.current);
     };
   }, []);
 
+  const { data: upgrades, reload: loadUpgrades } = useSeriesUpgrades(runtime, series.tvdbId, true);
   const qt = useQualityTracker({
+    upgrades: upgrades?.items,
     series,
     config: u,
     episodes,
@@ -158,75 +153,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
     });
   }
 
-  const epUrl = episodesPath(series, u);
-  const fetchEpisodes = useCallback(() => {
-    const mine = ++episodesSeqRef.current;
-    void runtime.http.request<SeriesEpisode[]>(epUrl).then(
-      (answer) => {
-        if (!mountedRef.current || mine !== episodesSeqRef.current) {
-          return;
-        }
-        setLoadError('');
-        setEpisodes(answer);
-      },
-      (caught: unknown) => {
-        if (!mountedRef.current || mine !== episodesSeqRef.current) {
-          return;
-        }
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      },
-    );
-  }, [runtime, epUrl]);
-
-  const retryEpisodes = () => {
-    setLoadError('');
-    fetchEpisodes();
-  };
-
-  const loadUpgrades = useCallback(() => {
-    const run = () => {
-      const mine = ++upgradesSeqRef.current;
-      window.clearTimeout(upgradesTimerRef.current);
-      const oneUrl = `/api/upgrades?tvdb=${String(series.tvdbId)}`;
-
-      void runtime.http
-        .request<UpgradesAllResponse>('/api/upgrades')
-        .then((whole) =>
-          runtime.http.request<UpgradesSeriesResponse>(oneUrl).then((answer) => {
-            if (!mountedRef.current || mine !== upgradesSeqRef.current) {
-              return;
-            }
-            qtRef.current.setUpgrades(answer.items);
-            upgradesRunningRef.current = Boolean(whole.scan.running);
-            if (whole.scan.running) {
-              upgradesTimerRef.current = window.setTimeout(run, 1500);
-            }
-          }),
-        )
-        .catch(() => {
-          if (mountedRef.current && mine === upgradesSeqRef.current && upgradesRunningRef.current) {
-            upgradesTimerRef.current = window.setTimeout(run, 1500);
-          }
-        });
-    };
-    run();
-  }, [runtime, series.tvdbId]);
-
-  useEffect(() => {
-    fetchEpisodes();
-    loadUpgrades();
-  }, [fetchEpisodes, loadUpgrades]);
-
-  useEffect(() => {
-    const prev = prevCardsRef.current;
-    prevCardsRef.current = seriesCards;
-    const idsNow = new Set(seriesCards.map((c) => c.id));
-    const ended = prev.some((o) => !o.waiting && !idsNow.has(o.id));
-    if (ended) {
-      fetchEpisodes();
-      loadUpgrades();
-    }
-  }, [seriesCards, fetchEpisodes, loadUpgrades]);
+  useSeriesRunRefresh(runtime, seriesCards, fetchEpisodes, loadUpgrades);
 
   const epMap = useMemo(
     () => new Map<number, SeriesEpisode>((episodes ?? []).map((e) => [e.id, e])),
@@ -534,7 +461,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
         text,
         danger: true,
       });
-      if (!accepted || !mountedRef.current) {
+      if (!accepted || !mountedRef.current || !epMapRef.current.size) {
         return null;
       }
     }
@@ -792,7 +719,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
         ) : null}
       </div>
 
-      {loadError && !episodes ? (
+      {loadError ? (
         <EmptyState
           icon="alert"
           title="Can’t Load Episodes"
@@ -803,7 +730,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
               className="btn primary"
               type="button"
               data-reload=""
-              onClick={retryEpisodes}
+              onClick={fetchEpisodes}
             >
               Try Again
             </button>
