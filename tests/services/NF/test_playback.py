@@ -33,24 +33,25 @@ class FakeMsl:
     def __init__(self, *results: object, commons: list[dict[str, object] | None] | None = None) -> None:
         self.results = list(results)
         self.commons = list(commons) if commons is not None else []
-        self.last_common: dict[str, object] | None = None
         self.calls: list[tuple[str, dict[str, object], dict[str, object], dict[str, object]]] = []
 
-    def request(
+    def request(self, endpoint: str, **kwargs: dict[str, object]) -> object:
+        return self.request_with_common(endpoint, **kwargs)[1]
+
+    def request_with_common(
         self,
         endpoint: str,
         *,
         params: dict[str, object],
         application_data: dict[str, object],
         user_auth: dict[str, object],
-    ) -> object:
+    ) -> tuple[dict[str, object] | None, object]:
         self.calls.append((endpoint, params, application_data, user_auth))
-        if self.commons:
-            self.last_common = self.commons.pop(0)
+        common = self.commons.pop(0) if self.commons else None
         result = self.results.pop(0)
         if isinstance(result, BaseException):
             raise result
-        return result
+        return common, result
 
 
 def sample_config() -> dict[str, object]:
