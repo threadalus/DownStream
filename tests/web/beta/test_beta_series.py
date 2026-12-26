@@ -108,6 +108,15 @@ def held(page: Page, path: str) -> list[Route]:
     return routes
 
 
+def settle_stale_read(page: Page, route: Route) -> None:
+    """Cancellation can reach Playwright during fulfill, after the test checked for it."""
+    request = route.request
+    until(page, lambda: request.failure or request.existing_response)
+    drawn(page)
+    if failure := request.failure:
+        assert "abort" in failure.lower() or "cancel" in failure.lower(), failure
+
+
 def stream(page: Page) -> list[Route]:
     """The live stream held silent: the test sends what it carries with sse()."""
     routes: list[Route] = []
@@ -1060,15 +1069,10 @@ def test_an_older_episode_list_never_replaces_a_newer_one(downstream, tmp_path, 
     until(page, lambda: live and first)
     live[0].fulfill(**sse([card()], []))  # a run of the series ends: its list is read again
     missing(page)
-    if failure := first[0].request.failure:
-        assert "abort" in failure.lower() or "cancel" in failure.lower()
-    else:
+    if not first[0].request.failure:
         response = first[0].fetch()
-        with page.expect_response(re.compile(r"/api/series/1/episodes$")):
-            first[0].fulfill(
-                response=response, json=[{**e, "hasFile": True} for e in response.json()]
-            )  # the first list, answered last
-        page.wait_for_timeout(200)
+        first[0].fulfill(response=response, json=[{**e, "hasFile": True} for e in response.json()])
+    settle_stale_read(page, first[0])
     missing(page)
 
 
@@ -3810,13 +3814,9 @@ def test_an_older_read_of_the_listing_leaves_a_newer_check_alone(downstream, tmp
     page.get_by_role("button", name="Check Episodes").click()
     quality = page.locator('[data-sq="1"] .qpill').first
     expect(quality).to_have_text("1080p")
-    # Signal-aware cancelQueries aborts the superseded probe read outright; otherwise verify a late answer is ignored.
-    if listing[0].request.failure:
-        assert "abort" in listing[0].request.failure.lower() or "cancel" in listing[0].request.failure.lower()
-    else:
-        with page.expect_response(re.compile(r"/api/probe/900001$")):
-            listing[0].fulfill(status=200 if read else 502, body=older if read else DOWN)
-    drawn(page)
+    if not listing[0].request.failure:
+        listing[0].fulfill(status=200 if read else 502, body=older if read else DOWN)
+    settle_stale_read(page, listing[0])
     expect(quality).to_have_text("1080p")
     expect(page.get_by_role("alert")).to_have_count(0)
 
