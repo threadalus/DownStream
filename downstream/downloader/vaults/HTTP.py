@@ -210,7 +210,7 @@ class HTTP(Vault):
         if isinstance(kid, UUID):
             kid = kid.hex
 
-        title = getattr(self, "current_title", None)
+        title = self.current_title
 
         if self.api_mode == "json":
             try:
@@ -251,7 +251,7 @@ class HTTP(Vault):
         }
 
         inserted_count = 0
-        title = getattr(self, "current_title", None)
+        title = self.current_title
         failures: list[Exception] = []
 
         if self.api_mode == "json":
