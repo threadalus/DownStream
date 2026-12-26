@@ -93,6 +93,18 @@ class Shelf:
                 # A secondary cache can retry on the next sync without blocking browsing.
                 LOG.warning("Could not notify %s catalogue subscriber (%s)", self.name, type(exc).__name__)
 
+    async def read_cached(self, expected_source: str | None = None) -> dict | None:
+        """Read the local catalogue even while a sync holds the lock before publication."""
+        source = self.source()
+        if not source or (expected_source is not None and expected_source != source):
+            return None
+        data = await self.read(cached_only=True)
+        if data is None and self.lock.locked():
+            saved = await self._saved_snapshot()
+            if saved.get("source") == source:
+                data = saved["data"]
+        return data if self.source() == source else None
+
     async def read(self, *, refresh: bool = False, cached_only: bool = False) -> dict | None:
         source = self.source()
         if not source:

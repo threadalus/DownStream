@@ -3447,6 +3447,11 @@ def test_movie_upgrades_from_search_appear_before_a_full_check(page, env):
         assert (item["kind"], item["movieFileId"], item["running"]) == ("movie", 42, False)
         assert (item["service"], item["title_id"], item["catalog"]) == ("ATVP", "ATVP-603", "subscription")
         assert item["poster"] == library["movies"][0]["poster"] and item["poster"].startswith("/artwork/")
+        shelf = browser.app[web.catalogue.SHELVES]["movies"]
+        shelf.current = None
+        async with shelf.lock:
+            during_sync = await (await browser.get("/api/upgrades")).json()
+        assert during_sync["items"] == found["items"]
         assert len(responses.calls) == calls
         assert (await (await browser.get("/api/upgrades?tvdb=603")).json())["items"] == []
 
