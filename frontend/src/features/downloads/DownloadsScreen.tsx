@@ -20,7 +20,7 @@ import {
   useLiveRuns,
   useSync,
 } from '../../app/index';
-import type { LeftoversPayload, UiConfigPayload } from '../../query/index';
+import { uiConfigQueryOptions } from '../../query/index';
 import {
   Badge,
   EmptyState,
@@ -43,7 +43,7 @@ import {
   when,
 } from '../../ui/index';
 import { codecName } from '../../ui/codecs';
-import { explicitEmptySpecs, type OptionSpec } from '../options/explicitEmpty';
+import { explicitEmptySpecs } from '../options/explicitEmpty';
 import { JobOptionsSheet, type RetryPayload } from './JobOptionsSheet';
 import { RunLogView } from './RunLogView';
 import {
@@ -65,6 +65,10 @@ import {
   type PaginatedRunsResponse,
   type SeriesArt,
 } from './downloadsModel';
+import {
+  mergeRunsPages, promptAnswerKey, useDownloaderLogQuery, useDownloadsBusyQuery,
+  useDownloadsLeftoversQuery, useDownloadsMutations, useDownloadsRunsQuery, useDownloadsStore, useJobOptionsQuery,
+} from './queries';
 
 export interface DownloadsScreenProps {
   view?: 'waiting';
@@ -75,9 +79,6 @@ interface JobOptionsState {
   batch: string;
   service: string;
   retry: RetryPayload | null;
-  options: Record<string, unknown>;
-  serviceOptions: Record<string, unknown>;
-  eeSpecs: OptionSpec[];
 }
 
 interface RefSheetState {
@@ -86,78 +87,8 @@ interface RefSheetState {
   text: string;
 }
 
-// Moving between the list and a log can remount the route while a retry is in flight.
-const retryKey = ['downloads', 'retries'] as const;
-type RetryState = Record<number, { origin: string; pending: boolean }>;
-
-interface InPlaceCarryover {
-  focusRowId: string;
-  paginatedRuns: PaginatedRunsResponse | null;
-  rawRuns: DownloadRun[] | null;
-  approvals: ApprovalItem[];
-  leftovers: LeftoverItem[];
-  filter: string;
-  limit: number;
-  answers: Record<string, string>;
-  expiresAt: number;
-}
-
-let pendingInPlaceCarryover: InPlaceCarryover | null = null;
-
-function setInPlaceCarryover(next: InPlaceCarryover | null): void {
-  pendingInPlaceCarryover = next;
-}
-
-function consumeInPlaceCarryover(): InPlaceCarryover | null {
-  const current = pendingInPlaceCarryover;
-  pendingInPlaceCarryover = null;
-  if (!current || current.expiresAt <= Date.now()) {
-    return null;
-  }
-  return current;
-}
-
-function capturePromptAnswers(): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (typeof document === 'undefined') {
-    return out;
-  }
-  const forms = document.querySelectorAll<HTMLFormElement>('form[data-answer]');
-  for (const form of forms) {
-    const id = form.getAttribute('data-answer');
-    const input = form.elements.namedItem('answer');
-    if (id && input instanceof HTMLInputElement && input.value) {
-      out[id] = input.value;
-    }
-  }
-  return out;
-}
-
-function isPaginatedRunsResponse(raw: unknown): raw is PaginatedRunsResponse {
-  return Boolean(raw && typeof raw === 'object' && !Array.isArray(raw));
-}
-
-function asDownloadRuns(raw: unknown): DownloadRun[] {
-  return Array.isArray(raw) ? (raw as DownloadRun[]) : [];
-}
-
-function buildRunsUrl(
-  limit: number,
-  offset: number,
-  outcome: string,
-  runId: string | null,
-): string {
-  const q = new URLSearchParams({
-    paginated: '1',
-    limit: String(limit),
-    offset: String(offset),
-    outcome,
-  });
-  if (runId) {
-    q.set('run_id', runId);
-  }
-  return `/api/runs?${q.toString()}`;
-}
+const EMPTY_LEFTOVERS: readonly LeftoverItem[] = [];
+const errMsg = (caught: unknown): string => (caught instanceof Error ? caught.message : String(caught));
 
 function collectLoadedRuns(
   paginated: PaginatedRunsResponse | null,
@@ -174,10 +105,6 @@ function collectLoadedRuns(
     ...paginated.items,
     ...(paginated.selected ? [paginated.selected] : []),
   ];
-}
-
-function asLeftovers(raw: unknown): LeftoverItem[] {
-  return Array.isArray(raw) ? (raw as LeftoverItem[]) : [];
 }
 
 function asSeriesArtList(raw: unknown): SeriesArt[] {
@@ -256,26 +183,12 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     [liveCards],
   );
 
-  const [carryover] = useState<InPlaceCarryover | null>(() => consumeInPlaceCarryover());
-
-  const [paginatedRuns, setPaginatedRuns] = useState<PaginatedRunsResponse | null>(
-    () => carryover?.paginatedRuns ?? null,
-  );
-  const [rawRuns, setRawRuns] = useState<DownloadRun[] | null>(
-    () => carryover?.rawRuns ?? null,
-  );
-  const [approvals, setApprovals] = useState<ApprovalItem[]>(() => carryover?.approvals ?? []);
-  const [leftovers, setLeftovers] = useState<LeftoverItem[]>(() => carryover?.leftovers ?? []);
+  const { store: downloadsStore, promptAnswers, retryOrigins } = useDownloadsStore(runtime);
   const { counts: activity } = useCounts();
   const questions = activity?.audio_questions ?? 0;
-  const [filter, setFilter] = useState<string>(() => carryover?.filter ?? 'all');
-  const [limit, setLimit] = useState<number>(() => carryover?.limit ?? PAGE_SIZE);
+  const [filter, setFilter] = useState(downloadsStore.initialHistoryFilter);
+  const [limit, setLimit] = useState<number>(PAGE_SIZE);
   const [pausedAll, setPausedAll] = useState(false);
-  const { data: retryOrigins } = useQuery<RetryState>({
-    queryKey: retryKey,
-    enabled: false,
-    initialData: {},
-  });
   const [openRun, setOpenRun] = useState<string | null>(run ?? null);
   const [lastRunProp, setLastRunProp] = useState<string | undefined>(run);
   const [localSyncRequested, setLocalSyncRequested] = useState(false);
@@ -283,49 +196,37 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const [errMap, setErrMap] = useState<Record<string, string>>({});
   const [busyMap, setBusyMap] = useState<Record<string, string>>({});
   const [jobOpts, setJobOpts] = useState<JobOptionsState | null>(null);
-  const [refSheet, setRefSheet] = useState<RefSheetState | null>(null);
+  const [activeRef, setActiveRef] = useState<{ ref: string; open: boolean } | null>(null);
 
   if (run !== lastRunProp) {
     setLastRunProp(run);
     setOpenRun(run ?? null);
-    if (run && !collectLoadedRuns(paginatedRuns, rawRuns).some((r) => r.id === run)) {
-      setPaginatedRuns(null);
-      setRawRuns(null);
-    }
   }
+
+  const queryRunId = openRun && run === openRun ? run : null;
+  const runsQuery = useDownloadsRunsQuery(runtime, filter, queryRunId), leftoversQuery = useDownloadsLeftoversQuery(runtime.http), busyQuery = useDownloadsBusyQuery(runtime);
+  const { refetch: refetchRuns, fetchNextPage } = runsQuery, { refetch: refetchLeftovers } = leftoversQuery, { refetch: refetchBusy } = busyQuery;
+  const { paginatedRuns, rawRuns } = useMemo(() => mergeRunsPages(runsQuery.data?.pages), [runsQuery.data?.pages]);
+  const leftovers = leftoversQuery.data ?? EMPTY_LEFTOVERS;
+  const approvals = useMemo(() => (busyQuery.data?.approvals ?? []).filter((a) => Boolean(a.run)), [busyQuery.data]);
+  const existingDlOpts = (appState as { dl_options?: unknown } | undefined)?.dl_options;
+  const needsJobOptsFetch = Boolean(jobOpts && !jobOpts.retry && jobOpts.batch), needsUiConfigFetch = Boolean(jobOpts) && !Array.isArray(existingDlOpts);
+  const jobOptionsQuery = useJobOptionsQuery(runtime.http, jobOpts?.batch ?? '', needsJobOptsFetch);
+  const uiConfigQuery = useQuery({ ...uiConfigQueryOptions(runtime.http), enabled: needsUiConfigFetch, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, networkMode: 'always' });
+  const { refetch: refetchJobOptions } = jobOptionsQuery, { refetch: refetchUiConfig } = uiConfigQuery;
+  const rawDlOpts = Array.isArray(existingDlOpts) ? existingDlOpts : uiConfigQuery.data?.dl_options;
+  const jobOptsError = !jobOpts ? null : needsJobOptsFetch && jobOptionsQuery.isError ? errMsg(jobOptionsQuery.error) : needsUiConfigFetch && !uiConfigQuery.isFetching && !Array.isArray(rawDlOpts) ? 'Can’t load download option definitions. Try again.' : null;
+  const jobOptsReady = Boolean(jobOpts && !jobOptsError && Array.isArray(rawDlOpts) && (!needsJobOptsFetch || (!jobOptionsQuery.isFetching && jobOptionsQuery.isSuccess)));
+  const refLogQuery = useDownloaderLogQuery(runtime.http, activeRef?.ref ?? '', Boolean(activeRef?.open && activeRef.ref));
+  const { refetch: refetchRefLog } = refLogQuery, mut = useDownloadsMutations(runtime);
 
   const mountedRef = useRef(true);
   const visitSeqRef = useRef(0);
-  const moreSeqRef = useRef(0);
-  const optsSeqRef = useRef(0);
-  const refSeqRef = useRef(0);
-  const refOpenRef = useRef(false);
-  const refreshInFlightRef = useRef<Promise<void> | null>(null);
-  const refreshQueuedRef = useRef(false);
-  const filterRef = useRef(filter);
-  const limitRef = useRef(limit);
-  const openRunRef = useRef<string | null>(openRun);
-  const paginatedRunsRef = useRef<PaginatedRunsResponse | null>(paginatedRuns);
   const liveRunsRef = useRef<DownloadRun[]>(liveRuns);
   const prevLiveIdsRef = useRef<string | null>(null);
   const wasSyncingRef = useRef(syncing);
   const pendingRowFocusRef = useRef<{ id: string; expectRun: string | undefined } | null>(null);
-
-  useEffect(() => {
-    filterRef.current = filter;
-  }, [filter]);
-
-  useEffect(() => {
-    limitRef.current = limit;
-  }, [limit]);
-
-  useEffect(() => {
-    openRunRef.current = openRun;
-  }, [openRun]);
-
-  useEffect(() => {
-    paginatedRunsRef.current = paginatedRuns;
-  }, [paginatedRuns]);
+  const announcedJobOptsErrRef = useRef<string | null>(null);
 
   useEffect(() => {
     liveRunsRef.current = liveRuns;
@@ -336,14 +237,17 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     return () => {
       mountedRef.current = false;
       visitSeqRef.current += 1;
-      moreSeqRef.current += 1;
-      optsSeqRef.current += 1;
-      refSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
-    const targetId = carryover?.focusRowId;
+    if (!jobOptsError || !jobOpts) { announcedJobOptsErrRef.current = null; return; }
+    const sig = `${jobOpts.batch}:${jobOptsError}`;
+    if (announcedJobOptsErrRef.current !== sig) { announcedJobOptsErrRef.current = sig; say(jobOptsError); }
+  }, [jobOptsError, jobOpts]);
+
+  useEffect(() => {
+    const targetId = downloadsStore.consumePendingFocusRowId();
     if (!targetId) {
       return;
     }
@@ -356,7 +260,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       );
       link?.focus({ preventScroll: true });
     });
-  }, [carryover]);
+  }, [downloadsStore]);
 
   useEffect(() => {
     const onDocClick = (event: Event) => {
@@ -403,136 +307,15 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     };
   }, [openRun, run]);
 
-  const refresh = useCallback(
-    (overrides?: { filter?: string; limit?: number; runId?: string | null }): Promise<void> => {
-      if (overrides?.filter !== undefined) {
-        filterRef.current = overrides.filter;
-      }
-      if (overrides?.limit !== undefined) {
-        limitRef.current = overrides.limit;
-      }
-      if (overrides?.runId !== undefined) {
-        openRunRef.current = overrides.runId;
-      }
-      if (refreshInFlightRef.current) {
-        refreshQueuedRef.current = true;
-        return refreshInFlightRef.current;
-      }
-      const startVisit = visitSeqRef.current;
-      const seq = ++moreSeqRef.current;
-      const reqLimit = Math.min(limitRef.current, 200);
-      const reqFilter = filterRef.current;
-      const reqRunId = openRunRef.current;
-      const task = (async () => {
-        try {
-          const [runsData, busyData, leftoversData] = await Promise.all([
-            runtime.http.request(buildRunsUrl(reqLimit, 0, reqFilter, reqRunId)),
-            runtime.live.askBusy(),
-            runtime.http.request<LeftoversPayload>('/api/leftovers'),
-            runtime.sync.isSyncing() ? Promise.resolve() : checkSync(),
-          ]);
-          if (
-            !mountedRef.current ||
-            visitSeqRef.current !== startVisit ||
-            moreSeqRef.current !== seq
-          ) {
-            return;
-          }
-          if (Array.isArray(runsData)) {
-            setPaginatedRuns(null);
-            setRawRuns(asDownloadRuns(runsData));
-          } else if (isPaginatedRunsResponse(runsData)) {
-            setPaginatedRuns(runsData);
-            setRawRuns(null);
-          } else {
-            setPaginatedRuns(null);
-            setRawRuns([]);
-          }
-          setApprovals(busyData.approvals.filter((a) => Boolean(a.run)));
-          setLeftovers(asLeftovers(leftoversData.items));
-          setErrMap((prev) => omitKey(prev, 'load'));
-        } catch (caught: unknown) {
-          if (
-            !mountedRef.current ||
-            visitSeqRef.current !== startVisit ||
-            moreSeqRef.current !== seq
-          ) {
-            return;
-          }
-          const message = caught instanceof Error ? caught.message : String(caught);
-          setErrMap((prev) => ({ ...prev, load: message }));
-        } finally {
-          refreshInFlightRef.current = null;
-          if (refreshQueuedRef.current && mountedRef.current) {
-            refreshQueuedRef.current = false;
-            void refresh();
-          }
-        }
-      })();
-      refreshInFlightRef.current = task;
-      return task;
-    },
-    [checkSync, runtime.http, runtime.live, runtime.sync],
-  );
+  const refresh = useCallback(async (): Promise<void> => {
+    await Promise.all([refetchRuns(), refetchLeftovers(), runtime.signInLock.isActive() ? Promise.resolve() : refetchBusy(), runtime.sync.isSyncing() ? Promise.resolve() : checkSync()]);
+  }, [checkSync, refetchBusy, refetchLeftovers, refetchRuns, runtime.signInLock, runtime.sync]);
 
-  const loadMore = useCallback(async () => {
-    const current = paginatedRunsRef.current;
-    if (!current) {
-      return;
-    }
-    const startVisit = visitSeqRef.current;
-    const seq = ++moreSeqRef.current;
-    const reqFilter = filterRef.current;
-    const offset = current.items.length;
-    try {
-      const next = await runtime.http.request(
-        buildRunsUrl(PAGE_SIZE, offset, reqFilter, openRunRef.current),
-      );
-      if (
-        !mountedRef.current ||
-        visitSeqRef.current !== startVisit ||
-        moreSeqRef.current !== seq ||
-        filterRef.current !== reqFilter ||
-        !isPaginatedRunsResponse(next)
-      ) {
-        return;
-      }
-      setPaginatedRuns((prev) => {
-        if (!prev) {
-          return next;
-        }
-        const seen = new Set(prev.items.map((r) => r.id));
-        const merged = [...prev.items, ...next.items.filter((r) => !seen.has(r.id))];
-        setLimit((curLimit) => Math.max(curLimit, merged.length));
-        return {
-          ...next,
-          items: merged,
-          batch_imports: { ...prev.batch_imports, ...next.batch_imports },
-          batch_failures: {
-            ...(prev.batch_failures ?? {}),
-            ...(next.batch_failures ?? {}),
-          },
-        };
-      });
-      setErrMap((prev) => omitKey(prev, 'load'));
-    } catch (caught: unknown) {
-      if (
-        !mountedRef.current ||
-        visitSeqRef.current !== startVisit ||
-        moreSeqRef.current !== seq
-      ) {
-        return;
-      }
-      const message = caught instanceof Error ? caught.message : String(caught);
-      setErrMap((prev) => ({ ...prev, load: message }));
-    }
-  }, [runtime.http]);
-
-  // Initial load on mount / view / route run-id change.
+  // Initial busy + sync check on mount / view / route run-id change.
   useEffect(() => {
-    openRunRef.current = run ?? null;
-    void refresh({ runId: run ?? null });
-  }, [refresh, view, run]);
+    if (!runtime.signInLock.isActive()) void refetchBusy();
+    if (!runtime.sync.isSyncing()) void checkSync();
+  }, [checkSync, refetchBusy, runtime.signInLock, runtime.sync, view, run]);
 
   // Refresh when sync finishes.
   useEffect(() => {
@@ -578,11 +361,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     };
   }, [refresh]);
 
-  // Keep refOpenRef synchronized with refSheet.open so late log fetches never mutate a closed dialog.
-  useEffect(() => {
-    refOpenRef.current = Boolean(refSheet?.open);
-  }, [refSheet?.open]);
-
   const seriesByTvdb = useMemo(() => {
     const map = new Map<number, SeriesArt>();
     for (const s of asSeriesArtList(appState?.series)) {
@@ -591,7 +369,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     return map;
   }, [appState?.series]);
 
-  const hasData = Boolean(paginatedRuns || rawRuns);
+  const hasData = Boolean((paginatedRuns || rawRuns) && leftoversQuery.data !== undefined);
+  const loadError = runsQuery.error ? errMsg(runsQuery.error) : leftoversQuery.error ? errMsg(leftoversQuery.error) : busyQuery.error ? errMsg(busyQuery.error) : null;
 
   const loadedRuns = useMemo(
     () => collectLoadedRuns(paginatedRuns, rawRuns),
@@ -702,12 +481,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         }
         setErrMap((prev) => omitKey(prev, errKey));
         onDone?.();
-        await refresh();
       } catch (caught: unknown) {
         if (!mountedRef.current || visitSeqRef.current !== startVisit) {
           return;
         }
-        const message = caught instanceof Error ? caught.message : String(caught);
+        const message = errMsg(caught);
         setErrMap((prev) => ({ ...prev, [errKey]: message }));
         say(message);
       } finally {
@@ -716,7 +494,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         }
       }
     },
-    [busyMap, refresh],
+    [busyMap],
   );
 
   const handleToggleRow = useCallback(
@@ -729,127 +507,31 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           id: h.id,
           expectRun: opening ? h.id : undefined,
         };
-        setInPlaceCarryover({
-          focusRowId: h.id,
-          paginatedRuns,
-          rawRuns,
-          approvals,
-          leftovers,
-          filter,
-          limit,
-          answers: capturePromptAnswers(),
-          expiresAt: Date.now() + 2000,
-        });
+        downloadsStore.setPendingLogToggle(h.id, filter);
         window.history.replaceState(window.history.state, '', nextHash);
         setOpenRun(opening ? h.id : null);
         e.currentTarget.focus({ preventScroll: true });
       }
     },
-    [approvals, filter, leftovers, limit, openRun, paginatedRuns, rawRuns],
+    [downloadsStore, filter, openRun],
   );
 
-  const openJobOptions = useCallback(
-    async (batch: string, service: string, retry: RetryPayload | null = null) => {
-      const seq = ++optsSeqRef.current;
-      const startVisit = visitSeqRef.current;
-      const existingDlOpts = (appState as { dl_options?: unknown } | undefined)?.dl_options;
+  const openJobOptions = useCallback((batch: string, service: string, retry: RetryPayload | null = null) => {
+    const same = jobOpts?.batch === batch && Boolean(jobOpts.retry) === Boolean(retry);
+    setJobOpts({ batch, service, retry });
+    if (same && !retry && batch) void refetchJobOptions();
+    if (same && !Array.isArray((appState as { dl_options?: unknown } | undefined)?.dl_options)) void refetchUiConfig();
+  }, [appState, jobOpts, refetchJobOptions, refetchUiConfig]);
 
-      const [curResult, cfgResult] = await Promise.all([
-        retry
-          ? Promise.resolve<{ options?: Record<string, unknown>; service_options?: Record<string, unknown> }>({
-              options: {},
-              service_options: {},
-            })
-          : runtime.http
-              .request<{ options?: Record<string, unknown>; service_options?: Record<string, unknown> }>(
-                `/api/jobs/${encodeURIComponent(batch)}/options`,
-              )
-              .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))),
-        Array.isArray(existingDlOpts)
-          ? Promise.resolve<UiConfigPayload | null>(null)
-          : runtime.http.request<UiConfigPayload>('/api/ui/config').catch(() => null),
-      ]);
+  const showReference = useCallback((refCode: string) => {
+    if (activeRef?.open && activeRef.ref === refCode) void refetchRefLog();
+    setActiveRef({ ref: refCode, open: true });
+  }, [activeRef, refetchRefLog]);
 
-      if (!mountedRef.current || seq !== optsSeqRef.current || visitSeqRef.current !== startVisit) {
-        return;
-      }
-
-      if (curResult instanceof Error) {
-        setErrMap((prev) => ({ ...prev, [`jp:${batch}`]: curResult.message }));
-        say(curResult.message);
-        return;
-      }
-
-      const rawDlOpts = Array.isArray(existingDlOpts) ? existingDlOpts : cfgResult?.dl_options;
-      if (!Array.isArray(rawDlOpts)) {
-        const msg = 'Can’t load download option definitions. Try again.';
-        setErrMap((prev) => ({ ...prev, [`jp:${batch}`]: msg }));
-        say(msg);
-        return;
-      }
-
-      setErrMap((prev) => omitKey(prev, `jp:${batch}`));
-
-      setJobOpts({
-        batch,
-        service,
-        retry,
-        options: curResult.options ?? {},
-        serviceOptions: curResult.service_options ?? {},
-        eeSpecs: explicitEmptySpecs(rawDlOpts),
-      });
-    },
-    [appState, runtime.http, setJobOpts],
-  );
-
-  const showReference = useCallback(
-    (refCode: string) => {
-      const seq = ++refSeqRef.current;
-      const startVisit = visitSeqRef.current;
-      refOpenRef.current = true;
-      setRefSheet({ ref: refCode, open: true, text: 'Loading…' });
-      void runtime.http
-        .request<{ log?: string }>(`/api/downloader/log?ref=${encodeURIComponent(refCode)}`)
-        .then(
-          (answer) => {
-            if (
-              !mountedRef.current ||
-              seq !== refSeqRef.current ||
-              visitSeqRef.current !== startVisit ||
-              !refOpenRef.current
-            ) {
-              return;
-            }
-            setRefSheet((prev) =>
-              prev && prev.open && prev.ref === refCode
-                ? {
-                    ...prev,
-                    text: answer.log || 'This error is no longer in the recent log.',
-                  }
-                : prev,
-            );
-          },
-          (caught: unknown) => {
-            if (
-              !mountedRef.current ||
-              seq !== refSeqRef.current ||
-              visitSeqRef.current !== startVisit ||
-              !refOpenRef.current
-            ) {
-              return;
-            }
-            const message = caught instanceof Error ? caught.message : String(caught);
-            setRefSheet((prev) =>
-              prev && prev.open && prev.ref === refCode ? { ...prev, text: message } : prev,
-            );
-          },
-        );
-    },
-    [runtime.http, setRefSheet],
-  );
+  const refSheet: RefSheetState | null = activeRef ? { ref: activeRef.ref, open: activeRef.open, text: refLogQuery.isPending || refLogQuery.isFetching ? 'Loading…' : refLogQuery.isError ? errMsg(refLogQuery.error) : refLogQuery.data.log || 'This error is no longer in the recent log.' } : null;
 
   const renderNote = (key: string) => {
-    const text = errMap[key];
+    const text = errMap[key] || (jobOpts && jobOptsError && key === `jp:${jobOpts.batch}` ? jobOptsError : '');
     return text ? (
       <p className="fnote bad">
         <Icon name="alert" />
@@ -928,19 +610,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         className="btn sm primary"
         dataAttrs={{ 'data-retry-later': h.id }}
         onClick={() => {
+          const episodeId = h.episodeId;
+          if (episodeId == null) return;
           void runAction(`rl:${h.id}`, 'Scheduling', `h:${h.id}`, async () => {
-            const res = await runtime.http.request<{ retry_at?: number }>('/api/ui/download', {
-              method: 'POST',
-              body: {
-                episodeIds: [h.episodeId],
-                retry: true,
-                defer: true,
-                ...(h.batch ? { batch: h.batch } : {}),
-              },
-            });
-            if (typeof res.retry_at === 'number') {
-              say(retriesAt(res.retry_at));
-            }
+            const res = await mut.deferRetry.mutateAsync({ episodeId, ...(h.batch ? { batch: h.batch } : {}) });
+            if (typeof res.retry_at === 'number') say(retriesAt(res.retry_at));
           });
         }}
       >
@@ -950,33 +624,12 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     );
   };
 
-  const requestRetry = async (body: RetryPayload) => {
+  const requestRetry = async (body: RetryPayload & { service?: string; options?: Record<string, unknown>; service_options?: Record<string, unknown> }) => {
     const ids = body.episodeIds;
-    const cache = runtime.queryClient;
-    const previous = cache.getQueryData<RetryState>(retryKey);
-    if (ids.some((id) => previous?.[id]?.pending || retried.has(id))) return;
+    const previous = downloadsStore.getSnapshot().retryOrigins;
+    if (ids.some((id) => previous[id]?.pending || retried.has(id))) return;
     const origins = ids.map((id) => ({ id, origin: loadedRuns.find((row) => row.episodeId === id)?.id ?? '' }));
-    const mark = (phase: 'pending' | 'queued' | 'failed') => {
-      cache.setQueryData<RetryState>(retryKey, (current) => {
-        if (!current) return current;
-        if (phase === 'failed') {
-          return Object.fromEntries(Object.entries(current).filter(([id]) => !ids.includes(Number(id))));
-        }
-        const next = { ...current };
-        for (const { id, origin } of origins) {
-          next[id] = { origin, pending: phase === 'pending' };
-        }
-        return next;
-      });
-    };
-    mark('pending');
-    try {
-      await runtime.http.request('/api/ui/download', { method: 'POST', body: { ...body, retry: true } });
-      mark('queued');
-    } catch (error) {
-      mark('failed');
-      throw error;
-    }
+    await mut.retryDownload.mutateAsync({ body, origins });
   };
 
   const retryFailed = (h: DownloadRun, ids: number[], kind: 'partial' | 'retry') => {
@@ -1009,12 +662,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       ariaLabel={`Queue ${runName(h)} again`}
       dataAttrs={{ 'data-requeue': h.id }}
       onClick={() => {
-        void runAction(`rq:${h.id}`, 'Queueing', `rq:${h.id}`, () =>
-          runtime.http.request(`/api/queue/${String(h.episodeId)}/add`, {
-            method: 'POST',
-            body: { batch: h.batch, run: h.id },
-          }),
-        );
+        const episodeId = h.episodeId;
+        if (episodeId == null) return;
+        void runAction(`rq:${h.id}`, 'Queueing', `rq:${h.id}`, () => mut.queue.mutateAsync({ kind: 'add', episodeId, batch: h.batch, run: h.id }));
       }}
     >
       <Icon name="retry" />
@@ -1067,12 +717,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
               cancelTitle={runName(c)}
               dataAttrs={{ 'data-stop': c.id }}
               onClick={() => {
-                void runAction(`s:${c.id}`, 'Stopping', `s:${c.id}`, () =>
-                  runtime.http.request(`/api/runs/${encodeURIComponent(c.id)}/stop`, {
-                    method: 'POST',
-                    body: {},
-                  }),
-                );
+                void runAction(`s:${c.id}`, 'Stopping', `s:${c.id}`, () => mut.stopRun.mutateAsync(c.id));
               }}
             >
               <Icon name="stop" className="fill" />
@@ -1094,16 +739,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const btnKey = `a:${c.id}`;
     const busyLabel = busyMap[btnKey];
     const isBusy = Boolean(busyLabel);
+    const promptKey = promptAnswerKey(c.id, prompt.id);
+    const answerValue = promptAnswers[promptKey] ?? '';
     const handleAnswerSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
       event.preventDefault();
-      const input = event.currentTarget.elements.namedItem('answer');
-      const response = input instanceof HTMLInputElement ? input.value : '';
-      void runAction(btnKey, 'Sending', `a:${c.id}`, () =>
-        runtime.http.request(`/api/runs/${encodeURIComponent(c.id)}/input`, {
-          method: 'POST',
-          body: { response },
-        }),
-      );
+      void runAction(btnKey, 'Sending', `a:${c.id}`, () => mut.sendInput.mutateAsync({ runId: c.id, promptKey, response: answerValue }));
     };
 
     return renderStage(
@@ -1118,7 +758,10 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           <input
             className="field"
             name="answer"
-            defaultValue={carryover?.answers[c.id] ?? ''}
+            value={answerValue}
+            onChange={(event) => {
+              downloadsStore.setPromptAnswer(promptKey, event.target.value);
+            }}
             aria-labelledby={`q-${prompt.id}`}
             autoComplete="one-time-code"
             inputMode={numeric ? 'numeric' : undefined}
@@ -1263,12 +906,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 cancelTitle={runName(c)}
                 dataAttrs={{ 'data-stop': c.id }}
                 onClick={() => {
-                  void runAction(`s:${c.id}`, 'Stopping', `s:${c.id}`, () =>
-                    runtime.http.request(`/api/runs/${encodeURIComponent(c.id)}/stop`, {
-                      method: 'POST',
-                      body: {},
-                    }),
-                  );
+                  void runAction(`s:${c.id}`, 'Stopping', `s:${c.id}`, () => mut.stopRun.mutateAsync(c.id));
                 }}
               >
                 <Icon name="stop" className="fill" />
@@ -1300,12 +938,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 ariaLabel={`Pause Job, ${c.series}`}
                 dataAttrs={{ 'data-job-pause': batch }}
                 onClick={() => {
-                  void runAction(`jp:${batch}`, 'Pausing', `jp:${batch}`, () =>
-                    runtime.http.request(`/api/jobs/${encodeURIComponent(batch)}/pause`, {
-                      method: 'POST',
-                      body: {},
-                    }),
-                  );
+                  void runAction(`jp:${batch}`, 'Pausing', `jp:${batch}`, () => mut.jobControl.mutateAsync({ kind: 'pause', batch }));
                 }}
               >
                 <Icon name="pause" />
@@ -1317,7 +950,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 data-job-opts={batch}
                 data-job-svc={c.service || ''}
                 onClick={() => {
-                  void openJobOptions(batch, c.service || '');
+                  openJobOptions(batch, c.service || '');
                 }}
               >
                 Options
@@ -1329,12 +962,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 ariaLabel={`Stop Job, ${c.series}`}
                 dataAttrs={{ 'data-job-stop': batch }}
                 onClick={() => {
-                  void runAction(`js:${batch}`, 'Stopping', `js:${batch}`, () =>
-                    runtime.http.request(`/api/jobs/${encodeURIComponent(batch)}/stop`, {
-                      method: 'POST',
-                      body: {},
-                    }),
-                  );
+                  void runAction(`js:${batch}`, 'Stopping', `js:${batch}`, () => mut.jobControl.mutateAsync({ kind: 'stop', batch }));
                 }}
               >
                 <Icon name="stop" className="fill" />
@@ -1376,7 +1004,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                   if (h.episodeId == null) {
                     return;
                   }
-                  void openJobOptions(batch, h.service, {
+                  openJobOptions(batch, h.service, {
                     episodeIds: [h.episodeId],
                     ...(batch ? { batch } : {}),
                   });
@@ -1390,7 +1018,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                   type="button"
                   data-retry-batch={h.id}
                   onClick={() => {
-                    void openJobOptions(batch, h.service, {
+                    openJobOptions(batch, h.service, {
                       episodeIds: failedIds,
                       ...(batch ? { batch } : {}),
                     });
@@ -1428,11 +1056,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
               onClick={() => {
                 void confirm({ title: 'Delete this job?', action: 'Delete' }).then((yes) => {
                   if (yes) {
-                    void runAction(`jd:${batch}`, 'Deleting', `jd:${batch}`, () =>
-                      runtime.http.request(`/api/jobs/${encodeURIComponent(batch)}`, {
-                        method: 'DELETE',
-                      }),
-                    );
+                    void runAction(`jd:${batch}`, 'Deleting', `jd:${batch}`, () => mut.jobControl.mutateAsync({ kind: 'delete', batch }));
                   }
                 });
               }}
@@ -1480,12 +1104,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
               ariaLabel={`Import ${lbl}`}
               dataAttrs={{ 'data-import': i.folder }}
               onClick={() => {
-                void runAction(`imp:${i.folder}`, 'Importing', `f:${i.folder}`, () =>
-                  runtime.http.request('/api/leftovers/import', {
-                    method: 'POST',
-                    body: { folder: i.folder },
-                  }),
-                );
+                void runAction(`imp:${i.folder}`, 'Importing', `f:${i.folder}`, () => mut.leftover.mutateAsync({ kind: 'import', folder: i.folder }));
               }}
             >
               Import
@@ -1498,12 +1117,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
               onClick={() => {
                 void confirm({ title: `Delete ${lbl}?`, action: 'Delete' }).then((yes) => {
                   if (yes) {
-                    void runAction(`del:${i.folder}`, 'Deleting', `f:${i.folder}`, () =>
-                      runtime.http.request('/api/leftovers/delete', {
-                        method: 'POST',
-                        body: { folder: i.folder },
-                      }),
-                    );
+                    void runAction(`del:${i.folder}`, 'Deleting', `f:${i.folder}`, () => mut.leftover.mutateAsync({ kind: 'delete', folder: i.folder }));
                   }
                 });
               }}
@@ -1582,9 +1196,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           {syncErr}
         </p>
       ) : null}
-      {hasData && (offlineBrowser || errMap['load']) && (
+      {hasData && (offlineBrowser || loadError) && (
         <div className="board-note" role="alert">
-          Offline · Showing the last queue update. {errMap['load']}
+          Offline · Showing the last queue update. {loadError}
           <Button variant="secondary" onClick={() => { void refresh(); }}>Reconnect</Button>
         </div>
       )}
@@ -1623,11 +1237,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                       'pa',
                       'Pausing',
                       'pa',
-                      () =>
-                        runtime.http.request('/api/jobs/pause-all', {
-                          method: 'POST',
-                          body: {},
-                        }),
+                      () => mut.jobControl.mutateAsync({ kind: 'pause-all' }),
                       () => {
                         setPausedAll(true);
                       },
@@ -1655,15 +1265,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                     cancelTitle={runName(c)}
                     dataAttrs={{ 'data-unqueue': c.id }}
                     onClick={() => {
-                      if (c.episodeId == null) {
-                        return;
-                      }
-                      void runAction(`q:${c.id}`, 'Removing', `q:${c.id}`, () =>
-                        runtime.http.request(
-                          `/api/queue/${String(c.episodeId)}/remove`,
-                          { method: 'POST', body: {} },
-                        ),
-                      );
+                      const episodeId = c.episodeId;
+                      if (episodeId == null) return;
+                      void runAction(`q:${c.id}`, 'Removing', `q:${c.id}`, () => mut.queue.mutateAsync({ kind: 'remove', episodeId }));
                     }}
                   >
                     <Icon name="x" className="b" />
@@ -1688,11 +1292,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                       'ra',
                       'Resuming',
                       'ra',
-                      () =>
-                        runtime.http.request('/api/jobs/resume-all', {
-                          method: 'POST',
-                          body: {},
-                        }),
+                      () => mut.jobControl.mutateAsync({ kind: 'resume-all' }),
                       () => {
                         setPausedAll(false);
                       },
@@ -1754,12 +1354,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                         ariaLabel={`Resume ${first.series}`}
                         dataAttrs={{ 'data-resume': batch }}
                         onClick={() => {
-                          void runAction(`r:${batch}`, 'Resuming', `r:${batch}`, () =>
-                            runtime.http.request(`/api/jobs/${encodeURIComponent(batch)}/resume`, {
-                              method: 'POST',
-                              body: {},
-                            }),
-                          );
+                          void runAction(`r:${batch}`, 'Resuming', `r:${batch}`, () => mut.jobControl.mutateAsync({ kind: 'resume', batch }));
                         }}
                       >
                         <Icon name="play" className="fill" />
@@ -1772,12 +1367,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                         ariaLabel={`Stop ${first.series} job`}
                         dataAttrs={{ 'data-job-stop': batch }}
                         onClick={() => {
-                          void runAction(`js:${batch}`, 'Stopping', `js:${batch}`, () =>
-                            runtime.http.request(`/api/jobs/${encodeURIComponent(batch)}/stop`, {
-                              method: 'POST',
-                              body: {},
-                            }),
-                          );
+                          void runAction(`js:${batch}`, 'Stopping', `js:${batch}`, () => mut.jobControl.mutateAsync({ kind: 'stop', batch }));
                         }}
                       >
                         <Icon name="stop" className="fill" />
@@ -1804,7 +1394,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       window.history.replaceState(window.history.state, '', '#/downloads');
       setOpenRun(null);
     }
-    if (!rawRuns) void refresh({ filter: key, limit: PAGE_SIZE, runId: nextOpen });
   };
 
   const renderList = (selectedRunId: string | null) => {
@@ -1934,7 +1523,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     return (
       <>
         {renderHead()}
-        <fieldset className="dl" data-key="dl" disabled={offlineBrowser || Boolean(errMap['load'])}>
+        <fieldset className="dl" data-key="dl" disabled={offlineBrowser || Boolean(loadError)}>
           <div data-key="leftcol">
             <section data-key="now" aria-labelledby="running-heading">
               <h2 className="board-heading" id="running-heading">In progress</h2>
@@ -1993,11 +1582,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                             'clear-hist',
                             'Clearing',
                             'clear',
-                            () =>
-                              runtime.http.request('/api/runs/clear', {
-                                method: 'POST',
-                                body: { what },
-                              }),
+                            () => mut.clearRuns.mutateAsync(what),
                             () => {
                               say('History cleared');
                             },
@@ -2118,7 +1703,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                         if (rawRuns) {
                           setLimit((n) => n + PAGE_SIZE);
                         } else {
-                          void loadMore();
+                          void fetchNextPage();
                         }
                       }}
                     >
@@ -2159,7 +1744,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
 
   const pushedLabel = view === 'waiting' ? 'Ready to Import' : '';
   const matchedRun = openRun ? findRun(openRun) : undefined;
-  const loadFailed = !hasData && Boolean(errMap['load']);
+  const loadFailed = !hasData && Boolean(loadError);
 
   return (
     <>
@@ -2170,7 +1755,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
             <FailedScreen
               label={pushedLabel}
               title="Can’t Load Downloads"
-              message={errMap['load'] ?? ''}
+              message={loadError ?? ''}
               onRetry={() => {
                 void refresh();
               }}
@@ -2181,7 +1766,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
             <FailedScreen
               label="Downloads"
               title="Can’t Load Downloads"
-              message={errMap['load'] ?? ''}
+              message={loadError ?? ''}
               onRetry={() => {
                 void refresh();
               }}
@@ -2194,21 +1779,21 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       ) : (
         <div className="board-screen board-downloads">
           {run && renderBack()}
-          {hasData && openRun && !matchedRun && (
+          {hasData && !runsQuery.isPlaceholderData && openRun && !matchedRun && (
             <EmptyState icon="down" title="No Log" text="This run log is no longer available." />
           )}
           {renderList(matchedRun?.id ?? null)}
         </div>
       )}
-      {jobOpts ? (
+      {jobOptsReady && jobOpts && Array.isArray(rawDlOpts) ? (
         <JobOptionsSheet
           open
           batch={jobOpts.batch}
           service={jobOpts.service}
           retry={jobOpts.retry}
-          initialOptions={jobOpts.options}
-          initialServiceOptions={jobOpts.serviceOptions}
-          eeSpecs={jobOpts.eeSpecs}
+          initialOptions={jobOpts.retry ? {} : (jobOptionsQuery.data?.options ?? {})}
+          initialServiceOptions={jobOpts.retry ? {} : (jobOptionsQuery.data?.service_options ?? {})}
+          eeSpecs={explicitEmptySpecs(rawDlOpts)}
           onClose={() => {
             setJobOpts(null);
           }}
@@ -2216,16 +1801,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
             if (jobOpts.retry) {
               await requestRetry({ ...opts, ...jobOpts.retry });
               say('Retry queued');
-              await refresh();
               return;
             }
-            await runtime.http.request(
-              `/api/jobs/${encodeURIComponent(jobOpts.batch)}/options`,
-              {
-                method: 'POST',
-                body: opts,
-              },
-            );
+            await mut.saveJobOptions.mutateAsync({ batch: jobOpts.batch, ...opts });
             say('Job options saved');
           }}
         />
@@ -2234,7 +1812,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         <ErrorRefDialog
           refSheet={refSheet}
           onClose={() => {
-            setRefSheet((prev) => (prev ? { ...prev, open: false } : prev));
+            setActiveRef((prev) => (prev ? { ...prev, open: false } : prev));
           }}
         />
       ) : null}
