@@ -1458,7 +1458,7 @@ class ServerRuntime:
                 record_cache_move(new_cache_root)
 
             old_runtime_users, new_runtime_users, _raw_old_devices, new_devices = self._swap_runtime_state(prepared)
-            sync_download_manager_retention(prepared.serve, core_config_module.config)
+            sync_download_manager_retention(prepared.serve)
             if self._options.headless:
                 old_users = old_live_users
                 new_users = _configured_user_keys(prepared.serve, no_key=self._options.no_key)

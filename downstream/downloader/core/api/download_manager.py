@@ -961,15 +961,11 @@ class DownloadQueueManager:
         for queue in self._subscribers.pop(job.job_id, []):
             put_latest(queue, None)
         self._prune_retained_jobs(exclude_job_id=job.job_id)
-        self.schedule_pending_reload()
+        schedule_pending_reload()
 
     def busy_services(self) -> set[str]:
         """Tags with a job that has not reached a terminal status; queued jobs count so none starts on half-swapped code."""
         return {job.service for job in self._jobs.values() if job.status not in TERMINAL_STATUSES}
-
-    def schedule_pending_reload(self) -> None:
-        """Swap in staged service updates whose last job has finished, off the event loop."""
-        schedule_pending_reload()
 
     def cancel_job(self, job_id: str) -> bool:
         """Cancel a job that has the queued or the downloading status."""
@@ -1422,25 +1418,16 @@ def configured_max_concurrent_downloads(
     return _parse_positive_int(raw, default)
 
 
-def configured_job_retention_hours(
-    serve_cfg: dict[str, Any] | None,
-    app_config: Any = None,
-    *,
-    default: int = 24,
-) -> int:
-    """Resolve ``serve.job_retention_hours`` with fallback to legacy top-level config."""
+def configured_job_retention_hours(serve_cfg: dict[str, Any] | None, *, default: int = 24) -> int:
+    """Resolve the job retention window in hours from the serve settings."""
     serve_map = serve_cfg if isinstance(serve_cfg, dict) else {}
-    raw = serve_map.get(
-        "job_retention_hours",
-        getattr(app_config, "download_job_retention_hours", default) if app_config is not None else default,
-    )
-    return _parse_positive_int(raw, default)
+    return _parse_positive_int(serve_map.get("job_retention_hours"), default)
 
 
-def sync_download_manager_retention(serve_cfg: dict[str, Any] | None, app_config: Any = None) -> None:
-    """Apply updated ``serve.job_retention_hours`` to an existing download manager singleton if initialized."""
+def sync_download_manager_retention(serve_cfg: dict[str, Any] | None) -> None:
+    """Apply updated retention to an existing download manager."""
     if download_manager is not None:
-        download_manager.job_retention_hours = configured_job_retention_hours(serve_cfg, app_config)
+        download_manager.job_retention_hours = configured_job_retention_hours(serve_cfg)
 
 
 def get_download_manager() -> DownloadQueueManager:
@@ -1451,7 +1438,7 @@ def get_download_manager() -> DownloadQueueManager:
 
         serve_cfg = config.serve if isinstance(getattr(config, "serve", None), dict) else {}
         max_concurrent = configured_max_concurrent_downloads(serve_cfg, config)
-        retention_hours = configured_job_retention_hours(serve_cfg, config)
+        retention_hours = configured_job_retention_hours(serve_cfg)
 
         download_manager = DownloadQueueManager(max_concurrent, retention_hours)
 

@@ -94,10 +94,12 @@ async def download_job_detail(request: web.Request) -> web.Response:
     return web.json_response(job)
 
 
-async def download_job_events_handler(job_id: str, request: web.Request) -> web.StreamResponse:
+@api_handler
+async def download_job_events(request: web.Request) -> web.StreamResponse:
     """Stream a download job's progress to the caller as Server-Sent Events."""
     from downstream.downloader.core.api.download_manager import TERMINAL_STATUSES, get_download_manager
 
+    job_id = request.match_info["job_id"]
     policy = auth_policy.request_policy(request)
     manager = get_download_manager()
     job = manager.get_job(job_id)
@@ -155,12 +157,6 @@ async def download_job_events_handler(job_id: str, request: web.Request) -> web.
             manager.unsubscribe(job_id, queue)
 
     return response
-
-
-@api_handler
-async def download_job_events(request: web.Request) -> web.StreamResponse:
-    """HTTP adapter for ``GET /api/download/jobs/{job_id}/events``."""
-    return await download_job_events_handler(request.match_info["job_id"], request)
 
 
 @api_handler

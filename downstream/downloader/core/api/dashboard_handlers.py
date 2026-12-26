@@ -71,7 +71,8 @@ async def dashboard_status_route(request: web.Request) -> web.Response:
     return web.json_response(status_payload)
 
 
-async def dashboard_drain_start_handler(request: web.Request) -> web.Response:
+@api_handler
+async def dashboard_drain_start(request: web.Request) -> web.Response:
     """Start a drain before a restart; answer with the status body."""
     from downstream.downloader.core.api.session_store import get_session_store
 
@@ -80,23 +81,12 @@ async def dashboard_drain_start_handler(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def dashboard_drain_start(request: web.Request) -> web.Response:
-    """HTTP adapter for ``POST /api/dashboard/drain``."""
-    return await dashboard_drain_start_handler(request)
-
-
-async def dashboard_drain_stop_handler(request: web.Request) -> web.Response:
+async def dashboard_drain_stop(request: web.Request) -> web.Response:
     """Cancel the drain; answer with the status body."""
     from downstream.downloader.core.api.session_store import get_session_store
 
     get_session_store().stop_drain()
     return web.json_response(dashboard_status())
-
-
-@api_handler
-async def dashboard_drain_stop(request: web.Request) -> web.Response:
-    """HTTP adapter for ``DELETE /api/dashboard/drain``."""
-    return await dashboard_drain_stop_handler(request)
 
 
 @api_handler
@@ -134,7 +124,8 @@ async def dashboard_logs(request: web.Request) -> web.Response:
     return web.json_response(page.to_dict())
 
 
-async def dashboard_cdm_logs_handler(request: web.Request) -> web.Response:
+@api_handler
+async def dashboard_cdm_logs(request: web.Request) -> web.Response:
     """CDM calls after `since` (seq), plus a snapshot of the open sessions of each live Cdm."""
     from downstream.downloader.core.api.stats import cdm_calls, cdm_sessions
 
@@ -147,12 +138,7 @@ async def dashboard_cdm_logs_handler(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def dashboard_cdm_logs(request: web.Request) -> web.Response:
-    """HTTP adapter for ``GET /api/dashboard/cdm-logs``."""
-    return await dashboard_cdm_logs_handler(request)
-
-
-async def dashboard_session_logs_handler(request: web.Request) -> web.Response:
+async def dashboard_session_logs(request: web.Request) -> web.Response:
     """One remote session's mirrored service log, for an operator watching a failing auth."""
     from downstream.downloader.core.api.session_store import get_session_store
 
@@ -168,12 +154,7 @@ async def dashboard_session_logs_handler(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def dashboard_session_logs(request: web.Request) -> web.Response:
-    """HTTP adapter for ``GET /api/dashboard/sessions/{session_id}/logs``."""
-    return await dashboard_session_logs_handler(request)
-
-
-async def dashboard_keys_handler(request: web.Request) -> web.Response:
+async def dashboard_keys(request: web.Request) -> web.Response:
     """Every configured API key: which key it is, what it may do, and what it has done."""
     from downstream.downloader.core.api.stats import key_id, mask_key, stats
 
@@ -215,12 +196,7 @@ async def dashboard_keys_handler(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def dashboard_keys(request: web.Request) -> web.Response:
-    """HTTP adapter for ``GET /api/dashboard/keys``."""
-    return await dashboard_keys_handler(request)
-
-
-async def dashboard_services_handler(request: web.Request) -> web.Response:
+async def dashboard_services(request: web.Request) -> web.Response:
     """Every service configured on this server, or every installed one with ``?all=1``, and its load state."""
     from downstream.downloader.core import services as services_module
     from downstream.downloader.core.api.download_manager import TERMINAL_STATUSES, get_download_manager
@@ -267,12 +243,6 @@ async def dashboard_services_handler(request: web.Request) -> web.Response:
             row["server_accounts"] = accounts
         rows.append(row)
     return web.json_response(rows)
-
-
-@api_handler
-async def dashboard_services(request: web.Request) -> web.Response:
-    """HTTP adapter for ``GET /api/dashboard/services``."""
-    return await dashboard_services_handler(request)
 
 
 def config_secrets(section: Any, nested: bool = False) -> list[str]:
@@ -381,7 +351,8 @@ def run_health_checks(checks: list[dict[str, Any]] | None = None) -> list[dict[s
     return checks
 
 
-async def dashboard_health_handler(request: web.Request) -> web.Response:
+@api_handler
+async def dashboard_health(request: web.Request) -> web.Response:
     """Preflight: can this instance finish a download?"""
     global _health_lock
     if _health_lock is None:
@@ -417,12 +388,7 @@ async def dashboard_health_handler(request: web.Request) -> web.Response:
 
 
 @api_handler
-async def dashboard_health(request: web.Request) -> web.Response:
-    """HTTP adapter for ``GET /api/dashboard/health``."""
-    return await dashboard_health_handler(request)
-
-
-async def dashboard_events_handler(request: web.Request) -> web.StreamResponse:
+async def dashboard_events(request: web.Request) -> web.StreamResponse:
     """Server-wide SSE event stream: `log`, `session` and `job` events, plus `stats` every 5 s."""
     from downstream.downloader.core.api.events import bus
 
@@ -487,9 +453,3 @@ async def dashboard_events_handler(request: web.Request) -> web.StreamResponse:
         bus.unsubscribe(queue)
 
     return response
-
-
-@api_handler
-async def dashboard_events(request: web.Request) -> web.StreamResponse:
-    """HTTP adapter for ``GET /api/dashboard/events``."""
-    return await dashboard_events_handler(request)

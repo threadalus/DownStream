@@ -48,7 +48,6 @@ from downstream.downloader.core.tunnel import (
     is_local_ip,
     is_public_ip,
     netrc_auth_for,
-    netrc_auth_hop,
     tunnel_proxy,
 )
 
@@ -771,13 +770,13 @@ def test_ws_tls_preserves_default_system_trust_for_https_proxy_without_bundle_ov
 
 
 def hop_headers(url: str, headers: dict[str, str] | None = None) -> CIMultiDict[str]:
-    """The headers ``netrc_auth_hop`` sends on a request to ``url`` that carries ``headers``."""
+    """The headers ``netrc_auth_for`` sends on a request to ``url`` that carries ``headers``."""
     req = SimpleNamespace(url=URL(url), headers=CIMultiDict(headers or {}))
 
     async def handler(r: Any) -> Any:
         return r.headers
 
-    return asyncio.run(netrc_auth_hop(req, handler))  # type: ignore[arg-type]
+    return asyncio.run(netrc_auth_for(url)(req, handler))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -790,7 +789,7 @@ def hop_headers(url: str, headers: dict[str, str] | None = None) -> CIMultiDict[
     ],
     ids=["login-password", "no-password", "account-only", "default"],
 )
-def test_netrc_auth_hop_sends_the_basic_auth_requests_sends(
+def test_netrc_auth_for_sends_the_basic_auth_requests_sends(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry: str
 ) -> None:
     (tmp_path / "netrc").write_text(entry + "\n")
@@ -800,7 +799,7 @@ def test_netrc_auth_hop_sends_the_basic_auth_requests_sends(
         assert hop_headers(url, {"X-Secret-Key": "k"}) == {"X-Secret-Key": "k", "Authorization": sent["Authorization"]}
 
 
-def test_netrc_auth_hop_sends_no_credentials_of_another_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_netrc_auth_for_sends_no_credentials_of_another_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / "netrc").write_text("machine other login user password secret\n")
     monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
     assert hop_headers("http://srv:8786/api/tunnel") == {}

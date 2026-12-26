@@ -565,18 +565,6 @@ def netrc_auth_for(origin_url: str) -> aiohttp.ClientMiddlewareType:
     return middleware
 
 
-async def netrc_auth_hop(req: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType) -> aiohttp.ClientResponse:
-    """Session middleware that gives each request, and each redirect hop of it, the .netrc Basic auth of its own host,
-    as requests adds it to the HTTP calls. An Authorization header already set wins.
-
-    aiohttp drops Authorization on a redirect to another origin, so that host gets only its own .netrc entry.
-    """
-    if "Authorization" not in req.headers:
-        if auth := await asyncio.to_thread(requests.utils.get_netrc_auth, str(req.url)):
-            req.headers["Authorization"] = requests.auth._basic_auth_str(*auth)
-    return await handler(req)
-
-
 def ca_bundle_override() -> str | None:
     """The explicit CA file or directory from REQUESTS_CA_BUNDLE or CURL_CA_BUNDLE, or None when unset."""
     for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
