@@ -10,6 +10,7 @@ from beta_harness import (
     series_action,
     FAILED_RUN,
     configured,
+    fake_push_script,
     on_screen,
     seed_downloads,
     wait_until,
@@ -17,18 +18,6 @@ from beta_harness import (
 
 SKIPPED_TRANSITION = "Transition was skipped. New ViewTransition started"
 PUSH_ENDPOINT = "https://push.example/csp-check"
-FAKE_PUSH_SCRIPT = (
-    """(() => {
-  let sub = null, perm = 'default';
-  const made = endpoint => ({ endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'k', auth: 'a' } }),
-    unsubscribe: async () => { sub = null; return true; } });
-  PushManager.prototype.getSubscription = async function () { return sub; };
-  PushManager.prototype.subscribe = async function () { return sub = made('%s'); };
-  Object.defineProperty(Notification, 'permission', { configurable: true, get: () => perm });
-  Notification.requestPermission = async () => perm = 'granted';
-})()"""
-    % PUSH_ENDPOINT
-)
 
 
 def _install_csp_collector(page: Page) -> list[str]:
@@ -60,7 +49,7 @@ def _install_csp_collector(page: Page) -> list[str]:
 @pytest.mark.browser_context_args(service_workers="allow")
 def test_strict_csp_allows_ui_sse_terminal_ws_pwa_and_blocks_injections(downstream, tmp_path, page: Page):
     page_errors = _install_csp_collector(page)
-    page.add_init_script(FAKE_PUSH_SCRIPT)
+    page.add_init_script(fake_push_script(PUSH_ENDPOINT))
     art_url = "http://art.test/fanart.svg"
     page.route(
         art_url,

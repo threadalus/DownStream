@@ -15,9 +15,9 @@ from beta_harness import (
     HEADERS,
     LOG_LINE,
     PASSWORD,
-    SETTLED,
     activate,
     assert_accessible,
+    closed,
     configured,
     offsite,
     on_screen,
@@ -52,13 +52,6 @@ def password(page: Page, typed: str = PASSWORD, action: str = "Open") -> None:
     sheet.get_by_role("button", name=action).click()
     if typed == PASSWORD:
         closed(page)
-
-
-def closed(page: Page) -> None:
-    """The sheet has gone, not just begun to fade: what is checked next is the page."""
-    expect(page.locator("dialog[open]")).to_have_count(1)
-    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
-    page.wait_for_function(SETTLED)
 
 
 def said(page: Page, server, path: str, body: dict | None = None) -> str:

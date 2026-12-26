@@ -16,6 +16,7 @@ from beta_harness import (
     FILM,
     PASSWORD,
     SETTLED,
+    _until_route as until,
     airing,
     ask_audio,
     assert_accessible,
@@ -75,15 +76,6 @@ def place(page: Page, name: str):
 
 def go(page: Page, hash: str) -> None:
     page.evaluate("hash => { location.hash = hash; }", hash)
-
-
-def until(page: Page, check) -> None:
-    """Waits for check, letting the page's requests and routes go on meanwhile."""
-    for _ in range(100):
-        if check():
-            return
-        page.wait_for_timeout(50)
-    raise AssertionError("still not true after 5 s")
 
 
 def test_the_navigation_lists_every_place_and_marks_where_you_are(downstream, tmp_path, screen):

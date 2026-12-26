@@ -3,11 +3,10 @@
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import airing_this_week, checked, configured, devised, is_webkit, upgradable
+from beta_harness import SETTLED, airing_this_week, checked, configured, devised, is_webkit, upgradable
 from test_beta_bulk_episodes import ATVP_URL, open_episodes
 from test_beta_catchup_stats import both_managed
 
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 SCHEMES = ("light", "dark")
 
 

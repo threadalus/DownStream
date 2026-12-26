@@ -40,6 +40,7 @@ from beta_harness import (
     SERIES,
     SETTLED,
     WIDEVINE,
+    answer,
     assert_accessible,
     configured,
     devised,
@@ -202,14 +203,6 @@ def test_all_public_config_and_series_settings_wired_or_dropped():
         if full not in DROPPED_SETTINGS and not _setting_wired_in_js(k, js_files):
             missing_settings.append(full)
     assert not missing_settings, f"Unwired non-dropped config/series settings: {missing_settings}"
-
-
-def _answer(page: Page, path: str, body, status: int = 200) -> None:
-    text, kind = (body, "text/plain") if status >= 400 else (json.dumps(body), "application/json")
-    page.route(
-        re.compile(rf"/api/{path}(\?.*)?$"),
-        lambda route: route.fulfill(status=status, body=text, content_type=kind),
-    )
 
 
 def _seed_art_svg(page: Page) -> str:
@@ -436,7 +429,7 @@ def test_episodes_redownload_on_disk_and_show_full_and_probed_quality(downstream
 
     server.sonarr.answer = rich_answer
     # Seed cached probe with per-season probed quality
-    _answer(
+    answer(
         page,
         r"probe/900001",
         {
@@ -715,9 +708,9 @@ def test_downloads_live_tracks_idle_collapse_history_filters_and_job_controls(do
         re.compile(r"/api/runs/live$"),
         lambda route: route.fulfill(body=f"data: {json.dumps([live_card])}\n\n", content_type="text/event-stream"),
     )
-    _answer(page, "runs", [live_card, queued_card])
-    _answer(page, "leftovers", {"items": [], "days": 7})
-    _answer(page, "log", {"running": False, "updated": None})
+    answer(page, "runs", [live_card, queued_card])
+    answer(page, "leftovers", {"items": [], "days": 7})
+    answer(page, "log", {"running": False, "updated": None})
     job_actions = []
     page.route(
         re.compile(r"/api/jobs/job-42/(pause|stop)$"),
@@ -771,7 +764,7 @@ def test_downloads_live_tracks_idle_collapse_history_filters_and_job_controls(do
         re.compile(r"/api/runs/live$"),
         lambda route: route.fulfill(body="data: []\n\n", content_type="text/event-stream"),
     )
-    _answer(page, "runs", history)
+    answer(page, "runs", history)
     cleared = []
     page.route(
         re.compile(r"/api/runs/clear$"),
@@ -889,7 +882,7 @@ def test_global_sync_and_direct_download_triggers(downstream, tmp_path, screen: 
         re.compile(r"/api/sync$"),
         lambda route: (syncs.append(1), route.fulfill(json={"started": True})),
     )
-    _answer(page, "log", {"running": False, "updated": None})
+    answer(page, "log", {"running": False, "updated": None})
 
     # Global Sync now accessible via Notification Bell on Home, Library, Schedule, Services, Settings
     for route_hash in ("#/", "#/series", "#/schedule", "#/services", "#/settings"):
@@ -919,7 +912,7 @@ def test_global_sync_and_direct_download_triggers(downstream, tmp_path, screen: 
         re.compile(r"/api/ui/download$"),
         lambda route: (dl_calls.append(route.request.post_data_json), route.fulfill(json={"job_id": "job-sched"})),
     )
-    _answer(
+    answer(
         page,
         "schedule",
         {

@@ -1,7 +1,6 @@
 """Catch-Up and Stats (#461), each state the design draws: the real server, some of its answers replaced where the fakes
 do not reach the state (a refusal, Sonarr down, no history)."""
 
-import json
 import re
 
 import pytest
@@ -10,23 +9,18 @@ from playwright.sync_api import Page, Route, expect
 from beta_harness import (
     NOW,
     SERIES,
+    _until_route as until,
+    answer,
     assert_accessible,
     configured,
     on_screen,
     seed_history,
+    sse,
+    stream,
 )
 
 REFUSED = "Too many downloads requested at once: wait for some to finish"  # jobs.py capacity refusal, 429
 SONARR_DOWN = "Can't reach Sonarr. Check its address in Settings › Sonarr and that Sonarr is running, then try again."
-
-
-def answer(page: Page, path: str, body, status: int = 200) -> None:
-    """The server's answer to /api/<path> replaced: JSON, or its own words (text/plain) when refused."""
-    text, kind = (body, "text/plain") if status >= 400 else (json.dumps(body), "application/json")
-    page.route(
-        re.compile(rf"/api/{path}(\?.*)?$"),
-        lambda route: route.fulfill(status=status, body=text, content_type=kind),
-    )
 
 
 def both_managed(tmp_path) -> dict:
@@ -196,33 +190,6 @@ def test_a_catch_up_download_answered_after_it_was_left_says_nothing(downstream,
     page.wait_for_timeout(300)
     expect(page.locator("#live")).not_to_have_text(REFUSED)
     expect(on_screen(page, REFUSED)).to_have_count(0)
-
-
-def stream(page: Page) -> list[Route]:
-    """The live stream held silent until the test answers it with sse()."""
-    routes: list[Route] = []
-    page.route(re.compile(r"/api/runs/live$"), lambda route: routes.append(route))
-    return routes
-
-
-def sse(*sends: list, retry: int = 600000, mark: str | None = None) -> dict:
-    """The stream's answer, a message for each send (with the queue's mark, its id, when given), then quiet until it is
-    asked again after retry ms."""
-    head = "" if mark is None else f"id: {mark}\n"
-    return {
-        "status": 200,
-        "content_type": "text/event-stream",
-        "body": f"retry: {retry}\n\n" + "".join(f"{head}data: {json.dumps(send)}\n\n" for send in sends),
-    }
-
-
-def until(page: Page, check) -> None:
-    """For what the page's own routes see: Playwright hands a request to its route only while the test waits on the page."""
-    for _ in range(100):
-        if check():
-            return
-        page.wait_for_timeout(50)
-    raise AssertionError("still not true after 5 s")
 
 
 def polled(page: Page, path: str = "/api/runs?live=1") -> list:

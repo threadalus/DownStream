@@ -9,24 +9,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from playwright.sync_api import Page, expect
 
-from beta_harness import FAILED_RUN, PASSWORD, SETTLED, assert_accessible, configured, on_screen, wait_until
+from beta_harness import (
+    FAILED_RUN,
+    PASSWORD,
+    SETTLED,
+    assert_accessible,
+    configured,
+    fake_push_script,
+    on_screen,
+    wait_until,
+)
 
 TELEGRAM = "tgram://123456:AAH-secret-token/987654"
 HOOK = "json://localhost/hook"
 ENDPOINT = "https://push.example/this-device"
-# PushManager and the permission prompt, answered in the page: __grant is what the next prompt answers
-FAKE_PUSH = (
-    """(() => {
-  let sub = null, perm = 'default';
-  const made = endpoint => ({ endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'k', auth: 'a' } }),
-    unsubscribe: async () => { sub = null; return true; } });
-  PushManager.prototype.getSubscription = async function () { return sub; };
-  PushManager.prototype.subscribe = async function () { return sub = made('%s'); };
-  Object.defineProperty(Notification, 'permission', { configurable: true, get: () => perm });
-  Notification.requestPermission = async () => perm = window.__grant || 'granted';
-})()"""
-    % ENDPOINT
-)
 
 
 def bell_button(page: Page):
@@ -160,7 +156,7 @@ def test_this_device_turns_push_on_and_off_and_sees_it_revoked(downstream, tmp_p
     server = downstream(configured(tmp_path))
     push = server.web.sonarr_sync.PUSH
     monkeypatch.setattr(push, "send", lambda *a: 1)
-    screen.add_init_script(FAKE_PUSH)
+    screen.add_init_script(fake_push_script(ENDPOINT))
     server.log_in(screen)
     screen.goto(f"{server.url}/#/settings/notifications")
     switch = screen.get_by_role("region", name="This Device").get_by_role("switch", name="Notifications")
