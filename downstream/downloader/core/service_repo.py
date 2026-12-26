@@ -1388,7 +1388,9 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
     and one whose HEAD or pinned working tree changed since staging raises ``PromotionError``. The caller stamps the clone
     once the reload commits.
     """
-    with _refresh_lock(staged.dest):
+    # a pinned clone is only read, so an unusable lock file must not stop its reload
+    pinned = staged.path == staged.dest
+    with in_process_file_lock(_refresh_lock_path(staged.dest)) if pinned else _refresh_lock(staged.dest):
         return _promote_locked(staged)
 
 
@@ -1489,10 +1491,11 @@ def _checkout_conflict(error: subprocess.CalledProcessError, staged: StagedServi
     )
     if not conflict:
         return None
-    path = _safe_git_text(conflict["path"], staged.dest, (staged.spec,), local=True)
-    if path == HIDDEN_ERROR:
+    path = _safe_git_text(conflict["path"], staged.dest, (staged.spec,), local=True, repo_path=True)
+    plain = unquote(path)
+    if path == HIDDEN_ERROR or re.match(r"[\\/]|[A-Za-z]:[\\/]", plain) or staged.dest.name in plain:
         return HIDDEN_ERROR
-    label = "a local file" if re.search(r"://|@", unquote(path)) else repr(no_credentials(path))
+    label = "a local file" if re.search(r"://|@", plain) else repr(no_credentials(path))
     if conflict["untracked"]:
         return f"DownStream would overwrite {label}. Move or rename it and reload the configuration."
     return (
@@ -1830,13 +1833,19 @@ def stderr_text(e: BaseException, dest: Path, *addresses: str, local: bool = Fal
 
 
 def _safe_git_text(
-    text: str, dest: Path, addresses: tuple[str, ...], *, local: bool, clone_dest: str | None = None
+    text: str,
+    dest: Path,
+    addresses: tuple[str, ...],
+    *,
+    local: bool,
+    clone_dest: str | None = None,
+    repo_path: bool = False,
 ) -> str:
     known = [match for address in addresses if (match := KNOWN_ADDRESS_RE.fullmatch(address))]
     unknown = len(known) < len(addresses)
     if (unknown and (not local or re.search("://|@", unquote(text)))) or may_name_folder(text, dest, addresses[0]):
         return HIDDEN_ERROR
-    if local:
+    if local and not repo_path:
         text = text.replace(str(dest), "the service repo")
         if FOLDER_PATH_RE.search(unquote(text)) or dest.name in unquote(text):
             return HIDDEN_ERROR

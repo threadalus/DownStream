@@ -1112,7 +1112,7 @@ def test_promotion_refuses_a_clone_dirtied_after_staging(upstream):
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("folder", ["EXTRA", "privatefolder", "user@host"])
+@pytest.mark.parametrize("folder", ["EXTRA", "certs (old)", "[x]", "c++", "my_repos", "privatefolder", "user@host"])
 def test_nested_repo_conflict_keeps_local_file_and_shows_only_safe_paths(upstream, monkeypatch, tracked, folder):
     url = "https://git.invalid/privatefolder/files/services.git"
     set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
@@ -1144,7 +1144,7 @@ def test_nested_repo_conflict_keeps_local_file_and_shows_only_safe_paths(upstrea
     message = str(failed.value)
     assert service_repo.HIDDEN_ADDRESS in message
     assert "git.invalid" not in message and "privatefolder" not in message and "user@host" not in message
-    if folder == "EXTRA":
+    if folder not in ("privatefolder", "user@host"):
         assert path in message and "reload the configuration" in message
         assert ("Back up your edits" if tracked else "Move or rename") in message
     else:
@@ -1244,6 +1244,20 @@ def test_promotion_excludes_refresh_after_reading_head(upstream, monkeypatch, ra
     assert service_repo.head(refreshed) == service_repo.head_of(refreshed, "@{u}") == newer
     if case == "other":
         assert service_repo.head(dest) == staged
+
+
+def test_pinned_reload_needs_no_lock_file(upstream):
+    dest = live_clone(upstream)
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    old = service_repo.head(dest)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    assert [repo.path for repo in staging.repos] == [dest]
+    lock = dest.with_name(f".lock-{dest.name}")
+    lock.unlink(missing_ok=True)
+    lock.mkdir()
+    finish_reload(staging)
+    assert service_repo.head(dest) == old
 
 
 def test_promotion_explains_an_unavailable_lock(upstream):
