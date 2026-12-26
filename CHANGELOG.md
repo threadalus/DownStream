@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.4] - 2026-12-27
+
+### Fixed
+
+- Kept unsaved Downloader settings visible when a status refresh failed. (#1039)
+- Fixed configuration reloads that could undo a service refresh or load unchecked service code. Git errors now explain locked updates and identify conflicting local files without revealing private folders. (#1043)
+
 ## [2.6.3] - 2026-12-26
 
 ### Fixed
