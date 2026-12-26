@@ -115,8 +115,11 @@ export function useSeriesEpisodes(runtime: AppRuntime, series: SeriesItem, confi
 
   const error = recovery.errorUpdatedAt > Math.max(episodes.dataUpdatedAt, episodes.errorUpdatedAt)
     ? recovery.error : episodes.error;
+  const data = recovery.isFetching ? null : episodes.data ?? null;
   return {
-    episodes: recovery.isFetching ? null : episodes.data ?? null,
+    episodes: data,
+    // A retry hides the message while the failed read's cached rows are still unsafe to select.
+    selectableEpisodes: error ? null : data,
     error: episodes.isFetching || recovery.isFetching ? '' : error?.message ?? '',
     reload,
     reviewAgain,

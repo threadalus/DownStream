@@ -487,6 +487,41 @@ def test_episodes_say_when_sonarr_lists_none_or_fails(downstream, tmp_path, scre
     assert_accessible(screen)
 
 
+def test_a_failed_episodes_read_blocks_cached_selections_until_retry(downstream, tmp_path, page):
+    server = opened(downstream, tmp_path, page, "/900001")
+    expect(page.locator("[data-batch-missing]")).to_have_text("Missing (2)")
+    first = held(page, "series/1/episodes")
+    page.goto(f"{server.url}/#/series/900001/episodes")
+    until(page, lambda: first)
+    missing = page.locator('input[data-kind="miss"]')
+    expect(missing).to_have_count(2)
+    page.locator('[data-ep="1004"] input').check()
+    toolbar = page.get_by_role("toolbar", name="Selection")
+    expect(toolbar.locator("[data-get]")).to_be_enabled()
+    first[0].fulfill(status=502, content_type="text/plain", body=DOWN)
+    expect(heading(page, "Can’t Load Episodes")).to_be_visible()
+    expect(on_screen(page, DOWN)).to_be_visible()
+
+    def blocked():
+        expect(page.locator("[data-ep]")).to_have_count(0)
+        expect(toolbar.locator("[data-get]")).to_be_disabled()
+        expect(toolbar.locator("[data-tracks]")).to_be_disabled()
+
+    blocked()
+    retry = held(page, "series/1/episodes")
+    page.get_by_role("button", name="Try Again").click()
+    until(page, lambda: retry)
+    expect(on_screen(page, "Loading episodes")).to_be_attached()
+    blocked()
+    response = retry[0].fetch()
+    retry[0].fulfill(response=response, json=[e for e in response.json() if e["id"] != 1003])
+    expect(missing).to_have_count(1)
+    expect(page.locator('[data-ep="1003"]')).to_have_count(0)
+    expect(missing).not_to_be_checked()
+    missing.check()
+    expect(toolbar.locator("[data-get]")).to_be_enabled()
+
+
 def test_editing_a_listing_does_not_silently_lift_a_numbering_hold(downstream, tmp_path, page):
     config = configured(tmp_path)  # numbered for Sonarr's DVD order; Sonarr numbers it in the aired order now
     config["series"][900002] = {

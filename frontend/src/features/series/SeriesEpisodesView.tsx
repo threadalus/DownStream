@@ -81,7 +81,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const allLiveCards = useLiveMergedRuns();
 
   const now = useReleaseClock();
-  const { episodes, error: loadError, reload: fetchEpisodes } = useSeriesEpisodes(runtime, series, u);
+  const { selectableEpisodes: episodes, error: loadError, reload: fetchEpisodes } = useSeriesEpisodes(runtime, series, u);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set());
@@ -91,6 +91,8 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const [downloadError, setDownloadError] = useState('');
   const [tracksOpen, setTracksOpen] = useState(false);
   const [tracksEps, setTracksEps] = useState<SeriesEpisode[]>([]);
+  if (!episodes && selected.size) setSelected(new Set());
+  if (!episodes && tracksOpen) setTracksOpen(false);
 
   const mountedRef = useRef(true);
   const lastClickedIdRef = useRef<number | null>(null);
@@ -459,7 +461,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
         text,
         danger: true,
       });
-      if (!accepted || !mountedRef.current) {
+      if (!accepted || !mountedRef.current || !epMapRef.current.size) {
         return null;
       }
     }
@@ -717,7 +719,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
         ) : null}
       </div>
 
-      {loadError && !episodes ? (
+      {loadError ? (
         <EmptyState
           icon="alert"
           title="Can’t Load Episodes"
