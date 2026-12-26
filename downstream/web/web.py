@@ -11979,14 +11979,20 @@ def _kept_qualities(hit: Mapping, stamps: Mapping | None, show: Mapping, config:
     now = then if stamps is None else stamps
     kept = {k: hit[k] for k in QUALITY_FIELDS if k in hit}
     if then != now:
+        # Before per-season selection stamps, a missing listing fingerprint meant no profile.
+        unprofiled = not hit.get("profile_stamp") and not any(":" in pages.get("", "") for pages in then.values())
+
+        def unchanged(season, winner=None):
+            if unprofiled and sonarr_sync.episode_profiles(show, config, int(season)):
+                return False
+            return _same_track_options(season, winner, then, now)
+
         saved = kept.get("qualities") or {}
-        holding = {k: v for k, v in saved.items() if _same_track_options(k, v, then, now)}
-        left = {
-            season: due or not _same_track_options(season, None, then, now)
-            for season, due in (hit.get("qualities_left") or {}).items()
-        }
+        holding = {k: v for k, v in saved.items() if unchanged(k, v)}
+        previous_left = hit.get("qualities_left") or {}
+        left = {season: due or not unchanged(season) for season, due in previous_left.items()}
         left.update(dict.fromkeys(saved.keys() - holding.keys(), True))
-        if "qualities_stamps" in hit or holding != saved:
+        if "qualities_stamps" in hit or holding != saved or left != previous_left:
             kept |= {"qualities_stamps": now, "qualities": holding, "qualities_left": left}
     saved = kept.get("qualities") or {}
     stale = {k for k, v in saved.items() if not _same_season_ladder(k, v, show, config)}
