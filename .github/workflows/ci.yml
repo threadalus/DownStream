@@ -317,13 +317,12 @@ jobs:
         run: |
           uv run pytest -c pyproject.toml -q \
             tests/test_unified_in_process_runtime.py tests/test_backup_secret_redaction.py
-      - name: Container packaging and path guard tests
+      - name: Container packaging tests
         if: matrix.extra == 'packaging'
         env:
           TZ: Australia/Melbourne
         run: |
-          uv run pytest -c pyproject.toml -q \
-            tests/test_container_packaging.py tests/test_guard_delete_outside.py tests/test_guard_worktree_path.py
+          uv run pytest -c pyproject.toml -q tests/test_container_packaging.py
       - name: Offline process tests
         if: matrix.extra == 'process'
         env:

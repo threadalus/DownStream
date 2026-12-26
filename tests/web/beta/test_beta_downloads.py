@@ -1078,10 +1078,14 @@ def test_real_paginated_runs_filter_show_more_and_deep_link(downstream, tmp_path
     expect(wide.locator(".hrow")).to_have_count(7)
     assert any("outcome=attention" in url for url in seen_urls)
 
-    # Outcome filter fetches outcome=failed from server and renders the 7 failed rows.
-    wide.get_by_role("button", name=re.compile(r"^Failed\b")).click()
-    expect(wide.locator(".hrow")).to_have_count(7)
-    expect(wide.locator('[data-hfilter="failed"]')).to_have_attribute("aria-pressed", "true")
+    failed = wide.get_by_role("button", name=re.compile(r"^Failed\b"))
+
+    def expect_failed_history():
+        expect(wide.locator(".hrow")).to_have_count(7)
+        expect(failed).to_have_attribute("aria-pressed", "true")
+
+    failed.click()
+    expect_failed_history()
     assert any("paginated=1" in u and "outcome=failed" in u for u in seen_urls)
 
     # Deep-linking to an older downloaded run (outside Failed and outside page 1) fetches run_id and opens it in place.
@@ -1091,6 +1095,22 @@ def test_real_paginated_runs_filter_show_more_and_deep_link(downstream, tmp_path
     assert any(f"run_id={old_id}" in u for u in seen_urls)
     wide.wait_for_function(SETTLED)
     assert_accessible(wide)
+
+    close_log = wide.get_by_role("button", name="Close", exact=True)
+    close_log.click()
+    expect(wide.get_by_role("log")).to_have_count(0)
+    failed.click()
+    expect_failed_history()
+
+    wide.get_by_role("button", name="Run log").first.click()
+    expect(wide.get_by_role("log")).to_be_visible()
+    expect_failed_history()
+    close_log.click()
+    expect(wide.get_by_role("log")).to_have_count(0)
+    expect_failed_history()
+    wide.get_by_role("button", name="Clear History").click()
+    expect(wide.get_by_role("button", name="Clear Failed", exact=True)).to_be_visible()
+    expect(wide.get_by_role("button", name="Clear All", exact=True)).to_have_count(0)
 
 
 def test_retry_failed_from_waiting_skips_imports_and_prevents_a_second_retry_in_history(downstream, tmp_path, page):
