@@ -1266,7 +1266,8 @@ def test_a_refused_series_batch_keeps_the_selection_for_retry(downstream, tmp_pa
     expect(screen.get_by_role("button", name="Review downloads")).to_have_count(0)
 
 
-def test_a_paused_download_shows_paused_on_every_screen(downstream, tmp_path, page):
+def test_a_paused_download_shows_paused_on_every_screen(downstream, tmp_path, screen):
+    page = screen
     server = signed_in(downstream, tmp_path, page)
     batch = page.request.post(
         f"{server.url}/api/ui/download", data={"episodeIds": [1003, 1004]}, headers=HEADERS
@@ -1283,6 +1284,18 @@ def test_a_paused_download_shows_paused_on_every_screen(downstream, tmp_path, pa
     expect(page.locator('[data-ep-pick="1004"]')).to_have_count(0)
     page.goto(f"{server.url}/#/series/900001/episodes")
     expect(page.locator('input[data-kind="miss"]')).to_have_count(1)  # S01E03 alone
+    page.goto(f"{server.url}/#/downloads")
+    progress = page.locator("[data-floating-progress]")
+    expect(progress).to_contain_text("1 paused")
+    expect(progress).not_to_contain_text("Downloading")
+    expect(progress.get_by_role("progressbar")).to_have_count(0)
+    page.get_by_role("button", name="Resume Harbor Lights").click()
+    expect(progress).to_contain_text("Harbor Lights")
+    expect(progress).not_to_contain_text("paused")
+    expect(progress).not_to_contain_text("more")
+    stopped = page.request.post(f"{server.url}/api/jobs/{batch}/stop", headers=HEADERS)
+    assert stopped.ok and stopped.json()["cancelled"]
+    expect(progress).to_be_hidden()
 
 
 def test_a_download_shows_its_question_its_queue_and_its_progress(downstream, tmp_path, page):
