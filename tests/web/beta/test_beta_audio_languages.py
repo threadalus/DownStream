@@ -212,7 +212,17 @@ def test_languages_before_a_check_and_without_settings(downstream, tmp_path, scr
     expect(screen.get_by_role("heading", name="No Languages Set")).to_be_visible()
     expect(screen.get_by_role("link", name="Open Audio")).to_have_attribute("href", "#/settings/audio")
     assert_accessible(screen)
-    answer(screen, "ui/config", {"config": {"settings": AUDIO, "series": {}}})
+    answer(
+        screen,
+        "ui/config",
+        {
+            "config": {"versions": {}, "settings": AUDIO, "series": {}},
+            "backups": {"saved": []},
+            "dl_options": [],
+            "services": [],
+            "service_names": {},
+        },
+    )
     answer(screen, "languages", scan())
     screen.reload()
     expect(screen.get_by_role("heading", name="Every File Has Its Audio")).to_be_visible()

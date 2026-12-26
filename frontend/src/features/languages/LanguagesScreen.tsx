@@ -1,7 +1,8 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpError, type LiveRunCard } from '../../api/index';
 import { useAppRuntime, useAppState, useCounts } from '../../app/index';
-import { type InboxPayload, type UiConfigPayload } from '../../query/index';
+import { inboxQueryOptions, queryKeys, uiConfigQueryOptions, type InboxPayload, type UiConfigPayload } from '../../query/index';
 import {
   EmptyState,
   FailedScreen,
@@ -125,22 +126,33 @@ function hasAnyAudioSetting(config: UiConfigPayload['config']): boolean {
   );
 }
 
+export const languagesQueryKeys = { all: ['languages'] as const, list: ['languages', 'list'] as const } as const;
+
+function removeAudioQuestionFromInbox(inbox: InboxPayload | undefined, episode: number): InboxPayload | undefined {
+  if (!inbox) return inbox;
+  return {
+    ...inbox,
+    items: inbox.items.filter((item) => {
+      const action = item['action'];
+      return !action || typeof action !== 'object' || Array.isArray(action)
+        || (action as Record<string, unknown>)['kind'] !== 'confirm-audio'
+        || (action as Record<string, unknown>)['episode'] !== episode;
+    }),
+  };
+}
+
 export function LanguagesScreen() {
   const runtime = useAppRuntime();
   const confirm = useConfirm();
   const { state: appState, svc } = useAppState();
   const { askCounts } = useCounts();
 
-  const [data, setData] = useState<LanguagesPayload | null>(null);
-  const [questions, setQuestions] = useState<AudioQuestionItem[]>([]);
-  const [prefer, setPrefer] = useState('');
-  const [isSet, setIsSet] = useState(true);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   // Listed episodes not offered: queued here, or going on when this last read the downloads.
   // Only this screen's own reads change it, as the app's shared queue can keep a run that has ended.
   const [taken, setTaken] = useState<ReadonlySet<unknown>>(() => new Set());
+  const [initialGoingSettled, setInitialGoingSettled] = useState(false);
   const [askedMap, setAskedMap] = useState<Record<number, AskedState>>({});
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [pollError, setPollError] = useState('');
   const [checkError, setCheckError] = useState('');
   const [goError, setGoError] = useState<{ title: string; text: string; nth: number } | null>(
@@ -153,25 +165,22 @@ export function LanguagesScreen() {
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const isMounted = useCallback(() => mountedRef.current, []);
-  const pollTimerRef = useRef<number | null>(null);
   const loadsRef = useRef(0);
+  const goingSeqRef = useRef(0);
+  const queuedDuringLoadRef = useRef(new Set<number>());
   const focusSeqRef = useRef(0);
-  const dataRef = useRef<LanguagesPayload | null>(null);
+  const dataRef = useRef<LanguagesPayload | null>(
+    runtime.queryClient.getQueryData<LanguagesPayload>(languagesQueryKeys.list) ?? null,
+  );
   const takenRef = useRef(taken);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
-
-  useEffect(() => {
-    dataRef.current = data;
-  }, [data]);
+  const pendingTriggerRef = useRef<{ at?: string; forceWasRunning?: boolean }>({});
+  const pendingLoadFocusRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (pollTimerRef.current !== null) {
-        window.clearTimeout(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -229,49 +238,36 @@ export function LanguagesScreen() {
     }
   }, [runtime.http]);
 
-  const loadRef = useRef<(at?: string, forceWasRunning?: boolean) => Promise<void>>(
-    async () => {},
-  );
-
-  const load = useCallback(
-    async (at = '', forceWasRunning = false) => {
-      if (pollTimerRef.current !== null) {
-        window.clearTimeout(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
+  const inboxQuery = useQuery(inboxQueryOptions(runtime.http));
+  const configQuery = useQuery(uiConfigQueryOptions(runtime.http));
+  const languagesQuery = useQuery<LanguagesPayload>({
+    queryKey: languagesQueryKeys.list,
+    queryFn: async ({ signal }) => {
       const mine = ++loadsRef.current;
-      const before = takenRef.current;
-      const wasRunning = forceWasRunning || Boolean(dataRef.current?.scan.running);
+      const trigger = pendingTriggerRef.current;
+      pendingTriggerRef.current = {};
+      const at = trigger.at ?? '';
+      queuedDuringLoadRef.current.clear();
+      const wasRunning = Boolean(trigger.forceWasRunning) || Boolean(dataRef.current?.scan.running);
       const stopHadFocus =
         document.activeElement instanceof HTMLElement &&
         document.activeElement.matches('[data-stop]');
-
       try {
-        const got = await runtime.http.request<LanguagesPayload>('/api/languages');
+        const got = await runtime.http.request<LanguagesPayload>('/api/languages', { signal });
         const finished = wasRunning && !got.scan.running;
+        const seq = goingSeqRef.current;
         const going = finished && mine === loadsRef.current ? await readGoing() : null;
-        if (!mountedRef.current || mine !== loadsRef.current) {
-          return;
-        }
-        if (going) {
-          // What a new check still lists is offered, unless it is going on now or was queued while this loaded.
-          take(new Set([...going, ...[...takenRef.current].filter((id) => !before.has(id))]));
+        if (!mountedRef.current || mine !== loadsRef.current) return dataRef.current ?? got;
+        if (going && seq === goingSeqRef.current) {
+          goingSeqRef.current += 1;
+          take(new Set([...going, ...queuedDuringLoadRef.current]));
+          setInitialGoingSettled(true);
         }
         setPollError('');
         dataRef.current = got;
-        setData(got);
-
-        if (at) {
-          focusSelector(at);
-        } else if (stopHadFocus) {
-          focusSelector('[data-stop], [data-check]');
-        }
-
-        if (got.scan.running) {
-          pollTimerRef.current = window.setTimeout(() => {
-            void loadRef.current();
-          }, 1000);
-        } else if (finished) {
+        if (at) pendingLoadFocusRef.current = at;
+        else if (stopHadFocus) pendingLoadFocusRef.current = '[data-stop], [data-check]';
+        if (!got.scan.running && finished) {
           const free = got.items.filter((item) => !takenRef.current.has(item.episodeId)).length;
           say(
             got.stopped
@@ -283,77 +279,91 @@ export function LanguagesScreen() {
                   : `${plural(free, 'episode')} without their audio`,
           );
         }
+        return got;
       } catch (caught: unknown) {
         if (!mountedRef.current || mine !== loadsRef.current) {
-          return;
+          if (dataRef.current) return dataRef.current;
+          throw caught;
         }
-        const message = caught instanceof Error ? caught.message : String(caught);
-        setPollError(message);
-        if (stopHadFocus) {
-          focusSelector('[data-stop]');
-        }
-        if (dataRef.current?.scan.running) {
-          pollTimerRef.current = window.setTimeout(() => {
-            void loadRef.current();
-          }, 1000);
-        }
+        setPollError(caught instanceof Error ? caught.message : String(caught));
+        if (stopHadFocus) pendingLoadFocusRef.current = '[data-stop]';
+        throw caught;
       }
     },
-    [focusSelector, readGoing, runtime.http, take],
+    refetchInterval: (query) => (query.state.data?.scan.running ? 1000 : false),
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+  useEffect(() => {
+    dataRef.current = languagesQuery.data ?? null;
+  }, [languagesQuery.data]);
+
+  useEffect(() => {
+    const sel = pendingLoadFocusRef.current;
+    if (sel) {
+      pendingLoadFocusRef.current = null;
+      focusSelector(sel);
+    }
+  }, [focusSelector, languagesQuery.dataUpdatedAt, languagesQuery.errorUpdatedAt]);
+
+  const runInitialGoing = useCallback(() => {
+    const seq = ++goingSeqRef.current;
+    void readGoing().then((going) => {
+      if (!mountedRef.current || seq !== goingSeqRef.current) return;
+      if (going) take(new Set(going));
+      setInitialGoingSettled(true);
+    });
+  }, [readGoing, take]);
+
+  useEffect(() => {
+    runInitialGoing();
+    return () => { goingSeqRef.current += 1; };
+  }, [runInitialGoing]);
+
+  const refetchLanguages = languagesQuery.refetch;
+  const load = useCallback(
+    async (at = '', forceWasRunning = false) => {
+      loadsRef.current += 1;
+      await runtime.queryClient.cancelQueries({ queryKey: languagesQueryKeys.list, exact: true });
+      if (!mountedRef.current) return;
+      pendingTriggerRef.current = { at, forceWasRunning };
+      await refetchLanguages();
+    },
+    [refetchLanguages, runtime.queryClient],
   );
 
-  useEffect(() => {
-    loadRef.current = load;
-  }, [load]);
+  const checkMutation = useMutation({ mutationFn: () => runtime.http.request('/api/languages/check', { method: 'POST', body: {} }) });
+  const stopMutation = useMutation({ mutationFn: () => runtime.http.request('/api/languages/stop', { method: 'POST', body: {} }) });
+  const waitMutation = useMutation<unknown, Error, { episodeIds: number[] }>({ mutationFn: (body) => runtime.http.request('/api/languages/wait', { method: 'POST', body }) });
+  const previewMutation = useMutation<ProfileReport[], Error, DownloadPreviewBody>({ mutationFn: (body) => runtime.http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body }) });
+  const downloadMutation = useMutation<unknown, Error, DownloadPreviewBody>({ mutationFn: (body) => runtime.http.request('/api/ui/download', { method: 'POST', body }) });
+  const audioUpgradeMutation = useMutation<unknown, Error, { episode: number; choice: 'add' | 'whole' }>({ mutationFn: ({ episode, choice }) => runtime.http.request(`/api/audio-upgrade/${String(episode)}`, { method: 'POST', body: { choice } }) });
 
-  // Initial load of /api/languages, /api/inbox, /api/ui/config and the current downloads.
-  const fetchInitial = useCallback(() => {
-    void Promise.all([
-      runtime.http.request<LanguagesPayload>('/api/languages'),
-      runtime.http.request<InboxPayload>('/api/inbox'),
-      runtime.http.request<UiConfigPayload>('/api/ui/config'),
-      readGoing(),
-    ]).then(
-      ([found, inbox, uiCfg, going]) => {
-        if (!isMounted()) {
-          return;
-        }
-        const cfg = uiCfg.config;
-        const settings = cfg['settings'] as Record<string, unknown> | undefined;
-        const prefVal =
-          typeof settings?.['audio_prefer'] === 'string' ? settings['audio_prefer'] : '';
-        const isNever =
-          found.items.length === 0 && !found.checked && !found.scan.running;
-        setQuestions(extractQuestions(inbox));
-        setPrefer(prefVal);
-        take(new Set(going));
-        dataRef.current = found;
-        setData(found);
-        setIsSet(!isNever || hasAnyAudioSetting(cfg));
-        if (found.scan.running) {
-          pollTimerRef.current = window.setTimeout(() => {
-            void loadRef.current();
-          }, 1000);
-        }
-      },
-      (caught: unknown) => {
-        if (!isMounted()) {
-          return;
-        }
-        setLoadError(caught instanceof Error ? caught.message : String(caught));
-      },
-    );
-  }, [isMounted, readGoing, runtime.http, take]);
-
+  const data = initialGoingSettled && inboxQuery.data && configQuery.data ? (languagesQuery.data ?? null) : null;
+  const initialErrorObj = languagesQuery.error ?? inboxQuery.error ?? configQuery.error;
+  const loadError = !data && initialErrorObj
+    ? (initialErrorObj instanceof Error ? initialErrorObj.message : String(initialErrorObj))
+    : null;
   const initialLoad = useCallback(() => {
-    setLoadError(null);
-    setData(null);
-    fetchInitial();
-  }, [fetchInitial]);
-
-  useEffect(() => {
-    fetchInitial();
-  }, [fetchInitial]);
+    setPollError('');
+    setInitialGoingSettled(false);
+    runInitialGoing();
+    if (!languagesQuery.data || languagesQuery.isError) void languagesQuery.refetch();
+    if (!inboxQuery.data || inboxQuery.isError) void inboxQuery.refetch();
+    if (!configQuery.data || configQuery.isError) void configQuery.refetch();
+  }, [configQuery, inboxQuery, languagesQuery, runInitialGoing]);
+  const questions = useMemo(() => (inboxQuery.data ? extractQuestions(inboxQuery.data) : []), [inboxQuery.data]);
+  const prefer = useMemo(() => {
+    const settings = configQuery.data?.config['settings'] as Record<string, unknown> | undefined;
+    return typeof settings?.['audio_prefer'] === 'string' ? settings['audio_prefer'] : '';
+  }, [configQuery.data]);
+  const isSet = useMemo(() => {
+    if (!data || !configQuery.data) return true;
+    const isNever = data.items.length === 0 && !data.checked && !data.scan.running;
+    return !isNever || hasAnyAudioSetting(configQuery.data.config);
+  }, [configQuery.data, data]);
 
   const offered = useMemo(
     () => (data?.items ?? []).filter((item) => !taken.has(item.episodeId)),
@@ -379,10 +389,7 @@ export function LanguagesScreen() {
 
   const reviewDownload = useCallback(
     async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await runtime.http.request<ProfileReport[]>('/api/profiles/preview', {
-        method: 'POST',
-        body,
-      });
+      const reports = await previewMutation.mutateAsync(body);
       if (!Array.isArray(reports) || reports.length === 0) {
         return [body];
       }
@@ -390,7 +397,7 @@ export function LanguagesScreen() {
         setReviewPending({ body, reports, resolve });
       });
     },
-    [runtime.http],
+    [previewMutation],
   );
 
   const handleCheck = useCallback(async () => {
@@ -398,7 +405,7 @@ export function LanguagesScreen() {
       return;
     }
     try {
-      await runtime.http.request('/api/languages/check', { method: 'POST', body: {} });
+      await checkMutation.mutateAsync();
       if (!mountedRef.current) {
         return;
       }
@@ -419,14 +426,14 @@ export function LanguagesScreen() {
         end();
       }
     }
-  }, [begin, end, load, runtime.http]);
+  }, [begin, checkMutation, end, load]);
 
   const handleStop = useCallback(async () => {
     if (!begin('stop')) {
       return;
     }
     try {
-      await runtime.http.request('/api/languages/stop', { method: 'POST', body: {} });
+      await stopMutation.mutateAsync();
       if (!mountedRef.current) {
         return;
       }
@@ -444,7 +451,7 @@ export function LanguagesScreen() {
         end();
       }
     }
-  }, [begin, end, load, runtime.http]);
+  }, [begin, end, load, stopMutation]);
 
   const handleGo = useCallback(
     async (kind: 'accepted' | 'preferred') => {
@@ -482,10 +489,7 @@ export function LanguagesScreen() {
         }
 
         if (kind === 'preferred') {
-          await runtime.http.request('/api/languages/wait', {
-            method: 'POST',
-            body: { episodeIds },
-          });
+          await waitMutation.mutateAsync({ episodeIds });
         } else {
           for (const group of groups) {
             if (!mountedRef.current) {
@@ -501,13 +505,10 @@ export function LanguagesScreen() {
               continue;
             }
             const stamps = group.profile_stamps;
-            await runtime.http.request('/api/ui/download', {
-              method: 'POST',
-              body: {
-                ...group,
-                episodeIds: ids,
-                profile_stamps: stamps && Object.fromEntries(ids.map((id) => [id, stamps[id]])),
-              },
+            await downloadMutation.mutateAsync({
+              ...group,
+              episodeIds: ids,
+              ...(stamps ? { profile_stamps: Object.fromEntries(ids.map((id) => [id, stamps[id]])) } : {}),
             });
             for (const id of ids) {
               queued.add(Number(id));
@@ -527,19 +528,17 @@ export function LanguagesScreen() {
             }
             return next;
           });
-          setData((prev) => {
-            if (!prev) {
-              return prev;
-            }
-            const nextItems = prev.items.map((item) =>
-              idSet.has(item.episodeId) ? { ...item, waiting: true } : item,
-            );
-            const updated = { ...prev, items: nextItems };
+          const wasRunning = Boolean(dataRef.current?.scan.running);
+          loadsRef.current += 1;
+          void runtime.queryClient.cancelQueries({ queryKey: languagesQueryKeys.list, exact: true });
+          runtime.queryClient.setQueryData<LanguagesPayload | undefined>(languagesQueryKeys.list, (prev) => {
+            if (!prev) return prev;
+            const updated = { ...prev, items: prev.items.map((item) => (idSet.has(item.episodeId) ? { ...item, waiting: true } : item)) };
             dataRef.current = updated;
             return updated;
           });
           // A refresh already on its way was sent before this, so a new one takes its place.
-          if (dataRef.current?.scan.running) {
+          if (wasRunning) {
             void load();
           }
         }
@@ -567,13 +566,14 @@ export function LanguagesScreen() {
       } finally {
         if (mountedRef.current) {
           if (queued.size > 0) {
+            for (const id of queued) queuedDuringLoadRef.current.add(id);
             take(new Set([...takenRef.current, ...queued]));
           }
           end();
         }
       }
     },
-    [begin, confirm, end, focusSelector, hasProfileLadder, load, pickedOf, reviewDownload, runtime.http, take],
+    [begin, confirm, downloadMutation, end, focusSelector, hasProfileLadder, load, pickedOf, reviewDownload, runtime.queryClient, take, waitMutation],
   );
 
   const handleAnswer = useCallback(
@@ -586,10 +586,7 @@ export function LanguagesScreen() {
       }
       let caughtErr: unknown = null;
       try {
-        await runtime.http.request(`/api/audio-upgrade/${String(episode)}`, {
-          method: 'POST',
-          body: { choice },
-        });
+        await audioUpgradeMutation.mutateAsync({ episode, choice });
       } catch (e: unknown) {
         caughtErr = e;
       }
@@ -626,7 +623,10 @@ export function LanguagesScreen() {
       if (!isMounted()) {
         return;
       }
-      setQuestions((prev) => prev.filter((q) => q.action.episode !== episode));
+      runtime.queryClient.setQueryData<InboxPayload | undefined>(queryKeys.inbox, (prev) =>
+        removeAudioQuestionFromInbox(prev, episode),
+      );
+      void runtime.queryClient.cancelQueries({ queryKey: queryKeys.inbox, exact: true });
       setAskedMap((prev) => {
         const next: Record<number, AskedState> = {};
         for (const [k, v] of Object.entries(prev)) {
@@ -645,7 +645,7 @@ export function LanguagesScreen() {
         );
       }
     },
-    [askCounts, askedMap, begin, end, focusSelector, isMounted, runtime.http],
+    [askCounts, askedMap, audioUpgradeMutation, begin, end, focusSelector, isMounted, runtime.queryClient],
   );
 
   const backNav = (
