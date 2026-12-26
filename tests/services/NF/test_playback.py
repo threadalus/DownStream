@@ -448,11 +448,16 @@ def test_android_playback_merges_sd_hd_uhd_and_uses_drmsession_license() -> None
     assert "clientVersion" not in msl.calls[3][2]
 
 
-def test_merge_android_manifests_pure_fallback_order() -> None:
+@pytest.mark.parametrize(
+    ("height", "profile"),
+    [(2160, "hevc-main10-L51-dash-cenc"), (1080, "hevc-dv5-main10-L40-dash-cenc-prk-do")],
+)
+def test_merge_android_manifests_pure_fallback_order(height: int, profile: str) -> None:
     sd_kid = UUID("11111111-1111-1111-1111-111111111111")
     uhd_kid = UUID("33333333-3333-3333-3333-333333333333")
     sd = sample_manifest(720, "https://netflix.test/lic/sd", sd_kid)
-    uhd = sample_manifest(2160, "https://netflix.test/lic/uhd", uhd_kid)
+    uhd = sample_manifest(height, "https://netflix.test/lic/uhd", uhd_kid)
+    uhd["video_tracks"][0]["streams"][0]["content_profile"] = profile
     uhd["audio_tracks"] = []
     uhd["timedtexttracks"] = []
 
@@ -460,7 +465,10 @@ def test_merge_android_manifests_pure_fallback_order() -> None:
     assert merged["links"] == sd["links"]
     assert merged["audio_tracks"] == sd["audio_tracks"]
     assert merged["timedtexttracks"] == sd["timedtexttracks"]
-    assert merged["video_tracks"][1]["drmHeader"] == sd["video_tracks"][0]["drmHeader"]
+    enhancement = merged["video_tracks"][1]
+    assert enhancement["drmHeader"] == sd["video_tracks"][0]["drmHeader"]
+    assert enhancement["streams"][0]["content_profile"] == profile
+    assert enhancement["streams"][0]["res_h"] == height
 
 
 def test_android_playback_uhd_timeout_falls_back_to_hd_and_propagates_msl_error() -> None:

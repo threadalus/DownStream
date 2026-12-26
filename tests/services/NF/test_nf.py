@@ -1028,10 +1028,7 @@ def test_get_playready_license_accepts_a_str_challenge() -> None:
     assert result == "pr-b64"
 
 
-def test_get_tracks_maps_manifest_and_preserves_license_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delattr(Video.Codec, "from_netflix_profile", raising=False)
-    monkeypatch.delattr(Audio.Codec, "from_netflix_profile", raising=False)
-    monkeypatch.delattr(Subtitle.Codec, "from_netflix_profile", raising=False)
+def test_get_tracks_maps_manifest_and_preserves_license_context() -> None:
     msl = FakeMsl(manifest_payload())
     service = make_service(
         FakeResponse(
@@ -1482,13 +1479,6 @@ def make_search_service(*responses: FakeResponse, cache: FakeCache | None = None
     return service
 
 
-def _web_cookie_jar() -> RequestsCookieJar:
-    cookies = RequestsCookieJar()
-    cookies.set("NetflixId", "test-web-session", domain=".netflix.com")
-    cookies.set("SecureNetflixId", "test-secure-web-session", domain=".netflix.com")
-    return cookies
-
-
 def make_cdm_less_service(*responses: FakeResponse) -> NF:
     # #398: the core search command builds the service with no CDM.
     service = make_service(*responses)
@@ -1502,7 +1492,7 @@ def test_search_authenticates_with_browser_cookies_when_no_cdm_is_loaded() -> No
     service = make_cdm_less_service(FakeResponse(search_page(gallery_section(gallery_entity("Movie", 1, "Rogue")))))
 
     with patch("downstream.services.NF.playback.MslClient.handshake") as handshake:
-        service.authenticate(_web_cookie_jar(), None)
+        service.authenticate(_cookie_jar(), None)
     results = list(service.search())
 
     handshake.assert_not_called()
@@ -1533,7 +1523,7 @@ def test_authenticate_accepts_a_playready_cdm() -> None:
         patch("downstream.services.NF.playback.MslClient.handshake") as handshake,
         patch("downstream.services.NF.playback.create_playready_manifest_challenge", return_value="pr-b64"),
     ):
-        service.authenticate(_web_cookie_jar(), None)
+        service.authenticate(_cookie_jar(), None)
 
     assert isinstance(service._playback, WebPlayback)
     assert service._playback.playready_challenge == "pr-b64"
@@ -1546,12 +1536,12 @@ def test_authenticate_rejects_a_cdm_that_is_neither_widevine_nor_playready() -> 
     service.cdm.drm_system = "clearkey"
 
     with pytest.raises(ValueError, match="Netflix currently requires a Widevine or PlayReady CDM"):
-        service.authenticate(_web_cookie_jar(), None)
+        service.authenticate(_cookie_jar(), None)
 
 
 def test_requesting_tracks_without_a_cdm_fails_before_the_manifest_request() -> None:
     service = make_cdm_less_service()
-    service.authenticate(_web_cookie_jar(), None)
+    service.authenticate(_cookie_jar(), None)
     title = Movie(id_="80057281", service=NF, name="Test", data={"id": 80057281})
 
     with pytest.raises(ValueError, match="Netflix currently requires a Widevine or PlayReady CDM"):

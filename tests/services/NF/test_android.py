@@ -1177,7 +1177,6 @@ def test_android_license_request_uses_manifest_endpoint_and_drmsession_echo() ->
 
 
 def test_bootstrap_runs_appboot_handshake_login_verify_chain() -> None:
-    session = FakeHttpSession()
     cdm = FakeAndroidCdm()
     useridtoken = {"tokendata": base64.b64encode(b"token-data").decode(), "signature": "sig"}
 
@@ -1226,15 +1225,6 @@ def test_bootstrap_runs_appboot_handshake_login_verify_chain() -> None:
         {"payload": encrypted_payload, "signature": payload_signature}
     )
 
-    session.post_responses.extend(
-        [
-            FakePostResponse("", status_code=400),  # appboot (400 MSL_PARSE_ERROR is expected)
-            FakePostResponse(handshake_response()),
-            FakePostResponse(verify_body),
-        ]
-    )
-    session.cookies.set("nfvdid", "nfvdid-value", domain=".netflix.com")
-
     class GetSession(FakeHttpSession):
         def get(self, url: str, **kwargs: object) -> FakePostResponse:
             self.cookies.set("flwssn", "flwssn-value", domain=".netflix.com")
@@ -1242,7 +1232,13 @@ def test_bootstrap_runs_appboot_handshake_login_verify_chain() -> None:
 
     get_session = GetSession()
     get_session.cookies.set("nfvdid", "nfvdid-value", domain=".netflix.com")
-    get_session.post_responses.extend(session.post_responses)
+    get_session.post_responses.extend(
+        [
+            FakePostResponse("", status_code=400),  # appboot (400 MSL_PARSE_ERROR is expected)
+            FakePostResponse(handshake_response()),
+            FakePostResponse(verify_body),
+        ]
+    )
 
     android_session = AndroidSession.bootstrap(
         session=get_session,
