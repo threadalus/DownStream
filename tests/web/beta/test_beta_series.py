@@ -1060,12 +1060,15 @@ def test_an_older_episode_list_never_replaces_a_newer_one(downstream, tmp_path, 
     until(page, lambda: live and first)
     live[0].fulfill(**sse([card()], []))  # a run of the series ends: its list is read again
     missing(page)
-    response = first[0].fetch()
-    with page.expect_response(re.compile(r"/api/series/1/episodes$")):
-        first[0].fulfill(
-            response=response, json=[{**e, "hasFile": True} for e in response.json()]
-        )  # the first list, answered last
-    page.wait_for_timeout(200)
+    if failure := first[0].request.failure:
+        assert "abort" in failure.lower() or "cancel" in failure.lower()
+    else:
+        response = first[0].fetch()
+        with page.expect_response(re.compile(r"/api/series/1/episodes$")):
+            first[0].fulfill(
+                response=response, json=[{**e, "hasFile": True} for e in response.json()]
+            )  # the first list, answered last
+        page.wait_for_timeout(200)
     missing(page)
 
 

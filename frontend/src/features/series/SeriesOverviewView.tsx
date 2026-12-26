@@ -40,7 +40,6 @@ import { SeriesSettingsSheet } from './SeriesSettingsSheet';
 import {
   due,
   code,
-  episodesPath,
   isManaged,
   later,
   listed,
@@ -56,12 +55,13 @@ import type {
   MergedRunCard,
   SeriesConfigEntry,
   SeriesEpisode,
-  SeriesHealthEntry,
   SeriesItem,
   UpgradesAllResponse,
-  UpgradesSeriesResponse,
 } from './types';
-import { useProbeMutation } from './queries';
+import {
+  seriesQueryKeys, useProbeMutation, useSaveSeriesConfigMutation, useSeriesEpisodes,
+  useSeriesRunRefresh, useSeriesUpgradeMutation, useSeriesUpgrades,
+} from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
 import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
@@ -111,7 +111,7 @@ function AutoDownloadButton({
   onSaved,
 }: AutoDownloadButtonProps) {
   const runtime = useAppRuntime();
-  const [pending, setPending] = useState(false);
+  const { mutateAsync: save, isPending: pending } = useSaveSeriesConfigMutation(runtime);
   const [errorState, setErrorState] = useState<{ forManaged: boolean; message: string } | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -125,10 +125,9 @@ function AutoDownloadButton({
   const toggle = async () => {
     if (pending) return;
     const next = !managed;
-    setPending(true);
     setErrorState(null);
     try {
-      await runtime.saveConfig(config, 'series:' + String(tvdbId), { managed: next });
+      await save({ config, tvdbId, edits: { managed: next } });
       if (!mounted.current) return;
       say(next ? `Managing ${title}` : `Stopped managing ${title}`);
       onSaved();
@@ -141,8 +140,6 @@ function AutoDownloadButton({
             ? cause.message
             : 'DownStream could not save this change. Try again.',
       });
-    } finally {
-      if (mounted.current) setPending(false);
     }
   };
 
@@ -182,28 +179,22 @@ export function SeriesOverviewView({
   const trackerConfig = u ?? EMPTY_CONFIG;
 
   const now = useReleaseClock();
-  const [episodes, setEpisodes] = useState<SeriesEpisode[] | null>(null);
-  const [episodesError, setEpisodesError] = useState('');
+  const { episodes, error: episodesError, reload: fetchEpisodes, reviewAgain } = useSeriesEpisodes(runtime, series, u);
   const [sentIds, setSentIds] = useState<Set<number>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const routeKey = `/series/${String(series.tvdbId)}`;
   const [returnAnchor] = useState(() => peekReturnAnchor(routeKey));
   const [selectedSeason, setSelectedSeason] = useState<number | null>(returnAnchor?.season ?? null);
-  const [healthOverride, setHealthOverride] = useState<{
-    set: boolean;
-    value: SeriesHealthEntry | undefined;
-  }>({ set: false, value: undefined });
-  const health = healthOverride.set
-    ? healthOverride.value
-    : state.health[String(series.tvdbId)];
+  const health = state.health[String(series.tvdbId)];
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [batchModal, setBatchModal] = useState<BatchModalMode>('closed');
   const [quickPicker, setQuickPicker] = useState<QuickPickerState | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [inlineError, setInlineError] = useState('');
-  const [upgradesAll, setUpgradesAll] = useState<UpgradesAllResponse | null>(null);
-  const [upgradesSeries, setUpgradesSeries] = useState<UpgradesSeriesResponse | null>(null);
+  const { data: upgradesSeries, reload: loadUpgrades } = useSeriesUpgrades(runtime, series.tvdbId, managed);
+  const upgradesAll = upgradesSeries?.all;
+  const { mutateAsync: upgradeAction } = useSeriesUpgradeMutation(runtime, series.tvdbId);
   const [oursCheckingUpgrades, setOursCheckingUpgrades] = useState(false);
   const [saveEpoch, setSaveEpoch] = useState(0);
   const [recheckEpoch, setRecheckEpoch] = useState(0);
@@ -217,12 +208,7 @@ export function SeriesOverviewView({
   const pickerTriggerRef = useRef<HTMLElement | null>(null);
   const didAutoCheckRef = useRef(0);
   const movedOnRef = useMovedOn();
-  const episodesSeqRef = useRef(0);
   const probeSeqRef = useRef(0);
-  const upgradesSeqRef = useRef(0);
-  const upgradesTimerRef = useRef(0);
-  const prevCardIdsRef = useRef<MergedRunCard[]>([]);
-  const oursRef = useRef(false);
   const prevScanRef = useRef<UpgradesAllResponse['scan'] | undefined>(undefined);
 
   useEffect(() => {
@@ -233,7 +219,6 @@ export function SeriesOverviewView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      window.clearTimeout(upgradesTimerRef.current);
     };
   }, []);
 
@@ -244,6 +229,7 @@ export function SeriesOverviewView({
     liveAvailability: !managed,
     saveEpoch,
     deferRefresh: waitingForSavedConfig,
+    upgrades: upgradesSeries?.items,
     episodes,
   });
   const probeListingText = qt.probe ? listed(qt.probe.titles) : '';
@@ -287,71 +273,7 @@ export function SeriesOverviewView({
     });
   }
 
-  const epUrl = episodesPath(series, u);
-  const fetchEpisodes = useCallback((refresh = false) => {
-    const mine = ++episodesSeqRef.current;
-    const url = refresh ? epUrl + (epUrl.includes('?') ? '&' : '?') + 'refresh=1' : epUrl;
-    void runtime.http.request<SeriesEpisode[]>(url).then(
-      (answer) => {
-        if (!mountedRef.current || mine !== episodesSeqRef.current) {
-          return;
-        }
-        setEpisodesError('');
-        setEpisodes(answer);
-        setSelectedIds((prev) => {
-          if (!prev.size) {
-            return prev;
-          }
-          const valid = new Set(answer.map((e) => e.id));
-          let changed = false;
-          const next = new Set<number>();
-          for (const id of prev) {
-            if (valid.has(id)) {
-              next.add(id);
-            } else {
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      },
-      (caught: unknown) => {
-        if (!mountedRef.current || mine !== episodesSeqRef.current) {
-          return;
-        }
-        setEpisodes(null);
-        setEpisodesError(caught instanceof Error ? caught.message : String(caught));
-      },
-    );
-  }, [runtime, epUrl]);
-
-  const loadHealth = useCallback(() => {
-    void runtime.http
-      .request<Record<string, SeriesHealthEntry | undefined>>('/api/ui/health')
-      .then(
-        (allHealth) => {
-          if (!mountedRef.current) {
-            return;
-          }
-          setHealthOverride({ set: true, value: allHealth[String(series.tvdbId)] });
-          runtime.queryClient.setQueryData<StatePayload | undefined>(queryKeys.state, (prev) =>
-            prev ? { ...prev, health: allHealth } : prev,
-          );
-        },
-        () => {},
-      );
-  }, [runtime, series.tvdbId]);
-
-  const clearUpgrades = useCallback(() => {
-    upgradesSeqRef.current += 1;
-    window.clearTimeout(upgradesTimerRef.current);
-    oursRef.current = false;
-    prevScanRef.current = undefined;
-    setOursCheckingUpgrades(false);
-    setUpgradesSeries(null);
-    setUpgradesAll(null);
-    qtRef.current.setUpgrades([]);
-  }, []);
+  useSeriesRunRefresh(runtime, seriesCards, fetchEpisodes, loadUpgrades);
 
   const handleSavedForRecheck = useCallback(() => {
     setRecheckEpoch((n) => n + 1);
@@ -361,95 +283,29 @@ export function SeriesOverviewView({
     probeSeqRef.current += 1;
     setBusyAction((cur) => (cur === 'check' ? null : cur));
     setInlineError('');
-    setHealthOverride({ set: false, value: undefined });
-    clearUpgrades();
+    prevScanRef.current = undefined;
+    setOursCheckingUpgrades(false);
+    void runtime.queryClient.resetQueries({ queryKey: seriesQueryKeys.upgrades(series.tvdbId) });
+    void runtime.invalidateQueries({ queryKey: queryKeys.missing });
     qtRef.current.resetForSave();
     const cachedConfig = runtime.queryClient.getQueryData<StatePayload>(queryKeys.state)?.config;
     setStaleConfigAtSave(cachedConfig && cachedConfig !== state.config ? state.config : null);
     setSaveEpoch((n) => n + 1);
-  }, [clearUpgrades, runtime, state.config]);
-
-  const loadUpgrades = useCallback(() => {
-    if (!managed) {
-      upgradesSeqRef.current += 1;
-      window.clearTimeout(upgradesTimerRef.current);
-      oursRef.current = false;
-      prevScanRef.current = undefined;
-      return Promise.resolve();
-    }
-    const run = (): Promise<void> => {
-      const mine = ++upgradesSeqRef.current;
-      window.clearTimeout(upgradesTimerRef.current);
-      const oneUrl = `/api/upgrades?tvdb=${String(series.tvdbId)}`;
-
-      return runtime.http
-        .request<UpgradesAllResponse>('/api/upgrades')
-        .then((whole) =>
-          runtime.http.request<UpgradesSeriesResponse>(oneUrl).then((answer) => {
-            if (!mountedRef.current || mine !== upgradesSeqRef.current) {
-              return;
-            }
-            const ended = oursRef.current && !whole.scan.running;
-            const wasStopping = prevScanRef.current?.stopping;
-            prevScanRef.current = whole.scan;
-            setUpgradesSeries(answer);
-            setUpgradesAll(whole);
-            qtRef.current.setUpgrades(answer.items);
-            if (ended) {
-              oursRef.current = false;
-              setOursCheckingUpgrades(false);
-              say(
-                wasStopping
-                  ? 'Check stopped'
-                  : answer.items.length
-                    ? `${plural(answer.items.length, 'upgrade', 'upgrades')} found`
-                    : whole.errors
-                      ? 'Check incomplete'
-                      : 'No upgrades found',
-                rootRef.current,
-              );
-            }
-            if (whole.scan.running) {
-              upgradesTimerRef.current = window.setTimeout(() => {
-                void run();
-              }, 1500);
-            }
-          }),
-        )
-        .catch(() => {
-          if (mountedRef.current && mine === upgradesSeqRef.current && prevScanRef.current?.running) {
-            upgradesTimerRef.current = window.setTimeout(() => {
-              void run();
-            }, 1500);
-          }
-        });
-    };
-    return run();
-  }, [managed, runtime, series.tvdbId]);
+  }, [runtime, series.tvdbId, state.config]);
 
   useEffect(() => {
-    if (saveEpoch >= 0) {
-      fetchEpisodes();
-    }
-  }, [fetchEpisodes, saveEpoch]);
+    if (saveEpoch > 0 && !waitingForSavedConfig) fetchEpisodes();
+  }, [fetchEpisodes, saveEpoch, waitingForSavedConfig]);
 
   useEffect(() => {
-    if (saveEpoch >= 0) {
-      void loadUpgrades();
-    }
-  }, [loadUpgrades, saveEpoch]);
-
-  useEffect(() => {
-    const prev = prevCardIdsRef.current;
-    prevCardIdsRef.current = seriesCards;
-    const idsNow = new Set(seriesCards.map((c) => c.id));
-    const ended = prev.some((o) => !o.waiting && !idsNow.has(o.id));
-    if (ended) {
-      fetchEpisodes();
-      loadHealth();
-      void loadUpgrades();
-    }
-  }, [seriesCards, fetchEpisodes, loadHealth, loadUpgrades]);
+    const wasStopping = prevScanRef.current?.stopping;
+    prevScanRef.current = upgradesAll?.scan;
+    if (!oursCheckingUpgrades || !upgradesSeries || !upgradesAll || upgradesAll.scan.running) return;
+    const count = upgradesSeries.items.length;
+    say(wasStopping ? 'Check stopped' : count ? `${plural(count, 'upgrade', 'upgrades')} found`
+      : upgradesAll.errors ? 'Check incomplete' : 'No upgrades found', rootRef.current);
+    setOursCheckingUpgrades(false);
+  }, [oursCheckingUpgrades, upgradesAll, upgradesSeries]);
 
   const probeMutation = useProbeMutation(runtime.http);
   const mutateProbe = probeMutation.mutateAsync;
@@ -644,6 +500,10 @@ export function SeriesOverviewView({
     () => new Map<number, SeriesEpisode>((episodes ?? []).map((e) => [e.id, e])),
     [episodes],
   );
+
+  if (episodes && selectedIds.size && [...selectedIds].some((id) => !epMap.has(id))) {
+    setSelectedIds(new Set([...selectedIds].filter((id) => epMap.has(id))));
+  }
 
   // Prune any selected IDs that are no longer selectable.
   const activeSelected = useMemo(() => {
@@ -950,19 +810,13 @@ export function SeriesOverviewView({
     }
     setBusyAction(busyKey);
     setInlineError('');
-    const body = kind === 'stop' ? {} : { series: [series.tvdbId] };
-    void runtime.http
-      .request(`/api/upgrades/${kind}`, { method: 'POST', body })
+    void upgradeAction(kind)
       .then(
         () => {
-          if (!mountedRef.current) {
-            return;
-          }
-          if (kind === 'check') {
-            oursRef.current = true;
-            setOursCheckingUpgrades(true);
-          }
-          return loadUpgrades();
+          if (!mountedRef.current) return;
+          return loadUpgrades().then((loaded) => {
+            if (loaded && mountedRef.current && kind === 'check') setOursCheckingUpgrades(true);
+          });
         },
         (caught: unknown) => {
           if (!mountedRef.current) {
@@ -1267,7 +1121,7 @@ export function SeriesOverviewView({
             {inlineError}
             <button type="button" className="btn sm" onClick={() => {
               setInlineError('');
-              fetchEpisodes(true);
+              reviewAgain();
               void loadUpgrades();
             }}>Review again</button>
           </p>
@@ -1287,7 +1141,6 @@ export function SeriesOverviewView({
                   if (returnAnchor && peekReturnAnchor(routeKey) === returnAnchor) {
                     movedOnRef.current = false;
                   }
-                  setEpisodesError('');
                   fetchEpisodes();
                 }}
               >
