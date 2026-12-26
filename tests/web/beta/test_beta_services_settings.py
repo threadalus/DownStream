@@ -557,6 +557,52 @@ def settings_rail(page: Page):
     return page.get_by_role("navigation", name="Settings sections")
 
 
+def test_scheduler_saves_local_upgrade_time_and_links_to_other_schedules(downstream, tmp_path, screen):
+    config = configured(tmp_path)
+    config["settings"].update(
+        timezone="Australia/Melbourne", sync_every_hours=4, tv_recheck_days=2, backup_every_days=3
+    )
+    server = visit(downstream, tmp_path, screen, "settings", config)
+    link = settings_rail(screen).get_by_role("link", name=re.compile("^Scheduler"))
+    link.click()
+    main = screen.get_by_role("main")
+    days = main.get_by_role("spinbutton", name=re.compile("Check Every"))
+    start = main.get_by_label("Start Time", exact=False)
+    expect(days).to_have_value("7")
+    expect(start).to_have_value("")
+    expect(main).to_contain_text("Australia/Melbourne")
+    expect(main).to_contain_text("Due now")
+    expect(main.get_by_role("link", name=re.compile("Availability"))).to_contain_text("TV Shows every 2")
+    expect(main.get_by_role("link", name=re.compile("Backups"))).to_contain_text("Every 3 Days")
+    days.fill("4")
+    overnight = "02:15" if datetime.now(MELBOURNE).hour != 2 else "01:15"
+    start.fill(overnight)
+    main.get_by_role("link", name=re.compile("Sync.*4 Hours")).click()
+    expect(link).to_contain_text("Unsaved")
+    link.click()
+    expect(start).to_have_value(overnight)
+    save = main.get_by_role("button", name="Save")
+    save.click()
+    wait_until(lambda: server.config()["settings"].get("upgrade_check_time") == overnight)
+    expect(main).to_contain_text(overnight)
+    saved = server.config()["settings"]
+    assert saved["upgrade_check_days"] == 4 and saved["upgrade_check_time"] == overnight
+    server.web.upgrade_scan.update(running=True)
+    screen.reload()
+    expect(days).to_have_value("4")
+    expect(start).to_have_value(overnight)
+    upgrades = main.get_by_role("link", name=re.compile("Upgrades"))
+    expect(upgrades).to_contain_text("Running")
+    expect(upgrades).to_have_attribute("href", re.compile("#/downloads/upgrades$"))
+    assert_accessible(screen)
+    start.fill("")
+    days.fill("0")
+    save.click()
+    wait_until(lambda: server.config()["settings"].get("upgrade_check_days") == 0)
+    expect(on_screen(main, "Off", exact=True)).to_be_visible()
+    assert server.config()["settings"]["upgrade_check_time"] == ""
+
+
 def elsewhere_in_settings(page: Page):
     """Settings left for another of its places, then Connections open again: no leave prompt within Settings."""
     settings_rail(page).get_by_role("link", name=re.compile(r"^Automation\b")).click()
@@ -3484,6 +3530,7 @@ def test_settings_rail_opens_every_real_page_and_returns_to_library(downstream, 
         ],
         "Downloads": [
             ("Automation", "settings/automation"),
+            ("Scheduler", "settings/scheduler"),
             ("Download Profiles", "settings/profiles"),
             ("Downloader", "settings/downloader"),
             ("Statistics", "downloads/stats"),
@@ -3495,7 +3542,7 @@ def test_settings_rail_opens_every_real_page_and_returns_to_library(downstream, 
             ("Maintenance", "settings/maintenance"),
         ],
     }
-    expect(rail.get_by_role("link")).to_have_count(15)
+    expect(rail.get_by_role("link")).to_have_count(sum(map(len, groups.values())))
     for i, (group, items) in enumerate(groups.items()):
         section = rail.get_by_role("group").nth(i)
         expect(section).to_have_accessible_name(group)

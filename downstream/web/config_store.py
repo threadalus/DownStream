@@ -93,6 +93,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "upgrade_recheck_days": 30,
     "upgrade_max_age_years": 0,
     "upgrade_check_days": 7,
+    "upgrade_check_time": "",
     "upgrade_recheck_spread": 25,
     "upgrade_check_new": False,
     "upgrade_other_groups": False,
