@@ -898,8 +898,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
   it('reloads episodes, upgrades and health only when a run of this series ends', async () => {
     const state = makeState({ health: { '900001': { failing: 3 } } });
     const runtime = makeRuntime(state);
+    runtime.queryClient.setQueryData(queryKeys.missing, []);
+    let waiting = true;
     const request = vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
       if (url === '/api/state') return Promise.resolve(state);
+      if (url === '/api/runs?live=1' && waiting) return Promise.resolve([{ id: 'queued', tvdbId: 900001, waiting: true }]);
       if (url === '/api/ui/health') return Promise.resolve({});
       if (url.includes('/upgrades')) return Promise.resolve({ scan: { running: false }, items: [] });
       if (url.includes('/availability')) return Promise.resolve({ services: [] });
@@ -907,6 +910,17 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       return Promise.resolve(null);
     });
     await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+    expect(runtime.queryClient.getQueryData(queryKeys.runs.live)).toEqual([{ id: 'queued', tvdbId: 900001, waiting: true }]);
+    request.mockClear();
+    waiting = false;
+    // The live coordinator retains a departed waiting card for one extra poll.
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => { await runtime.queryClient.refetchQueries({ queryKey: queryKeys.runs.live, exact: true }); });
+      await flushQuery();
+    }
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/runs?live=1', '/api/runs?live=1']);
+    expect(runtime.queryClient.getQueryState(queryKeys.missing)?.isInvalidated).toBe(false);
     const frame = async (runs: { id: string; tvdbId: number }[]) => {
       act(() => { runtime.queryClient.setQueryData(queryKeys.runs.live, runs); });
       await flushQuery();
@@ -923,8 +937,51 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
       '/api/series/12/episodes', '/api/ui/health', '/api/upgrades', '/api/upgrades?tvdb=900001',
     ]);
     expect(appEl.textContent).not.toContain('Last 3 Downloads Failed');
+    expect(runtime.queryClient.getQueryState(queryKeys.missing)?.isInvalidated).toBe(true);
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.health)).toEqual({});
     expect(runtime.queryClient.getQueryData(seriesQueryKeys.upgrades(900001))).toMatchObject({ items: [] });
+  });
+
+  it('keeps the running scan visible when returning from an episode while the next scan read is pending', async () => {
+    const state = makeState();
+    const runtime = makeRuntime(state);
+    const calls: string[] = [];
+    let finishScan!: () => void;
+    const pending = new Promise<void>((resolve) => { finishScan = resolve; });
+    let firstScan = true;
+    vi.spyOn(runtime.http, 'request').mockImplementation((url) => {
+      if (url === '/api/state') return Promise.resolve(state);
+      if (url.includes('/availability')) return Promise.resolve({ services: [] });
+      if (url.includes('/runs')) return Promise.resolve([]);
+      if (url.includes('/episodes')) return Promise.resolve([{ id: 201, seasonNumber: 2, episodeNumber: 1, title: 'Pilot' }]);
+      if (!url.startsWith('/api/upgrades')) return Promise.resolve(null);
+      calls.push(url);
+      if (url !== '/api/upgrades') return Promise.resolve({ items: [] });
+      if (!firstScan) return pending.then(() => ({ scan: { running: false } }));
+      firstScan = false;
+      return Promise.resolve({ scan: { running: true, series: 'Severance' } });
+    });
+    let showEpisode!: (detail: boolean) => void;
+    function Switcher() {
+      const [detail, setDetail] = useState(false);
+      useEffect(() => { showEpisode = setDetail; }, []);
+      return detail ? <EpisodeDetailView tvdb="900001" episodeId="201" /> : <SeriesDetailScreen tvdb="900001" />;
+    }
+    await mountInRouter(runtime, '/series/900001', () => <Switcher />);
+    await flushQuery();
+    expect(appEl.querySelector('[data-upstop]')).not.toBeNull();
+    expect(calls.splice(0)).toEqual(['/api/upgrades', '/api/upgrades?tvdb=900001']);
+    act(() => { showEpisode(true); });
+    await flushQuery();
+    expect(calls.splice(0)).toEqual(['/api/upgrades?tvdb=900001']);
+    act(() => { showEpisode(false); });
+    await flushQuery();
+    expect(calls.splice(0)).toEqual(['/api/upgrades']);
+    expect(appEl.querySelector('[data-upstop]')).not.toBeNull();
+    finishScan();
+    await flushQuery();
+    expect(calls).toEqual(['/api/upgrades?tvdb=900001']);
+    expect(appEl.querySelector('[data-upstop]')).toBeNull();
   });
 
   it('polls both upgrade reads every 1500 ms until the stopped scan finishes', async () => {
@@ -953,12 +1010,21 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     expect(calls).toEqual(pair);
     const dialog = appEl.querySelector<HTMLDialogElement>('dialog.series-actions');
     if (dialog && typeof dialog.close !== 'function') dialog.close = vi.fn();
+    const detailKey = seriesQueryKeys.upgrades(900001, false);
+    let finishDetail!: () => void;
+    const detail = runtime.queryClient.prefetchQuery({
+      queryKey: detailKey,
+      queryFn: () => new Promise((resolve) => { finishDetail = () => { resolve({ items: [] }); }; }),
+    });
     vi.useFakeTimers();
     try {
       const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
       act(() => { appEl.querySelector<HTMLButtonElement>('[data-upcheck]')?.click(); });
       await advance(1499);
       expect(calls.splice(0)).toEqual([...pair, '/api/upgrades/check', ...pair]);
+      expect(runtime.queryClient.getQueryState(detailKey)).toMatchObject({ isInvalidated: true, fetchStatus: 'fetching' });
+      finishDetail();
+      await detail;
       await advance(1);
       expect(calls.splice(0)).toEqual(pair);
       act(() => { appEl.querySelector<HTMLButtonElement>('[data-upstop]')?.click(); });
@@ -1087,6 +1153,8 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
 
     const episodeKey = seriesQueryKeys.episodes(12, { tvdbId: mapped ? 900001 : null });
     expect(runtime.queryClient.getQueryData(episodeKey)).toEqual(episodes);
+    expect(request.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/upgrades')))
+      .toEqual(['/api/upgrades?tvdb=900001']);
     expect(request.mock.calls.map(([url]) => url)).not.toContain('/api/series/900001/availability?episode=201');
     act(() => {
       appEl.querySelector<HTMLButtonElement>('[data-check]')?.click();

@@ -72,7 +72,9 @@ export const seriesQueryKeys = {
   episodes: (seriesId: number, p: SeriesEpisodesParams = {}) =>
     ['series', 'episodes', seriesId, p.tvdbId ?? null, Boolean(p.refresh)] as const,
   upgradesAll: ['series', 'upgrades', 'all'] as const,
-  upgrades: (tvdbId: number) => ['series', tvdbId, 'upgrades'] as const,
+  upgrades: (tvdbId: number, watchScan = true) => watchScan
+    ? (['series', tvdbId, 'upgrades'] as const)
+    : (['series', tvdbId, 'upgrades', 'detail'] as const),
   health: ['series', 'health'] as const,
   release: (tvdbId: number, zone?: string | null) => ['series', tvdbId, 'release', zone ?? null] as const,
   profiles: (service: string) => ['series', 'profiles', service] as const,
@@ -129,7 +131,7 @@ export function useSeriesUpgrades(runtime: AppRuntime, tvdbId: number, managed: 
     queryFn: ({ signal }) => http.request<UpgradesAllResponse>('/api/upgrades', { signal }),
   });
   const query = useQuery<UpgradesSeriesResponse & { all: UpgradesAllResponse | undefined }>({
-    queryKey: seriesQueryKeys.upgrades(tvdbId),
+    queryKey: seriesQueryKeys.upgrades(tvdbId, watchScan),
     enabled: managed,
     refetchOnWindowFocus: false, refetchOnReconnect: false,
     refetchInterval: ({ state }) => watchScan && state.data?.all?.scan.running ? 1500 : false,
@@ -145,8 +147,8 @@ export function useSeriesUpgrades(runtime: AppRuntime, tvdbId: number, managed: 
   const { refetch } = query;
   const reload = useCallback(async () => {
     if (!managed) return false;
-    void queryClient.cancelQueries({ queryKey: seriesQueryKeys.upgrades(tvdbId) });
-    if (watchScan) void queryClient.cancelQueries({ queryKey: seriesQueryKeys.upgradesAll });
+    void queryClient.cancelQueries({ queryKey: seriesQueryKeys.upgrades(tvdbId, watchScan), exact: true });
+    if (watchScan) void queryClient.cancelQueries({ queryKey: seriesQueryKeys.upgradesAll, exact: true });
     return (await refetch()).isSuccess;
   }, [managed, queryClient, refetch, tvdbId, watchScan]);
   return { data: managed ? query.data : undefined, read: !managed || query.isFetched, reload };
