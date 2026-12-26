@@ -300,12 +300,6 @@ def set_speed_limit(bytes_per_sec: float | None, *, live: bool = False) -> None:
             _rebalance_rate_shares()
 
 
-def child_rate_share(children: int) -> float:
-    """The share of the speed limit each of ``children`` active consumers takes, ``0.0`` for no cap."""
-    rate = _job_speed_limit(speed_limiter)
-    return rate / children if rate and children else 0.0
-
-
 def follow_rate_share(share: Any, stop: threading.Event) -> None:
     """Hold this child's limiter at the rate sent over pipe ``share``, updating atomically until ``stop`` or EOF.
 
@@ -2588,23 +2582,7 @@ def requests(
                     stream.unblock()
             pool.shutdown(wait=not DOWNLOAD_CANCELLED.is_set(), cancel_futures=True)
 
-        while True:
-            try:
-                event = event_queue.get_nowait()
-            except Empty:
-                break
-            bytes_received = event.get("bytes_received")
-            if bytes_received:
-                pending_bytes += bytes_received
-                continue
-            advance = event.get("advance")
-            if advance:
-                pending_advance += advance
-                continue
-            written = event.get("written")
-            if written:
-                total_bytes += written
-            yield event
+        yield from drained()
 
         if pending_bytes > 0:
             yield dict(bytes_received=pending_bytes)

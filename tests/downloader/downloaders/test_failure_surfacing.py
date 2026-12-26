@@ -261,3 +261,33 @@ def test_failed_segment_fails_the_batch(tmp_path, server):
             )
         )
     assert sorted(p.name for p in tmp_path.iterdir() if p.suffix == ".mp4") == []
+
+
+@pytest.mark.parametrize("adaptive", [True, False])
+def test_last_batch_reports_queued_files_bytes_and_advances_once(tmp_path, monkeypatch, adaptive):
+    from concurrent.futures import wait
+    from importlib import import_module
+
+    downloader = import_module("downstream.downloader.core.downloaders.requests")
+    release = threading.Event()
+
+    def finish_batch(futures, **kwargs):
+        release.set()
+        return wait(futures, timeout=5)
+
+    def download_segment(save_path, **kwargs):
+        assert release.wait(5)
+        save_path.write_bytes(b"abc")
+        yield {"bytes_received": 3}
+        yield {"file_downloaded": save_path, "written": 3}
+        yield {"advance": 1}
+
+    monkeypatch.setattr(downloader, "wait", finish_batch)
+    monkeypatch.setattr(downloader, "download", download_segment)
+    urls = ["https://example.invalid/a", "https://example.invalid/b"]
+    events = list(requests_downloader(urls, tmp_path, "seg_{i}.bin", max_workers=2, adaptive=adaptive))
+
+    assert sorted(e["file_downloaded"].name for e in events if "file_downloaded" in e) == ["seg_0.bin", "seg_1.bin"]
+    assert sum(e.get("written", 0) for e in events) == 6
+    assert sum(e.get("bytes_received", 0) for e in events) == 6
+    assert sum(e.get("advance", 0) for e in events) == 2
