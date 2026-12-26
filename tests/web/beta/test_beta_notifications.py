@@ -69,6 +69,40 @@ def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_pa
     expect(bell).to_contain_text("No notifications")
 
 
+def test_bell_announcements_continue_after_closing(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    bell.get_by_role("button", name="Mark all read").click()
+    expect(bell.get_by_role("status")).to_have_text("All marked read")
+    page.keyboard.press("Escape")
+    expect(bell_button(page)).to_be_focused()
+    bell_button(page).click()
+    bell.get_by_role("button", name="Clear completed").click()
+    expect(bell.get_by_role("status")).to_have_text("Completed updates cleared")
+    bell.get_by_role("button", name="Close").click()
+    expect(page.locator("#live")).to_be_attached()
+
+
+def test_reopening_the_bell_chooses_updates_when_no_requests_wait(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    expect(bell).to_contain_text("Harbor Lights")
+    bell.get_by_role("button", name=re.compile("^Requests")).click()
+    expect(bell).to_contain_text("No requests")
+    page.keyboard.press("Escape")
+    bell_button(page).click()
+    expect(bell).to_contain_text("Harbor Lights")
+    expect(bell.get_by_role("button", name=re.compile("^Updates"))).to_have_attribute("aria-pressed", "true")
+
+
 def test_the_inbox_shows_what_waits_first_and_marks_read_and_clears(downstream, tmp_path, screen):
     server = downstream(configured(tmp_path))
     sync = server.web.sonarr_sync

@@ -1245,6 +1245,27 @@ def test_a_save_that_ends_after_leaving_does_not_bring_its_screen_back(downstrea
     assert page.evaluate("location.hash") == "#/series"
 
 
+def test_a_refused_series_batch_keeps_the_selection_for_retry(downstream, tmp_path, screen):
+    server = signed_in(downstream, tmp_path, screen)
+    replace(screen, "ui/download", 409, "DownStream couldn’t queue this download. Try again.")
+    screen.goto(f"{server.url}/#/series")
+    screen.get_by_role("button", name="Select", exact=True).click()
+    screen.get_by_role("button", name="Select Harbor Lights").click()
+    screen.get_by_role("button", name="Review downloads").click()
+    review = screen.get_by_role("dialog", name="Review downloads")
+    queue = review.get_by_role("button", name="Queue 1 title")
+    queue.click()
+    expect(review.get_by_role("alert")).to_have_text("DownStream couldn’t queue this download. Try again.")
+    expect(review).to_contain_text("Harbor Lights")
+    expect(queue).to_be_enabled()
+    screen.unroute(re.compile(r"/api/ui/download$"))
+    with screen.expect_response("**/api/ui/download") as queued:
+        queue.click()
+    assert queued.value.ok
+    expect(review).to_be_hidden()
+    expect(screen.get_by_role("button", name="Review downloads")).to_have_count(0)
+
+
 def test_a_paused_download_shows_paused_on_every_screen(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     batch = page.request.post(

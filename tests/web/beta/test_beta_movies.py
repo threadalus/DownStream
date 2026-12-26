@@ -1263,6 +1263,21 @@ def test_failed_monitor_change_keeps_the_eye_and_a_conflict_refreshes_radarr(dow
     assert not server.sonarr.radarr[0]["monitored"]
 
 
+def test_escape_leaves_a_failed_search_with_its_movie(downstream, tmp_path, page):
+    shelf(downstream, tmp_path, page)
+    open_movies(page)
+    page.route("**/700001/search", lambda route: route.fulfill(status=502, body="Search failed", content_type="text/plain"))
+    page.get_by_role("button", name="Choose download options for The Long Harbor").click()
+    picker = page.get_by_role("dialog", name="The Long Harbor")
+    picker.get_by_role("button", name="Check availability").click()
+    expect(picker.get_by_role("alert")).to_have_text("Search failed")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Choose download options for Quiet Coast").click()
+    other = page.get_by_role("dialog", name="Quiet Coast")
+    expect(other).to_be_visible()
+    expect(other.get_by_role("alert")).to_have_count(0)
+
+
 def test_movie_quick_picker_replaces_the_file_shown_on_the_shelf(downstream, tmp_path, screen):
     server = downstream(with_radarr(tmp_path))
     server.sonarr.radarr = [{**FILM, "hasFile": True, "movieFile": {"id": 57}}]
@@ -1423,6 +1438,10 @@ def test_a_batch_leaves_out_a_movie_whose_file_changed_since_its_search(downstre
         review.get_by_role("button", name="Queue 1 title").click()
     assert refused.value.status == 409 and refused.value.request.post_data_json["movieFileId"] == 5
     expect(review.get_by_role("alert")).to_contain_text("Search again before replacing it.")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Review downloads").click()
+    expect(review).to_be_visible()
+    expect(review.get_by_role("alert")).to_have_count(0)
 
     radarr_takes(server, page, {"id": 6})
     open_review()
