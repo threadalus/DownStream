@@ -186,7 +186,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const { store: downloadsStore, promptAnswers, retryOrigins } = useDownloadsStore(runtime);
   const { counts: activity } = useCounts();
   const questions = activity?.audio_questions ?? 0;
-  const [filter, setFilter] = useState<string>('all');
+  const [filter, setFilter] = useState(downloadsStore.initialHistoryFilter);
   const [limit, setLimit] = useState<number>(PAGE_SIZE);
   const [pausedAll, setPausedAll] = useState(false);
   const [openRun, setOpenRun] = useState<string | null>(run ?? null);
@@ -507,13 +507,13 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           id: h.id,
           expectRun: opening ? h.id : undefined,
         };
-        downloadsStore.setPendingFocusRowId(h.id);
+        downloadsStore.setPendingLogToggle(h.id, filter);
         window.history.replaceState(window.history.state, '', nextHash);
         setOpenRun(opening ? h.id : null);
         e.currentTarget.focus({ preventScroll: true });
       }
     },
-    [downloadsStore, openRun],
+    [downloadsStore, filter, openRun],
   );
 
   const openJobOptions = useCallback((batch: string, service: string, retry: RetryPayload | null = null) => {

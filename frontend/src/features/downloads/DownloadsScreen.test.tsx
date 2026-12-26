@@ -75,7 +75,7 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     release();
   });
 
-  it('keeps controlled prompt answers keyed by runId:promptId across refetches and route switches', async () => {
+  it('keeps prompt drafts across refetches and route switches but never caches settled answers', async () => {
     const calls: Array<{ method: string; url: string; body: Record<string, unknown> | undefined }> = [];
     let failInput = true;
     const { container, runtime, remount } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
@@ -94,9 +94,27 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     remount(<DownloadsScreen />, '/downloads'); await flush(); expect(ans()?.value).toBe('481516');
     act(() => { FakeES.latest?.emit([{ ...ASK, prompt: { id: 'p2', service: 'ATVP', text: 'Enter PIN', run: 'run-live-1' } }]); }); await flush(); expect(ans()?.value).toBe('');
     act(() => { FakeES.latest?.emit([ASK]); }); await flush();
-    act(() => { container.querySelector<HTMLFormElement>('form[data-answer="run-live-1"]')?.requestSubmit(); }); await flush(); expect(ans()?.value).toBe('481516');
-    act(() => { container.querySelector<HTMLFormElement>('form[data-answer="run-live-1"]')?.requestSubmit(); }); await flush();
-    expect([calls.some((c) => c.method === 'POST' && c.url === '/api/runs/run-live-1/input' && c.body?.['response'] === '481516'), ans()?.value]).toEqual([true, '']);
+    const cachedMutations = () => JSON.stringify(runtime.queryClient.getMutationCache().getAll().map((m) => m.state));
+    const submit = () => { act(() => { ans()?.form?.requestSubmit(); }); };
+    submit(); await flush();
+    expect(container.textContent).toContain('Try again');
+    expect(ans()?.value).toBe('481516');
+    expect.soft(cachedMutations()).not.toContain('481516');
+
+    const release = runtime.signInLock.begin('ATVP');
+    const beforeRetry = calls.length;
+    setInput(ans(), '234567');
+    submit(); await flush();
+    const sent = calls.filter((c) => c.method === 'POST' && c.url === '/api/runs/run-live-1/input');
+    expect(sent.map((c) => c.body?.['response'])).toEqual(['481516', '234567']);
+    expect(ans()?.value).toBe('');
+    const refreshed = calls.slice(beforeRetry).map((c) => c.url);
+    expect(refreshed).not.toContain('/api/busy');
+    expect(refreshed).toContainEqual(expect.stringMatching(/^\/api\/runs\?/));
+    release();
+    expect.soft(cachedMutations()).not.toContain('234567');
+    remount(null); await flush();
+    expect(cachedMutations()).not.toMatch(/481516|234567/);
   });
 
   it('keeps retry origins outside invalidateQueries and runs mutations with SignInLock-safe invalidation', async () => {

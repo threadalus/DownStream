@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tan
 import { useSyncExternalStore } from 'react';
 import type { BusyPayload, HttpClient } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
-import { leftoversQueryOptions, queryKeys } from '../../query/index';
+import { leftoversQueryOptions, queryKeys, useSensitiveMutation } from '../../query/index';
 import { PAGE_SIZE, type DownloadRun, type LeftoverItem, type PaginatedRunsResponse } from './downloadsModel';
 import type { RetryPayload } from './JobOptionsSheet';
 
@@ -19,7 +19,7 @@ export const promptAnswerKey = (runId: string, promptId: string): string => `${r
 
 function createDownloadsLocalStore() {
   let snap: { promptAnswers: Readonly<Record<string, string>>; retryOrigins: Readonly<Record<number, RetryOriginEntry>> } = { promptAnswers: {}, retryOrigins: {} };
-  let focusRowId: string | null = null;
+  let pendingLogToggle: { rowId: string; filter: string } | null = null;
   const listeners = new Set<() => void>();
   const emit = (next: typeof snap) => { snap = next; for (const fn of [...listeners]) fn(); };
   return {
@@ -29,9 +29,14 @@ function createDownloadsLocalStore() {
     clearPromptAnswer: (k: string) => { if (k in snap.promptAnswers) emit({ ...snap, promptAnswers: Object.fromEntries(Object.entries(snap.promptAnswers).filter(([key]) => key !== k)) }); },
     markRetries: (origins: ReadonlyArray<{ id: number; origin: string }>, pending: boolean) => { const next: Record<number, RetryOriginEntry> = { ...snap.retryOrigins }; for (const { id, origin } of origins) next[id] = { origin, pending }; emit({ ...snap, retryOrigins: next }); },
     clearRetries: (ids: readonly number[]) => { const drop = new Set(ids), entries = Object.entries(snap.retryOrigins).filter(([k]) => !drop.has(Number(k))); if (entries.length !== Object.keys(snap.retryOrigins).length) emit({ ...snap, retryOrigins: Object.fromEntries(entries) }); },
-    setPendingFocusRowId: (id: string | null) => { focusRowId = id; },
-    consumePendingFocusRowId: (): string | null => { const id = focusRowId; focusRowId = null; return id; },
-    reset: () => { focusRowId = null; if (Object.keys(snap.promptAnswers).length || Object.keys(snap.retryOrigins).length) emit({ promptAnswers: {}, retryOrigins: {} }); },
+    setPendingLogToggle: (rowId: string, filter: string) => { pendingLogToggle = { rowId, filter }; },
+    initialHistoryFilter: () => pendingLogToggle?.filter ?? 'all',
+    consumePendingFocusRowId: () => {
+      const rowId = pendingLogToggle?.rowId;
+      pendingLogToggle = null;
+      return rowId;
+    },
+    reset: () => { pendingLogToggle = null; if (Object.keys(snap.promptAnswers).length || Object.keys(snap.retryOrigins).length) emit({ promptAnswers: {}, retryOrigins: {} }); },
   };
 }
 const storesByRuntime = new WeakMap<AppRuntime, ReturnType<typeof createDownloadsLocalStore>>();
@@ -103,7 +108,11 @@ export function useDownloadsMutations(runtime: AppRuntime) {
   const m = { onSuccess: () => invalidateDownloadsQueries(runtime), networkMode: 'always' } as const;
   const post = <T = unknown>(path: string, body: unknown = {}) => runtime.http.request<T>(path, { method: 'POST', body });
   const stopRun = useMutation<unknown, Error, string>({ ...m, mutationFn: (id) => post(`/api/runs/${encodeURIComponent(id)}/stop`) });
-  const sendInput = useMutation<unknown, Error, { runId: string; promptKey: string; response: string }>({ networkMode: 'always', mutationFn: ({ runId, response }) => post(`/api/runs/${encodeURIComponent(runId)}/input`, { response }), onSuccess: async (_d, { promptKey }) => { getDownloadsStore(runtime).clearPromptAnswer(promptKey); await invalidateDownloadsQueries(runtime); } });
+  const sendInput = useSensitiveMutation(async ({ runId, promptKey, response }: { runId: string; promptKey: string; response: string }) => {
+    await post(`/api/runs/${encodeURIComponent(runId)}/input`, { response });
+    getDownloadsStore(runtime).clearPromptAnswer(promptKey);
+    await invalidateDownloadsQueries(runtime);
+  });
   const clearRuns = useMutation<unknown, Error, 'all' | 'failed'>({ ...m, mutationFn: (what) => post('/api/runs/clear', { what }) });
   const deferRetry = useMutation<{ retry_at?: number }, Error, { episodeId: number; batch?: string }>({ ...m, mutationFn: ({ episodeId, batch }) => post<{ retry_at?: number }>('/api/ui/download', { episodeIds: [episodeId], retry: true, defer: true, ...(batch ? { batch } : {}) }) });
   const retryDownload = useMutation<unknown, Error, { body: RetryPayload & { service?: string; options?: Record<string, unknown>; service_options?: Record<string, unknown> }; origins: ReadonlyArray<{ id: number; origin: string }> }>({
