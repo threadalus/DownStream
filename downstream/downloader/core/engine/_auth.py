@@ -145,10 +145,11 @@ class EmbeddedAuth:
                     return None
                 return relay_pool.serialize_approval(bridge.get_pending_approval())
 
-            if bridge and (cdm_ask := bridge.get_pending_cdm_ask()) and cdm_ask.cdm_call is not None:
+            if bridge and (cdm_poll := bridge.poll_cdm()):
+                cdm_ask, prompt = cdm_poll
                 return PromptState(
                     status=AuthStatus.PENDING_INPUT,
-                    prompt=bridge.get_pending_prompt(),
+                    prompt=prompt,
                     ask_id=cdm_ask.id,
                     cdm_call=cdm_ask.cdm_call,
                     authentication=observation,
