@@ -1,3 +1,4 @@
+import { isRecord } from '../../api/schemas/primitives';
 import type { ConfigQualityLadder, ConfigServiceDefaultEntry, ConfigSettings, ConfigSnapshot, ConfigWorkerEntry, SessionPayload, UiConfigPayload } from '../../api/index';
 import type { ServiceStatusPayload } from '../../query/index';
 
@@ -108,9 +109,9 @@ export const asSettingsUiConfig = (payload: UiConfigPayload): SettingsUiConfigRe
 export function toSettingsHealth(status: ServiceStatusPayload): SettingsHealth {
   const out: SettingsHealth = {};
   for (const key of ['sonarr', 'radarr', 'downloader'] as const) {
-    const raw = status[key];
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
-    const r = raw as Record<string, unknown>, item: HealthItem = {};
+    const r = status[key];
+    if (!isRecord(r)) continue;
+    const item: HealthItem = {};
     if (typeof r['ok'] === 'boolean') item.ok = r['ok'];
     if (typeof r['version'] === 'string' || r['version'] === null) item.version = r['version'];
     if (typeof r['services'] === 'number') item.services = r['services'];

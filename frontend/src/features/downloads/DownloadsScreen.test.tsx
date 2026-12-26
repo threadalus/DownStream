@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AppRuntimeProvider, createAppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import { ConfirmProvider, resetAnnouncer } from '../../ui/index';
+import { parseRunsPage } from './queries';
 import { DownloadsScreen } from './DownloadsScreen';
 import type { DownloadRun, PaginatedRunsResponse } from './downloadsModel';
 
@@ -47,6 +48,13 @@ function mountDownloads(fetchImpl: typeof fetch, initialNode: ReactNode) {
 }
 
 describe('DownloadsScreen queries, mutations, prompt state, and retry origins', () => {
+  it('rejects malformed history rows before rendering or paging them', () => {
+    for (const invalid of [
+      [null], { items: {}, total: 1 }, { items: [BASE], total: '1' },
+      { items: [], total: 0, queued: [null] }, { items: [], total: 0, selected: { id: 1 } },
+    ]) expect(() => parseRunsPage(invalid)).toThrow();
+  });
+
   it('uses parameterized queries for runs, leftovers, job options, and downloader log, and guards /api/busy during SignInLock', async () => {
     const urls: string[] = [];
     const p1: PaginatedRunsResponse = { items: Array.from({ length: 20 }, (_, i) => ({ ...BASE, id: `r-${String(i)}`, sxxeyy: `S01E${String(i + 1).padStart(2, '0')}`, episodeId: 2000 + i })), total: 22, queued: [], counts: { all: 22, failed: 22 }, selected: null };

@@ -6,7 +6,6 @@ export {
   buildSaveConfigBody,
   createHttpClient,
   isMutationMethod,
-  saveConfig,
   type ConfigSnapshot,
   type HttpClient,
   type HttpClientOptions,

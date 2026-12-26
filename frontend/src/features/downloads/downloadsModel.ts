@@ -1,3 +1,4 @@
+import { isRecord } from '../../api/schemas/primitives';
 import { codecName } from '../../ui/codecs';
 import type { IconName } from '../../ui/index';
 import { time } from '../../ui/index';
@@ -74,6 +75,11 @@ export interface DownloadRun {
   retry_at?: number | null;
 }
 
+export function isDownloadRun(row: unknown): row is DownloadRun {
+  return isRecord(row) && typeof row['id'] === 'string'
+    && typeof row['series'] === 'string' && typeof row['service'] === 'string';
+}
+
 export interface PaginatedRunsResponse {
   items: DownloadRun[];
   total: number;
@@ -93,14 +99,6 @@ export interface LeftoverItem {
   cause?: string;
   size: number;
   since: number;
-}
-
-export interface SeriesArt {
-  tvdbId: number;
-  title?: string;
-  fanart?: string | null;
-  poster?: string | null;
-  clearlogo?: string | null;
 }
 
 export type OutcomeTone = '' | 'ok' | 'warn' | 'bad';

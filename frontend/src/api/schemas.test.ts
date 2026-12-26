@@ -356,6 +356,9 @@ describe('API boundary schemas', () => {
       expect(parseServiceStatusPayload({ downloader: { ok: false, proxy_refused: null } }).downloader?.proxy_refused).toBeNull();
       expect(parseServiceCookiesPayload({ used: ['ATVP'], files: { ATVP: [{ name: 'c.txt' }] }, folder: null, wants: ['ATVP'] }).used).toEqual(['ATVP']);
       expect(parseServiceChecksPayload({ running: false, services: { ATVP: { ok: true } }, last_run: null }).running).toBe(false);
+      const skipped = { running: false, services: { DEMO: { ok: null, failed: [], stages: {} } } };
+      expect(parseServiceChecksPayload(skipped)).toEqual(skipped);
+      expect(() => parseServiceChecksPayload({ running: false, services: { DEMO: { failed: 'no' } } })).toThrow(PayloadValidationError);
       for (const run of [
         () => parseStatePayload(null), () => parseStatePayload({ config: { versions: { settings: 1 } } }), () => parseStatePayload({ series: 'bad' }), () => parseStatePayload({ authentication: { ATVP: 'bad' } }),
         () => parseStatePayload({ service_names: { ATVP: 1 } }), () => parseStatePayload({ health: [] }), () => parseMoviesPayload({ radarr: 'yes', movies: [] }), () => parseMoviesPayload({ radarr: true, movies: [null] }),

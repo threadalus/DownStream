@@ -8,7 +8,6 @@ import {
   parseInboxPayload, parseLeftoversPayload, parseMoviesPayload, parseRunsListPayload, parseRunsLivePayload,
   parseServiceChecksPayload, parseServiceCookiesPayload, parseServiceStatusPayload, parseStatePayload,
   type BusyPayload,
-  type ConfigSnapshot,
   type CountsPayload,
   type HttpClient,
   type LiveRunCard,
@@ -21,21 +20,7 @@ export type { UiConfigPayload };
 
 export type ServiceStatusMode = 'default' | 'auth' | 'full';
 
-export type StateConfig = Omit<ConfigSnapshot, 'quality_ladders'> & {
-  settings?: Record<string, unknown>;
-  series?: Record<string, Record<string, unknown> | undefined>;
-  quality_ladders?: unknown[];
-  [key: string]: unknown;
-};
-
-export interface StatePayload {
-  config?: StateConfig;
-  series?: unknown[];
-  authentication?: Record<string, Record<string, unknown>>;
-  service_names?: Record<string, string>;
-  health?: Record<string, unknown>;
-  [key: string]: unknown;
-}
+export type StatePayload = ReturnType<typeof parseStatePayload>;
 
 export interface RunHistoryRow {
   id: string;
@@ -77,11 +62,7 @@ export interface ServiceCookiesPayload {
   [key: string]: unknown;
 }
 
-export interface ServiceChecksPayload {
-  running: boolean;
-  services: Record<string, unknown>;
-  [key: string]: unknown;
-}
+export type ServiceChecksPayload = ReturnType<typeof parseServiceChecksPayload>;
 
 export const queryKeys = {
   session: ['session'] as const,

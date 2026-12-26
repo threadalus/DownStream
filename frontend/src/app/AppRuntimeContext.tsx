@@ -89,12 +89,7 @@ export interface AppRuntime {
   fetchMovies(refresh?: boolean): Promise<MoviesPayload>;
   invalidateQueries<TQueryKey extends QueryKey = QueryKey>(filters?: InvalidateQueryFilters<TQueryKey>, options?: InvalidateOptions): Promise<void>;
   updateSignIns(authentication: Record<string, Record<string, unknown>>): void;
-  saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
-    config: ConfigSnapshot,
-    unit: string | Record<string, unknown>,
-    edits?: unknown,
-    extra?: Record<string, unknown>,
-  ): Promise<T>;
+  saveConfig: HttpClient['saveConfig'];
   configRestored(): void;
   registerResetHook(hook: () => void): () => void;
   registerConfigRestoreHook(hook: () => void): () => void;
@@ -347,15 +342,15 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     );
   }
 
-  async function saveConfig<T extends ConfigSnapshot = ConfigSnapshot>(
+  async function saveConfig(
     config: ConfigSnapshot,
     unit: string | Record<string, unknown>,
     edits?: unknown,
     extra: Record<string, unknown> = {},
-  ): Promise<T> {
+  ): Promise<ConfigSnapshot> {
     const startGen = session.getGeneration();
     const mySaveSeq = ++saveSeq;
-    const saved = await session.http.saveConfig<T>(config, unit, edits, extra);
+    const saved = await session.http.saveConfig(config, unit, edits, extra);
     if (!session.isCurrent(startGen) || mySaveSeq < appliedSaveSeq) {
       return saved;
     }
@@ -829,36 +824,6 @@ export function useSync(): UseSyncResult {
     checkSync,
     clearError,
   };
-}
-
-export function useSaveConfig() {
-  const runtime = useAppRuntime();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-
-  const saveConfig = useCallback(
-    async <T extends ConfigSnapshot = ConfigSnapshot>(
-      config: ConfigSnapshot,
-      unit: string | Record<string, unknown>,
-      edits?: unknown,
-      extra: Record<string, unknown> = {},
-    ): Promise<T> => {
-      setSaving(true);
-      setError(null);
-      try {
-        return await runtime.saveConfig<T>(config, unit, edits, extra);
-      } catch (caught: unknown) {
-        const err = caught instanceof Error ? caught : new Error(String(caught));
-        setError(err);
-        throw err;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [runtime],
-  );
-
-  return { saveConfig, saving, error };
 }
 
 export function useSignInLock(): SignInLock {

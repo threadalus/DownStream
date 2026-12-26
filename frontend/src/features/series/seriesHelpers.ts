@@ -1,3 +1,6 @@
+import { isSeriesWithId } from '../../api/index';
+import { isRecord } from '../../api/schemas/primitives';
+import type { StatePayload } from '../../query/index';
 import {
   day,
   displayServiceName,
@@ -40,17 +43,22 @@ function seriesAt(series: SeriesItem, now: number): SeriesItem {
   return { ...series, missing, nextRelease: null };
 }
 
-export function asAppState(raw: unknown, now?: number): AppStateData | undefined {
-  if (!raw || typeof raw !== 'object') {
+type SeriesState = Pick<AppStateData, 'config'> & Partial<Omit<AppStateData, 'series'>> & { series: unknown[] };
+
+function hasSeriesData(data: StatePayload): data is SeriesState & StatePayload {
+  return !!data.config && Array.isArray(data.series)
+    && (data['network_services'] == null || isRecord(data['network_services']))
+    && (data['dl_options'] == null || Array.isArray(data['dl_options']));
+}
+
+export function asAppState(data: StatePayload | undefined, now?: number): AppStateData | undefined {
+  if (!data || !hasSeriesData(data)) {
     return undefined;
   }
-  const data = raw as Partial<AppStateData>;
-  if (!data.config || !Array.isArray(data.series)) {
-    return undefined;
-  }
+  const series = data.series.filter(isSeriesWithId);
   return {
     config: data.config,
-    series: now === undefined ? data.series : data.series.map((s) => seriesAt(s, now)),
+    series: now === undefined ? series : series.map((s) => seriesAt(s, now)),
     services: data.services ?? [],
     service_names: data.service_names ?? {},
     authentication: data.authentication ?? {},

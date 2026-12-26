@@ -165,7 +165,7 @@ export function OptionsScreen() {
     const raw =
       data && data.dl_options.length > 0
         ? data.dl_options
-        : (appState as { dl_options?: unknown[] } | undefined)?.dl_options;
+        : appState?.['dl_options'];
     return explicitEmptySpecs(raw);
   }, [appState, data]);
 
@@ -179,7 +179,7 @@ export function OptionsScreen() {
   }), [serviceOptionsQuery.data, serviceProfilesQuery.data, tag]);
 
   const services = useMemo(() => {
-    const fromState = (appState as { services?: string[] } | undefined)?.services ?? [];
+    const fromState = appState?.services ?? [];
     const fromConfig = Object.keys(config?.service_defaults ?? {});
     return [...new Set([...fromState, ...(data?.services ?? []), ...fromConfig])].sort((a, b) =>
       svc(a).localeCompare(svc(b)),

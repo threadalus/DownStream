@@ -71,15 +71,15 @@ export class SettingsStore {
     // Keep sidebar Movies visibility synced with the latest saved radarr_url
     // even when an in-flight /api/state resolves after the Settings save.
     this.unsubCache = runtime.queryClient.getQueryCache().subscribe((event) => {
-      const firstKey: unknown = (event.query.queryKey as readonly unknown[])[0];
+      const key: unknown = event.query.queryKey;
       if (
         this.latestRadarrUrl === undefined ||
         event.type !== 'updated' ||
-        firstKey !== queryKeys.state[0]
+        !Array.isArray(key) || key[0] !== queryKeys.state[0]
       ) {
         return;
       }
-      const data = event.query.state.data as StatePayload | undefined;
+      const data = runtime.queryClient.getQueryData<StatePayload>(queryKeys.state);
       if (!data?.config?.settings) {
         return;
       }

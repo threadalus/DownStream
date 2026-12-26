@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { HttpError, type LiveRunCard } from '../../api/index';
+import { isRecord } from '../../api/schemas/primitives';
+import { HttpError, isSeriesSummary, type LiveRunCard } from '../../api/index';
 import { useAppRuntime, useAppState, useCounts } from '../../app/index';
 import { inboxQueryOptions, queryKeys, uiConfigQueryOptions, type InboxPayload, type UiConfigPayload } from '../../query/index';
 import {
@@ -70,14 +71,6 @@ interface AskedState {
   leaving?: boolean;
 }
 
-interface SeriesArtEntry {
-  tvdbId: number;
-  title: string;
-  fanart?: string | null;
-  poster?: string | null;
-  clearlogo?: string | null;
-}
-
 interface ProfileReviewPending {
   body: DownloadPreviewBody;
   reports: ProfileReport[];
@@ -94,29 +87,23 @@ function formatWants(items: readonly LanguageItem[]): string {
   return formatLangNames([...new Set(items.map((i) => i.want))]);
 }
 
-function asSeriesArt(raw: unknown): SeriesArtEntry[] {
-  return Array.isArray(raw) ? (raw as SeriesArtEntry[]) : [];
-}
-
 function extractQuestions(inbox: InboxPayload): AudioQuestionItem[] {
   const out: AudioQuestionItem[] = [];
   for (const item of inbox.items) {
     const action = item['action'];
     if (
-      action &&
-      typeof action === 'object' &&
-      !Array.isArray(action) &&
-      (action as Record<string, unknown>)['kind'] === 'confirm-audio' &&
-      !(action as Record<string, unknown>)['done']
+      isRecord(action) && action['kind'] === 'confirm-audio' && !action['done'] &&
+      typeof action['episode'] === 'number' && typeof action['service'] === 'string' &&
+      typeof action['label'] === 'string' && typeof action['text'] === 'string'
     ) {
-      out.push({ action: action as AudioQuestionAction });
+      out.push({ action: { kind: action['kind'], episode: action['episode'], service: action['service'], label: action['label'], text: action['text'] } });
     }
   }
   return out;
 }
 
 function hasAnyAudioSetting(config: UiConfigPayload['config']): boolean {
-  const settings = config['settings'] as Record<string, unknown> | undefined;
+  const settings = config.settings;
   if (settings && (settings['audio_accept'] || settings['audio_prefer'])) {
     return true;
   }
@@ -134,9 +121,7 @@ function removeAudioQuestionFromInbox(inbox: InboxPayload | undefined, episode: 
     ...inbox,
     items: inbox.items.filter((item) => {
       const action = item['action'];
-      return !action || typeof action !== 'object' || Array.isArray(action)
-        || (action as Record<string, unknown>)['kind'] !== 'confirm-audio'
-        || (action as Record<string, unknown>)['episode'] !== episode;
+      return !isRecord(action) || action['kind'] !== 'confirm-audio' || action['episode'] !== episode;
     }),
   };
 }
@@ -356,7 +341,7 @@ export function LanguagesScreen() {
   }, [configQuery, inboxQuery, languagesQuery, runInitialGoing]);
   const questions = useMemo(() => (inboxQuery.data ? extractQuestions(inboxQuery.data) : []), [inboxQuery.data]);
   const prefer = useMemo(() => {
-    const settings = configQuery.data?.config['settings'] as Record<string, unknown> | undefined;
+    const settings = configQuery.data?.config.settings;
     return typeof settings?.['audio_prefer'] === 'string' ? settings['audio_prefer'] : '';
   }, [configQuery.data]);
   const isSet = useMemo(() => {
@@ -377,14 +362,10 @@ export function LanguagesScreen() {
     [offered, selected],
   );
 
-  const seriesList = useMemo(() => asSeriesArt(appState?.series), [appState?.series]);
+  const seriesList = useMemo(() => appState?.series?.filter(isSeriesSummary) ?? [], [appState?.series]);
 
   const hasProfileLadder = useMemo(() => {
-    const ladders = appState?.config?.quality_ladders;
-    return (
-      Array.isArray(ladders) &&
-      ladders.some((l) => Boolean(l && typeof l === 'object' && (l as Record<string, unknown>)['profile']))
-    );
+    return appState?.config?.quality_ladders?.some((ladder) => Boolean(ladder.profile)) ?? false;
   }, [appState?.config?.quality_ladders]);
 
   const reviewDownload = useCallback(
@@ -480,9 +461,10 @@ export function LanguagesScreen() {
           }
         }
 
-        let groups: DownloadPreviewBody[] = [{ episodeIds, replace: true, episodeFileIds }];
+        const preview: DownloadPreviewBody = { episodeIds, replace: true, episodeFileIds };
+        let groups = [preview];
         if (kind !== 'preferred' && hasProfileLadder) {
-          groups = await reviewDownload(groups[0] as DownloadPreviewBody);
+          groups = await reviewDownload(preview);
           if (groups.length === 0) {
             return;
           }

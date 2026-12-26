@@ -6,7 +6,6 @@ export {
   useCounts,
   useLiveConnection,
   useLiveRuns,
-  useSaveConfig,
   useSession,
   useSetupDrafts,
   useSignInLock,

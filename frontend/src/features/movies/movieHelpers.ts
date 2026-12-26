@@ -1,3 +1,5 @@
+import { isRecord } from '../../api/schemas/primitives';
+import type { MoviesPayload } from '../../query/index';
 import {
   displayServiceTag,
   language,
@@ -106,7 +108,7 @@ export function searchCoversFile(m: MovieItem): boolean {
 
 /** The search just answered saw a file the page doesn't list yet. */
 export function searchedAnotherFile(answer: unknown, m: MovieItem): boolean {
-  const fileId = (answer as Partial<MovieSearchInfo> | null)?.movie_file_id ?? null;
+  const fileId = isRecord(answer) ? answer['movie_file_id'] ?? null : null;
   return fileId !== (m.movieFileId ?? null);
 }
 
@@ -154,13 +156,13 @@ export function spokenLine(label: string, codes: readonly string[] | undefined):
   }`;
 }
 
-export function asMoviesPayload(raw: unknown): TypedMoviesPayload | undefined {
-  if (!raw || typeof raw !== 'object') {
-    return undefined;
-  }
-  const obj = raw as Partial<TypedMoviesPayload>;
-  if (typeof obj.radarr !== 'boolean' || !Array.isArray(obj.movies)) {
-    return undefined;
-  }
-  return obj as TypedMoviesPayload;
+function isMovieItem(row: unknown): row is MovieItem & Record<string, unknown> {
+  return isRecord(row) && typeof row['tmdbId'] === 'number'
+    && typeof row['title'] === 'string' && typeof row['status'] === 'string';
+}
+
+export function asMoviesPayload(raw: MoviesPayload | undefined): TypedMoviesPayload | undefined {
+  if (!raw) return undefined;
+  const movies = raw.movies;
+  return { ...raw, movies: movies.every(isMovieItem) ? movies : movies.filter(isMovieItem) };
 }

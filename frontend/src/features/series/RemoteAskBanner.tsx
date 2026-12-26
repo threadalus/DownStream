@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
+import { isRecord } from '../../api/schemas/primitives';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { inboxQueryOptions } from '../../query/index';
 import { Glyph, Icon, SafeImage, say } from '../../ui/index';
@@ -53,9 +54,12 @@ function RemoteAskBannerActive({
     const knownServices = state?.services ?? [];
     const open: RemoteAskItem[] = [];
     for (const raw of box.items) {
-      const action = raw['action'] as RemoteAskAction | undefined;
+      const action = raw['action'];
       const id = typeof raw['id'] === 'string' ? raw['id'] : '';
-      if (id && action?.kind === 'input' && action.id?.startsWith('rl-') && !action.done) open.push({ id, action });
+      if (id && isRecord(action) && action['kind'] === 'input' && !action['done']
+        && typeof action['id'] === 'string' && action['id'].startsWith('rl-')) {
+        open.push({ id, action });
+      }
     }
     return (
       open.find((i) => i.action.service && allowed.includes(i.action.service)) ??

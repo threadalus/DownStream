@@ -49,7 +49,6 @@ export {
   type ServiceCookiesPayload,
   type ServiceStatusMode,
   type ServiceStatusPayload,
-  type StateConfig,
   type StatePayload,
   type UiConfigPayload,
 } from './keys';

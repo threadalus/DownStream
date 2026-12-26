@@ -12,7 +12,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { ApprovalItem, LiveRunCard } from '../../api/index';
+import { isSeriesSummary, type SeriesSummary, type ApprovalItem } from '../../api/index';
 import {
   useAppRuntime,
   useAppState,
@@ -49,6 +49,7 @@ import { RunLogView } from './RunLogView';
 import {
   FINISHING,
   HISTORY_FILTERS,
+  isDownloadRun,
   PAGE_SIZE,
   batchKey,
   episodeKey,
@@ -63,7 +64,6 @@ import {
   type DownloadRun,
   type LeftoverItem,
   type PaginatedRunsResponse,
-  type SeriesArt,
 } from './downloadsModel';
 import {
   mergeRunsPages, promptAnswerKey, useDownloaderLogQuery, useDownloadsBusyQuery,
@@ -105,14 +105,6 @@ function collectLoadedRuns(
     ...paginated.items,
     ...(paginated.selected ? [paginated.selected] : []),
   ];
-}
-
-function asSeriesArtList(raw: unknown): SeriesArt[] {
-  return Array.isArray(raw) ? (raw as SeriesArt[]) : [];
-}
-
-function liveCardToDownloadRun(card: LiveRunCard): DownloadRun {
-  return card as unknown as DownloadRun;
 }
 
 function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -179,7 +171,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const { syncing, error: syncErr, checkSync } = useSync();
 
   const liveRuns = useMemo<DownloadRun[]>(
-    () => (liveCards ? liveCards.map(liveCardToDownloadRun) : []),
+    () => (liveCards ? liveCards.map((card) => isDownloadRun(card) ? card : {
+      ...card,
+      series: typeof card['series'] === 'string' ? card['series'] : '',
+      service: typeof card['service'] === 'string' ? card['service'] : '',
+    }) : []),
     [liveCards],
   );
 
@@ -209,7 +205,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const { paginatedRuns, rawRuns } = useMemo(() => mergeRunsPages(runsQuery.data?.pages), [runsQuery.data?.pages]);
   const leftovers = leftoversQuery.data ?? EMPTY_LEFTOVERS;
   const approvals = useMemo(() => (busyQuery.data?.approvals ?? []).filter((a) => Boolean(a.run)), [busyQuery.data]);
-  const existingDlOpts = (appState as { dl_options?: unknown } | undefined)?.dl_options;
+  const existingDlOpts = appState?.['dl_options'];
   const needsJobOptsFetch = Boolean(jobOpts && !jobOpts.retry && jobOpts.batch), needsUiConfigFetch = Boolean(jobOpts) && !Array.isArray(existingDlOpts);
   const jobOptionsQuery = useJobOptionsQuery(runtime.http, jobOpts?.batch ?? '', needsJobOptsFetch);
   const uiConfigQuery = useQuery({ ...uiConfigQueryOptions(runtime.http), enabled: needsUiConfigFetch, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, networkMode: 'always' });
@@ -362,8 +358,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   }, [refresh]);
 
   const seriesByTvdb = useMemo(() => {
-    const map = new Map<number, SeriesArt>();
-    for (const s of asSeriesArtList(appState?.series)) {
+    const map = new Map<number, SeriesSummary>();
+    for (const s of appState?.series?.filter(isSeriesSummary) ?? []) {
       map.set(s.tvdbId, s);
     }
     return map;
@@ -520,7 +516,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const same = jobOpts?.batch === batch && Boolean(jobOpts.retry) === Boolean(retry);
     setJobOpts({ batch, service, retry });
     if (same && !retry && batch) void refetchJobOptions();
-    if (same && !Array.isArray((appState as { dl_options?: unknown } | undefined)?.dl_options)) void refetchUiConfig();
+    if (same && !Array.isArray(appState?.['dl_options'])) void refetchUiConfig();
   }, [appState, jobOpts, refetchJobOptions, refetchUiConfig]);
 
   const showReference = useCallback((refCode: string) => {
@@ -540,7 +536,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     ) : null;
   };
 
-  const getArt = (c: { tvdbId?: number | null }): SeriesArt | undefined =>
+  const getArt = (c: { tvdbId?: number | null }): SeriesSummary | undefined =>
     c.tvdbId != null ? seriesByTvdb.get(c.tvdbId) : undefined;
 
   const renderThumb = (c: { tvdbId?: number | null }) => {

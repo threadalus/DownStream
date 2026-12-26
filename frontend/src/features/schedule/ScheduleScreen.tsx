@@ -207,8 +207,9 @@ export function ScheduleScreen() {
     () =>
       radarrOffline
         ? []
-        : ((moviesQuery.data?.movies ?? []) as unknown as ScheduleMovie[]).filter((m) =>
-            Boolean(m.digitalRelease),
+        : (moviesQuery.data?.movies ?? []).filter((m): m is ScheduleMovie & Record<string, unknown> =>
+            typeof m['tmdbId'] === 'number' && typeof m['title'] === 'string' &&
+            typeof m['digitalRelease'] === 'string' && m['digitalRelease'].length > 0,
           ),
     [radarrOffline, moviesQuery.data],
   );
