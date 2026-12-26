@@ -11548,7 +11548,6 @@ def keep_service_list(
 
     started = found.get("_probe_started", 0)
     multi = sonarr_sync.is_multi_source(show)
-    profile_stamp = profile_fingerprint(show, cfg, for_listing=True)
     if multi:
         ordered = sources.ordered_sources(show, cfg)
         primary_service = show.get("service") or (ordered[0]["service"] if ordered else "")
@@ -11620,7 +11619,6 @@ def keep_service_list(
                 "service": primary_service,
                 "title": primary_title,
                 "numbering": numbering,
-                **({"profile_stamp": profile_stamp} if profile_stamp else {}),
                 "pages": {
                     k: {"url": v["url"], "count": v["count"]}
                     for k, v in (found.get("pages") or {}).items()
@@ -11812,7 +11810,7 @@ def same_listing(hit: dict | None, show: dict, config: Mapping | None = None) ->
         return False
     cfg = config if config is not None else _read_config_raw()
     stamp = hit.get("profile_stamp", "")
-    if stamp != profile_fingerprint(show, cfg, for_listing=True) and stamp != profile_fingerprint(show, cfg):
+    if stamp and stamp != profile_fingerprint(show, cfg, for_listing=True) and stamp != profile_fingerprint(show, cfg):
         return False
     if sonarr_sync.is_multi_source(show):
         return hit.get("sources_signature") == _sources_signature(show, cfg)
@@ -11877,23 +11875,31 @@ def quality_stamps(
         return None
 
     @functools.cache
-    def track_options(season: int | None) -> frozenset[str]:
-        if multi and quality.ladder_uses_hybrid(sonarr_sync.series_ladder_of(show, config, season)):
-            return sonarr_sync.TRACK_OPTIONS | {"generate_dv"}
-        return sonarr_sync.TRACK_OPTIONS
+    def shared_ladder(season: int | None) -> Mapping | None:
+        return sonarr_sync.series_ladder_of(show, config, season) if multi else None
 
     def asked(page: Mapping, season: int | None = None) -> dict:
         service = page["service"]
         worker = sonarr_sync.configured_worker_for_service(service, config)
+        shared = shared_ladder(season)
+        allowed = sonarr_sync.TRACK_OPTIONS
+        if quality.ladder_uses_hybrid(shared):
+            allowed = allowed | {"generate_dv"}
         try:
             chosen = options.resolve_dl_params(
                 dl if multi or not worker else {},  # only a single service's qualities are asked of its worker
                 service,
                 options.config_flag_layers(config, service, page),
-                allowed=track_options(season),
+                allowed=allowed,
             )
         except ValueError:  # a value typed in the file that no download takes
             chosen = {"refused": True}
+        ladder = shared or sonarr_sync.ladder_of(page, config)
+        if ladder and "profile" in ladder:
+            source = sonarr_sync.profile_source(page, config)
+            chosen.update(audio_accept=source["audio_accept"], subs_accept=source["subs_accept"])
+            if not multi:
+                chosen["selection"] = _season_ladder_stamp(ladder)
         own = options.config_service_options(config, service, page)
         chosen |= {"worker": worker, "service": {k: v for k, v in own.items() if v not in (None, False, "")}}
         return {k: v for k, v in chosen.items() if v}
@@ -11901,8 +11907,7 @@ def quality_stamps(
     ordered = sources.ordered_sources(show, config) if multi else [sources.materialize_single_source(show)]
     unique = sources.unique_service_tags(ordered)
     seasons = {int(s) for src in [show, *ordered] for s in src.get("season_pages") or {} if str(s).isdigit()}
-    if multi:
-        seasons.update(int(s) for s in show.get("season_ladders") or {} if str(s).isdigit())
+    seasons.update(int(s) for s in show.get("season_ladders") or {} if str(s).isdigit())
     pages = {
         _source_key(src, unique) if multi else "": {"": asked(src)}
         | {str(season): asked(sonarr_sync.season_page(src, season), season) for season in seasons}

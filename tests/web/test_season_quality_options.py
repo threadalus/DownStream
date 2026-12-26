@@ -779,10 +779,55 @@ def profiled_series(install, monkeypatch):
     return app
 
 
-def test_refresh_returns_only_winners_still_valid_after_a_default_change(profiled_series):
+def test_only_a_changed_season_profile_needs_a_new_winner(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "Maximum Quality"}))
+    assert app.hourly_pass(1) == []
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "1080p Balanced"}))
+    assert app.winners() == {"1": "STAN 2160"}
+    assert app.hourly_pass(2) == ["BINGE S02E01", "NF S02E01"]
+    assert app.winners() == {"1": "STAN 2160", "2": "NF 1080"}
+
+
+def test_a_single_source_rechecks_only_the_changed_season_profile(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg["series"].update({TVDB: PAGED}))
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    assert app.seasons() == {"1": "2160", "2": "1080"}
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "1080p Balanced"}))
+    assert app.seasons() == {"1": "2160"}
+    assert app.hourly_pass(1) == ["NF S02E01"]
+    assert app.hourly_pass(2) == []
+
+
+def test_a_season_pinned_to_the_previous_default_keeps_its_answer_during_refresh(profiled_series):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "Maximum Quality"}))
+    app.sync_lists()
+    app.after_answer = lambda: app.save(lambda cfg: cfg["settings"].update(quality_ladder="1080p Balanced"))
+    response = app.ask_page(refresh=True)
+    assert set(response["qualities"]) == {"2"}
+    assert app.winners() == {"2": "STAN 2160"}
+    assert response["qualities"] == app.row()["qualities"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_refresh_returns_only_winners_still_valid_after_a_default_change(profiled_series, legacy):
     app = profiled_series
     app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
     app.sync_lists()
+    if legacy:
+        config = app.web.read_config()
+        stamp = app.web.profile_fingerprint(config["series"][TVDB], config, for_listing=True)
+        seed_service_list(TVDB, {**app.row(), "profile_stamp": stamp})
     app.after_answer = lambda: app.save(lambda cfg: cfg["settings"].update(quality_ladder="1080p Balanced"))
     response = app.ask_page(refresh=True)
     assert sorted(app.asked) == ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
