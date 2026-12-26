@@ -49,7 +49,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 
 ### Frontend build and asset serving
 
-`downstream/web/web.py::require_frontend_dist` fails fast when the frontend build is missing. `downstream/web/web.py::FrontendBuildMissingError` is that failure. `downstream/web/web.py::page_html` renders the cached page shell. `downstream/web/web.py::index` serves the page at the root route. `downstream/web/web.py::static_file` serves files from the static tree named by `downstream/web/web.py::STATIC`. `downstream/web/web.py::dist_asset` serves built frontend assets. `downstream/web/web.py::page_cache` holds the cached page data those handlers share.
+`downstream/web/web.py::require_frontend_dist` fails fast when the frontend build is missing. `downstream/web/web.py::FrontendBuildMissingError` is that failure. `downstream/web/web.py::_load_dist_bundle` renders the cached page shell. `downstream/web/web.py::index` serves the page at the root route. `downstream/web/web.py::static_file` serves files from the static tree named by `downstream/web/web.py::STATIC`. `downstream/web/web.py::dist_asset` serves built frontend assets. `downstream/web/web.py::page_cache` holds the cached page data those handlers share.
 
 ### Live updates over SSE
 
@@ -61,7 +61,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 
 ### Background loops and shutdown
 
-`downstream/web/web.py::_BACKGROUND_LOOPS` names every default background loop and its handler. `downstream/web/web.py::run_automatic_syncs` drives automatic syncs. `downstream/web/web.py::watch_releases` watches for due releases. `downstream/web/web.py::watch_health` runs periodic health checks. `downstream/web/web.py::watch_updates` polls for DownStream releases. `downstream/web/web.py::watch_sonarr_events` consumes Sonarr change events. `downstream/web/web.py::watch_queue` reconciles the queue on the coordinator. `downstream/web/web.py::flush_networks_on_cleanup` flushes pending network lookups during cleanup. `downstream/web/coordinator.py::LoopSupervisor` owns loop start and stop. `downstream/web/coordinator.py::LoopSupervisor.stop` stops every registered loop. `downstream/web/coordinator.py::JobCoordinator.background_cleanup_ctx` runs coordinator cleanup when the app shuts down.
+`downstream/web/web.py::_BACKGROUND_LOOPS` names every default background loop and its handler. `downstream/web/web.py::run_automatic_syncs` drives automatic syncs. `downstream/web/web.py::watch_releases` watches for due releases. `downstream/web/web.py::watch_health` runs periodic health checks. `downstream/web/web.py::watch_updates` polls for DownStream releases. `downstream/web/web.py::watch_sonarr_events` consumes Sonarr change events. `downstream/web/web.py::watch_queue` reconciles the queue on the coordinator. `downstream/web/web.py::flush_networks_on_cleanup` flushes pending network lookups during cleanup. `downstream/web/coordinator.py::LoopSupervisor` owns loop start and stop. `downstream/web/coordinator.py::LoopSupervisor.stop` stops every registered loop. `downstream/web/coordinator.py::JobCoordinator.background_lifecycle` wires coordinator startup and cleanup when the app starts and shuts down.
 
 ## `downstream/web/sync.py` landmarks
 
@@ -103,7 +103,7 @@ Hold a lock only to read or change the state that lock guards. Do blocking I/O, 
 | `downstream/web/web.py::_LOOP_EXECUTORS_LOCK` | Per-loop executor registry (`downstream/web/web.py::_LOOP_EXECUTORS`) |
 | `downstream/web/web.py::_DEFAULT_APP_LOCK` | Default process app instance (`downstream/web/web.py::_DEFAULT_APP`) |
 | `downstream/web/sync.py::jobs_lock` | Queue membership on the coordinator |
-| `downstream/web/sync.py::capacity_lock` | Download capacity reservations |
+| `downstream/web/coordinator.py::JobCoordinator` | Download capacity reservations (`capacity_lock`) |
 | `downstream/web/sync.py::authentication_lock` | Authentication observations and setups |
 | `downstream/web/sync.py::authentication_sessions_lock` | Per-session authentication lock table (`downstream/web/sync.py::authentication_session_locks`) |
 | `downstream/web/sync.py::_sonarr_series_lock` | Settings snapshot and Sonarr series cache |

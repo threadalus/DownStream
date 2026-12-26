@@ -73,6 +73,21 @@ print("saved", flush=True)
 """
 
 
+def stage_legacy_queue(
+    source_path: Path, target: jobs.JobStore | Path, *, converted_at: datetime | None = None
+) -> tuple[jobs.DownstreamJob, ...]:
+    store = target if isinstance(target, jobs.JobStore) else jobs.JobStore(target)
+    jobs._require(store._target_path() != source_path.resolve(), "Invalid staging target")
+
+    def merge(existing: jobs.StoreDocument) -> jobs.StoreDocument:
+        return jobs._merge_legacy(
+            existing,
+            jobs.convert_legacy_queue(source_path.read_bytes(), converted_at=converted_at),
+        )
+
+    return store._update(merge, initialize=True)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> jobs.JobStore:
     return jobs.JobStore(tmp_path / "jobs.json")
@@ -262,7 +277,7 @@ def test_stage_failure_is_atomic(
 
     with pytest.raises(error):
         when = CONVERTED.replace(tzinfo=None) if failure == "naive timestamp" else None
-        jobs.convert_legacy_queue_file(source, store, converted_at=when)
+        stage_legacy_queue(source, store, converted_at=when)
     assert source.read_bytes() == original_source
     if failure != "corrupt target":
         assert store.load() == (JOB,)
@@ -375,7 +390,7 @@ def test_staging_and_other_process_serialize_via_file_lock(
 
         monkeypatch.setattr(jobs.JobStore, "_update_locked", hold_tx_while_saver_waits)
         try:
-            staged = jobs.convert_legacy_queue_file(source, store)
+            staged = stage_legacy_queue(source, store)
             stdout, stderr = saver.communicate(timeout=10)
             assert saver.returncode == 0, stderr
             assert stdout.strip() == "saved"
@@ -738,22 +753,22 @@ def test_file_staging_reconciles_the_whole_snapshot(source: Path, store: jobs.Jo
     source.write_bytes(original)
     unowned = replace(JOB, id="20261021-121219-55d6d0")
     store.save([unowned])
-    initial = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED)
+    initial = stage_legacy_queue(source, store, converted_at=CONVERTED)
     assert [job.id for job in initial] == [unowned.id, BATCH, LATER_BATCH]
     next_day = CONVERTED + timedelta(days=1)
-    assert jobs.convert_legacy_queue_file(source, store.path, converted_at=next_day) == initial
+    assert stage_legacy_queue(source, store.path, converted_at=next_day) == initial
     assert source.read_bytes() == original
     _, active, later = initial
     earlier = CREATED - timedelta(days=1)
     store.save([unowned, replace(active, created_at=earlier), later])
     assert sorted(store._load_document().staged_job_ids) == [BATCH, LATER_BATCH]
     source.write_text(json.dumps({BATCH: [retry]}))
-    _, updated = jobs.convert_legacy_queue_file(source, store, converted_at=next_day)
+    _, updated = stage_legacy_queue(source, store, converted_at=next_day)
     assert updated.id == BATCH and updated.updated_at == next_day and updated.created_at == earlier
     assert [child.id for child in updated.children] == [f"{BATCH}:sonarr:9"]
     assert store.load() == (unowned, updated)
     source.write_bytes(b"{}")
-    assert jobs.convert_legacy_queue_file(source, store) == store.load() == (unowned,)
+    assert stage_legacy_queue(source, store) == store.load() == (unowned,)
     doc = store._load_document()
     assert not doc.staged_job_ids and not doc.staged_baselines and not doc.paused_all and not doc.paused_job_ids
     assert source.read_bytes() == b"{}"
@@ -763,7 +778,7 @@ def test_file_staging_reconciles_the_whole_snapshot(source: Path, store: jobs.Jo
 def test_restaging_preserves_saved_job_and_child_progress(
     source: Path, store: jobs.JobStore, state: jobs.JobState
 ) -> None:
-    first, later = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED)
+    first, later = stage_legacy_queue(source, store, converted_at=CONVERTED)
     failed = replace(
         first.children[0],
         state="failed",
@@ -780,7 +795,7 @@ def test_restaging_preserves_saved_job_and_child_progress(
     )
     store.save([saved, later])
     assert (
-        jobs.convert_legacy_queue_file(
+        stage_legacy_queue(
             source,
             store,
             converted_at=CONVERTED + timedelta(days=2),
@@ -791,7 +806,7 @@ def test_restaging_preserves_saved_job_and_child_progress(
 
     revised_options = {"options": {"--a-lang": ["de"]}}
     source.write_text(json.dumps({**LEGACY, BATCH: {**LEGACY[BATCH], "options": revised_options}}))
-    updated, untouched = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED)
+    updated, untouched = stage_legacy_queue(source, store, converted_at=CONVERTED)
     assert updated.request.effective_options["options"] == {"options": {"--a-lang": ("de",)}}
     assert updated.children == saved.children and updated.state == state
     assert (updated.created_at, updated.updated_at) == (
@@ -816,7 +831,7 @@ def test_first_restage_of_pre_baseline_store_preserves_saved_parent_state(source
     )
     assert store.load() == (saved,)
 
-    assert jobs.convert_legacy_queue_file(source, store) == store.load() == (saved,)
+    assert stage_legacy_queue(source, store) == store.load() == (saved,)
     baselines = store._load_document().staged_baselines
     assert baselines == {BATCH: (incoming.request, "paused")}
 
@@ -838,11 +853,11 @@ def test_restaging_applies_source_pause_changes_only_to_waiting_or_paused_parent
     expected_state: jobs.JobState,
 ) -> None:
     source.write_text(json.dumps({BATCH: {**LEGACY[BATCH], "paused": paused}}))
-    (initial,) = jobs.convert_legacy_queue_file(source, store)
+    (initial,) = stage_legacy_queue(source, store)
     store.save([replace(initial, state=saved_state)])
 
     source.write_text(json.dumps({BATCH: {**LEGACY[BATCH], "paused": not paused}}))
-    (updated,) = jobs.convert_legacy_queue_file(source, store)
+    (updated,) = stage_legacy_queue(source, store)
     assert updated.state == expected_state
     assert store.load() == (updated,)
 
@@ -850,7 +865,7 @@ def test_restaging_applies_source_pause_changes_only_to_waiting_or_paused_parent
 def test_restaging_pause_preserves_live_request_and_new_episode_reopens_terminal(
     source: Path, store: jobs.JobStore
 ) -> None:
-    first, _ = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED)
+    first, _ = stage_legacy_queue(source, store, converted_at=CONVERTED)
     live_request = replace(
         first.request,
         service="crunchyroll",
@@ -868,7 +883,7 @@ def test_restaging_pause_preserves_live_request_and_new_episode_reopens_terminal
     store.save([live])
 
     source.write_text(json.dumps({BATCH: {**LEGACY[BATCH], "paused": False}}))
-    (toggled,) = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED + timedelta(hours=1))
+    (toggled,) = stage_legacy_queue(source, store, converted_at=CONVERTED + timedelta(hours=1))
     assert toggled.state == "waiting" and toggled.request == live_request and toggled.children == live.children
 
     done = replace(
@@ -878,7 +893,7 @@ def test_restaging_pause_preserves_live_request_and_new_episode_reopens_terminal
     )
     store.save([done])
     source.write_text(json.dumps({BATCH: {**LEGACY[BATCH], "paused": False, "episodes": [3, 4, 5]}}))
-    (reopened,) = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED + timedelta(hours=2))
+    (reopened,) = stage_legacy_queue(source, store, converted_at=CONVERTED + timedelta(hours=2))
     assert reopened.state == "waiting"
     assert [child.state for child in reopened.children] == [
         "completed",
@@ -891,7 +906,7 @@ def test_restaging_pause_preserves_live_request_and_new_episode_reopens_terminal
         store.save([blocked])
         source.write_text(json.dumps({BATCH: {**LEGACY[BATCH], "paused": False, "episodes": [3, 4, 5, 6]}}))
         with pytest.raises(jobs.LegacyQueueConversionError):
-            jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED + timedelta(hours=3))
+            stage_legacy_queue(source, store, converted_at=CONVERTED + timedelta(hours=3))
         assert store.load() == (blocked,)
 
 
@@ -912,11 +927,11 @@ def test_overlapping_staging_publishes_in_lock_order(
 
     monkeypatch.setattr(state_db.StateDB, "write", wait_before_lock)
     with ThreadPoolExecutor(max_workers=1) as executor:
-        first = executor.submit(jobs.convert_legacy_queue_file, source, store)
+        first = executor.submit(stage_legacy_queue, source, store)
         try:
             assert reached_lock.wait(timeout=10), "The first conversion did not reach the lock"
             source.write_bytes(latest)
-            (second,) = jobs.convert_legacy_queue_file(source, store)
+            (second,) = stage_legacy_queue(source, store)
             assert [child.request.sonarr_episode_id for child in second.children] == [102]
         finally:
             release.set()
@@ -940,7 +955,7 @@ def test_file_conversion_refuses_source_alias(tmp_path: Path) -> None:
         targets.append(alias)
     for target in targets:
         with pytest.raises(ValueError):
-            jobs.convert_legacy_queue_file(source, target)
+            stage_legacy_queue(source, target)
     assert source.read_bytes() == OLD_QUEUE
 
 
@@ -949,11 +964,11 @@ def test_staging_cannot_claim_an_unstaged_job(source: Path, store: jobs.JobStore
     store.save([running])
     original_token = store.revision_token()
     with pytest.raises(jobs.JobStoreError):
-        jobs.convert_legacy_queue_file(source, store)
+        stage_legacy_queue(source, store)
     assert store.revision_token() == original_token
     assert store.load() == (running,)
     source.write_bytes(b"{}")
-    assert jobs.convert_legacy_queue_file(source, store) == store.load() == (running,)
+    assert stage_legacy_queue(source, store) == store.load() == (running,)
 
 
 def test_staging_distinguishes_boolean_integer_and_float_options(source: Path, store: jobs.JobStore) -> None:
@@ -961,9 +976,9 @@ def test_staging_distinguishes_boolean_integer_and_float_options(source: Path, s
         return {"episodes": [episode], "service_options": {"-B": flag}}
 
     source.write_text(json.dumps({BATCH: [sync(3, True), sync(4, 1), sync(5, 1.0)]}))
-    (initial,) = jobs.convert_legacy_queue_file(source, store)
+    (initial,) = stage_legacy_queue(source, store)
     source.write_text(json.dumps({BATCH: [sync(3, 1), sync(4, True), sync(5, 1.0)]}))
-    (updated,) = jobs.convert_legacy_queue_file(source, store, converted_at=CONVERTED)
+    (updated,) = stage_legacy_queue(source, store, converted_at=CONVERTED)
     (saved,) = store.load()
     assert updated == saved and updated != initial
     base = saved.request.effective_options["service_options"]
@@ -1001,19 +1016,19 @@ def test_staging_keeps_an_interleaved_save(source: Path, store: jobs.JobStore, m
         return orig_write(self, *args, **kwargs)
 
     monkeypatch.setattr(state_db.StateDB, "write", save_before_stage_write)
-    extra, *converted = jobs.convert_legacy_queue_file(source, store)
+    extra, *converted = stage_legacy_queue(source, store)
     assert extra == JOB and len(converted) == 20
     assert len({child.id for job in converted for child in job.children}) == 30
-    assert store.load() == jobs.convert_legacy_queue_file(source, store) == (extra, *converted)
+    assert store.load() == stage_legacy_queue(source, store) == (extra, *converted)
     assert source.read_bytes() == original
 
 
 def test_legacy_option_edit_keeps_staged_ids(source: Path, store: jobs.JobStore) -> None:
-    staged = jobs.convert_legacy_queue_file(source, store)
+    staged = stage_legacy_queue(source, store)
     options = {"options": {"--a-lang": "en"}, "service_options": {}}
     source.write_text(json.dumps({**LEGACY, BATCH: {**LEGACY[BATCH], "options": options}}))
 
-    updated, later = jobs.convert_legacy_queue_file(source, store)
+    updated, later = stage_legacy_queue(source, store)
     assert later == staged[1] and staged[0].id == updated.id == BATCH
     assert [child.id for child in updated.children] == [child.id for child in staged[0].children]
     assert updated.request.effective_options["options"] == options
@@ -1029,7 +1044,7 @@ def test_live_option_edit_preserves_migrated_job_and_child_ids(
     sync, web = importlib.reload(sync), importlib.reload(web)
     started: list[tuple[list[int], object]] = []
     monkeypatch.setattr(web, "run_sync", lambda ids, **kwargs: started.append((ids, kwargs["replace"])))
-    staged = jobs.convert_legacy_queue_file(source, store)
+    staged = stage_legacy_queue(source, store)
     assert not started
     assert web.resume_queue() == 3 and started == [([3, 4], True), ([7], False)]
     sync.save_queue()
@@ -1074,7 +1089,7 @@ def test_live_migration_ignores_legacy_after_cutover(source: Path, store: jobs.J
 
 def test_live_migration_reads_queue_after_empty_staging(source: Path, store: jobs.JobStore) -> None:
     source.write_text("{}")
-    assert jobs.convert_legacy_queue_file(source, store) == ()
+    assert stage_legacy_queue(source, store) == ()
     assert store.exists()
     source.write_text(json.dumps({BATCH: LEGACY[BATCH]}))
 
@@ -1089,7 +1104,7 @@ def test_missing_legacy_source_promotes_staged_records_and_keeps_pause(
     source: Path,
     store: jobs.JobStore,
 ) -> None:
-    first, later = jobs.convert_legacy_queue_file(source, store)
+    first, later = stage_legacy_queue(source, store)
     store.set_job_paused(later.id, True)
     store.pause_all()
     paused_first = store.get_job(first.id)
@@ -1216,7 +1231,7 @@ def test_startup_observes_attempts_without_rewriting_unchanged_records(
 def test_failed_migration_sync_restores_staged_destination(
     source: Path, store: jobs.JobStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    staged = jobs.convert_legacy_queue_file(source, store)
+    staged = stage_legacy_queue(source, store)
     staged_doc = store._load_document()
     original = source.read_bytes()
     orig_update = jobs.JobStore._update_locked

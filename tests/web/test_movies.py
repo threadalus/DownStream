@@ -1556,7 +1556,7 @@ def test_a_state_file_that_cant_be_read_now_is_never_written_over(env, monkeypat
     sync, movies, _, _, _ = env
     coord = sync.COORDINATOR
     # 1. Unreadable legacy movies.json aborts migration and leaves the file intact.
-    legacy = movies.state_path(coord).resolve(strict=False)
+    legacy = coord.data_path(movies.STATE_FILE).resolve(strict=False)
     legacy.write_text(json.dumps({"603": {"failed": {"why": "Radarr's import failed", "at": 1}}}), encoding="utf-8")
     before_bytes = legacy.read_bytes()
     real_read_text = Path.read_text
@@ -3145,7 +3145,7 @@ def test_recheck_partial_merges_by_service_and_retries_failures(env, monkeypatch
 def test_recheck_never_replaces_malformed_movie_state(env):
     sync, movies, _, _, _ = env
     coord = sync.COORDINATOR
-    path = movies.state_path(coord)
+    path = coord.data_path(movies.STATE_FILE)
     broken = '{"603": {"import":'
     path.write_text(broken)
     with pytest.raises(OSError):
@@ -3223,7 +3223,7 @@ def test_movies_sqlite_migration_decoupled_from_jobs_lock_cache_token_and_freshn
     coord = sync.COORDINATOR
 
     # 1. Legacy movies.json migrates on first access and archives to movies.json.migrated.
-    legacy = movies.state_path(coord)
+    legacy = coord.data_path(movies.STATE_FILE)
     legacy.write_text(
         json.dumps(
             {

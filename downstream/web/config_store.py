@@ -13,8 +13,8 @@ import math
 import os
 import re
 import threading
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -739,12 +739,6 @@ class ConfigStore:
             on_write = self._on_write
         if on_write is not None:
             self._dispatch_callback(gen, committed_data, on_write)
-
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        """Serialize a read-modify-write config update under the store's write lock."""
-        with self.lock:
-            yield
 
     def update(
         self,

@@ -1067,6 +1067,7 @@ def test_empty_track_response_uses_by_title_lookup_before_discarding_source(tmp_
     assert card["service"] == "STAN"
     assert card["serviceEpisode"] == "S01E13"
     assert card["numbering"]["service"] == "STAN"
+    assert card["numbering"]["title"] == "https://www.stan.com.au/watch/fbi"
     assert card["numbering"]["episode_map"] == {"S02E01": "S01E13"}
 
 

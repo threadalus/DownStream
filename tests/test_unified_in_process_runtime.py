@@ -39,6 +39,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.api.job_channel import WorkerProcess
 from downstream.downloader.core.api.key_policy import KeyPolicy, invalidate_internal_policy
 from downstream.server import create_app
+from tests.web.yaml_helpers import save_downloader_yaml
 
 
 @pytest.fixture(autouse=True)
@@ -598,7 +599,7 @@ async def test_legacy_config_stripped_non_destructively_and_separate_dirs(
     monkeypatch.setenv("DOWNSTREAM_CONFIG_DIR", str(legacy_engine))
     assert core_config_mod.get_config_path() == legacy_engine
     assert core_config_mod.get_writable_config_path() == cfg_dir / "downstream.yaml"
-    web_mod.save_downloader_yaml(legacy_engine, legacy_body, "serve:\n  api_secret: canonical-secret\n")
+    web_mod._write_downloader_yaml_file(legacy_engine, legacy_body, "serve:\n  api_secret: canonical-secret\n")
     assert legacy_engine.read_text(encoding="utf-8") == legacy_body
     assert (cfg_dir / "downstream.yaml").read_text(encoding="utf-8") == "serve:\n  api_secret: canonical-secret\n"
     # Subsequent reads prefer the newly seeded canonical sibling even when env points at the legacy file.
@@ -2100,7 +2101,7 @@ async def test_unified_config_reload_seam_preserves_cdm_maps_evicts_keys_and_mat
                     },
                 }
             )
-            save_res = web_mod.save_downloader_yaml(cfg_file, initial_yaml, updated_yaml, engine=eng)
+            save_res = await save_downloader_yaml(cfg_file, initial_yaml, updated_yaml, engine=eng)
             assert save_res["reloaded"] is True
             assert save_res["restart"] is False
 
@@ -2127,7 +2128,7 @@ async def test_unified_config_reload_seam_preserves_cdm_maps_evicts_keys_and_mat
                     "users": {"keep-user": {"username": "keep"}},
                 }
             )
-            topo_res = web_mod.save_downloader_yaml(cfg_file, updated_yaml, topo_yaml, engine=eng)
+            topo_res = await save_downloader_yaml(cfg_file, updated_yaml, topo_yaml, engine=eng)
             assert topo_res["reloaded"] is False
             assert topo_res["restart"] is True
             assert (await client.get("/api/health", headers={"X-Secret-Key": "added-user"})).status == 200

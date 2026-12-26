@@ -279,8 +279,10 @@ def downstream(tmp_path, monkeypatch, request):
             (tmp_path / folder).mkdir(parents=True, exist_ok=True)
         (tmp_path / "downloader" / "downstream.yaml").write_text("serve:\n  api_secret: x\n")
         if backup is not None:
-            web.BACKUPS_DIR.mkdir(parents=True)
-            (web.BACKUPS_DIR / f"downstream-{harness.NOW:%Y-%m-%d-%H%M}.yaml").write_text(web.backup_text(backup))
+            web.COORDINATOR.data_path("backups").mkdir(parents=True)
+            (web.COORDINATOR.data_path("backups") / f"downstream-{harness.NOW:%Y-%m-%d-%H%M}.yaml").write_text(
+                web.backup_text(backup)
+            )
         if config is not None:
             auth = {
                 "password": _cached_beta_password_hash(web, harness.PASSWORD),

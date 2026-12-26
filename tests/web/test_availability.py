@@ -19,8 +19,9 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.engine import FakeEngine
 from downstream.downloader.core.engine.types import EnginePaths
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import availability
+from downstream.web import availability, quality
 from downstream.web.coordinator import JobCoordinator
+from tests.web.cache_helpers import seed_availability
 
 FOUR_K_LADDER: dict[str, Any] = {
     "name": "4K-1080p",
@@ -495,7 +496,7 @@ def test_probe_series_availability_timeout_slot_contention_and_failure_isolation
 
 
 def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
-    stan_4k_quality = availability.extract_season_quality(
+    stan_4k_quality = quality.extract_season_quality(
         _parts(
             [
                 {"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV", "bitrate": 16000},
@@ -505,7 +506,7 @@ def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
         ladder=FOUR_K_LADDER,
         generate_dv=False,
     )
-    hd_1080_quality = availability.extract_season_quality(
+    hd_1080_quality = quality.extract_season_quality(
         _parts([{"height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8500}]),
         ladder=FOUR_K_LADDER,
         generate_dv=False,
@@ -835,10 +836,10 @@ async def test_availability_endpoint_cache_dynamic_recompute_preview_refresh_aut
 
         # 9. Stale (>24h) cache triggers automatic re-probe.
         calls_before_stale = _probe_call_count(fake)
-        cache_entry = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        cache_entry = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert cache_entry is not None
         cache_entry["checked"] = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
-        web_mod._write_availability_entry(web_mod.AVAILABILITY_CACHE, "349422", cache_entry)
+        seed_availability(web_mod.COORDINATOR, "349422", cache_entry)
 
         r_stale = await client.get("/api/series/349422/availability")
         assert r_stale.status == 200
@@ -1027,7 +1028,7 @@ async def test_availability_cache_invalidates_on_url_options_cookies_auth_and_re
         # 1. Cold probe populates cache with probe_signature and probe_started.
         r1 = await client.get("/api/series/349422/availability")
         assert r1.status == 200 and (await r1.json())["cached"] is False
-        cache_entry = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        cache_entry = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert cache_entry is not None
         assert cache_entry.get("probe_signature")
         assert int(cache_entry.get("probe_started") or 0) > 0
@@ -1065,12 +1066,12 @@ async def test_availability_cache_invalidates_on_url_options_cookies_auth_and_re
         assert r5.status == 200 and (await r5.json())["cached"] is False
 
         # 6. Older-started concurrent probe cannot overwrite a newer-started cached entry.
-        before = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        before = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert before is not None
         newer_ts = int(before["probe_started"])
         older_ts = min(newer_ts, int(before["membership_started"])) - 10_000
         web_mod._merge_availability_cache(
-            web_mod.AVAILABILITY_CACHE,
+            web_mod.COORDINATOR,
             "349422",
             probed_rows=[{"service": "STAN", "status": "error", "error": "stale", "seasons": {}}],
             kept_rows={},
@@ -1081,7 +1082,7 @@ async def test_availability_cache_invalidates_on_url_options_cookies_auth_and_re
             checked=datetime.now(timezone.utc).isoformat(),
             membership_started=older_ts,
         )
-        after = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        after = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert after is not None
         assert after["probe_started"] == newer_ts
         assert after["probe_signature"] == before["probe_signature"]
@@ -1221,7 +1222,7 @@ def test_availability_signature_and_probe_include_every_attached_listing(
     assert probed_urls == [url_first, url_second]
     assert res["services"][0]["url"] == url_first
 
-    sig_base = web_mod._availability_probe_signature(
+    sig_base, _, _ = web_mod._availability_service_signatures(
         [{"tag": "STAN"}],
         {"title": "FBI", "year": 2018},
         show,
@@ -1229,7 +1230,7 @@ def test_availability_signature_and_probe_include_every_attached_listing(
         {},
         {},
     )
-    sig_second_changed = web_mod._availability_probe_signature(
+    sig_second_changed, _, _ = web_mod._availability_service_signatures(
         [{"tag": "STAN"}],
         {"title": "FBI", "year": 2018},
         {"sources": [{"service": "STAN", "title": url_first}, {"service": "STAN", "title": url_second + "-alt"}]},
@@ -1237,7 +1238,7 @@ def test_availability_signature_and_probe_include_every_attached_listing(
         {},
         {},
     )
-    sig_first_changed = web_mod._availability_probe_signature(
+    sig_first_changed, _, _ = web_mod._availability_service_signatures(
         [{"tag": "STAN"}],
         {"title": "FBI", "year": 2018},
         {"sources": [{"service": "STAN", "title": url_first + "-alt"}, {"service": "STAN", "title": url_second}]},
@@ -1719,7 +1720,7 @@ async def test_apple_partial_outage_keeps_the_failed_offer_and_updates_the_other
         monkeypatch.setattr(fake._catalogue, "list_titles", list_titles)
         fake._catalogue.titles[("ATVP", offers[0]["url"])] = _episode_list({1: 3})
         view = await (await client.get(url)).json()
-        disk = web._read_availability_entry(web.AVAILABILITY_CACHE, "349422")
+        disk = web._read_availability_entry(web.COORDINATOR, "349422")
         assert disk is not None
         for rows in (view["services"], disk["services"]):
             assert {r["catalog"] for r in rows} == {"subscription", "itunes"}
@@ -1771,12 +1772,12 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
     t_8d = t0 + timedelta(days=8)
     serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
 
-    q_4k = availability.extract_season_quality(
+    q_4k = quality.extract_season_quality(
         _parts([{"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV", "bitrate": 16000}]),
         ladder=FOUR_K_LADDER,
         generate_dv=False,
     )
-    q_1080 = availability.extract_season_quality(
+    q_1080 = quality.extract_season_quality(
         _parts([{"height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 8500}]),
         ladder=FOUR_K_LADDER,
         generate_dv=False,
@@ -2276,8 +2277,12 @@ def test_merge_availability_cache_entry_concurrent_disjoint_and_stale_rejection(
 def test_plan_availability_refresh_handles_needs_auth_revalidation_and_timestamps():
     now = datetime(2026, 6, 2, 12, 0, 0, tzinfo=timezone.utc)
     # Z suffix and naive ISO timestamps are both parsed as UTC, and effective timestamp picks min.
-    assert availability._parse_utc_timestamp("2026-06-02T10:00:00Z") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
-    assert availability._parse_utc_timestamp("2026-06-02T10:00:00") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    from downstream.web import sync as web_sync
+
+    assert web_sync.parse_utc_timestamp("2026-06-02T10:00:00Z") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    assert web_sync.parse_utc_timestamp("2026-06-02T10:00:00z") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    assert web_sync.parse_utc_timestamp("2026-06-02T10:00:00") == datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc)
+    assert web_sync.parse_utc_timestamp(None) is None
     assert availability._effective_timestamp("2026-06-02T11:00:00Z", "2026-06-01T10:00:00+00:00") == datetime(
         2026, 6, 1, 10, 0, tzinfo=timezone.utc
     )
@@ -2348,13 +2353,13 @@ async def test_availability_delta_merge_add_change_remove_and_targeted_service_r
         cold = await client.get(passive)
         assert cold.status == 200 and (await cold.json())["services"] == []
         assert not any(_calls_for_service(fake, tag) for tag in ("ATVP", "BINGE", "PMTP", "STAN"))
-        assert not web_mod.AVAILABILITY_CACHE.exists()
+        assert not web_mod.COORDINATOR.data_path("availability_cache.json").exists()
         assert (await client.get(passive + "&refresh=1")).status == 400
 
         # 1. Cold probe populates all 4 services with per-service signatures & timestamps.
         r1 = await client.get("/api/series/349422/availability")
         assert r1.status == 200 and (await r1.json())["cached"] is False
-        cache_entry = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        cache_entry = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert cache_entry is not None
         assert set(cache_entry["service_signatures"]) == {"ATVP", "BINGE", "PMTP", "STAN"}
         assert set(cache_entry["service_probe_started"]) == {"ATVP", "BINGE", "PMTP", "STAN"}
@@ -2443,7 +2448,7 @@ async def test_availability_delta_merge_add_change_remove_and_targeted_service_r
         assert "NF" not in d_rm["configured_services"]
         assert all(row["service"] != "NF" for row in d_rm["services"])
         assert _probe_call_count(fake) == 0
-        pruned_cache = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        pruned_cache = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert pruned_cache is not None
         assert "NF" not in pruned_cache["configured_services"]
         assert "NF" not in pruned_cache["service_signatures"]
@@ -2542,7 +2547,7 @@ async def test_availability_partial_cache_convergence_and_legacy_cache_compatibi
         assert len(_calls_for_service(fake, "STAN")) > 0
         for other in ("ATVP", "PMTP", "BINGE"):
             assert _calls_for_service(fake, other) == []
-        partial_disk = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        partial_disk = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert partial_disk is not None
         assert partial_disk["configured_services"] == ["ATVP", "BINGE", "PMTP", "STAN"]
         assert [row["service"] for row in partial_disk["services"]] == ["STAN"]
@@ -2557,7 +2562,7 @@ async def test_availability_partial_cache_convergence_and_legacy_cache_compatibi
         assert _calls_for_service(fake, "STAN") == []
         for missing in ("ATVP", "PMTP", "BINGE"):
             assert len(_calls_for_service(fake, missing)) > 0
-        converged = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        converged = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert converged is not None
         assert converged["configured_services"] == ["ATVP", "BINGE", "PMTP", "STAN"]
         assert converged["probe_signature"] != ""
@@ -2602,7 +2607,7 @@ async def test_availability_partial_cache_convergence_and_legacy_cache_compatibi
             "configured_services": list(converged["configured_services"]),
             "services": legacy_services,
         }
-        web_mod._write_availability_entry(web_mod.AVAILABILITY_CACHE, "349422", legacy_entry)
+        seed_availability(web_mod.COORDINATOR, "349422", legacy_entry)
 
         # Only Apple needs a new probe when migrating a fresh pre-split cache.
         fake.calls.clear()
@@ -2646,7 +2651,7 @@ async def test_availability_partial_cache_convergence_and_legacy_cache_compatibi
         assert "Upstream 503 timeout" in stan_err["error"]
         assert "1" in stan_err["seasons"]
         assert d_err["winners"]["1"]["service"] == "STAN"
-        disk_after_err = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        disk_after_err = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert disk_after_err is not None
         stan_disk = next(row for row in disk_after_err["services"] if row["service"] == "STAN")
         assert stan_disk["status"] == "found"
@@ -2694,7 +2699,7 @@ async def test_availability_partial_cache_convergence_and_legacy_cache_compatibi
         # A stale cache with a current signature rediscovers Apple's offers without repeating track calls.
         legacy_entry["probe_signature"] = converged["probe_signature"]
         legacy_entry["checked"] = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
-        web_mod._write_availability_entry(web_mod.AVAILABILITY_CACHE, "349422", legacy_entry)
+        seed_availability(web_mod.COORDINATOR, "349422", legacy_entry)
 
         fake.calls.clear()
         r_leg_delta = await client.get("/api/series/349422/availability")
@@ -2704,7 +2709,7 @@ async def test_availability_partial_cache_convergence_and_legacy_cache_compatibi
         assert "catalogue.list_titles" in call_kinds
         assert "catalogue.list_tracks" not in call_kinds
         assert [args[0] for args, _ in fake.recorded("catalogue.search")] == ["ATVP"]
-        migrated = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+        migrated = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
         assert migrated is not None
         assert set(migrated["service_signatures"]) == {"ATVP", "BINGE", "PMTP", "STAN"}
         assert all(row.get("probed_at") for row in migrated["services"])
@@ -2974,7 +2979,7 @@ async def test_availability_startup_migrates_legacy_json_and_serves_cached(
             await client.post("/api/login", json={"password": password}, headers={"X-DownStream": "1"})
         ).status == 200
         assert (await client.get("/api/series/349422/availability")).status == 200
-    saved = web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "349422")
+    saved = web_mod._read_availability_entry(web_mod.COORDINATOR, "349422")
     assert saved is not None
     web_mod.COORDINATOR.close_state_db()
     for suffix in ("", "-wal", "-shm"):
@@ -3005,7 +3010,7 @@ async def test_availability_startup_migrates_legacy_json_and_serves_cached(
         body = await resp.json()
         assert body["cached"] is True
         assert _probe_call_count(fake) == 0
-        assert web_mod._read_availability_entry(web_mod.AVAILABILITY_CACHE, "99999") is not None
+        assert web_mod._read_availability_entry(web_mod.COORDINATOR, "99999") is not None
 
 
 async def test_availability_malformed_legacy_json_does_not_block_startup_and_stays_intact(
@@ -3055,7 +3060,7 @@ def test_availability_single_row_update_preserves_other_rows_and_handles_concurr
     db = coord.state_db()
     try:
         untouched_ts = "2026-01-01T00:00:00+00:00"
-        web_mod._write_availability_entry(
+        seed_availability(
             coord,
             "100",
             {"checked": untouched_ts, "probe_signature": "keep-me", "services": []},

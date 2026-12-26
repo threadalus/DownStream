@@ -30,6 +30,8 @@ from downstream.downloader.core.engine import (
     TrackList,
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
+from tests.web.cache_helpers import seed_service_list
+from tests.web.yaml_helpers import save_downloader_yaml
 
 STATIC = Path(__file__).parents[2] / "downstream" / "web" / "static"
 STYLESHEET_LINK = re.compile(r'<link\b[^>]*rel="stylesheet"[^>]*href="(/assets/[^"]+\.css)"')
@@ -1240,7 +1242,19 @@ def test_a_service_offers_the_options_its_remote_servers_declare(monkeypatch):
     }
 
 
-def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch):
+def test_config_fallback_reports_only_the_parse_error_type(tmp_path, capsys):
+    from downstream.web import web
+
+    path = tmp_path / "config.yaml"
+    path.write_text("password: [private-value")
+    saved = web._dump_config_preserving_comments(path, {"settings": {}})
+    assert saved == "settings: {}\n"
+    output = capsys.readouterr().out
+    assert "Could not preserve configuration comments" in output
+    assert "private-value" not in output
+
+
+async def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch):
     import os
     import stat
     from downstream.downloader.core.engine.types import ReloadResult
@@ -1251,29 +1265,25 @@ def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path
     assert web.yaml_problem("") is None and web.yaml_problem("cdm:\n  default: x\n") is None
     monkeypatch.setattr(web, "CONFIG_HISTORY", tmp_path / "history")
     fake = FakeEngine()
-    prev = web.sonarr_sync.set_engine(fake)
-    try:
-        conf = tmp_path / "downstream.yaml"
-        conf.write_text("serve:\n  api_secret: a\n")
-        os.chmod(conf, 0o664)
-        text = conf.read_text()
-        for i in range(12):
-            new = f"serve:\n  api_secret: a\ntag: T{i}\n"
-            answer = web.save_downloader_yaml(conf, text, new)
-            text = new
-        assert (
-            conf.read_text().endswith("tag: T11\n") and stat.S_IMODE(conf.stat().st_mode) == 0o664
-        )  # its own permissions
-        assert len(answer["versions"]) == 10 and answer["restart"] is False and answer["reloaded"] is True
-        kept = tmp_path / "history" / f"{answer['versions'][0]['id']}.yaml"
-        assert (
-            kept.read_text().endswith("tag: T10\n") and stat.S_IMODE(kept.stat().st_mode) == 0o600
-        )  # a secret: owner only
-        fake._system.reload_result = ReloadResult(applied=False, restart_required=("serve.remote_only",))
-        restart_answer = web.save_downloader_yaml(conf, text, "serve:\n  api_secret: b\n  remote_only: true\n")
-        assert restart_answer["restart"] is True and restart_answer["reloaded"] is False
-    finally:
-        web.sonarr_sync.set_engine(prev)
+    conf = tmp_path / "downstream.yaml"
+    conf.write_text("serve:\n  api_secret: a\n")
+    os.chmod(conf, 0o664)
+    text = conf.read_text()
+    for i in range(12):
+        new = f"serve:\n  api_secret: a\ntag: T{i}\n"
+        answer = await save_downloader_yaml(conf, text, new, engine=fake)
+        text = new
+    assert conf.read_text().endswith("tag: T11\n") and stat.S_IMODE(conf.stat().st_mode) == 0o664  # its own permissions
+    assert len(answer["versions"]) == 10 and answer["restart"] is False and answer["reloaded"] is True
+    kept = tmp_path / "history" / f"{answer['versions'][0]['id']}.yaml"
+    assert (
+        kept.read_text().endswith("tag: T10\n") and stat.S_IMODE(kept.stat().st_mode) == 0o600
+    )  # a secret: owner only
+    fake._system.reload_result = ReloadResult(applied=False, restart_required=("serve.remote_only",))
+    restart_answer = await save_downloader_yaml(
+        conf, text, "serve:\n  api_secret: b\n  remote_only: true\n", engine=fake
+    )
+    assert restart_answer["restart"] is True and restart_answer["reloaded"] is False
 
 
 @pytest.mark.parametrize(
@@ -1599,7 +1609,7 @@ def test_every_icon_the_page_names_is_served_before_login(tmp_path, monkeypatch)
     importlib.reload(downstream.web.sync)
     web = importlib.reload(downstream.web.web)
     web.reset_password("a-password")  # set up: anything not open now needs a session
-    html = web.page_html()
+    html = web._load_dist_bundle()[1]
     icons = set(re.findall(r'<link rel="(?:icon|apple-touch-icon)"[^>]*href="(/[^"]+)"', html))
     assert icons == {"/icon-16.png", "/icon-32.png", "/apple-touch-icon.png"}
     logos = {f"/services/{path.name}" for path in (STATIC / "services").glob("*.png")}
@@ -1692,7 +1702,7 @@ def test_a_service_list_is_kept_for_the_series_as_it_is(tmp_path, monkeypatch):
     del show["episode_offset"]
     lists = web._read_service_lists()
     lists["84095"]["checked"] = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-    web._write_service_list_entry(84095, lists["84095"])
+    seed_service_list(84095, lists["84095"])
     assert kept()["available"] == {"2701": {"service": "S26E11"}}  # old, still shown, with its age
 
 
@@ -1844,7 +1854,7 @@ def test_service_lists_are_refreshed_weekly_one_series_at_a_time(tmp_path, monke
     library = {t: {"id": t * 10, "title": f"S{t}"} for t in (99, 5, 4, 3, 2, 1)}  # the whole library, 99 in no config
     monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: library)
     monkeypatch.setattr(web.time, "sleep", lambda s: None)
-    web.SERVICE_LISTS.write_text(
+    web.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 "1": {
@@ -1953,7 +1963,7 @@ def test_older_matching_version_refreshes_episode_list_only_and_clears_stale_war
 
     saved_qualities = {"1": {"video": "1080p AVC SDR", "audio": "AAC 2.0"}}
     saved_elsewhere = {"2": {"service": "SBS", "url": "https://sbs/s", "count": 6}}
-    web.SERVICE_LISTS.write_text(
+    web.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 "1": {
@@ -2002,7 +2012,7 @@ def test_older_matching_version_refreshes_episode_list_only_and_clears_stale_war
     )
 
     # Older matching rules cannot choose a download while the weekly refresh is pending.
-    lists_before = json.loads(web.SERVICE_LISTS.read_text())
+    lists_before = json.loads(web.COORDINATOR.data_path("service_lists.json").read_text())
     assert (
         web.upgrade_number(
             lists_before,
@@ -2095,7 +2105,7 @@ def test_older_matching_version_refreshes_spread_across_weekly_passes(tmp_path, 
     monkeypatch.setattr(web, "read_config", lambda: {"series": series})
     monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: library)
     monkeypatch.setattr(web.time, "sleep", lambda s: None)
-    web.SERVICE_LISTS.write_text(
+    web.COORDINATOR.data_path("service_lists.json").write_text(
         json.dumps(
             {
                 str(t): {
@@ -5608,7 +5618,7 @@ def test_logout_saves_the_revocation_and_clears_the_cookie(tmp_path, monkeypatch
     status, body, max_age = logout_with(web, cookie)
 
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
-    assert cookie.rpartition(".")[2] in json.loads(web.LOGGED_OUT_FILE.read_text())
+    assert cookie.rpartition(".")[2] in json.loads(web.COORDINATOR.logged_out_file().read_text())
 
 
 def test_logout_says_so_when_the_revocation_cannot_be_saved(tmp_path, monkeypatch, capsys):
@@ -5619,7 +5629,7 @@ def test_logout_says_so_when_the_revocation_cannot_be_saved(tmp_path, monkeypatc
     real_write = web.write_atomic
 
     def disk_full(path, *args, **kwargs):
-        if path == web.LOGGED_OUT_FILE:
+        if path == web.COORDINATOR.logged_out_file():
             raise OSError(28, "No space left on device")
         return real_write(path, *args, **kwargs)
 
@@ -5629,7 +5639,7 @@ def test_logout_says_so_when_the_revocation_cannot_be_saved(tmp_path, monkeypatc
 
     assert (status, body, max_age) == (503, web.LOGOUT_NOT_SAVED, "0")
     assert "this browser" in body and "until it expires" in body and "Sign Out Other Devices" in body
-    assert not web.LOGGED_OUT_FILE.exists()
+    assert not web.COORDINATOR.logged_out_file().exists()
     assert "Logout: could not save the sign-out: [Errno 28] No space left on device" in capsys.readouterr().out
 
 
@@ -5661,7 +5671,7 @@ def refused_everywhere(web, cookie):
 
 
 def break_revoked_list(web, monkeypatch, how):
-    file = web.LOGGED_OUT_FILE
+    file = web.COORDINATOR.logged_out_file()
     if how == "a folder in its place":  # a real read error, also for root
         return file.mkdir()
     if how != "no permission":
@@ -5684,7 +5694,7 @@ def test_logout_is_not_a_success_while_the_revoked_list_cannot_be_read(tmp_path,
     for device in ("this", "other"):
         web.sonarr_sync.PUSH.add({"endpoint": f"https://push.example/{device}", "keys": {"p256dh": "k", "auth": "a"}})
     break_revoked_list(web, monkeypatch, how)
-    before = None if web.LOGGED_OUT_FILE.is_dir() else web.LOGGED_OUT_FILE.read_bytes()
+    before = None if web.COORDINATOR.logged_out_file().is_dir() else web.COORDINATOR.logged_out_file().read_bytes()
 
     status, body, max_age = logout_with(web, cookie, endpoint="https://push.example/this")
 
@@ -5692,22 +5702,22 @@ def test_logout_is_not_a_success_while_the_revoked_list_cannot_be_read(tmp_path,
     assert [s["endpoint"] for s in web.sonarr_sync.PUSH.subscriptions()] == ["https://push.example/other"]
     assert "Logout: could not save the sign-out: " in capsys.readouterr().out
     assert refused_everywhere(web, cookie)
-    assert before is None or web.LOGGED_OUT_FILE.read_bytes() == before  # left as it was
+    assert before is None or web.COORDINATOR.logged_out_file().read_bytes() == before  # left as it was
 
 
 def test_logout_is_not_a_success_when_the_revoked_list_holds_no_times(tmp_path, monkeypatch):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text('{"another-session": "soon"}')
+    web.COORDINATOR.logged_out_file().write_text('{"another-session": "soon"}')
 
     assert logout_with(web, cookie) == (503, web.LOGOUT_NOT_SAVED, "0")
-    assert web.LOGGED_OUT_FILE.read_text() == '{"another-session": "soon"}'
+    assert web.COORDINATOR.logged_out_file().read_text() == '{"another-session": "soon"}'
 
 
 @pytest.mark.parametrize("revoked_list, status", [("{}", 200), ("{", 503)])
 @pytest.mark.parametrize("devices", ["[{}]", "[1]"])
 def test_logout_still_answers_when_the_list_of_devices_is_damaged(tmp_path, monkeypatch, devices, revoked_list, status):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text(revoked_list)
+    web.COORDINATOR.logged_out_file().write_text(revoked_list)
     web.sonarr_sync.PUSH.subs_file.write_text(devices)
 
     answer = logout_with(web, cookie, endpoint="https://push.example/this")
@@ -5721,7 +5731,7 @@ def test_signing_in_after_a_logout_that_was_not_kept_ends_every_copy(tmp_path, m
     from aiohttp.test_utils import TestClient, TestServer
 
     web, cookie = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text("{")
+    web.COORDINATOR.logged_out_file().write_text("{")
     assert logout_with(web, cookie)[0] == 503
 
     async def sign_in():
@@ -5749,7 +5759,7 @@ def test_two_logouts_at_once_stay_signed_out_after_a_restart(tmp_path, monkeypat
     web, first = signed_in_web(tmp_path, monkeypatch)
     second = web.session_value(web.read_auth())
     if kept is not None:  # otherwise the list is missing, as before the first sign-out
-        web.LOGGED_OUT_FILE.write_text(kept)
+        web.COORDINATOR.logged_out_file().write_text(kept)
 
     assert [answer[0] for answer in logout_with(web, first, second)] == [200, 200]
     web = reloaded_web(tmp_path, monkeypatch)  # a restart
@@ -5758,12 +5768,12 @@ def test_two_logouts_at_once_stay_signed_out_after_a_restart(tmp_path, monkeypat
 
 def test_two_logouts_at_once_with_an_unreadable_list_both_say_so(tmp_path, monkeypatch):
     web, first = signed_in_web(tmp_path, monkeypatch)
-    web.LOGGED_OUT_FILE.write_text("{")
+    web.COORDINATOR.logged_out_file().write_text("{")
 
     answers = logout_with(web, first, web.session_value(web.read_auth()))
 
     assert answers == [(503, web.LOGOUT_NOT_SAVED, "0")] * 2
-    assert web.LOGGED_OUT_FILE.read_text() == "{"
+    assert web.COORDINATOR.logged_out_file().read_text() == "{"
 
 
 @pytest.mark.parametrize("revoked_list", ["{}", "{"])
@@ -5771,7 +5781,7 @@ def test_two_logouts_at_once_with_an_unreadable_list_both_say_so(tmp_path, monke
 def test_logout_without_a_valid_session_answers_200_and_changes_nothing(tmp_path, monkeypatch, cookie_is, revoked_list):
     web, valid = signed_in_web(tmp_path, monkeypatch)
     web.sonarr_sync.PUSH.add({"endpoint": "https://push.example/owner", "keys": {"p256dh": "k", "auth": "a"}})
-    web.LOGGED_OUT_FILE.write_text(revoked_list)
+    web.COORDINATOR.logged_out_file().write_text(revoked_list)
     expires, _, rest = valid.partition(".")
     cookie = {
         "missing": None,
@@ -5787,7 +5797,7 @@ def test_logout_without_a_valid_session_answers_200_and_changes_nothing(tmp_path
 
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # no stranger turns the owner's notifications off
-    assert web.LOGGED_OUT_FILE.read_text() == revoked_list
+    assert web.COORDINATOR.logged_out_file().read_text() == revoked_list
 
 
 def damage_config(file, how):
@@ -5831,7 +5841,7 @@ def test_logout_is_not_a_success_while_the_session_cannot_be_checked(tmp_path, m
     assert logout_with(web, cookie, endpoint="https://push.example/owner") == (503, web.LOGOUT_NOT_SAVED, "0")
     for harmless in (None, "5.nonce.signature", "9999999999.nonce.", "unreadable"):  # none, expired, not a session
         assert logout_with(web, harmless) == (200, '{"logged_in": false}', "0")
-    assert not web.LOGGED_OUT_FILE.exists()
+    assert not web.COORDINATOR.logged_out_file().exists()
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # no stranger turns the owner's notifications off
 
     if file.is_dir():
@@ -5860,13 +5870,13 @@ def test_logout_is_kept_while_the_server_still_has_the_settings_it_read_before(t
 def test_logout_of_a_session_already_signed_out_answers_200(tmp_path, monkeypatch):
     web, cookie = signed_in_web(tmp_path, monkeypatch)
     logout_with(web, cookie)
-    before = web.LOGGED_OUT_FILE.read_bytes()
+    before = web.COORDINATOR.logged_out_file().read_bytes()
     web.sonarr_sync.PUSH.add({"endpoint": "https://push.example/owner", "keys": {"p256dh": "k", "auth": "a"}})
 
     status, body, max_age = logout_with(web, cookie, endpoint="https://push.example/owner")
 
     assert (status, json.loads(body), max_age) == (200, {"logged_in": False}, "0")
-    assert web.LOGGED_OUT_FILE.read_bytes() == before
+    assert web.COORDINATOR.logged_out_file().read_bytes() == before
     assert len(web.sonarr_sync.PUSH.subscriptions()) == 1  # a copy of it can't turn the owner's notifications off
 
 
@@ -5923,7 +5933,7 @@ def test_a_session_cookie_that_cannot_be_read_counts_as_signed_out(tmp_path, mon
             status, head, text = await raw_answer(server, "POST", "/api/logout", bad)
             assert (status, json.loads(text)) == (200, {"logged_in": False})
             assert "downloader_session=" in head and "Max-Age=0" in head
-            assert not web.LOGGED_OUT_FILE.exists()
+            assert not web.COORDINATOR.logged_out_file().exists()
 
             status, head, _ = await raw_answer(server, "POST", "/api/login", bad, b'{"password": "made-up-password"}')
             replaced = re.search(r"downloader_session=([^;]+)", head).group(1).encode()
@@ -6454,52 +6464,6 @@ def test_a_streaming_site_maps_to_the_code_this_downloader_has_for_it(tmp_path, 
         help_site="https://www.hbomax.com"
     )
 
-    # A link is put right by its site, whatever the code: an Apple TV+ episode becomes its show, an HBO Max one its series
-    assert web.series_title("https://tv.apple.com/us/episode/pilot/umc.cmc.1?showId=umc.cmc.show") == "umc.cmc.show"
-    assert (
-        web.series_title("https://play.hbomax.com/ch/en/show/8931dfbf-d113-43de-8ee2-43bb594330d1/s1/e1-test")
-        == "https://play.hbomax.com/show/8931dfbf-d113-43de-8ee2-43bb594330d1"
-    )
-
-    assert installed("TEN")["10play.com.au"] == "TEN"
-    assert (
-        web.series_title("https://10play.com.au/fire-country/episodes/season-2/episode-6/tpv241203imzjy")
-        == "https://10.com.au/fire-country"
-    )
-    assert (
-        web.series_title("https://10.com.au/show/australian-survivor/sh180829hdu")
-        == "https://10.com.au/show/australian-survivor/sh180829hdu"
-    )
-    assert (
-        web.series_title(
-            "https://10.com.au/show/australian-survivor/season-12-redemption/episodes/video/tpv260414sahym"
-        )
-        == "https://10.com.au/show/australian-survivor"
-    )
-    assert (
-        web.series_title("https://10.com.au/australian-survivor/sh180829hdu/video/tpv260414sahym")
-        == "https://10.com.au/show/australian-survivor/sh180829hdu"
-    )
-    assert (
-        web.series_title("https://10.com.au/movie/big-fish/mv260825lqioh")
-        == "https://10.com.au/movie/big-fish/mv260825lqioh"
-    )
-    assert (
-        web.series_title("https://10.com.au/movie/big-fish/video/tpv260301hbrlg") == "https://10.com.au/movie/big-fish"
-    )
-    assert (
-        web.series_title("https://10.com.au/big-fish/mv260825lqioh/video/tpv260301hbrlg")
-        == "https://10.com.au/movie/big-fish/mv260825lqioh"
-    )
-    assert (
-        web.series_title("https://10.com.au/live/sh100000exa/video/tpv123")
-        == "https://10.com.au/live/sh100000exa/video/tpv123"
-    )
-    assert (
-        web.series_title("https://10.com.au/show/sh100000exa/video/tpv123")
-        == "https://10.com.au/show/sh100000exa/video/tpv123"
-    )
-    assert web.series_title("https://www.9now.com.au/travel-guides/season-1") == "https://www.9now.com.au/travel-guides"
     assert installed("NINE")["9now.com.au"] == "NINE"
     assert web.service_for_network("Nine Network", {"NINE"}) == "NINE"
 
@@ -8171,70 +8135,6 @@ def test_automatic_backups_are_kept_listed_and_restore_a_new_install(tmp_path, m
     )
 
 
-def test_episode_links_are_taken_back_to_their_series(tmp_path, monkeypatch):
-    # From #12, by mj23au
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
-    cases = {
-        "https://www.channel4.com/programmes/taskmaster/on-demand/71670-001": "https://www.channel4.com/programmes/taskmaster",
-        "https://www.itv.com/watch/bay-of-fires/10a5270/10a5270a0001": "https://www.itv.com/watch/bay-of-fires/10a5270",
-        "https://www.channel5.com/show/cause-of-death/season-1/episode-1": "https://www.channel5.com/show/cause-of-death",
-        "https://www.paramountplus.com/shows/mobland/video/abc/x": "https://www.paramountplus.com/shows/mobland/",
-        "https://www.sbs.com.au/ondemand/tv-series/blue-lights/season-1/x": "https://www.sbs.com.au/ondemand/tv-series/blue-lights",
-        "https://u.co.uk/shows/blue-lights/watch-online/6388360695112": "https://u.co.uk/shows/blue-lights/watch-online",
-        # AUBC lists only one video unless given the show page.
-        "https://iview.abc.net.au/show/dustfall/series/1/video/DR2501Q001S00": "https://iview.abc.net.au/show/dustfall",
-        "https://iview.abc.net.au/show/bad-company": "https://iview.abc.net.au/show/bad-company",
-        # 7plus: SEVEN fetches just the ?episode-id= episode; the show is the path
-        "https://7plus.com.au/9-1-1?episode-id=NINO09-001": "https://7plus.com.au/9-1-1",
-        "https://7plus.com.au/highway-patrol": "https://7plus.com.au/highway-patrol",
-        # Amazon's sites all use the same title ID.
-        "https://www.amazon.de/gp/video/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-        "https://www.amazon.com/gp/video/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-        "https://www.amazon.fr/gp/video/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-        "https://www.primevideo.com/detail?gti=amzn1.dv.gti.x": "amzn1.dv.gti.x",
-    }
-    for given, series in cases.items():
-        assert web.series_title(given) == series, given
-
-    class Page:
-        def __init__(self, data):
-            self.data = data
-
-        def json(self):
-            return self.data
-
-    tree = {
-        "programme": {
-            "pid": "p0f2cz7f",
-            "parent": {
-                "programme": {
-                    "pid": "p0f2cxs1",
-                    "parent": {"programme": {"pid": "p0f2cxpr"}},
-                }
-            },
-        }
-    }
-    monkeypatch.setattr(web.requests, "get", lambda url, timeout: Page(tree))
-    assert (
-        web.series_title("https://www.bbc.co.uk/iplayer/episode/p0f2cz7f/blue-lights")
-        == "https://www.bbc.co.uk/iplayer/episodes/p0f2cxpr"
-    )
-
-    def down(url, timeout):
-        raise web.requests.ConnectionError("offline")
-
-    monkeypatch.setattr(web.requests, "get", down)
-    kept = web.series_title("https://www.bbc.co.uk/iplayer/episode/b0abc123")
-    assert (
-        kept == "https://www.bbc.co.uk/iplayer/episode/b0abc123" and "b0abc123" not in web.bbc_programmes
-    )  # asked again next time
-
-
 def test_news_seen_is_kept_for_the_account_and_a_new_install_starts_with_none(tmp_path, monkeypatch):
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
@@ -8847,7 +8747,7 @@ def test_tvdb_titles_keep_only_true_translations(tmp_path, monkeypatch):
     assert (
         web.tvdb_titles(447183) == {}
         and asked[-2:] == [asked[-1]] * 2
-        and "447183:fra:skyhook" not in web.read_json(web.TVDB_TITLES, {})
+        and "447183:fra:skyhook" not in web.read_json(web.COORDINATOR.data_path("tvdb_titles.json"), {})
     )
 
 
@@ -8967,6 +8867,24 @@ def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, mon
         ("X", ["S01E01"]),
         ("Y", ["S01E01"]),
     ]  # one ID on two services: two asks, each its own
+
+
+def test_empty_listing_rules_for_single_and_multiple_upgrade_sources():
+    from downstream.web import web
+
+    source = {"service": "ALL4", "title": "https://c4/24-hours"}
+    show = {"sources": [source, {"service": "STAN", "title": "other"}]}
+    series = {"tvdbId": 42}
+    episode = {"id": 501, "seasonNumber": 5, "episodeNumber": 1}
+    listing = {"v": web.SERVICE_LIST_FORMAT, "matching": web.SERVICE_LIST_MATCHING}
+    single = {"42": {**source, **listing, "count": 0}}
+    assert web.upgrade_number(single, series, source, episode) == "S05E01"
+
+    entry = {"count": 0}
+    multi = {"42": {**listing, "sources_signature": web._sources_signature(show, {}), "sources": {"ALL4": entry}}}
+    assert web._upgrade_number_for_source(multi, series, show, source, episode, {}) is None
+    entry["available"] = {"501": {"match": "title", "same": True, "service": "S02E10"}}
+    assert web._upgrade_number_for_source(multi, series, show, source, episode, {}) == "S02E10"
 
 
 def test_upgrades_ask_the_service_for_the_episode_its_title_found():
@@ -13973,7 +13891,7 @@ def test_two_logouts_at_once_both_stay_logged_out(tmp_path, monkeypatch):
 
     def read_then_wait(path, empty, strict=False, **kwargs):
         value = real_read(path, empty, strict=strict, **kwargs)
-        if path == web.LOGGED_OUT_FILE:
+        if path == web.COORDINATOR.logged_out_file():
             try:
                 both_read.wait()  # the two reads before either write, if nothing keeps them apart
             except threading.BrokenBarrierError:
@@ -13986,7 +13904,7 @@ def test_two_logouts_at_once_both_stay_logged_out(tmp_path, monkeypatch):
         t.start()
     for t in threads:
         t.join(5)
-    closed = real_read(web.LOGGED_OUT_FILE, {})
+    closed = real_read(web.COORDINATOR.logged_out_file(), {})
     assert {first.rpartition(".")[2], second.rpartition(".")[2]} <= set(closed)
 
 
@@ -14390,7 +14308,7 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
         }
     )
     web.write_atomic(
-        web.SERVICE_LISTS,
+        web.COORDINATOR.data_path("service_lists.json"),
         json.dumps(
             {
                 "74796": {
@@ -14433,7 +14351,7 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
     web.write_config({**web.read_config(), "series": {74796: show}})
     listing = web._read_service_list_entry(74796)
     listing["numbering"] = web.listing_numbering(show)  # the listing is of the numbering the series has now
-    web._write_service_list_entry(74796, listing)
+    seed_service_list(74796, listing)
 
     def sonarr_get(path, **p):
         if path == "series":
@@ -14459,12 +14377,12 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
     )
     current = web._read_service_list_entry(74796)
     stale = {**current, "matching": current["matching"] - 1}
-    web._write_service_list_entry(74796, stale)
+    seed_service_list(74796, stale)
     assert web.sonarr_codes_of_service(74796, ["S04E05", "S04E06", "S04E07"]) == (
         {"S04E06": "S17E46", "S04E07": "S17E47"},
         ["S04E05"],
     )
-    web._write_service_list_entry(74796, current)
+    seed_service_list(74796, current)
     found, missing = web.sonarr_codes_of_service(74796, ["S04E05", "S04E06", "S04E07", "S09E09"])
     assert found == {
         "S04E05": "S17E45",
@@ -19354,8 +19272,8 @@ def test_v1_audio_add_adopts_retained_attempt_through_resume_queue(tmp_path, mon
     store.start_child_attempt(batch, item.id, "audio-retained-1", state="downloading", backend="")
 
     assert web.resume_queue() == 1
-    assert batch in web.audio_passes
-    thread = web.audio_passes[batch].thread
+    assert batch in web.COORDINATOR.audio_passes
+    thread = web.COORDINATOR.audio_passes[batch].thread
     thread.join(5)
     assert not thread.is_alive()
     assert not downloads
@@ -19421,7 +19339,7 @@ def test_single_job_resume_at_capacity_refuses_without_deadlock(tmp_path, monkey
             assert await allowed.json() == {"paused": False}
 
     asyncio.run(drive())
-    if kind == "audio_add" and (audio_pass := web.audio_passes.get(batch)) is not None:
+    if kind == "audio_add" and (audio_pass := web.COORDINATOR.audio_passes.get(batch)) is not None:
         audio_pass.thread.join(5)
         assert not audio_pass.thread.is_alive()
     assert started
@@ -19543,8 +19461,8 @@ def test_resume_all_launches_workerless_audio_add_at_asked_capacity(tmp_path, mo
                 assert await resp.json() == {"paused": False}
 
         asyncio.run(resume_all())
-        assert batch in web.audio_passes
-        thread = web.audio_passes[batch].thread
+        assert batch in web.COORDINATOR.audio_passes
+        thread = web.COORDINATOR.audio_passes[batch].thread
         sync.running_jobs.pop("occupant", None)
     finally:
         slot_release.set()
@@ -19932,7 +19850,7 @@ def test_launch_durable_records_mixed_audio_handoff_and_handleless_direct_claim(
     concurrent_slot = coord.claim_launch_slot(direct_batch)
     assert concurrent_slot is not None
     with monkeypatch.context() as patch:
-        patch.setattr(web, "_batch_has_worker_or_reservation", lambda *a, **kw: False)
+        patch.setattr(coord, "has_worker_or_reservation", lambda *a, **kw: False)
         assert web.launch_durable_records((direct_record,), mark_paused=False, coordinator=coord) == 0
     assert direct_batch not in coord.running_jobs
     assert direct_batch in coord.reserved_starts
@@ -20057,7 +19975,7 @@ def test_audio_add_retained_attempt_pauses_when_library_file_unavailable(tmp_pat
             assert resp.status == 200
             assert await resp.json() == {"paused": False}
 
-    audio_pass = web.audio_passes[batch]
+    audio_pass = web.COORDINATOR.audio_passes[batch]
     asyncio.run(resume_after_mount())
     audio_pass.thread.join(5)
     assert not audio_pass.thread.is_alive()
@@ -20182,8 +20100,8 @@ def test_audio_add_retained_attempt_pauses_on_transient_sonarr_error(tmp_path, m
     assert paused_event.wait(5)
     assert batch in sync.paused_jobs
     assert batch in store.pause_state()[1]
-    assert batch in web.audio_passes
-    audio_pass = web.audio_passes[batch]
+    assert batch in web.COORDINATOR.audio_passes
+    audio_pass = web.COORDINATOR.audio_passes[batch]
 
     sonarr_ready.set()
 
@@ -20288,7 +20206,7 @@ def test_audio_add_structural_fallback_clears_marked_mkv_and_completes_whole_dow
     store.start_child_attempt(batch, item.id, "audio-completed-mkv", state="downloading", backend="")
 
     assert web.resume_queue() == 1
-    if (audio_pass := web.audio_passes.get(batch)) is not None:
+    if (audio_pass := web.COORDINATOR.audio_passes.get(batch)) is not None:
         audio_pass.thread.join(5)
         assert not audio_pass.thread.is_alive()
     for worker in list(web.sync_threads):
@@ -20393,7 +20311,7 @@ def test_audio_add_structural_fallback_requeues_retained_attempt_after_unreachab
     def observe_pause(target_batch, held):
         if target_batch == batch:
             if held:
-                assert list(web.audio_passes[batch].pending) == [
+                assert list(web.COORDINATOR.audio_passes[batch].pending) == [
                     (5, "fr", False),
                     (6, "fr", False),
                 ]
@@ -20467,8 +20385,8 @@ def test_audio_add_structural_fallback_requeues_retained_attempt_after_unreachab
     assert paused_event.wait(5)
     assert batch in sync.paused_jobs
     assert batch in store.pause_state()[1]
-    assert batch in web.audio_passes
-    audio_pass = web.audio_passes[batch]
+    assert batch in web.COORDINATOR.audio_passes
+    audio_pass = web.COORDINATOR.audio_passes[batch]
     child5 = store.get_job(batch).children[0]
     assert (child5.state, child5.attempt_job_id) == ("downloading", "old")
 
@@ -20798,7 +20716,7 @@ def test_downloader_settings_read_after_acquiring_the_route_lock(tmp_path, monke
     intervening = "cdm:\n  NF: new\n"
     conf.write_text(before)
     thread = threading.get_ident()
-    lock = cdm._ROUTE_LOCK
+    lock = cdm.ROUTE_LOCK
     history = tmp_path / "history"
 
     class InterveningRouteEdit:
@@ -21764,7 +21682,6 @@ def test_cdm_diagnostic_paths_mask_short_credentials(tmp_path, monkeypatch, sour
         sent = []
         settings = {"events": {"disk": False, "cookies": False, "precheck": False, "cdm": True}}
         monkeypatch.setattr(web, "read_config", lambda: {"notifications": settings})
-        monkeypatch.setattr(web, "ALERTS_FILE", tmp_path / "alerts.json")
         monkeypatch.setattr(
             web.sonarr_sync,
             "notify",
@@ -22525,7 +22442,7 @@ def test_the_saved_config_answers_while_sonarr_is_down(tmp_path, monkeypatch):
     assert "a-sonarr-secret" not in text and "auth" not in answer
     assert json.loads(text)["backups"] == {
         "count": 0,
-        "folder": str(web.BACKUPS_DIR),
+        "folder": str(web.COORDINATOR.data_path("backups")),
         "latest": None,
         "saved": [],
         "offsite": {},
@@ -22559,7 +22476,7 @@ def test_an_unreadable_backups_folder_leaves_the_saved_config_readable(tmp_path,
     status, answer = asyncio.run(go())
     assert status == 200 and answer["config"]["versions"]["settings"]
     # Public errors hide $HOME as ~/ when pytest's tmp_path sits under the home directory.
-    shown = web.no_credentials(web.BACKUPS_DIR)
+    shown = web.no_credentials(web.COORDINATOR.data_path("backups"))
     assert answer["backups"] == {"error": f"Can’t read the backups folder {shown}: Permission denied"}
 
 
@@ -23252,7 +23169,7 @@ def test_post_probe_qualities_probes_missing_refreshes_persists_and_isolates_coo
     stored_entry = web._read_service_list_entry(7)
     flags = {"untrusted": True, "number_conflicts": [404], "sources": {"ATVP": {"available": found["available"]}}}
     stored_entry.update(flags)
-    web._write_service_list_entry(7, stored_entry)
+    seed_service_list(7, stored_entry)
 
     async def go():
         h = {"X-DownStream": "1"}
@@ -23589,6 +23506,26 @@ def test_still_on_serve_sqlite_fast_exit_and_latest_run_overrides_older_unconfir
     assert checked == []
 
 
+def test_cache_read_errors_preserve_strict_and_quiet_modes(tmp_path, capsys):
+    from downstream.web import web
+
+    coord = web.JobCoordinator(data_dir=tmp_path)
+    try:
+        for filename in ("availability_cache.json", "service_lists.json", "tmdb_networks.json"):
+            (tmp_path / filename).write_text("{broken")
+        assert web._read_availability_entries(coord) == {}
+        with pytest.raises(OSError):
+            web._read_availability_entries(coord, strict=True)
+        assert capsys.readouterr().out == ""
+        assert web._read_service_lists(coord) == {}
+        assert web._read_tmdb_networks(target=coord) == {}
+        output = capsys.readouterr().out
+        assert "Could not read service_lists" in output
+        assert "Could not read tmdb_networks" in output
+    finally:
+        coord.state_db().close()
+
+
 def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validation(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
@@ -23627,9 +23564,9 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
             "matching": web.SERVICE_LIST_MATCHING,
         },
     }
-    web.SERVICE_LISTS.write_text(json.dumps(legacy), encoding="utf-8")
+    web.COORDINATOR.data_path("service_lists.json").write_text(json.dumps(legacy), encoding="utf-8")
     assert web._read_service_list_entry(42)["available"] == {"101": {"service": "S01E01"}}
-    assert not web.SERVICE_LISTS.exists()
+    assert not web.COORDINATOR.data_path("service_lists.json").exists()
     assert (tmp_path / "service_lists.json.migrated").is_file()
 
     # 2. _read_config_raw() is NEVER called while state_db._write_lock is held across all 3 writers,
@@ -23689,7 +23626,7 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
 
     # Migrated entry lacking "checked" succeeds on qualities_patch without KeyError.
     no_checked = {k: v for k, v in web._read_service_list_entry(42).items() if k != "checked"}
-    web._write_service_list_entry(42, no_checked)
+    seed_service_list(42, no_checked)
     assert (
         web.keep_service_list(
             42,
@@ -23724,7 +23661,7 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
     for i in range(8):
         assert web._read_service_list_entry(1000 + i)["available"] == {str(i): {"service": "S01E01"}}
 
-    # 3. Coordinator isolation: refresh_service_lists and scan_upgrades read alt_coord.state_db(), not SERVICE_LISTS.
+    # 3. Coordinator isolation: refresh_service_lists and scan_upgrades read alt_coord.state_db().
     alt_dir = tmp_path / "alt-coord"
     alt_coord = web.JobCoordinator(
         data_dir=alt_dir,
@@ -23849,7 +23786,7 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
     )
 
     # 1. Migrate the legacy network cache once.
-    web.NETWORKS_CACHE.write_text(
+    web.COORDINATOR.data_path("tmdb_networks.json").write_text(
         json.dumps(
             {
                 "101": {"name": "HBO", "network_country": "US", "providers": {"AU": []}, "checked": now_iso},
@@ -23859,9 +23796,9 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
         encoding="utf-8",
     )
     sync.current_coordinator().state_db().migrate_all()
-    assert not web.NETWORKS_CACHE.exists()
+    assert not web.COORDINATOR.data_path("tmdb_networks.json").exists()
     assert (tmp_path / "tmdb_networks.json.migrated").is_file()
-    assert web._read_tmdb_network("101")["name"] == "HBO"
+    assert web._read_tmdb_networks(["101"])["101"]["name"] == "HBO"
 
     # 2. GET /api/networks?tmdb=101 uses WHERE key IN (...) batch read (not full-store scan).
     db = sync.current_coordinator().state_db()
@@ -23913,8 +23850,8 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
                     assert (await la.read_cache(["1"]))["1"]["name"] == "NetA"
                     assert (await lb.read_cache(["1"]))["1"]["name"] == "NetB"
                 # Exiting app_a flushed ONLY coord_a; coord_b remains pending and unpersisted.
-                assert web._read_tmdb_network("1", coord_a)["name"] == "NetA"
-                assert web._read_tmdb_network("1", coord_b) is None
+                assert web._read_tmdb_networks(["1"], coord_a)["1"]["name"] == "NetA"
+                assert web._read_tmdb_networks(["1"], coord_b).get("1") is None
                 assert web._get_network_lookups(loop, coord_b, create=False) is lb
                 assert "1" in lb.pending
 
@@ -23944,10 +23881,10 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
             assert ephemeral_ref() is None
 
         asyncio.run(check_isolation())
-        assert web._read_tmdb_network("1", coord_a)["name"] == "NetA"
-        assert web._read_tmdb_network("1", coord_b)["name"] == "NetB"
-        assert web._read_tmdb_network("77", coord_b)["name"] == "BBC Two"
-        assert web._read_tmdb_network("1") is None
+        assert web._read_tmdb_networks(["1"], coord_a)["1"]["name"] == "NetA"
+        assert web._read_tmdb_networks(["1"], coord_b)["1"]["name"] == "NetB"
+        assert web._read_tmdb_networks(["77"], coord_b)["77"]["name"] == "BBC Two"
+        assert web._read_tmdb_networks(["1"]).get("1") is None
     finally:
         coord_a.state_db().close()
         coord_b.state_db().close()
@@ -23967,7 +23904,7 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
         bad_file.write_text(json.dumps({"1": {"name": "Repaired", "checked": now_iso}}), encoding="utf-8")
         bad_coord.state_db().migrate_all()
         assert bad_coord.state_db().is_migrated(web.TMDB_NETWORKS_STORE)
-        assert web._read_tmdb_network("1", bad_coord)["name"] == "Repaired"
+        assert web._read_tmdb_networks(["1"], bad_coord)["1"]["name"] == "Repaired"
     finally:
         bad_coord.state_db().close()
 

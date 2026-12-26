@@ -138,7 +138,7 @@ def test_networks_persists_lookup_when_request_is_cancelled(tmp_path, monkeypatc
             await web._get_network_lookups(loop, create=False).inflight[1]
 
     asyncio.run(run())
-    saved = web._read_tmdb_network("1")
+    saved = web._read_tmdb_networks(["1"]).get("1")
     assert saved is not None, "cancelled request lost the completed TMDB lookup"
     assert saved["name"] == "Network"
 
@@ -267,7 +267,7 @@ def test_networks_newer_lookup_survives_in_progress_cache_write(tmp_path, monkey
             await lookups.flush_task
 
     asyncio.run(run())
-    assert web._read_tmdb_network("1")["name"] == "New"
+    assert web._read_tmdb_networks(["1"])["1"]["name"] == "New"
 
 
 @pytest.mark.parametrize("failure", ["lookup", "cache-write"])
@@ -395,7 +395,7 @@ def test_networks_retries_failed_write_without_another_request(tmp_path, monkeyp
             response = await web.networks(SimpleNamespace(query={"tmdb": "1"}))
             assert json.loads(response.text)["1"]["name"] == "Network"
             await asyncio.wait_for(written.wait(), timeout=1)
-            assert web._read_tmdb_network("1")["name"] == "Network"
+            assert web._read_tmdb_networks(["1"])["1"]["name"] == "Network"
 
     asyncio.run(run())
     assert attempts == 2
@@ -445,7 +445,7 @@ def test_networks_retries_cache_flush_after_storage_failure(tmp_path, monkeypatc
             await asyncio.wait_for(wait_for_cache(), timeout=5)
 
     asyncio.run(run())
-    assert web._read_tmdb_network("2")["name"] == "Net2"
+    assert web._read_tmdb_networks(["2"])["2"]["name"] == "Net2"
 
 
 def test_runs_live_skips_scanning_completed_history_files(tmp_path, monkeypatch):
@@ -1227,7 +1227,7 @@ def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_com
 
 def test_json_cache_stat_error_uses_default(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    path = web.NETWORKS_CACHE
+    path = web.COORDINATOR.data_path("tmdb_networks.json")
     path.write_text('{"1": "Network"}')
     assert web.read_json_cached(path, {}) == {"1": "Network"}
     original_stat = type(path).stat
@@ -1249,7 +1249,7 @@ def test_a_malformed_revocation_file_keeps_revoked_sessions_out(tmp_path, monkey
     req = SimpleNamespace(cookies={web.SESSION_COOKIE: cookie})
     web.forget_session(cookie)
     assert not web.logged_in(req, auth)
-    web.LOGGED_OUT_FILE.write_text("{")  # torn or hand-edited: the list of revoked sessions can't be read
+    web.COORDINATOR.logged_out_file().write_text("{")  # torn or hand-edited: the list of revoked sessions can't be read
     assert web.logged_in(req, auth) is False  # fails closed: the revoked cookie is not accepted again, and no 500
     with pytest.raises(OSError, match="Invalid JSON"):
         web.forget_session(cookie)  # and a logout does not replace the list it could not read
@@ -1258,7 +1258,7 @@ def test_a_malformed_revocation_file_keeps_revoked_sessions_out(tmp_path, monkey
         "null",
         "[" * 100000,
     ):  # valid JSON of the wrong shape, or nested past the parser's depth
-        web.LOGGED_OUT_FILE.write_text(content)
+        web.COORDINATOR.logged_out_file().write_text(content)
         assert web.logged_in(req, auth) is False
     # other state read for a write keeps healing itself: a malformed file is read as empty and written anew
     other = tmp_path / "state.json"
@@ -1276,11 +1276,11 @@ def test_unreadable_revocation_file_fails_closed(tmp_path, monkeypatch, operatio
     assert web.logged_in(req, auth), "a missing revocation file is valid"
     web.forget_session(cookie)
     with monkeypatch.context() as patch:
-        path_type = type(web.LOGGED_OUT_FILE)
+        path_type = type(web.COORDINATOR.logged_out_file())
         original = getattr(path_type, operation)
 
         def denied(path, *args, **kwargs):
-            if path == web.LOGGED_OUT_FILE:
+            if path == web.COORDINATOR.logged_out_file():
                 raise PermissionError("revocation file unreadable")
             return original(path, *args, **kwargs)
 
@@ -1301,14 +1301,14 @@ def test_password_required_avoids_deepcopy_and_caches_logged_out(tmp_path, monke
         }
     )
     cookie = web.session_value({"secret": "s1"})
-    web.LOGGED_OUT_FILE.write_text("{}")
+    web.COORDINATOR.logged_out_file().write_text("{}")
 
     read_json_calls = 0
     real_read_json = web.read_json
 
     def counting_read_json(path, default, strict=False, **kwargs):
         nonlocal read_json_calls
-        if path == web.LOGGED_OUT_FILE:
+        if path == web.COORDINATOR.logged_out_file():
             read_json_calls += 1
         return real_read_json(path, default, strict=strict, **kwargs)
 
@@ -1360,7 +1360,7 @@ def test_the_owner_signs_in_again_when_the_revoked_sessions_list_is_corrupt(tmp_
             await stolen.post("/api/login", json={"password": "password1"}, headers=page)
             copied = stolen.session.cookie_jar.filter_cookies(stolen.make_url("/"))[web.SESSION_COOKIE].value
             await stolen.post("/api/logout", headers=page)
-            web.LOGGED_OUT_FILE.write_text("{")  # the list that revoked it is now corrupt
+            web.COORDINATOR.logged_out_file().write_text("{")  # the list that revoked it is now corrupt
             stolen.session.cookie_jar.update_cookies({web.SESSION_COOKIE: copied})
             revoked = (await stolen.get("/api/state", headers=page)).status
             out = await stolen.post("/api/logout", headers=page)  # 503 (#267), the cookie still dropped
@@ -1371,7 +1371,7 @@ def test_the_owner_signs_in_again_when_the_revoked_sessions_list_is_corrupt(tmp_
             )
             # a wrong password changes nothing: no "log everyone out" for whoever can spoil the list
             wrong = (await owner.post("/api/login", json={"password": "nope"}, headers=page)).status
-            assert web.read_config()["auth"]["secret"] == "s1" and web.LOGGED_OUT_FILE.read_text() == "{"
+            assert web.read_config()["auth"]["secret"] == "s1" and web.COORDINATOR.logged_out_file().read_text() == "{"
             login = (await owner.post("/api/login", json={"password": "password1"}, headers=page)).status
             back = (await owner.get("/api/session", headers=page)).json()
             stolen.session.cookie_jar.update_cookies({web.SESSION_COOKIE: copied})
@@ -1667,7 +1667,6 @@ def test_web_handlers_offload_blocking_disk_io_and_open_paths_fast_path(tmp_path
     monkeypatch.setattr(web, "update_info", spy_update_info)
     monkeypatch.setattr(web, "sonarr_series", lambda: [])
     monkeypatch.setattr(web, "broadcast_next", lambda *a, **kw: {})
-    monkeypatch.setattr(web, "authentication_services", lambda *a, **kw: [])
     monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
     monkeypatch.setattr(web, "dl_options", lambda: {})
     web.sonarr_sync.set_engine(FakeEngine())
@@ -1780,7 +1779,7 @@ def test_movie_listing_skips_absent_folders_and_reuses_unchanged_state(tmp_path,
     folder = downloads / "radarr-2"
     folder.mkdir(parents=True)
     (folder / "film.mkv").touch()
-    path = movies.state_path(coord)
+    path = coord.data_path(movies.STATE_FILE)
     path.write_text('{"1":{"failed":{"why":"before"}}}')
     db = coord.state_db()
     reads, stats, requests = [], [], []

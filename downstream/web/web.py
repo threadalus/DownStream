@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 import apprise
 import requests
@@ -84,7 +84,15 @@ from downstream.web.files import (
 )
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.cdm.inventory import list_routable_device_names, scan_local_devices
-from downstream.downloader.core.engine import Engine, ReloadResult, RemoteWorkerEngine, probe_worker
+from downstream.downloader.core.engine import (
+    DependencyCheck,
+    Engine,
+    RelayLogin,
+    RelayServices,
+    ReloadResult,
+    RemoteWorkerEngine,
+    probe_worker,
+)
 from downstream.downloader.core.placement import claim_name
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import (
@@ -175,9 +183,7 @@ ALREADY_SET_UP = "DownStream is already set up. Sign in instead."
 WRONG_SETUP_CODE = "Wrong setup code. Find it in DownStream's startup log (docker logs downstream)."
 
 
-SonarrError = sonarr.SonarrError
 SonarrKeyError = sonarr.SonarrKeyError
-SonarrProtocolError = sonarr.SonarrProtocolError
 sonarr_answered = sonarr.sonarr_answered
 sonarr_failure = sonarr.sonarr_failure
 sonarr_status = sonarr.sonarr_status
@@ -300,100 +306,6 @@ def service_domains(services: list[dict] | None = None) -> dict[str, str]:
         if site not in domains and (tag := next((t for t in tags if t in installed), None)):
             domains[site] = tag
     return domains
-
-
-def on_site(url: str, *sites: str) -> bool:
-    host = (urlparse(url).hostname or "").removeprefix("www.")
-    return any(host == site or host.endswith("." + site) for site in sites)
-
-
-def series_title(url: str) -> str:
-    """What the service accepts as its title argument, when the watch link is not it. By the link's site, whatever
-    the code of the service for it (Apple TV+ is ATV here, ATVP there)."""
-    query = parse_qs(urlparse(url).query)
-    if on_site(url, "tv.apple.com") and query.get("showId"):  # the link opens an episode; the show is in showId
-        return query["showId"][0]
-    if on_site(url, "tv.apple.com") and (show := re.search(r"/show/[^/]+/(umc\.cmc\.[a-z0-9]+)", url)):
-        return show.group(1)  # the same show in every country's store
-    if on_site(url, "hbomax.com", "max.com") and (show := re.search(r"/(show|movie)/([0-9a-f-]{36})", url)):
-        # …/ch/en/show/<id>/s1/e1-…: HBO Max wants <type>/<id> right after the domain
-        return f"https://play.hbomax.com/{show.group(1)}/{show.group(2)}"
-    if on_site(url, "canalplus.com"):  # tracking and episode parameters; the /h/<id> path is what counts
-        return url.split("?")[0]
-    if on_site(url, "disneyplus.com"):  # drop the locale (/fr-fr/, /en-ca/…)
-        return re.sub(r"(disneyplus\.com)/[a-z]{2}-[a-z]{2}/", r"\1/", url)
-    if on_site(url, "primevideo.com", "amazon.com", "amazon.fr", "amazon.de") and query.get(
-        "gti"
-    ):  # app.primevideo.com: not parsed
-        return query["gti"][0]
-    # These sites' links open one episode; the series page is in the path (an iPlayer episode's programme comes from
-    # BBC's own programme page). From #12, by mj23au.
-    path = urlparse(url).path
-    if on_site(url, "bbc.co.uk") and (pid := re.search(r"/iplayer/episode/([a-z0-9]+)", path)):
-        programme = bbc_programme(
-            pid.group(1)
-        )  # the episode's own when BBC's page can't tell: the link stays an episode's
-        return f"https://www.bbc.co.uk/iplayer/episodes/{programme}" if programme != pid.group(1) else url
-    if on_site(url, "channel4.com") and (show := re.match(r"/programmes/([a-z0-9-]+)", path)):
-        return f"https://www.channel4.com/programmes/{show.group(1)}"
-    if on_site(url, "itv.com") and (show := re.match(r"/watch/([a-z0-9-]+)/([a-z0-9]+)", path)):
-        return f"https://www.itv.com/watch/{show.group(1)}/{show.group(2)}"
-    if on_site(url, "channel5.com") and (show := re.match(r"/(?:show/)?([a-z0-9-]+)", path)):
-        return f"https://www.channel5.com/show/{show.group(1)}"
-    if on_site(url, "paramountplus.com") and (
-        show := re.match(r"(?:/[a-z]{2})?/shows/(?!video/)([A-Za-z0-9_-]+)", path)
-    ):
-        return f"https://www.paramountplus.com/shows/{show.group(1)}/"
-    if on_site(url, "7plus.com.au") and (show := re.match(r"/([a-z0-9-]+)/?$", path)):
-        # ?episode-id= makes SEVEN fetch that one episode; the show is the path alone
-        return f"https://7plus.com.au/{show.group(1)}"
-    if on_site(url, "iview.abc.net.au") and (show := re.match(r"/show/([A-Za-z0-9_-]+)", path)):
-        # …/show/<slug>/series/1/video/<id> opens one episode; AUBC lists the whole show from /show/<slug>
-        return f"https://iview.abc.net.au/show/{show.group(1)}"
-    if on_site(url, "sbs.com.au") and (show := re.match(r"/ondemand/tv-series/([a-z0-9-]+)", path)):
-        return f"https://www.sbs.com.au/ondemand/tv-series/{show.group(1)}"
-    if on_site(url, "u.co.uk") and (show := re.match(r"/shows/([a-z0-9-]+)", path)):
-        return f"https://u.co.uk/shows/{show.group(1)}/watch-online"
-    if on_site(url, "10play.com.au", "10.com.au"):
-        ten_reserved = r"(?!show(?:/|$)|movie(?:/|$)|live(?:/|$)|sport(?:/|$)|news(?:/|$)|search(?:/|$))"
-        if match := re.match(r"/show/([a-z0-9-]+)/(sh[a-z0-9]+)/?$", path):
-            return f"https://10.com.au/show/{match.group(1)}/{match.group(2)}"
-        if match := re.match(r"/movie/([a-z0-9-]+)/(mv[a-z0-9]+)/?$", path):
-            return f"https://10.com.au/movie/{match.group(1)}/{match.group(2)}"
-        if match := re.match(r"/show/([a-z0-9-]+)(?:/[a-z0-9-]+/[a-z0-9-]+/video/[a-z0-9]+)?/?$", path):
-            return f"https://10.com.au/show/{match.group(1)}"
-        if match := re.match(r"/movie/([a-z0-9-]+)(?:/video/[a-z0-9]+)?/?$", path):
-            return f"https://10.com.au/movie/{match.group(1)}"
-        if match := re.match(rf"/{ten_reserved}([a-z0-9-]+)/(sh[a-z0-9]+)/video/[a-z0-9]+/?$", path):
-            return f"https://10.com.au/show/{match.group(1)}/{match.group(2)}"
-        if match := re.match(rf"/{ten_reserved}([a-z0-9-]+)/(mv[a-z0-9]+)/video/[a-z0-9]+/?$", path):
-            return f"https://10.com.au/movie/{match.group(1)}/{match.group(2)}"
-        if show := re.match(rf"/{ten_reserved}([a-z0-9-]+)(?:/|$)", path):
-            return f"https://10.com.au/{show.group(1)}"
-    if on_site(url, "9now.com.au") and (show := re.match(r"/([a-z0-9-]+)(?:/|$)", path)):
-        return f"https://www.9now.com.au/{show.group(1)}"
-    return url
-
-
-bbc_programmes: dict[str, str] = {}  # an iPlayer episode's pid -> its brand's (or its series')
-
-
-def bbc_programme(pid: str) -> str:
-    """The programme an iPlayer episode belongs to, from bbc.co.uk/programmes/<pid>.json: its brand, else its series;
-    the episode itself when the page cannot tell."""
-    if pid not in bbc_programmes:
-        try:
-            node = requests.get(f"https://www.bbc.co.uk/programmes/{pid}.json", timeout=10).json()["programme"]
-            top = pid
-            while node:
-                top = node.get("pid") or top
-                node = (node.get("parent") or {}).get("programme")
-            if not re.fullmatch(r"[a-z0-9]+", top):
-                return pid
-            bbc_programmes[pid] = top
-        except (requests.RequestException, ValueError, KeyError, TypeError):
-            return pid  # not kept: asked again next time
-    return bbc_programmes[pid]
 
 
 BUILD = sonarr_sync.env("BUILD").strip()  # a test build of a branch ("features-aed807a"); a release: empty
@@ -649,15 +561,14 @@ def _drop_obsolete_sonarr_fields(config: dict) -> None:
 
 def public_config(config: Mapping) -> dict:
     """What the browser gets: no password hash, and API keys only as "set" or not."""
-    settings = _plain_json(sonarr_sync.load_settings(config))
-    config = _plain_json(config)
+    settings = sources.thaw(sonarr_sync.load_settings(config))
+    config = sources.thaw(config)
     shown = {k: v for k, v in settings.items() if k not in SECRET_SETTINGS}
     shown.update({f"{k}_set": bool(settings.get(k)) for k in SECRET_SETTINGS})
     shown["downloader_mode"] = "local"
     shown["downloader_url"] = ""
     shown["downloader_command"] = ""
     shown["downloader_api_key_set"] = False
-    shown["backends"] = []
     shown["workers"] = [
         {**{k: v for k, v in w.items() if k != "api_key"}, "api_key_set": bool(w.get("api_key"))}
         for w in settings.get("workers") or []
@@ -990,8 +901,8 @@ def _dump_config_preserving_comments(path: Path, config: dict) -> str:
                 buf = StringIO()
                 rt.dump(existing, buf)
                 return buf.getvalue()
-        except Exception:
-            pass
+        except Exception as error:
+            print(f"Could not preserve configuration comments: {type(error).__name__}", flush=True)
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
 
 
@@ -1311,11 +1222,6 @@ def dist_assets() -> dict[str, tuple[Path, str]]:
     return _load_dist_bundle()[0]
 
 
-def page_html() -> str:
-    """Built Vite index.html for the web UI."""
-    return _load_dist_bundle()[1]
-
-
 def require_frontend_dist() -> None:
     """Fail fast at startup if the Vite production build has not been generated."""
     _load_dist_bundle()
@@ -1609,7 +1515,7 @@ async def state(request):
         with sonarr_sync.on_coordinator(coord):
             return update_info(), read_json(NEWS_FILE, {}), backups_info()
 
-    authentication_entries = authentication_services(service_entries)
+    authentication_entries = list(service_entries)
     summary = await asyncio.to_thread(_run_summary, coord, authentication_entries, service_entries)
     config = await asyncio.to_thread(_read_config_readonly, coord)
     public = await asyncio.to_thread(_public_config_cached, coord, config)
@@ -1646,19 +1552,19 @@ async def state(request):
     )
 
 
-def _merge_remote_specs(tag: str, specs: list[dict], relays: Sequence[object]) -> list[dict]:
+def _merge_remote_specs(tag: str, specs: list[dict], relays: Sequence[RelayServices]) -> list[dict]:
     have = {s["flag"] for s in specs}
     merged = list(specs)
     for server in relays:
-        entry = next((s for s in server.services if s.get("tag") == tag), None)  # type: ignore[attr-defined]
+        entry = next((s for s in server.services if s.get("tag") == tag), None)
         for spec in options.service_specs(entry) if entry else []:
             if spec["flag"] not in have:
                 have.add(spec["flag"])
                 merged.append(
                     {
                         **spec,
-                        "remote": server.name,  # type: ignore[attr-defined]
-                        "help": f"On {server.name} (--remote). {spec['help']}".strip(),  # type: ignore[attr-defined]
+                        "remote": server.name,
+                        "help": f"On {server.name} (--remote). {spec['help']}".strip(),
                     }
                 )
     return merged
@@ -3665,11 +3571,10 @@ def _checked_updated_at(entry: object) -> str:
     return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
 
 
-def _tmdb_cache_target(
-    store: str,
-    filename: str,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
+def _cache_target(
+    store: str, target: JobCoordinator | state_db.StateDB | Path | None
 ) -> tuple[state_db.StateDB, str, Path]:
+    filename = f"{store}.json"
     if target is None:
         target = sonarr_sync.current_coordinator()
     if isinstance(target, JobCoordinator):
@@ -3683,7 +3588,7 @@ def _tmdb_cache_target(
     return db, scoped_store, resolved
 
 
-def _ensure_tmdb_cache_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
+def _ensure_cache_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
     db.ensure_store_migrated(
         store,
         lambda target: target.migrate_json_dict_cache(
@@ -3695,78 +3600,36 @@ def _ensure_tmdb_cache_migrated(db: state_db.StateDB, store: str, legacy_path: P
     )
 
 
-def _read_tmdb_cache_entry(
-    store: str,
-    filename: str,
-    key: int | str,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, object] | None:
-    db, scoped_store, legacy_path = _tmdb_cache_target(store, filename, target)
-    try:
-        _ensure_tmdb_cache_migrated(db, scoped_store, legacy_path)
-        entry = db.get_cache_entry(scoped_store, str(key))
-    except OSError as error:
-        print(f"Could not read {store}: {type(error).__name__}", flush=True)
-        return None
-    return entry if isinstance(entry, dict) else None
-
-
-def _read_tmdb_cache_entries(
-    store: str,
-    filename: str,
-    keys: Sequence[str] | None = None,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, dict[str, object]]:
-    db, scoped_store, legacy_path = _tmdb_cache_target(store, filename, target)
-    try:
-        _ensure_tmdb_cache_migrated(db, scoped_store, legacy_path)
-        entries = db.get_cache_entries(scoped_store, keys)
-    except OSError as error:
-        print(f"Could not read {store}: {type(error).__name__}", flush=True)
-        return {}
-    return {k: v for k, v in entries.items() if isinstance(v, dict)}
-
-
-def _write_tmdb_cache_entries(
-    store: str,
-    filename: str,
-    batch: Mapping[str, Mapping[str, object]],
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> bool:
-    if not batch:
-        return True
-    db, scoped_store, legacy_path = _tmdb_cache_target(store, filename, target)
-    try:
-        _ensure_tmdb_cache_migrated(db, scoped_store, legacy_path)
-        db.set_cache_entries(scoped_store, batch, updated_at_fn=_checked_updated_at)
-        return True
-    except OSError as error:
-        print(f"Could not update {store}: {type(error).__name__}", flush=True)
-        return False
-
-
-def _read_tmdb_network(
-    tmdb_id: int | str,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, object] | None:
-    return _read_tmdb_cache_entry(TMDB_NETWORKS_STORE, "tmdb_networks.json", tmdb_id, target)
-
-
 def _read_tmdb_networks(
     keys: Sequence[str] | None = None,
     target: JobCoordinator | state_db.StateDB | Path | None = None,
 ) -> dict[str, dict[str, object]]:
-    return _read_tmdb_cache_entries(TMDB_NETWORKS_STORE, "tmdb_networks.json", keys, target)
+    db, scoped_store, legacy_path = _cache_target(TMDB_NETWORKS_STORE, target)
+    try:
+        _ensure_cache_migrated(db, scoped_store, legacy_path)
+        entries = db.get_cache_entries(scoped_store, keys)
+    except OSError as error:
+        print(f"Could not read {TMDB_NETWORKS_STORE}: {type(error).__name__}", flush=True)
+        return {}
+    return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
 def _write_tmdb_networks(
     batch: Mapping[str, Mapping[str, object]],
     target: JobCoordinator | state_db.StateDB | Path | None = None,
 ) -> bool:
-    return _write_tmdb_cache_entries(TMDB_NETWORKS_STORE, "tmdb_networks.json", batch, target)
+    if not batch:
+        return True
+    db, scoped_store, legacy_path = _cache_target(TMDB_NETWORKS_STORE, target)
+    try:
+        _ensure_cache_migrated(db, scoped_store, legacy_path)
+        db.set_cache_entries(scoped_store, batch, updated_at_fn=_checked_updated_at)
+        return True
+    except OSError as error:
+        print(f"Could not update {TMDB_NETWORKS_STORE}: {type(error).__name__}", flush=True)
+        return False
 
 
-AVAILABILITY_CACHE = sonarr_sync.DATA / "availability_cache.json"
 AVAILABILITY_STORE = state_db.AVAILABILITY_STORE
 AVAILABILITY_CACHE_HOURS = 24
 AVAILABILITY_QUALITY_TTL_DAYS = 7
@@ -3782,45 +3645,13 @@ def _parse_positive_int_id(raw: str, label: str = "ID") -> int:
     return value
 
 
-def _availability_updated_at(entry: object) -> str:
-    return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
-
-
-def _availability_target(
-    target: JobCoordinator | state_db.StateDB | Path,
-) -> tuple[state_db.StateDB, str, Path]:
-    if isinstance(target, JobCoordinator):
-        db = target.state_db()
-        return db, AVAILABILITY_STORE, db.path.parent / "availability_cache.json"
-    if isinstance(target, state_db.StateDB):
-        return target, AVAILABILITY_STORE, target.path.parent / "availability_cache.json"
-    resolved = Path(target).resolve(strict=False)
-    db = state_db.StateDB.for_path(resolved.parent / "state.db")
-    store = (
-        AVAILABILITY_STORE if resolved.name == "availability_cache.json" else f"{AVAILABILITY_STORE}:{resolved.name}"
-    )
-    return db, store, resolved
-
-
-def _ensure_availability_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
-    db.ensure_store_migrated(
-        store,
-        lambda target: target.migrate_json_dict_cache(
-            store,
-            legacy_path,
-            updated_at_fn=_availability_updated_at,
-            value_filter=lambda v: isinstance(v, dict),
-        ),
-    )
-
-
 def _read_availability_entry(
     target: JobCoordinator | state_db.StateDB | Path,
     tvdb_key: str,
 ) -> dict[str, object] | None:
-    db, store, legacy_path = _availability_target(target)
+    db, store, legacy_path = _cache_target(AVAILABILITY_STORE, target)
     try:
-        _ensure_availability_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entry = db.get_cache_entry(store, str(tvdb_key))
     except OSError:
         return None
@@ -3833,9 +3664,9 @@ def _read_availability_entries(
     *,
     strict: bool = False,
 ) -> dict[str, dict[str, object]]:
-    db, store, legacy_path = _availability_target(target)
+    db, store, legacy_path = _cache_target(AVAILABILITY_STORE, target)
     try:
-        _ensure_availability_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entries = db.get_cache_entries(store, tvdb_keys)
     except OSError:
         if strict:
@@ -3844,24 +3675,13 @@ def _read_availability_entries(
     return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
-def _write_availability_entry(
-    target: JobCoordinator | state_db.StateDB | Path,
-    tvdb_key: str,
-    entry: Mapping[str, object],
-) -> None:
-    db, store, legacy_path = _availability_target(target)
-    _ensure_availability_migrated(db, store, legacy_path)
-    payload = dict(entry)
-    db.set_cache_entry(store, str(tvdb_key), payload, updated_at=_availability_updated_at(payload))
-
-
 def _record_availability_membership(
     target: JobCoordinator | state_db.StateDB | Path,
     tvdb_key: str,
     started_ns: int,
     current_tags: Sequence[str],
 ) -> None:
-    db, store, _ = _availability_target(target)
+    db, store, _ = _cache_target(AVAILABILITY_STORE, target)
     db.record_availability_membership(store, tvdb_key, started_ns, current_tags)
 
 
@@ -3904,7 +3724,7 @@ def _availability_service_signatures(
         dl_opts, svc_opts = sonarr_sync.stacked(probe_show, dict(config))
         opt_hash = hashlib.sha256(
             json.dumps(
-                {"dl": _plain_json(dl_opts), "svc": _plain_json(svc_opts)},
+                {"dl": sources.thaw(dl_opts), "svc": sources.thaw(svc_opts)},
                 sort_keys=True,
                 default=str,
             ).encode()
@@ -3938,7 +3758,7 @@ def _availability_service_signatures(
         ]
         svc_payload = {
             "listings": hashlib.sha256(
-                json.dumps(_plain_json(listings), sort_keys=True, default=str).encode()
+                json.dumps(sources.thaw(listings), sort_keys=True, default=str).encode()
             ).hexdigest()
             if listings
             else "",
@@ -3977,29 +3797,6 @@ def _availability_service_signatures(
     return full_sig, per_service_sigs, legacy_sig
 
 
-def _availability_probe_signature(
-    target_services: Sequence[Mapping[str, object]],
-    serie: Mapping[str, object],
-    show: Mapping[str, object],
-    config: Mapping[str, object],
-    cookie_files: Mapping[str, Sequence[Mapping[str, object]]],
-    auth_status: Mapping[str, Mapping[str, object]],
-    *,
-    coordinator: JobCoordinator | None = None,
-) -> str:
-    """Deterministic SHA-256 signature of effective per-service availability probe inputs."""
-    full_sig, _, _ = _availability_service_signatures(
-        target_services,
-        serie,
-        show,
-        config,
-        cookie_files,
-        auth_status,
-        coordinator=coordinator,
-    )
-    return full_sig
-
-
 def _merge_availability_cache(
     target: JobCoordinator | state_db.StateDB | Path,
     tvdb_key: str,
@@ -4018,8 +3815,8 @@ def _merge_availability_batch(
     updates: dict[str, dict],
 ) -> dict[str, dict[str, object]]:
     """Merge only touched series rows inside one SQLite write transaction."""
-    db, store, legacy_path = _availability_target(target)
-    _ensure_availability_migrated(db, store, legacy_path)
+    db, store, legacy_path = _cache_target(AVAILABILITY_STORE, target)
+    _ensure_cache_migrated(db, store, legacy_path)
     if not updates:
         return {}
     merged_entries: dict[str, dict[str, object]] = {}
@@ -4048,7 +3845,7 @@ def _merge_availability_batch(
                 conn,
                 store,
                 to_upsert,
-                updated_at_fn=_availability_updated_at,
+                updated_at_fn=_checked_updated_at,
             )
         for key, entry in merged_entries.items():
             pending_membership.append(
@@ -4427,7 +4224,7 @@ async def _refresh_series(
         raw_merged_started = hit.get("service_probe_started")
         merged_started_map = raw_merged_started if isinstance(raw_merged_started, Mapping) else {}
         transient_errors = {
-            availability.offer_key(row): str(row.get("error") or "Check failed")
+            sources.listing_key(row): str(row.get("error") or "Check failed")
             for row in probed["services"]
             if isinstance(row, Mapping)
             and row.get("status") == "error"
@@ -4438,10 +4235,10 @@ async def _refresh_series(
             hit = {
                 **hit,
                 "services": [
-                    {**dict(row), "error": transient_errors[availability.offer_key(row)]}
+                    {**dict(row), "error": transient_errors[sources.listing_key(row)]}
                     if isinstance(row, Mapping)
                     and row.get("status") == "found"
-                    and availability.offer_key(row) in transient_errors
+                    and sources.listing_key(row) in transient_errors
                     else row
                     for row in (hit.get("services") or ())
                 ],
@@ -5415,9 +5212,6 @@ def add_or_download(
             run_sync([episode_id], replace=True, kind="upgrade", coordinator=active)
 
 
-audio_passes: dict[str, AudioPass] = COORDINATOR.audio_passes
-
-
 def audio_confirmation_pending(watched: dict, episode_id: int) -> bool:
     return bool((watched.get(str(episode_id)) or {}).get("asked"))
 
@@ -5794,8 +5588,8 @@ def _format_downloader_jobs(current_jobs: Sequence[Mapping[str, object]]) -> tup
     return queue_counts, active_jobs
 
 
-def _format_downloader_tools(env_checks: Sequence[object]) -> list[dict]:
-    return [d.to_dict() for d in env_checks] + [  # type: ignore[attr-defined]
+def _format_downloader_tools(env_checks: Sequence[DependencyCheck]) -> list[dict]:
+    return [d.to_dict() for d in env_checks] + [
         {
             "name": f"{name} (for DownStream)",
             "installed": bool(shutil.which(name)),
@@ -5941,13 +5735,10 @@ def sonarr_health() -> dict:
     if not sonarr_sync.SONARR:
         return {"ok": False, "error": "Sonarr is not set up"}
     try:
-        return {"ok": True, "version": sonarr_get_version()}
+        version = _sonarr_status(sonarr_sync.SONARR, sonarr_sync.HEADERS["X-Api-Key"])
+        return {"ok": True, "version": version}
     except (requests.RequestException, ValueError) as e:
         return {"ok": False, "error": sonarr_failure(e), "answered": sonarr_answered(e)}
-
-
-def sonarr_get_version() -> str:
-    return _sonarr_status(sonarr_sync.SONARR, sonarr_sync.HEADERS["X-Api-Key"])
 
 
 def radarr_health() -> dict:
@@ -5966,7 +5757,6 @@ def check_health() -> None:
     """Refresh every state (Downloader, Sonarr); notify once when one goes down (two
     checks in a row, not a blip) and once when it comes back."""
     settings = read_config()["notifications"]
-    health["servers"] = {}
     for name, state, label in [
         ("downloader", downloader_health(), "Downloader"),
         ("sonarr", sonarr_health(), "Sonarr"),
@@ -5974,8 +5764,7 @@ def check_health() -> None:
         was_down = failures_in_a_row.get(name, 0) >= 2
         failures_in_a_row[name] = 0 if state["ok"] else failures_in_a_row.get(name, 0) + 1
         state["checked"] = datetime.now(timezone.utc).isoformat()
-        if ":" not in name:
-            health[name] = state
+        health[name] = state
         if not (settings.get("events") or {}).get("down", True):
             continue
         if failures_in_a_row[name] == 2:
@@ -6070,7 +5859,6 @@ async def watch_updates():
         await asyncio.sleep(wait)
 
 
-ALERTS_FILE = sonarr_sync.DATA / "alerts.json"  # what was told already: {key: state}, told again only when it changes
 CDM_TEST_EVERY = timedelta(days=1)
 
 
@@ -6237,7 +6025,7 @@ async def status(request):
             main_services = await _async_all_services(request)
         except EngineError:
             main_services = []
-        services = authentication_services(main_services)
+        services = list(main_services)
         summary = await asyncio.to_thread(_run_summary, coord, services, main_services)
         result["authentication"] = summary.authentication
         result["authentication_methods"] = authentication_methods(services)
@@ -7053,7 +6841,6 @@ BACKUP_KEYS = (
     "quality_ladders",
     "scoring_rules",
 )
-BEFORE_RESTORE = sonarr_sync.DATA / "config-before-restore.yaml"  # the settings a restore replaced, its owner only
 
 
 def backup_problem(data) -> str | None:
@@ -7391,7 +7178,6 @@ async def restore(request):
 
 # Automatic backups (#15): the same file as Download a backup, written in the data folder every so many days, the
 # newest kept. Listed in Account with a Download behind the password, and offered by the setup of a new install.
-BACKUPS_DIR = sonarr_sync.DATA / "backups"
 BACKUP_NAME = re.compile(r"downstream-\d{4}-\d{2}-\d{2}-\d{4}\.yaml")
 
 
@@ -7472,9 +7258,6 @@ def backups_info() -> dict:
     if key is not None and saved_backups is _SAVED_BACKUPS_IMPL:
         coord._backups_cache = (key, result)
     return result
-
-
-OFFSITE_FILE = sonarr_sync.DATA / "backup_offsite.json"  # the last backup sent away: {"at", "ok", "name" or "error"}
 
 
 def send_offsite(name: str, text: str) -> dict:
@@ -7678,25 +7461,6 @@ async def _reload_config_async(eng: Engine, config_path: Path) -> ReloadResult:
         return await eng.system.reload(config_path=config_path, reload_services=False, drain=False)
     except EngineError as exc:
         return ReloadResult(applied=False, error=no_credentials(exc))
-
-
-def _reload_config_sync(eng: Engine, config_path: Path) -> ReloadResult:
-    """Invoke ``Engine.system.reload(config_path=..., reload_services=False, drain=False)`` from sync callers."""
-    coro = _reload_config_async(eng, config_path)
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
-def save_downloader_yaml(path: Path, old: str, new: str, *, engine: Engine | None = None) -> dict:
-    """Keep the file as it was, write the new one, and reload through ``Engine.system``."""
-    write_path, broken_before = _write_downloader_yaml_file(path, old, new)
-    eng = engine if engine is not None else sonarr_sync.async_engine()
-    outcome = _reload_config_sync(eng, write_path)
-    return _build_yaml_save_response(write_path, new, outcome, broken_before=broken_before)
 
 
 DOWNLOADER_SETTINGS_SCALARS: dict[str, tuple[str, object]] = {
@@ -8873,13 +8637,13 @@ async def answer_run(request):
 told_logins: dict[str, str] = {}  # remote login id -> the question told, once each
 
 
-def _apply_remote_login_prompts(asking: dict[str, object]) -> None:
+def _apply_remote_login_prompts(asking: Mapping[str, RelayLogin]) -> None:
     for lid, lg in asking.items():
-        prompt = lg.prompt  # type: ignore[attr-defined]
+        prompt = lg.prompt
         if told_logins.get(lid) != prompt:
             told_logins[lid] = prompt or ""
-            service = lg.service or "The service"  # type: ignore[attr-defined]
-            remote = str(lg.remote or "")  # type: ignore[attr-defined]
+            service = lg.service or "The service"
+            remote = str(lg.remote or "")
             sonarr_sync.notify(
                 read_config()["notifications"],
                 "warning",
@@ -9441,7 +9205,6 @@ async def calendar(request):
     )
 
 
-NETWORKS_CACHE = sonarr_sync.DATA / "tmdb_networks.json"  # legacy path (migrated to state.db cache_entries)
 NETWORKS_DAYS = 7
 
 
@@ -10204,7 +9967,6 @@ async def episodes(request):
 def suggest_season_map(sonarr_eps: list[dict], service_eps: list[dict]) -> dict[int, int]:
     """Sonarr season -> the service's, where they differ. By air dates when the service gives
     them (the season sharing the most dates, within 2 days); else the latest seasons in order."""
-    from datetime import date
 
     def days(eps, key):
         by = {}
@@ -10460,7 +10222,6 @@ def stories(text: str | None) -> tuple[str, ...]:
     )  # a part that names no story ("Episode 3"): its stories are not known
 
 
-TVDB_TITLES = sonarr_sync.DATA / "tvdb_titles.json"
 TVDB_TITLES_DAYS = 7
 TVDB_LANGUAGES = {
     "fr": "fra",
@@ -11637,7 +11398,6 @@ def probe_one(
     }
 
 
-SERVICE_LISTS = sonarr_sync.DATA / "service_lists.json"  # legacy path (migrated to state.db cache_entries)
 SERVICE_LISTS_STORE = state_db.SERVICE_LISTS_STORE
 SERVICE_LIST_EVERY = timedelta(days=7)  # each series' listing is asked again in the background after this
 SERVICE_LIST_PAUSE = 2.0  # seconds between two series asked of their services
@@ -11647,45 +11407,13 @@ SERVICE_LIST_FORMAT = 2  # 2: title matches say whether they are the episode's v
 SERVICE_LIST_MATCHING = 2  # bump when title-matching rules change: kept listings re-list over a week
 
 
-def _service_list_updated_at(entry: object) -> str:
-    return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
-
-
-def _service_lists_target(
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> tuple[state_db.StateDB, str, Path]:
-    if target is None:
-        target = sonarr_sync.current_coordinator()
-    if isinstance(target, JobCoordinator):
-        db = target.state_db()
-        return db, SERVICE_LISTS_STORE, db.path.parent / "service_lists.json"
-    if isinstance(target, state_db.StateDB):
-        return target, SERVICE_LISTS_STORE, target.path.parent / "service_lists.json"
-    resolved = Path(target).resolve(strict=False)
-    db = state_db.StateDB.for_path(resolved.parent / "state.db")
-    store = SERVICE_LISTS_STORE if resolved.name == "service_lists.json" else f"{SERVICE_LISTS_STORE}:{resolved.name}"
-    return db, store, resolved
-
-
-def _ensure_service_lists_migrated(db: state_db.StateDB, store: str, legacy_path: Path) -> None:
-    db.ensure_store_migrated(
-        store,
-        lambda target: target.migrate_json_dict_cache(
-            store,
-            legacy_path,
-            updated_at_fn=_service_list_updated_at,
-            value_filter=lambda v: isinstance(v, dict),
-        ),
-    )
-
-
 def _read_service_list_entry(
     tvdb: int | str,
     target: JobCoordinator | state_db.StateDB | Path | None = None,
 ) -> dict[str, object] | None:
-    db, store, legacy_path = _service_lists_target(target)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, target)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entry = db.get_cache_entry(store, str(tvdb))
     except OSError as error:
         print(f"Could not read {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
@@ -11697,9 +11425,9 @@ def _read_service_lists(
     target: JobCoordinator | state_db.StateDB | Path | None = None,
     tvdb_keys: Sequence[str] | None = None,
 ) -> dict[str, dict[str, object]]:
-    db, store, legacy_path = _service_lists_target(target)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, target)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         entries = db.get_cache_entries(store, tvdb_keys)
     except OSError as error:
         print(f"Could not read {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
@@ -11707,24 +11435,13 @@ def _read_service_lists(
     return {k: v for k, v in entries.items() if isinstance(v, dict)}
 
 
-def _write_service_list_entry(
-    tvdb: int | str,
-    entry: Mapping[str, object],
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> None:
-    db, store, legacy_path = _service_lists_target(target)
-    _ensure_service_lists_migrated(db, store, legacy_path)
-    payload = dict(entry)
-    db.set_cache_entry(store, str(tvdb), payload, updated_at=_service_list_updated_at(payload))
-
-
 def keep_elsewhere(tvdb: int, show: dict, elsewhere: dict, expected_checked: str, started: int) -> None:
     coord = sonarr_sync.current_coordinator()
     cfg = _read_config_raw()
-    db, store, legacy_path = _service_lists_target(coord)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, coord)
     key = str(tvdb)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         with db.write() as conn:
             listing = db.get_cache_entry_in(conn, store, key)
             if (
@@ -11740,7 +11457,7 @@ def keep_elsewhere(tvdb: int, show: dict, elsewhere: dict, expected_checked: str
                     "elsewhere_checked": datetime.now(timezone.utc).isoformat(),
                     "elsewhere_started": started,
                 }
-                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_service_list_updated_at(updated))
+                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_checked_updated_at(updated))
     except OSError as error:
         print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
 
@@ -11764,10 +11481,10 @@ def keep_service_list(
     what is still missing has to wait for a source (_settle_qualities)."""
     coord = sonarr_sync.current_coordinator()
     cfg = _read_config_raw()
-    db, store, legacy_path = _service_lists_target(coord)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, coord)
     key = str(tvdb)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         saved_show = _saved_quality_show(tvdb, show, cfg)
         stamps = quality_stamps(saved_show, cfg)
         if stamps is None:  # can't be read now: as they were when the new qualities were asked
@@ -11823,7 +11540,7 @@ def keep_service_list(
                     **({"qualities_at": q_at} if q_at else {}),
                     **({"qualities_left": left} if left else {}),
                 }
-                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_service_list_updated_at(updated))
+                db.upsert_cache_entries_in(conn, store, {key: updated}, updated_at=_checked_updated_at(updated))
                 return updated.get("checked")
         except OSError as error:
             print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
@@ -11952,10 +11669,10 @@ def _update_multi_service_list_source(
         catalog=sources.listing_key(matched_src)[1],
     )
     started = int(found.get("_probe_started") or 0)
-    db, store, legacy_path = _service_lists_target(coord)
+    db, store, legacy_path = _cache_target(SERVICE_LISTS_STORE, coord)
     key = str(tvdb)
     try:
-        _ensure_service_lists_migrated(db, store, legacy_path)
+        _ensure_cache_migrated(db, store, legacy_path)
         with db.write() as conn:
             raw_was = db.get_cache_entry_in(conn, store, key)
             was = raw_was if isinstance(raw_was, dict) else None
@@ -11985,7 +11702,7 @@ def _update_multi_service_list_source(
             else:
                 entry.pop("number_conflicts", None)
             _settle_qualities(entry, {**entry, "_seasons": found.get("_seasons")}, was)
-            db.upsert_cache_entries_in(conn, store, {key: entry}, updated_at=_service_list_updated_at(entry))
+            db.upsert_cache_entries_in(conn, store, {key: entry}, updated_at=_checked_updated_at(entry))
     except OSError as error:
         print(f"Could not update {SERVICE_LISTS_STORE}: {type(error).__name__}", flush=True)
 
@@ -12040,15 +11757,6 @@ def release_learned(tvdb: int, at: str, day: int, zone: str = "") -> bool:
 sonarr_sync.on_release_learned = release_learned
 
 
-def _plain_json(value: object) -> object:
-    """Convert frozen MappingProxyType / tuple views into JSON-serializable plain dict / list values."""
-    if isinstance(value, Mapping):
-        return {k: _plain_json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain_json(v) for v in value]
-    return value
-
-
 def _sources_signature(show: Mapping, config: Mapping | None = None) -> str:
     """Stable signature of a multi-source series' attached sources, numbering, and priority order."""
     cfg = config if config is not None else _read_config_raw()
@@ -12061,7 +11769,7 @@ def _sources_signature(show: Mapping, config: Mapping | None = None) -> str:
                 "title": str(src["title"]),
                 "catalog": sources.listing_key(src)[1],
                 "numbering": {
-                    k: _plain_json(src[k]) for k in (*sonarr_sync.FALLBACK_NUMBERING, "season_pages") if src.get(k)
+                    k: sources.thaw(src[k]) for k in (*sonarr_sync.FALLBACK_NUMBERING, "season_pages") if src.get(k)
                 },
             }
             for src in ordered
@@ -12072,7 +11780,7 @@ def _sources_signature(show: Mapping, config: Mapping | None = None) -> str:
 
 def listing_numbering(show: Mapping) -> str:
     """The settings a listing matched Sonarr's episodes by: changed, the listing no longer holds."""
-    picked = {k: _plain_json(show[k]) for k in (*sonarr_sync.FALLBACK_NUMBERING, "season_pages") if show.get(k)}
+    picked = {k: sources.thaw(show[k]) for k in (*sonarr_sync.FALLBACK_NUMBERING, "season_pages") if show.get(k)}
     return json.dumps(
         json.loads(json.dumps(picked)), sort_keys=True
     )  # season numbers as text, as read back from the file
@@ -12095,7 +11803,7 @@ def profile_fingerprint(show: Mapping, config: Mapping, *, for_listing: bool = F
                 )
     if not configs:
         return ""
-    return hashlib.sha256(json.dumps(_plain_json(configs), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(sources.thaw(configs), sort_keys=True).encode()).hexdigest()
 
 
 def same_listing(hit: dict | None, show: dict, config: Mapping | None = None) -> bool:
@@ -12199,7 +11907,7 @@ def quality_stamps(
     if not any(page for own in pages.values() for page in own.values()):
         return {}
     key = _quality_stamp_key(sonarr_sync.current_coordinator())
-    text = lambda page: json.dumps(json.loads(json.dumps(_plain_json(page), default=str)), sort_keys=True)
+    text = lambda page: json.dumps(json.loads(json.dumps(sources.thaw(page), default=str)), sort_keys=True)
     stamp = lambda page: hmac.new(key, text(page).encode(), "sha256").hexdigest() if page else ""
     return {source: {season: stamp(page) for season, page in own.items()} for source, own in pages.items()}
 
@@ -12215,7 +11923,7 @@ def _season_ladder_stamp(ladder: Mapping | None) -> str:
     effective["steps"] = [{k: v for k, v in step.items() if v} for step in ladder["steps"]]
     if rules := ladder.get("_rules"):
         effective["_rules"] = [{k: v for k, v in rule.items() if k != "name"} for rule in rules]
-    return hashlib.sha256(json.dumps(_plain_json(effective), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(sources.thaw(effective), sort_keys=True).encode()).hexdigest()
 
 
 def _season_ladder_stamps(show: Mapping, config: Mapping, season: int, shared: Mapping | None) -> dict[str, str]:
@@ -15246,25 +14954,31 @@ def _upgrade_number_for_source(
     )
     if not isinstance(src_hit, Mapping) or src_hit.get("error"):
         return own
+    return _listed_upgrade_number(hit, src_hit, page, e, own, per_source=True)
+
+
+def _listed_upgrade_number(
+    hit: Mapping, listing: Mapping, page: dict, e: dict, own: str | None, *, per_source: bool
+) -> str | None:
     if hit.get("matching") != SERVICE_LIST_MATCHING:
         code = f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}"
         return (page.get("episode_map") or {}).get(code)
-    available = src_hit.get("available") or {}
+    available = listing.get("available") or {}
     found_ep = available.get(str(e["id"]))
     if found_ep and (found_ep.get("match") != "title" or found_ep.get("same")):
         return found_ep["service"]
     page_id = page.get("page_of")
-    if (not page_id and src_hit.get("untrusted")) or e["id"] in (src_hit.get("number_conflicts") or ()):
+    if (not page_id and listing.get("untrusted")) or e["id"] in (listing.get("number_conflicts") or ()):
         return None
     if own and any(
         m.get("page") == page_id and m.get("match") == "title" and m["service"].split(".")[0] == own.split(".")[0]
         for m in available.values()
     ):
         return None
-    listed = {str(t.get("key") or "").split(".")[0] for t in src_hit.get("titles") or [] if t.get("page") == page_id}
+    listed = {str(t.get("key") or "").split(".")[0] for t in listing.get("titles") or [] if t.get("page") == page_id}
     if own and listed and own.split(".")[0] not in listed:
         return None
-    if not listed and not available and src_hit.get("count") == 0:
+    if per_source and not listed and not available and listing.get("count") == 0:
         return None
     return own
 
@@ -15280,25 +14994,7 @@ def upgrade_number(lists: dict, serie: dict, show: dict, e: dict) -> str | None:
         not same_listing(hit, show) or hit.get("v") != SERVICE_LIST_FORMAT
     ):  # a 1.4.0 listing can't tell a very title from a close one
         return own  # no listing, or one of another service, URL or numbering: nothing to go by
-    if hit.get("matching") != SERVICE_LIST_MATCHING:
-        code = f"S{e['seasonNumber']:02}E{e['episodeNumber']:02}"
-        return (page.get("episode_map") or {}).get(code)
-    available = hit.get("available") or {}
-    found = available.get(str(e["id"]))
-    if found and (found.get("match") != "title" or found.get("same")):  # a title only when the very title (#12)
-        return found["service"]
-    page_id = page.get("page_of")
-    if (not page_id and hit.get("untrusted")) or e["id"] in (hit.get("number_conflicts") or ()):
-        return None
-    if own and any(
-        m.get("page") == page_id and m.get("match") == "title" and m["service"].split(".")[0] == own.split(".")[0]
-        for m in available.values()
-    ):
-        return None
-    listed = {str(t.get("key") or "").split(".")[0] for t in hit.get("titles") or [] if t.get("page") == page_id}
-    if own and listed and own.split(".")[0] not in listed:
-        return None  # by mj23au: not in the service's last listing (a long series, its old seasons gone): not asked
-    return own
+    return _listed_upgrade_number(hit, hit, page, e, own, per_source=False)
 
 
 def full_check_date(last: dict) -> str | None:
@@ -16912,17 +16608,13 @@ def diagnostic(run_id: str) -> str:
         r".*_url$|.*downloads.*|backup_remote_.*|library_.*_root|proxy_auth_from|cookies_dir|cache_dir|downloader_config_dir"
     )
     settings = {k: v for k, v in config["settings"].items() if not private.fullmatch(k)}
-    for section in ("backends", "workers"):
-        if isinstance(settings.get(section), list):
-            settings[section] = [
-                {
-                    k: v
-                    for k, v in entry.items()
-                    if k not in ("url", "public_url", "downloads", "api_key") and not private.fullmatch(k)
-                }
-                for entry in settings[section]
-                if isinstance(entry, dict)
-            ]
+    settings.pop("backends", None)
+    if isinstance(settings.get("workers"), list):
+        settings["workers"] = [
+            {k: v for k, v in entry.items() if k not in ("url", "api_key") and not private.fullmatch(k)}
+            for entry in settings["workers"]
+            if isinstance(entry, dict)
+        ]
     show = no_proxy_host(show)
     # no host of the user's anywhere: the settings' addresses and the proxies the attempt went through
     setup = card.get("setup") or {}
@@ -17268,11 +16960,6 @@ def _run_summary(
         if cacheable and not coord.waiting:
             coord._run_summary_cache = summary
         return summary
-
-
-def authentication_services(services: list[dict]) -> list[dict]:
-    """Return the active Engine's service contracts."""
-    return list(services)
 
 
 def authentication_methods(services: list[dict]) -> dict[str, list[str]]:
@@ -17983,7 +17670,6 @@ SETUP_PATHS = {
     "/api/sonarr/test",
     "/api/downloader/test",
 }  # open only until a password exists
-failed_logins: dict[str, list[float]] = COORDINATOR.failed_logins
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -18099,12 +17785,6 @@ def setup_code_try(request, body: dict) -> bool:
         failed.pop(next(iter(failed)), None)
     failed.setdefault(ip, []).append(now)
     return False
-
-
-LOGGED_OUT_FILE = COORDINATOR.logged_out_file()  # sessions closed before their end: {signature: expires}
-LOGGED_OUT_LOCK = (
-    COORDINATOR.logged_out_lock
-)  # two logouts at once each read, then write the whole list: one would drop the other
 
 
 def forget_session(value: str, coord: JobCoordinator | None = None) -> None:
@@ -19012,11 +18692,6 @@ async def check_downloader_async(engine: Engine | None = None) -> int:
     return service_count((await eng.catalogue.list_services()).services)
 
 
-def check_downloader(_settings: dict | None = None) -> int:
-    """Synchronous probe of the in-process Engine's installed Service count (excluding EXAMPLE)."""
-    return service_count(sonarr_sync.current_coordinator().engine.catalogue.list_services().services)
-
-
 async def test_downloader(request):
     body = await json_object(request)
     if not trusted(request, body):
@@ -19264,17 +18939,6 @@ async def security_headers(request, response):
         response.headers.setdefault(name, value)
 
 
-def _batch_has_worker_or_reservation(
-    batch: str,
-    *,
-    allow_reserved: str | StartReservation | None = None,
-    coordinator: JobCoordinator | None = None,
-) -> bool:
-    active = sonarr_sync.current_coordinator(coordinator)
-    assert active is not None
-    return active.has_worker_or_reservation(batch, allow_reserved=allow_reserved)
-
-
 def _durable_record_groups(
     record: jobs.DownstreamJob,
     watched: dict | None,
@@ -19283,7 +18947,6 @@ def _durable_record_groups(
     coordinator: JobCoordinator | None = None,
 ) -> tuple[list[tuple[dict, list[int]]], dict | None]:
     active = sonarr_sync.current_coordinator(coordinator)
-    assert active is not None
     upgrades_path = active.upgrades_file()
     effective = record.request.runtime_options()
     per_item = effective.pop("item_options", {})
@@ -19335,7 +18998,7 @@ def launch_durable_records(
         if mark_paused and (record.state == "paused" or active.pause_all_active):
             active.paused_jobs.add(record.id)
         record_slot = reserved_slot if reserved_slot is not None and reserved_slot.batch == record.id else None
-        if _batch_has_worker_or_reservation(record.id, allow_reserved=record_slot, coordinator=active):
+        if active.has_worker_or_reservation(record.id, allow_reserved=record_slot):
             continue
         if record.request.direct:
             with ExitStack() as direct_stack:
@@ -19372,7 +19035,7 @@ def launch_durable_records(
             if slot is not None:
                 batch_stack.enter_context(slot)
             previous = None
-            if _batch_has_worker_or_reservation(batch, allow_reserved=slot, coordinator=active):
+            if active.has_worker_or_reservation(batch, allow_reserved=slot):
                 continue
             if len(groups) > 1:
                 with active.jobs_lock:
@@ -19381,7 +19044,7 @@ def launch_durable_records(
             audio_groups = [(group, ids) for group, ids in groups if group.get("kind") == "audio_add"]
             if audio_groups:
                 with active.jobs_lock:
-                    if _batch_has_worker_or_reservation(batch, allow_reserved=slot, coordinator=active):
+                    if active.has_worker_or_reservation(batch, allow_reserved=slot):
                         continue
                     for group, ids in audio_groups:
                         previous = start_audio_pass(
@@ -19749,21 +19412,20 @@ _BACKGROUND_LOOPS = (
 )
 
 
-def register_background_loops(coordinator: JobCoordinator, *, overwrite: bool = False) -> None:
+_SCOPED_LOOPS = {"watch_sonarr_events", "watch_rechecks", "watch_queue", "watch_alerts", "watch_deferred_retries"}
+
+
+def register_background_loops(
+    coordinator: JobCoordinator, *, overwrite: bool = False, scoped_only: bool = False
+) -> None:
     """Register standard web scheduler background loops on ``coordinator`` without dropping custom loops."""
     existing = set(coordinator.loops.names())
     for loop_name, loop_fn in _BACKGROUND_LOOPS:
         if not overwrite and loop_name in existing:
             continue
-        if loop_name in ("watch_sonarr_events", "watch_rechecks"):
+        if loop_name in _SCOPED_LOOPS:
             coordinator.loops.register(loop_name, functools.partial(loop_fn, coordinator))
-        elif loop_name == "watch_queue":
-            coordinator.loops.register(loop_name, functools.partial(watch_queue, coordinator))
-        elif loop_name == "watch_alerts":
-            coordinator.loops.register(loop_name, functools.partial(watch_alerts, coordinator))
-        elif loop_name == "watch_deferred_retries":
-            coordinator.loops.register(loop_name, functools.partial(watch_deferred_retries, coordinator))
-        else:
+        elif not scoped_only:
             coordinator.loops.register(loop_name, loop_fn)
 
 
@@ -19815,22 +19477,7 @@ def build_app(**options) -> web.Application:
     coordinator = explicit_coordinator or sonarr_sync.COORDINATOR
     if explicit_coordinator is not None and register_loops:
         # Isolated coordinators run coordinator-scoped loops only so they never dispatch against process globals.
-        if "watch_sonarr_events" not in explicit_coordinator.loops.names():
-            explicit_coordinator.loops.register(
-                "watch_sonarr_events", functools.partial(watch_sonarr_events, explicit_coordinator)
-            )
-        if "watch_rechecks" not in explicit_coordinator.loops.names():
-            explicit_coordinator.loops.register(
-                "watch_rechecks", functools.partial(watch_rechecks, explicit_coordinator)
-            )
-        if "watch_queue" not in explicit_coordinator.loops.names():
-            explicit_coordinator.loops.register("watch_queue", functools.partial(watch_queue, explicit_coordinator))
-        if "watch_alerts" not in explicit_coordinator.loops.names():
-            explicit_coordinator.loops.register("watch_alerts", functools.partial(watch_alerts, explicit_coordinator))
-        if "watch_deferred_retries" not in explicit_coordinator.loops.names():
-            explicit_coordinator.loops.register(
-                "watch_deferred_retries", functools.partial(watch_deferred_retries, explicit_coordinator)
-            )
+        register_background_loops(explicit_coordinator, scoped_only=True)
     scoped_engine = (
         explicit_coordinator.async_engine if (explicit_coordinator is not None and "engine" not in options) else None
     )
@@ -19871,10 +19518,6 @@ def __getattr__(name: str):
         return get_default_app()
     if name == "sync_threads":
         return sonarr_sync.COORDINATOR.sync_threads
-    if name == "whole_syncs":
-        return sonarr_sync.COORDINATOR.whole_syncs
-    if name == "last_sync":
-        return sonarr_sync.COORDINATOR.last_sync
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
