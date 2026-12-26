@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -238,11 +239,12 @@ assert os.environ.get("NVM_DIR") == "/test/nvm"
 def test_tool_bins_include_existing_user_and_homebrew_directories(tmp_path):
     local_bin = tmp_path / ".local" / "bin"
     local_bin.mkdir(parents=True)
-    present = {str(local_bin), hook.HOMEBREW_BIN}
+    present = {str(local_bin), "/opt/homebrew/bin"}
+    assert hook.HOMEBREW_BIN == "/opt/homebrew/bin"
     assert hook.tool_bin_directories(str(tmp_path), platform="linux", is_dir=present.__contains__) == [str(local_bin)]
     assert hook.tool_bin_directories(str(tmp_path), platform="darwin", is_dir=present.__contains__) == [
         str(local_bin),
-        hook.HOMEBREW_BIN,
+        "/opt/homebrew/bin",
     ]
     assert hook.tool_bin_directories(str(tmp_path), platform="darwin", is_dir=lambda path: path == str(local_bin)) == [
         str(local_bin)
@@ -253,7 +255,7 @@ def test_tool_bins_include_existing_user_and_homebrew_directories(tmp_path):
 
 def test_path_with_tool_bins_prepends_missing_directories_without_duplication():
     local_bin = "/home/example/.local/bin"
-    homebrew = hook.HOMEBREW_BIN
+    homebrew = "/opt/homebrew/bin"
     assert hook.path_with_tool_bins("/usr/bin:/bin", [local_bin]) == f"{local_bin}:/usr/bin:/bin"
     assert hook.path_with_tool_bins(f"{local_bin}:/usr/bin:/bin", [local_bin]) == f"{local_bin}:/usr/bin:/bin"
     assert hook.path_with_tool_bins(f"/usr/bin:{local_bin}:/bin", [local_bin]) == f"/usr/bin:{local_bin}:/bin"
@@ -320,9 +322,8 @@ assert 'HOME' not in os.environ
     path = (tmp_path / "path").read_text().split(os.pathsep)
     assert path[-2:] == ["/usr/bin", "/bin"]
     extras = path[:-2]
-    if extras:
-        assert extras == [hook.HOMEBREW_BIN]
-        assert os.path.isdir(hook.HOMEBREW_BIN)
+    expected = ["/opt/homebrew/bin"] if sys.platform == "darwin" and os.path.isdir("/opt/homebrew/bin") else []
+    assert extras == expected
 
 
 def test_rejects_clean_checkout_if_head_moved_during_checks(tmp_path):
