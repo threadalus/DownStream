@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.5] - 2026-12-27
+
+### Fixed
+
+- Fixed missing or outdated season picks after changes to streaming profiles, track options, or Generate Dolby Vision on Hybrid shows with multiple sources. Hid episodes from replaced shows and kept movie upgrades visible during sync. (#1044)
+
 ## [2.6.4] - 2026-12-27
 
 ### Fixed
