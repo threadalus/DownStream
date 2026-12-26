@@ -1,10 +1,11 @@
 import logging
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import click
-from pymediainfo import MediaInfo
+from pymediainfo import MediaInfo, Track
 
 from downstream.downloader.core import binaries
 from downstream.downloader.core.constants import context_settings
@@ -119,23 +120,8 @@ def crop(path: Path, aspect: str, letter: bool, offset: int, preview: bool) -> N
     as it may go from being 2px away from a perfect crop, to 20px over-cropping
     again due to sub-sampled chroma.
     """
-    if not binaries.FFMPEG:
-        raise click.ClickException('FFmpeg executable "ffmpeg" not found but is required.')
 
-    if path.is_dir():
-        paths = sorted(list(path.glob("*.mkv")) + list(path.glob("*.mp4")), key=natural_sort_key)
-    else:
-        paths = [path]
-    for video_path in paths:
-        try:
-            video_track = next(iter(MediaInfo.parse(video_path).video_tracks or []))
-        except StopIteration:
-            raise click.ClickException("There's no video tracks in the provided file.") from None
-
-        crop_filter = {"HEVC": "hevc_metadata", "AVC": "h264_metadata"}.get(video_track.commercial_name)
-        if not crop_filter:
-            raise click.ClickException(f"{video_track.commercial_name} Codec not supported.")
-
+    def crop_options(video_track: Track) -> str:
         aspect_w, aspect_h = list(map(float, aspect.split(":")))
         if letter:
             crop_value = (video_track.height - (video_track.width / (aspect_w / aspect_h))) / 2
@@ -143,64 +129,11 @@ def crop(path: Path, aspect: str, letter: bool, offset: int, preview: bool) -> N
         else:
             crop_value = (video_track.width - (video_track.height * (aspect_w / aspect_h))) / 2
             left, top, right, bottom = map(int, [crop_value + offset, 0, crop_value - offset, 0])
-        crop_filter += f"=crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}"
-
         if min(left, top, right, bottom) < 0:
             raise click.ClickException("Cannot crop less than 0, are you cropping in the right direction?")
+        return f"crop_left={left}:crop_top={top}:crop_right={right}:crop_bottom={bottom}"
 
-        if preview:
-            out_path = ["-f", "mpegts", "-"]  # pipe
-        else:
-            out_path = [
-                str(
-                    video_path.with_name(
-                        ".".join(
-                            filter(
-                                bool,
-                                [
-                                    video_path.stem,
-                                    video_track.language,
-                                    "crop",
-                                    str(offset or ""),
-                                    {
-                                        # ffmpeg's MKV muxer does not yet support HDR
-                                        "HEVC": "h265",
-                                        "AVC": "h264",
-                                    }.get(video_track.commercial_name, ".mp4"),
-                                ],
-                            )
-                        )
-                    )
-                )
-            ]
-
-        ffmpeg_call = subprocess.Popen(
-            [
-                str(binaries.FFMPEG),
-                "-nostdin",
-                "-y",
-                "-i",
-                str(video_path),
-                "-map",
-                "0:v:0",
-                "-c",
-                "copy",
-                "-bsf:v",
-                crop_filter,
-            ]
-            + out_path,
-            stdout=subprocess.PIPE,
-        )
-        try:
-            if preview:
-                previewer = binaries.MPV or binaries.FFPlay
-                if not previewer:
-                    raise click.ClickException("MPV/FFplay executables weren't found but are required for previewing.")
-                subprocess.Popen((previewer, "-"), stdin=ffmpeg_call.stdout)
-        finally:
-            if ffmpeg_call.stdout:
-                ffmpeg_call.stdout.close()
-            ffmpeg_call.wait()
+    _edit_video_metadata(path, preview, f"crop.{offset}" if offset else "crop", crop_options)
 
 
 @util.command(name="range")
@@ -222,6 +155,11 @@ def range_(path: Path, full: bool, preview: bool) -> None:
     then your video may have the range set to the wrong value. Flip its range to the
     opposite value and see if that fixes it.
     """
+    label = "full" if full else "limited"
+    _edit_video_metadata(path, preview, f"range.{label}", lambda _: f"video_full_range_flag={int(full)}")
+
+
+def _edit_video_metadata(path: Path, preview: bool, suffix: str, options: Callable[[Track], str]) -> None:
     if not binaries.FFMPEG:
         raise click.ClickException('FFmpeg executable "ffmpeg" not found but is required.')
 
@@ -235,35 +173,17 @@ def range_(path: Path, full: bool, preview: bool) -> None:
         except StopIteration:
             raise click.ClickException("There's no video tracks in the provided file.") from None
 
-        metadata_key = {"HEVC": "hevc_metadata", "AVC": "h264_metadata"}.get(video_track.commercial_name)
-        if not metadata_key:
+        # Use elementary streams because FFmpeg's MKV muxer does not yet support HDR.
+        codec = {"HEVC": ("hevc_metadata", "h265"), "AVC": ("h264_metadata", "h264")}.get(video_track.commercial_name)
+        if not codec:
             raise click.ClickException(f"{video_track.commercial_name} Codec not supported.")
-
+        metadata, extension = codec
+        bitstream_filter = f"{metadata}={options(video_track)}"
         if preview:
-            out_path = ["-f", "mpegts", "-"]  # pipe
+            out_path = ["-f", "mpegts", "-"]
         else:
-            out_path = [
-                str(
-                    video_path.with_name(
-                        ".".join(
-                            filter(
-                                bool,
-                                [
-                                    video_path.stem,
-                                    video_track.language,
-                                    "range",
-                                    ["limited", "full"][full],
-                                    {
-                                        # ffmpeg's MKV muxer does not yet support HDR
-                                        "HEVC": "h265",
-                                        "AVC": "h264",
-                                    }.get(video_track.commercial_name, ".mp4"),
-                                ],
-                            )
-                        )
-                    )
-                )
-            ]
+            name = ".".join(filter(bool, (video_path.stem, video_track.language, suffix, extension)))
+            out_path = [str(video_path.with_name(name))]
 
         ffmpeg_call = subprocess.Popen(
             [
@@ -277,7 +197,7 @@ def range_(path: Path, full: bool, preview: bool) -> None:
                 "-c",
                 "copy",
                 "-bsf:v",
-                f"{metadata_key}=video_full_range_flag={int(full)}",
+                bitstream_filter,
             ]
             + out_path,
             stdout=subprocess.PIPE,
