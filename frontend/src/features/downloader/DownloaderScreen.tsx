@@ -1,12 +1,14 @@
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
-  useCallback,
   useEffect,
   useRef,
   useState,
   type SyntheticEvent,
 } from 'react';
+import { parseServiceStatusPayload, UNREADABLE_ANSWER_MESSAGE } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
+import { queryKeys, serviceCookiesQueryOptions, serviceStatusPath } from '../../query/index';
 import {
   Banner,
   EmptyState,
@@ -69,11 +71,11 @@ interface MaintenanceResponse {
 }
 
 interface DownloaderStatus {
-  ok: boolean;
+  ok: boolean | null;
   error?: string;
   mode?: string;
   version?: string;
-  latest?: string;
+  latest?: string | null;
   address?: string;
   since?: string;
   services?: number;
@@ -95,18 +97,22 @@ export interface DownloaderSettingsPayload {
   serve?: Record<string, unknown>;
 }
 
+const settingsKey = ['downloader', 'settings'] as const;
+const logKey = ['downloader', 'log'] as const;
+
 interface UpkeepRowState {
   busy: boolean;
   note?: string;
   bad?: boolean;
 }
 
-const UPKEEP: ReadonlyArray<readonly [string, string, string]> = [
+const UPKEEP = [
   ['clear-cache', 'Cache and Sign-Ins', 'Clear'],
   ['clear-temp', 'Temporary Files', 'Clear'],
   ['refresh-services', 'Service List', 'Refresh'],
   ['clear-finished', 'Finished Jobs', 'Clear'],
-];
+] as const;
+type UpkeepAction = (typeof UPKEEP)[number][0] | { tag: string };
 
 function initialsOf(label: string): string {
   return label
@@ -163,7 +169,6 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
   const [debug, setDebug] = useState(Boolean(s['debug']));
   const [debugKeys, setDebugKeys] = useState(Boolean(s['debug_keys']));
   const [debugRequests, setDebugRequests] = useState(Boolean(s['debug_requests']));
-  const [saving, setSaving] = useState(false);
   const [advanced, setAdvanced] = useState(false);
 
   const changes = () => {
@@ -204,27 +209,23 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
       }
     }
 
-    return { settings: settingsDiff, serve: serveDiff };
+    return { settings: settingsDiff, serve: serveDiff, base: ds.base };
   };
+
+  const save = useMutation({
+    networkMode: 'always',
+    mutationFn: (body: ReturnType<typeof changes>) =>
+      runtime.http.request<DownloaderSettingsPayload>('/api/downloader/settings', { method: 'PUT', body }),
+  });
+  const saving = save.isPending;
 
   const handleSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (saving) {
       return;
     }
-    setSaving(true);
     try {
-      const res = await runtime.http.request<DownloaderSettingsPayload>(
-        '/api/downloader/settings',
-        {
-          method: 'PUT',
-          body: {
-            ...changes(),
-            ...(ds.base ? { base: ds.base } : {}),
-          },
-        },
-      );
-      setSaving(false);
+      const res = await save.mutateAsync(changes());
       const refusal = res.reload_error;
       onSaved(res, {
         bad: Boolean(refusal),
@@ -234,7 +235,6 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
       });
       say(refusal || 'Downloader settings saved');
     } catch (caught: unknown) {
-      setSaving(false);
       const msg = caught instanceof Error ? caught.message : String(caught);
       onError({ bad: true, text: msg });
       say(msg);
@@ -566,24 +566,84 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
 export function DownloaderScreen() {
   const runtime = useAppRuntime();
   const { svc } = useAppState();
-  const svcRef = useRef(svc);
-  useEffect(() => {
-    svcRef.current = svc;
-  }, [svc]);
   const confirm = useConfirm();
+  const status = useQuery({
+    queryKey: queryKeys.services.status('full'),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: async ({ signal }) => {
+      // SignInLock has no subscription. Wait locally so a route change cannot consume the sign-in result.
+      while (runtime.signInLock.isActive()) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        signal.throwIfAborted();
+      }
+      return runtime.http.request(serviceStatusPath('full'), { signal, validate: parseServiceStatusPayload });
+    },
+    select: ({ downloader }): DownloaderStatus => {
+      if (!downloader) throw new Error(UNREADABLE_ANSWER_MESSAGE);
+      return downloader;
+    },
+  });
+  const cookies = useQuery(serviceCookiesQueryOptions(runtime.http));
+  const log = useQuery({
+    queryKey: logKey,
+    queryFn: ({ signal }) => runtime.http.request<{ log: string }>('/api/downloader/log', { signal }),
+    gcTime: 0,
+  });
+  const settings = useQuery({
+    queryKey: settingsKey,
+    queryFn: ({ signal }) => runtime.http.request<DownloaderSettingsPayload>('/api/downloader/settings', { signal }),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 0,
+  });
+  const loading = status.isPending || settings.isPending || !log.isFetched || !cookies.isFetched;
+  const dl = status.data;
+  const ds = settings.data;
+  const usedServices = [...(cookies.data?.used ?? [])].sort((a, b) => svc(a).localeCompare(svc(b)));
+  const logText = log.data?.log ?? '';
+  const logError = log.error?.message;
+  const reloadingLog = log.isFetching;
+  const retryingReach = status.isFetching;
+  const load = () => Promise.all([status.refetch(), log.refetch(), settings.refetch(), cookies.refetch()]);
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [dl, setDl] = useState<DownloaderStatus | null>(null);
-  const [ds, setDs] = useState<DownloaderSettingsPayload | null>(null);
   const [dsNote, setDsNote] = useState<{ bad: boolean; text: string } | null>(null);
-  const [logText, setLogText] = useState('');
-  const [logError, setLogError] = useState('');
-  const [reloadingLog, setReloadingLog] = useState(false);
-  const [usedServices, setUsedServices] = useState<string[]>([]);
-  const [restarting, setRestarting] = useState(false);
-  const [restartError, setRestartError] = useState('');
-  const [retryingReach, setRetryingReach] = useState(false);
+  const refresh = () => {
+    for (const queryKey of [
+      queryKeys.services.status(), queryKeys.services.status('auth'), queryKeys.services.cookies,
+      queryKeys.state, queryKeys.runs.all, queryKeys.busy, logKey,
+    ]) {
+      void runtime.invalidateQueries({ queryKey });
+    }
+    return runtime.invalidateQueries({ queryKey: queryKeys.services.status('full') });
+  };
+  const restart = useMutation({
+    networkMode: 'always',
+    mutationFn: () => runtime.http.request<DownloaderStatus>('/api/downloader/restart', { method: 'POST', body: {} }),
+    onSuccess: () => {
+      void runtime.invalidateQueries({ queryKey: settingsKey });
+      return refresh();
+    },
+  });
+  const restarting = restart.isPending;
+  const restartError = restart.error?.message;
+  const cancelJob = useMutation({
+    networkMode: 'always',
+    mutationFn: (id: string) => runtime.http.request<{ cancelling: boolean }>(
+      `/api/downloader/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} },
+    ),
+    onSuccess: refresh,
+  });
+  const upkeep = useMutation({
+    networkMode: 'always',
+    mutationFn: (action: UpkeepAction) => runtime.http.request<MaintenanceResponse>(
+      typeof action === 'string'
+        ? `/api/downloader/maintenance/${action}`
+        : `/api/downloader/cache/${encodeURIComponent(action.tag)}/clear`,
+      { method: 'POST', body: {} },
+    ),
+    onSuccess: () => { void refresh(); },
+  });
 
   const [upkeepStates, setUpkeepStates] = useState<Record<string, UpkeepRowState>>({});
   const [cacheStates, setCacheStates] = useState<Record<string, UpkeepRowState>>({});
@@ -600,15 +660,13 @@ export function DownloaderScreen() {
     };
   }, []);
 
-  const [reloadTick, setReloadTick] = useState(0);
-
   useEffect(() => {
     if (restartError) {
       restartBannerRef.current?.querySelector<HTMLElement>('.callout')?.focus();
     }
   }, [restartError]);
 
-  const triggerRestart = useCallback(async () => {
+  const triggerRestart = async () => {
     const ok = await confirm({
       title: 'Restart Downloader?',
       action: 'Restart',
@@ -617,81 +675,15 @@ export function DownloaderScreen() {
     if (!ok || !mountedRef.current) {
       return;
     }
-    setRestarting(true);
-    setRestartError('');
-    try {
-      await runtime.http.request('/api/downloader/restart', { method: 'POST', body: {} });
-      setRestarting(false);
-      say('Downloader restarted');
-      // Reload fresh status after restart
-      setReloadTick((n) => n + 1);
-    } catch (caught: unknown) {
-      setRestarting(false);
-      setRestartError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [confirm, runtime]);
+    restart.mutate(undefined, { onSuccess: () => { say('Downloader restarted'); } });
+  };
 
-  const load = useCallback(async () => {
-    try {
-      const [status, logs, cookies, dlset] = await Promise.all([
-        runtime.http.request<{ downloader: DownloaderStatus }>('/api/status?full=1'),
-        runtime.http
-          .request<{ log: string }>('/api/downloader/log')
-          .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))),
-        runtime.http
-          .request<{ used?: string[] }>('/api/cookies')
-          .catch(() => ({ used: [] as string[] })),
-        runtime.http
-          .request<DownloaderSettingsPayload>('/api/downloader/settings')
-          .catch(() => null),
-      ]);
-      if (!mountedRef.current) {
-        return;
-      }
-      const nextDl = status.downloader;
-      setDl(nextDl);
-      setDs(dlset);
-      if (logs instanceof Error) {
-        setLogText('');
-        setLogError(logs.message);
-      } else {
-        setLogText(logs.log);
-        setLogError('');
-      }
-      const sortedUsed = [...(cookies.used ?? [])].sort((a, b) =>
-        svcRef.current(a).localeCompare(svcRef.current(b)),
-      );
-      setUsedServices(sortedUsed);
-      setLoadError(null);
-      setLoading(false);
-    } catch (caught: unknown) {
-      if (!mountedRef.current) {
-        return;
-      }
-      setLoading(false);
-      setLoadError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }, [runtime]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.resolve().then(() => {
-      if (!cancelled) {
-        void load();
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [load, reloadTick]);
-
-  const runUpkeep = async (
-    key: string,
-    path: string,
-    doneWord: string,
-    isCache: boolean,
-  ) => {
-    if (key === 'clear-cache' && !isCache) {
+  const runUpkeep = async (action: UpkeepAction) => {
+    const isCache = typeof action !== 'string';
+    const key = isCache ? action.tag : action;
+    const doneWord = action === 'refresh-services' ? 'Reloaded' : 'Cleared';
+    if ((isCache ? cacheStates : upkeepStates)[key]?.busy) return;
+    if (action === 'clear-cache') {
       const ok = await confirm({
         title: 'Clear Downloader’s Cache?',
         action: 'Clear Cache',
@@ -704,10 +696,7 @@ export function DownloaderScreen() {
     const setMap = isCache ? setCacheStates : setUpkeepStates;
     setMap((prev) => ({ ...prev, [key]: { ...(prev[key] ?? {}), busy: true } }));
     try {
-      const ans = await runtime.http.request<MaintenanceResponse>(path, {
-        method: 'POST',
-        body: {},
-      });
+      const ans = await upkeep.mutateAsync(action);
       if (!mountedRef.current) {
         return;
       }
@@ -722,7 +711,7 @@ export function DownloaderScreen() {
           ? [`Could not update ${repo.spec ?? 'the service repo'}.`]
           : []),
       ]);
-      const refreshFailed = key === 'refresh-services' && (ans.refreshed === false || errors.length > 0);
+      const refreshFailed = action === 'refresh-services' && (ans.refreshed === false || errors.length > 0);
       const failureText = errors.join(' ') || 'DownStream could not refresh service repos. Check access to the folders and try again.';
       const text =
         refreshFailed
@@ -746,26 +735,8 @@ export function DownloaderScreen() {
     if (reloadingLog) {
       return;
     }
-    setReloadingLog(true);
-    try {
-      const ans = await runtime.http.request<{ log: string }>('/api/downloader/log');
-      if (!mountedRef.current) {
-        return;
-      }
-      setLogText(ans.log);
-      setLogError('');
-      say('Log reloaded');
-    } catch (caught: unknown) {
-      if (!mountedRef.current) {
-        return;
-      }
-      setLogText('');
-      setLogError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      if (mountedRef.current) {
-        setReloadingLog(false);
-      }
-    }
+    const result = await log.refetch();
+    if (mountedRef.current && result.isSuccess) say('Log reloaded');
   };
 
   const handleCancelJob = async (jobId: string) => {
@@ -774,15 +745,11 @@ export function DownloaderScreen() {
     }
     setCancellingJob((prev) => ({ ...prev, [jobId]: true }));
     try {
-      await runtime.http.request(`/api/downloader/jobs/${encodeURIComponent(jobId)}/cancel`, {
-        method: 'POST',
-        body: {},
-      });
+      await cancelJob.mutateAsync(jobId);
       if (!mountedRef.current) {
         return;
       }
       say('Cancelled');
-      await load();
     } catch (caught: unknown) {
       if (!mountedRef.current) {
         return;
@@ -806,15 +773,13 @@ export function DownloaderScreen() {
     </div>
   );
 
-  if (loadError !== null) {
+  if (status.isError && !dl) {
     return (
       <FailedScreen
         label="Downloader"
         title="Can’t Load Downloader"
-        message={loadError}
+        message={status.error.message}
         onRetry={() => {
-          setLoading(true);
-          setLoadError(null);
           void load();
         }}
       />
@@ -855,6 +820,19 @@ export function DownloaderScreen() {
           </div>
         ) : null}
       </div>
+      {status.isRefetchError ? (
+        <Banner
+          tone="bad"
+          icon="x"
+          title="Can’t Refresh Downloader"
+          text={status.error.message}
+          action={
+            <button type="button" className="btn sm" disabled={status.isFetching} onClick={() => { void status.refetch(); }}>
+              Try Again
+            </button>
+          }
+        />
+      ) : null}
       <div ref={restartBannerRef}>
         {restartError ? (
           <Banner tone="bad" icon="x" title="Not Restarted" text={restartError} />
@@ -909,12 +887,7 @@ export function DownloaderScreen() {
                 if (retryingReach) {
                   return;
                 }
-                setRetryingReach(true);
-                void load().finally(() => {
-                  if (mountedRef.current) {
-                    setRetryingReach(false);
-                  }
-                });
+                void load();
               }}
             >
               {retryingReach ? <span className="spin" /> : 'Try Again'}
@@ -977,8 +950,11 @@ export function DownloaderScreen() {
               ds={ds}
               note={dsNote}
               onSaved={(next, nextNote) => {
-                setDs(next);
+                if (!mountedRef.current) return;
+                void runtime.queryClient.cancelQueries({ queryKey: settingsKey, exact: true });
+                runtime.queryClient.setQueryData(settingsKey, next);
                 setDsNote(nextNote);
+                void refresh();
               }}
               onError={(nextNote) => {
                 setDsNote(nextNote);
@@ -1058,7 +1034,6 @@ export function DownloaderScreen() {
                 const st = upkeepStates[key];
                 const isBusy = Boolean(st?.busy);
                 const busyWord = key === 'refresh-services' ? 'Refreshing' : 'Clearing';
-                const doneWord = key === 'refresh-services' ? 'Reloaded' : 'Cleared';
                 return (
                   <div className="cell" key={key}>
                     <div>
@@ -1080,12 +1055,7 @@ export function DownloaderScreen() {
                         aria-busy={isBusy ? 'true' : undefined}
                         aria-disabled={isBusy ? 'true' : undefined}
                         onClick={() => {
-                          void runUpkeep(
-                            key,
-                            `/api/downloader/maintenance/${key}`,
-                            doneWord,
-                            false,
-                          );
+                          void runUpkeep(key);
                         }}
                       >
                         {isBusy ? (
@@ -1137,12 +1107,7 @@ export function DownloaderScreen() {
                           aria-busy={isBusy ? 'true' : undefined}
                           aria-disabled={isBusy ? 'true' : undefined}
                           onClick={() => {
-                            void runUpkeep(
-                              tag,
-                              `/api/downloader/cache/${encodeURIComponent(tag)}/clear`,
-                              'Cleared',
-                              true,
-                            );
+                            void runUpkeep({ tag });
                           }}
                         >
                           {isBusy ? (
