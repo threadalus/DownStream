@@ -69,18 +69,7 @@ class EmbeddedAuth:
 
             session_id = session_handlers.new_session_id(data)
             profile = http.client_profile(data)
-            if not isinstance(service, str) or not service.strip():
-                raise EngineError(APIErrorCode.INVALID_INPUT, "Missing required parameter: service")
-            if not isinstance(auth_only, bool):
-                raise EngineError(APIErrorCode.INVALID_INPUT, "auth_only must be a boolean")
-
-            resolved_title = title_id
-            if auth_only:
-                if resolved_title is not None and (not isinstance(resolved_title, str) or resolved_title.strip()):
-                    raise EngineError(APIErrorCode.INVALID_INPUT, "auth_only sessions must not provide title_id")
-                resolved_title = AUTH_ONLY_TITLE
-            elif not isinstance(resolved_title, str) or not resolved_title.strip():
-                raise EngineError(APIErrorCode.INVALID_INPUT, "Missing required parameter: title_id")
+            resolved_title = session_handlers.session_title_id(service, auth_only, title_id) or AUTH_ONLY_TITLE
 
             normalized_service = auth_policy.validate_service(service, eff_policy)
             if not normalized_service:
