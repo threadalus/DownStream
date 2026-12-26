@@ -6,6 +6,16 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-26
+
+### Added
+
+- Added Settings › Scheduler to choose a local start time for full-library upgrade checks and see when the next check is due. (#1018)
+
+### Fixed
+
+- Fixed missing conflict warnings and outdated schedule summaries when reopening a draft while a save finished. (#1018)
+
 ## [2.5.6] - 2026-12-26
 
 ### Fixed
