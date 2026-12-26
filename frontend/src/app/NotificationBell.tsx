@@ -465,9 +465,9 @@ export function NotificationBell() {
             {actionError}
           </p>
         ) : null}
-        {loadError && !box ? (
-          <div className="bell-empty">
-            <p className="s">{loadError}</p>
+        {loadError && activeTab !== 'activity' ? (
+          <div className="bell-err">
+            <p className="fnote bad" role="alert">{loadError}</p>
             <button
               type="button"
               className="btn sm"
@@ -478,7 +478,8 @@ export function NotificationBell() {
               Retry
             </button>
           </div>
-        ) : activeTab === 'activity' ? (
+        ) : null}
+        {activeTab === 'activity' ? (
           subview === 'log' ? (
             <div className="bell-activity">
               {statusLoading && !statusData ? (
@@ -634,7 +635,7 @@ export function NotificationBell() {
               </button>
             </div>
           )
-        ) : !box ? (
+        ) : loadError && !box?.items.length ? null : !box ? (
           <div className="bell-empty">
             <p className="quiet">Loading notifications…</p>
           </div>

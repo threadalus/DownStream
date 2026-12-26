@@ -13305,11 +13305,16 @@ async def push_unsubscribe(request):
 
 # ---- The bell: every notification, the actions waiting for the person first ----
 
+INBOX_READ_ERROR = "DownStream couldn’t read the inbox. Try again."
+
 
 async def inbox(request):
     coord = _coordinator(request)
     with sonarr_sync.on_coordinator(coord):
-        box = await asyncio.to_thread(sonarr_sync.read_inbox)
+        try:
+            box = await asyncio.to_thread(sonarr_sync.read_inbox, strict=True)
+        except OSError:
+            raise web.HTTPServiceUnavailable(text=INBOX_READ_ERROR) from None
         due = next_sync(datetime.now(timezone.utc))
     read_at = box.get("read_at") or ""
     return web.json_response(
