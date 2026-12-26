@@ -5,6 +5,7 @@ fake Engine and Sonarr.
 """
 
 import asyncio
+import hmac
 import importlib
 import json
 from datetime import datetime, timedelta, timezone
@@ -813,12 +814,19 @@ def seed_previous_listing(app, *, unstamped=False):
     """The previous release saved the profile on the listing and hashed only track options."""
     row = app.row()
     cfg = app.web.read_config()
-    if stamp := app.web.profile_fingerprint(cfg["series"][TVDB], cfg, for_listing=True):
+    show = cfg["series"][TVDB]
+    if stamp := app.web.profile_fingerprint(show, cfg, for_listing=True):
         row["profile_stamp"] = stamp
     if unstamped:
         for winner in row["qualities"].values():
             winner.pop("ladder_stamp")
     row["qualities_stamps"] = {}
+    if profile := cfg["defaults"].get("--profile"):
+        key = (app.folder / "quality_stamps.key").read_bytes()
+        track = hmac.digest(key, json.dumps({"profile": profile}).encode(), "sha256").hex()
+        for source in show.get("sources") or [show]:
+            pages = ["", *map(str, source.get("season_pages", {}))]
+            row["qualities_stamps"][source["service"] if "sources" in show else ""] = dict.fromkeys(pages, track)
     seed_service_list(TVDB, row)
 
 
@@ -836,36 +844,85 @@ def test_a_relisted_winner_without_a_ladder_stamp_follows_the_profile(profiled_s
     assert app.winners() == {"1": "NF 1080", "2": "NF 1080"}
 
 
-@pytest.mark.parametrize("setup", ["single", "audio", "hybrid"])
-def test_an_upgrade_keeps_saved_qualities_until_a_season_changes(profiled_series, setup):
+@pytest.mark.parametrize("scope", ["default", "season"])
+@pytest.mark.parametrize(
+    ("show", "ladder", "titles"),
+    [
+        pytest.param(SINGLE, "", 1, id="none"),
+        pytest.param(SINGLE, "HD", 1, id="plain"),
+        pytest.param(PAGED, "Maximum Quality", 2, id="single"),
+        pytest.param(PAGE_ON_BINGE, "", 3, id="multi"),
+        pytest.param(PAGE_ON_BINGE, "Maximum Quality", 3, id="audio"),
+        pytest.param(PAGE_ON_BINGE, "Hybrid", 3, id="hybrid"),
+    ],
+)
+def test_an_upgrade_keeps_saved_qualities_until_a_season_changes(profiled_series, show, ladder, titles, scope):
     app = profiled_series
+    if show is SINGLE:
+        app.listed["stan-show"] = [1, 2]
 
     def configure(cfg):
-        cfg.update(config_for("Maximum Quality"))
-        if setup == "single":
-            cfg["series"][TVDB] = PAGED
-        elif setup == "audio":
+        cfg.update(config_for(ladder))
+        cfg["series"][TVDB] = {**show}
+        if ladder or "sources" in show:
+            cfg["defaults"]["--profile"] = "first"
+        if ladder == "HD":
+            cfg["quality_ladders"].append({"name": "HD", "steps": [{"min": 1080}]})
+        elif ladder == "Maximum Quality" and "sources" in show:
             cfg["settings"]["audio_accept"] = "en"
-        else:
-            cfg["settings"]["quality_ladder"] = "Hybrid"
+        elif ladder == "Hybrid":
             cfg["quality_ladders"].append({"name": "Hybrid", "steps": [{"range": "HYBRID"}, {"min": 1080}]})
             cfg["series"][TVDB]["options"] = {"--generate-dv": True}
 
     app.save(configure)
-    assert len(app.hourly_pass()) == (2 if setup == "single" else 4)
-    before = app.get()["qualities"]
+    requested = app.hourly_pass()
+    assert len(requested) == (4 if "sources" in show else 2)
+    seed_previous_listing(app, unstamped="sources" in show and not ladder)
+    before = app.row()["qualities"]
     assert set(before) == {"1", "2"}
-    seed_previous_listing(app)
     app.fake.calls.clear()
     assert app.hourly_pass(1) == []
     assert not [name for name, *_ in app.fake.calls if name.startswith("catalogue.")]
     assert app.get()["qualities"] == before
 
-    app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "1080p Balanced"}))
-    assert app.hourly_pass(2) == (["NF S02E01"] if setup == "single" else ["BINGE S02E01", "NF S02E01"])
-    assert app.get()["qualities"]["1"] == before["1"]
-    assert app.seasons()["2"] == "1080"
+    if scope == "default":
+        app.save(lambda cfg: cfg["settings"].update(quality_ladder="1080p Balanced"))
+        assert app.hourly_pass(2) == requested
+    else:
+        app.save(lambda cfg: cfg["series"][TVDB].update(season_ladders={"2": "1080p Balanced"}))
+        assert app.hourly_pass(2) == [call for call in requested if "S02" in call]
+        assert app.get()["qualities"]["1"] == before["1"]
+    assert sum(name == "catalogue.list_titles" for name, *_ in app.fake.calls) == titles
+    assert app.seasons()["2"] == ("" if show is SINGLE else "1080")
     assert app.hourly_pass(3) == []
+
+
+def test_an_option_change_retries_a_missing_season_on_a_listing_without_stamps(install):
+    app = install(PAGED)
+    app.down.add("NF S02E01")
+    assert app.hourly_pass() == ["NF S02E01", "STAN S01E01"]
+    row = app.row()
+    assert row["qualities_left"] == {"2": False}
+    row.pop("qualities_stamps")
+    seed_service_list(TVDB, row)
+    app.down.clear()
+    assert app.hourly_pass(1) == []
+    app.save(lambda cfg: cfg["service_defaults"].update(NF={"options": {"--profile": "second"}}))
+    assert app.hourly_pass(2) == ["NF S02E01"]
+    assert app.seasons() == {"1": "1080", "2": "1080"}
+    assert app.hourly_pass(3) == []
+
+
+@pytest.mark.parametrize("setting", ["audio_accept", "subs_accept"])
+def test_a_language_change_rechecks_profile_winners(profiled_series, setting):
+    app = profiled_series
+    app.save(lambda cfg: cfg.update(config_for("Maximum Quality")))
+    app.hourly_pass()
+    assert app.winners() == {"1": "STAN 2160", "2": "STAN 2160"}
+    app.save(lambda cfg: cfg["settings"].update({setting: "fr"}))
+    assert app.hourly_pass(1) == ["BINGE S02E01", "NF S01E01", "NF S02E01", "STAN S01E01"]
+    assert app.winners() == {}
+    assert app.hourly_pass(2) == []
 
 
 def test_an_upgrade_still_checks_the_saved_track_options(profiled_series, monkeypatch):
