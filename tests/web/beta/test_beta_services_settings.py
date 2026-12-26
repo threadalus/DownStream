@@ -1291,11 +1291,14 @@ def test_reopened_scheduler_checks_for_changes_after_its_own_save(downstream, tm
     if before:
         read.fulfill(response=before)
     else:
-        change_settings_elsewhere(page, server, upgrade_check_days=6)
+        change_settings_elsewhere(page, server, upgrade_check_days=6, sync_every_hours=9)
         read.continue_()
     main = page.get_by_role("main")
     expect(main.get_by_label(label)).to_have_value("5")
     expect(on_screen(main, "Changed elsewhere since you typed this")).to_be_visible(visible=not stale)
+    if not stale:
+        automation = settings_rail(page).get_by_role("link", name="Automation")
+        expect(automation).to_have_attribute("aria-description", "Sync Every 9 Hours")
 
 
 @pytest.mark.parametrize("save_section_first", [False, True])
@@ -1741,6 +1744,34 @@ def test_reopened_section_warns_about_a_moved_worker_route(downstream, tmp_path,
         save_on_leaving_settings(page)
     assert answer.value.status == 409
     assert server.config()["service_defaults"]["ATVP"]["worker"] == "west"
+
+
+def test_reopened_connections_keeps_the_later_route_after_a_stale_read(downstream, tmp_path, page: Page):
+    server, route = worker_settings(downstream, tmp_path, page)
+    change_settings_elsewhere(page, server, sync_every_hours=4)
+    page.reload()
+    expect(route).to_have_value("east")
+    held = hold_saves(page)
+    route.select_option("west")
+    save = page.get_by_role("button", name="Save", exact=True)
+    save.click()
+    sent = held_one(page, held)
+    route.select_option("north")
+    open_settings_link(page, "Display")
+    read = hold_reopened_settings_read(page, "Connections")
+    before = read.fetch()
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["service_defaults"]["ATVP"]["worker"] == "west"
+    assert before.json()["config"]["versions"]["settings"] == sent.request.response().json()["versions"]["settings"]
+    read.fulfill(response=before)
+    expect(route).to_have_value("north")
+    routing = page.get_by_role("region", name="Service Routing")
+    expect(on_screen(routing, "Changed elsewhere since you typed this")).to_have_count(0)
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save.click()
+    assert answer.value.status == 200
+    assert server.config()["service_defaults"]["ATVP"]["worker"] == "north"
 
 
 def test_reopened_section_warns_when_another_client_undoes_a_saved_route(downstream, tmp_path, page: Page):
