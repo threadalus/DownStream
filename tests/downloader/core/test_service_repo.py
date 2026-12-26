@@ -3431,3 +3431,60 @@ def test_rollback_preserves_checkout_held_by_child_process(tmp_path, monkeypatch
         assert (recovery / "original" / "ALPHA" / "__init__.py").read_text() == original + "# written by child\n"
     else:
         assert (recovery / "original" / "ALPHA" / "from_cwd.txt").read_text() == "written via cwd\n"
+
+
+@pytest.mark.parametrize("ref", ["main", "v2"])
+def test_refresh_runs_same_second_change(upstream, monkeypatch, ref):
+    import importlib.util
+
+    from downstream.downloader.core import services
+    from downstream.downloader.core.config import config
+
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    monkeypatch.setattr(config.directories, "services", [f"{url}@{ref}"])
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    for name in (
+        "SERVICES",
+        "SHADOWED",
+        "LOAD_ERRORS",
+        "MODULES",
+        "ALIASES",
+        "LOADED_COMMITS",
+        "PENDING",
+        "PENDING_SINCE",
+        "FOLDER_ERROR_RETRIES",
+    ):
+        monkeypatch.setattr(services, name, type(getattr(services, name))())
+    (upstream.repo / "OTHER").mkdir()
+    (upstream.repo / "OTHER" / "__init__.py").write_text("class OTHER: pass\n")
+    upstream.commit("class EXAMPLE: VERSION = 2\n")
+    upstream.git("tag", "v2")
+    try:
+        assert services.reload_services(["EXAMPLE", "OTHER"]) == []
+        assert services.MODULES["EXAMPLE"].VERSION == 2
+        root = services.service_source_dir("EXAMPLE")
+        source = root / "EXAMPLE" / "__init__.py"
+        stamp = source.stat().st_mtime
+        assert Path(importlib.util.cache_from_source(source)).exists()
+        other = Path(importlib.util.cache_from_source(root / "OTHER" / "__init__.py"))
+        assert other.exists()
+        new = upstream.commit("class EXAMPLE: VERSION = 3\n")
+        upstream.git("tag", "-f", "v2")
+        refresh = services.refresh_repo
+
+        def same_second(spec):
+            result = refresh(spec)
+            os.utime(source, (stamp, stamp))
+            return result
+
+        monkeypatch.setattr(services, "refresh_repo", same_second)
+        [result] = services.refresh_and_reload()
+        assert result["changes"] == ["~EXAMPLE"] and not result["load_errors"]
+        assert service_repo.head(root) == new
+        assert services.MODULES["EXAMPLE"].VERSION == 3
+        assert other.exists()
+    finally:
+        config.directories.services = []
+        services.reload_services(["EXAMPLE", "OTHER"])

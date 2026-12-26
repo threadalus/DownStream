@@ -1000,14 +1000,12 @@ def reload_services(
         errors: list[str] = []
         imported: list[str] = []
         found = {path.parent.stem: path for path in paths}
-        local = _local_service_dirs()
         for tag in wanted:
             if tag not in found:
                 MODULES.pop(tag, None)
                 ALIASES.pop(tag, None)
                 continue
-            if found[tag].parent.parent in local:
-                # Bytecode is checked by whole-second mtime and size: a same-size edit within a second reuses it.
+            if found[tag].parent.parent != getattr(config.directories, "builtin_services", None):
                 _drop_bytecode(found[tag])
             try:
                 MODULES[tag] = load_service(found[tag])
