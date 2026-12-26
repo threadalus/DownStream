@@ -90,9 +90,11 @@ directories:
     even if you chose an older tag or the maintainer moved it. If the tag no longer exists
     upstream, DownStream reports the failure and keeps the previous commit.
 
-    To switch between a tag and a branch, move that repository's clone folder out of
-    `_repos/` or `services_repos/` first. Run `downstream-dl util refresh-services` to
-    clone it again. Keep the old folder until you've saved any local changes you need.
+    Use one branch, tag or default branch per repository in `directories.services`.
+    DownStream skips conflicting entries and refuses to reuse a clone that does not match.
+    To switch branches or switch between a tag and a branch, move that repository's clone
+    folder out of `_repos/` or `services_repos/` first. Restart DownStream to clone it again.
+    Keep the old folder until you've saved any local changes you need.
 
     Set `services_repo_force: true` to make the automatic 24 h refresh behave like
     `refresh-services`. When a refresh is due, the run fetches and hard-resets every clone,

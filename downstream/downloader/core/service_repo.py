@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import configparser
 import ctypes
 import errno
 import hashlib
@@ -249,6 +250,111 @@ def parse_spec(spec: str) -> tuple[str, str | None, str]:
     if SHORTHAND_RE.match(url) and not url.startswith(("http", "ssh", "git@")):
         url = f"https://github.com/{url}"
     return url, branch, slug(url)
+
+
+_PIN_CONFLICT = (
+    "DownStream found conflicting entries for one service repo. "
+    "Keep only one address and branch or tag for that repo in directories.services, then try again."
+)
+_WRONG_CHECKOUT = (
+    "DownStream could not match the service repo to directories.services. "
+    "If you switched to a branch, tag or different address, move the clone folder aside and refresh again. "
+    "Keep the old folder until you have saved your work."
+)
+
+
+def _repo_specs(entries: Any) -> dict[str, str | None]:
+    """Map clone folder to spec. None means two entries disagree about the checkout."""
+    specs: dict[str, str | None] = {}
+    for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
+        if isinstance(entry, str) and is_repo_spec(entry):
+            url, pin, name = parse_spec(entry)
+            previous = specs.setdefault(name, entry)
+            if previous and parse_spec(previous)[:2] != (url, pin):
+                specs[name] = None
+    return specs
+
+
+def _conflicting_pins(name: str) -> bool:
+    from downstream.downloader.core.config import config
+
+    if _repo_specs(config.directories.services).get(name, "") is None:
+        log.error(_PIN_CONFLICT)
+        return True
+    return False
+
+
+def _offline_tags(metadata: Path, current: bytes) -> set[str]:
+    """Find local tags at a detached HEAD when Git is unavailable, even after a tag switch."""
+    root = metadata / "refs/tags"
+    loose = {
+        path.relative_to(root).as_posix(): path.read_bytes().strip()
+        for path in root.rglob("*")
+        if not path.is_symlink() and path.is_file()
+    }
+    tags = {name for name, revision in loose.items() if revision == current}
+    if (metadata / "packed-refs").is_file():
+        lines = (metadata / "packed-refs").read_bytes().splitlines()
+        for i, line in enumerate(lines):
+            revision, _, name = line.partition(b" refs/tags/")
+            if name and os.fsdecode(name) not in loose:
+                if revision == current or lines[i + 1 : i + 2] == [b"^" + current]:
+                    tags.add(os.fsdecode(name))
+    return tags
+
+
+def _matches_checkout(dest: Path, spec: str, *, fetching_tag: bool = False) -> bool:
+    """Use the origin and single-branch fetch ref that Git recorded when it cloned the repo."""
+    url, pin, _ = parse_spec(spec)
+    metadata = dest / ".git"
+    if not (metadata / "config").is_file():
+        return not ((metadata / "HEAD").is_file() and (metadata / "objects").is_dir())
+    git = [str(binaries.Git), "-C", str(dest)]
+    try:
+        if binaries.Git:
+            origin = _run_git([*git, "config", "--local", "--get-all", "remote.origin.url"])
+            if origin.returncode or origin.stdout != os.fsencode(url) + b"\n":
+                return False
+            fetch = _run_git([*git, "config", "--local", "--get-all", "remote.origin.fetch"])
+            ref = os.fsdecode(fetch.stdout).strip()
+        else:
+            settings = configparser.RawConfigParser()
+            settings.read(metadata / "config", encoding="utf-8")
+            if settings.get('remote "origin"', "url") != url:
+                return False
+            ref = settings.get('remote "origin"', "fetch")
+        if "\n" in ref:
+            return False
+        source = ref.removeprefix("+").partition(":")[0]
+        current = (metadata / "HEAD").read_bytes().strip()
+        attached = current.startswith(b"ref:")
+        if source.startswith("refs/tags/"):
+            if not pin or attached:
+                return False
+            if fetching_tag:
+                return True
+            if not binaries.Git:
+                return pin in _offline_tags(metadata, current)
+            tags = _run_git([*git, "tag", "--points-at", "HEAD"])
+            if tags.returncode:
+                return False
+            if tags.stdout:
+                return os.fsencode(pin) in tags.stdout.splitlines()
+            return source == f"refs/tags/{pin}"
+        if not pin:
+            default = (metadata / "refs/remotes/origin/HEAD").read_bytes().strip()
+            pin = os.fsdecode(default.removeprefix(b"ref: refs/remotes/origin/"))
+        if source != f"refs/heads/{pin}":
+            return False
+        if not attached:
+            return True
+        if not binaries.Git:
+            branch = os.fsdecode(current.removeprefix(b"ref: refs/heads/"))
+            section = f'branch "{branch}"'
+            return settings.get(section, "remote") == "origin" and settings.get(section, "merge") == source
+        return upstream_ref(dest) == f"refs/remotes/origin/{pin}"
+    except (OSError, configparser.Error, UnicodeError, subprocess.TimeoutExpired):
+        return False
 
 
 def slug(url: str) -> str:
@@ -505,18 +611,21 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
     Manual ``refresh-services`` uses ``refresh_repo`` and ignores the TTL.
     """
     url, branch, dest_name = parse_spec(spec)
-    if not _valid_clone_name(dest_name, spec):
+    if not _valid_clone_name(dest_name, spec) or _conflicting_pins(dest_name):
         return None
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
 
     if _clone_state(dest, spec) != "present":
         return clone(url, branch, dest, stamp)
-    if is_stale(stamp, ttl):
-        if force:
-            force_sync(dest, stamp, branch, stamp_on_failure=True)
-        else:
-            pull(dest, stamp)
+    stale = is_stale(stamp, ttl)
+    if stale and force and force_sync(dest, stamp, branch, stamp_on_failure=True, spec=spec):
+        return dest
+    if not _matches_checkout(dest, spec):
+        log.error(_WRONG_CHECKOUT)
+        return None
+    if stale and not force:
+        pull(dest, stamp)
     return dest
 
 
@@ -635,7 +744,7 @@ def _publish(source: Path, dest: Path, spec: str) -> _PublishedDir | None:
         state = _clone_state(dest, spec)
         if state == "present":
             # Another caller can publish the same checkout during our download. Never undo its work.
-            if _same_clone(source, dest):
+            if _same_clone(source, dest) and _matches_checkout(dest, spec):
                 return None
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
         source_stat = os.lstat(source)
@@ -767,7 +876,7 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
     A missing path means refresh failed. An existing path with no changes means the clone is up to date.
     """
     url, branch, dest_name = parse_spec(spec)
-    if not _valid_clone_name(dest_name, spec):
+    if not _valid_clone_name(dest_name, spec) or _conflicting_pins(dest_name):
         return None, []
     dest = repos_base() / dest_name
     stamp = stamp_for(dest)
@@ -776,7 +885,7 @@ def refresh_repo(spec: str) -> tuple[Path | None, list[str]]:
         return (cloned, ["cloned (new)"]) if cloned else (None, [])
     old = head(dest)
     discarded = local_dirty_services(dest) if binaries.Git else []
-    if not force_sync(dest, stamp, branch):
+    if not force_sync(dest, stamp, branch, spec=spec):
         return None, []
     lines = [f"!{tag}" for tag in discarded]  # ! = local changes discarded
     lines += changed_services(dest, old, head(dest))
@@ -870,6 +979,8 @@ def stage_service_repo(
     if _clone_state(dest, spec) == "present":
         if not (live_head := head(dest)):
             return None
+        if not _matches_checkout(dest, spec):
+            raise PromotionError(_WRONG_CHECKOUT)
         if not is_stale(stamp_for(dest), ttl) or (not force and is_dirty(dest)):
             return _pin_live_repo(spec, dest, live_head, force=force, stamp=False)
         # an existing clone refreshes the branch it tracks, as `pull` does
@@ -1396,6 +1507,8 @@ def promote_staged_repo(staged: StagedServiceRepo) -> Callable[[], str | None]:
 
 def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
     dest, name = staged.dest, shown_address(staged.spec)
+    if staged.live_head is not None and not _matches_checkout(dest, staged.spec):
+        raise PromotionError(_WRONG_CHECKOUT)
     if staged.path == dest:  # pinned: validation read the live clone as it is
         if head(dest) != staged.live_head or staged.live_state is None or _worktree_state(dest) != staged.live_state:
             raise PromotionError(_CHANGED_DURING_RELOAD)
@@ -1565,16 +1678,20 @@ class StagedServiceRepos:
         self.cleanup()
         self.recovered = []
         raw = list(service_entries) if isinstance(service_entries, (list, tuple)) else [service_entries]
-        specs: dict[str, str] = {}  # clone dir name -> first spec naming it, as discovery resolves them
-        for entry in raw:
-            if isinstance(entry, str) and is_repo_spec(entry):
-                specs.setdefault(parse_spec(entry)[2], entry)
-        if not specs or not binaries.Git:
+        specs = _repo_specs(raw)
+        if None in specs.values():
+            raise PromotionError(_PIN_CONFLICT)
+        if not specs:
             return
         base = repos_base(raw, data_dir=data_dir)
+        if not binaries.Git:
+            for name, spec in specs.items():
+                if spec and _valid_clone_name(name, spec) and not _matches_checkout(base / name, spec):
+                    raise PromotionError(_WRONG_CHECKOUT)
+            return
         self.root, workspace_fd = self._workspace.enter_context(_workspace(base))
         for spec in specs.values():
-            if staged := stage_service_repo(spec, base, self.root, force=force, workspace_fd=workspace_fd):
+            if spec and (staged := stage_service_repo(spec, base, self.root, force=force, workspace_fd=workspace_fd)):
                 self.repos.append(staged)
         if not any(staged.stamp for staged in self.repos):
             self._workspace.close()
@@ -1727,13 +1844,18 @@ def changed_services(dest: Path, old: str | None, new: str | None) -> list[str]:
     return lines
 
 
-def force_sync(dest: Path, stamp: Path, ref: str | None = None, *, stamp_on_failure: bool = False) -> bool:
+def force_sync(
+    dest: Path, stamp: Path, ref: str | None = None, *, stamp_on_failure: bool = False, spec: str | None = None
+) -> bool:
     """Reset to the tracked branch or configured tag. Throttle failed automatic attempts while offline."""
     if not binaries.Git:
         log.error("DownStream could not refresh the service repo. Install Git and try again.")
         return False
     git = [str(binaries.Git), "-C", str(dest)]
     with _refresh_lock(dest):
+        if spec is not None and not _matches_checkout(dest, spec, fetching_tag=True):
+            log.error(_WRONG_CHECKOUT)
+            return False
         detached = False
         try:
             fetch = [*git, "fetch", "--depth", "1", "origin"]

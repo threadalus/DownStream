@@ -1121,7 +1121,7 @@ def test_nested_repo_conflict_keeps_local_file_and_shows_only_safe_paths(upstrea
     (upstream.repo / folder).mkdir(exist_ok=True)
     if tracked:
         upstream.commit("X = 'old'\n", path)
-    service_repo.shallow_clone(url, "main", dest)
+    service_repo.shallow_clone(url, None, dest)
     old = service_repo.head(dest)
     upstream.commit("X = 'new'\n", path)
     staging = service_repo.StagedServiceRepos()
@@ -1374,7 +1374,7 @@ def test_locked_index_hides_clone_on_update_and_restore_and_allows_retry(upstrea
     url = "https://git.invalid/team/providers.git"
     set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     dest = upstream.base / service_repo.parse_spec(url)[2]
-    service_repo.shallow_clone(url, "main", dest)
+    service_repo.shallow_clone(url, None, dest)
     old = service_repo.head(dest)
     newer = upstream.commit("X = 2\n")
     staging = service_repo.StagedServiceRepos()
@@ -2227,7 +2227,7 @@ def test_the_new_warnings_hide_the_credentials_of_the_url(upstream, caplog, monk
     set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
     spec = f"{url}@main" if url.startswith("https://") else url  # the other two can't name a branch
     dest = upstream.base / service_repo.parse_spec(spec)[2]
-    service_repo.shallow_clone(url, "main", dest)
+    service_repo.shallow_clone(url, service_repo.parse_spec(spec)[1], dest)
     old = service_repo.head(dest)
     rewrite_unrelated(upstream)
     real_git = service_repo._run_git
@@ -3516,3 +3516,156 @@ def test_forgotten_upstream_explains_how_to_keep_local_work(upstream, monkeypatc
     assert "git log" in message and "git status" in message
     assert "back up" in message.lower() and "refresh-services" in message and "discard" in message
     assert dest.name not in message and upstream.spec not in message
+
+
+@pytest.mark.parametrize(
+    "initial, requested",
+    [("@main", "@v1"), ("", "@v1"), ("@v1", "@main"), ("@v1", ""), ("@release", ""), ("@main", "@release")],
+)
+def test_switching_pin_refuses_before_using_or_replacing_a_clone(upstream, monkeypatch, caplog, initial, requested):
+    from downstream.downloader.core.config import config
+
+    url = "https://user:madeup@git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [url + initial])
+    upstream.git("tag", "v1")
+    upstream.git("branch", "release")
+    upstream.commit("X = 2\n")
+    dest = service_repo.resolve_service_repo(url + initial)
+    local = dest / "EXAMPLE" / "__init__.py"
+    local.write_text("X = 'mine'\n")
+    (dest / "notes").write_text("keep")
+    before = clone_state(dest)
+    assert service_repo.resolve_service_repo(url + initial) == dest
+    spec = url + requested
+    config.directories.services = [spec]
+    assert service_repo.resolve_service_repo(spec) is None
+    with monkeypatch.context() as offline:
+        offline.setattr(service_repo.binaries, "Git", None)
+        assert service_repo.resolve_service_repo(spec) is None
+        with pytest.raises(service_repo.PromotionError, match="move the clone folder aside"):
+            service_repo.StagedServiceRepos().stage([spec], data_dir=upstream.data)
+    assert service_repo.resolve_service_repo(spec, ttl=0, force=True) is None
+    assert service_repo.refresh_repo(spec) == (None, [])
+    staging = service_repo.StagedServiceRepos()
+    try:
+        with pytest.raises(service_repo.PromotionError, match="move the clone folder aside"):
+            staging.stage([spec], data_dir=upstream.data, force=True)
+    finally:
+        staging.cleanup()
+    assert clone_state(dest) == before
+    assert local.read_text() == "X = 'mine'\n" and (dest / "notes").read_text() == "keep"
+    assert "directories.services" in caplog.text and "move the clone folder aside" in caplog.text
+    assert "madeup" not in caplog.text and dest.name not in caplog.text
+
+
+def test_conflicting_pins_leave_both_revisions_alone_and_other_repos_work(upstream, monkeypatch, caplog):
+    from downstream.downloader.core.config import config
+
+    url = "https://git.invalid/o/svc.git"
+    other = "https://git.invalid/o/other.git"
+    cfg = upstream.repo.parent / "gitconfig"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    upstream.git("config", "--file", str(cfg), "--add", f"url.{upstream.spec}.insteadOf", other)
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    specs = [url + "@v1", url + "@v2"]
+    monkeypatch.setattr(config.directories, "services", [*specs, other])
+    upstream.git("tag", "v1")
+    upstream.commit("X = 2\n")
+    upstream.git("tag", "v2")
+    for spec in specs:
+        assert service_repo.resolve_service_repo(spec) is None
+        assert service_repo.refresh_repo(spec) == (None, [])
+    assert "directories.services" in caplog.text
+    assert not (upstream.base / service_repo.parse_spec(url)[2]).exists()
+    dest = service_repo.resolve_service_repo(other)
+    assert dest and service_repo.head(dest) == service_repo.head(upstream.repo)
+    staging = service_repo.StagedServiceRepos()
+    try:
+        with pytest.raises(service_repo.PromotionError, match="directories.services"):
+            staging.stage(specs, data_dir=upstream.data)
+    finally:
+        staging.cleanup()
+
+
+@pytest.mark.parametrize("git_available", [True, False])
+def test_switching_back_to_original_tag_does_not_reuse_another_revision(tagged_repo, monkeypatch, git_available):
+    url, dest = tagged_repo
+    assert service_repo.refresh_repo(f"{url}@v1") == (dest, ["~EXAMPLE"])
+    if not git_available:
+        git_out(dest, "reflog", "expire", "--expire=now", "--all")
+        monkeypatch.setattr(service_repo.binaries, "Git", None)
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+    assert service_repo.resolve_service_repo(f"{url}@v1") == dest
+
+
+def test_offline_reuse_refuses_an_unverified_annotated_tag(upstream, tagged_repo, monkeypatch):
+    url, dest = tagged_repo
+    upstream.git("tag", "-f", "-a", "-m", "release", "v1", "v1^{}")
+    assert service_repo.refresh_repo(f"{url}@v1") == (dest, ["~EXAMPLE"])
+    monkeypatch.setattr(service_repo.binaries, "Git", None)
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+    upstream.git("-C", str(dest), "pack-refs", "--all")
+    assert service_repo.resolve_service_repo(f"{url}@v1") == dest
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+
+
+@pytest.mark.parametrize("git_available", [True, False])
+def test_reuse_refuses_a_branch_that_no_longer_tracks_the_pin(upstream, monkeypatch, git_available):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = service_repo.resolve_service_repo(upstream.spec)
+    git_out(dest, "checkout", "-qb", "mine")
+    with monkeypatch.context() as offline:
+        if not git_available:
+            offline.setattr(service_repo.binaries, "Git", None)
+        assert service_repo.resolve_service_repo(upstream.spec) is None
+    assert git_out(dest, "branch", "--show-current").strip() == "mine"
+
+
+def test_reload_rejects_another_origin_before_validation(upstream, handmade):
+    from downstream.downloader.core.engine import APIErrorCode, EngineError
+
+    git_out(upstream.dest, "remote", "set-url", "origin", "https://user:madeup@git.invalid/o/svc.git")
+    before = clone_state(upstream.dest)
+    with pytest.raises(EngineError, match="move the clone folder aside") as exc:
+        handmade.reload("v1", stale=False)
+    assert exc.value.code == APIErrorCode.CONFLICT
+    assert "madeup" not in str(exc.value)
+    assert clone_state(upstream.dest) == before
+
+
+@pytest.mark.parametrize("when", ["new", "existing"])
+def test_promotion_rechecks_the_pin_at_the_same_revision(upstream, when):
+    upstream.git("branch", "release")
+    if when == "existing":
+        live_clone(upstream)
+    staging = service_repo.StagedServiceRepos()
+    try:
+        staging.stage([upstream.spec], data_dir=upstream.data)
+        if when == "new":
+            service_repo.shallow_clone(upstream.spec, "release", upstream.dest)
+        else:
+            git_out(upstream.dest, "remote", "set-url", "origin", (upstream.repo.parent / "other.git").as_uri())
+        before = clone_state(upstream.dest)
+        with pytest.raises(service_repo.PromotionError):
+            staging.promote()
+    finally:
+        staging.cleanup()
+    assert clone_state(upstream.dest) == before
+
+
+@pytest.mark.parametrize("git_available", [True, False])
+def test_reuse_requires_one_unambiguous_origin_and_fetch_ref(upstream, monkeypatch, git_available):
+    monkeypatch.setattr(service_repo, "repos_base", lambda: upstream.base)
+    dest = service_repo.resolve_service_repo(upstream.spec)
+    if not git_available:
+        monkeypatch.setattr(service_repo.binaries, "Git", None)
+    assert service_repo.resolve_service_repo(upstream.spec) == dest
+    upstream.git(
+        "-C", str(dest), "config", "--add", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"
+    )
+    assert service_repo.resolve_service_repo(upstream.spec) is None
+    upstream.git("-C", str(dest), "config", "--unset", "remote.origin.fetch", "other")
+    upstream.git("-C", str(dest), "remote", "set-url", "origin", "https://git.invalid/another/repo")
+    assert service_repo.resolve_service_repo(upstream.spec) is None
