@@ -131,3 +131,4 @@ def test_gitleaks_super_board_allowlist_is_the_only_remaining_reference() -> Non
     assert "super-board" not in tracked
     assert "super_board" not in tracked
     assert not (REPO_ROOT / "docs/super-board").exists()
+    assert not (REPO_ROOT / "docs/web/agents").exists()
