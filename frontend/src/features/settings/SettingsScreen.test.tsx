@@ -154,7 +154,7 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     });
     const runtime = createAppRuntime({ fetchImpl });
     const store = getSettingsStore(runtime);
-    onTestFinished(() => runtime.dispose());
+    onTestFinished(() => { runtime.dispose(); });
     const base = uiCfg().config as SettingsConfig;
     const sent: SettingsConfig['settings'] = { ...base.settings, sync_every_hours: 7 };
     const sentDraft = { baseConfig: base, fields: { sync_every_hours: 7 }, routes: {}, fieldErrors: [] };
