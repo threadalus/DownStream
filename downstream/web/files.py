@@ -14,62 +14,36 @@ from pathlib import Path
 from downstream.downloader.core.utils.atomic_io import (
     FSYNC_UNSUPPORTED_ERRNOS,
     PRIVATE,
-    FileStamp,
-    exclusive_file_lock,
     file_stamp,
     fsync_directory,
-    fsync_fd,
     fsync_file,
-    lock_fd,
     shared_or_private,
-    unlock_fd,
     write_atomic,
 )
 from downstream.downloader.core.utils.redact import (
     CREDENTIALS,
-    CREDENTIALS_WITH_REST,
     PRIVATE_QUERY_KEY,
-    REDACTED,
-    SENSITIVE_HEADER,
-    SENSITIVE_QUERY,
-    URL_FRAGMENT,
-    URL_QUERY,
-    RedactionPreset,
     display_argument,
     mask_credentials,
     no_credentials,
-    redact,
     strip_url_secrets,
 )
 
 __all__ = [
     "CREDENTIALS",
-    "CREDENTIALS_WITH_REST",
     "FSYNC_UNSUPPORTED_ERRNOS",
-    "FileStamp",
     "PRIVATE",
     "PRIVATE_QUERY_KEY",
-    "REDACTED",
-    "RedactionPreset",
-    "SENSITIVE_HEADER",
-    "SENSITIVE_QUERY",
-    "URL_FRAGMENT",
-    "URL_QUERY",
     "check_full_path",
     "display_argument",
-    "exclusive_file_lock",
     "file_stamp",
     "fsync_directory",
-    "fsync_fd",
     "fsync_file",
-    "lock_fd",
     "mask_credentials",
     "no_credentials",
     "read_json",
-    "redact",
     "shared_or_private",
     "strip_url_secrets",
-    "unlock_fd",
     "write_atomic",
 ]
 
@@ -99,6 +73,4 @@ def read_json(path: Path, empty, strict: bool = False, invalid_raises: bool = Fa
         if invalid_raises:  # a file whose content must not be guessed (the revoked sessions): malformed fails closed
             raise OSError(f"Invalid JSON in {path}") from error
         return empty
-    if invalid_raises and not isinstance(content, type(empty)):  # valid JSON, but not the shape it must have
-        raise OSError(f"Invalid JSON in {path}: not a {type(empty).__name__}")
     return content

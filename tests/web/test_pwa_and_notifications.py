@@ -189,8 +189,14 @@ def test_the_inbox_counts_unread_marks_read_and_clears_all_but_what_waits(web):
 
 def test_single_device_logout_unsubscribes_only_caller_and_requires_login(web):
     other = {"endpoint": "https://push.example/other-device", "keys": {"p256dh": "k", "auth": "a"}}
-    web.sonarr_sync.PUSH.subscribe(DEVICE, "This Phone")
-    web.sonarr_sync.PUSH.subscribe(other, "Tablet")
+    sub = DEVICE
+    web.sonarr_sync.PUSH.check(sub)
+    web.sonarr_sync.PUSH.add(sub, "This Phone")
+
+    sub = other
+    web.sonarr_sync.PUSH.check(sub)
+    web.sonarr_sync.PUSH.add(sub, "Tablet")
+
 
     async def steps(client):
         r = await client.post("/api/logout", json={"endpoint": other["endpoint"]}, headers=PAGE)
@@ -254,8 +260,14 @@ def test_coordinator_password_change_and_logout_others_scope_push_revocation(web
         writer=web.write_atomic,
         serializer=web._dump_config_preserving_comments,
     )
-    web.sonarr_sync.PUSH.subscribe(DEVICE, "Default Phone")
-    coord.push().subscribe({"endpoint": "https://push.example/alt-device", "keys": {"p256dh": "k", "auth": "a"}}, "Alt")
+    sub = DEVICE
+    web.sonarr_sync.PUSH.check(sub)
+    web.sonarr_sync.PUSH.add(sub, "Default Phone")
+
+    sub = {"endpoint": "https://push.example/alt-device", "keys": {"p256dh": "k", "auth": "a"}}
+    coord.push().check(sub)
+    coord.push().add(sub, "Alt")
+
 
     async def go():
         async with TestClient(TestServer(web.build_app(coordinator=coord, register_loops=False))) as client:
@@ -264,9 +276,10 @@ def test_coordinator_password_change_and_logout_others_scope_push_revocation(web
             assert r1.status == 200
             assert coord.push().subscriptions() == []
             assert len(web.sonarr_sync.PUSH.subscriptions()) == 1
-            coord.push().subscribe(
-                {"endpoint": "https://push.example/alt-device", "keys": {"p256dh": "k", "auth": "a"}}, "Alt"
-            )
+            sub = {"endpoint": "https://push.example/alt-device", "keys": {"p256dh": "k", "auth": "a"}}
+            coord.push().check(sub)
+            coord.push().add(sub, "Alt")
+
             c2 = {web.SESSION_COOKIE: web.session_value(coord.config_store.read_auth())}
             wrong = {"current": SECRET_WORD, "new": "another-horse-battery"}
             assert (await client.post("/api/password", json=wrong, cookies=c2, headers=PAGE)).status == 403

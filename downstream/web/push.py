@@ -127,10 +127,6 @@ class Push:
             subs.append({"endpoint": sub["endpoint"], "keys": sub["keys"], "label": label[:80]})
             self._save(subs)
 
-    def subscribe(self, sub: dict, label: str = "") -> None:
-        self.check(sub)
-        self.add(sub, label)
-
     def unsubscribe_all(self) -> None:
         """Every device forgotten: a new password or "log out other devices" must not leave one listening."""
         with _lock:

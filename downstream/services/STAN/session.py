@@ -18,8 +18,6 @@ from downstream.services._common.provider_http import ProviderRequestError, clon
 from .pairing import REQUEST_TIMEOUT_SECONDS, SessionDeniedError
 
 __all__ = [
-    "CLEANUP_TIMEOUT_SECONDS",
-    "MAX_UPDATE_INTERVAL_SECONDS",
     "RenewalDeferred",
     "StreamLease",
 ]

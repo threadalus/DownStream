@@ -38,7 +38,6 @@ from downstream.downloader.core.api.routes import DASHBOARD_ROUTES, ROUTES
 from downstream.downloader.core.api.stats import cdm_log_middleware, stats_middleware
 from downstream.downloader.core.engine import Engine, get_default_engine
 from downstream.downloader.core.server_runtime import (
-    WIDEVINE_DEVICE_PATTERN,
     ServerRuntime,
     ServerRuntimeOptions,
     make_api_auth_middleware,
@@ -66,9 +65,6 @@ DOWNLOADER_SUBAPP_PREFIXES: tuple[str, ...] = (
 )
 
 __all__ = (
-    "COMPRESSED",
-    "DOWNLOADER_SUBAPP_PREFIXES",
-    "WIDEVINE_DEVICE_PATTERN",
     "create_app",
     "shared_compress",
 )

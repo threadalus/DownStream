@@ -1046,12 +1046,18 @@ def test_push_devices_are_kept_when_their_list_cannot_be_read(tmp_path):
     from downstream.web import push
 
     p = push.Push(tmp_path)
-    p.subscribe({"endpoint": "https://push.example/a", "keys": {"p256dh": "k", "auth": "a"}})
+    sub = {"endpoint": "https://push.example/a", "keys": {"p256dh": "k", "auth": "a"}}
+    p.check(sub)
+    p.add(sub)
+
     saved = (tmp_path / "push.json").read_text()
     (tmp_path / "push.json").write_text(saved[:-3])  # damaged
     damaged = (tmp_path / "push.json").read_text()
     with pytest.raises(OSError):
-        p.subscribe({"endpoint": "https://push.example/b", "keys": {"p256dh": "k", "auth": "a"}})
+        sub = {"endpoint": "https://push.example/b", "keys": {"p256dh": "k", "auth": "a"}}
+        p.check(sub)
+        p.add(sub)
+
     with pytest.raises(OSError):
         p.unsubscribe("https://push.example/a")
     assert (tmp_path / "push.json").read_text() == damaged
@@ -1064,16 +1070,22 @@ def test_push_devices_come_and_go(tmp_path, monkeypatch):
     p = push.Push(tmp_path)
     assert len(p.public_key()) > 80 and (tmp_path / "vapid.pem").stat().st_mode & 0o077 == 0
     try:
-        p.subscribe({"endpoint": "http://evil", "keys": {"p256dh": "x"}})
+        p.check({"endpoint": "http://evil", "keys": {"p256dh": "x"}})
         raise AssertionError("expected ValueError")
     except ValueError:
         pass
-    p.subscribe({"endpoint": "https://push.example/c", "keys": {"p256dh": "k", "auth": "a"}})
-    p.subscribe(
-        {"endpoint": "https://push.example/a", "keys": {"p256dh": "k", "auth": "a"}},
-        "iPhone",
-    )
-    p.subscribe({"endpoint": "https://push.example/b", "keys": {"p256dh": "k", "auth": "a"}})
+    sub = {"endpoint": "https://push.example/c", "keys": {"p256dh": "k", "auth": "a"}}
+    p.check(sub)
+    p.add(sub)
+
+    sub = {"endpoint": "https://push.example/a", "keys": {"p256dh": "k", "auth": "a"}}
+    p.check(sub)
+    p.add(sub, "iPhone",)
+
+    sub = {"endpoint": "https://push.example/b", "keys": {"p256dh": "k", "auth": "a"}}
+    p.check(sub)
+    p.add(sub)
+
     sent = []
 
     def fake_webpush(subscription_info, **kw):
@@ -4809,12 +4821,15 @@ def test_a_new_password_or_logging_out_others_forgets_every_push_device(tmp_path
             "auth": {"password": web.hash_password("password1"), "secret": "s1"},
         }
     )
-    plant = lambda: web.sonarr_sync.PUSH.subscribe(
-        {
-            "endpoint": "https://push.example/hidden",
-            "keys": {"p256dh": "k", "auth": "a"},
-        }
-    )
+    sub = {
+        "endpoint": "https://push.example/hidden",
+        "keys": {"p256dh": "k", "auth": "a"},
+    }
+
+    def plant() -> None:
+        web.sonarr_sync.PUSH.check(sub)
+        web.sonarr_sync.PUSH.add(sub)
+
 
     async def go():
         async with TestClient(TestServer(web.app)) as client:

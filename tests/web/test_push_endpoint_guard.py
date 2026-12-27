@@ -92,7 +92,8 @@ def dns(monkeypatch):
 def test_subscribe_refuses_a_non_public_endpoint(tmp_path, endpoint):
     p = push.Push(tmp_path)
     with pytest.raises(ValueError, match="not a public address|does not resolve to a public address"):
-        p.subscribe({"endpoint": endpoint, "keys": KEYS})
+        p.check({"endpoint": endpoint, "keys": KEYS})
+
     assert p.subscriptions() == []
 
 
@@ -112,7 +113,8 @@ def test_subscribe_refuses_a_non_public_endpoint(tmp_path, endpoint):
 def test_subscribe_refuses_what_is_not_an_https_endpoint(tmp_path, endpoint):
     p = push.Push(tmp_path)
     with pytest.raises(ValueError, match="^Not a push subscription$"):
-        p.subscribe({"endpoint": endpoint, "keys": KEYS})
+        p.check({"endpoint": endpoint, "keys": KEYS})
+
     assert p.subscriptions() == []
 
 
@@ -128,17 +130,29 @@ def test_subscribe_refuses_what_is_not_an_https_endpoint(tmp_path, endpoint):
 )
 def test_subscribe_keeps_a_public_endpoint(tmp_path, endpoint):
     p = push.Push(tmp_path)
-    p.subscribe({"endpoint": endpoint, "keys": KEYS})
+    sub = {"endpoint": endpoint, "keys": KEYS}
+    p.check(sub)
+    p.add(sub)
+
     assert [s["endpoint"] for s in p.subscriptions()] == [endpoint]
 
 
 def test_send_posts_only_to_public_endpoints(tmp_path, monkeypatch, dns):
     p = push.Push(tmp_path)
-    p.subscribe({"endpoint": "https://not-yet.invalid/x", "keys": KEYS})
+    sub = {"endpoint": "https://not-yet.invalid/x", "keys": KEYS}
+    p.check(sub)
+    p.add(sub)
+
     dns["rebind.example"] = ["142.250.70.234"]
-    p.subscribe({"endpoint": "https://rebind.example/x", "keys": KEYS})
+    sub = {"endpoint": "https://rebind.example/x", "keys": KEYS}
+    p.check(sub)
+    p.add(sub)
+
     dns["rebind.example"] = ["10.0.0.5"]  # public when it subscribed, local when it is sent to
-    p.subscribe({"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": KEYS})
+    sub = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": KEYS}
+    p.check(sub)
+    p.add(sub)
+
     saved = json.loads((tmp_path / "push.json").read_text())
     saved.append({"endpoint": "https://169.254.169.254/latest/meta-data/", "keys": KEYS, "label": ""})  # before #187
     (tmp_path / "push.json").write_text(json.dumps(saved))
@@ -153,7 +167,10 @@ def test_send_posts_only_to_public_endpoints(tmp_path, monkeypatch, dns):
 
 def test_send_skips_a_saved_device_that_is_not_a_push_subscription(tmp_path, monkeypatch):
     p = push.Push(tmp_path)
-    p.subscribe({"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": KEYS})
+    sub = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc", "keys": KEYS}
+    p.check(sub)
+    p.add(sub)
+
     saved = [{"endpoint": 42, "keys": KEYS, "label": ""}, *json.loads((tmp_path / "push.json").read_text())]
     (tmp_path / "push.json").write_text(json.dumps(saved))
     posted = []
@@ -174,7 +191,10 @@ def test_send_skips_a_saved_device_that_is_not_a_push_subscription(tmp_path, mon
 def test_a_test_message_to_a_refused_device_says_why(tmp_path, monkeypatch, dns, endpoint, error):
     p = push.Push(tmp_path)
     dns["rebind.example"] = ["142.250.70.234"]
-    p.subscribe({"endpoint": endpoint, "keys": KEYS})
+    sub = {"endpoint": endpoint, "keys": KEYS}
+    p.check(sub)
+    p.add(sub)
+
     dns["rebind.example"] = ["10.0.0.5"]
     posted = []
     monkeypatch.setattr(push, "webpush", lambda subscription_info, **kw: posted.append(subscription_info["endpoint"]))
@@ -214,7 +234,10 @@ def browser_keys() -> dict:
 def test_send_never_follows_a_redirect(tmp_path, monkeypatch, status, sent):
     endpoint = "https://fcm.googleapis.com/fcm/send/abc"
     p = push.Push(tmp_path)
-    p.subscribe({"endpoint": endpoint, "keys": browser_keys()})
+    sub = {"endpoint": endpoint, "keys": browser_keys()}
+    p.check(sub)
+    p.add(sub)
+
     service, real = Answer(status), push.webpush
 
     def webpush(**kwargs):
@@ -232,7 +255,10 @@ def test_send_connects_only_to_the_addresses_it_checked(tmp_path, monkeypatch, d
     # DNS rebinding: public when send checks the name, local a moment later when the post would look it up again
     p = push.Push(tmp_path)
     dns["rebind.example"] = ["142.250.70.234", "2404:6800:4006:80f::200a"]
-    p.subscribe({"endpoint": "https://rebind.example/x", "keys": browser_keys()})
+    sub = {"endpoint": "https://rebind.example/x", "keys": browser_keys()}
+    p.check(sub)
+    p.add(sub)
+
     lookups, dialled, real = [], [], socket.getaddrinfo
 
     def rebinding(host, *args, **kwargs):
