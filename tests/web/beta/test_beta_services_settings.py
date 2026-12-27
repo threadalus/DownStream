@@ -1199,9 +1199,7 @@ def test_settings_dialog_keeps_the_pending_save_across_sections(
     assert server.config()["settings"]["history_days"] == 45
 
 
-def test_settings_dialog_refuses_two_section_save_after_another_tab_undo(
-    downstream, tmp_path, page: Page
-):
+def test_settings_dialog_refuses_two_section_save_after_another_tab_undo(downstream, tmp_path, page: Page):
     config = configured(tmp_path)
     config["settings"].update(late_warning_hours=24, history_days=30, auto_days=30)
     server = visit(downstream, tmp_path, page, "settings/automation", config)
