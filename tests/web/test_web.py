@@ -10962,6 +10962,33 @@ async def test_episode_page_uses_only_the_requested_series_release(tmp_path, mon
     assert fake.calls == []
 
 
+async def test_episode_page_uses_live_sonarr_mapping_when_the_tv_shelf_has_no_source(tmp_path, monkeypatch):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": 1}}
+    web.write_config(config)
+    episode = {"id": 1, "seriesId": 3, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-07-13T09:30:00Z"}
+    fake = FakeSonarr(series=[{"id": 3, "tvdbId": 2}], episodes=[episode])
+    web.sonarr_sync.set_sonarr(fake)
+    db = web.COORDINATOR.state_db()
+    shelf = web.catalogue.Shelf(db, "tv", lambda: "", Mock(), Mock())
+    cache = web.episode_cache.Episodes(db, lambda target, sid: web._episode_rows(fake, target, sid))
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+
+    response = await web.episodes(request)
+
+    assert "X-DownStream-Incomplete" not in response.headers
+    assert "series_list" in [op for op, *_ in fake.calls]
+    assert json.loads(response.text)[0]["release"] == "2026-07-14T20:00:00+10:00"
+
+
 @pytest.mark.parametrize("index", ["absent", "legacy", "unversioned", "no episodes"])
 async def test_direct_episode_read_distinguishes_a_pending_release_from_no_schedule(tmp_path, monkeypatch, index):
     from downstream.web.sonarr import FakeSonarr

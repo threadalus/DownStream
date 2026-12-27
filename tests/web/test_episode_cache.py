@@ -33,6 +33,18 @@ async def test_cache_restarts_and_separates_sonarr_connections(db):
     assert client.episodes.call_count == 2
 
 
+async def test_cached_only_read_of_a_reused_sonarr_id_is_incomplete(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    fetch = Mock()
+    cache = episode_cache.Episodes(db, fetch)
+    key = cache.key(target, 3)
+    cache.save(key, [EPISODE], "101:old")
+    cache.publish({key: (target, 3, "202:new")})
+
+    assert await cache.read(target, 3, cached_only=True) is None
+    fetch.assert_not_called()
+
+
 @pytest.mark.parametrize("during_read", [False, True], ids=["saved", "saved while waiting"])
 async def test_reused_sonarr_id_hides_the_previous_shows_episodes_until_background_refresh(db, during_read):
     target = sonarr.SonarrTarget("https://one", "a")
