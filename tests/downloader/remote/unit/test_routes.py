@@ -22,6 +22,7 @@ from downstream.downloader.core.api.routes import api_handler, cors_middleware, 
 from downstream.downloader.core.api.stats import stats
 from downstream.downloader.core.config import config
 from downstream.downloader.core.remote_protocol import APIErrorCode
+from downstream.downloader.core.server_runtime import ServerRuntime
 from downstream.downloader.core.services import Services
 
 pytestmark = pytest.mark.unit
@@ -38,7 +39,10 @@ def make_app():
         if with_auth_middleware:
             middlewares.insert(1, api_key_authentication)
         app = web.Application(middlewares=middlewares)
-        app["config"] = {"users": {}}
+        runtime = ServerRuntime.for_existing_app(
+            app, no_key=False, serve_widevine=False, serve_playready=False, require_api_secret=False
+        )
+        app["config"] = runtime.serve_config
         app["debug_api"] = False
         setup_routes(app, remote_only=remote_only)
         return app
@@ -171,8 +175,6 @@ async def test_error_is_counted_by_service_and_logged_with_its_ref(
 
 
 async def test_cors_preflight_returns_headers(make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    from downstream.downloader.core.config import config
-
     app = make_app(remote_only=True)
     client = await aiohttp_client(app)
 
@@ -197,7 +199,7 @@ async def test_cors_preflight_returns_headers(make_app, aiohttp_client, monkeypa
     assert local.headers.get("Vary") == "Origin"
 
     # Explicit serve.cors_origins allowlist restricts origins to configured values.
-    monkeypatch.setitem(config.serve, "cors_origins", ["https://dash.example"])
+    monkeypatch.setitem(app["server_runtime"].raw_serve, "cors_origins", ["https://dash.example"])
     allowed = await client.options("/api/health", headers={"Origin": "https://dash.example"})
     assert allowed.headers["Access-Control-Allow-Origin"] == "https://dash.example"
     blocked_local = await client.options("/api/health", headers={"Origin": "http://localhost:3000"})
@@ -321,10 +323,12 @@ async def test_health_needs_an_api_key(make_app, aiohttp_client) -> None:
     assert (await client.get("/api/health", headers={"X-Secret-Key": "good-key"})).status == 200
 
 
-async def test_auth_middleware_rejects_invalid_key(make_app, aiohttp_client) -> None:
+@pytest.mark.parametrize("key", ["wrong", "é"])
+async def test_auth_middleware_rejects_invalid_key(make_app, aiohttp_client, key) -> None:
     app = make_app(remote_only=True, with_auth_middleware=True)
+    app["config"]["users"]["good-key"] = {}
     client = await aiohttp_client(app)
-    resp = await client.get("/api/session/abc", headers={"X-Secret-Key": "wrong"})
+    resp = await client.get("/api/session/abc", headers={"X-Secret-Key": key})
     assert resp.status == 401
 
 
@@ -337,7 +341,6 @@ async def test_cdm_device_test_checks_authentication_and_scope_over_http(
     monkeypatch.setattr(stats, "keys", {})
     monkeypatch.setattr(config, "serve", {"users": users})
     app = make_app(with_auth_middleware=True)
-    app["config"]["users"] = users
     client = await aiohttp_client(app)
     payload = {"kind": "widevine", "name": "excluded"}
 

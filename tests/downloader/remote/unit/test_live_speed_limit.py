@@ -16,11 +16,13 @@ import pytest
 from aiohttp import web
 
 from downstream.downloader.core.api import download_manager, download_worker
+from downstream.downloader.core.api.auth_policy import api_key_authentication
 from downstream.downloader.core.api.download_manager import DownloadJob, DownloadQueueManager, JobStatus
 from downstream.downloader.core.api.job_channel import WorkerProcess
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.config import config
 from downstream.downloader.core.console import set_prompt_handler
+from downstream.downloader.core.server_runtime import ServerRuntime
 
 requests_downloader = importlib.import_module("downstream.downloader.core.downloaders.requests")
 
@@ -71,8 +73,9 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> DownloadQueueManager:
 
 @pytest.fixture
 async def client(aiohttp_client, manager):
-    app = web.Application()
-    app["config"] = {"users": {}}
+    app = web.Application(middlewares=[api_key_authentication])
+    runtime = ServerRuntime.for_existing_app(app, no_key=False, serve_widevine=False, serve_playready=False)
+    app["config"] = runtime.serve_config
     app["debug_api"] = False
     setup_routes(app)
     yield await aiohttp_client(app)
