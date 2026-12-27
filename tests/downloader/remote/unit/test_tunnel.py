@@ -500,7 +500,6 @@ def test_a_download_job_refuses_a_tunnel_proxy(monkeypatch: pytest.MonkeyPatch) 
 
 @responses.activate
 def test_a_server_error_after_the_tunnel_closed_names_the_tunnel() -> None:
-    from types import SimpleNamespace
 
     from downstream.downloader.core.remote_service import RemoteClient, RemoteError
 
@@ -747,7 +746,6 @@ def test_in_place_ca_bundle_rotation_takes_effect_on_next_handshake(
 def test_ws_tls_uses_ca_bundle_for_https_proxy_to_ws_destination(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import ssl
 
     bundle = tmp_path / "ca.pem"
     bundle.write_bytes(Path(certifi.where()).read_bytes())
