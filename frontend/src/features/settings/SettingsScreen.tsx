@@ -118,10 +118,16 @@ interface UpgradeSchedule extends UpgradeScheduleView {
   timezone: string;
 }
 
-function UpgradeStatus({ fallbackTimezone }: { fallbackTimezone: string | undefined }) {
+function UpgradeStatus({
+  version,
+  fallbackTimezone,
+}: {
+  version: string | undefined;
+  fallbackTimezone: string | undefined;
+}) {
   const { http } = useAppRuntime();
   const { data, error } = useQuery({
-    queryKey: ['upgrades', 'schedule'],
+    queryKey: ['upgrades', 'schedule', version],
     queryFn: ({ signal }) => http.request<UpgradeSchedule>('/api/upgrades?schedule=1', { signal }),
     refetchInterval: (q) => q.state.data?.running ? 3000 : 15000,
   });
@@ -2403,7 +2409,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         <div className="group">
           {renderField('upgrade_check_days', 'Check Every (days, 0 for off)', { type: 'number', min: 0, max: 365 })}
           {renderField('upgrade_check_time', 'Start Time (optional)', { type: 'time' })}
-          <UpgradeStatus fallbackTimezone={settings.timezone} />
+          <UpgradeStatus version={config.versions['settings']} fallbackTimezone={settings.timezone} />
         </div>
       </section>
     );
