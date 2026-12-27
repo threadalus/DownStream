@@ -11,7 +11,7 @@ Otherwise a delayed answer can undo a cancellation or send a replacement downloa
 Run from the repository root with uv and the locked test dependencies.
 
 ```sh
-uv run --locked --python 3.13.18 --group test pytest -q tests/web/test_startup_recovery.py
+uv run --locked --python 3.13 --group test pytest -q tests/web/test_startup_recovery.py
 ```
 
 Expect 357 passes with no skips. The checker uses two real SQLite-backed `JobStore` instances sharing one temporary `state.db`.
@@ -41,10 +41,10 @@ For every trace, the checker also compares the records returned by `reconcile_st
 
 ## Keep the check current
 
-Last compared with `e04aab645896772a0b05aa869eaf162b7d20cedd`. Inspect changes including local edits.
+Compare your branch against `main` for startup recovery code and its checker:
 
 ```sh
-git diff e04aab645896772a0b05aa869eaf162b7d20cedd -- downstream/web/{jobs,sync}.py
+git diff main -- downstream/web/{jobs,sync}.py tests/web/test_startup_recovery.py
 ```
 
 - In [jobs.py](../../../downstream/web/jobs.py), check `JobStore.reconcile_startup`, `_reconcile_child`, `JobChild` equality, and the `BEGIN IMMEDIATE` locked read and merge in `JobStore._update` / `JobStore._update_locked` (backed by `StateDB.write()` in [state_db.py](../../../downstream/web/state_db.py)).
