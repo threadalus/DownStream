@@ -6,6 +6,7 @@ import {
   asSettingsConfig,
   buildSettingsUnits,
   computeWorkerRoutes,
+  KEY_FIELDS,
   toStr,
   type PendingSettingsSave,
   type SettingsConfig,
@@ -191,7 +192,6 @@ export class SettingsStore {
         fieldErrors: snapshot.fieldErrors,
         baseConfig: snapshot.baseConfig,
         observed: snapshot.observed,
-        advancedFromSave: snapshot.advancedFromSave,
       };
     } else {
       this.draft = null;
@@ -232,6 +232,9 @@ export class SettingsStore {
 
   setReader(reader: ActiveDraftReader | null): void {
     this.reader = reader;
+    if (!reader) {
+      this.sectionSaves = [];
+    }
   }
 
   getPending(): (SettingsDraft & {
@@ -328,35 +331,34 @@ export class SettingsStore {
     const related = this.sectionSaves.filter(
       (save) => !('workers' in draft.fields) && carriedSaveKeys(draft, save).size,
     );
-    const pending = related.filter((save) => !save.saved);
-    let previous = this.completedSave(related.at(-1)?.part);
-    if (pending.length) {
-      const results = await Promise.all(pending.map((save) => save.result));
-      if (mineEra !== this.era) {
-        return;
-      }
-      const result = results.filter((item): item is SettingsSaveResult => item !== undefined).at(-1);
-      if (!result) {
-        return;
-      }
-      previous = this.completedSave(related.at(-1)?.part) ?? result;
+    const saves: SettingsSaveResult[] = [];
+    for (const save of related) {
+      const result = await save.result;
+      if (!result || mineEra !== this.era) return;
+      saves.push({ ...save, saved: result.saved });
     }
-    let base = chooseSaveBase(draft, previous);
-    if (previous && related.length && Object.keys(draft.fields).length) {
+    let current: SettingsConfig | undefined;
+    if (saves.length && Object.keys(draft.fields).length) {
       const { config } = await this.runtime.http.request('/api/ui/config', { validate: parseUiConfigPayload });
-      if (mineEra !== this.era) {
-        return;
-      }
-      base = chooseSaveBase(draft, previous, asSettingsConfig(config));
+      if (mineEra !== this.era) return;
+      current = asSettingsConfig(config);
     }
+    const base = chooseSaveBase(draft, saves, current);
     if (!base) {
       throw new Error(
         'These settings were changed elsewhere since this page was loaded. Reload the page, then make your change again.',
       );
     }
     const units = buildSettingsUnits(draft.fields, computeWorkerRoutes(draft.routes, base));
+    const secretBases: Record<string, string> = {};
+    for (const key of Object.keys(draft.fields)) {
+      if (!KEY_FIELDS.has(key)) continue;
+      const origin = (draft.observed?.[key] ?? draft.baseConfig).versions.settings;
+      if (origin && origin !== base.versions.settings) secretBases[key] = origin;
+    }
     onSend?.(base);
-    const config = await this.saveSettings(base, units, extra);
+    const config = await this.saveSettings(base, units, Object.keys(secretBases).length
+      ? { ...extra, secret_bases: secretBases } : extra);
     if (mineEra !== this.era) {
       return;
     }

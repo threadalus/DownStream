@@ -156,7 +156,7 @@ export function SettingsLeaveSheet({ store }: { store: SettingsStore }) {
       const err = caught instanceof Error ? caught : new Error(String(caught));
       const status = caught instanceof HttpError ? caught.status : 0;
 
-      if (!(needsPassword && status === 403) && mineEra === store.getEra()) {
+      if (!current.save && !(needsPassword && status === 403) && mineEra === store.getEra()) {
         const names = Object.keys(current.fields);
         const targetField = status === 400 && names.length === 1 ? (names[0] ?? '') : '';
         const reader = store.getReader();

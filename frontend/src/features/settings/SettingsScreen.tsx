@@ -264,7 +264,6 @@ function formDraft(
     fieldErrors: [],
     baseConfig: kept?.baseConfig ?? baseConfig,
     observed: kept ? observed : undefined,
-    advancedFromSave: kept?.advancedFromSave,
   };
 }
 
@@ -295,7 +294,6 @@ function splitDraftForPart(
     fieldErrors,
     baseConfig: draft.baseConfig,
     observed: draft.observed,
-    advancedFromSave: draft.advancedFromSave,
   };
 }
 
@@ -827,7 +825,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       }
 
       const askedFields = { ...formFieldsRef.current };
-      const askedRoutes = { ...formRoutesRef.current };
+      const askedRoutes = formRoutesRef.current;
       const local = formDraft(
         activePart,
         askedFields,
@@ -850,6 +848,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       try {
         answer = await result;
       } catch (caught: unknown) {
+        if (mineEra !== store.getEra()) return;
         const err = caught instanceof Error ? caught : new Error(String(caught));
         const status = caught instanceof HttpError ? caught.status : 0;
         const names = Object.keys(draft.fields);
@@ -859,6 +858,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         };
         if (!mountedRef.current) {
           store.takeFailedSave(failedDraft, mineEra, requestBase);
+        } else if (!(status === 403 && extra['password'])) {
+          applyRefusals([...failedDraft.fieldErrors, ...computeMovedErrors(retainedDraftRef.current, currentConfig)]);
         }
         throw err;
       } finally {
@@ -875,46 +876,39 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       configRef.current = saved;
       const rest = restDraftRef.current;
       const kept = !leaving && rest ? advanceDraft(rest, store.completedSave(), answer) : null;
-      retainedDraftRef.current = null;
-      setRetainedDraft(null);
       setRestDraft(kept);
       restDraftRef.current = kept;
 
-      setFormFields((prev) => {
-        const next: FormFieldMap = { ...prev };
-        for (const name of PART_FIELDS[activePart]) {
-          if (sameFormValue(prev[name], askedFields[name])) {
-            if (BOOL_FIELDS.has(name)) {
-              next[name] = Boolean(saved.settings[name]);
-            } else if (LIST_FIELDS.has(name)) {
-              next[name] = prioOf(saved.settings[name]);
-            } else if (KEY_FIELDS.has(name)) {
-              next[name] = '';
-            } else {
-              next[name] = toStr(saved.settings[name]);
-            }
-          }
-        }
-        formFieldsRef.current = next;
-        return next;
-      });
+      const fields = formFieldsRef.current;
+      const routes = formRoutesRef.current;
+      const during = formDraft(activePart, fields, routes, currentConfig, draft);
+      const observed: Record<string, SettingsConfig> = {};
+      for (const name of Object.keys(during.fields)) {
+        observed[name] = name in draft.fields ? saved : currentConfig;
+      }
+      for (const tag of Object.keys(during.routes)) {
+        observed[`worker:${tag}`] = tag in draft.routes ? saved : currentConfig;
+      }
+      const retained = isDraftHeld(during) ? { ...during, observed } : null;
+      retainedDraftRef.current = retained;
+      setRetainedDraft(retained);
+      applyRefusals(computeMovedErrors(retained, saved));
 
+      const nextFields = readPartFieldsFromSettings(activePart, saved.settings);
+      for (const name of PART_FIELDS[activePart]) {
+        if (!sameFormValue(fields[name], askedFields[name])) nextFields[name] = fields[name] ?? '';
+      }
+      formFieldsRef.current = nextFields;
+      setFormFields(nextFields);
       if (activePart === 'connections') {
-        setFormRoutes((prev) => {
-          const next: Record<string, string> = { ...prev };
-          for (const tag of servicesRef.current) {
-            if (prev[tag] === askedRoutes[tag]) {
-              next[tag] = saved.service_defaults?.[tag]?.worker ?? '';
-            }
-          }
-          formRoutesRef.current = next;
-          return next;
-        });
+        const nextRoutes = readRoutesFromConfig(saved, servicesRef.current, during.routes);
+        formRoutesRef.current = nextRoutes;
+        setFormRoutes(nextRoutes);
       }
 
       say('Saved');
     },
-    [mutateSaveDraft, store],
+    [applyRefusals, mutateSaveDraft, store],
   );
 
   // Build current draft snapshot (matching settings.js read())
@@ -945,7 +939,10 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     return {
       ...(saving ? advanceDraft(draft, store.completedSave(activePart)) : draft),
       save: async (extra?: Record<string, unknown>) => {
-        await inFlightSaveRef.current?.result.catch(() => undefined);
+        await saving?.result.catch((error: unknown) => {
+          if (error instanceof HttpError && error.status === 400 &&
+            !Object.keys(saving.sent.fields).some((key) => key in draft.fields)) throw error;
+        });
         await commitSave(extra, true);
       },
     };
@@ -969,9 +966,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         restDraftRef.current = null;
       },
       refuse: (message: string, targetField: string) => {
-        if (part) {
-          applyRefusals([[targetField, message]]);
-        } else if (hubDraftRef.current) {
+        if (hubDraftRef.current) {
           const updated: SettingsDraft = {
             ...hubDraftRef.current,
             fieldErrors: [[targetField, message]],
@@ -1196,16 +1191,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     setSavingBtn(true);
     try {
       await commitSave();
-      clearRefusals();
     } catch (caught: unknown) {
       if (!mountedRef.current) {
         return;
       }
       const err = caught instanceof Error ? caught : new Error(String(caught));
-      const status = caught instanceof HttpError ? caught.status : 0;
-      const names = Object.keys(currentEdits);
-      const target = status === 400 && names.length === 1 ? (names[0] ?? '') : '';
-      applyRefusals([[target, err.message]]);
       say(err.message);
     } finally {
       if (mountedRef.current) {
@@ -2723,7 +2713,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
         onConfirm={async (pw) => {
           await commitSave({ password: pw });
-          clearRefusals();
         }}
         onClose={() => {
           setProxyConfirmOpen(false);

@@ -333,6 +333,7 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
   });
 });
 
+/* eslint-disable @typescript-eslint/restrict-template-expressions, @typescript-eslint/no-base-to-string, @typescript-eslint/no-confusing-void-expression, @typescript-eslint/require-await, @typescript-eslint/unbound-method, @typescript-eslint/use-unknown-in-catch-callback-variable */
 describe('saving Settings against concurrent changes', () => {
   async function scenario(part: SettingsPart) {
     type Fields = Record<string, unknown>;
@@ -537,3 +538,4 @@ describe('saving Settings against concurrent changes', () => {
     expect(s.store.getSectionSave('downloads')).toBeNull();
   });
 });
+/* eslint-enable @typescript-eslint/restrict-template-expressions, @typescript-eslint/no-base-to-string, @typescript-eslint/no-confusing-void-expression, @typescript-eslint/require-await, @typescript-eslint/unbound-method, @typescript-eslint/use-unknown-in-catch-callback-variable */

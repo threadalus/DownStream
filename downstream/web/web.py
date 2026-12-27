@@ -703,6 +703,13 @@ def unit_versions(public: dict, private: Mapping[str, object] | None = None, sto
     return versions
 
 
+def _worker_settings(workers: list) -> list:
+    return [
+        {k: v for k, v in worker.items() if k != "api_key_set"} if isinstance(worker, Mapping) else worker
+        for worker in workers
+    ]
+
+
 def merge_unit(base, mine, now):
     """A part the page changed while it changed here too: key by key from the version the page started from, the
     page's changes over the saved ones. None when both changed the same key differently (or nothing to go by)."""
@@ -716,6 +723,13 @@ def merge_unit(base, mine, now):
         if m == b:
             v = n
         elif n in (b, m):
+            v = m
+        elif (
+            key == "workers"
+            and isinstance(b, list)
+            and isinstance(n, list)
+            and _worker_settings(b) == _worker_settings(n)
+        ):
             v = m
         else:
             return None
@@ -737,6 +751,9 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
     now = norm(config_units(current))
     versions = current.get("versions") or unit_versions(current)
     secret_edits = _setting_secrets(body.get("settings"))
+    secret_bases = body.pop("secret_bases", {})
+    if not isinstance(secret_bases, dict):
+        raise web.HTTPBadRequest(text="DownStream could not check the saved keys. Reload Settings and try again.")
     mine = norm(
         config_units(
             {
@@ -755,13 +772,17 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
         current_revision = exact or (
             token.partition(":")[0] != now_version.partition(":")[0] and digest == _unit_digest(now.get(unit))
         )
-        if unit == "settings" and secret_edits and not exact:
+        if unit == "settings" and secret_edits:
             with UNIT_SEEN_LOCK:
-                before = SECRET_SEEN.get(sent)
                 latest = SECRET_SEEN.get(now_version)
-            if before is None or latest is None or any(before.get(key) != latest.get(key) for key in secret_edits):
-                clash.append(unit)
-                continue
+                for key in secret_edits:
+                    origin = str(secret_bases.get(key, sent))
+                    if origin == now_version:
+                        continue
+                    before = SECRET_SEEN.get(origin)
+                    if before is None or latest is None or before.get(key) != latest.get(key):
+                        clash.append(unit)
+                        break
         if current_revision:
             taken[unit] = mine.get(unit)
         else:

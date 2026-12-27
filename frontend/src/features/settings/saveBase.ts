@@ -40,6 +40,9 @@ export function onlyOurChanges({ sent, saved }: SettingsSaveResult, unit: Unit):
   const base = sent.baseConfig;
   if (unit === 'settings') {
     const expected = { ...base.settings, ...sent.fields };
+    if (expected.cache_dir) {
+      expected.cache_dir = expected.cache_dir.trim().replace(/[/\\]+$/, '');
+    }
     if (expected.workers) {
       expected.workers = expected.workers.map((worker) => ({
         downloads: '', enabled: true, max_concurrent: 0, ...worker,
@@ -66,32 +69,22 @@ function fieldBase(draft: SettingsDraft, key: string): SettingsConfig {
   return draft.observed?.[key] ?? draft.baseConfig;
 }
 
-function mayAdvanceField(
-  draft: SettingsDraft,
-  save: SettingsSaveResult,
-  key: string,
-  allowOwnSave = false,
-  current?: SettingsConfig,
-): boolean {
-  if (sameValue(value(save.saved, key), value(fieldBase(draft, key), key))) {
-    return true;
-  }
-  if (!allowOwnSave || !onlyOurChanges(save, unitOf(key))) {
-    return false;
-  }
-  const unit = unitOf(key);
-  return !current || sameVersion(current, save.saved, unit) || hasOtherChangedValue(current, save.saved, save.sent, unit, key);
-}
-
 function mayUseOwnSaveBase(
   save: SettingsSaveResult,
   unit: Unit,
   key: string,
   current?: SettingsConfig,
 ): boolean {
-  return onlyOurChanges(save, unit) && (
-    !current || sameVersion(current, save.saved, unit) || hasOtherChangedValue(current, save.saved, save.sent, unit, key)
-  );
+  if (!onlyOurChanges(save, unit)) {
+    const sent = edits(save.sent);
+    return Boolean(current && sent.has(key) && ![...sent.keys()].some((name) => KEY_FIELDS.has(name)) &&
+      sameValue(value(save.saved, key), sent.get(key)) && sameValue(value(current, key), sent.get(key)));
+  }
+  if (!current || sameVersion(current, save.saved, unit)) return true;
+  const revision = current.versions[unit] ?? '';
+  const saved = save.saved.versions[unit] ?? '';
+  return (revision.includes(':') && revision.split(':')[0] !== saved.split(':')[0]) ||
+    hasOtherChangedValue(current, save.saved, save.sent, unit, key);
 }
 
 function hasOtherChangedValue(
@@ -153,51 +146,46 @@ export function combineDrafts(
     fieldErrors: [...older.fieldErrors, ...local.fieldErrors],
     baseConfig: older.baseConfig,
     observed: origins,
-    advancedFromSave: older.advancedFromSave || local.advancedFromSave,
   };
 }
 
 export function chooseSaveBase(
   draft: SettingsDraft,
-  previous: SettingsSaveResult | null,
+  previous: SettingsSaveResult | SettingsSaveResult[] | null,
   current?: SettingsConfig,
 ): SettingsConfig | null {
-  const carried = previous?.carried;
-  const sent = carried && edits(previous.sent);
-  const editsApiKey = Object.keys(draft.fields).some((name) => KEY_FIELDS.has(name));
+  const saves = Array.isArray(previous) ? previous : previous ? [previous] : [];
+  const editsApiKey = !current && Object.keys(draft.fields).some((name) => KEY_FIELDS.has(name));
   const origins = [...edits(draft)].map(([key, typed]) => {
     const unit = unitOf(key);
     const seen = fieldBase(draft, key);
-    const fresh = sent?.has(key) && !carried?.has(key);
-    const follows = previous && !fresh && sameVersion(seen, previous.sent.baseConfig, unit);
-    const canUseOwnSave = previous && !('workers' in draft.fields) && !editsApiKey &&
-      mayUseOwnSaveBase(previous, unit, key, current);
-    const from = follows && canUseOwnSave
-      ? previous.saved
-      : seen;
-    return { key, unit, typed, seen, from, follows };
+    const prior = saves.findLast((save) => edits(save.sent).has(key)) ?? saves.at(-1);
+    const fresh = prior?.carried && edits(prior.sent).has(key) && !prior.carried.has(key);
+    const follows = prior && !fresh && sameVersion(seen, prior.sent.baseConfig, unit);
+    const from = follows && !('workers' in draft.fields) && !editsApiKey &&
+      mayUseOwnSaveBase(prior, unit, key, current) ? prior.saved : seen;
+    return { key, unit, typed, seen, from, follows, prior };
   });
   if (!origins.length) {
     return draft.baseConfig;
   }
-  if (!previous && draft.advancedFromSave) {
-    return draft.baseConfig;
-  }
-  const skippedUndo = origins.some(({ key, typed, from, follows }) => {
-    if (!follows || !previous || from === previous.saved) {
+  const skippedUndo = origins.some(({ key, typed, from, follows, prior }) => {
+    if (!follows || !prior || from === prior.saved) {
       return false;
     }
     const before = value(from, key);
-    return !sameValue(before, value(previous.saved, key)) &&
+    return !sameValue(before, value(prior.saved, key)) &&
       (sameValue(before, typed) || (current && sameValue(before, value(current, key))));
   });
   if (skippedUndo) {
     return null;
   }
   for (const candidate of new Set(origins.map(({ from }) => from))) {
-    if (origins.every(({ unit, from }) => sameVersion(candidate, from, unit))) {
-      return candidate;
-    }
+    const matches = origins.every(({ key, unit, from }) =>
+      sameVersion(candidate, from, unit) || KEY_FIELDS.has(key) ||
+      (saves.length !== 1 && key !== 'workers' && sameValue(value(candidate, key), value(from, key))),
+    );
+    if (matches) return candidate;
   }
   const original = draft.baseConfig;
   const preservesEdits = origins.every(({ key, seen, typed }) =>
@@ -212,24 +200,15 @@ export function advanceDraft(
 ): SettingsDraft {
   let current = draft;
   for (const save of saves) {
-    const saveKeys = save && edits(save.sent);
-    const currentKeys = edits(current);
-    const doesNotTouchDraft = saveKeys && [...currentKeys.keys()].every((key) => !saveKeys.has(key));
-    const preservesDraftOrigins = save && [...currentKeys.keys()].every((key) =>
-      mayAdvanceField(current, save, key, !doesNotTouchDraft),
-    );
-    if (save && preservesDraftOrigins && (doesNotTouchDraft || chooseSaveBase(current, save) === save.saved)) {
-      const touchedOrigins = saveKeys && Object.fromEntries(
-        [...currentKeys.keys()]
-          .filter((key) => saveKeys.has(key))
-          .map((key) => [key, fieldBase(current, key)]),
-      );
-      current = {
-        ...current,
-        baseConfig: save.saved,
-        observed: touchedOrigins && Object.keys(touchedOrigins).length ? touchedOrigins : undefined,
-        advancedFromSave: true,
-      };
+    if (!save) continue;
+    const savedKeys = edits(save.sent);
+    const keys = [...edits(current).keys()];
+    if (keys.some((key) => KEY_FIELDS.has(key) || key === 'workers')) continue;
+    const touches = keys.some((key) => savedKeys.has(key));
+    if (keys.every((key) => sameValue(value(save.saved, key), value(fieldBase(current, key), key)) ||
+      (savedKeys.has(key) && onlyOurChanges(save, unitOf(key))),
+    ) && (!touches || chooseSaveBase(current, save) === save.saved)) {
+      current = { ...current, baseConfig: save.saved, observed: undefined };
     }
   }
   return current;
