@@ -207,7 +207,11 @@ WEEK = 24 * 8  # hours from now: every pass made by then is a week old
         (SINGLE, {"descriptive": True}, "audio description", True),
     ],
 )
-def test_saved_season_estimates_identify_secondary_mixes(install, monkeypatch, show, track, mix, profile):
+def test_saved_season_estimates_keep_secondary_mix_labels_in_the_track_list(
+    install, monkeypatch, show, track, mix, profile
+):
+    from downstream.web import quality
+
     app = install(show)
     if profile:
         defaults = {"--audio-description-only": True} if track.get("descriptive") else {}
@@ -219,7 +223,9 @@ def test_saved_season_estimates_identify_secondary_mixes(install, monkeypatch, s
     monkeypatch.setattr(app.sync, "list_tracks", lambda *args, **kwargs: [listed])
     app.hourly_pass()
     summary = app.get()["qualities"]["1"]
-    assert summary["audio"] == f"EC3 5.1 ({mix})"
+    label = f"EC3 5.1 ({mix})"
+    assert quality.audio_formats([listed]) == ({"language": "en", "format": label},)
+    assert summary["audio"] == (label if track.get("descriptive") else "")
     if profile:
         assert summary["estimate"]
         assert "Director commentary" not in str(summary)

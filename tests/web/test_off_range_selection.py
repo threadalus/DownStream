@@ -453,7 +453,9 @@ def test_off_review_keeps_unexpected_details_in_the_log(monkeypatch, tmp_path, c
     assert "'int' object is not iterable" in caplog.text
 
 
-@pytest.mark.parametrize("failure", [KeyError, TypeError, OSError, requests.RequestException, "cancelled"])
+@pytest.mark.parametrize(
+    "failure", [KeyError, TypeError, OSError, requests.RequestException, "cancelled", "replacement"]
+)
 def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypatch, failure):
     from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
 
@@ -466,6 +468,7 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
     part = {
         **manifest(SDR),
         "download_video_ids": ["sdr"],
+        "download_tracks": {"video": ["sdr"], "audio": ["a"], "subtitles": []},
         "video_options": {"range": ["SDR"], "range_priority": [], "range_fallback": False, "vcodec_priority": []},
     }
     monkeypatch.setattr(engine, "list_tracks", lambda *a, **kw: [part])
@@ -478,12 +481,16 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
 
     def recheck(page, request, *args, **kwargs):
         if request["wanted"] == ["S01E01"]:
+            if failure == "replacement":
+                changed = {**part, "download_tracks": {**part["download_tracks"], "audio": ["new"]}}
+                return review(page, request, None, [changed], **kwargs)
             if failure == "cancelled":
                 raise engine.JobFailed("Stopped", "cancelled")
             raise failure("unusable video data")
         return review(page, request, *args, **kwargs)
 
     def start(request, run, **kwargs):
+        assert request["reviewed_tracks"] == {"0": part["download_tracks"]}
         starts.append(request["wanted"])
         folder = Path(request["output_dir"])
         folder.mkdir(parents=True, exist_ok=True)
@@ -500,6 +507,9 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
         assert failed["outcome"] == "stopped"
         return
     assert failed["outcome"] == "failed"
+    if failure == "replacement":
+        assert "Review this download again" in str(failed)
+        return
     assert (
         "DownStream could not verify the requested video. Check your download settings or choose another source."
         in str(failed)
@@ -523,3 +533,84 @@ def test_queued_review_accepts_only_the_same_hls_rendition_after_renewal(monkeyp
     changed = {**renewed, "bitrate": 4800}
     assert downloaded_result(monkeypatch, caplog, manifest(changed), request) == 1
     assert downloaded_result(monkeypatch, caplog, manifest(first, renewed), request) == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("mode", ["profile", "profile-ids", "ladder", "off", "hls"])
+def test_review_queued_before_upgrade(tmp_path, monkeypatch, mode, multi, changed):
+    from downstream.downloader.core.wire import reviewed_video_id, serialize_video_track
+    from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
+    from tests.web.test_profile_audio_filters import ENGLISH, ListedService, config_for, part
+
+    sync, _ = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    page = {"service": "NF", "title": "show"}
+    show = {"sources": [page, {"service": "AA", "title": "other"}]} if multi else page
+    ladder = "1080p Quality HDR" if mode.startswith("profile") else ("off" if mode == "hls" else mode)
+    show = {**show, "file_name": "FBI", "ladder": ladder}
+    config = {**config_for(), "series": {349464: show}}
+    config["quality_ladders"].append({"name": "ladder", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080}]})
+    listed = preview_part(ListedService(part(ENGLISH)).listed, "NF", "show", {"range": ["HDR10"]})
+    if mode == "profile-ids":
+        listed["video"].append({**listed["video"][0], "height": 480, "width": 854, "id": "low"})
+    if mode == "hls":
+        listed["video"][0]["descriptor"] = "HLS"
+        listed["video"][0] = serialize_video_track(build_tracks(listed).videos[0])
+        listed["video"][0]["id"] = "renewed"
+        listed["download_video_ids"] = ["renewed"]
+    monkeypatch.setattr(sync, "list_tracks", lambda page, *a, **kw: [listed] if page["service"] == "NF" else [])
+    monkeypatch.setattr(sync, "wrong_number", lambda *a: None)
+    ep = _episode(1, 1, 1)
+    starts = []
+
+    def start(request, run, **kwargs):
+        starts.append(request)
+        folder = Path(request["output_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "FBI.S01E01.mkv").write_bytes(b"video")
+
+    monkeypatch.setattr(sync, "run_job_retrying", start)
+    # Saved by main (09559af96) and the first per-part review (64cd8ccc5).
+    stamp = {
+        "profile": "6d068136b257a6cfc49837ea82272fb2bff8cbf3b621300e7ebdc917b5a86c55",
+        "profile-ids": "cd7b1c1424d13295f8bfb164cbb70e3a6a9d4eff16c1e78d7933577ee9805b96",
+        "ladder": "c9a0e79626df877b210cce3cdf1134d1c408ef2951f8a41a719a4206ae6c5aa4",
+        "off": "fdc0fbd9fdcac493b6f993acc3605c1c73ed0ef28885cc17bf362cfe5d9249c1",
+        "hls": "4eb8963c622193605a0bb32aa5b4d7d0dec54dc921200b9533286f3393424ac9",
+    }[mode]
+    if changed:
+        listed["video"][0]["bitrate"] += 100
+    extra = {"profile_stamps": {"1": [stamp] if multi else stamp}}
+    sync.run_episodes(config, {}, [ep], manual=True, replace=False, kind="manual", extra=extra)
+    if changed:
+        assert not starts
+        assert "Review this download again" in str(sync.list_run_cards())
+        return
+    assert [request["wanted"] for request in starts] == [["S01E01"]], sync.list_run_cards()
+    if mode == "profile-ids":
+        assert starts[0]["reviewed_tracks"] == {"0": listed["download_tracks"]}
+    else:
+        assert "reviewed_tracks" not in starts[0]
+    if ladder == "off":
+        assert starts[0]["reviewed_video_ids"] == {"0": [reviewed_video_id(listed["video"][0])]}
+
+
+def test_unscored_stamp_distinguishes_part_numbers():
+    def stamp(number):
+        listed = {**manifest(SDR), "title": {"part": number}}
+        return sync.unscored_stamp({"service": "NF", "title": "show"}, {"wanted": ["S01E01"]}, None, [listed], {})
+
+    assert stamp(1) != stamp(2)
+
+
+def test_unscored_stamp_survives_reordering_parts_tracks_and_picks():
+    def stamp(parts):
+        return sync.unscored_stamp({"service": "NF", "title": "show"}, {"wanted": ["S01E01"]}, None, parts, {})
+
+    parts = [{**manifest(SDR, LOW), "title": {"part": n}, "download_tracks": {"video": ["sdr", "low"]}} for n in (1, 2)]
+    original = stamp(parts)
+    parts.reverse()
+    parts[0]["video"].reverse()
+    parts[0]["download_tracks"]["video"].reverse()
+    assert stamp(parts) == original

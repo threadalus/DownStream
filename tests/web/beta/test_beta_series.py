@@ -3693,7 +3693,7 @@ def test_an_episode_page_shows_the_saved_listing_until_it_is_checked(downstream,
 
 
 @pytest.mark.parametrize("profile", [False, True])
-def test_season_commentary_survives_profile_estimation_and_reload(downstream, tmp_path, page, profile):
+def test_season_summary_omits_commentary_after_profile_estimation_and_reload(downstream, tmp_path, page, profile):
     from downstream.web.profiles import templates
 
     config = configured(tmp_path)
@@ -3714,9 +3714,10 @@ def test_season_commentary_survives_profile_estimation_and_reload(downstream, tm
     def check_estimate(response):
         rows = response.value.json()["services"]
         quality = next(row for row in rows if row["service"] == "ATVP")["seasons"]["1"]["quality"]
-        assert quality["audio"] == "EC3 5.1 (commentary)"
+        assert quality["audio"] == ""
         assert "Director commentary" not in str(quality)
-        expect(services).to_contain_text("Dolby Digital+ 5.1 (commentary) (estimate)")
+        expect(services).to_contain_text("1080p")
+        expect(services).not_to_contain_text("commentary")
 
     with page.expect_response(re.compile(r"/availability\?refresh=1$")) as fresh:
         services.get_by_role("button", name="Refresh", exact=True).click()

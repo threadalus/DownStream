@@ -415,7 +415,11 @@ class EmbeddedCatalogue:
                                         {
                                             "title": serialize_title(title, service_instance),
                                             **serialize_tracks(tracks, title),
-                                            **(preview.selected(title, tracks, service_instance) if preview else {}),
+                                            **(
+                                                await call(preview.selected, title, tracks, service_instance)
+                                                if preview
+                                                else {}
+                                            ),
                                         }
                                     )
                                 except (SystemExit, Exception) as exc:
@@ -468,7 +472,7 @@ class EmbeddedCatalogue:
                 response = {
                     "title": serialize_title(first_title, service_instance),
                     **serialize_tracks(tracks, first_title),
-                    **(preview.selected(first_title, tracks, service_instance) if preview else {}),
+                    **(await call(preview.selected, first_title, tracks, service_instance) if preview else {}),
                 }
                 return TrackList(raw=await request_cache.finalize_payload(response))
             finally:

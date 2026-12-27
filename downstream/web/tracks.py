@@ -973,6 +973,7 @@ def build_season_tracks(
     collided_audio: set[str] = set()
     audio: list[dict[str, Any]] = []
     audio_rows: dict[tuple[int, str], str] = {}
+    alternate_audio: set[str] = set()
     a_idx = 0
     for n, part in enumerate(raw_parts):
         for raw in part.get("audio") or ():
@@ -993,6 +994,8 @@ def build_season_tracks(
             audio_rows[n, raw_id] = tid or raw_id
             if not tid:
                 continue
+            if not quality.main_audio(raw):
+                alternate_audio.add(tid)
             audio.append(_normalize_audio_track(raw, tid, runtime_minutes, id_placeholder=is_placeholder))
     audio.sort(
         key=lambda item: (
@@ -1060,7 +1063,10 @@ def build_season_tracks(
             )
 
     kept = _kept_rows(raw_parts, video_rows, audio_rows)
-    defaults = compute_default_selection(video, audio, subtitles, chapters, show, config, request, raw_parts, kept)
+    main = [row for row in audio if row["id"] not in alternate_audio]
+    if kept is not None:
+        kept["audio"] = [key for key in kept["audio"] if key not in alternate_audio]
+    defaults = compute_default_selection(video, main, subtitles, chapters, show, config, request, raw_parts, kept)
     return {
         "video": video,
         "audio": audio,

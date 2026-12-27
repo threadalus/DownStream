@@ -105,6 +105,7 @@ from downstream.downloader.core.authentication import (
 )
 from downstream.downloader.core.engine import (
     APIErrorCode,
+    CAPABILITY_REVIEWED_TRACKS,
     CAPABILITY_TRACK_IDS,
     Engine,
     EngineError,
@@ -115,7 +116,8 @@ from downstream.downloader.core.engine import (
     get_default_loop_bridge,
 )
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
-from downstream.downloader.core.utilities import every_subtitle, profile_required_audio
+from downstream.downloader.core.utilities import every_subtitle, matching_languages, profile_required_audio
+from downstream.downloader.core.wire import reviewed_track_id
 from downstream.migration import legacy_web_config_path, resolve_env
 from downstream.web import display_services, i18n, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
@@ -4056,13 +4058,19 @@ def submit_job(
         run.failure_stage = "output_path"
         jobs.direct_output_path(str(run.direct_output_dir), coord.downloads_dir())
         run.failure_stage = ""
+    explicit_ids = any(payload.get(k) for k in options.TRACK_ID_OPTIONS)
     if (
         backend_name
         and not coord.is_builtin_backend(backend_name)
-        and any(payload.get(k) for k in options.TRACK_ID_OPTIONS)
+        and (explicit_ids or payload.get("reviewed_tracks") or payload.get("reviewed_video_ids"))
     ):
         health = engine.system.health()
-        if CAPABILITY_TRACK_IDS not in health.capabilities:
+        if payload.get("reviewed_tracks") and CAPABILITY_REVIEWED_TRACKS not in health.capabilities:
+            raise EngineError(
+                APIErrorCode.INVALID_PARAMETERS,
+                f"Remote worker {backend_name} cannot verify reviewed tracks. Update the worker or choose another worker.",
+            )
+        if explicit_ids and CAPABILITY_TRACK_IDS not in health.capabilities:
             raise EngineError(
                 APIErrorCode.INVALID_PARAMETERS,
                 f"Remote worker {backend_name} does not support explicit track-ID selection; "
@@ -4628,7 +4636,7 @@ def subs_dropped(request: dict, missing: set[str] | None) -> dict | None:
     the subtitles it has, or none, rather than no file. None when there is nothing to drop, or subtitles are
     required (--require-subs: the episode waits for them). With none left and forced subtitles asked for
     (--forced-s-lang), --best-available instead: --no-subs would drop those too, Downloader keeps them."""
-    if request.get("subtitle_ids"):
+    if request.get("subtitle_ids") or request.get("reviewed_tracks"):
         return None
     asked = [str(x) for x in request.get("s_lang") or []]
     if not asked or request.get("require_subs") or request.get("no_subs"):
@@ -7551,7 +7559,14 @@ def apply_ladder(
         if show.get("_season_override"):
             show = profile_page(show, ladder, config)
         show = profile_source(show, config)
-    return apply_ladder_tracks(show, request, ladder, episodes, listed_fallback)
+    return apply_ladder_tracks(
+        show,
+        request,
+        ladder,
+        episodes,
+        listed_fallback,
+        preview=lambda params: list_tracks(show, config, params, ladder, engine, for_choice=True),
+    )
 
 
 class _WrongNumberError(ValueError):
@@ -7741,8 +7756,53 @@ def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]
     return chosen
 
 
+def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> None:
+    """Keep the job's filters when the worker lists tracks without predicting its selection."""
+    if not reviewed or not preview:
+        raise ReviewError("Selected parts changed. Review this download again.")
+    if all("download_tracks" not in part for part in preview):
+        return
+    originals = {str((part.get("title") or {}).get("part") or 0): part for part in reviewed}
+    pins = {}
+    for part in preview:
+        number = str((part.get("title") or {}).get("part") or 0)
+        chosen = part.get("download_tracks")
+        if not isinstance(chosen, dict) or chosen.keys() != {"video", "audio", "subtitles"}:
+            raise ReviewError(
+                "DownStream could not verify the tracks. Update the worker and review this download again."
+            )
+        if number not in originals or number in pins:
+            raise ReviewError("Selected parts changed. Review this download again.")
+        for kind in ("video", "audio", "subtitles"):
+            listed = [t for t in originals[number].get(kind) or [] if t.get("id")]
+            available = [reviewed_track_id(t) for t in listed]
+            if kind == "subtitles":
+                # The worker makes a clean copy only when this language lacks a plain track.
+                plain = [t.get("language") for t in listed if not t.get("sdh") and not t.get("forced")]
+                available.extend(
+                    reviewed_track_id({**t, "id": t["id"] + "_stripped", "sdh": False})
+                    for t in listed
+                    if t.get("sdh") and not matching_languages(t.get("language"), plain, exact=True)
+                )
+            if not isinstance(chosen[kind], list) or any(key not in available for key in chosen[kind]):
+                raise ReviewError("Selected tracks changed. Review this download again.")
+            if any(available.count(key) > 1 for key in chosen[kind]):
+                return  # Indistinguishable HLS renditions need the job's filters.
+        pins[number] = chosen
+    if len(pins) != len(reviewed):
+        raise ReviewError("Selected parts changed. Review this download again.")
+    request["reviewed_tracks"] = pins
+
+
 def _unscored_review(
-    page: dict, request: dict, ladder: dict | None, parts: list[dict], track: dict | None = None, *, remote_worker: bool
+    page: dict,
+    request: dict,
+    ladder: dict | None,
+    parts: list[dict],
+    track: dict | None = None,
+    *,
+    remote_worker: bool,
+    legacy: bool = False,
 ) -> tuple[dict, dict | None, dict[str, dict]]:
     picked = {}
     if ladder is None and not page.get("_bypass_track_defaults"):
@@ -7768,14 +7828,16 @@ def _unscored_review(
             "service": page["service"],
             "scored": False,
             "video": profiles.compact(track) if track else None,
-            "stamp": _unscored_stamp(page, request, ladder, parts, picked),
+            "stamp": unscored_stamp(page, request, ladder, parts, picked, legacy=legacy),
         },
         track,
         picked,
     )
 
 
-def _unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[dict], chosen: dict[str, dict]) -> str:
+def unscored_stamp(
+    page: dict, request: dict, ladder: dict | None, parts: list[dict], chosen: dict[str, dict], *, legacy: bool = False
+) -> str:
     def track_evidence(track: dict) -> dict:
         details = profiles.compact(track)
         details.update(
@@ -7794,10 +7856,21 @@ def _unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[
         for k in _MANUAL_TRACK_YAML_KEYS | {"generate_dv", "range_priority", "range_fallback", "vcodec_priority"}
         if k in request
     }
-    tracks = [
-        {kind: [track_evidence(t) for t in part.get(kind) or []] for kind in ("video", "audio", "subtitles")}
-        for part in parts
-    ]
+    tracks = []
+    for part in parts:
+        rows: dict = {
+            kind: [track_evidence(t) for t in part.get(kind) or []] for kind in ("video", "audio", "subtitles")
+        }
+        if not legacy:
+            for group in rows.values():
+                group.sort(key=lambda t: json.dumps(t, sort_keys=True))
+            rows["part"] = (part.get("title") or {}).get("part")
+            rows["picks"] = (
+                {k: sorted(v) for k, v in (part.get("download_tracks") or {}).items()} if request["wanted"] else {}
+            )
+        tracks.append(rows)
+    if not legacy:
+        tracks.sort(key=lambda p: p["part"] or 0)
     evidence = [
         sources.listing_key(page),
         request["wanted"],
@@ -7823,6 +7896,7 @@ def _probe_and_rank_episode_sources(
     manual: bool = False,
     confirmed: bool = False,
     include_review: bool = True,
+    queued_stamps: Sequence[str] = (),
     coordinator: JobCoordinator | None = None,
 ) -> tuple[list[dict], list[tuple[dict, str, Exception]], list[str], bool]:
     """Probe each attached source for ``ep``.
@@ -7958,7 +8032,12 @@ def _probe_and_rank_episode_sources(
             continue
 
         off_review = manual and include_review and src_ladder is None and not page.get("_bypass_track_defaults")
-        fetch = functools.partial(list_tracks, for_choice=True) if off_review else list_tracks
+        unscored = manual and include_review and not (src_ladder and "profile" in src_ladder)
+        fetch = (
+            functools.partial(list_tracks, for_choice=True)
+            if unscored and not page.get("_bypass_track_defaults")
+            else list_tracks
+        )
         listed = []
         try:
             if page.get("_selection") and not page.get("programmes"):
@@ -8080,6 +8159,16 @@ def _probe_and_rank_episode_sources(
                     transient_probe_error = True
                 probe_errors.append((page, ep_code, _review_failure(err)))
                 continue
+        # A queued review can predate per-part IDs. Compare it with the evidence saved by that version.
+        if queued_stamps and review and review["stamp"] not in queued_stamps:
+            if decision:
+                review = choice.public(page["title"], legacy=True)
+                if review["stamp"] not in queued_stamps:
+                    review = choice.public(page["title"], previous_parts=parts)
+            else:
+                review, _, _ = _unscored_review(
+                    page, req, src_ladder, parts, track, remote_worker=bool(backend_name), legacy=True
+                )
         if page.get("_selection") and (not track and not off_review or series_ladder and not step):
             probe_errors.append((page, ep_code, ValueError("No acceptable video")))
             continue
@@ -8168,7 +8257,13 @@ def missing_video_codec(error: JobFailed | EngineError) -> bool:
 
 
 def apply_ladder_tracks(
-    show: dict, request: dict, ladder: dict, episodes: list, listed_fallback: dict | None = None
+    show: dict,
+    request: dict,
+    ladder: dict,
+    episodes: list,
+    listed_fallback: dict | None = None,
+    *,
+    preview: Callable[[dict], list[dict]] | None = None,
 ) -> int:
     if "profile" in ladder:
         explicit_v = list(request.get("video_ids") or ())
@@ -8181,19 +8276,24 @@ def apply_ladder_tracks(
         v_hints = {k: request[k] for k in ("quality", "vcodec", "range") if request.get(k)} if explicit_v else {}
         all_explicit = (explicit_v or explicit_no_v) and (explicit_a or explicit_no_a) and (explicit_s or explicit_no_s)
         choice = profiles.select(ladder, show["service"], episodes, request, show)
+        stamp = show.get("_profile_stamp")
+        if stamp and not all_explicit:
+            listing = request.get("title_id") or show.get("title")
+            if stamp == choice.public(listing, legacy=True)["stamp"]:
+                stamp = None
+            elif (
+                stamp != choice.public(listing)["stamp"]
+                and stamp != choice.public(listing, previous_parts=episodes)["stamp"]
+            ):
+                raise ValueError("Selected tracks changed. Review this download again.")
         if (choice.reasons or not choice.tier) and not all_explicit:
             raise ValueError(", ".join(choice.reasons))
-        if (
-            not all_explicit
-            and show.get("_profile_stamp")
-            and choice.public(request.get("title_id") or show.get("title"))["stamp"] != show["_profile_stamp"]
-        ):
-            raise ValueError("Selected tracks changed. Review this download again.")
         if not all_explicit and "_upgrade_file" in show:
             current = profiles.disk(ladder, show["_upgrade_file"])
             if not profiles.compare(ladder, current, choice.public())["upgrade"]:
                 raise ValueError("This movie no longer qualifies for an upgrade. Search again.")
         if not all_explicit:
+            only = {key: bool(request.get(key)) for key in ("audio_only", "video_only", "subs_only", "chapters_only")}
             for key in (
                 _MANUAL_TRACK_YAML_KEYS
                 - {
@@ -8224,10 +8324,12 @@ def apply_ladder_tracks(
                 abitrate=None,
                 abitrate_range=None,
                 no_audio=False,
-                audio_only=False,
-                video_only=False,
-                subs_only=False,
-                chapters_only=False,
+                no_video=False,
+                no_subs=False,
+                forced_subs=False,
+                forced_subs_only=False,
+                forced_s_lang=[],
+                **only,
                 acodec_priority=[],
                 audio_quality_priority=[],
             )
@@ -8291,10 +8393,13 @@ def apply_ladder_tracks(
             originals = [a["language"] for a in [part["audio"], *part["other_audio"]] if profiles.lang(a, "orig")]
             if required := profiles.tokens(request.get("require_audio")):
                 request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
-            elif any("-" in tag for tag in request["a_lang"]):
+            else:
                 request["profile_original_audio"] = originals
+        if preview and stamp and not has_explicit_ids:
+            pin_preview(request, episodes, preview(request))
         return choice.tier or 0
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
+    blind = None
     if request.get("video_ids"):
         number = found[0] if found else 0
     else:
@@ -8373,6 +8478,8 @@ def apply_ladder_tracks(
         request.clear()
         request.update(fixed)
         trace(f"no {', '.join(sorted(missing))} subtitles on {show['service']}: downloading {subs_what(fixed)}")
+    if preview and show.get("_track_stamp") and not blind:
+        pin_preview(request, episodes, preview(request))
     return number
 
 
@@ -11079,6 +11186,8 @@ def _submit_direct(
         run.card["command"] = options.command_line(payload)
         if "profile_original_audio" in effective:
             payload["profile_original_audio"] = effective["profile_original_audio"]
+        if dl is effective["options"] and "reviewed_tracks" in effective:
+            payload["reviewed_tracks"] = effective["reviewed_tracks"]
         run.save()
         try:
             marker.touch()
@@ -12162,10 +12271,11 @@ def _run_episodes_in_context(
                             request,
                             active_engine,
                             cached=None if profile or (reviewed and not scored) else cached_parts,
-                            for_choice=bool(reviewed and ladder is None and not use.get("_bypass_track_defaults")),
+                            for_choice=bool(reviewed and not scored and not use.get("_bypass_track_defaults")),
                         )  # one sign-in for both checks
+                        ladder_show = use
                         if scored:
-                            use = {**use, "_profile_stamp": reviewed}
+                            ladder_show = {**use, "_profile_stamp": reviewed}
                         elif reviewed:
                             try:
                                 fresh = listing()
@@ -12175,12 +12285,19 @@ def _run_episodes_in_context(
                                     use, request, ladder, fresh, remote_worker=bool(backend_name)
                                 )
                                 if current_review["stamp"] != reviewed:
-                                    raise ReviewError("Selected tracks changed. Review this download again.")
-                                if picked:
-                                    from downstream.downloader.core.wire import reviewed_video_id
-
+                                    previous, _, _ = _unscored_review(
+                                        use, request, ladder, fresh, remote_worker=bool(backend_name), legacy=True
+                                    )
+                                    if previous["stamp"] != reviewed:
+                                        raise ReviewError("Selected tracks changed. Review this download again.")
+                                elif not use.get("_bypass_track_defaults"):
+                                    if ladder:
+                                        ladder_show = {**use, "_track_stamp": reviewed}
+                                    else:
+                                        pin_preview(request, fresh, fresh)
+                                if picked and "reviewed_tracks" not in request:
                                     request["reviewed_video_ids"] = {
-                                        number: [reviewed_video_id(video) for video in part["video"]]
+                                        number: [reviewed_track_id(video) for video in part["video"]]
                                         for number, part in picked.items()
                                     }
                             except REVIEW_ERRORS as err:
@@ -12194,7 +12311,7 @@ def _run_episodes_in_context(
                                 raise Missing(kind, wanted_langs[kind], tracks[kind])
                         listed_fallback = {}
                         if (
-                            apply_ladder(use, config, request, active_engine, listed_fallback, listing=listing)
+                            apply_ladder(ladder_show, config, request, active_engine, listed_fallback, listing=listing)
                             and allow_note_answer
                             and (use is show or multi)
                             and ep.get("id")
@@ -12225,6 +12342,7 @@ def _run_episodes_in_context(
                                 "wanted",
                                 "output_dir",
                                 "reviewed_video_ids",
+                                "reviewed_tracks",
                                 "debug",
                             )
                         }
@@ -12403,6 +12521,7 @@ def _run_episodes_in_context(
                 error_code = ""
                 probe_unresolved_programme = False
                 if multi:
+                    stamp = ((extra or {}).get("profile_stamps") or {}).get(str(base_ep["id"]))
                     probe_errors: list[tuple[dict, str, Exception]] = []
                     multi_cancelled = False
                     multi_failed_early = False
@@ -12421,6 +12540,7 @@ def _run_episodes_in_context(
                                 run=run,
                                 manual=manual,
                                 include_review=bool((extra or {}).get("profile_stamps")),
+                                queued_stamps=[stamp] if isinstance(stamp, str) else stamp or (),
                                 confirmed=manual and kind in ("manual", "retry"),
                                 coordinator=coord,
                             )
@@ -12443,7 +12563,7 @@ def _run_episodes_in_context(
                             probe_errors.append((show, service_sxxeyy, e))
                             ranked_candidates = []
 
-                    if stamp := ((extra or {}).get("profile_stamps") or {}).get(str(base_ep["id"])):
+                    if stamp:
                         if isinstance(stamp, (list, tuple)):
                             if (
                                 ranked_candidates
