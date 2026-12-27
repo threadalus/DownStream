@@ -921,19 +921,26 @@ def test_settings_tab_survives_a_restart(downstream, tmp_path, page: Page):
     assert server.config()["settings"]["late_warning_hours"] == 37
 
 
-def test_key_typed_during_a_pending_disk_save(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/downloads")
+@pytest.mark.parametrize("second, other", [(10, None), (20, None), (20, "different-key")])
+def test_key_typed_during_a_pending_disk_save(downstream, tmp_path, page: Page, second, other):
+    config = configured(tmp_path)
+    config["settings"]["tmdb_api_key"] = "first-key"
+    server = visit(downstream, tmp_path, page, "settings/downloads", config)
     held = hold_saves(page)
-    page.get_by_label("Minimum Free Disk (GB)").fill("10")
+    disk = page.get_by_label("Minimum Free Disk (GB)")
+    disk.fill("10")
     page.get_by_role("button", name="Save", exact=True).click()
     sent = held_one(page, held)
     page.get_by_label("TMDB API Key").fill("queued-key")
+    disk.fill(str(second))
+    if other:
+        change_settings_elsewhere(page, server, tmdb_api_key=other)
     finish_save_on_display(page, sent)
     with page.expect_response(lambda r: r.request.method == "PUT") as answer:
         save_on_leaving_settings(page)
-    assert answer.value.status == 200
+    assert answer.value.status == (409 if other else 200)
     saved = server.config()["settings"]
-    assert (saved["tmdb_api_key"], saved["min_free_gb"]) == ("queued-key", 10)
+    assert (saved["tmdb_api_key"], saved["min_free_gb"]) == (other or "queued-key", 10 if other else second)
 
 
 @pytest.mark.parametrize("edit_sync", [False, True])
