@@ -165,10 +165,10 @@ export function advanceDraft(
     const saveKeys = save && edits(save.sent);
     const currentKeys = edits(current);
     const doesNotTouchDraft = saveKeys && [...currentKeys.keys()].every((key) => !saveKeys.has(key));
-    const preservesDraftOrigins = save && [...currentKeys.keys()].every((key) =>
-      sameValue(value(save.saved, key), value(observed(current, key), key)),
+    const advancesRetainedDraft = doesNotTouchDraft && [...currentKeys.keys()].every((key) =>
+      sameValue(value(save.saved, key), value(current.observed?.[key] ?? save.sent.baseConfig, key)),
     );
-    if (save && preservesDraftOrigins && (doesNotTouchDraft || chooseSaveBase(current, save) === save.saved)) {
+    if (save && (advancesRetainedDraft || (!doesNotTouchDraft && chooseSaveBase(current, save) === save.saved))) {
       current = { ...current, baseConfig: save.saved, observed: undefined };
     }
   }

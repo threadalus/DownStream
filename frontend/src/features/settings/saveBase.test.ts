@@ -271,6 +271,21 @@ it('keeps a retained edit anchored when the unrelated response changed that fiel
   expect(advanced).toBe(retained);
 });
 
+it('advances a retained edit from the request base after an earlier save', () => {
+  const workerSent = edit(first, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(37);
+  workerSaved.settings.workers = [{
+    name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false,
+  }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  const advanced = advanceDraft(retained, { sent: workerSent, saved: workerSaved });
+
+  expect(advanced.baseConfig).toBe(workerSaved);
+  expect(advanced.observed).toBeUndefined();
+});
+
 describe('reopening a section while a save is pending', () => {
   it.each([
     ['no draft', null, returned, sent, []],
