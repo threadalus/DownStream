@@ -4649,6 +4649,37 @@ def test_a_status_poll_that_mentions_server_draining_without_brackets_is_retried
     assert sync.run_job({"service": "X", "title_id": "t"}) == ["/downloads/x.mkv"]
 
 
+def test_a_status_poll_with_bare_server_draining_text_in_a_service_error_is_retried(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    answers = iter(
+        [
+            EngineError(
+                APIErrorCode.SERVICE_ERROR,
+                "Server error SERVER_DRAINING: this server is restarting",
+                retryable=False,
+                http_status=409,
+            ),
+            {"status": "completed", "output_files": ["/downloads/x.mkv"]},
+        ]
+    )
+    polls = []
+    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+
+    def get_job(job_id, **kw):
+        polls.append(job_id)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    fake.on_call("jobs.start", lambda *a, **kw: JobStarted(job_id="j1", status="queued", created_time=""))
+    fake.on_call("jobs.get", get_job)
+    sync.set_engine(fake.sync())
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    assert sync.run_job({"service": "X", "title_id": "t"}) == ["/downloads/x.mkv"]
+    assert len(polls) == 2
+
+
 def test_an_auth_failed_status_poll_mentioning_server_draining_is_not_retried(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "POLL_MISSES", 2)
