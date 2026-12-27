@@ -41,4 +41,4 @@ The downloadable diagnostic report uses `scrubbed()` in `downstream/web/web.py`,
 - Assert the text a person reads, not only the status.
 - When you mask a new kind of secret, add it to `SECRET_SHAPES` in `tests/web/test_web.py` or to `tests/downloader/core/test_redact_unified.py`.
 
-[The audit for #151](web/error-message-audit.md) records how each message was reviewed. Its Browser table names scripts from before the React rewrite.
+[The audit for #151](web/error-message-audit.md) records how each backend site was reviewed.

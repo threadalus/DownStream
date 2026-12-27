@@ -80,10 +80,6 @@ def _source_inputs(root: Path) -> list[Path]:
                 if fname.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
                     continue
                 inputs.append(dp / fname)
-    for static_sub in ("js", "css"):
-        sub_dir = root / "downstream" / "web" / "static" / static_sub
-        if sub_dir.is_dir():
-            inputs.extend(p for p in sub_dir.rglob("*") if p.is_file())
     return inputs
 
 

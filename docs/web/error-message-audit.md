@@ -9,8 +9,6 @@ Sites with the same verdict and reason share a row only when every function is n
 | Site | Verdict | Reason |
 | --- | --- | --- |
 | `files.py:no_credentials` | Restructured | The public-message boundary masks URL credentials, sensitive query values, authorization and API-key headers, and cookies. |
-| `backend.py:response_error` | Restructured | DownStream responses retain a safe reason and support reference; empty or HTML responses become a named HTTP failure. |
-| `backend.py:DownStream.call` | Restructured | Failures identify DownStream or the streaming service, keep HTTP status and safe detail, and distinguish provider login rejection from the internal API key. |
 | `sync.py:send_to` | Restructured | Notification transport failures keep safe delivery detail; unknown internals point to the log instead of reaching the person. |
 | `sync.py:inbox_add` | Restructured | Every persisted inbox title and body passes through the credential redactor. |
 | `sync.py:notify_series`, `notify`, `send_held`, `deliver` | Restructured | Every immediate, quiet-hours, local-push, and external notification path receives redacted content before storage or delivery. |
@@ -44,28 +42,6 @@ Sites with the same verdict and reason share a row only when every function is n
 | `cookies.py:check_name`, `parse`, `from_json`, `normalise`, `path_for`, `save`, `delete` | Kept | Each validation error names the cookie file or service/profile input and gives the corrective action. |
 | `offsite.py:decrypt`, `webdav_put`, `s3_put`, `send` | Kept | WebDAV, S3, encryption, and configuration errors identify the remote system and required correction without exposing stored credentials. |
 | `options.py:convert`, `from_dl_config`, `to_params` | Kept | Parser failures identify the option, rejected value, and expected type. |
-
-## Browser
-
-| Site | Verdict | Reason |
-| --- | --- | --- |
-| `core.js:responseError` | Restructured | The shared formatter masks credentials and HTTP metadata in plain-text detail, suppresses HTML, and otherwise names DownStream with HTTP status and retry action. |
-| `core.js:api` | Restructured | Timeout and connection failures identify DownStream and give the next action; every non-success response uses `responseError`. |
-| `setup.js` startup state request | Restructured | The early request uses `responseError` before its result is displayed after translations load. |
-| `activity.js:downloadDiagnostic` | Restructured | Diagnostic-download failures use `responseError` instead of exposing an empty or HTML body. |
-| `attempts.js` request and action catches | Kept | Server failures use `api`; local messages name the affected attempt and action. |
-| `bulk.js` save path | Kept | It has no independent error sink; failures use the shared save/request path. |
-| `cookies-cdm.js` request and validation catches | Kept | Server failures use `api`; local states name the cookie or CDM operation. |
-| `inbox.js` request and action catches | Kept | Server failures use `api`; action failures name the affected notification action. |
-| `navigation.js` unsaved-settings blocker | Kept | The blocking message identifies unsaved settings and the required save/discard action. |
-| `news.js` loading catch | Kept | Loading failures display the shared request reason with a retry action. |
-| `quality.js` connection and lookup catches | Kept | Failures use `api` detail and remain attached to the relevant setting. |
-| `schedule.js` request and action catches | Kept | Failures use `api` and identify the schedule, calendar, series, or download action. |
-| `series.js` request and action catches | Kept | Failures use `api` and identify the affected series, episode list, availability lookup, or download. |
-| `settings-options.js` save and test catches | Kept | Failures use `api` and remain attached to the relevant backup, notification, or account setting. |
-| `settings-services.js` save and test catches | Kept | Failures use `api` and remain attached to the relevant DownStream, service, or notification action. |
-| `yaml-editor.js` load and save catches | Kept | Failures use `api` and remain attached to the editor operation. |
-| `index.html` static error labels | Kept | Each label identifies its setting or empty state; runtime detail comes from the audited scripts. |
 
 ## Regression coverage
 
