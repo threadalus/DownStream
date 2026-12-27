@@ -1338,6 +1338,31 @@ def test_recovery_rechecks_only_deferred_accounts(service_dir, tmp_path, monkeyp
     assert "BACC" not in caplog.text
 
 
+def test_recovery_keeps_an_account_named_by_an_alias_only_the_preferred_copy_has(
+    service_dir, tmp_path, monkeypatch, caplog
+):
+    from downstream.downloader.core import service_repo
+    from downstream.downloader.core.api.auth_policy import server_account_spec, validate_server_accounts
+
+    preferred = tmp_path / "preferred"
+    preferred.mkdir()
+    write_service(preferred, 2)
+    accounts = {"foo2": True, "foo3": True}
+    monkeypatch.setattr(config.directories, "services", [preferred, service_dir])
+    monkeypatch.setattr(config, "serve", {"server_accounts": accounts})
+    monkeypatch.setattr(service_repo, "_FOLDER_ERROR_LOGS", {})
+    with monkeypatch.context() as startup:
+        startup.setattr(services, "_STARTUP_DISCOVERY", True)
+        deny_stat(startup, preferred)
+        assert services.reload_services(["FOO"]) == []
+        assert services.MODULES["FOO"].VERSION == 1
+        validate_server_accounts()
+    services.discover_services()
+    assert accounts == {"foo2": True} and "server_accounts.foo3" in caplog.text
+    assert services.reload_services(["FOO"]) == []
+    assert services.MODULES["FOO"].VERSION == 2 and server_account_spec("FOO") is True
+
+
 def test_reload_leaves_builtin_bytecode_alone(service_dir, monkeypatch):
     monkeypatch.setattr(config.directories, "builtin_services", service_dir)
     source = service_dir / "FOO" / "unused.py"

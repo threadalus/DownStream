@@ -737,8 +737,13 @@ def _recheck_deferred_accounts(paths: list[Path]) -> None:
         return
     known = set(Services.get_tags())
     SERVICES.extend(path for path in paths if path.parent.stem not in known)
+    recovered = CandidateServiceMetadata(paths)  # a fallback can still run without the recovered copy's aliases
     for tag in deferred:
-        if accounts.get(tag) is True and not has_account_service(Services.get_tag(str(tag))):
+        if (
+            accounts.get(tag) is True
+            and not has_account_service(Services.get_tag(str(tag)))
+            and not has_account_service(recovered.get_tag(str(tag)), recovered)
+        ):
             del accounts[tag]
             log.error(
                 "DownStream disabled serve.server_accounts.%s because no service has this tag or alias. "
