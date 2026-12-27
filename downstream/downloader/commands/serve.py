@@ -23,7 +23,6 @@ from downstream.downloader.core.constants import HTTP_LOGGERS, context_settings
 from downstream.downloader.core.downloaders import format_speed, parse_speed_limit
 from downstream.downloader.core.server_runtime import (
     RESTART_KEYS,
-    MaskAccessKey,
     ServerRuntime,
     ServerRuntimeOptions,
     install_access_key_mask,
@@ -36,15 +35,12 @@ from downstream.downloader.core.server_runtime import (
     mount_widevine_routes,
 )
 
-# Preserve private aliases imported by unit tests.
-_MaskAccessKey = MaskAccessKey
 _install_session_store = install_session_store
 
 log = logging.getLogger("serve")
 
 __all__ = (
     "RESTART_KEYS",
-    "_MaskAccessKey",
     "_install_session_store",
     "reload_config",
     "serve",

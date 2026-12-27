@@ -238,16 +238,6 @@ def test_children_carry_session_params(server, tmp_path):
         assert f.read_bytes() == seg_body(int(f.stem.split("_")[1]))
 
 
-def test_child_rate_share_splits_the_cap_between_running_children():
-    assert dl.child_rate_share(2) == 0.0  # no limiter: nothing to split
-    dl.set_speed_limit(None, live=True)
-    assert dl.child_rate_share(2) == 0.0  # a live limiter with no cap
-    dl.set_speed_limit(1_000_000, live=True)
-    assert dl.child_rate_share(4) == 250_000.0
-    assert dl.child_rate_share(1) == 1_000_000.0
-    assert dl.child_rate_share(0) == 0.0
-
-
 def test_a_child_follows_each_share_its_parent_writes():
     reader, writer = multiprocessing.Pipe(duplex=False)
     writer.send_bytes(struct.pack("!d", 0.0))

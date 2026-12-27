@@ -304,3 +304,15 @@ def test_parse_license_is_noop_when_cached_keys_satisfied_all_kids() -> None:
 
     assert cdm.bodies == []
     assert {k.kid: k.key.hex() for k in cdm.get_keys(session_id, "CONTENT")} == {KID_A: KEY_A}
+
+
+def test_custom_remote_ignores_legacy_config_without_changing_timeout() -> None:
+    cdm = CustomRemoteCDM(host="https://cdm.test", legacy={"enabled": True}, timeout=17)
+    assert cdm.timeout == 17
+    assert cdm.endpoints["get_request"]["timeout"] == 17
+
+
+def test_custom_remote_preserves_positional_timeout_after_legacy_config() -> None:
+    cdm = CustomRemoteCDM("https://cdm.test", None, None, None, None, None, None, {"enabled": True}, 17)
+    assert cdm.timeout == 17
+    assert cdm.endpoints["get_request"]["timeout"] == 17
