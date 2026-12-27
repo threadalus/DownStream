@@ -277,11 +277,10 @@ def estimate_audio_label(choice: Decision, parts: Sequence[Row]) -> str:
     if choice.reasons or not choice.parts:
         return ""
     audio = choice.parts[0]["audio"]
-    # Equal choices keep listing order. Alternate mixes never compete for the primary slot.
     for track in parts[0].get("audio") or ():
-        if not (track.get("data") or {}).get("audio_variant") and compact(track) == audio:
-            return quality.listed_audio_label({**audio, "commentary": quality.is_commentary(track)})
-    return quality.listed_audio_label(audio)
+        if quality.main_audio(track) and compact(track) == audio:
+            return quality.listed_audio_label(audio)
+    return ""
 
 
 def tokens(raw: Any) -> list[str]:
