@@ -835,9 +835,20 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         retainedDraftRef.current,
       );
       const previous = store.completedSave(activePart);
+      const keyOrigins: Record<string, SettingsConfig> = {};
+      for (const name of Object.keys(local.fields)) {
+        const origin = local.observed?.[name];
+        if (KEY_FIELDS.has(name) && origin) {
+          keyOrigins[name] = origin;
+        }
+      }
       const edits = leaving
         ? combineDrafts(restDraftRef.current, local)
-        : { ...local, baseConfig: currentConfig, observed: undefined };
+        : {
+            ...local,
+            baseConfig: currentConfig,
+            observed: Object.keys(keyOrigins).length ? keyOrigins : undefined,
+          };
       const draft = advanceDraft(edits, previous);
       const mineEra = store.getEra();
       let requestBase: SettingsConfig | undefined;

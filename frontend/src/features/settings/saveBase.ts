@@ -181,15 +181,17 @@ export function chooseSaveBase(
     return null;
   }
   for (const candidate of new Set(origins.map(({ from }) => from))) {
-    const matches = origins.every(({ key, unit, from }) =>
+    const matches = origins.every(({ key, unit, from, follows, prior }) =>
       sameVersion(candidate, from, unit) || KEY_FIELDS.has(key) ||
-      (saves.length !== 1 && key !== 'workers' && sameValue(value(candidate, key), value(from, key))),
+      (!(follows && from !== prior?.saved) && key !== 'workers' && sameValue(value(candidate, key), value(from, key))),
     );
     if (matches) return candidate;
   }
   const original = draft.baseConfig;
-  const preservesEdits = origins.every(({ key, seen, typed }) =>
-    sameValue(value(original, key), value(seen, key)) && !sameValue(value(original, key), typed),
+  const preservesEdits = origins.every(({ key, seen, from, typed }) =>
+    sameValue(value(original, key), value(seen, key)) &&
+    !sameValue(value(original, key), typed) &&
+    !(from !== seen && current && sameValue(value(original, key), value(current, key))),
   );
   return preservesEdits ? original : null;
 }
