@@ -57,6 +57,7 @@ Each PR runs every Python unit test and the browser tests for the screens it cha
 | Redact secrets, tokens, and tracebacks from HTTP errors and logs | `tests/web/test_error_redaction_guard.py` |
 | Keep `docs/web/module-map.md` landmarks aligned with `downstream/web/web.py` and `downstream/web/sync.py` | `tests/web/test_module_map.py` |
 | Follow service adapter conventions and keep repo doc paths valid | `tests/services/test_adapter_conventions.py`, `tests/services/test_session_lock_wiring.py` |
+| Living install/Docker docs match the shipped Compose file and clone URLs | `tests/web/test_doc_truth_phantoms.py` |
 | Prevent DOM XSS sinks, unsafe CSS, and SSRF push endpoints | `tests/web/test_dom_xss_guard.py`, `tests/web/test_css_hygiene.py`, `tests/web/test_push_endpoint_guard.py` |
 | Keep pre-push checks, CI parity, and beta xdist isolation intact | `tools/ci/check_local.py`, `tests/web/test_ci_parity.py`, `tests/web/test_pre_push_drift.py`, `tests/web/test_beta_xdist_guard.py` |
 | Leave `CHANGELOG.md` and version edits to the release workflow | `docs/releasing.md` (release workflow) |

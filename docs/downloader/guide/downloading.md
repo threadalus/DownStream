@@ -942,7 +942,7 @@ import, because the playlist gives that content key.
     It holds the content keys and usually a signed manifest URL. Hand it over on purpose,
     not by accident.
 
-The [mediaexport](https://github.com/downstream-dl/mediaexport) package specifies the
+The `mediaexport` package pinned in `pyproject.toml` specifies the
 `mediaexport` format and is the reader and writer downstream uses.
 
 !!! note "Region is recorded only with a proxy"
