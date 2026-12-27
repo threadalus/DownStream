@@ -1058,6 +1058,26 @@ def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path
     assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
 
 
+def test_leave_keeps_a_refusal_on_the_original_field(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/connections")
+    held = hold_saves(page)
+    address = page.get_by_role("region", name="Sonarr").get_by_label("URL")
+    address.fill("http://sonarr.elsewhere.test:8989")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    folder = page.get_by_label("Cache Folder")
+    folder.fill("/srv/cache")
+    save_on_leaving_settings(page)
+    sent.continue_()
+    dialog = page.get_by_role("dialog", name="Save Changes to Settings?")
+    expect(dialog).to_contain_text("A new Sonarr URL needs its API key too")
+    dialog.get_by_role("button", name="Continue Editing").click()
+    expect(address).to_have_attribute("aria-invalid", "true")
+    expect(folder).not_to_have_attribute("aria-invalid", "true")
+    expect(folder).to_have_value("/srv/cache")
+    assert server.config()["settings"]["sonarr_url"] == SONARR_URL
+
+
 @pytest.mark.parametrize("failure", ["before_close", "during_prompt", "reopened_prompt", "during_save"])
 def test_settings_dialog_reports_the_failed_save_before_retry(downstream, tmp_path, page: Page, failure):
     server = visit(downstream, tmp_path, page, "settings/automation")
@@ -1290,8 +1310,8 @@ def test_settings_dialog_refuses_two_section_save_after_another_tab_undo(downstr
     assert server.config()["settings"]["history_days"] == 30
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page, failed):
+@pytest.mark.parametrize("failed, stay", [(False, False), (True, False), (True, True)])
+def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page, failed, stay):
     server = visit(downstream, tmp_path, page, "settings/maintenance")
     backup = tmp_path / "backup.yaml"
     restored = configured(tmp_path)
@@ -1308,7 +1328,8 @@ def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_pa
     expect(history).to_have_value("10")
     if not failed:
         history.fill("50")
-    settings_place(page, "Display")
+    if not stay:
+        settings_place(page, "Display")
     if failed:
         with page.expect_request_finished(lambda request: request == sent.request):
             sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
@@ -1316,6 +1337,8 @@ def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_pa
         expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b"))).not_to_contain_text(
             "Unsaved"
         )
+        if stay:
+            expect(history).to_have_value("10")
         expect(main).not_to_contain_text("DownStream is restarting")
         assert server.config()["settings"]["history_days"] == 10
         return
