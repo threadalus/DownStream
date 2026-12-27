@@ -3643,6 +3643,31 @@ def test_radarr_is_tested_and_saved_in_settings_without_its_key_coming_back(down
     assert_accessible(page)
 
 
+def test_leaving_settings_hub_keeps_wrong_password_off_the_proxy_draft(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings")
+    settings_rail(page).get_by_role("link", name="Account").click()
+    page.get_by_label("Reverse-Proxy Auth Header").fill("X-Auth-User")
+    page.get_by_label("Trusted Proxy CIDRs").fill("127.0.0.1/32")
+    page.go_back()
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_visible()
+
+    close = page.get_by_role("button", name="Close settings")
+    close.click()
+    dialog = page.locator("dialog.sheet[open]")
+    dialog.get_by_label("Password").fill("wrong-password")
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/ui/config")) as response:
+        dialog.get_by_role("button", name="Save Changes").click()
+    assert response.value.status == 403
+    expect(on_screen(dialog, "Wrong password")).to_be_visible()
+    dialog.get_by_role("button", name="Continue Editing").click()
+    expect(dialog).to_have_count(0)
+
+    # A fresh sheet still sees the draft and would show any error stored on it.
+    close.click()
+    expect(dialog.get_by_label("Password")).to_be_visible()
+    expect(on_screen(dialog, "Wrong password")).to_have_count(0)
+
+
 def test_leaving_settings_with_proxy_auth_asks_password_and_error_keeps_anchor(downstream, tmp_path, page: Page):
     server = visit(downstream, tmp_path, page, "series")
     settings_place(page, "Account")

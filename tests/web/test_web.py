@@ -15137,14 +15137,20 @@ def test_release_learning_skips_duplicate_keys_without_aborting_the_download(tmp
     assert sync.CONFIG_FILE.read_text(encoding="utf8") == original
 
 
-def test_large_library_retains_settings_merge_base(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("before", "after"), [("A", "A"), ("B", "C")], ids=["unchanged", "series-churn"])
+def test_large_library_retains_settings_merge_base(tmp_path, monkeypatch, before, after):
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
-    config["series"] = {i: {"service": "A", "title": str(i)} for i in range(1, 2601)}
-    initial = web.public_config(config)
+
+    def read_page(service):
+        config["series"] = {i: {"service": service, "title": str(i)} for i in range(1, 2601)}
+        return web.public_config(config)
+
+    read_page("A")
+    initial = read_page(before)
     body = as_page_sends(web, {"settings": {**initial["settings"], "history_days": 45}}, initial["versions"])
     config["settings"]["late_warning_hours"] = 50
-    web.merge_page_changes(body, web.public_config(config))
+    web.merge_page_changes(body, read_page(after))
     assert (body["settings"]["late_warning_hours"], body["settings"]["history_days"]) == (50, 45)
 
 

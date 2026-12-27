@@ -302,6 +302,13 @@ describe('waiting for a save that the draft depends on', () => {
   });
 });
 
+it.each([
+  ['TMDB key', edit(original, { tmdb_api_key: 'queued', ...history })],
+  ['workers', worker],
+] as const)('keeps the original revision of a retained %s draft after an unrelated save', (_, draft) => {
+  expect(advanceDraft(draft, own)).toBe(draft);
+});
+
 it('advances an unrelated retained edit to its own save response', () => {
   const workerSent = edit(original, { workers: [{ name: 'us' }] });
   const workerSaved = snapshot(24);
