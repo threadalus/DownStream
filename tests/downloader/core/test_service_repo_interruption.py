@@ -281,7 +281,7 @@ def paused_clone(up, stage, *, reload=False):
     elif stage == "history":
         cfg.write_text(f'[includeIf "gitdir:**/.history-*"]\n    path = "{pipe}"\n')
     elif stage == "checkout":
-        cfg.write_text('[filter "pause"]\n    smudge = cat < "$PAUSE"\n')
+        cfg.write_text('[filter "pause"]\n    smudge = cat "$PAUSE" -\n')
     else:
         cfg = pipe
     env = dict(os.environ, GIT_CONFIG_GLOBAL=str(cfg), PAUSE=str(pipe))
@@ -353,6 +353,25 @@ def test_killed_first_clone_recovers_on_restart(checkout, stage, reload):
     run_route(up, "start")
     assert_complete(up)
     assert [p for p in up.base.iterdir() if p.is_dir()] == [up.dest]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires FIFOs and flock")
+def test_restart_reaps_staging_when_git_exits_during_retry(checkout):
+    up = checkout
+    interrupted = up.base / ".staging-interrupted"
+    interrupted.mkdir(parents=True)
+    marker = up.base / f".lock{interrupted.name}"
+    marker.write_text(str(interrupted.stat().st_ino))
+    # Hold the inherited lock until the replacement clone reaches checkout.
+    with marker.open("r+b") as lock:
+        service_repo.lock_fd(lock.fileno(), posix_backend="flock")
+        with paused_clone(up, "checkout") as worker:
+            assert interrupted.is_dir()
+            lock.close()
+    assert worker.returncode == 0
+    assert_complete(up)
+    assert [p for p in up.base.iterdir() if p.is_dir()] == [up.dest]
+    assert not marker.exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires FIFOs")
