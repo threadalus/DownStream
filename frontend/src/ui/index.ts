@@ -31,7 +31,6 @@ export { Field, type FieldProps } from './Field';
 export { GoRow, type GoRowProps } from './GoRow';
 export { ProgressBar, type ProgressBarProps, type ProgressVariant } from './ProgressBar';
 export { Badge, type BadgeProps, type BadgeVariant } from './Badge';
-export { SyncButton, type SyncButtonProps, type SyncButtonSize } from './SyncButton';
 export { FailedScreen, type FailedScreenProps } from './FailedScreen';
 export { Sheet, type SheetProps } from './Sheet';
 export {
@@ -53,7 +52,6 @@ export {
   type DisplayServiceRef,
 } from './displayService';
 export {
-  AvailabilityBadge,
   AvailabilityLine,
   SeasonPills,
   ServiceLogo,
@@ -105,4 +103,3 @@ export {
   type ProfileTrackSubtitle,
   type ProfileTrackVideo,
 } from './ProfilePreview';
-export { useLeaveGuard, type LeaveGuardOptions } from './useLeaveGuard';
