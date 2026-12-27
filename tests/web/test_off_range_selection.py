@@ -85,7 +85,8 @@ def preview_part(listed, service, title_id, options):
     source = ListedService(part, 1)
     title = source.get_titles()[0]
     preview = job_preview(options, service, title_id, None)
-    return {**part, **preview.selected(title, source.get_tracks(title), source)} if preview else part
+    assert preview is not None
+    return {**part, **preview.selected(title, source.get_tracks(title), source)}
 
 
 def off_review(

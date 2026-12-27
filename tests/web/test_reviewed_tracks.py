@@ -122,6 +122,13 @@ def test_review_detects_replacement_before_submission():
 
 
 def test_enriched_profile_keeps_its_filters_without_a_worker_preview(monkeypatch, caplog):
+    from tests.web import test_off_range_selection as off
+
+    def without_preview(listed, service, title_id, options):
+        assert off.job_preview(options, service, title_id, None) is None
+        return listed
+
+    monkeypatch.setattr(off, "preview_part", without_preview)
     listed = ListedService(part(ENGLISH)).listed
     request = profile_job([listed], enrich=True, anilist_id="21")
     assert request["enrich"] and "reviewed_tracks" not in request
@@ -242,6 +249,9 @@ def test_unscored_preview_must_match_the_reviewed_parts_and_tracks():
     listed = ListedService(part(ENGLISH)).listed
     pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]}
     preview = {"download_tracks": pins}
+    parts = [{**listed, "title": {"part": n}} for n in (1, 2)]
+    with pytest.raises(sync.ReviewError, match="review this download again"):
+        sync.pin_preview({}, parts, [{**parts[0], **preview}, parts[1]])
     for bad in ([], [preview, preview], [{"title": {"part": 2}, **preview}]):
         with pytest.raises(sync.ReviewError, match="Selected parts changed"):
             sync.pin_preview({}, [listed], bad)

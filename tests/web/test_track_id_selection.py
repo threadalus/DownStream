@@ -432,6 +432,40 @@ def test_build_season_tracks_marks_whitespace_padded_ids_as_placeholder() -> Non
     assert audio_by_id["a-clean"]["id_placeholder"] is False
 
 
+def test_paused_remote_video_review_waits_for_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    coord = sync.JobCoordinator(data_dir=tmp_path)
+    remote = FakeEngine(health=HealthInfo(status="ok", version="1", capabilities=()))
+    run = sync.EpisodeRun(
+        {"series": {"title": "Show", "tvdbId": 1}, "seasonNumber": 1, "episodeNumber": 1},
+        {"service": "TEST"},
+        "manual",
+        batch="batch",
+        coordinator=coord,
+    )
+    payload = {"service": "TEST", "title_id": "show", "reviewed_video_ids": {"0": ["v"]}}
+    paused = threading.Event()
+    wait = coord.slots.wait
+
+    def waiting(*args, **kwargs):
+        paused.set()
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(coord.slots, "wait", waiting)
+    coord.pause_job("batch", True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        started = pool.submit(sync.submit_job, remote.sync(), payload, run, backend="nas")
+        try:
+            assert paused.wait(2)
+            assert not remote.recorded("jobs.start")
+        finally:
+            coord.pause_job("batch", False)
+        assert started.result(timeout=5)
+    assert [kw["options"] for _, kw in remote.recorded("jobs.start")] == [{"reviewed_video_ids": {"0": ["v"]}}]
+
+
 def test_submit_job_rechecks_pause_after_remote_health_check(tmp_path: Path) -> None:
     """A pause arriving while the remote capability health check is in flight stops job submission."""
     coord = sync.JobCoordinator(data_dir=tmp_path)
