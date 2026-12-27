@@ -6,6 +6,15 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.6] - 2026-12-27
+
+### Fixed
+
+- Kept notifications visible during inbox errors and flagged unavailable unread counts in the status API. (#1047)
+- Restored announcements after closing Notifications and opened Updates when no requests were waiting. (#1047)
+- Kept movie actions and errors in the right dialog and preserved the selection when a series batch failed. (#1047)
+- Showed paused downloads separately in floating progress. (#1047)
+
 ## [2.6.5] - 2026-12-27
 
 ### Fixed
