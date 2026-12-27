@@ -26,6 +26,7 @@ export interface MovieSearchMatch extends OfferTracks {
   ladder_fit?: boolean;
   ladder_step?: number | string | null;
   step_label?: string | null;
+  track_stamp?: string;
   decision?: MovieDecision | null;
 }
 

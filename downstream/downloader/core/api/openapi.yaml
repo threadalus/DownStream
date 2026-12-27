@@ -42,7 +42,7 @@ paths:
                     type: array
                     items:
                       type: string
-                    description: Feature capabilities advertised by this downloader engine (e.g. `track_ids`).
+                    description: Supported features include `track_ids` for manual choices and `reviewed_tracks` for per-part reviews.
   /api/services:
     get:
       summary: Show services
@@ -581,6 +581,12 @@ paths:
                         type: array
                         items:
                           type: string
+                  download_tracks:
+                    type: object
+                    description: Video, audio and subtitle IDs the worker would keep for this part, stable across HLS URL renewals.
+                    additionalProperties:
+                      type: array
+                      items: {type: string}
                   download_video_ids:
                     type: array
                     items:
@@ -672,16 +678,20 @@ paths:
                   description: Video bitrate in kbps.
                 abitrate:
                   type: integer
+                  nullable: true
                   minimum: 1
                   description: Audio bitrate in kbps.
+                    Omit to inherit the worker default. Send `null` to clear the filter.
                 vbitrate_range:
                   type: string
                   description: Video bitrate window in kbps as `"MIN-MAX"`, such as `"6000-7000"`. Selects the highest bitrate
                     in the window. Not valid with `vbitrate`.
                 abitrate_range:
                   type: string
+                  nullable: true
                   description: Audio bitrate window in kbps as `"MIN-MAX"`, such as `"128-256"`. Selects the highest bitrate
                     in the window. Not valid with `abitrate`.
+                    Omit to inherit the worker default. Send `null` to clear the filter.
                 range:
                   type: array
                   items:
@@ -693,7 +703,9 @@ paths:
                     HYBRID.'
                 channels:
                   type: number
+                  nullable: true
                   description: Audio channels, a positive number such as 2.0, 5.1 or 7.1. 5.1 also matches a 6.0 layout.
+                    Omit to inherit the worker default. Send `null` to clear the filter.
                 no_atmos:
                   type: boolean
                   default: false
@@ -793,6 +805,22 @@ paths:
                   default: []
                   description: Audio languages that must exist. When one is missing, the job fails, also with `best_available`,
                     or skips the title with `skip_missing`.
+                reviewed_tracks:
+                  type: object
+                  minProperties: 1
+                  additionalProperties:
+                    type: object
+                    required: [video, audio, subtitles]
+                    additionalProperties: false
+                    properties:
+                      video: &reviewed_ids
+                        type: array
+                        uniqueItems: true
+                        items: {type: string, minLength: 1}
+                      audio: *reviewed_ids
+                      subtitles: *reviewed_ids
+                  description: Reviewed track IDs by part number. Use "0" for an unsplit title and an empty list for
+                    an omitted kind. A missing or ambiguous track requires a new review.
                 reviewed_video_ids:
                   type: object
                   minProperties: 1
@@ -811,7 +839,8 @@ paths:
                     type: string
                   description: Original audio tags among the tracks a streaming profile selected in `a_lang`.
                     Send an empty list if none are original. When present, the worker matches required audio languages
-                    to the selected regional tags and uses the original tags for `orig`. Omit for ordinary downloads.
+                    to the selected tags, then checks remaining requirements against all listed audio. Explicit regions
+                    stay exact. Omit for ordinary downloads.
                 require_video:
                   type: array
                   items:

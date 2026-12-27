@@ -2455,8 +2455,9 @@ def test_legacy_search_uses_the_service_default_region_and_language(
         **configured,
         "endpoints": {**CONFIG["endpoints"], "legacy_search": SHIPPED_LEGACY_SEARCH},
     }
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    for name, value in {**configured, **attributes}.items():
+        if name in ("default_language", "default_country"):
+            setattr(service, name, value)
 
     assert service._legacy_search("series", "dance-moms", "Bearer test-device") == {"HOXlKMzPShW7"}
     assert session.calls[0][1] == url

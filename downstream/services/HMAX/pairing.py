@@ -126,7 +126,7 @@ class DevicePairing:
         for raw_endpoint in _list(config.get("endpoints"), "pairing endpoints"):
             endpoint = _object(raw_endpoint, "pairing endpoint")
             prefix = _string(endpoint.get("path"), "pairing endpoint path")
-            if path != prefix and not path.startswith(prefix):
+            if not path.startswith(prefix):
                 continue
             group = _object(api_groups.get(_string(endpoint.get("apiGroup"), "pairing API group")), "pairing API group")
             try:

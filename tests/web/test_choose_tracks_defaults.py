@@ -180,9 +180,11 @@ def as_today(choice: Choice, **request: Any) -> dict[str, Any]:
 def test_the_commentary_beside_the_main_audio_track_is_kept(choice: Choice) -> None:
     choice.tracks = alternate_mix_tracks()
     names = {track.id: (str(track.language), track.codec, track.name) for track in choice.tracks.audio}
-    default = agree(choice, acodec_priority=["AAC"])
-    aac = Audio.Codec.AAC
-    assert [names[id_] for id_ in default["audio"]] == [("en", aac, None), ("en", aac, "English Commentary")]
+    main, commentary = choice.downloader(acodec_priority=["AAC"])["audio"]
+    assert names[main] == ("en", Audio.Codec.AAC, None)
+    assert names[commentary] == ("en", Audio.Codec.AAC, "English Commentary")
+    assert choice.picker(acodec_priority=["AAC"])["audio"] == [main]
+    assert choice.downloader(audio_ids=[commentary])["audio"] == [commentary]
 
 
 def test_a_hybrid_keeps_its_hevc_base_whatever_codec_is_listed_first(choice: Choice) -> None:
@@ -484,7 +486,7 @@ def test_a_remote_worker_chooses_by_its_own_lists(choice: Choice, remote_worker:
     ],
     ids=["web-defaults", "series-over-defaults", "hybrid"],
 )
-async def test_the_tracks_endpoint_opens_with_what_a_download_of_the_series_keeps(
+async def test_the_tracks_endpoint_selects_the_main_mix_the_download_keeps(
     choice: Choice, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defaults: dict, series: dict
 ) -> None:
     choice.tracks = Tracks([*VIDEOS, *HYBRID_VIDEOS, *alternate_mix_tracks().audio])
@@ -530,4 +532,6 @@ async def test_the_tracks_endpoint_opens_with_what_a_download_of_the_series_keep
     [request] = requests_
     kept = choice.downloader(**{k: v for k, v in request.items() if k != "output_dir"})
     assert kept["video"][0] == season["defaults"]["video"]
-    assert kept["audio"] == season["defaults"]["audio"]
+    main, commentary = kept["audio"]
+    assert season["defaults"]["audio"] == [main]
+    assert [row["id"] for row in season["audio"] if row["track_name"] == "English Commentary"] == [commentary]

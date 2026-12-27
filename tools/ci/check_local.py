@@ -463,7 +463,6 @@ def main() -> None:
     parser.add_argument("--base", action="append", default=[], help="compare HEAD with this revision")
     parser.add_argument("--new-branch", action="store_true", help="include changes since the branch point")
     parser.add_argument("--list", action="store_true", help="print the browser tests a PR with these changes runs")
-    parser.add_argument("--github", action="store_true", help="write the workflow outputs and run the browser tests")
     parser.add_argument(
         "--github-plan",
         action="store_true",
@@ -475,7 +474,7 @@ def main() -> None:
         help="with --github-plan, schedule the full tests/web/beta suite across all browser shards",
     )
     args = parser.parse_args()
-    if not args.github and not args.github_plan:
+    if not args.github_plan:
         warn_if_pre_push_drifted()
     if args.github_plan and args.all_browser and not args.base and not args.new_branch:
         changes: set[str] = set()
@@ -484,18 +483,11 @@ def main() -> None:
     if args.github_plan:
         write_github_plan(changes, os.environ["GITHUB_OUTPUT"], all_browser=args.all_browser)
         return
-    tests = select_tests(changes)
     if args.list:
+        tests = select_tests(changes)
         print(*sorted(tests), sep="\n")
         return
-    if not args.github:
-        lint(changes)
-        return
-    image = is_image_affected(changes)
-    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"image={str(image).lower()}", file=output)
-        print(f"wheel={str(image or bool(changes & WHEEL_CHECKS)).lower()}", file=output)
-    run_browser_tests(tests, changes)
+    lint(changes)
 
 
 if __name__ == "__main__":

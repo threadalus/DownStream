@@ -169,6 +169,26 @@ def check_parameters(data: dict[str, Any]) -> dict[str, Any]:
     except APIError as e:
         raise invalid(e.message, data) from None
 
+    tracks = data.get("reviewed_tracks")
+    if tracks is not None and (
+        not isinstance(tracks, dict)
+        or not tracks
+        or any(
+            not isinstance(number, str)
+            or not re.fullmatch(r"0|[1-9][0-9]*", number)
+            or not isinstance(part, dict)
+            or part.keys() != {"video", "audio", "subtitles"}
+            or any(
+                not isinstance(ids, list)
+                or not all(isinstance(key, str) and key for key in ids)
+                or len(ids) != len(set(ids))
+                for ids in part.values()
+            )
+            for number, part in tracks.items()
+        )
+    ):
+        raise invalid("reviewed_tracks must map each part to unique video, audio and subtitle IDs.", data)
+
     reviewed = data.get("reviewed_video_ids")
     if reviewed is not None and (
         not isinstance(reviewed, dict)

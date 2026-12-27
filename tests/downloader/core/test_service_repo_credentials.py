@@ -268,7 +268,7 @@ def test_every_message_names_an_ordinary_repo_without_its_credentials(spec, name
         f"could not update service repo {name}: it has local changes",
         f"EXAMPLE: using {name}/EXAMPLE/__init__.py, ignoring duplicate {name}/EXAMPLE/__init__.py",
         f"'spec': '{name}'",
-        f"Service repo has local changes, not refreshing:\n  - {name}",
+        f"DownStream skipped service repos that may have local changes:\n  - {name}",
     ):
         assert line in said
 

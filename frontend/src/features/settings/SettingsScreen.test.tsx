@@ -4,12 +4,15 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AppRuntimeProvider, createAppRuntime } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import { ConfirmProvider } from '../../ui/index';
+import { SettingsModal } from './SettingsModal';
 import { SettingsScreen } from './SettingsScreen';
 import { getSettingsStore } from './settingsStore';
-import type { SettingsPart } from './types';
+import type { PendingSettingsSave, SettingsConfig, SettingsDraft, SettingsPart, SettingsSaveResult } from './types';
 
 vi.mock('@tanstack/react-router', async (orig) => ({
   ...(await orig<typeof import('@tanstack/react-router')>()),
+  useRouterState: () => undefined,
+  useBlocker: () => ({ status: 'idle' }),
   Link: ({ to, className, children }: { to: string; className?: string; children: ReactNode }) => <a href={`#${to}`} className={className}>{children}</a>,
 }));
 
@@ -32,12 +35,16 @@ function mountSettings(part: SettingsPart, fetchImpl: typeof fetch, opts?: { key
   document.body.append(container);
   const root = createRoot(container);
   const keyed = opts?.keyed ?? true;
-  const renderPart = (p: SettingsPart) => {
+  const renderPart = (p: SettingsPart | 'backups') => {
     act(() => {
       root.render(
         <AppRuntimeProvider runtime={runtime} autoBoot={false}>
           <ConfirmProvider routeKey={`/settings/${p}`}>
-            {keyed ? <SettingsScreen key={p} part={p} /> : <SettingsScreen part={p} />}
+            {p === 'backups' ? (
+              <SettingsModal pathname="/settings/backups" scrollRef={{ current: null }} onClose={() => { root.render(null); }}>
+                <main>Backups</main>
+              </SettingsModal>
+            ) : keyed ? <SettingsScreen key={p} part={p} /> : <SettingsScreen part={p} />}
           </ConfirmProvider>
         </AppRuntimeProvider>,
       );
@@ -143,6 +150,109 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     expect(container.querySelector<HTMLInputElement>('input[name="history_days"]')?.value).toBe('99');
   });
 
+  it('refetches before saving a draft related to a completed save', async () => {
+    const calls: Array<{ method: string; url: string; body: Record<string, unknown> | undefined }> = [];
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      const url = urlOf(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      calls.push({ method, url, body });
+      if (url === '/api/ui/config' && method === 'PUT') {
+        return json({ versions: { settings: 'saved-write', service_defaults: 'sd-1' }, settings: { sync_every_hours: 8 }, service_defaults: {} });
+      }
+      if (url === '/api/ui/config') return json(uiCfg({ sync_every_hours: 9 }, 'current'));
+      return json({});
+    });
+    const runtime = createAppRuntime({ fetchImpl });
+    const store = getSettingsStore(runtime);
+    onTestFinished(() => { runtime.dispose(); });
+    const base = uiCfg().config as SettingsConfig;
+    const sent: SettingsConfig['settings'] = { ...base.settings, sync_every_hours: 7 };
+    const sentDraft = { baseConfig: base, fields: { sync_every_hours: 7 }, routes: {}, fieldErrors: [] };
+    const saved: SettingsConfig = {
+      ...base,
+      settings: sent,
+      versions: { ...base.versions, settings: 'saved' },
+    };
+    const pending: PendingSettingsSave & { saved?: SettingsConfig } = {
+      part: 'automation',
+      sent: sentDraft,
+      result: Promise.resolve({ sent: sentDraft, saved } satisfies SettingsSaveResult),
+    };
+    store.setReader({
+      saving: () => pending,
+      read: () => null,
+      discard: () => {},
+      refuse: () => {},
+      take: () => {},
+      drop: () => {},
+    });
+    store.flushReader();
+    await flush();
+    calls.length = 0;
+
+    const result = await store.saveDraft({ baseConfig: base, fields: { sync_every_hours: 8 }, routes: {}, fieldErrors: [] });
+
+    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'GET /api/ui/config',
+      'PUT /api/ui/config',
+    ]);
+    expect(calls[1]?.body?.base).toEqual(base.versions);
+    expect(result?.sent.baseConfig.versions).toEqual(base.versions);
+  });
+
+  it('waits for every related save before choosing a base', async () => {
+    let releaseFirst!: (result: SettingsSaveResult) => void;
+    const firstResult = new Promise<SettingsSaveResult>((resolve) => { releaseFirst = resolve; });
+    const calls: string[] = [];
+    const runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>((input, init) => {
+        calls.push(`${init?.method ?? 'GET'} ${urlOf(input)}`);
+        if (urlOf(input) === '/api/ui/config' && init?.method === 'PUT') {
+          return json(uiCfg({ late_warning_hours: 8, history_days: 46 }, 'saved-write').config);
+        }
+        return json(uiCfg({ late_warning_hours: 7, history_days: 45 }, 'maintenance'));
+      }),
+    });
+    const store = getSettingsStore(runtime);
+    onTestFinished(() => { runtime.dispose(); });
+    const base = uiCfg().config as SettingsConfig;
+    const automationSent = { baseConfig: base, fields: { late_warning_hours: 7 }, routes: {}, fieldErrors: [] };
+    const maintenanceSent = { baseConfig: base, fields: { history_days: 45 }, routes: {}, fieldErrors: [] };
+    const completed = {
+      sent: maintenanceSent,
+      saved: { ...base, settings: { ...base.settings, late_warning_hours: 7, history_days: 45 }, versions: { ...base.versions, settings: 'maintenance' } },
+    } satisfies SettingsSaveResult;
+    const reader = (part: SettingsPart, result: Promise<SettingsSaveResult | undefined>, sent: SettingsDraft) => ({
+      saving: () => ({ part, sent, result }),
+      read: () => null,
+      discard: () => {},
+      refuse: () => {},
+      take: () => {},
+      drop: () => {},
+    });
+    store.setReader(reader('automation', firstResult, automationSent));
+    store.flushReader();
+    store.setReader(reader('maintenance', Promise.resolve(completed), maintenanceSent));
+    store.flushReader();
+    await flush();
+
+    const save = store.saveDraft({
+      baseConfig: base,
+      fields: { late_warning_hours: 8, history_days: 46 },
+      routes: {},
+      fieldErrors: [],
+    });
+    await flush();
+    expect(calls).toEqual([]);
+    releaseFirst({
+      sent: automationSent,
+      saved: { ...base, settings: { ...base.settings, late_warning_hours: 7 }, versions: { ...base.versions, settings: 'automation' } },
+    });
+    const result = await save;
+    expect(result?.sent.baseConfig.versions).toEqual({ ...base.versions, settings: 'maintenance' });
+  });
+
   it('backs off availability recheck polling to 15s on error even with stale running state', async () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
@@ -229,3 +339,247 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     expect(container.textContent).toContain('Movies');
   });
 });
+
+/* eslint-disable @typescript-eslint/restrict-template-expressions, @typescript-eslint/no-base-to-string, @typescript-eslint/no-confusing-void-expression, @typescript-eslint/require-await, @typescript-eslint/unbound-method, @typescript-eslint/use-unknown-in-catch-callback-variable */
+describe('saving Settings against concurrent changes', () => {
+  async function scenario(part: SettingsPart) {
+    type Fields = Record<string, unknown>;
+    let boot = 1, revision = 1;
+    let fields: Fields = {
+      ...uiCfg().config.settings, late_warning_hours: 24, min_free_gb: 1,
+      tmdb_api_key: 'existing-key', radarr_api_key: 'existing-key',
+    };
+    const history = new Map<string, Fields>();
+    const snapshot = () => {
+      const { tmdb_api_key, radarr_api_key, ...visible } = fields;
+      const settings = { ...visible, tmdb_api_key_set: Boolean(tmdb_api_key), radarr_api_key_set: Boolean(radarr_api_key) };
+      const version = `${boot}:r${revision}.${JSON.stringify(settings)}`;
+      history.set(version, fields);
+      return uiCfg(settings, version);
+    };
+    const change = (patch: Fields) => {
+      fields = { ...fields, ...patch };
+      revision++;
+    };
+    const held: Array<(failure?: string) => void> = [];
+    let hold = true;
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (urlOf(input) !== '/api/ui/config') return json({});
+      if (init?.method !== 'PUT') return json(snapshot());
+      const { base, settings, secret_bases } = JSON.parse(String(init.body)) as {
+        base: { settings: string }; settings: Fields; secret_bases?: Record<string, string>;
+      };
+      return new Promise<Response>((resolve) => {
+        const answer = (failure?: string) => {
+          if (failure) return resolve(new Response(failure, { status: 400 }));
+          const current = snapshot().config.versions.settings;
+          const before = history.get(base.settings) ??
+            (current.slice(current.indexOf('.')) === base.settings.slice(base.settings.indexOf('.')) && !settings['tmdb_api_key'] ? fields : undefined);
+          const conflict = () => resolve(new Response('These settings were changed elsewhere', { status: 409 }));
+          if (!before) return conflict();
+          for (const key of ['tmdb_api_key', 'radarr_api_key']) {
+            const keyBase = history.get(secret_bases?.[key] ?? base.settings);
+            if (settings[key] && (!keyBase || keyBase[key] !== fields[key])) return conflict();
+          }
+          const patch: Fields = {};
+          for (const [key, typed] of Object.entries(settings)) {
+            if (key.endsWith('_set') || typed === before[key]) continue;
+            if (fields[key] !== before[key] && fields[key] !== typed) return conflict();
+            patch[key] = typed;
+          }
+          change(patch);
+          resolve(json(snapshot().config));
+        };
+        if (hold) held.push(answer);
+        else answer();
+      });
+    };
+    const { container, runtime, renderPart } = mountSettings(part, fetchImpl);
+    const store = getSettingsStore(runtime);
+    await flush();
+    return {
+      store,
+      container,
+      edit(name: string, value: string) {
+        act(() => setInput(must(container.querySelector<HTMLInputElement>(`input[name="${name}"]`)), value));
+      },
+      async save() {
+        act(() => must(container.querySelector<HTMLButtonElement>('button[type="submit"]')).click());
+        await flush();
+      },
+      async open(next: SettingsPart | 'backups') {
+        window.location.hash = `#/settings/${next}`;
+        renderPart(next);
+        await flush();
+      },
+      async answer(index: number, failure?: string) {
+        const respond = held[index];
+        if (!respond) throw new Error('No pending save');
+        await act(async () => { respond(failure); });
+        await flush();
+      },
+      async leave() {
+        hold = false;
+        const draft = must(store.getPending());
+        if (draft.save) await draft.save();
+        else await store.saveDraft(draft);
+      },
+      change,
+      restart() { boot++; history.clear(); },
+      saved: () => fields,
+    };
+  }
+
+  it('keeps the new edit after reopening with an advanced draft', async () => {
+    const s = await scenario('maintenance');
+    s.edit('history_days', '45');
+    await s.open('automation');
+    s.edit('sync_every_hours', '7');
+    await s.save();
+    await s.answer(0);
+    await s.open('display');
+    s.change({ late_warning_hours: 50 });
+    await s.open('automation');
+    s.edit('late_warning_hours', '24');
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ late_warning_hours: 24, sync_every_hours: 7, history_days: 45 });
+  });
+
+  it('keeps a follow-up when a disjoint change was included in its first answer', async () => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    s.edit('late_warning_hours', '38');
+    await s.open('display');
+    s.change({ history_days: 60 });
+    await s.answer(0);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ history_days: 60, late_warning_hours: 38 });
+  });
+
+  it('can undo its own save after a restart', async () => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    s.edit('late_warning_hours', '24');
+    await s.open('display');
+    await s.answer(0);
+    s.restart();
+    await act(s.leave);
+    expect(s.saved()['late_warning_hours']).toBe(24);
+  });
+
+  it('saves a key and a second disk edit after the first disk save', async () => {
+    const s = await scenario('downloads');
+    s.edit('min_free_gb', '10');
+    await s.save();
+    s.edit('min_free_gb', '20');
+    s.edit('tmdb_api_key', 'fixture-key');
+    await s.open('display');
+    await s.answer(0);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ min_free_gb: 20, tmdb_api_key: 'fixture-key' });
+  });
+
+  it('does not move the key base when a pending disk save picks up a replacement key', async () => {
+    const s = await scenario('downloads');
+    s.edit('min_free_gb', '10');
+    await s.save();
+    s.edit('min_free_gb', '20');
+    s.edit('tmdb_api_key', 'fixture-key');
+    await s.open('display');
+    s.change({ tmdb_api_key: 'other-key' });
+    await s.answer(0);
+    await act(async () => { await expect(s.leave()).rejects.toThrow('changed elsewhere'); });
+    expect(s.saved()).toMatchObject({ min_free_gb: 10, tmdb_api_key: 'other-key' });
+  });
+
+  it.each([
+    ['stay_during_save', 'downloads', 'tmdb_api_key'],
+    ['reopen_section', 'connections', 'radarr_api_key'],
+  ] as const)('section Save refuses a replaced key in %s', async (mode, part, key) => {
+    const s = await scenario(part);
+    if (mode === 'stay_during_save') {
+      s.edit('min_free_gb', '10');
+      await s.save();
+      s.edit(key, 'queued-key');
+      s.change({ [key]: 'other-key' });
+      await s.answer(0);
+    } else {
+      s.edit(key, 'queued-key');
+      await s.open('display');
+      s.change({ [key]: 'other-key' });
+      await s.open(part);
+    }
+    await s.save();
+    await s.answer(mode === 'stay_during_save' ? 1 : 0);
+    expect(s.saved()[key]).toBe('other-key');
+    expect(s.container.textContent).toContain('These settings were changed elsewhere');
+  });
+
+  it.each([false, true])('merges only untouched fields when leaving during a save, conflict=%s', async (conflict) => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    if (conflict) s.edit('sync_every_hours', '7');
+    else s.edit('late_warning_hours', '38');
+    const outcome = s.leave().then(() => 'ok', (error: Error) => error.message);
+    s.change({ sync_every_hours: 9 });
+    await s.answer(0);
+    expect(await outcome).toBe(conflict ? 'These settings were changed elsewhere' : 'ok');
+    expect(s.saved()).toMatchObject({ sync_every_hours: 9, late_warning_hours: conflict ? 37 : 38 });
+  });
+
+  it.each([0, 1])('keeps both edits when reply %i arrives first', async (first) => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    s.edit('late_warning_hours', '38');
+    await s.open('maintenance');
+    s.edit('history_days', '45');
+    await s.save();
+    s.edit('history_days', '46');
+    await s.open('display');
+    await s.answer(first);
+    await s.answer(1 - first);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ history_days: 46, late_warning_hours: 38 });
+  });
+
+  it.each([0, 1])('reports failure of save %i on its own edit and allows retry', async (failed) => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    await s.open('maintenance');
+    s.edit('history_days', '45');
+    await s.save();
+    await s.open('display');
+    await s.answer(failed, 'invalid field');
+    await s.answer(1 - failed);
+    expect(s.store.getPending()?.fieldErrors).toEqual([[failed ? 'history_days' : 'late_warning_hours', 'invalid field']]);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ history_days: 45, late_warning_hours: 37 });
+  });
+
+  it.each([true, false])('forgets a typed key on close from Backups, pending=%s', async (pending) => {
+    const dialog = HTMLDialogElement.prototype;
+    const { showModal, close } = dialog;
+    Object.assign(dialog, { showModal: vi.fn(), close: vi.fn() });
+    onTestFinished(() => { Object.assign(dialog, { showModal, close }); });
+    vi.stubGlobal('ResizeObserver', class {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    });
+    const s = await scenario('downloads');
+    s.edit('tmdb_api_key', 'fixture-key');
+    await s.save();
+    await s.open('backups');
+    if (!pending) await s.answer(0);
+    expect(s.store.getSectionSave('downloads')?.fields).toHaveProperty('tmdb_api_key');
+    act(() => must(s.container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')).click());
+    if (pending) await s.answer(0);
+    expect(s.saved()['tmdb_api_key']).toBe('fixture-key');
+    expect(s.store.getSectionSave('downloads')).toBeNull();
+  });
+});
+/* eslint-enable @typescript-eslint/restrict-template-expressions, @typescript-eslint/no-base-to-string, @typescript-eslint/no-confusing-void-expression, @typescript-eslint/require-await, @typescript-eslint/unbound-method, @typescript-eslint/use-unknown-in-catch-callback-variable */

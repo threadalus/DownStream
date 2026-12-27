@@ -11,14 +11,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 SCAN_EXTENSIONS = frozenset(
-    {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css", ".json", ".yaml", ".yml", ".toml"}
+    {
+        ".py",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".ts",
+        ".tsx",
+        ".html",
+        ".css",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".md",
+    }
 )
+# Extensionless tracked files that agents still copy from (GitHub Pages CNAME, etc.).
+SCAN_BASENAMES = frozenset({"CNAME"})
 
 # Match legacy project names anywhere (`unshackle`, `unshacklarr`) or `molt` as an identifier/word
 # (avoids false positives on English words like "molten").
 RESIDUE_PATTERN = re.compile(r"(unshacklarr|unshackle|(?<![A-Za-z0-9])molt(?![A-Za-z0-9]))", re.IGNORECASE)
 
 # Explicit narrow file allowlist (legal, changelogs, reserved migration module, scanner itself).
+# DEPLOYMENT.md documents supported UNSHACKLE_* env aliases; CNAME is the published docs hostname.
 ALLOWLISTED_FILES = frozenset(
     {
         "LICENSE",
@@ -27,6 +44,8 @@ ALLOWLISTED_FILES = frozenset(
         "CHANGELOG-downloader.md",
         "OLD-CHANGELOG-downloader.md",
         "CHANGELOG-services.md",
+        "docs/DEPLOYMENT.md",
+        "docs/downloader/CNAME",
         "downstream/migration.py",
         "tools/ci/check_zero_residue.py",
     }
@@ -36,6 +55,10 @@ ALLOWLISTED_FILES = frozenset(
 ALLOWLISTED_LINE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "pyproject.toml": (re.compile(r"github\.com/unshackle-dl/mediaexport"),),
 }
+
+
+def _should_scan(path: Path) -> bool:
+    return path.suffix.lower() in SCAN_EXTENSIONS or path.name in SCAN_BASENAMES
 
 
 def tracked_files() -> list[Path]:
@@ -51,7 +74,7 @@ def tracked_files() -> list[Path]:
             continue
         rel = raw.decode("utf-8")
         path = ROOT / rel
-        if path.is_file() and path.suffix.lower() in SCAN_EXTENSIONS:
+        if path.is_file() and _should_scan(path):
             paths.append(path)
     # Also scan untracked non-ignored files in case checks run before git add
     untracked = subprocess.run(
@@ -66,7 +89,7 @@ def tracked_files() -> list[Path]:
             continue
         rel = raw.decode("utf-8")
         path = ROOT / rel
-        if path.is_file() and path.suffix.lower() in SCAN_EXTENSIONS and path not in seen:
+        if path.is_file() and _should_scan(path) and path not in seen:
             paths.append(path)
             seen.add(path)
     return sorted(paths)

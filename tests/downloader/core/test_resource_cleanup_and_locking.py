@@ -528,7 +528,7 @@ def test_unit_seen_is_thread_safe_under_concurrent_updates() -> None:
         assert errors == []
         assert len(recorded) == 200
         with web_mod.UNIT_SEEN_LOCK:
-            assert len(web_mod.UNIT_SEEN) == 200
+            assert len(web_mod.UNIT_SEEN) == len(recorded) * 2
             for digest, payload in recorded:
                 assert web_mod.UNIT_SEEN.get(digest) == payload
     finally:

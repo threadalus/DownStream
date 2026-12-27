@@ -972,8 +972,6 @@ export function SeasonPills({
   );
 }
 
-export const AvailabilityBadge = SeasonPills;
-
 export interface AvailabilityLineProps {
   list: readonly EpisodeOffer[];
   disk?: number | null;
@@ -1061,14 +1059,6 @@ export function formatDiskPills(file: EpisodeFileInfo | null | undefined): DiskP
       : '';
   const summary = [video, audio].filter(Boolean).join(' · ');
   return { video, audio, size, summary };
-}
-
-export function qualitySummaryFromSample(
-  sample: QualitySample | null | undefined,
-  fallbackResolution = '',
-): string {
-  const text = qualityText(sample);
-  return text || fallbackResolution;
 }
 
 export function offerActionLabel(kind: ServiceOfferActionKind): string {

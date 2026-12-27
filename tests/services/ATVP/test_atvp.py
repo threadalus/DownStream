@@ -3552,8 +3552,9 @@ def test_authenticate_uses_the_service_default_country_and_language(
     service = service_with(session)
     service.config = {**CONFIG, **configured}
     service.observe_authentication = lambda observation: None
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    for name, value in {**configured, **attributes}.items():
+        if name in ("default_language", "default_country"):
+            setattr(service, name, value)
 
     service.authenticate(cookies=cookies)
 

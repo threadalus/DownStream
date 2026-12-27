@@ -129,7 +129,7 @@ class EmbeddedSystem:
                 "allow_job_credentials": bool(serve_cfg.get("allow_job_credentials", False)),
                 "server_accounts": {
                     tag: auth_policy.server_account_regions(tag)
-                    for tag in (serve_cfg.get("server_accounts") or {})
+                    for tag in tuple(serve_cfg.get("server_accounts") or {})
                     if eff_policy.allows("server_accounts", tag)
                 }
                 or None,
@@ -386,13 +386,7 @@ class EmbeddedSystem:
                                     staging.rollback()
                                 return applied_outcome, changed_tags
 
-                        try:
-                            outcome, changed = await _finish_off_loop(_apply_and_commit)
-                        except service_repo.PromotionError as exc:
-                            raise EngineError(
-                                APIErrorCode.CONFLICT,
-                                f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
-                            ) from None
+                        outcome, changed = await _finish_off_loop(_apply_and_commit)
                         if not outcome.applied:
                             if outcome.restart_required:
                                 raise EngineError(
@@ -435,6 +429,11 @@ class EmbeddedSystem:
                         devices_added=outcome.devices_added,
                         devices_removed=outcome.devices_removed,
                     )
+                except service_repo.PromotionError as exc:
+                    raise EngineError(
+                        APIErrorCode.CONFLICT,
+                        f"Could not reload downstream.yaml: {redact_secrets(str(exc))}",
+                    ) from None
                 finally:
                     if staging.root is not None:
                         # a rejected or cancelled reload puts back any clone it promoted

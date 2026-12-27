@@ -41,7 +41,9 @@ LIST_HANDLER_TRANSPORT_KEYS = {
 }
 
 # "client" stays out: a flat "client" value with no service_params is a service option.
-DL_TRANSPORT_KEYS = FLAT_DL_KEYS | DEFAULT_DOWNLOAD_PARAMS.keys() | {"profile_original_audio", "reviewed_video_ids"}
+DL_TRANSPORT_KEYS = (
+    FLAT_DL_KEYS | DEFAULT_DOWNLOAD_PARAMS.keys() | {"profile_original_audio", "reviewed_video_ids", "reviewed_tracks"}
+)
 SESSION_TRANSPORT_KEYS = (SessionCreate.__required_keys__ | SessionCreate.__optional_keys__) - {"client"}
 
 
