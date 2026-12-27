@@ -27,7 +27,13 @@ SKIP_FILES = frozenset(
 
 REPO_PATH_RE = re.compile(r"`((?:downstream|docs|tests|tools|\.github|\.agents)/[A-Za-z0-9_./-]+)`")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
-SUPER_BOARD_RE = re.compile(r"super[ -]?board", re.IGNORECASE)
+SUPER_BOARD_RE = re.compile(r"super[ _-]?board", re.IGNORECASE)
+# Retired-instruction scan covers downloader guides. Path checks still skip them for runtime examples.
+RETIRED_SKIP_PREFIXES = (
+    "CHANGELOG",
+    "OLD-CHANGELOG",
+    "eval/",
+)
 # Split so the residue scanner does not treat this guard as leftover product names.
 _ARCHIVED_REPOS = "|".join(("un" + "shackle", "un" + "shacklarr", "Mo" + "lt", "DownStream-Lab"))
 ARCHIVED_REPO_RE = re.compile(
@@ -99,7 +105,7 @@ def test_living_docs_name_existing_repo_paths() -> None:
 def test_living_docs_omit_retired_and_archived_instructions() -> None:
     hits: list[str] = []
     for rel in _tracked_files():
-        if rel in SKIP_FILES or rel.startswith(SKIP_PREFIXES) or rel == ".gitleaks.toml":
+        if rel == "tests/web/test_doc_truth.py" or rel.startswith(RETIRED_SKIP_PREFIXES) or rel == ".gitleaks.toml":
             continue
         path = REPO_ROOT / rel
         if not path.is_file():
@@ -123,4 +129,5 @@ def test_gitleaks_super_board_allowlist_is_the_only_remaining_reference() -> Non
     assert r"docs/super-board/runs/issue-906-qa-v1/REPORT\.md" in text
     tracked = "\n".join(rel for rel in _tracked_files() if rel != ".gitleaks.toml")
     assert "super-board" not in tracked
+    assert "super_board" not in tracked
     assert not (REPO_ROOT / "docs/super-board").exists()
