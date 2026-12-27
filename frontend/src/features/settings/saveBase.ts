@@ -162,17 +162,9 @@ export function chooseSaveBase(
   previous: SettingsSaveResult | null,
   current?: SettingsConfig,
 ): SettingsConfig | null {
-  const confirmed = new Set<Unit>();
   const carried = previous?.carried;
   const sent = carried && edits(previous.sent);
   const editsApiKey = Object.keys(draft.fields).some((name) => KEY_FIELDS.has(name));
-  if (previous && !('workers' in draft.fields) && !editsApiKey) {
-    for (const unit of ['settings', 'service_defaults'] as const) {
-      if (onlyOurChanges(previous, unit) && (!current || sameVersion(current, previous.saved, unit))) {
-        confirmed.add(unit);
-      }
-    }
-  }
   const origins = [...edits(draft)].map(([key, typed]) => {
     const unit = unitOf(key);
     const seen = fieldBase(draft, key);
@@ -180,7 +172,7 @@ export function chooseSaveBase(
     const follows = previous && !fresh && sameVersion(seen, previous.sent.baseConfig, unit);
     const canUseOwnSave = previous && !('workers' in draft.fields) && !editsApiKey &&
       mayUseOwnSaveBase(previous, unit, key, current);
-    const from = follows && (confirmed.has(unit) || canUseOwnSave)
+    const from = follows && canUseOwnSave
       ? previous.saved
       : seen;
     return { key, unit, typed, seen, from, follows };

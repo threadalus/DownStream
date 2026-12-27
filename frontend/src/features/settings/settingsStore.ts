@@ -330,7 +330,7 @@ export class SettingsStore {
     );
     const pending = related.filter((save) => !save.saved);
     let previous = this.completedSave(related.at(-1)?.part);
-    if (pending.length && !previous) {
+    if (pending.length) {
       const results = await Promise.all(pending.map((save) => save.result));
       if (mineEra !== this.era) {
         return;
@@ -339,7 +339,7 @@ export class SettingsStore {
       if (!result) {
         return;
       }
-      previous = result;
+      previous = this.completedSave(related.at(-1)?.part) ?? result;
     }
     let base = chooseSaveBase(draft, previous);
     if (previous && related.length && Object.keys(draft.fields).length) {

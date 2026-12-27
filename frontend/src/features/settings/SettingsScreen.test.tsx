@@ -6,7 +6,7 @@ import { queryKeys } from '../../query/index';
 import { ConfirmProvider } from '../../ui/index';
 import { SettingsScreen } from './SettingsScreen';
 import { getSettingsStore } from './settingsStore';
-import type { PendingSettingsSave, SettingsConfig, SettingsPart, SettingsSaveResult } from './types';
+import type { PendingSettingsSave, SettingsConfig, SettingsDraft, SettingsPart, SettingsSaveResult } from './types';
 
 vi.mock('@tanstack/react-router', async (orig) => ({
   ...(await orig<typeof import('@tanstack/react-router')>()),
@@ -192,6 +192,58 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     ]);
     expect(calls[1]?.body?.base).toEqual(base.versions);
     expect(result?.sent.baseConfig.versions).toEqual(base.versions);
+  });
+
+  it('waits for every related save before choosing a base', async () => {
+    let releaseFirst!: (result: SettingsSaveResult) => void;
+    const firstResult = new Promise<SettingsSaveResult>((resolve) => { releaseFirst = resolve; });
+    const calls: string[] = [];
+    const runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>((input, init) => {
+        calls.push(`${init?.method ?? 'GET'} ${urlOf(input)}`);
+        if (urlOf(input) === '/api/ui/config' && init?.method === 'PUT') {
+          return json(uiCfg({ late_warning_hours: 8, history_days: 46 }, 'saved-write').config);
+        }
+        return json(uiCfg({ history_days: 45 }, 'maintenance'));
+      }),
+    });
+    const store = getSettingsStore(runtime);
+    onTestFinished(() => { runtime.dispose(); });
+    const base = uiCfg().config as SettingsConfig;
+    const automationSent = { baseConfig: base, fields: { late_warning_hours: 7 }, routes: {}, fieldErrors: [] };
+    const maintenanceSent = { baseConfig: base, fields: { history_days: 45 }, routes: {}, fieldErrors: [] };
+    const completed = {
+      sent: maintenanceSent,
+      saved: { ...base, settings: { ...base.settings, history_days: 45 }, versions: { ...base.versions, settings: 'maintenance' } },
+    } satisfies SettingsSaveResult;
+    const reader = (part: SettingsPart, result: Promise<SettingsSaveResult | undefined>, sent: SettingsDraft) => ({
+      saving: () => ({ part, sent, result }),
+      read: () => null,
+      discard: () => {},
+      refuse: () => {},
+      take: () => {},
+      drop: () => {},
+    });
+    store.setReader(reader('automation', firstResult, automationSent));
+    store.flushReader();
+    store.setReader(reader('maintenance', Promise.resolve(completed), maintenanceSent));
+    store.flushReader();
+    await flush();
+
+    const save = store.saveDraft({
+      baseConfig: base,
+      fields: { late_warning_hours: 8, history_days: 46 },
+      routes: {},
+      fieldErrors: [],
+    });
+    await flush();
+    expect(calls).toEqual([]);
+    releaseFirst({
+      sent: automationSent,
+      saved: { ...base, settings: { ...base.settings, late_warning_hours: 7 }, versions: { ...base.versions, settings: 'automation' } },
+    });
+    const result = await save;
+    expect(result?.sent.baseConfig.versions).toEqual({ ...base.versions, settings: 'maintenance' });
   });
 
   it('backs off availability recheck polling to 15s on error even with stale running state', async () => {
