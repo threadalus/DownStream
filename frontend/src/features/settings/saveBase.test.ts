@@ -7,7 +7,6 @@ import {
   computeWorkerRoutes,
   type SettingsConfig,
   type SettingsDraft,
-  type SettingsSaveResult,
 } from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
@@ -58,8 +57,6 @@ later.settings.debug = true;
 describe('the snapshot for a Settings write', () => {
   it.each([
     ['another client’s write in the reply', { late_warning_hours: 37 }, { late_warning_hours: 50 }, typed],
-    ['cache path', { cache_dir: '/srv/cache/' }, { cache_dir: '/srv/cache' }, { cache_dir: '/srv/next' }],
-    ['cache undo', { cache_dir: '/srv/cache/' }, { cache_dir: '/srv/cache' }, { cache_dir: '' }],
     ['country', { country: 'ca' }, { country: 'CA' }, { country: 'gb' }],
     ['languages', { movie_audio: 'en,fr' }, { movie_audio: 'en, fr' }, { movie_audio: 'en, de' }],
     ['browser URL', { sonarr_public_url: 'https://one.test/' }, { sonarr_public_url: 'https://one.test' },
@@ -76,8 +73,7 @@ describe('the snapshot for a Settings write', () => {
     saved.settings = { ...base.settings, ...stored };
     const previous = { sent: edit(base, fields), saved };
     const draft = edit(base, next);
-    const undo = 'cache_dir' in next && next.cache_dir === '';
-    expect(chooseSaveBase(draft, previous)).toBe(undo ? null : base);
+    expect(chooseSaveBase(draft, previous)).toBe(base);
   });
 
   it('accepts worker defaults added on save but refuses a change to the worker limit', () => {
@@ -118,15 +114,14 @@ describe('the snapshot for a Settings write', () => {
     expect(chooseSaveBase(edit(original, { late_warning_hours: 38 }), own, current)).toBe(original);
   });
 
-  it('keeps the observed origin after advancing a retained edit', () => {
-    const current = snapshot(37);
-    current.versions.settings = 'restored-and-repeated';
-    const advanced = advanceDraft(edit(original, { late_warning_hours: 38 }), own);
-    expect(advanced.baseConfig).toBe(first);
-    expect(advanced.observed?.late_warning_hours).toBe(original);
-    expect(advanced.advancedFromSave).toBe(true);
-    expect(chooseSaveBase(advanced, null)).toBe(first);
-    expect(chooseSaveBase(advanced, own, current)).toBe(original);
+  it.each(['/srv/next', ''])('keeps the saved cache folder as the base for "%s"', (cache_dir) => {
+    const base = snapshot(24);
+    base.settings.cache_dir = '';
+    const saved = snapshot(24);
+    saved.settings.cache_dir = '/srv/cache';
+    saved.versions.settings = 'normalized';
+    const previous = { sent: edit(base, { cache_dir: '/srv/cache/' }), saved };
+    expect(chooseSaveBase(edit(base, { cache_dir }), previous)).toBe(saved);
   });
 
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
@@ -267,7 +262,6 @@ it('keeps the advanced origin when combining it with a fresh edit', () => {
   const advanced = advanceDraft(edit(original, { late_warning_hours: 38 }), own);
   const combined = combineDrafts(advanced, edit(first, { history_days: 45 }));
 
-  expect(combined.advancedFromSave).toBe(true);
   expect(chooseSaveBase(combined, null)).toBe(first);
 });
 

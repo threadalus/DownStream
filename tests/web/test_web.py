@@ -15184,8 +15184,8 @@ def test_open_tab_after_restart_can_save_public_fields_but_not_replace_an_unseen
     assert (saved["tmdb_api_key"], saved["history_days"]) == ("new-key", 45)
 
 
-@pytest.mark.parametrize("worker", [False, True])
-def test_secret_edit_merges_with_another_key_and_an_unrelated_field(tmp_path, monkeypatch, worker):
+@pytest.mark.parametrize("worker, old_eu_key", [(False, "old-eu"), (True, "old-eu"), (True, "")])
+def test_secret_edit_merges_with_another_key_and_an_unrelated_field(tmp_path, monkeypatch, worker, old_eu_key):
     web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
     config = web.read_config()
@@ -15194,7 +15194,7 @@ def test_secret_edit_merges_with_another_key_and_an_unrelated_field(tmp_path, mo
         tmdb_api_key="old-tmdb",
         workers=[
             {"name": "us", "url": "https://us.test", "api_key": "old-us"},
-            {"name": "eu", "url": "https://eu.test", "api_key": "old-eu"},
+            {"name": "eu", "url": "https://eu.test", "api_key": old_eu_key},
         ],
     )
     web.write_config(config)
@@ -15223,7 +15223,18 @@ def test_secret_edit_merges_with_another_key_and_an_unrelated_field(tmp_path, mo
     assert "new-" not in response.text and "old-" not in response.text
     assert initial["versions"]["settings"] != replaced["versions"]["settings"]
     digest = hashlib.sha256(json.dumps(initial["settings"], sort_keys=True).encode()).hexdigest()[:12]
-    assert all(snapshot["versions"]["settings"].endswith(f".{digest}") for snapshot in (initial, replaced))
+    assert initial["versions"]["settings"].endswith(f".{digest}")
+    if old_eu_key:
+        assert replaced["versions"]["settings"].endswith(f".{digest}")
+
+
+def test_invalid_secret_bases_do_not_disable_conflict_checks(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    current = web.public_config(web.read_config())
+    body = as_page_sends(web, {"settings": {**current["settings"], "tmdb_api_key": "key"}}, current["versions"])
+    with pytest.raises(web.web.HTTPBadRequest) as refused:
+        web.merge_page_changes({**body, "secret_bases": []}, current)
+    assert "Reload Settings" in refused.value.text
 
 
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):

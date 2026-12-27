@@ -204,7 +204,7 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
         if (urlOf(input) === '/api/ui/config' && init?.method === 'PUT') {
           return json(uiCfg({ late_warning_hours: 8, history_days: 46 }, 'saved-write').config);
         }
-        return json(uiCfg({ history_days: 45 }, 'maintenance'));
+        return json(uiCfg({ late_warning_hours: 7, history_days: 45 }, 'maintenance'));
       }),
     });
     const store = getSettingsStore(runtime);
@@ -214,7 +214,7 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     const maintenanceSent = { baseConfig: base, fields: { history_days: 45 }, routes: {}, fieldErrors: [] };
     const completed = {
       sent: maintenanceSent,
-      saved: { ...base, settings: { ...base.settings, history_days: 45 }, versions: { ...base.versions, settings: 'maintenance' } },
+      saved: { ...base, settings: { ...base.settings, late_warning_hours: 7, history_days: 45 }, versions: { ...base.versions, settings: 'maintenance' } },
     } satisfies SettingsSaveResult;
     const reader = (part: SettingsPart, result: Promise<SettingsSaveResult | undefined>, sent: SettingsDraft) => ({
       saving: () => ({ part, sent, result }),
@@ -337,7 +337,7 @@ describe('saving Settings against concurrent changes', () => {
   async function scenario(part: SettingsPart) {
     type Fields = Record<string, unknown>;
     let boot = 1, revision = 1;
-    let fields: Fields = { ...uiCfg().config.settings, late_warning_hours: 24, min_free_gb: 1 };
+    let fields: Fields = { ...uiCfg().config.settings, late_warning_hours: 24, min_free_gb: 1, tmdb_api_key: 'existing-key' };
     const history = new Map<string, Fields>();
     const snapshot = () => {
       const { tmdb_api_key, ...visible } = fields;
@@ -355,15 +355,19 @@ describe('saving Settings against concurrent changes', () => {
     const fetchImpl: typeof fetch = (input, init) => {
       if (urlOf(input) !== '/api/ui/config') return json({});
       if (init?.method !== 'PUT') return json(snapshot());
-      const { base, settings } = JSON.parse(String(init.body)) as { base: { settings: string }; settings: Fields };
+      const { base, settings, secret_bases } = JSON.parse(String(init.body)) as {
+        base: { settings: string }; settings: Fields; secret_bases?: Record<string, string>;
+      };
       return new Promise<Response>((resolve) => {
         const answer = (failure?: string) => {
           if (failure) return resolve(new Response(failure, { status: 400 }));
           const current = snapshot().config.versions.settings;
           const before = history.get(base.settings) ??
-            (current.split('.')[1] === base.settings.split('.')[1] && !settings['tmdb_api_key'] ? fields : undefined);
+            (current.slice(current.indexOf('.')) === base.settings.slice(base.settings.indexOf('.')) && !settings['tmdb_api_key'] ? fields : undefined);
           const conflict = () => resolve(new Response('These settings were changed elsewhere', { status: 409 }));
           if (!before) return conflict();
+          const keyBase = history.get(secret_bases?.['tmdb_api_key'] ?? base.settings);
+          if (settings['tmdb_api_key'] && (!keyBase || keyBase['tmdb_api_key'] !== fields['tmdb_api_key'])) return conflict();
           const patch: Fields = {};
           for (const [key, typed] of Object.entries(settings)) {
             if (key.endsWith('_set') || typed === before[key]) continue;
@@ -427,6 +431,18 @@ describe('saving Settings against concurrent changes', () => {
     expect(s.saved()).toMatchObject({ late_warning_hours: 24, sync_every_hours: 7, history_days: 45 });
   });
 
+  it('keeps a follow-up when a disjoint change was included in its first answer', async () => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    s.edit('late_warning_hours', '38');
+    await s.open('display');
+    s.change({ history_days: 60 });
+    await s.answer(0);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ history_days: 60, late_warning_hours: 38 });
+  });
+
   it('can undo its own save after a restart', async () => {
     const s = await scenario('automation');
     s.edit('late_warning_hours', '37');
@@ -449,6 +465,19 @@ describe('saving Settings against concurrent changes', () => {
     await s.answer(0);
     await act(s.leave);
     expect(s.saved()).toMatchObject({ min_free_gb: 20, tmdb_api_key: 'fixture-key' });
+  });
+
+  it('does not move the key base when a pending disk save picks up a replacement key', async () => {
+    const s = await scenario('downloads');
+    s.edit('min_free_gb', '10');
+    await s.save();
+    s.edit('min_free_gb', '20');
+    s.edit('tmdb_api_key', 'fixture-key');
+    await s.open('display');
+    s.change({ tmdb_api_key: 'other-key' });
+    await s.answer(0);
+    await act(async () => { await expect(s.leave()).rejects.toThrow('changed elsewhere'); });
+    expect(s.saved()).toMatchObject({ min_free_gb: 10, tmdb_api_key: 'other-key' });
   });
 
   it.each([false, true])('merges only untouched fields when leaving during a save, conflict=%s', async (conflict) => {
