@@ -16,6 +16,7 @@ import {
 } from '../../ui/index';
 import { asMoviesPayload, type MovieItem } from '../movies/movieHelpers';
 import { epAtMs, releaseCalendarPath, type CalendarEpisode } from '../schedule/scheduleHelpers';
+import { catalogueRetryInterval, completeEpisodes } from '../series/queries';
 import {
   asAppState,
   code,
@@ -31,7 +32,7 @@ import {
   soon,
   unmonitored,
 } from '../series/seriesHelpers';
-import type { SeriesEpisode, SeriesItem } from '../series/types';
+import type { SeriesItem } from '../series/types';
 import { useLiveMergedRuns } from '../series/useLiveMergedRuns';
 import { useReleaseClock } from '../series/useReleaseClock';
 import {
@@ -216,7 +217,7 @@ export function HomeScreen() {
   const nextEpisodeId = nextFeatureSeries?.upcomingReleases?.find(
     (slot) => slot.at === nextFeatureSeries.nextRelease,
   )?.episodeId;
-  const nextEpisodeQuery = useQuery<SeriesEpisode | null>({
+  const nextEpisodeQuery = useQuery({
     queryKey: [
       'home',
       'next-ep',
@@ -224,15 +225,18 @@ export function HomeScreen() {
       nextEpisodeId,
       nextFeatureSeries && nextReleaseMs(nextFeatureSeries),
     ],
-    queryFn: async () => {
+    queryFn: () => {
       if (!state || !nextFeatureSeries || nextFeatureTvdb === null) {
         return null;
       }
-      const eps = await runtime.http.request<SeriesEpisode[]>(
+      return runtime.http.request(
         episodesPath(nextFeatureSeries, state.config.series?.[String(nextFeatureTvdb)]),
+        { validate: completeEpisodes },
       );
-      return nextEp(eps) ?? null;
     },
+    select: (eps) => eps ? nextEp(eps) ?? null : null,
+    refetchInterval: ({ state: query }) =>
+      query.data === null && !query.error ? catalogueRetryInterval(query.dataUpdateCount) : false,
     enabled: Boolean(state && nextFeatureSeries && nextFeatureTvdb !== null),
     staleTime: 60_000,
     refetchOnMount: false,
