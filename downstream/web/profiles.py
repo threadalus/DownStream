@@ -94,9 +94,17 @@ class Decision:
     score_first: bool = False
     track_ids: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
-    def public(self, listing: object = "", *, legacy: bool = False) -> dict:
+    def public(self, listing: object = "", *, legacy: bool = False, previous_parts: Sequence[Row] = ()) -> dict:
         result = deepcopy(vars(self))
         ids = result.pop("track_ids")
+        if previous_parts:  # Early per-part reviews included the entire listing.
+            ids = {
+                str((part.get("title") or {}).get("part") or 0): {
+                    kind: sorted(reviewed_track_id(t) for t in part.get(kind) or [] if t.get("id"))
+                    for kind in ("video", "audio", "subtitles")
+                }
+                for part in previous_parts
+            }
         evidence = [str(listing), result]
         if listing and not legacy:
             evidence.append(ids)
@@ -551,13 +559,16 @@ def select(
         choice = _choose(ladder, service, parts, request, show, downloads)
         if choice.reasons:
             return Decision(service, reasons=[AUDIO_REPLACED])
-    # Bind the review to the listing. The worker resolves the profile's filters into download IDs.
     choice.track_ids = {
         str((part.get("title") or {}).get("part") or 0): {
-            kind: sorted(reviewed_track_id(t) for t in part.get(kind) or [] if t.get("id"))
-            for kind in ("video", "audio", "subtitles")
+            kind: sorted(reviewed_track_id(t) for t in part.get(kind) or [] if t.get("id") and compact(t) in picked)
+            for kind, picked in (
+                ("video", [chosen["video"]]),
+                ("audio", [chosen["audio"], *chosen["other_audio"]]),
+                ("subtitles", chosen["subtitles"]),
+            )
         }
-        for part in parts
+        for part, chosen in zip(parts, choice.parts, strict=True)
     }
     return choice
 

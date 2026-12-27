@@ -260,14 +260,81 @@ def test_unscored_preview_must_match_the_reviewed_parts_and_tracks():
             sync.pin_preview({}, [listed], [{"download_tracks": bad_tracks}])
 
 
-def test_preview_refuses_ambiguous_ids_in_the_listing():
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "shaka-tears-of-steel-hls-hevc-fairplay-singlekey-104d8c96.m3u8",
+        "hlsjs-groupids-606bf83c.m3u8",
+        "hlsjs-altaudioandtracks-1087ec6f.m3u8",
+    ],
+)
+def test_preview_keeps_filters_for_lookalike_hls_renditions(monkeypatch, caplog, filename):
+    from pathlib import Path
+
+    from downstream.downloader.core.api.job_preview import job_preview
+    from downstream.downloader.core.manifests import HLS
+    from downstream.downloader.core.wire import serialize_tracks
     from downstream.web import sync
 
+    monkeypatch.setattr(HLS, "probe_ts_info", staticmethod(lambda *args, **kwargs: None))
+    monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda *args: False)
+    manifest = Path(__file__).parents[1] / "downloader/fixtures/manifests/hls" / filename
+    service = harness.FakeService({1: {}})
+
+    def tracks(title):
+        return HLS.from_text(manifest.read_text(), "https://cdn.example/m.m3u8").to_tracks(language="en")
+
+    monkeypatch.setattr(service, "get_tracks", tracks)
+    title = service.get_titles()[0]
+    listing = tracks(title)
+    preview = job_preview({}, "NF", "show", None).selected(title, listing, service)
+    assert preview["download_tracks"]["audio"]
+    request = {}
+    sync.pin_preview(request, [serialize_tracks(listing, title)], [preview])
+    assert "reviewed_tracks" not in request
+    kept = harness.run(monkeypatch, caplog, {}, service=service, **request)
+    assert kept["video"] and kept["audio"] and kept["subs"]
+
+
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        ({}, ["en-forced", "de", "en", "fr", "en-sdh"]),
+        ({"language_priority": ["fr"]}, ["fr", "en-forced", "de", "en", "en-sdh"]),
+        ({"type_priority": ["sdh", "normal", "forced"]}, ["en-sdh", "de", "en", "fr", "en-forced"]),
+        ({"group_by": "language"}, ["de", "en-forced", "en", "en-sdh", "fr"]),
+    ],
+)
+def test_review_keeps_worker_subtitle_order(monkeypatch, caplog, settings, expected):
+    from downstream.web import sync
+    from tests.web.test_off_range_selection import downloaded_result, preview_part
+
+    monkeypatch.setattr(config, "subtitle", settings)
     listed = ListedService(part(ENGLISH)).listed
-    listed["audio"].append(dict(listed["audio"][0]))
-    pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]}
-    with pytest.raises(sync.ReviewError, match="Selected tracks changed"):
-        sync.pin_preview({}, [listed], [{"download_tracks": pins}])
+    sub = listed["subtitles"][0]
+    listed["subtitles"] = [
+        {**sub, "id": "en-sdh", "sdh": True},
+        {**sub, "id": "en"},
+        {**sub, "id": "de", "language": "de"},
+        {**sub, "id": "fr", "language": "fr"},
+        {**sub, "id": "en-forced", "forced": True},
+    ]
+    request = {**REQUEST, "forced_subs": True}
+    preview = preview_part(listed, "NF", "show", request)
+    sync.pin_preview(request, [listed], [preview])
+    assert downloaded_result(monkeypatch, caplog, listed, request)["subs"] == expected
+
+
+@pytest.mark.parametrize("omitted", ["video", "audio", "subtitles"])
+def test_worker_keeps_an_empty_reviewed_kind_empty(monkeypatch, caplog, omitted):
+    listed = ListedService(part(ENGLISH)).listed
+    pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"], omitted: []}
+    request = {**REQUEST, "reviewed_tracks": {"0": pins}}
+    assert worker(monkeypatch, caplog, request, listed) == {
+        "video": pins["video"],
+        "audio": pins["audio"],
+        "subs": pins["subtitles"],
+    }
 
 
 @pytest.mark.parametrize(

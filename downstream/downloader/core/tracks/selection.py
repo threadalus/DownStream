@@ -312,7 +312,8 @@ class TrackSelection:
                     by_identity.setdefault(reviewed_track_id(track), []).append(str(track.id))
                 if any(len(by_identity.get(key, [])) != 1 for key in reviewed[kind]):
                     return changed
-                current[kind] = [by_identity[key][0] for key in reviewed[kind]]
+                kept = {by_identity[key][0] for key in reviewed[kind]}
+                current[kind] = [str(track.id) for track in pool if str(track.id) in kept]
             title.tracks.videos = [v for v in title.tracks.videos if str(v.id) in current["video"]]
             audio_ids, subtitle_ids = current["audio"], current["subtitles"]
             keep_videos = keep_videos and bool(current["video"])

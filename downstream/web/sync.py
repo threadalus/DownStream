@@ -7782,8 +7782,10 @@ def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> Non
                     for t in listed
                     if t.get("sdh") and not matching_languages(t.get("language"), plain, exact=True)
                 )
-            if not isinstance(chosen[kind], list) or any(available.count(key) != 1 for key in chosen[kind]):
+            if not isinstance(chosen[kind], list) or any(key not in available for key in chosen[kind]):
                 raise ReviewError("Selected tracks changed. Review this download again.")
+            if any(available.count(key) > 1 for key in chosen[kind]):
+                return  # Indistinguishable HLS renditions need the job's filters.
         pins[number] = chosen
     if len(pins) != len(reviewed):
         raise ReviewError("Selected parts changed. Review this download again.")
@@ -8159,6 +8161,8 @@ def _probe_and_rank_episode_sources(
         if queued_stamps and review and review["stamp"] not in queued_stamps:
             if decision:
                 review = choice.public(page["title"], legacy=True)
+                if review["stamp"] not in queued_stamps:
+                    review = choice.public(page["title"], previous_parts=parts)
             else:
                 review, _, _ = _unscored_review(
                     page, req, src_ladder, parts, track, remote_worker=bool(backend_name), legacy=True
@@ -8273,9 +8277,12 @@ def apply_ladder_tracks(
         stamp = show.get("_profile_stamp")
         if stamp and not all_explicit:
             listing = request.get("title_id") or show.get("title")
-            if request.get("wanted") and stamp == choice.public(listing, legacy=True)["stamp"]:
+            if stamp == choice.public(listing, legacy=True)["stamp"]:
                 stamp = None
-            elif not choice.track_ids or stamp != choice.public(listing)["stamp"]:
+            elif (
+                stamp != choice.public(listing)["stamp"]
+                and stamp != choice.public(listing, previous_parts=episodes)["stamp"]
+            ):
                 raise ValueError("Selected tracks changed. Review this download again.")
         if (choice.reasons or not choice.tier) and not all_explicit:
             raise ValueError(", ".join(choice.reasons))

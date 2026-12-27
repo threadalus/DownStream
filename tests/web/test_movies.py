@@ -4320,6 +4320,44 @@ def test_listing_requires_preloaded_library_unless_allow_live_is_explicit(env, m
 
 
 @pytest.mark.parametrize("mode", ["profile", "legacy", "off"])
+@pytest.mark.parametrize("preview", [True, False])
+@pytest.mark.parametrize("change", ["new-dub", "renew-low-video"])
+def test_reviewed_movie_ignores_unselected_tracks(env, mode, preview, change):
+    from tests.web.test_off_range_selection import preview_part
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, mode)
+    config = set_config(sync, defaults={"--a-lang": ["en"]})
+    listed = fake.catalogue.tracks["AA", "AA-603"]
+    listed["audio"][0].update(language="en", id="english")
+    listed["video"][0].update(id="hd", language="en")
+    listed["video"].append({**video(480), "id": "low", "language": "en"})
+    listed["subtitles"][0]["id"] = "sub"
+
+    def tracks(tag, title, *, options, **kwargs):
+        if preview and "download_params" in options:
+            return TrackList(raw=preview_part(listed, "NF", title, options["download_params"]))
+        return TrackList(raw=listed)
+
+    fake.on_call("catalogue.list_tracks", tracks)
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).to_public()["matches"][0]
+    entry = {"_profile_stamp": hit["decision"]["stamp"]} if mode == "profile" else {"_track_stamp": hit["track_stamp"]}
+    if change == "new-dub":
+        listed["audio"].append({**listed["audio"][0], "id": "dub", "language": "fr", "is_original": False})
+    else:
+        listed["video"][1]["id"] = "renewed"
+    job = movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync()).runtime_options()
+    assert job["options"]["--a-lang"] == ["en"]
+    if preview:
+        assert job["reviewed_tracks"] == {"0": {"video": ["hd"], "audio": ["english"], "subtitles": ["sub"]}}
+        listed["audio"][0]["id"] = "replacement"
+        with pytest.raises(ValueError, match="Review this download again"):
+            movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
+    else:
+        assert "reviewed_tracks" not in job
+
+
+@pytest.mark.parametrize("mode", ["profile", "legacy", "off"])
 def test_reviewed_movie_keeps_track_ids_through_dispatch(env, mode):
     from tests.web.test_off_range_selection import preview_part
 
@@ -4348,3 +4386,55 @@ def test_reviewed_movie_keeps_track_ids_through_dispatch(env, mode):
     assert sent["reviewed_tracks"] == {"0": {"video": ["video-0"], "audio": ["audio-0"], "subtitles": ["subtitles-0"]}}
     if mode == "profile":
         assert sent["no_audio"] is sent["audio_only"] is False
+
+
+@pytest.mark.parametrize("mode", ["legacy", "off"])
+@pytest.mark.parametrize("change", ["new-subtitles", "no-preview", "ambiguous-audio"])
+def test_movie_review_checks_only_previously_selected_tracks(env, mode, change, monkeypatch):
+    from downstream.downloader.core.wire import build_tracks, serialize_tracks
+    from tests.web.test_off_range_selection import SDR, ListedService, manifest, preview_part
+
+    monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda *args: False)
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, mode)
+    listed = manifest({**SDR, "codec": "HEVC"})
+    listed["audio"][0]["descriptor"] = "HLS"
+    listed = serialize_tracks(build_tracks(listed), ListedService(listed, 1).get_titles()[0])
+    fake.catalogue.tracks["AA", "AA-603"] = preview_part(listed, "NF", "film", {})
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    entry = {"_track_stamp": hit.track_stamp}
+    if change == "ambiguous-audio":
+        listed["audio"].append({**listed["audio"][0], "id": "duplicate"})
+    else:
+        listed["subtitles"].append({"id": "fr", "language": "fr", "codec": "WebVTT"})
+    fake.catalogue.tracks["AA", "AA-603"] = listed if change == "no-preview" else preview_part(listed, "NF", "film", {})
+    if change == "ambiguous-audio":
+        with pytest.raises(ValueError, match="Review this download again"):
+            movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
+        return
+    job = movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
+    assert ("reviewed_tracks" in job.runtime_options()) == (change != "no-preview")
+
+
+@pytest.mark.parametrize(
+    "mode,stamp",
+    [
+        # Saved by main and the earlier review that included every listed track.
+        ("profile", "d57256d61b84e22048aff5d41d5ab865374f093764516d94dc6c86c84ab97494"),
+        ("profile", "c6484e707c15e25c14e431ae2624b5ba92f163e522126eac9a51dad74752a79a"),
+        ("legacy", "60888b6dedb0f0c8bb14d0c60eb70d4f37583d1262874296e35daa21752a3218"),
+        ("off", "2304df7bbeb203ef43731f8c0f3baf8c56bb915368d6cdc31541c3a62fd378ca"),
+    ],
+)
+def test_movie_review_saved_before_upgrade(env, mode, stamp):
+    from tests.web.test_off_range_selection import preview_part
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, mode)
+    listed = fake.catalogue.tracks["AA", "AA-603"]
+    listed["audio"][0]["language"] = "en"
+    listed["video"].append(video(480))
+    listed.update(preview_part(listed, "NF", "film", {"range": [listed["video"][0]["range"]]}))
+    entry = {"_profile_stamp" if mode == "profile" else "_track_stamp": stamp}
+    job = movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
+    assert job.runtime_options()["options"]["--quality"] == [1080]

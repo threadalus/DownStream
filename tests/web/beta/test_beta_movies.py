@@ -1309,6 +1309,28 @@ def test_escape_leaves_a_failed_search_with_its_movie(downstream, tmp_path, page
     expect(other.get_by_role("alert")).to_have_count(0)
 
 
+def test_movie_quick_picker_rejects_replaced_audio(downstream, tmp_path, page):
+    from tests.web.test_off_range_selection import SDR, manifest, preview_part
+
+    server = shelf(downstream, tmp_path, page)
+    source = ("DSNP", FILM_PAGES["DSNP"])
+    listed = manifest(SDR)
+    server.downloader.tracks_payload_by_source[source] = preview_part(listed, *source, {})
+    open_movies(page)
+    page.get_by_role("button", name="Choose download options for The Long Harbor").click()
+    picker = page.get_by_role("dialog", name="The Long Harbor")
+    picker.get_by_role("button", name="Check availability").click()
+    download = picker.locator(".lib-offer").filter(has_text="Disney+").get_by_role("button", name="Download")
+    expect(download).to_be_visible()
+    listed["audio"][0]["id"] = "replacement"
+    server.downloader.tracks_payload_by_source[source] = preview_part(listed, *source, {})
+    with page.expect_response("**/api/movies/700001/download") as response:
+        download.click()
+    assert response.value.status == 400
+    expect(picker.get_by_role("alert")).to_have_text("Selected tracks changed. Review this download again.")
+    assert not started(server)
+
+
 def test_movie_quick_picker_replaces_the_file_shown_on_the_shelf(downstream, tmp_path, screen):
     server = downstream(with_radarr(tmp_path))
     server.sonarr.radarr = [{**FILM, "hasFile": True, "movieFile": {"id": 57}}]
