@@ -6,7 +6,6 @@ import io
 import ipaddress
 import json
 import os
-import re
 import socket
 import ssl
 import threading
@@ -26,12 +25,9 @@ from requests.adapters import BaseAdapter, HTTPAdapter
 from requests.structures import CaseInsensitiveDict
 from requests.utils import select_proxy
 
-# DownStream's sign-in matcher (LOGIN in downstream/sync.py): an error with one of these words asks for a new sign-in.
-SCHEDULER_SIGN_IN_WORDS = re.compile(
-    r"\b40[13]\b|unauthori[sz]ed|forbidden|not logged|\blog ?in(?![a-z])|\bsign ?in(?![a-z])|cookie|expired|session|"
-    r"invalid token|access token|credential|authenticat",
-    re.IGNORECASE,
-)
+from downstream.web.sign_in import LOGIN
+
+SCHEDULER_SIGN_IN_WORDS = LOGIN
 
 
 @dataclass(frozen=True, slots=True)
