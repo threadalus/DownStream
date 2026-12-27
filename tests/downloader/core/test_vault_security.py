@@ -13,7 +13,8 @@ import pytest
 import requests
 
 from tests.downloader.core.key_resolver import fake_response
-from downstream.downloader.vaults.API import API
+from downstream.downloader.vaults.API import API, Exceptions
+from downstream.downloader.vaults.HTTP import HTTP
 from downstream.downloader.vaults.MySQL import MySQL
 from downstream.downloader.vaults.SQLite import SQLite
 
@@ -288,6 +289,55 @@ def test_mysql_safely_escapes_preexisting_table_identifiers_on_read() -> None:
         "SELECT `id`, `key_` FROM `evil``name` WHERE `kid`=%s AND `key_`!=%s",
         "SELECT `kid`, `key_` FROM `Disney Plus` WHERE `key_`!=%s",
     ]
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        (1, Exceptions.AuthRejected),
+        (2, Exceptions.TooManyRequests),
+        (3, Exceptions.ServiceTagInvalid),
+        (4, Exceptions.KeyIdInvalid),
+        (5, Exceptions.ContentKeyInvalid),
+        (99, ValueError),
+    ],
+)
+def test_api_single_and_batch_writes_report_the_same_refusal(
+    code: int, error: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = API("api", "https://api.example/", "tok")
+    body = f'{{"code": {code}, "message": "refused"}}'.encode()
+    monkeypatch.setattr(vault.session, "post", lambda **_: fake_response(200, body, "application/json"))
+    with pytest.raises(error, match=rf"^refused \({code}\)$"):
+        vault.add_key("SVC", KID, KEY)
+    with pytest.raises(error, match=rf"^refused \({code}\)$"):
+        vault.add_keys("SVC", {KID: KEY})
+
+
+@pytest.mark.parametrize(("code", "error"), [(3, Exceptions.PageInvalid), (4, Exceptions.ServiceTagInvalid)])
+def test_api_paged_reads_have_distinct_error_codes(
+    code: int, error: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = API("api", "https://api.example/", "tok")
+    body = f'{{"code": {code}}}'.encode()
+    monkeypatch.setattr(vault.session, "get", lambda **_: fake_response(200, body, "application/json"))
+    with pytest.raises(error):
+        list(vault.get_keys("SVC"))
+
+
+def test_http_vault_includes_the_current_title_in_single_and_batch_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = HTTP("http", "https://vault.example/", password="test", api_mode="json")
+    calls = []
+
+    def insert(method: str, params: dict) -> dict:
+        calls.append((method, params["title"]))
+        return {"inserted": True}
+
+    monkeypatch.setattr(vault, "request", insert)
+    assert vault.add_key("SVC", KID, KEY)
+    vault.set_title("Film")
+    assert vault.add_keys("SVC", {KID: KEY}) == 1
+    assert calls == [("InsertKey", None), ("InsertKeys", "Film")]
 
 
 @pytest.mark.parametrize("status_code", [401, 403, 404, 422, 500, 502, 503])

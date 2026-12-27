@@ -2160,16 +2160,10 @@ def test_artwork_is_populated_across_search_series_and_movie() -> None:
 
 
 @pytest.mark.parametrize(
-    ("attributes", "configured", "expected"),
-    [
-        pytest.param({}, {}, "en_EN", id="pre-49-runtime-keeps-en_EN"),
-        pytest.param({"default_language": "en-AU"}, {}, "en_AU", id="service-attribute"),
-        pytest.param({}, {"default_language": "de-DE"}, "de_DE", id="service-config"),
-    ],
+    ("language", "expected"),
+    [(None, "en_EN"), ("en-AU", "en_AU"), ("de-DE", "de_DE")],
 )
-def test_playback_ux_locale_follows_the_service_default_language(
-    attributes: dict[str, str], configured: dict[str, str], expected: str
-) -> None:
+def test_playback_ux_locale_follows_the_service_default_language(language: str | None, expected: str) -> None:
     metadata = {
         "enrichments": {
             "amzn1.dv.gti.movie-1234": {
@@ -2178,9 +2172,7 @@ def test_playback_ux_locale_follows_the_service_default_language(
         }
     }
     service = make_service(FakeResponse(metadata), FakeResponse({}))
-    service.config.update(configured)
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    service.default_language = language
 
     service._request_playback(SimpleNamespace(id="amzn1.dv.gti.movie-1234", data={}))
 

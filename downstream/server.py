@@ -114,10 +114,6 @@ def _match_prefix(path: str, prefixes: Sequence[str]) -> str | None:
     return None
 
 
-def _build_openapi_spec(routes: Sequence[tuple[str, str, Any, bool]]) -> dict[str, Any]:
-    return build_openapi_spec(routes)
-
-
 def _make_docs_subapp(
     routes: Sequence[tuple[str, str, Any, bool]],
     middlewares: Sequence[Any],
@@ -130,7 +126,7 @@ def _make_docs_subapp(
 
     async def spec_handler(_request: web.Request) -> web.Response:
         if "spec" not in spec_cache:
-            spec_cache["spec"] = _build_openapi_spec(routes)
+            spec_cache["spec"] = build_openapi_spec(routes)
         return web.json_response(spec_cache["spec"])
 
     async def ui_handler(_request: web.Request) -> web.Response:

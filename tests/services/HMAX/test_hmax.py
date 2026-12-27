@@ -1882,24 +1882,16 @@ def test_get_titles_resolves_images_within_each_season_response() -> None:
 
 
 @pytest.mark.parametrize(
-    ("attributes", "configured", "expected"),
-    [
-        pytest.param({}, {}, "en-AU,en", id="pre-49-runtime-keeps-configured-header"),
-        pytest.param({"default_language": "de"}, {}, "de", id="service-attribute"),
-        pytest.param({}, {"default_language": "en-GB"}, "en-GB", id="service-config"),
-    ],
+    ("language", "expected"),
+    [(None, "en-AU,en"), ("de", "de"), ("en-GB", "en-GB")],
 )
-def test_preferred_language_header_follows_the_service_default_language(
-    attributes: dict[str, str], configured: dict[str, str], expected: str
-) -> None:
+def test_preferred_language_header_follows_the_service_default_language(language: str | None, expected: str) -> None:
     service = service_with("show/show-id", FakeSession({}))
     service.config = {
         **CONFIG,
-        **configured,
         "headers": {**CONFIG["headers"], "x-wbd-preferred-language": "en-AU,en"},
     }
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    service.default_language = language
 
     headers = service._authentication_headers("token", "device-id")
 

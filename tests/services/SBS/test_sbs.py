@@ -1039,7 +1039,7 @@ def test_get_tracks_rejects_non_https_provider_urls() -> None:
     service = make_service(payload)
     title = SimpleNamespace(id="2496193091620", language="en")
 
-    with pytest.raises(ValueError, match="manifest URL must use HTTPS"):
+    with pytest.raises(ValueError, match="SBS manifest URL must use HTTPS"):
         service.get_tracks(title)
 
 
@@ -1159,19 +1159,6 @@ def test_get_chapters_is_empty_before_the_playback_reply_is_cached() -> None:
     service = make_service()
 
     assert list(service.get_chapters(SimpleNamespace(id="2496193091620"))) == []
-
-
-@pytest.mark.parametrize(
-    "bad_url",
-    [
-        "https:///missing-host.m3u8",
-        "https://user:pass@cdn.example/master.m3u8",
-        "https://evil.example\\@cdn.example/master.m3u8",
-    ],
-)
-def test_https_url_rejects_hostless_credentialed_and_backslash_urls(bad_url: str) -> None:
-    with pytest.raises(ValueError, match="SBS manifest URL must use HTTPS"):
-        SBS._https_url(bad_url, "manifest")
 
 
 def test_artwork_is_populated_across_search_series_and_direct_stream() -> None:

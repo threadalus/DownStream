@@ -1125,7 +1125,7 @@ class TestSectionPagination:
         service = make_service(session=FakeClient(*responses))
         return fetch_section_items(
             service._authenticated_get,
-            service._get_params,
+            service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             section_id="sec-1",
@@ -1174,7 +1174,7 @@ class TestConfigFallback:
         service = make_service(session=FakeClient(*responses))
         return fetch_from_configs(
             service._authenticated_get,
-            service._get_params,
+            service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             show_id="show-1",
@@ -1550,7 +1550,7 @@ class TestGetSeasons:
             data,
             "show-1",
             authenticated_get=service._authenticated_get,
-            make_params=service._get_params,
+            make_params=service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             log=service.log,
@@ -1652,6 +1652,21 @@ class TestGetTracksLanguage:
         assert {str(track.language) for track in tracks.videos} == {"es"}
         assert tracks.videos[0].is_original_lang is True
         assert tracks.audio[0].is_original_lang is True
+
+    @pytest.mark.parametrize(
+        ("video_language", "expected"), [("en-AU", "es"), ("und", "es"), ("unk", "es"), ("fr", "fr")]
+    )
+    def test_relabels_only_inherited_or_unlabelled_video(self, video_language: str, expected: str) -> None:
+        video = Video(url="https://cdn.example/v.mp4", language=Language.get(video_language))
+        audio = Audio(url="https://cdn.example/a.mp4", language=Language.get("es"), channels=2.0)
+        title = self.make_title("en")
+
+        self.run_tracks(Tracks(video, audio), title)
+
+        assert str(title.language) == "es"
+        assert str(video.language) == expected
+        assert video.is_original_lang is (expected == "es")
+        assert audio.is_original_lang is True
 
     def test_keeps_the_title_language_when_the_manifest_has_several(self) -> None:
         video = Video(url="https://cdn.example/v.mp4", language=Language.get("en"))
@@ -1789,7 +1804,7 @@ class TestRequestFailuresHideTheAtToken:
         with pytest.raises(EnvironmentError, match="page 1") as raised:
             fetch_section_items(
                 service._authenticated_get,
-                service._get_params,
+                service._api.params,
                 base_url="https://example.test",
                 device_type="androidphone",
                 section_id="sec-1",
@@ -1812,7 +1827,7 @@ class TestRequestFailuresHideTheAtToken:
 
         result = fetch_section_items(
             service._authenticated_get,
-            service._get_params,
+            service._api.params,
             base_url="https://example.test",
             device_type="androidphone",
             section_id="sec-1",
@@ -2082,7 +2097,7 @@ class TestApiCallsUseTheRetryingSession:
     def test_an_api_get_goes_through_the_session_with_the_app_headers(self) -> None:
         service = self.make_service()
 
-        service._send("get", "https://example.test/api", headers={"Cache-Control": "no-cache"})
+        service._api.send("get", "https://example.test/api", headers={"Cache-Control": "no-cache"})
 
         _, url, kwargs = service.session.calls[0]
         assert url == "https://example.test/api"
@@ -2228,24 +2243,17 @@ class TestServiceDefaultLanguage:
     """#550: Paramount+ requests carry the per-service default language as their locale."""
 
     @pytest.mark.parametrize(
-        ("attributes", "config", "expected"),
-        [
-            pytest.param({}, None, "en-us", id="pre-49-runtime-keeps-en-us"),
-            pytest.param({"default_language": "en-AU"}, None, "en-au", id="service-attribute"),
-            pytest.param({}, {"default_language": "en-GB"}, "en-gb", id="service-config"),
-        ],
+        ("language", "expected"),
+        [(None, "en-us"), ("en-AU", "en-au"), ("en-GB", "en-gb")],
     )
-    def test_search_locale_follows_the_service_default_language(
-        self, attributes: dict[str, str], config: dict[str, str] | None, expected: str
-    ) -> None:
+    def test_search_locale_follows_the_service_default_language(self, language: str | None, expected: str) -> None:
         session = FakeClient(FakeResponse({"terms": []}))
         service = make_service(
             title="landman",
             endpoints={"search": "https://example.test/search"},
             region_config={"base_url": "https://www.intl.paramountplus.com"},
             session=session,
-            config=config,
-            **attributes,
+            default_language=language,
         )
 
         assert list(service.search()) == []

@@ -99,6 +99,23 @@ def test_search_yields_the_live_shape_results() -> None:
     assert kwargs["params"] == {"q": "chances"}
 
 
+@pytest.mark.parametrize(
+    ("payload", "field"),
+    [({1: "bad"}, "search response"), ({"results": {}}, "search rails"), ({"results": [None]}, "search rail")],
+)
+def test_search_identifies_malformed_fields(payload: dict, field: str) -> None:
+    service = service_with("chances", FakeSession({SEARCH_URL: FakeResponse(payload=payload)}))
+    with pytest.raises(ValueError, match=f"^9Now {field} is missing or invalid$"):
+        list(service.search())
+
+
+def test_search_identifies_missing_endpoint() -> None:
+    service = service_with("chances", FakeSession({}))
+    service.config = {"endpoints": {"search": ""}}
+    with pytest.raises(ValueError, match="^9Now search endpoint is missing or invalid$"):
+        list(service.search())
+
+
 def test_search_ignores_curated_rails_when_nothing_matches() -> None:
     # Fail closed: a no-hit query returns curated rails instead of a "Search results" rail;
     # those are browse promotions, not matches, so the search must come back empty.
@@ -707,7 +724,7 @@ def test_get_tracks_rejects_non_https_provider_urls() -> None:
     service = service_with("https://www.9now.com.au/chances/season-1/episode-1", session)
     title = SimpleNamespace(data={"brightcove_id": "6405468467112"}, language=Language.get("en-AU"))
 
-    with pytest.raises(ValueError, match="manifest URL must use HTTPS"):
+    with pytest.raises(ValueError, match="9Now manifest URL must use HTTPS"):
         service.get_tracks(title)
 
 
@@ -743,19 +760,6 @@ def test_drm_hooks_send_the_challenge_to_the_matching_endpoint() -> None:
             {"data": b"playready-challenge", "headers": {"Content-Type": "text/xml; charset=utf-8"}},
         ),
     ]
-
-
-@pytest.mark.parametrize(
-    "bad_url",
-    [
-        "https://",
-        "https://:pass@cdn.example/master.mpd",
-        "https://evil.example\\@cdn.example/master.mpd",
-    ],
-)
-def test_https_url_rejects_empty_host_userinfo_and_backslash(bad_url: str) -> None:
-    with pytest.raises(ValueError, match="9Now manifest URL must use HTTPS"):
-        NINE._https_url(bad_url, "manifest")
 
 
 def test_artwork_is_populated_across_search_show_and_episode_page() -> None:

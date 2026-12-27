@@ -436,6 +436,48 @@ def test_provider_request_refreshes_once_when_saved_access_is_rejected(
     assert authentication_observations[-1].method == "pairing"
 
 
+def test_rejected_refresh_pairs_on_the_same_connection_and_installs_before_saving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authentication_observations: list[object]
+) -> None:
+    session_file = tmp_path / "nine-session.json"
+    provider = FakeSession(FakeResponse(401, {}), FakeResponse(200, {}))
+    service = service_with(session_file, provider)
+    service._sessions.write({"access_token": "old", "refresh_token": "revoked", "expires_at": 4102444800})
+    service.authenticate()
+    service.observe_authentication = authentication_observations.append
+    transport = FakeSession(FakeResponse(401, {"error": "invalid"}))
+    monkeypatch.setattr("downstream.services.NINE.requests.Session", lambda: transport)
+    monkeypatch.setattr("downstream.services.NINE.time.time", lambda: 1_800_000_000)
+    write = service._sessions.write
+
+    def pair(client: DevicePairing) -> PairedSession:
+        assert client._session is transport and not transport.closed
+        assert len(transport.calls) == 1
+        return PairedSession("new", "rotated", 3600)
+
+    def save(state: dict[str, object]) -> bool:
+        assert transport.closed
+        assert service._access_token == "new"
+        assert len(provider.calls) == 1
+        return write(state)
+
+    monkeypatch.setattr(service, "_pair_interactively", pair)
+    monkeypatch.setattr(service._sessions, "write", save)
+    assert service._provider_get("https://tv-api.9now.com.au/example").status_code == 200
+    assert provider.calls[1][2]["headers"] == {"Authorization": "Bearer new"}
+    assert json.loads(session_file.read_text()) == {
+        "access_token": "new",
+        "refresh_token": "rotated",
+        "expires_at": 1_800_003_600,
+    }
+    assert [item.state.value for item in authentication_observations] == [
+        "renewing",
+        "session_rejected",
+        "repairing",
+        "authenticated",
+    ]
+
+
 def test_provider_request_keeps_recovery_pending_until_a_later_request_succeeds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

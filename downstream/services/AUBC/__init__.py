@@ -197,10 +197,6 @@ class AUBC(Service):
         raise ValueError("Expected an ABC iview show or video URL")
 
     @staticmethod
-    def https_url(value: object, name: str) -> str:
-        return _PAYLOAD.https_url(value, name)
-
-    @staticmethod
     def program(payload: JsonObject) -> JsonObject:
         for raw_entry in require_list(payload.get("playlist"), "playlist"):
             entry = require_object(raw_entry, "playlist entry")
@@ -213,7 +209,7 @@ class AUBC(Service):
         # endpoint the Kodi iView add-on uses), one result per show or one-off video, the id
         # being an iview URL the constructor accepts for list-titles.
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
-        search_url = self.https_url(require_string(endpoints.get("search"), "search endpoint"), "search")
+        search_url = _PAYLOAD.https_url(require_string(endpoints.get("search"), "search endpoint"), "search")
         response = self.session.get(search_url, params={"keyword": self.title_id})
         response.raise_for_status()
         results = require_object(require_object(response.json(), "search response").get("results"), "search results")
@@ -305,7 +301,7 @@ class AUBC(Service):
     def get_program(self, video_id: str) -> JsonObject:
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
         metadata_template = require_string(endpoints.get("metadata"), "metadata endpoint")
-        metadata_url = self.https_url(metadata_template.format(id=video_id), "metadata")
+        metadata_url = _PAYLOAD.https_url(metadata_template.format(id=video_id), "metadata")
         response = self.session.get(metadata_url)
         response.raise_for_status()
         payload = require_object(response.json(), "metadata")
@@ -422,7 +418,7 @@ class AUBC(Service):
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
         show_template = require_string(endpoints.get("show"), "show endpoint")
         season_template = require_string(endpoints.get("season"), "season endpoint")
-        show_url = self.https_url(show_template.format(id=show_id), "show")
+        show_url = _PAYLOAD.https_url(show_template.format(id=show_id), "show")
         response = self.session.get(
             show_url,
             params={"embed": "seriesList,selectedSeries", "include": "episodeNumber,seriesNumber"},
@@ -469,7 +465,7 @@ class AUBC(Service):
         parsed = urlsplit(href)
         if parsed.scheme or parsed.netloc or not parsed.path.startswith("/series/"):
             raise ValueError("ABC iview returned invalid season link")
-        season_url = self.https_url(season_template.format(path=href), "season")
+        season_url = _PAYLOAD.https_url(season_template.format(path=href), "season")
         response = self.session.get(season_url, params={"include": "episodeNumber,seriesNumber"})
         response.raise_for_status()
         return require_object(response.json(), "season catalogue")
@@ -577,7 +573,7 @@ class AUBC(Service):
         captions = optional_object(title_data.get("captions"), "captions")
         raw_caption_url = captions.get("src-vtt")
         if raw_caption_url is not None:
-            caption_url = self.https_url(raw_caption_url, "caption")
+            caption_url = _PAYLOAD.https_url(raw_caption_url, "caption")
             existing = next(
                 (
                     subtitle
@@ -668,7 +664,7 @@ class AUBC(Service):
             raise ValueError("ABC iview returned no HLS streams")
         manifest_url = next(
             (
-                self.https_url(hls_streams[quality], "HLS manifest")
+                _PAYLOAD.https_url(hls_streams[quality], "HLS manifest")
                 for quality in self.QUALITIES
                 if quality in hls_streams and isinstance(hls_streams[quality], str)
             ),
@@ -688,7 +684,7 @@ class AUBC(Service):
         jwt_response = provider_request(
             self.session,
             "POST",
-            self.https_url(endpoints.get("drm_jwt"), "DRM JWT"),
+            _PAYLOAD.https_url(endpoints.get("drm_jwt"), "DRM JWT"),
             service="ABC iview",
             operation="licence key request",
             raise_on_outage=True,
@@ -746,7 +742,7 @@ class AUBC(Service):
 
     def sign_manifest_url(self, manifest_url: str, house_number: str) -> str:
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
-        signer_url = self.https_url(endpoints.get("signer"), "signer")
+        signer_url = _PAYLOAD.https_url(endpoints.get("signer"), "signer")
         device = require_string(self.config.get("device"), "device")
         timestamp = int(time.time())
         signer_path = urlsplit(signer_url).path

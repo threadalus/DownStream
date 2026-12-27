@@ -107,17 +107,8 @@ class API(Vault):
 
             page += 1
 
-    def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
-        if isinstance(kid, UUID):
-            kid = kid.hex
-
-        response = self.session.post(
-            url=f"{self.uri}/{service.lower()}/{kid}",
-            json={"content_key": key},
-            headers={"Accept": "application/json"},
-            timeout=self.timeout,
-            allow_redirects=False,
-        )
+    @staticmethod
+    def _write_result(response: Response) -> dict:
         if response.status_code == 429:
             raise Exceptions.TooManyRequests()
         response.raise_for_status()
@@ -136,7 +127,20 @@ class API(Vault):
 
         if error:
             raise error(f"{message} ({code})")
+        return data
 
+    def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
+        if isinstance(kid, UUID):
+            kid = kid.hex
+
+        response = self.session.post(
+            url=f"{self.uri}/{service.lower()}/{kid}",
+            json={"content_key": key},
+            headers={"Accept": "application/json"},
+            timeout=self.timeout,
+            allow_redirects=False,
+        )
+        data = self._write_result(response)
         added = bool(data.get("added"))
         updated = bool(data.get("updated"))
 
@@ -178,25 +182,7 @@ class API(Vault):
                 too_large = True
                 continue
 
-            if response.status_code == 429:
-                raise Exceptions.TooManyRequests()
-            response.raise_for_status()
-            data = json_body(response)
-
-            code = int(data.get("code", 0))
-            message = data.get("message")
-            error = {
-                0: None,
-                1: Exceptions.AuthRejected,
-                2: Exceptions.TooManyRequests,
-                3: Exceptions.ServiceTagInvalid,
-                4: Exceptions.KeyIdInvalid,
-                5: Exceptions.ContentKeyInvalid,
-            }.get(code, ValueError)
-
-            if error:
-                raise error(f"{message} ({code})")
-
+            data = self._write_result(response)
             added = int(data.get("added", 0))
             updated = int(data.get("updated", 0))
 

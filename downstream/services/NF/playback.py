@@ -570,24 +570,13 @@ class WebPlayback:
             "params": parameters,
             "common": {"drmType": "playready", "challenge": self.playready_challenge},
         }
-        request_with_common = getattr(self.msl, "request_with_common", None)
-        if callable(request_with_common):
-            common_raw, _ = request_with_common(
-                endpoint_url(self.config, "manifest_bootstrap"),
-                params={"reqAttempt": 1, "reqName": "manifest"},
-                application_data=application_data,
-                user_auth=self.user_auth,
-            )
-            common = common_raw or {}
-        else:
-            self.msl.request(
-                endpoint_url(self.config, "manifest_bootstrap"),
-                params={"reqAttempt": 1, "reqName": "manifest"},
-                application_data=application_data,
-                user_auth=self.user_auth,
-            )
-            common = self.msl.last_common or {}
-        cad_token = common.get("cadToken")
+        common, _ = self.msl.request_with_common(
+            endpoint_url(self.config, "manifest_bootstrap"),
+            params={"reqAttempt": 1, "reqName": "manifest"},
+            application_data=application_data,
+            user_auth=self.user_auth,
+        )
+        cad_token = (common or {}).get("cadToken")
         if not isinstance(cad_token, str) or not cad_token:
             raise ValueError("Netflix did not issue a cadToken for the PlayReady manifest bootstrap")
         licensed_parameters: JsonObject = {

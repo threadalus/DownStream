@@ -238,7 +238,7 @@ def run_batch(
         ):
             if "file_downloaded" in event:
                 completions.append(time.perf_counter() - start)
-    except BaseException as exc:  # noqa: BLE001 - bench records failure, keeps sweeping
+    except BaseException as exc:  # The benchmark records failures and continues the sweep.
         err = exc
     wall = time.perf_counter() - start
     if err is not None:
@@ -627,9 +627,6 @@ def run_fault_mode(
 @click.option("--adaptive", is_flag=True, help="Use the adaptive worker controller (max_workers becomes the cap).")
 @click.option("--procs", default=1, show_default=True, help="Fan segments across N processes (multiprocess path).")
 @click.option(
-    "--no-read1", is_flag=True, help="A/B: force racers back to blocking full-chunk reads (pre-fix behavior)."
-)
-@click.option(
     "--fault-profile",
     type=click.Choice(sorted(fault_server.PROFILES)),
     help="Reliability mode: serve via the fault-injection server (fault_server.py) and verify integrity + amplification.",
@@ -654,7 +651,6 @@ def main(
     impersonate: str | None,
     adaptive: bool,
     procs: int,
-    no_read1: bool,
     fault_profile: str | None,
     seed: int,
 ) -> None:
@@ -688,13 +684,6 @@ def main(
     if part_size_mib and hasattr(dl_mod, "RANGE_PARALLEL_PART_SIZE"):
         saved["RANGE_PARALLEL_PART_SIZE"] = dl_mod.RANGE_PARALLEL_PART_SIZE
         dl_mod.RANGE_PARALLEL_PART_SIZE = part_size_mib * MIB
-
-    if no_read1:
-        if hasattr(dl_mod, "RACER_READ1"):
-            saved["RACER_READ1"] = dl_mod.RACER_READ1
-            dl_mod.RACER_READ1 = False
-        else:
-            console.print("[yellow]--no-read1 ignored: only applies to older checkouts that still have RACER_READ1[/]")
 
     if impersonate:
         from downstream.downloader.core.session import session as make_session
