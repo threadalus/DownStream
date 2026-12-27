@@ -58,6 +58,7 @@ from downstream.downloader.core.api.relay_pool import (
     end_remote_pool,
     reset_remote_pool,
 )
+from downstream.downloader.core.api.identity_revocation import RevokedIdentityWrites
 from downstream.downloader.core.api.request_cache import drop_identity_cache
 from downstream.downloader.core.api.key_policy import (
     KeyPolicy,
@@ -1486,8 +1487,11 @@ class ServerRuntime:
                 reset_remote_pool()
             CATALOGUES.clear()
             invalidate_internal_policy()
+            removed_users = old_users - new_users
+            RevokedIdentityWrites.revoke_keys(removed_users)
+            RevokedIdentityWrites.admit_keys(new_users)
             _evict_identity_cache_off_loop(
-                old_users - new_users,
+                removed_users,
                 cache_roots=(*self._cache_roots, old_cache_root),
                 is_revoked=_is_revoked,
             )
@@ -1596,8 +1600,11 @@ class ServerRuntime:
                 with suppress(Exception):
                     reset_remote_pool()
             invalidate_internal_policy()
+            removed_users = old_users - new_users
+            RevokedIdentityWrites.revoke_keys(removed_users)
+            RevokedIdentityWrites.admit_keys(new_users)
             _evict_identity_cache_off_loop(
-                old_users - new_users,
+                removed_users,
                 cache_roots=self._cache_roots,
                 is_revoked=lambda k: k not in set(self._serve_config.get("users") or {}),
             )

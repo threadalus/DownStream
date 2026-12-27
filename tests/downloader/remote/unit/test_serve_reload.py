@@ -12,7 +12,7 @@ import sys
 import threading
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +29,9 @@ from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.events import bus
 from downstream.downloader.core.api.auth_policy import dashboard_authentication
-from downstream.downloader.core.api.request_cache import key_namespace
+from downstream.downloader.core.api.identity_revocation import RevokedIdentityWrites
+from downstream.downloader.core.api.key_policy import KeyPolicy
+from downstream.downloader.core.api.request_cache import RequestCache, keyed_cache, key_namespace
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.api.session_store import SessionStore
 from downstream.downloader.core.api.stats import stats
@@ -708,6 +710,48 @@ def _identity_file(root: Path, api_key: str) -> Path:
     return _cache_file(root, f"_identity/{key_namespace(api_key)}/EXAMPLE", "device", "987654321")
 
 
+@pytest.fixture(autouse=True)
+def _clear_revoked_identity_writes() -> Iterator[None]:
+    RevokedIdentityWrites.clear_blocked()
+    yield
+    RevokedIdentityWrites.clear_blocked()
+
+
+class _IdentityExample:
+    IDENTITY_CACHE = ("device/",)
+
+
+_IDENTITY_OWNERSHIP = {"service_config": {"EXAMPLE": {"device_id": "synthetic"}}}
+
+
+def _write_identity_cache(api_key: str, *, cache_key: str = "device/token", value: str = "1") -> Path:
+    cache = keyed_cache(
+        "_requests/k/r/EXAMPLE",
+        _IdentityExample(),
+        "EXAMPLE",
+        api_key,
+        KeyPolicy.of(api_key, config.serve),
+        temporary=True,
+    )
+    cache.get(cache_key).set(value)
+    return cache.get(cache_key).path
+
+
+def _identity_json_under(root: Path, api_key: str) -> list[Path]:
+    base = root / "_identity" / key_namespace(api_key)
+    return sorted(base.rglob("*.json")) if base.exists() else []
+
+
+def _two_identity_users(app: web.Application) -> dict[str, dict[str, object]]:
+    users = {
+        "gone": {"devices": ["dev"], **_IDENTITY_OWNERSHIP},
+        "kept": {"devices": ["dev"], **_IDENTITY_OWNERSHIP},
+    }
+    app["config"]["users"] = {**users, "api": {"devices": ["dev"]}}
+    config.serve["users"] = dict(users)
+    return users
+
+
 @pytest.fixture
 def evict(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> Callable[..., list[str]]:
     """Run the background clean-up of removed API keys to its end, without an error, and return its warnings."""
@@ -855,6 +899,147 @@ def test_removing_a_key_after_two_cache_moves_cleans_every_folder_and_keeps_othe
     assert [path for path in removed if path.exists()] == []
     assert all(path.exists() for path in kept)
     assert all(root.is_dir() for root in (a, b, c))
+
+
+@pytest.mark.parametrize("method", ["reload", "sync"])
+@pytest.mark.usefixtures("example_service")
+async def test_revoked_key_in_flight_request_leaves_no_identity_cache_after_reload_or_sync(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    method: str,
+) -> None:
+    from tests.downloader.fixtures.services.EXAMPLE import EXAMPLE
+
+    app, path = running
+    _two_identity_users(app)
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    monkeypatch.setattr(config.directories, "cache", a)
+    monkeypatch.setattr(EXAMPLE, "IDENTITY_CACHE", ("device/",), raising=False)
+    monkeypatch.setattr(stats, "mode", "remote_only")
+    _write_identity_cache("gone")
+    _write_identity_cache("kept")
+    await session_store.get_session_store().create(
+        "EXAMPLE", None, session_id="kept-session", cache_tag="_sessions/k/s/EXAMPLE", client_auth=True
+    )
+    started, resume = threading.Event(), threading.Event()
+
+    def launch(
+        purpose: object,
+        data: dict[str, object],
+        service: str,
+        title: str,
+        profile: object,
+        policy: KeyPolicy,
+        req_cache: RequestCache,
+    ) -> service_launch.Launched:
+        instance = SimpleNamespace(IDENTITY_CACHE=("device/",))
+        req_cache.attach(instance, data, service, True, policy)
+
+        def answer() -> list[object]:
+            instance.cache.get("device/during").set("during")  # type: ignore[attr-defined]
+            started.set()
+            assert resume.wait(5)
+            instance.cache.get("device/late").set("after")  # type: ignore[attr-defined]
+            return []
+
+        instance.get_titles = instance.search = answer
+        return service_launch.Launched(instance, None, None)
+
+    monkeypatch.setattr(service_launch, "launch_served", launch)
+    request = asyncio.create_task(
+        EmbeddedEngine().catalogue.list_titles("EXAMPLE", "t", policy=KeyPolicy.of("gone", config.serve))
+    )
+    assert await asyncio.to_thread(started.wait, 5)
+    for root in (b, c):
+        _write(path, cache=root, users={"gone": config.serve["users"]["gone"], "kept": config.serve["users"]["kept"]})
+        assert _reload(app) is True
+    if method == "reload":
+        _write(path, cache=c, users={"kept": {"devices": ["dev"], **_IDENTITY_OWNERSHIP}})
+        warnings = run_evicting(lambda: _reload(app))
+    else:
+        config.serve["users"] = {"kept": {"devices": ["dev"], **_IDENTITY_OWNERSHIP}}
+        warnings = run_evicting(lambda: app["server_runtime"].sync_live_serve_config().applied)
+    resume.set()
+    await request
+    assert warnings == []
+    for root in (a, b, c):
+        assert _identity_json_under(root, "gone") == []
+    assert any(_identity_json_under(root, "kept") for root in (a, b, c))
+    cache = await EmbeddedEngine().auth.close_session("kept-session")
+    assert cache is not None
+
+
+@pytest.mark.parametrize("method", ["reload", "sync"])
+@pytest.mark.usefixtures("example_service")
+async def test_revoked_key_in_flight_login_leaves_no_identity_cache_after_reload_or_sync(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    method: str,
+) -> None:
+    from tests.downloader.fixtures.services.EXAMPLE import EXAMPLE
+
+    app, path = running
+    _two_identity_users(app)
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    monkeypatch.setattr(config.directories, "cache", a)
+    monkeypatch.setattr(EXAMPLE, "IDENTITY_CACHE", ("device/",), raising=False)
+    _write_identity_cache("gone")
+    _write_identity_cache("kept")
+    await session_store.get_session_store().create(
+        "EXAMPLE", None, session_id="other", cache_tag="_sessions/k/other/EXAMPLE", client_auth=True
+    )
+    started, resume = threading.Event(), threading.Event()
+    real_launch = service_launch.launch_served
+
+    def launch(*args: object, **kwargs: object) -> service_launch.Launched:
+        launched = real_launch(*args, **kwargs)
+
+        users = dict(config.serve["users"])
+
+        def authenticate(*_auth_args: object, **_auth_kwargs: object) -> None:
+            launched.service.cache.get("device/during").set("during")
+            started.set()
+            assert resume.wait(5)
+            launched.service.cache.get("device/late").set("late")
+            for root in (b, c):
+                _write(path, cache=root, users=users)
+                assert _reload(app) is True
+                launched.service.cache.get("device/new_root").set("after-move")
+
+        launched.service.authenticate = authenticate
+        return launched
+
+    monkeypatch.setattr(service_launch, "launch_served", launch)
+    login = asyncio.create_task(
+        EmbeddedEngine().auth.create_session(
+            "EXAMPLE", title_id="movie", policy=KeyPolicy.of("gone", config.serve)
+        )
+    )
+    assert await asyncio.to_thread(started.wait, 5)
+    if method == "reload":
+        _write(path, cache=c, users={"kept": {"devices": ["dev"], **_IDENTITY_OWNERSHIP}})
+        warnings = run_evicting(lambda: _reload(app))
+    else:
+        _write(path, cache=c, users={"gone": config.serve["users"]["gone"], "kept": config.serve["users"]["kept"]})
+        assert _reload(app) is True
+        config.serve["users"] = {"kept": {"devices": ["dev"], **_IDENTITY_OWNERSHIP}}
+        warnings = run_evicting(lambda: app["server_runtime"].sync_live_serve_config().applied)
+    resume.set()
+    await asyncio.gather(*session_store.get_session_store()._logins)
+    try:
+        await login
+    except APIError:
+        pass
+    assert warnings == []
+    for root in (a, b, c):
+        assert _identity_json_under(root, "gone") == []
+    assert any(_identity_json_under(root, "kept") for root in (a, b, c))
+    other_cache = await EmbeddedEngine().auth.close_session("other")
+    assert other_cache is not None
 
 
 def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(

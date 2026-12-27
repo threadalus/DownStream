@@ -356,6 +356,10 @@ def _decode_cache_value(value: Any) -> Any:
 
 def write_cache_file(path: Path, content: bytes) -> None:
     """Write a cache file so a reader never sees it half-written, and a failed write keeps the old file."""
+    from downstream.downloader.core.api.identity_revocation import RevokedIdentityWrites
+
+    if RevokedIdentityWrites.blocks_path(path):
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     # mkstemp creates the file 0600 whatever the umask, so a private session cache stays private, and its
     # short name fits beside any destination name the filesystem accepts
