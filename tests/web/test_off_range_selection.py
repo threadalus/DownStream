@@ -533,3 +533,51 @@ def test_queued_review_accepts_only_the_same_hls_rendition_after_renewal(monkeyp
     changed = {**renewed, "bitrate": 4800}
     assert downloaded_result(monkeypatch, caplog, manifest(changed), request) == 1
     assert downloaded_result(monkeypatch, caplog, manifest(first, renewed), request) == 1
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("mode", ["profile", "ladder", "off"])
+def test_review_queued_before_upgrade(tmp_path, monkeypatch, mode, multi):
+    from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
+    from tests.web.test_profile_audio_filters import ENGLISH, ListedService, config_for, part
+
+    sync, _ = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    page = {"service": "NF", "title": "show"}
+    show = {"sources": [page, {"service": "AA", "title": "other"}]} if multi else page
+    show = {**show, "file_name": "FBI", "ladder": "1080p Quality HDR" if mode == "profile" else mode}
+    config = {**config_for(), "series": {349464: show}}
+    config["quality_ladders"].append({"name": "ladder", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080}]})
+    listed = preview_part(ListedService(part(ENGLISH)).listed, "NF", "show", {"range": ["HDR10"]})
+    monkeypatch.setattr(sync, "list_tracks", lambda page, *a, **kw: [listed] if page["service"] == "NF" else [])
+    monkeypatch.setattr(sync, "wrong_number", lambda *a: None)
+    ep = _episode(1, 1, 1)
+    starts = []
+
+    def start(request, run, **kwargs):
+        starts.append(request)
+        folder = Path(request["output_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "FBI.S01E01.mkv").write_bytes(b"video")
+
+    monkeypatch.setattr(sync, "run_job_retrying", start)
+    # Saved by main (09559af96) for this episode and listing.
+    stamp = {
+        "profile": "6d068136b257a6cfc49837ea82272fb2bff8cbf3b621300e7ebdc917b5a86c55",
+        "ladder": "c9a0e79626df877b210cce3cdf1134d1c408ef2951f8a41a719a4206ae6c5aa4",
+        "off": "fdc0fbd9fdcac493b6f993acc3605c1c73ed0ef28885cc17bf362cfe5d9249c1",
+    }[mode]
+    extra = {"profile_stamps": {"1": [stamp] if multi else stamp}}
+    sync.run_episodes(config, {}, [ep], manual=True, replace=False, kind="manual", extra=extra)
+    assert [request["wanted"] for request in starts] == [["S01E01"]], sync.list_run_cards()
+    assert "reviewed_tracks" not in starts[0]
+    if mode == "off":
+        assert starts[0]["reviewed_video_ids"] == {"0": ["v0"]}
+
+
+def test_unscored_stamp_distinguishes_part_numbers():
+    def stamp(number):
+        listed = {**manifest(SDR), "title": {"part": number}}
+        return sync.unscored_stamp({"service": "NF", "title": "show"}, {"wanted": ["S01E01"]}, None, [listed], {})
+
+    assert stamp(1) != stamp(2)
