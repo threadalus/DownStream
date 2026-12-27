@@ -888,12 +888,12 @@ def _merge_itunes_suppressed_locators(
 ) -> list[str]:
     """Remember iTunes locators the user removed so rediscovery does not restore them."""
     suppressed = {
-        _apple_locator(str(value))
-        for value in (existing or {}).get(ITUNES_SUPPRESSED_LOCATORS_FIELD) or ()
-        if value
+        _apple_locator(str(value)) for value in (existing or {}).get(ITUNES_SUPPRESSED_LOCATORS_FIELD) or () if value
     }
     prev_configured = {
-        _itunes_row_locator(row) for row in previous_services if _is_itunes_availability_row(row) and row.get("configured")
+        _itunes_row_locator(row)
+        for row in previous_services
+        if _is_itunes_availability_row(row) and row.get("configured")
     }
     incoming_urls = {_itunes_row_locator(row) for row in incoming_services if _is_itunes_availability_row(row)}
     suppressed.update(loc for loc in prev_configured if loc not in incoming_urls)
@@ -1055,16 +1055,12 @@ def probe_service_availability_rows(
         before_season: int,
     ) -> dict[int, list[Mapping[str, Any]]]:
         if after_season and any(
-            season <= after_season
-            or (season_count and season > season_count)
-            or not _episodes_by_number(eps)
+            season <= after_season or (season_count and season > season_count) or not _episodes_by_number(eps)
             for season, eps in episodes.items()
         ):
             return {}
         if before_season and any(
-            season >= before_season
-            or (season_count and season > season_count)
-            or not _episodes_by_number(eps)
+            season >= before_season or (season_count and season > season_count) or not _episodes_by_number(eps)
             for season, eps in episodes.items()
         ):
             return {}

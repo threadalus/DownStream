@@ -1632,7 +1632,10 @@ def test_itunes_split_normalizes_country_qualifier_for_franchise_key() -> None:
         {**purchase, "title": "Example", "url": first},
         {**purchase, "title": "Example: Finale", "url": second},
     ]
-    show = {"managed": True, "sources": [{"service": "ATVP", "title": first, "service_options": {"--catalog": "itunes"}}]}
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": first, "service_options": {"--catalog": "itunes"}}],
+    }
     view = availability.probe_series_availability(
         [{"tag": "ATVP"}],
         {"title": "Example (US)", "seasonCount": 2},
