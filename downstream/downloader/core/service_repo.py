@@ -296,7 +296,7 @@ def _repo_specs(entries: Any, *, data_dir: Path | None = None) -> dict[str, str 
         if isinstance(entry, str) and is_repo_spec(entry):
             url, pin, name = parse_spec(entry)
             previous = specs.setdefault(name, entry)
-            if not previous or previous == entry:
+            if not previous:
                 continue
             prior_url, prior_pin, _ = parse_spec(previous)
             if _repo_address(prior_url) != _repo_address(url):
@@ -371,10 +371,11 @@ def _matches_checkout(dest: Path, spec: str, *, fetching_tag: bool = False) -> b
                 return True
             if not binaries.Git:
                 return pin in _offline_tags(metadata, current)
-            if tags := read("tag", "--points-at", "HEAD").splitlines():
-                return pin in tags
-            # Older promotions moved HEAD and left the tag behind, so only the original tag can vouch for it.
-            return True if source == f"refs/tags/{pin}" else None
+            tags = read("tag", "--points-at", "HEAD").splitlines()
+            named = _last_named_tag(read("log", "-g", "--format=%gs", "HEAD"))
+            if pin in tags or pin == (named or source.removeprefix("refs/tags/")):
+                return True
+            return False if tags or named else None
         if not pin:
             pin = _default_branch(dest)
             if pin is None:
@@ -397,6 +398,17 @@ def _matches_checkout(dest: Path, spec: str, *, fetching_tag: bool = False) -> b
         return False
     except (OSError, configparser.Error, UnicodeError, subprocess.SubprocessError):
         return None
+
+
+def _last_named_tag(moves: str) -> str | None:
+    """The tag a refresh last moved HEAD to by name, as an interrupted or refused update can leave that tag elsewhere.
+    ``moves`` is HEAD's reflog, newest first. None means HEAD still follows the tag the clone was made with."""
+    for move in moves.splitlines():
+        if named := re.fullmatch(r"(?:reset: moving to|pull .*) refs/tags/(.+?)(?:: Fast-forward)?", move):
+            return named[1]
+        if move.startswith("pull") and move.endswith("Fast-forward"):
+            return None  # older versions always pulled the tag the clone was made with
+    return None
 
 
 def slug(url: str) -> str:
@@ -671,7 +683,7 @@ def resolve_service_repo(spec: str, *, ttl: int = DEFAULT_TTL, force: bool = Fal
         log.error(_WRONG_CHECKOUT)
         return None
     if stale and not force:
-        pull(dest, stamp)
+        pull(dest, stamp, branch)
     return dest
 
 
@@ -864,7 +876,7 @@ def _require_clean(dest: Path) -> None:
         raise DirtyServiceRepo(dest, clone_name(dest))
 
 
-def pull(dest: Path, stamp: Path) -> None:
+def pull(dest: Path, stamp: Path, pin: str | None = None) -> None:
     if not binaries.Git:
         write_stamp(stamp)
         return
@@ -872,18 +884,22 @@ def pull(dest: Path, stamp: Path) -> None:
         with _refresh_lock(dest):
             discard_junk_workdir(dest)
             _require_clean(dest)
-            _pull_fast_forward(dest, stamp)
+            _pull_fast_forward(dest, stamp, pin)
     except _RefreshLockError as error:
         _require_clean(dest)
         log.warning("%s DownStream will use the existing copy.", error)
 
 
-def _pull_fast_forward(dest: Path, stamp: Path) -> None:
+def _pull_fast_forward(dest: Path, stamp: Path, pin: str | None) -> None:
     git = [str(binaries.Git), "-C", str(dest)]
     try:
         live = head(dest)
         tracked = upstream_ref(dest)
-        result = _run_git([*git, "pull", "--ff-only"], timeout=GIT_NETWORK_TIMEOUT)
+        # The clone's own settings name the tag it was made with, not the one configured now.
+        cloned = _run_git([*git, "config", "--local", "--get", "remote.origin.fetch"]).stdout
+        tag = f"refs/tags/{pin}" if pin and b"refs/tags/" in cloned else None
+        source = ["--no-tags", "--refmap=", "origin", tag] if tag else []
+        result = _run_git([*git, "pull", "--ff-only", *source], timeout=GIT_NETWORK_TIMEOUT)
         # Git fetch clears FETCH_HEAD before connecting, then records the fetched tip
         # even when pull refuses to move HEAD. An older tracking ref alone is not enough.
         if (
@@ -905,6 +921,8 @@ def _pull_fast_forward(dest: Path, stamp: Path) -> None:
             )
         else:
             result.check_returncode()
+            if tag and head(dest) == head_of(dest, "FETCH_HEAD^{commit}"):
+                _run_git([*git, "update-ref", tag, "FETCH_HEAD"], check=True)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         log.warning(
             "could not update service repo %s, using existing copy: %s",
