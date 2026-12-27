@@ -33,6 +33,10 @@ _REQUEST_POLICY = web.RequestKey("key_policy", KeyPolicy)
 log = logging.getLogger("api")
 
 
+def _same_api_key(provided: str, expected: str) -> bool:
+    return provided.isascii() and expected.isascii() and hmac.compare_digest(provided, expected)
+
+
 def request_policy(request: web.Request | None) -> KeyPolicy:
     """Resolve the calling API key's policy once at the HTTP edge."""
     if request is None:
@@ -48,25 +52,29 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
         app = getattr(request, "app", None)
         app_config = app.get("config") if isinstance(app, Mapping) else None
         serve = _request_serve(request)
-        users = serve.get("users")
-        restricted = isinstance(app_config, Mapping) or isinstance(users, Mapping)
-        if restricted and not (
-            isinstance(users, Mapping) and any(hmac.compare_digest(secret_key, str(key)) for key in users)
-        ):
+        if isinstance(app_config, Mapping):
+            users = app_config.get("users")
+        elif isinstance(app, Mapping) and app.get("server_runtime") is not None:
             return _resolve_request_policy(request, secret_key, rejected=True, serve=serve)
-        return _resolve_request_policy(request, secret_key, serve=serve)
+        else:
+            users = serve.get("users")
+            if not isinstance(users, Mapping):
+                return _resolve_request_policy(request, secret_key, serve=serve)
+        admitted = isinstance(users, Mapping) and any(_same_api_key(secret_key, str(key)) for key in users)
+        return _resolve_request_policy(request, secret_key, rejected=not admitted, serve=serve)
 
 
 def _request_serve(request: web.Request) -> dict[str, Any]:
+    """Use the raw permissions because the app adds a synthetic user for the API secret."""
     app = getattr(request, "app", None)
     if isinstance(app, Mapping):
-        config = app.get("config")
-        if isinstance(config, Mapping):
-            return dict(config)
         runtime = app.get("server_runtime")
         raw_serve = getattr(runtime, "raw_serve", None) if runtime is not None else None
         if isinstance(raw_serve, Mapping):
             return dict(raw_serve)
+        config = app.get("config")
+        if isinstance(config, Mapping):
+            return dict(config)
     return dict(config_module.config.serve) if isinstance(config_module.config.serve, Mapping) else {}
 
 
@@ -258,7 +266,7 @@ def admit_api_key(request: web.Request, secret_key: str) -> bool:
 
     with ServerRuntime.admission_lock:
         users = (request.app.get("config") or {}).get("users") or {}
-        if not any(hmac.compare_digest(secret_key, str(k)) for k in users):
+        if not any(_same_api_key(secret_key, str(key)) for key in users):
             return False
         request[_REQUEST_POLICY] = _resolve_request_policy(request, secret_key)
         return True
@@ -289,7 +297,7 @@ def owns_job(job: Any, policy: KeyPolicy | None = None) -> bool:
     owner = getattr(job, "owner_key", None)
     if owner is None:
         return True
-    return hmac.compare_digest(owner, caller_key(policy))
+    return _same_api_key(caller_key(policy), owner)
 
 
 def validate_service(service_tag: str, policy: KeyPolicy | None = None) -> str | None:
