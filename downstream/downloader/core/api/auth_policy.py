@@ -215,7 +215,7 @@ def admit_api_key(request: web.Request, secret_key: str) -> bool:
     """Validate the key and pin its policy and cache writes before a reload can revoke it."""
     from downstream.downloader.core.server_runtime import ServerRuntime
 
-    with ServerRuntime.reload_lock:
+    with ServerRuntime.admission_lock:
         users = (request.app.get("config") or {}).get("users") or {}
         if not any(hmac.compare_digest(secret_key, str(k)) for k in users):
             return False

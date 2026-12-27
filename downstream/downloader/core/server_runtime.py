@@ -291,6 +291,7 @@ def _configured_user_keys(serve: Mapping[str, Any] | None, *, no_key: bool = Fal
 
 _identity_evict_lock = threading.Lock()
 _CONFIG_RELOAD_LOCK = threading.RLock()
+_ADMISSION_LOCK = threading.Lock()
 
 
 def _service_dir_entries(cfg_obj: Any) -> tuple[str, ...]:
@@ -317,13 +318,18 @@ def _evict_identity_cache_off_loop(
     *,
     cache_roots: Iterable[Path] = (),
     is_revoked: Callable[[str], bool] | None = None,
+    revoked_writes: Iterable[IdentityCacheWrites] | None = None,
 ) -> None:
     removed = frozenset(removed_keys)
     if not removed:
         return
     # Stop new writes before another reload can move the cache. Wait for
     # disk writes already in progress only on the eviction thread.
-    revoked = [writes for key in removed if (writes := IdentityCacheWrites.revoke(key)) is not None]
+    revoked = (
+        list(revoked_writes)
+        if revoked_writes is not None
+        else [writes for key in removed if (writes := IdentityCacheWrites.revoke(key)) is not None]
+    )
     roots: list[Path] = []
     seen: set[Path] = set()
     for root in cache_roots:
@@ -926,6 +932,7 @@ class ServerRuntime:
     """Deep shared runtime coordinator owning config prep, hot-reload, CDM state, and lifecycle."""
 
     reload_lock: threading.RLock = _CONFIG_RELOAD_LOCK
+    admission_lock: threading.Lock = _ADMISSION_LOCK
 
     def __init__(
         self,
@@ -1451,36 +1458,43 @@ class ServerRuntime:
                     active_log.error("Config reload rejected, keeping the running config: %s", err)
                     return ConfigReloadOutcome(applied=False, error=err)
 
-            old_cache_root = Path(core_config_module.config.directories.cache)
-            old_devices = _device_stems(core_config_module.config.serve)
-            old_live_users = _configured_user_keys(core_config_module.config.serve, no_key=self._options.no_key)
-            vars(core_config_module.config).update(vars(candidate_config))
-            if self._explicit_serve:
-                core_config_module.config.serve = dict(prepared.serve)
-            if config_path is not None:
-                core_config_module.config_path = config_path
-            core_config_module.config_load_error = None
-            if resolve_candidate_services:
-                self._services_reload_pending = False
-            elif services_dirs_changed:
-                self._services_reload_pending = True
-            new_cache_root = Path(core_config_module.config.directories.cache)
-            if new_cache_root != old_cache_root:
-                record_cache_move(new_cache_root)
+            with self.admission_lock:
+                old_cache_root = Path(core_config_module.config.directories.cache)
+                old_devices = _device_stems(core_config_module.config.serve)
+                old_live_users = _configured_user_keys(core_config_module.config.serve, no_key=self._options.no_key)
+                vars(core_config_module.config).update(vars(candidate_config))
+                if self._explicit_serve:
+                    core_config_module.config.serve = dict(prepared.serve)
+                if config_path is not None:
+                    core_config_module.config_path = config_path
+                core_config_module.config_load_error = None
+                if resolve_candidate_services:
+                    self._services_reload_pending = False
+                elif services_dirs_changed:
+                    self._services_reload_pending = True
+                new_cache_root = Path(core_config_module.config.directories.cache)
+                if new_cache_root != old_cache_root:
+                    record_cache_move(new_cache_root)
 
-            old_runtime_users, new_runtime_users, _raw_old_devices, new_devices = self._swap_runtime_state(prepared)
+                old_runtime_users, new_runtime_users, _raw_old_devices, new_devices = self._swap_runtime_state(prepared)
+                if self._options.headless:
+                    old_users = old_live_users
+                    new_users = _configured_user_keys(prepared.serve, no_key=self._options.no_key)
+                else:
+                    old_users = old_runtime_users
+                    new_users = new_runtime_users
+                revoked_writes = [
+                    writes for key in old_users - new_users if (writes := IdentityCacheWrites.revoke(key)) is not None
+                ]
+
             sync_download_manager_retention(prepared.serve, core_config_module.config)
             if self._options.headless:
-                old_users = old_live_users
-                new_users = _configured_user_keys(prepared.serve, no_key=self._options.no_key)
 
                 def _is_revoked(key: str) -> bool:
                     return key not in _configured_user_keys(
                         core_config_module.config.serve, no_key=self._options.no_key
                     )
             else:
-                old_users = old_runtime_users
-                new_users = new_runtime_users
 
                 def _is_revoked(key: str) -> bool:
                     return key not in set(self._serve_config.get("users") or {})
@@ -1493,6 +1507,7 @@ class ServerRuntime:
                 old_users - new_users,
                 cache_roots=(*self._cache_roots, old_cache_root),
                 is_revoked=_is_revoked,
+                revoked_writes=revoked_writes,
             )
 
             keys_added = tuple(sorted(key_id(k) for k in new_users - old_users))
@@ -1587,13 +1602,17 @@ class ServerRuntime:
                     all_reasons = (*blocking, *deferred)
                     active_log.warning("Config reload skipped, restart to apply: %s", ", ".join(all_reasons))
                     return ConfigReloadOutcome(applied=False, restart_required=all_reasons)
-            if not self._explicit_serve and isinstance(core_config_module.config.serve, dict):
-                _sync_serve_policy_fields(
-                    core_config_module.config.serve,
-                    wvd_devices=prepared.wvd_devices,
-                    prd_devices=prepared.prd_devices,
-                )
-            old_users, new_users, old_devices, new_devices = self._swap_runtime_state(prepared)
+            with self.admission_lock:
+                if not self._explicit_serve and isinstance(core_config_module.config.serve, dict):
+                    _sync_serve_policy_fields(
+                        core_config_module.config.serve,
+                        wvd_devices=prepared.wvd_devices,
+                        prd_devices=prepared.prd_devices,
+                    )
+                old_users, new_users, old_devices, new_devices = self._swap_runtime_state(prepared)
+                revoked_writes = [
+                    writes for key in old_users - new_users if (writes := IdentityCacheWrites.revoke(key)) is not None
+                ]
             if clear_caches:
                 CATALOGUES.clear()
                 with suppress(Exception):
@@ -1603,6 +1622,7 @@ class ServerRuntime:
                 old_users - new_users,
                 cache_roots=self._cache_roots,
                 is_revoked=lambda k: k not in set(self._serve_config.get("users") or {}),
+                revoked_writes=revoked_writes,
             )
             return ConfigReloadOutcome(
                 applied=True,
