@@ -15049,6 +15049,18 @@ def test_settings_revision_changes_on_undo_and_repeat(tmp_path, monkeypatch):
     assert len(set(revisions)) == 4
 
 
+def test_series_revision_uses_canonical_id_for_private_values(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    show = {"service": "A", "title": "x"}
+    public = {"settings": {}, "series": {7: show}}
+    first = web.unit_versions(public, {"settings": {}, "series": {"007": show}})
+
+    changed = {"service": "A", "title": "y"}
+    second = web.unit_versions(public, {"settings": {}, "series": {"007": changed}})
+
+    assert first["series:7"] != second["series:7"]
+
+
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
