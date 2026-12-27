@@ -7758,7 +7758,9 @@ def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]
 
 def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> None:
     """Keep the job's filters when the worker lists tracks without predicting its selection."""
-    if preview and all("download_tracks" not in part for part in preview):
+    if not reviewed or not preview:
+        raise ReviewError("Selected parts changed. Review this download again.")
+    if all("download_tracks" not in part for part in preview):
         return
     originals = {str((part.get("title") or {}).get("part") or 0): part for part in reviewed}
     pins = {}

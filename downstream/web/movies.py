@@ -1019,10 +1019,9 @@ def movie_request(
         listed, checked = _movie_review(show, config, listing_request(), ladder, engine)
         page = {"service": service, "title": title_id}
         current = _movie_track_stamp(service, title_id, ladder, checked)
-        if (
+        if not checked or (
             any("download_tracks" in part for part in checked)
             and not set(str(stamp).split(".")).issubset(current.split("."))
-            and stamp != _movie_track_stamp(service, title_id, ladder, listed)
             and stamp != sonarr_sync.unscored_stamp(page, {"wanted": None}, ladder or ANY_VIDEO, listed, {})
         ):
             raise ValueError("Selected tracks changed. Review this download again.")
