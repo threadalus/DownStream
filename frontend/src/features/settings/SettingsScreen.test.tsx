@@ -29,6 +29,11 @@ const setInput = (el: HTMLInputElement, value: string) => {
 };
 const flush = async () => { for (let i = 0; i < 4; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
 
+function schedulerTimezoneTrail(container: HTMLElement): HTMLElement | null {
+  return Array.from(container.querySelectorAll('.cell')).find((cell) => cell.textContent.startsWith('Time Zone'))
+    ?.querySelector('.trail') ?? null;
+}
+
 function mountSettings(part: SettingsPart, fetchImpl: typeof fetch, opts?: { keyed?: boolean }) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const runtime = createAppRuntime({ fetchImpl }), container = document.createElement('div');
@@ -56,6 +61,47 @@ function mountSettings(part: SettingsPart, fetchImpl: typeof fetch, opts?: { key
 }
 
 describe('SettingsScreen queries, saves, drafts, and restore', () => {
+  it('shows the saved settings time zone while the upgrade schedule is pending or failed', async () => {
+    let resolveSchedule!: (value: Response) => void;
+    const schedulePending = new Promise<Response>((resolve) => { resolveSchedule = resolve; });
+    const savedTimezone = 'Australia/Melbourne';
+    const scheduleBody = {
+      checked: null,
+      next: '2027-01-01T00:00:00Z',
+      due: false,
+      running: false,
+      stopping: false,
+      timezone: 'UTC',
+    };
+    const baseFetch = (input: Parameters<typeof fetch>[0]) => {
+      const url = urlOf(input);
+      if (url === '/api/ui/config') return json(uiCfg({ timezone: savedTimezone, upgrade_check_days: 7 }));
+      return json({});
+    };
+    const pendingFetch = vi.fn<typeof fetch>((input) => {
+      const url = urlOf(input);
+      if (url === '/api/upgrades?schedule=1') return schedulePending;
+      return baseFetch(input);
+    });
+    const { container: pendingContainer } = mountSettings('scheduler', pendingFetch);
+    await flush();
+    expect(schedulerTimezoneTrail(pendingContainer)?.textContent).toBe(savedTimezone);
+    expect(pendingContainer.textContent).not.toMatch(/Last Full Check.*Never/);
+    await act(async () => { resolveSchedule(await json(scheduleBody)); });
+    await flush();
+    expect(schedulerTimezoneTrail(pendingContainer)?.textContent).toBe('UTC');
+
+    const failedFetch = vi.fn<typeof fetch>((input) => {
+      const url = urlOf(input);
+      if (url === '/api/upgrades?schedule=1') return json({ message: 'Upgrade schedule unavailable' }, 503);
+      return baseFetch(input);
+    });
+    const { container: failedContainer } = mountSettings('scheduler', failedFetch);
+    await flush();
+    expect(schedulerTimezoneTrail(failedContainer)?.textContent).toBe(savedTimezone);
+    expect(failedContainer.querySelector('.cell.bad')).not.toBeNull();
+  });
+
   it('loads ui/config, status, session, and availability/rechecks into TanStack Query cache', async () => {
     const fetchImpl = vi.fn<typeof fetch>((input) => {
       const url = urlOf(input);

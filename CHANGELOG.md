@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.11] - 2026-12-28
+
+### Fixed
+
+- Settings › Scheduler keeps the time zone label in sync with refreshed last and next full check times, and shows the year when those dates span different years. (#1080)
+
 ## [2.6.10] - 2026-12-27
 
 ### Fixed

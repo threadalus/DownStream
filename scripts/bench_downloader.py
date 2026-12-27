@@ -238,7 +238,7 @@ def run_batch(
         ):
             if "file_downloaded" in event:
                 completions.append(time.perf_counter() - start)
-    except BaseException as exc:  # noqa: BLE001 - bench records failure, keeps sweeping
+    except BaseException as exc:
         err = exc
     wall = time.perf_counter() - start
     if err is not None:
