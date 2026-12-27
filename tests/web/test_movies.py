@@ -340,6 +340,19 @@ def test_apple_catalogs_probe_their_own_movie_and_quality(env, catalogs):
         )
 
 
+def test_reviewed_movie_previews_the_same_apple_catalog_and_profile(env):
+    sync, movies, downloads, fake, _ = env
+    config = set_config(sync, defaults={"--profile": "films"})
+    on_services(fake, {"ATVP": [{**video(1080), "id": "film"}]})
+    fake.catalogue.search_results["ATVP", "The Matrix"][0]["catalog"] = "itunes"
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    entry = {"_track_stamp": hit.track_stamp}
+    movies.movie_request(entry, MATRIX, "ATVP", hit.title_id, config, downloads, fake.sync(), catalog=hit.catalog)
+    calls = [kw["options"] for _, kw in fake.recorded("catalogue.list_tracks")]
+    assert "download_params" in calls[-1]
+    assert [(c["profile"], c["service_params"].get("catalog")) for c in calls] == [("films", "itunes")] * 3
+
+
 def test_second_apple_catalog_timeout_preserves_first_judged_match(env):
     sync, movies, _, fake, _ = env
     on_services(fake, {"ATVP": []})
