@@ -109,7 +109,9 @@ class _ProbeHandler(BaseHTTPRequestHandler):
         self.send_response(206)
         self.send_header("Content-Range", f"bytes {start}-{end}/{len(PAYLOAD)}")
         self.send_header("Content-Length", str(len(body)))
-        if srv.mode == "encode_unless_identity" and self.headers.get("Accept-Encoding") != "identity":
+        if srv.mode == "always_encode" or (
+            srv.mode == "encode_unless_identity" and self.headers.get("Accept-Encoding") != "identity"
+        ):
             self.send_header("Content-Encoding", "gzip")
         self.end_headers()
         self.wfile.write(body)
@@ -180,6 +182,12 @@ def test_probe_asks_for_identity_encoding(server):
     # a caller that names its own encoding still wins
     assert dl.probe_ranged(url(server), session, headers={"Accept-Encoding": "gzip"}) == (0, False, None)
     assert server.requests[-1][1] == "gzip"
+
+
+def test_probe_declines_a_gzip_response_despite_requesting_identity(server):
+    server.mode = "always_encode"
+    assert dl.probe_ranged(url(server), Session()) == (0, False, None)
+    assert server.requests[-1][1] == "identity"
 
 
 def test_probe_uses_the_url_items_headers(server, tmp_path, monkeypatch):

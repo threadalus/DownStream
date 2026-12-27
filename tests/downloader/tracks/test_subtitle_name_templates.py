@@ -334,7 +334,6 @@ def test_dynamic_reserved_device_name_is_disambiguated_instead_of_crashing() -> 
 
 @pytest.mark.parametrize("bad", [".", "   ", " . ", "\u00a0", "\u2003"])
 def test_file_template_refuses_whitespace_or_dot_only_templates_at_validation(bad: str) -> None:
-    from downstream.downloader.core.tracks.subtitle_template import check_file_name_template
 
     with pytest.raises(TemplateError):
         check_file_name_template(bad)
