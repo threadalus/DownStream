@@ -144,11 +144,15 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
   });
 
   it('refetches before saving a draft related to a completed save', async () => {
-    const calls: string[] = [];
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
     const fetchImpl = vi.fn<typeof fetch>((input, init) => {
       const url = urlOf(input);
-      calls.push(`${init?.method ?? 'GET'} ${url}`);
-      if (url === '/api/ui/config' && init?.method === 'PUT') return json(uiCfg({ sync_every_hours: 8 }, 'saved').config);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      calls.push({ method, url, body });
+      if (url === '/api/ui/config' && method === 'PUT') {
+        return json({ versions: { settings: 'saved-write', service_defaults: 'sd-1' }, settings: { sync_every_hours: 8 }, service_defaults: {} });
+      }
       if (url === '/api/ui/config') return json(uiCfg({ sync_every_hours: 9 }, 'current'));
       return json({});
     });
@@ -160,7 +164,7 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     const sentDraft = { baseConfig: base, fields: { sync_every_hours: 7 }, routes: {}, fieldErrors: [] };
     const saved: SettingsConfig = {
       ...base,
-      settings: { ...sent, debug: true },
+      settings: sent,
       versions: { ...base.versions, settings: 'saved' },
     };
     const pending: PendingSettingsSave & { saved?: SettingsConfig } = {
@@ -180,9 +184,14 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     await flush();
     calls.length = 0;
 
-    await store.saveDraft({ baseConfig: base, fields: { sync_every_hours: 8 }, routes: {}, fieldErrors: [] });
+    const result = await store.saveDraft({ baseConfig: base, fields: { sync_every_hours: 8 }, routes: {}, fieldErrors: [] });
 
-    expect(calls.filter((call) => call === 'GET /api/ui/config')).toHaveLength(1);
+    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'GET /api/ui/config',
+      'PUT /api/ui/config',
+    ]);
+    expect(calls[1]?.body?.base).toEqual(base.versions);
+    expect(result?.sent.baseConfig.versions).toEqual(base.versions);
   });
 
   it('backs off availability recheck polling to 15s on error even with stale running state', async () => {
