@@ -676,7 +676,8 @@ def unit_versions(public: dict, private: Mapping[str, object] | None = None, sto
     versions = {}
     entries: list[tuple[str, object, str]] = []
     public_units = config_units(public)
-    private_units = {unit: private.get(unit) for unit in public_units}
+    private_source = config_units(dict(private)) if "series" in private else private
+    private_units = {unit: private_source.get(unit) for unit in public_units}
     revisions = store.unit_revisions(private_units)
     for unit, value in public_units.items():
         text = json.dumps(value, sort_keys=True, default=str)
@@ -1892,7 +1893,7 @@ async def save_config(request):
         ):  # read, merged, checked and written at once: nothing saved in between is written over
             original = read_config()
             previous = series_by_id(original)
-            edited = merge_page_changes(body, public_config(previous))
+            edited = merge_page_changes(body, public_config(original, coord))
             real_config(body, previous)  # the secrets the browser only saw masked
             sent = {k: (body.get("settings") or {}).get(k) for k in PROXY_AUTH}
             config = checked_config(body, previous, known)
