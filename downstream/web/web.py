@@ -652,9 +652,9 @@ def config_units(public: Mapping) -> dict:
     return units
 
 
-UNIT_SEEN: dict[str, object] = {}  # the parts as pages got them, by fingerprint: what a later save changed from
+UNIT_SEEN: collections.OrderedDict[str, object] = collections.OrderedDict()
 SECRET_SEEN: dict[str, dict[str, str]] = {}  # private values by opaque revision only, evicted with UNIT_SEEN
-UNIT_SEEN_MAX = 10000
+UNIT_SEEN_MIN_CAPACITY = 10_000
 UNIT_SEEN_LOCK = threading.Lock()
 
 
@@ -694,11 +694,13 @@ def unit_versions(public: dict, private: Mapping[str, object] | None = None, sto
         if "settings" in versions:
             SECRET_SEEN[versions["settings"]] = secrets
         for revision, parsed, digest in entries:
-            UNIT_SEEN[revision] = parsed
-            UNIT_SEEN[digest] = parsed
-        while len(UNIT_SEEN) > UNIT_SEEN_MAX:  # the oldest first (insertion order)
-            oldest = next(iter(UNIT_SEEN))
-            UNIT_SEEN.pop(oldest)
+            for key in (revision, digest):
+                UNIT_SEEN[key] = parsed
+                UNIT_SEEN.move_to_end(key)
+        # Allow two full reads, each with a revision and a digest per unit.
+        capacity = max(UNIT_SEEN_MIN_CAPACITY, 4 * len(entries))
+        while len(UNIT_SEEN) > capacity:
+            oldest, _ = UNIT_SEEN.popitem(last=False)
             SECRET_SEEN.pop(oldest, None)
     return versions
 
