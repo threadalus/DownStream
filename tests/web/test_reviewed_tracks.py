@@ -119,6 +119,7 @@ def test_reviewed_parts_cannot_be_swapped_or_omitted(monkeypatch, caplog):
 def test_renewed_hls_tracks_must_still_be_unique(monkeypatch, caplog):
     from downstream.downloader.core.wire import build_tracks, serialize_tracks
 
+    monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda *args: False)
     listed = ListedService(part(ENGLISH)).listed
     for rows in listed.values():
         rows[0]["descriptor"] = "HLS"
