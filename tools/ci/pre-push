@@ -5,9 +5,10 @@ import re
 import subprocess
 import sys
 
-# Keep in sync with tools/ci/constants.py CI_PYTHON and .github/actions/setup/action.yml.
-# Set inside the sanitized environment; never copy UV_PYTHON from the pushing shell.
-CI_PYTHON = "3.13"
+try:
+    from tools.ci.constants import CI_PYTHON
+except ModuleNotFoundError:
+    from constants import CI_PYTHON  # type: ignore[import-not-found,no-redef]
 # Noninteractive SSH omits these from PATH, so uv and pnpm disappear on Titan and Apple Silicon.
 HOMEBREW_BIN = "/opt/homebrew/bin"
 
