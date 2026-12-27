@@ -250,11 +250,23 @@ def test_preview_refuses_ambiguous_ids_in_the_listing():
         sync.pin_preview({}, [listed], [{"download_tracks": pins}])
 
 
+@pytest.mark.parametrize("subtitle", [{"forced": True}, {"sdh": True}])
+def test_preview_rejects_a_clean_copy_the_worker_cannot_make(subtitle):
+    from downstream.web import sync
+
+    listed = ListedService(part(ENGLISH)).listed
+    listed["subtitles"].append({"id": "extra", "language": "en" if subtitle.get("sdh") else "fr", **subtitle})
+    pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["extra_stripped"]}
+    with pytest.raises(sync.ReviewError, match="Selected tracks changed"):
+        sync.pin_preview({}, [listed], [{"download_tracks": pins}])
+
+
 def test_manual_audio_ids_are_not_replaced_by_profile_picks(monkeypatch, caplog):
     from tests.web.test_profile_audio_filters import COMMENTARY
 
     listed = ListedService(part(ENGLISH, COMMENTARY)).listed
-    request = queued([listed], {**REQUEST, "audio_ids": ["a1"]})
+    request = reviewed([listed], audio_ids=["a1"])
+    assert "reviewed_tracks" not in request
     assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a1"]
 
 
