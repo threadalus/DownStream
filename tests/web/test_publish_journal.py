@@ -441,6 +441,20 @@ def test_journal_read_error_stops_pruning(journal_for_pruning, monkeypatch):
     assert sync.list_run_cards() == before
 
 
+def test_prune_rechecks_active_runs_after_pending_scan(journal_for_pruning, monkeypatch):
+    sync, _journal = journal_for_pruning
+    coord = sync.COORDINATOR
+
+    def pending(_runs_dir):
+        coord.active_runs.add("99991230-old")
+        return set()
+
+    monkeypatch.setattr(sync, "_pending_publish_runs", pending)
+    sync.prune_runs(coord)
+
+    assert sync.run_card_exists("99991230-old", coordinator=coord)
+
+
 def test_count_pruning_preserves_completed_publish_details_on_recovery(adopted, monkeypatch):
     sync, job, stage, _, _ = adopted
     with monkeypatch.context() as patch, pytest.raises(Killed):
@@ -462,6 +476,73 @@ def test_count_pruning_preserves_completed_publish_details_on_recovery(adopted, 
     (download,) = sync.runs_for_batches([job.id])
     assert download["outcome"] == "downloaded"
     assert (download["service"], download["kind"]) == ("RTLP", "direct")
+
+
+def test_discard_without_downloaded_card_keeps_interrupted_activity(adopted, monkeypatch):
+    sync, job, stage, _out, _marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    before = {card["id"] for card in sync.list_run_cards()}
+    assert before
+
+    assert sync._discard_staging(stage, coord)
+
+    assert {card["id"] for card in sync.list_run_cards()} == before
+    assert not sync._publish_journal_path(stage, coord).exists()
+
+
+def test_reconcile_keeps_an_active_interrupted_card(adopted, monkeypatch):
+    sync, job, stage, _out, _marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    cards = sync.list_run_cards()
+    publisher = next(card for card in cards if card.get("job_id") == "worker-job")
+    interrupted = next(card for card in cards if card["id"] != publisher["id"])
+    publisher.update(outcome="downloaded", ended=coord.now().isoformat())
+    sync.write_run_card(publisher["id"], publisher)
+    coord.active_runs.add(interrupted["id"])
+
+    assert sync._discard_staging(stage, coord)
+
+    assert sync.read_run_card(publisher["id"])["outcome"] == "downloaded"
+    assert sync.read_run_card(interrupted["id"])["outcome"] is None
+
+
+def test_reconcile_rechecks_cards_before_delete(adopted, monkeypatch):
+    sync, job, stage, _out, _marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    cards = sync.list_run_cards()
+    publisher = next(card for card in cards if card.get("job_id") == "worker-job")
+    interrupted = next(card for card in cards if card["id"] != publisher["id"])
+    publisher.update(outcome="downloaded", ended=coord.now().isoformat())
+    sync.write_run_card(publisher["id"], publisher)
+
+    real_runs_for_batches = sync.runs_for_batches
+    calls = 0
+
+    def runs_for_batches(batch_ids, *, coordinator=None):
+        nonlocal calls
+        result = real_runs_for_batches(batch_ids, coordinator=coordinator)
+        calls += 1
+        if calls == 1:
+            coord.active_runs.add(interrupted["id"])
+        return result
+
+    monkeypatch.setattr(sync, "runs_for_batches", runs_for_batches)
+    assert sync._discard_staging(stage, coord)
+
+    assert calls >= 2
+    assert sync.read_run_card(interrupted["id"])["outcome"] is None
 
 
 @pytest.mark.parametrize("fault", ["read_journal", "stat_destination", "unreadable_journal"])
