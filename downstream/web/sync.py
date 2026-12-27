@@ -10696,9 +10696,16 @@ def _pending_publish_runs(runs_dir: Path) -> set[str]:
         if journal.suffix != ".json":
             continue
         pending.add(journal.stem)
-        entries = read_json(journal, [], strict=True, invalid_raises=True)
-        if owner := _recorded_publish_owner(journal, entries):
-            pending.add(owner["id"])
+        try:
+            entries = read_json(journal, [], strict=True, invalid_raises=True)
+            if owner := _recorded_publish_owner(journal, entries):
+                pending.add(owner["id"])
+        except (FileNotFoundError, IsADirectoryError, _InvalidPublishJournal, ValueError, RecursionError):
+            continue
+        except OSError as exc:
+            # read_json reports malformed JSON and wrong top-level types without an errno.
+            if exc.errno is not None:
+                raise
     return pending
 
 
