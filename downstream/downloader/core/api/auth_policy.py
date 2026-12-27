@@ -51,7 +51,7 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
     with ServerRuntime.admission_lock:
         app = getattr(request, "app", None)
         app_config = app.get("config") if isinstance(app, Mapping) else None
-        serve = _request_serve(request)
+        serve = _request_permission_config(request)
         if isinstance(app_config, Mapping):
             users = app_config.get("users")
         elif isinstance(app, Mapping) and app.get("server_runtime") is not None:
@@ -64,8 +64,7 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
         return _resolve_request_policy(request, secret_key, rejected=not admitted, serve=serve)
 
 
-def _request_serve(request: web.Request) -> dict[str, Any]:
-    """Use the raw permissions because the app adds a synthetic user for the API secret."""
+def _request_permission_config(request: web.Request) -> dict[str, Any]:
     app = getattr(request, "app", None)
     if isinstance(app, Mapping):
         runtime = app.get("server_runtime")
@@ -89,7 +88,7 @@ def _resolve_request_policy(
     client_id = (headers.get("X-Client-Id", "")[:64] or None) if headers is not None else None
     app = getattr(request, "app", None)
     debug_api = bool(app.get("debug_api", False)) if isinstance(app, Mapping) else False
-    effective_serve = _request_serve(request) if serve is None else serve
+    effective_serve = _request_permission_config(request) if serve is None else serve
     if rejected:
         return KeyPolicy.rejected(
             secret_key,
