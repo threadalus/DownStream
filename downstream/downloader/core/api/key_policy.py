@@ -12,6 +12,7 @@ from downstream.downloader.core import config as config_module
 from downstream.downloader.core.api import licence_cap
 from downstream.downloader.core.api.errors import APIError, APIErrorCode
 from downstream.downloader.core.api.sanitize import sanitize_log
+from downstream.downloader.core.cacher import IdentityCacheWrites
 from downstream.downloader.core.cdm.choice import drm_system, is_quality_key, quality_key
 from downstream.downloader.core.cdm.loader import device_system
 from downstream.downloader.core.config import normalize_service_locale
@@ -114,6 +115,7 @@ class KeyPolicy:
     client_id: str | None = field(default=None, repr=False, compare=False)
     debug_api: bool = field(default=False, repr=False, compare=False)
     quality: int | None = None
+    identity_writes: IdentityCacheWrites | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def internal(cls, serve: dict[str, Any] | None = None) -> KeyPolicy:
@@ -157,6 +159,7 @@ class KeyPolicy:
             entry if isinstance(entry, dict) else {},
             serve,
             caller_key=api_key,
+            identity_writes=IdentityCacheWrites.for_key(api_key),
             remote_addr=remote_addr,
             client_id=client_id,
             debug_api=debug_api,

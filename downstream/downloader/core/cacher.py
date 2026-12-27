@@ -4,13 +4,15 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 import zlib
 from collections import deque
 from datetime import date, datetime
 from os import stat_result
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+from weakref import WeakValueDictionary
 
 import jwt
 import orjson
@@ -370,6 +372,58 @@ def write_cache_file(path: Path, content: bytes) -> None:
         raise
 
 
+class IdentityCacheWrites:
+    """Share write permission across requests admitted under the same API key.
+
+    Revocation detaches the current permission. Re-adding the key gives new
+    requests a fresh one, without re-enabling old requests or retaining keys.
+    """
+
+    _live: WeakValueDictionary[bytes, IdentityCacheWrites] = WeakValueDictionary()
+    _changed = threading.Condition()
+
+    def __init__(self) -> None:
+        self._revoked = False
+        self._writing = 0
+
+    @classmethod
+    def for_key(cls, key: str) -> IdentityCacheWrites:
+        digest = hashlib.sha256(key.encode()).digest()
+        with cls._changed:
+            return cls._live.setdefault(digest, cls())
+
+    @classmethod
+    def revoke(cls, key: str) -> IdentityCacheWrites | None:
+        with cls._changed:
+            current = cls._live.pop(hashlib.sha256(key.encode()).digest(), None)
+            if current is not None:
+                current._revoked = True
+            return current
+
+    def wait_for_writes(self) -> None:
+        with self._changed:
+            self._changed.wait_for(lambda: not self._writing)
+
+    def write(self, path: Path, content: bytes) -> None:
+        with self._changed:
+            if self._revoked:
+                return
+            self._writing += 1
+        try:
+            write_cache_file(path, content)
+        finally:
+            with self._changed:
+                self._writing -= 1
+                if not self._writing:
+                    self._changed.notify_all()
+
+
+class IdentityRoute(NamedTuple):
+    prefixes: tuple[str, ...]
+    tag: str
+    writes: IdentityCacheWrites
+
+
 class Cacher:
     """Cacher for Services to get and set cached data with expiration dates."""
 
@@ -380,9 +434,9 @@ class Cacher:
         version: int | None = 1,
         data: Any | None = None,
         expiration: datetime | None = None,
-        route: tuple[tuple[str, ...], str] | None = None,
+        route: IdentityRoute | None = None,
     ) -> None:
-        """``route`` is ``(prefixes, tag)``: a cache key that starts with one of ``prefixes`` lives under ``tag``."""
+        """Route identity keys to the caller's private cache directory."""
         self.service_tag = service_tag
         self.route = route
         self.key = key
@@ -418,7 +472,7 @@ class Cacher:
         :param version: the config data version you expect to use.
         :returns: Cache object containing the cached data or empty if missing/unreadable legacy.
         """
-        tag = self.route[1] if self.route and key.startswith(self.route[0]) else self.service_tag
+        tag = self.route.tag if self.route and key.startswith(self.route.prefixes) else self.service_tag
         cache = Cacher(tag, key, version, route=self.route)
         try:
             raw = cache.path.read_bytes()
@@ -505,7 +559,10 @@ class Cacher:
         encoded = b'{"data":' + encoded_data + b"," + metadata[1:]
         checksum = _payload_checksum(encoded)
         content = b'{"crc32":' + str(checksum).encode() + b"," + encoded[1:]
-        write_cache_file(self.path, content)
+        if self.route and self.service_tag == self.route.tag:
+            self.route.writes.write(self.path, content)
+        else:
+            write_cache_file(self.path, content)
         fingerprints = _plain_files if plain else _verified_files
         fingerprints.append(hashlib.sha256(content).digest())
 

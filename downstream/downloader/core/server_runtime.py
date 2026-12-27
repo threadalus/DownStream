@@ -69,6 +69,7 @@ from downstream.downloader.core.api.key_policy import (
 from downstream.downloader.core.api.session_channel import close_channels
 from downstream.downloader.core.api.session_store import CacheRoots, get_session_store, record_cache_move
 from downstream.downloader.core.api.stats import cdm_log_middleware, key_id, ring, stats, stats_middleware
+from downstream.downloader.core.cacher import IdentityCacheWrites
 from downstream.downloader.core.cdm.choice import quality_key
 from downstream.downloader.core.downloaders import parse_speed_limit
 from downstream.downloader.core.proxies.proxy import CATALOGUES
@@ -320,6 +321,9 @@ def _evict_identity_cache_off_loop(
     removed = frozenset(removed_keys)
     if not removed:
         return
+    # Stop new writes before another reload can move the cache. Wait for
+    # disk writes already in progress only on the eviction thread.
+    revoked = [writes for key in removed if (writes := IdentityCacheWrites.revoke(key)) is not None]
     roots: list[Path] = []
     seen: set[Path] = set()
     for root in cache_roots:
@@ -330,6 +334,8 @@ def _evict_identity_cache_off_loop(
 
     def _evict() -> None:
         with _identity_evict_lock:
+            for writes in revoked:
+                writes.wait_for_writes()
             for root in roots or (None,):
                 # A generator checks each key just before its files go, as a reload can add it back meanwhile.
                 drop_identity_cache((k for k in removed if is_revoked is None or is_revoked(k)), cache_root=root)
