@@ -1199,6 +1199,26 @@ def test_settings_dialog_keeps_the_pending_save_across_sections(
     assert server.config()["settings"]["history_days"] == 45
 
 
+def test_settings_dialog_refuses_two_section_save_after_another_tab_undo(
+    downstream, tmp_path, page: Page
+):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, history_days=30, auto_days=30)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    settings_place(page, "Maintenance")
+    page.get_by_label("History Days").fill("45")
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    change_settings_elsewhere(page, server, late_warning_hours=24, auto_days=51)
+    with page.expect_response(lambda response: response.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 409
+    assert server.config()["settings"]["late_warning_hours"] == 24
+    assert server.config()["settings"]["history_days"] == 30
+
+
 @pytest.mark.parametrize("failed", [False, True])
 def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page, failed):
     server = visit(downstream, tmp_path, page, "settings/maintenance")
