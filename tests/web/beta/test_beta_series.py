@@ -5,6 +5,7 @@ with no series, Sonarr down, an answer that never comes) is an API answer replac
 the screen makes of it, the server's words shown as written.
 """
 
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,7 @@ from beta_harness import (
     tab_key,
     wait_until,
 )
+from downstream.web import episode_cache
 
 DOWN = "Sonarr didn't answer: connection refused"  # a server's words for an answer the page shows as written
 MELBOURNE = pytest.mark.browser_context_args(
@@ -1526,6 +1528,21 @@ def test_library_download_missing_queues_only_released_episodes(downstream, tmp_
     assert pending.value.post_data_json["episodeIds"] == expected
 
 
+def test_library_download_missing_waits_for_release_dates(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    server.warm_catalogue()
+    page.route(
+        "**/api/series/1/episodes",
+        lambda route: route.fulfill(json=server.sonarr.episodes(1), headers={"X-DownStream-Incomplete": "1"}),
+    )
+    downloads = held(page, "ui/download")
+    page.goto(f"{server.url}/#/series")
+    page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+    page.get_by_role("button", name="Download 2 missing episodes").click()
+    expect(page.locator("#live")).to_have_text("DownStream is loading episodes. Try again in a moment.")
+    assert not downloads
+
+
 def evening_release(tmp_path):
     today = NOW.astimezone(MEL).date() + timedelta(days=2)
     config = configured(tmp_path)
@@ -1561,6 +1578,47 @@ def test_episode_page_keeps_a_delayed_release_when_the_tv_catalogue_is_busy(down
     expect(page.locator('[data-ep="1003"] .ep-pill')).to_contain_text("21:00")
     page.goto(f"{server.url}/#/series/900001")
     expect(page.locator('[data-episode-row="1003"]')).to_contain_text("21:00")
+
+
+@MELBOURNE
+def test_open_tab_waits_for_delayed_releases_after_restart(downstream, tmp_path, page, monkeypatch):
+    config, before = evening_release(tmp_path)
+    show = config["series"][900001]
+    show["release_day"] = 1
+    show["broadcast"]["start"] = (before.date() - timedelta(days=1)).isoformat()
+    server = signed_in(downstream, tmp_path, page, config)
+    server.warm_catalogue()
+    page.clock.set_fixed_time(before)
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator('.lib-tile[data-item-key="900001"]')).to_be_visible()
+
+    server = downstream(config, replaces=server)
+    shelf = server.web.app[server.web.catalogue.SHELVES]["tv"]
+    read = shelf.read
+    resume = asyncio.Event()
+
+    async def delayed_read(**kwargs):
+        if not kwargs.get("cached_only"):
+            await resume.wait()
+        return await read(**kwargs)
+
+    monkeypatch.setattr(shelf, "read", delayed_read)
+    cache = server.web.app[episode_cache.CACHE]
+    cache.db.delete_cache_entry("catalogue.v1", "tv")
+    cache.db.delete_cache_entry(episode_cache.INDEX, cache.key(server.web.COORDINATOR.sonarr_target(), 1))
+    client = server.web.sonarr_sync._sonarr_client(server.web.COORDINATOR)
+    monkeypatch.setattr(client, "cached_series", lambda target: [])
+    with page.expect_response("**/api/series/1/episodes") as first:
+        page.goto(f"{server.url}/#/series/900001/episodes")
+    assert "release" not in first.value.json()[2]
+    row = page.locator('[data-ep="1003"]')
+    drawn(page)
+    expect(on_screen(page, "Loading episodes")).to_be_attached()
+    expect(row.get_by_role("checkbox")).to_have_count(0)
+    server.loop.call_soon_threadsafe(resume.set)
+    expect(row.locator(".ep-pill")).to_contain_text("21:00")
+    expect(row.get_by_role("checkbox")).to_have_count(0)
+    expect(page.get_by_role("button", name="Select Missing, Season 1")).to_have_count(0)
 
 
 def _release_episode_cache_refresh(server) -> None:

@@ -126,6 +126,39 @@ describe('QualityScreen and ProfileEditor', () => {
     expect([changedSet(putBodies[1]), container.querySelector('[data-refused]')?.textContent.includes('Ladder changed in another tab'), container.querySelector('[data-reload]') !== null]).toEqual([new Set(['settings', 'service_defaults', 'series:900001', 'quality_ladders']), true, true]);
   });
 
+  it.each([
+    { incomplete: true, reads: 2, episode: '1001' },
+    { incomplete: false, reads: 1, episode: undefined },
+  ])('retries an empty Test episode list only while the catalogue is incomplete ($incomplete)', async ({ incomplete, reads, episode }) => {
+    const config = makeConfig();
+    let episodeReads = 0;
+    const { container } = mount(<ProfilesScreen ladder="1" />, (input) => {
+      const url = urlOf(input);
+      if (url === '/api/ui/config') return json(uiCfg(config));
+      if (url === '/api/profiles/preview') return json(TEMPLATES);
+      if (url !== '/api/series/10/episodes') return json({});
+      episodeReads += 1;
+      if (!incomplete) return json([]);
+      if (episodeReads === 1) return Promise.resolve(Response.json([], { headers: { 'X-DownStream-Incomplete': '1' } }));
+      return json([{ id: 1001, seasonNumber: 1, episodeNumber: 1 }]);
+    }, { config, series: STATE_SERIES });
+    await flush();
+    const testProfile = must(container.querySelector<HTMLButtonElement>('[data-act="test"]'));
+    const testEpisode = () => container.querySelector<HTMLSelectElement>('select[name="episode"]');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    await step(() => { setSel(must(container.querySelector<HTMLSelectElement>('select[name="title"]')), 's900001'); });
+    expect(episodeReads).toBe(1);
+    expect(testEpisode()).toBeNull();
+    expect(testProfile.disabled).toBe(true);
+
+    await step(() => { vi.advanceTimersByTime(1_000); });
+    expect(testEpisode()?.value).toBe(episode);
+    expect(testProfile.disabled).toBe(episode === undefined);
+    await step(() => { vi.advanceTimersByTime(30_000); });
+    expect(episodeReads).toBe(reads);
+  });
+
   it('ProfileEditor shares queryKeys.movies, loads episodes via useQuery, previews via useMutation with stale guard, and saves rename_ladder + 409 Reload', async () => {
     const putBodies: Array<Record<string, unknown>> = [], previewBodies: Array<Record<string, unknown>> = [], seenUrls: string[] = [];
     let releasePreview: (() => void) | null = null, putConflict = false;

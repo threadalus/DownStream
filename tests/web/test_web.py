@@ -10905,7 +10905,9 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
         {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
         for n in (1, 2)
     ]
-    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]}))
+    shelf = SimpleNamespace(
+        source=lambda: "one", read_cached=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]})
+    )
     cache = SimpleNamespace(read=AsyncMock(return_value=episodes))
     request = SimpleNamespace(
         match_info={"series_id": "3"},
@@ -10960,6 +10962,52 @@ async def test_episode_page_uses_only_the_requested_series_release(tmp_path, mon
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("index", ["absent", "legacy", "unversioned", "no episodes"])
+async def test_direct_episode_read_distinguishes_a_pending_release_from_no_schedule(tmp_path, monkeypatch, index):
+    from downstream.web.sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": 1}}
+    web.write_config(config)
+    fake = FakeSonarr()
+    web.sonarr_sync.set_sonarr(fake)
+    db = web.COORDINATOR.state_db()
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(db, Mock(side_effect=AssertionError("Contacted Sonarr while browsing")))
+    key = cache.key(target, 3)
+    episode = {"id": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-07-13T09:30:00Z"}
+    series = {"id": 3, "tvdbId": 2}
+    revision = web.episode_cache.version(series)
+    if index == "absent":
+        db.set_cache_entry(web.episode_cache.ROWS, key, [episode])
+    elif index != "no episodes":
+        cache.save(key, [episode], revision.partition(":")[2] if index == "legacy" else None)
+    shelf = web.catalogue.Shelf(db, "tv", lambda: "one", Mock(), Mock())
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    pending = await web.episodes(request)
+    assert pending.headers.get("X-DownStream-Incomplete") == "1"
+    if index == "no episodes":
+        assert key in cache.refresh_requested
+        cache.save(key, [episode], revision)
+    db.set_cache_entry("catalogue.v1", "tv", {"source": "one", "data": {"series": [series], "art": {}}})
+    async with shelf.lock:
+        ready = await web.episodes(request)
+        assert "X-DownStream-Incomplete" not in ready.headers
+        assert json.loads(ready.text)[0]["release"] == "2026-07-14T20:00:00+10:00"
+
+    shelf.current = {"source": "one", "data": {"series": [{"id": 3, "tvdbId": 4}]}}
+    untimed = await web.episodes(request)
+    assert "X-DownStream-Incomplete" not in untimed.headers
+    assert json.loads(untimed.text) == [episode]
+    assert fake.calls == []
+
+
 @pytest.mark.parametrize("mapping", ["shelf", "sonarr", "unknown"])
 async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeypatch, mapping):
     from downstream.web.sonarr import FakeSonarr
@@ -10980,7 +11028,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
     revision = web.episode_cache.version({"id": 3, "tvdbId": 2}) if mapping != "unknown" else None
     cache.save(cache.key(target, 3), [episode], revision)
     snapshot = {"series": [other]} if mapping == "shelf" else None
-    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value=snapshot))
+    shelf = SimpleNamespace(source=lambda: "one", read_cached=AsyncMock(return_value=snapshot))
     request = SimpleNamespace(
         match_info={"series_id": "3"},
         query={"tvdb": "2"},
