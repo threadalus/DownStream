@@ -12,7 +12,7 @@ import sys
 import threading
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,11 +24,11 @@ from aiohttp import web
 from downstream.downloader.commands import serve as serve_cmd
 from downstream.downloader.core import config as config_module
 from downstream.downloader.core import server_runtime
-from downstream.downloader.core.api import service_launch, session_store
+from downstream.downloader.core.api import catalogue_handlers, service_launch, session_store
 from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.events import bus
-from downstream.downloader.core.api.auth_policy import dashboard_authentication
+from downstream.downloader.core.api.auth_policy import api_key_authentication, dashboard_authentication
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.api.request_cache import RequestCache, key_namespace
 from downstream.downloader.core.api.routes import setup_routes
@@ -931,6 +931,110 @@ async def test_a_request_cannot_restore_a_revoked_identity_after_eviction(
     device.set("stale")
     assert service.cache.get("device").data == "fresh"
     await fresh.cleanup()
+
+
+@pytest.mark.parametrize("method", ["reload", "sync"])
+@pytest.mark.parametrize("replacement", ["new", None])
+async def test_a_late_login_cannot_restore_a_removed_api_secret(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    method: str,
+    replacement: str | None,
+) -> None:
+    app, path = running
+    a, b = tmp_path / "cache_v1", tmp_path / "cache_v2"
+    monkeypatch.setattr(config.directories, "cache", a)
+    monkeypatch.setattr(stats, "mode", "remote_only")
+    runtime = server_runtime.ServerRuntime.for_existing_app(
+        app, no_key=False, serve_widevine=True, serve_playready=True, require_api_secret=False
+    )
+    admitted = KeyPolicy.of("api", runtime.raw_serve)
+    existing = _identity_file(a, "api")
+
+    if method == "reload":
+        _write(path, cache=b, api_secret=replacement, users=config.serve["users"])
+        assert run_evicting(lambda: runtime.reload_from_path(path).applied) == []
+        assert config.directories.cache == b
+    else:
+        config.serve["api_secret"] = replacement
+        assert run_evicting(lambda: runtime.sync_live_serve_config().applied) == []
+    assert not existing.exists()
+
+    async def login(policy: KeyPolicy) -> None:
+        cache = RequestCache()
+        service = SimpleNamespace(IDENTITY_CACHE=("device",))
+        cache.attach(service, {}, "EXAMPLE", True, policy)
+        service.cache.get("device").set("login")
+        await cache.cleanup()
+
+    await login(admitted)
+    assert all(not (root / "_identity" / key_namespace("api")).exists() for root in (a, b))
+    assert set(app["config"]["users"]) == ({"old", replacement} if replacement else {"old"})
+    for key in app["config"]["users"]:
+        await login(KeyPolicy.of(key, runtime.raw_serve))
+        assert (config.directories.cache / "_identity" / key_namespace(key) / "EXAMPLE" / "device.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "middleware",
+    [
+        api_key_authentication,
+        server_runtime.make_api_auth_middleware(),
+        server_runtime.make_integrated_auth_middleware(),
+    ],
+)
+async def test_search_keeps_the_admitted_policy_while_reading_the_body(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    example_service: None,
+    aiohttp_client,
+    middleware,
+) -> None:
+    app, path = running
+    a, b = tmp_path / "cache_v1", tmp_path / "cache_v2"
+    monkeypatch.setattr(config.directories, "cache", a)
+    monkeypatch.setattr(stats, "mode", "remote_only")
+    _write(path, cache=a, users=config.serve["users"], services=["EXAMPLE"])
+    assert _reload(app)
+    existing = _identity_file(a, "old")
+    reading = asyncio.Event()
+    seen = []
+
+    async def search(request: web.Request) -> web.StreamResponse:
+        reading.set()
+        return await catalogue_handlers.search(request)
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b'{"service":"EXAMPLE",'
+        await asyncio.wait_for(reading.wait(), 5)
+        _write(path, cache=b, users={})
+        await asyncio.to_thread(run_evicting, lambda: _reload(app))
+        assert not existing.exists()
+        yield b'"query":"test"}'
+
+    def run_search(data, service, query, policy, request_cache):
+        seen.append((policy.owner_key, policy.configured, policy.admin, policy.services))
+        instance = SimpleNamespace(IDENTITY_CACHE=("device",))
+        request_cache.attach(instance, data, service, True, policy)
+        instance.cache.get("device").set("late")
+        return []
+
+    monkeypatch.setattr(service_launch, "run_service_search", run_search)
+    app.middlewares.append(middleware)
+    app["engine"] = EmbeddedEngine()
+    app.router.add_post("/api/search", search)
+    client = await aiohttp_client(app)
+    headers = {"X-Secret-Key": "old", "Content-Type": "application/json"}
+    response = await client.post("/api/search", headers=headers, data=body())
+    assert response.status == 200
+    assert config.directories.cache == b
+    assert (await client.post("/api/search", headers=headers, json={})).status == 401
+    assert seen == [("old", True, False, ["EXAMPLE"])]
+    assert all(not (root / "_identity" / key_namespace("old")).exists() for root in (a, b))
 
 
 def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(
