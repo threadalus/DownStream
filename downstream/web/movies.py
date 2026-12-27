@@ -1027,13 +1027,15 @@ def movie_request(
                 if video_range := chosen.get("range"):
                     params["range"] = [video_range]
     if stamp := entry.get("_track_stamp"):
-        ask = {**params, "service": service, "title_id": title_id, "wanted": None}
-        preview = sonarr_sync.list_tracks(show, config, ask, ladder or ANY_VIDEO, engine, for_choice=True)
+        if not ladder:
+            ask = {**params, "service": service, "title_id": title_id, "wanted": None}
+            listed = sonarr_sync.list_tracks(show, config, ask, ANY_VIDEO, engine, for_choice=True)
         if stamp != sonarr_sync.unscored_stamp(
-            {"service": service, "title": title_id}, {"wanted": None}, ladder or ANY_VIDEO, preview, {}
+            {"service": service, "title": title_id}, {"wanted": None}, ladder or ANY_VIDEO, listed, {}
         ):
             raise ValueError("Selected tracks changed. Review this download again.")
-        sonarr_sync.pin_preview(params, preview, preview)
+        if not ladder:
+            sonarr_sync.pin_preview(params, listed, listed)
     metadata = {key: params.pop(key) for key in ("profile_original_audio", "reviewed_tracks") if key in params}
     flags, listed_flags = (
         {options.flag_of(k): v for k, v in step.items() if k not in NOT_FLAGS} for step in (params, listed_step)

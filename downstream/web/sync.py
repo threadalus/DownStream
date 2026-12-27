@@ -8384,6 +8384,7 @@ def apply_ladder_tracks(
             pin_preview(request, episodes, preview(request) if preview else [])
         return choice.tier or 0
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
+    blind = None
     if request.get("video_ids"):
         number = found[0] if found else 0
     else:
@@ -8462,6 +8463,8 @@ def apply_ladder_tracks(
         request.clear()
         request.update(fixed)
         trace(f"no {', '.join(sorted(missing))} subtitles on {show['service']}: downloading {subs_what(fixed)}")
+    if preview and show.get("_track_stamp") and not blind:
+        pin_preview(request, episodes, preview(request))
     return number
 
 
@@ -11166,9 +11169,10 @@ def _submit_direct(
         if undelivered:
             payload["force"] = True  # an undelivered attempt's completion receipt would skip this download
         run.card["command"] = options.command_line(payload)
-        for key in ("profile_original_audio", "reviewed_tracks"):
-            if key in effective:
-                payload[key] = effective[key]
+        if "profile_original_audio" in effective:
+            payload["profile_original_audio"] = effective["profile_original_audio"]
+        if dl is effective["options"] and "reviewed_tracks" in effective:
+            payload["reviewed_tracks"] = effective["reviewed_tracks"]
         run.save()
         try:
             marker.touch()
@@ -12254,8 +12258,9 @@ def _run_episodes_in_context(
                             cached=None if profile or (reviewed and not scored) else cached_parts,
                             for_choice=bool(reviewed and not scored and not use.get("_bypass_track_defaults")),
                         )  # one sign-in for both checks
+                        ladder_show = use
                         if scored:
-                            use = {**use, "_profile_stamp": reviewed}
+                            ladder_show = {**use, "_profile_stamp": reviewed}
                         elif reviewed:
                             try:
                                 fresh = listing()
@@ -12277,14 +12282,9 @@ def _run_episodes_in_context(
                                         }
                                 elif not use.get("_bypass_track_defaults"):
                                     if ladder:
-                                        params = dict(request)
-                                        apply_ladder_tracks(use, params, ladder, fresh)
-                                        preview = list_tracks(
-                                            use, config, params, ladder, active_engine, for_choice=True
-                                        )
+                                        ladder_show = {**use, "_track_stamp": reviewed}
                                     else:
-                                        preview = fresh
-                                    pin_preview(request, fresh, preview)
+                                        pin_preview(request, fresh, fresh)
                             except REVIEW_ERRORS as err:
                                 raise _review_failure(err) from None
                         if any(wanted_langs.values()):
@@ -12296,7 +12296,7 @@ def _run_episodes_in_context(
                                 raise Missing(kind, wanted_langs[kind], tracks[kind])
                         listed_fallback = {}
                         if (
-                            apply_ladder(use, config, request, active_engine, listed_fallback, listing=listing)
+                            apply_ladder(ladder_show, config, request, active_engine, listed_fallback, listing=listing)
                             and allow_note_answer
                             and (use is show or multi)
                             and ep.get("id")

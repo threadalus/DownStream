@@ -429,7 +429,10 @@ def test_reviewed_ladder_submission(tmp_path, monkeypatch, action, blind):
     _stub_sync_runtime(sync, tmp_path, monkeypatch)
     show = {"service": "NF", "title": "show", "file_name": "FBI", "ladder": "HD"}
     steps = [{"codec": c, "range": "SDR", "min": 1080, "max": 1080} for c in ("AV1", "AVC")]
-    cfg = {"series": {349464: show}, "quality_ladders": [{"name": "HD", "steps": steps, "blind": blind}]}
+    cfg = {
+        "series": {349464: show},
+        "quality_ladders": [{"name": "HD", "steps": steps if blind else steps[1:], "blind": True}],
+    }
     ep = _episode(1, 1, 1)
     listed = preview_part(manifest(SDR), "NF", "show", {})
     monkeypatch.setattr(sync, "list_tracks", lambda *a, **kw: [listed])
@@ -469,7 +472,8 @@ def test_reviewed_ladder_submission(tmp_path, monkeypatch, action, blind):
                 assert paused.wait(3)
                 assert not remote.recorded("jobs.start")
         finally:
-            coord.pause_job("batch", False)
+            if action == "resume":
+                coord.pause_job("batch", False)
         result.result(timeout=5)
     payloads = [kw["options"] for _, kw in remote.recorded("jobs.start")]
     if action == "stop":

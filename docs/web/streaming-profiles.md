@@ -50,8 +50,11 @@ You can download them, but they cannot qualify for a streaming profile upgrade.
 With Off, the review shows the video the worker selected with your download settings. A video download
 requires a match for every part of the episode. You can still request audio only. If an older remote worker
 omits the video settings or selected video IDs, update the worker or choose another source.
-DownStream checks the tracks again before queuing. With Off, the download keeps the reviewed videos even if
-the service changes their order. If a video changes or disappears, review the download again.
+DownStream checks the tracks again before queuing. Downloads and retries keep the reviewed video, audio and
+subtitles for each part, even if the service changes their order. If a track disappears or has more than one
+match, review the download again. Older workers need an update to verify these choices.
+If your ladder allows an unlisted codec, that step has no track IDs to keep. DownStream can still try it
+and fall back to the best listed step.
 Automatic can try other reviewed streams if a download fails. Choosing a specific listing limits the download
 to that listing. If Radarr replaces a movie after your search, search again to review the new file.
 
