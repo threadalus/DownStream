@@ -94,6 +94,12 @@ describe('the snapshot for a Settings write', () => {
     expect(chooseSaveBase(draft, { ...previous, saved: changedLimit })).toBeNull();
   });
 
+  it('does not treat a later read as part of the previous save', () => {
+    const current = snapshot(50);
+    current.versions.settings = 'current';
+    expect(chooseSaveBase(edit(original, history), own, current)).toBe(original);
+  });
+
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
     ['hub after the first answer', trial, own, first],
     ['hub waiting for the answer', trial, own, first],
