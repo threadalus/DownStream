@@ -4196,3 +4196,27 @@ def test_a_switched_tag_without_a_reflog_runs_with_a_warning(tagged_repo, caplog
     assert service_repo.resolve_service_repo(f"{url}@v2") == dest
     [warning] = warnings_in(caplog)
     assert "could not check" in warning
+
+
+def test_a_daily_update_stopped_before_it_moved_the_tag_keeps_updating(upstream, tagged_repo):
+    url, dest = tagged_repo  # cloned at v2
+    spec = f"{url}@stable"
+    upstream.commit("X = 3\n")
+    upstream.git("tag", "stable")
+    assert service_repo.refresh_repo(spec)[0] == dest
+    first = service_repo.head(dest)
+    upstream.commit("X = 4\n")
+    upstream.git("tag", "-f", "stable")
+    assert stale_discovery(dest, spec) == dest
+    git_out(dest, "update-ref", "refs/tags/stable", first)
+    git_out(dest, "reflog", "delete", "HEAD@{1}")  # the refresh to stable, so only the daily update names it
+    newer = upstream.commit("X = 5\n")
+    upstream.git("tag", "-f", "stable")
+    assert stale_discovery(dest, spec) == dest and service_repo.head(dest) == newer
+
+
+def test_a_branch_made_by_hand_from_a_tag_is_refused(tagged_repo):
+    url, dest = tagged_repo
+    assert service_repo.refresh_repo(f"{url}@v1")[0] == dest
+    git_out(dest, "checkout", "-q", "-b", "mine")
+    assert service_repo.resolve_service_repo(f"{url}@v1") is None
