@@ -59,6 +59,7 @@ def _revision_value(value: Any) -> Any:
 def _revision_text(value: Any) -> str:
     return json.dumps(_revision_value(value), sort_keys=True, separators=(",", ":"))
 
+
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 # Everything a user sets from the web UI's Settings (the ``settings:`` section of config.yaml).
@@ -400,10 +401,7 @@ class ConfigStore:
 
     def unit_revisions(self, units: Mapping[str, Any]) -> dict[str, str]:
         """Return opaque revisions that advance whenever a unit's saved value changes."""
-        values = {
-            str(unit): _revision_text(value)
-            for unit, value in units.items()
-        }
+        values = {str(unit): _revision_text(value) for unit, value in units.items()}
         with self._revision_lock:
             for unit, value in values.items():
                 if self._revision_values.get(unit) == value:
