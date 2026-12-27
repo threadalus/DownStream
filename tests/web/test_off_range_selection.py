@@ -535,9 +535,10 @@ def test_queued_review_accepts_only_the_same_hls_rendition_after_renewal(monkeyp
     assert downloaded_result(monkeypatch, caplog, manifest(first, renewed), request) == 1
 
 
+@pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("multi", [False, True])
 @pytest.mark.parametrize("mode", ["profile", "ladder", "off"])
-def test_review_queued_before_upgrade(tmp_path, monkeypatch, mode, multi):
+def test_review_queued_before_upgrade(tmp_path, monkeypatch, mode, multi, changed):
     from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
     from tests.web.test_profile_audio_filters import ENGLISH, ListedService, config_for, part
 
@@ -567,8 +568,14 @@ def test_review_queued_before_upgrade(tmp_path, monkeypatch, mode, multi):
         "ladder": "c9a0e79626df877b210cce3cdf1134d1c408ef2951f8a41a719a4206ae6c5aa4",
         "off": "fdc0fbd9fdcac493b6f993acc3605c1c73ed0ef28885cc17bf362cfe5d9249c1",
     }[mode]
+    if changed:
+        listed["video"][0]["bitrate"] += 100
     extra = {"profile_stamps": {"1": [stamp] if multi else stamp}}
     sync.run_episodes(config, {}, [ep], manual=True, replace=False, kind="manual", extra=extra)
+    if changed:
+        assert not starts
+        assert "Review this download again" in str(sync.list_run_cards())
+        return
     assert [request["wanted"] for request in starts] == [["S01E01"]], sync.list_run_cards()
     assert "reviewed_tracks" not in starts[0]
     if mode == "off":

@@ -7769,7 +7769,14 @@ def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> Non
 
 
 def _unscored_review(
-    page: dict, request: dict, ladder: dict | None, parts: list[dict], track: dict | None = None, *, remote_worker: bool
+    page: dict,
+    request: dict,
+    ladder: dict | None,
+    parts: list[dict],
+    track: dict | None = None,
+    *,
+    remote_worker: bool,
+    legacy: bool = False,
 ) -> tuple[dict, dict | None, dict[str, dict]]:
     picked = {}
     if ladder is None and not page.get("_bypass_track_defaults"):
@@ -7795,14 +7802,16 @@ def _unscored_review(
             "service": page["service"],
             "scored": False,
             "video": profiles.compact(track) if track else None,
-            "stamp": unscored_stamp(page, request, ladder, parts, picked),
+            "stamp": unscored_stamp(page, request, ladder, parts, picked, legacy=legacy),
         },
         track,
         picked,
     )
 
 
-def unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[dict], chosen: dict[str, dict]) -> str:
+def unscored_stamp(
+    page: dict, request: dict, ladder: dict | None, parts: list[dict], chosen: dict[str, dict], *, legacy: bool = False
+) -> str:
     def track_evidence(track: dict) -> dict:
         details = profiles.compact(track)
         details.update(
@@ -7821,27 +7830,27 @@ def unscored_stamp(page: dict, request: dict, ladder: dict | None, parts: list[d
         for k in _MANUAL_TRACK_YAML_KEYS | {"generate_dv", "range_priority", "range_fallback", "vcodec_priority"}
         if k in request
     }
-    tracks = [
-        {
-            "part": (part.get("title") or {}).get("part"),
-            "picks": {k: sorted(v) for k, v in (part.get("download_tracks") or {}).items()}
-            if request["wanted"]
-            else {},
-            **{
-                kind: sorted(
-                    (track_evidence(t) for t in part.get(kind) or []), key=lambda t: json.dumps(t, sort_keys=True)
-                )
-                for kind in ("video", "audio", "subtitles")
-            },
+    tracks = []
+    for part in parts:
+        rows: dict = {
+            kind: [track_evidence(t) for t in part.get(kind) or []] for kind in ("video", "audio", "subtitles")
         }
-        for part in parts
-    ]
+        if not legacy:
+            for group in rows.values():
+                group.sort(key=lambda t: json.dumps(t, sort_keys=True))
+            rows["part"] = (part.get("title") or {}).get("part")
+            rows["picks"] = (
+                {k: sorted(v) for k, v in (part.get("download_tracks") or {}).items()} if request["wanted"] else {}
+            )
+        tracks.append(rows)
+    if not legacy:
+        tracks.sort(key=lambda p: p["part"] or 0)
     evidence = [
         sources.listing_key(page),
         request["wanted"],
         ladder,
         filters,
-        sorted(tracks, key=lambda p: p["part"] or 0),
+        tracks,
         {number: [track_evidence(t) for t in part["video"]] for number, part in chosen.items()},
     ]
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
@@ -7861,6 +7870,7 @@ def _probe_and_rank_episode_sources(
     manual: bool = False,
     confirmed: bool = False,
     include_review: bool = True,
+    queued_stamps: Sequence[str] = (),
     coordinator: JobCoordinator | None = None,
 ) -> tuple[list[dict], list[tuple[dict, str, Exception]], list[str], bool]:
     """Probe each attached source for ``ep``.
@@ -8123,6 +8133,14 @@ def _probe_and_rank_episode_sources(
                     transient_probe_error = True
                 probe_errors.append((page, ep_code, _review_failure(err)))
                 continue
+        # A queued review can predate per-part IDs. Compare it with the evidence saved by that version.
+        if queued_stamps and review and review["stamp"] not in queued_stamps:
+            if decision:
+                review = choice.public(page["title"], legacy=True)
+            else:
+                review, _, _ = _unscored_review(
+                    page, req, src_ladder, parts, track, remote_worker=bool(backend_name), legacy=True
+                )
         if page.get("_selection") and (not track and not off_review or series_ladder and not step):
             probe_errors.append((page, ep_code, ValueError("No acceptable video")))
             continue
@@ -8224,15 +8242,13 @@ def apply_ladder_tracks(
         v_hints = {k: request[k] for k in ("quality", "vcodec", "range") if request.get(k)} if explicit_v else {}
         all_explicit = (explicit_v or explicit_no_v) and (explicit_a or explicit_no_a) and (explicit_s or explicit_no_s)
         choice = profiles.select(ladder, show["service"], episodes, request, show)
-        if (
-            not all_explicit
-            and show.get("_profile_stamp")
-            and (
-                not choice.track_ids
-                or choice.public(request.get("title_id") or show.get("title"))["stamp"] != show["_profile_stamp"]
-            )
-        ):
-            raise ValueError("Selected tracks changed. Review this download again.")
+        stamp = show.get("_profile_stamp")
+        if stamp and not all_explicit:
+            listing = request.get("title_id") or show.get("title")
+            if request.get("wanted") and stamp == choice.public(listing, legacy=True)["stamp"]:
+                stamp = None
+            elif not choice.track_ids or stamp != choice.public(listing)["stamp"]:
+                raise ValueError("Selected tracks changed. Review this download again.")
         if (choice.reasons or not choice.tier) and not all_explicit:
             raise ValueError(", ".join(choice.reasons))
         if not all_explicit and "_upgrade_file" in show:
@@ -8241,7 +8257,7 @@ def apply_ladder_tracks(
                 raise ValueError("This movie no longer qualifies for an upgrade. Search again.")
         if not all_explicit:
             only = {key: bool(request.get(key)) for key in ("audio_only", "video_only", "subs_only", "chapters_only")}
-            if show.get("_profile_stamp") and not has_explicit_ids and choice.track_ids:
+            if stamp and not has_explicit_ids and choice.track_ids:
                 request["reviewed_tracks"] = choice.track_ids
             for key in (
                 _MANUAL_TRACK_YAML_KEYS
@@ -12227,8 +12243,17 @@ def _run_episodes_in_context(
                                     use, request, ladder, fresh, remote_worker=bool(backend_name)
                                 )
                                 if current_review["stamp"] != reviewed:
-                                    raise ReviewError("Selected tracks changed. Review this download again.")
-                                if not use.get("_bypass_track_defaults"):
+                                    previous, _, picked = _unscored_review(
+                                        use, request, ladder, fresh, remote_worker=bool(backend_name), legacy=True
+                                    )
+                                    if previous["stamp"] != reviewed:
+                                        raise ReviewError("Selected tracks changed. Review this download again.")
+                                    if picked:
+                                        request["reviewed_video_ids"] = {
+                                            number: [reviewed_track_id(video) for video in part["video"]]
+                                            for number, part in picked.items()
+                                        }
+                                elif not use.get("_bypass_track_defaults"):
                                     if ladder:
                                         params = dict(request)
                                         apply_ladder_tracks(use, params, ladder, fresh)
@@ -12459,6 +12484,7 @@ def _run_episodes_in_context(
                 error_code = ""
                 probe_unresolved_programme = False
                 if multi:
+                    stamp = ((extra or {}).get("profile_stamps") or {}).get(str(base_ep["id"]))
                     probe_errors: list[tuple[dict, str, Exception]] = []
                     multi_cancelled = False
                     multi_failed_early = False
@@ -12477,6 +12503,7 @@ def _run_episodes_in_context(
                                 run=run,
                                 manual=manual,
                                 include_review=bool((extra or {}).get("profile_stamps")),
+                                queued_stamps=[stamp] if isinstance(stamp, str) else stamp or (),
                                 confirmed=manual and kind in ("manual", "retry"),
                                 coordinator=coord,
                             )
@@ -12499,7 +12526,7 @@ def _run_episodes_in_context(
                             probe_errors.append((show, service_sxxeyy, e))
                             ranked_candidates = []
 
-                    if stamp := ((extra or {}).get("profile_stamps") or {}).get(str(base_ep["id"])):
+                    if stamp:
                         if isinstance(stamp, (list, tuple)):
                             if (
                                 ranked_candidates

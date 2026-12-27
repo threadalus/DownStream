@@ -94,11 +94,11 @@ class Decision:
     score_first: bool = False
     track_ids: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
-    def public(self, listing: object = "") -> dict:
+    def public(self, listing: object = "", *, legacy: bool = False) -> dict:
         result = deepcopy(vars(self))
         ids = result.pop("track_ids")
         evidence = [str(listing), result]
-        if listing and ids:
+        if listing and not legacy:
             evidence.append(ids)
         result["stamp"] = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
         return result
