@@ -388,6 +388,7 @@ def test_prune_preserves_pending_publish_across_restart(env, adopted, monkeypatc
         later = coord.now() + timedelta(days=sync.RUNS_MAX_DAYS + 1)
         monkeypatch.setattr(sync, "datetime", SimpleNamespace(now=lambda tz: later))
     sync.prune_runs(coord)
+    assert sync.run_card_exists(stage.name, coordinator=coord)
     assert sync.run_card_exists(owner, coordinator=coord) and log.is_file()
     assert not sync.run_card_exists("20000101-old", coordinator=coord)
 
@@ -398,6 +399,69 @@ def test_prune_preserves_pending_publish_across_restart(env, adopted, monkeypatc
     sync.prune_runs(coord)
     assert sync.list_run_cards(coordinator=coord) == [{"id": "99991231-new"}]
     assert not log.exists()
+
+
+@pytest.fixture
+def journal_for_pruning(env, monkeypatch):
+    sync, run, stage, _ = env
+    run.coordinator.active_runs.discard(run.id)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sync, "RUNS_KEEP", 1)
+    for run_id in ("99991231-new", "99991230-old"):
+        sync.write_run_card(run_id, {"id": run_id})
+    return sync, journal
+
+
+@pytest.mark.parametrize("content", ["[", "{}", '{"owner":{"id":"../escape"}}', '[{"owner":{"id":"../escape"}}]'])
+def test_corrupt_journal_protects_only_its_staging_run(journal_for_pruning, content):
+    sync, journal = journal_for_pruning
+    journal.write_text(content)
+
+    sync.prune_runs()
+
+    assert {card["id"] for card in sync.list_run_cards()} == {"99991231-new", journal.stem}
+    assert journal.read_text() == content
+
+
+def test_journal_read_error_stops_pruning(journal_for_pruning, monkeypatch):
+    sync, journal = journal_for_pruning
+    journal.write_text("[]")
+    before = sync.list_run_cards()
+    read = Path.read_text
+
+    def storage_error(path, *args, **kwargs):
+        if path == journal:
+            raise OSError(errno.EIO, "Input/output error")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", storage_error)
+    sync.prune_runs()
+
+    assert sync.list_run_cards() == before
+
+
+def test_count_pruning_preserves_completed_publish_details_on_recovery(adopted, monkeypatch):
+    sync, job, stage, _, _ = adopted
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    sync.COORDINATOR.active_runs.clear()
+    sync.COORDINATOR.active_run_cards.clear()
+    store = sync.job_store()
+    store.complete_child(job.id, job.children[0].id)
+    monkeypatch.setattr(sync, "RUNS_KEEP", 1)
+    sync.write_run_card("99991231-new", {"id": "99991231-new"})
+    sync.write_run_card("99991230-old", {"id": "99991230-old"})
+
+    sync.prune_runs()
+    assert not sync.run_card_exists("99991230-old")
+    assert sync.run_card_exists(stage.name)
+    sync.settle_publish_journals(store.load())
+
+    (download,) = sync.runs_for_batches([job.id])
+    assert download["outcome"] == "downloaded"
+    assert (download["service"], download["kind"]) == ("RTLP", "direct")
 
 
 @pytest.mark.parametrize("fault", ["read_journal", "stat_destination", "unreadable_journal"])
