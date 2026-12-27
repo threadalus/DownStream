@@ -212,3 +212,33 @@ def test_manual_audio_ids_are_not_replaced_by_profile_picks(monkeypatch, caplog)
     listed = ListedService(part(ENGLISH, COMMENTARY)).listed
     request = queued([listed], {**REQUEST, "audio_ids": ["a1"]})
     assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a1"]
+
+
+@pytest.mark.parametrize("source", ["serve", "service"])
+@pytest.mark.parametrize("selected", ["fr-CA", "en"])
+def test_worker_checks_required_language_against_all_listed_audio(monkeypatch, caplog, source, selected):
+    from tests.web.test_profile_audio_filters import audio
+
+    defaults = {"require_audio": ["fr"]}
+    monkeypatch.setattr(config, "serve", defaults if source == "serve" else {})
+    monkeypatch.setattr(config, "services", {"NF": {"dl": defaults}} if source == "service" else {})
+    listed = ListedService(part(ENGLISH, audio("fr-CA", 384))).listed
+    request = reviewed([listed], a_lang=[selected])
+    assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a0" if selected == "en" else "a1"]
+    if selected == "en":
+        defaults["require_audio"] = ["fr-FR"]
+        assert worker(monkeypatch, caplog, request, listed) == 1
+        assert "Required audio language(s) not found: fr-FR" in caplog.text
+        caplog.clear()
+        defaults["require_audio"] = ["fr"]
+        listed["audio"].pop()
+        assert worker(monkeypatch, caplog, request, listed) == 1
+        assert "Required audio language(s) not found: fr" in caplog.text
+
+
+def test_profile_audio_matching_does_not_relax_required_subtitles(monkeypatch, caplog):
+    monkeypatch.setattr(config, "serve", {"require_subs": ["fr"]})
+    listed = ListedService(part(ENGLISH)).listed
+    listed["subtitles"][0]["language"] = "fr-CA"
+    assert worker(monkeypatch, caplog, reviewed([listed]), listed) == 1
+    assert "Required subtitle language(s) not found: fr" in caplog.text

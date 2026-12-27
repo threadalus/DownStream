@@ -28,6 +28,7 @@ from downstream.downloader.core.utilities import (
     missing_required_langs,
     orig_token,
     plain_subtitle_tags,
+    profile_required_audio,
     resolve_sort_langs,
     sdh_mode_filter,
 )
@@ -156,6 +157,7 @@ class TrackSelection:
     video_ids: list[str] = field(default_factory=list)
     audio_ids: list[str] = field(default_factory=list)
     subtitle_ids: list[str] = field(default_factory=list)
+    profile_original_audio: list[str] | None = None
     reviewed_tracks: dict[str, dict[str, list[str]]] | None = None
 
     def sort(self, title: Title_T, audio_language_priority: Sequence[str] = ()) -> None:
@@ -284,6 +286,10 @@ class TrackSelection:
                 ],
             ),
         ):
+            if kind == "audio" and self.profile_original_audio is not None:
+                required = profile_required_audio(
+                    required, [str(tag) for tag in available], self.profile_original_audio
+                )
             if missing := missing_required_langs(required, available, title.language, exact=self.exact_lang):
                 missing_required.append(f"Required {kind} language(s) not found: {', '.join(missing)}")
         if missing_required:

@@ -319,7 +319,7 @@ def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = No
 
     plan = cast_plan(params, params.keys() if client_keys is None else client_keys)
     check_options(plan.params)
-    for key in ("reviewed_video_ids", "reviewed_tracks"):
+    for key in ("reviewed_video_ids", "reviewed_tracks", "profile_original_audio"):
         if params.get(key) is not None:
             plan.params[key] = params[key]
     # A serve: value is configured like a dl: value, so it counts as DEFAULT_MAP: a service dl override still

@@ -8342,7 +8342,7 @@ def apply_ladder_tracks(
             originals = [a["language"] for a in [part["audio"], *part["other_audio"]] if profiles.lang(a, "orig")]
             if required := profiles.tokens(request.get("require_audio")):
                 request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
-            elif any("-" in tag for tag in request["a_lang"]):
+            else:
                 request["profile_original_audio"] = originals
         return choice.tier or 0
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
