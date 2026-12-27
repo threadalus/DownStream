@@ -462,9 +462,10 @@ export function SeriesScreen() {
           .map((x) => x.id);
         if (ids.length > 0) {
           const res = await ask(ids);
-          if (res.queued.length > 0) {
-            queuedCount += res.queued.length;
+          if (res.refusal) {
+            throw new Error(res.refusal);
           }
+          queuedCount += res.queued.length;
         }
       }
       controller.clearSelection();

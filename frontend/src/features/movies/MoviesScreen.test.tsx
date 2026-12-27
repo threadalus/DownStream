@@ -99,6 +99,51 @@ afterEach(() => {
 });
 
 describe('MoviesScreen and MovieDetailScreen query integration', () => {
+  it.each([
+    ['download', 200],
+    ['download', 409],
+    ['search', 502],
+  ] as const)('keeps a later movie independent of a late %s response (%i)', async (action, code) => {
+    let finishFirst!: (response: Response) => void;
+    let finishSecond!: (response: Response) => void;
+    const movies = [baseMovie(), baseMovie({ id: 2, tmdbId: 700002, title: 'Night Ferry' })];
+    runtime = createAppRuntime({
+      fetchImpl: (input) => {
+        const url = urlOf(input);
+        if (url === '/api/state') return Promise.resolve(jsonRes(STATE));
+        if (url === '/api/movies') return Promise.resolve(jsonRes({ radarr: true, movies }));
+        if (url === `/api/movies/700001/${action}`) return new Promise((resolve) => { finishFirst = resolve; });
+        if (url === '/api/movies/700002/search') return new Promise((resolve) => { finishSecond = resolve; });
+        return Promise.resolve(jsonRes({ running: 0, queued: 0, approvals: [], audio_questions: 0 }));
+      },
+    });
+    runtime.session.enterApp();
+    await mountRoute(runtime, '/movies', <MoviesScreen />);
+    const click = (name: string) => {
+      const button = [...container.querySelectorAll('button')].find(
+        (b) => b.getAttribute('aria-label') === name || b.textContent === name,
+      );
+      expect(button?.disabled).toBe(false);
+      act(() => { button?.click(); });
+    };
+    click('Choose download options for The Long Harbor');
+    click(action === 'search' ? 'Check availability' : 'Replace');
+    await flush();
+    click('Close');
+    click('Choose download options for Night Ferry');
+    act(() => { container.querySelector<HTMLButtonElement>('dialog .lib-dialog-foot button')?.click(); });
+    await flush();
+    finishFirst(new Response(code === 200 ? '{}' : 'First movie failed', { status: code }));
+    await flush();
+    const dialog = () => container.querySelector('dialog[open]');
+    expect(dialog()?.textContent).toContain('Night Ferry');
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    expect(dialog()?.textContent).toContain('Checking…');
+    finishSecond(new Response('Second movie failed', { status: 502 }));
+    await flush();
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Second movie failed');
+  });
+
   it('shares queryKeys.movies on the shelf, refreshes on first SSE import marker, and uses ?refresh=1 in QuickPicker', async () => {
     const seenUrls: string[] = [];
     let movieState = baseMovie({ status: 'downloading', movieFileId: null });

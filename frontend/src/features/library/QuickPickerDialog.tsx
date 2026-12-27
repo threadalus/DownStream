@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import {
@@ -11,6 +11,7 @@ import {
   plural,
   qualityName,
   say,
+  unseatFrom,
 } from '../../ui/index';
 import {
   UNSEARCHED_FILE,
@@ -60,6 +61,11 @@ export function QuickPickerDialog({
   const { svc } = useAppState();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -76,16 +82,11 @@ export function QuickPickerDialog({
   const movieDownloadMutation = useMutation<
     unknown,
     Error,
-    { key: string; tmdbId: number; title: string; body: Record<string, unknown> }
+    { key: string; tmdbId: number; body: Record<string, unknown> }
   >({
     mutationFn: ({ tmdbId, body }) =>
       runtime.http.request(`/api/movies/${String(tmdbId)}/download`, { method: 'POST', body }),
-    onSuccess: (_answer, vars) => {
-      say(`${vars.title} queued`);
-      notifyMoviesChanged(false);
-      setErrorMsg(null);
-      onClose();
-    },
+    onSuccess: () => { notifyMoviesChanged(false); },
     onError: (caught) => {
       setErrorMsg(caught.message);
     },
@@ -95,7 +96,6 @@ export function QuickPickerDialog({
     mutationFn: (item) =>
       runtime.http.request(`/api/movies/${String(item.tmdbId)}/search`, { method: 'POST', body: {} }),
     onSuccess: (answer, item) => {
-      say(`Checked availability for ${item.title}`);
       notifyMoviesChanged(searchedAnotherFile(answer, item));
     },
     onError: (caught) => {
@@ -125,14 +125,15 @@ export function QuickPickerDialog({
 
     const onCancel = (event: Event) => {
       event.preventDefault();
-      onClose();
+      onCloseRef.current();
     };
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      unseatFrom(dialog);
       closeNativeDialog(dialog);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!target) {
     return null;
@@ -171,8 +172,12 @@ export function QuickPickerDialog({
       movieDownloadMutation.mutate({
         key: `dl:${hit.service}:${String(idx)}`,
         tmdbId: movie.tmdbId,
-        title: movie.title,
         body,
+      }, {
+        onSuccess: () => {
+          say(`${movie.title} queued`);
+          onClose();
+        },
       });
     };
 
@@ -181,7 +186,9 @@ export function QuickPickerDialog({
         return;
       }
       setErrorMsg(null);
-      movieSearchMutation.mutate(movie);
+      movieSearchMutation.mutate(movie, {
+        onSuccess: () => { say(`Checked availability for ${movie.title}`); },
+      });
     };
 
     return (

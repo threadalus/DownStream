@@ -4,6 +4,8 @@ masked, and this device's Web Push on, off and revoked. The browser's push servi
 offline has none to subscribe to."""
 
 import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -35,6 +37,122 @@ FAKE_PUSH = (
 
 def bell_button(page: Page):
     return page.get_by_role("button", name=re.compile(r"^Notifications\b"))
+
+
+def test_the_bell_keeps_notifications_until_a_successful_read(downstream, tmp_path, screen):
+    server = downstream(configured(tmp_path))
+    sync = server.web.sonarr_sync
+    for i in range(5):
+        sync.inbox_add("success", f"Harbor Lights S01E0{i + 1}", "Downloaded")
+    server.log_in(screen)
+    screen.goto(server.url)
+    expect(bell_button(screen)).to_have_accessible_name("Notifications, 5 unread")
+    bell_button(screen).click()
+    bell = screen.get_by_role("dialog", name="Notifications")
+    rows = bell.get_by_role("listitem")
+    expect(rows).to_have_count(5)
+    titles = rows.all_text_contents()
+    screen.keyboard.press("Escape")
+    with closing(sqlite3.connect(server.data / "state.db")) as db:
+        db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+        with screen.expect_response("**/api/inbox") as failed:
+            bell_button(screen).click()
+        assert failed.value.status == 503
+        expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
+        expect(rows).to_have_text(titles)
+        expect(bell).not_to_contain_text("No notifications")
+        with screen.expect_response("**/api/inbox") as failed:
+            bell.get_by_role("button", name="Retry").click()
+        assert failed.value.status == 503
+        screen.wait_for_timeout(200)
+        expect(bell.get_by_role("button", name="Retry")).to_be_focused()
+        db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+    bell.get_by_role("button", name="Retry").click()
+    expect(bell.get_by_role("alert")).to_have_count(0)
+    expect(bell.get_by_role("button", name="Close")).to_be_focused()
+    expect(rows).to_have_text(titles)
+    bell.get_by_role("button", name="Clear completed").click()
+    expect(bell).to_contain_text("No notifications")
+
+
+def test_a_successful_retry_leaves_moved_focus_alone(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    expect(bell_button(page)).to_have_accessible_name("Notifications, 1 unread")
+    held = []
+    answers = iter([lambda route: route.fulfill(status=503, body="Unreadable", content_type="text/plain"), held.append])
+    page.route("**/api/inbox", lambda route: next(answers, lambda late: late.continue_())(route))
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    with page.expect_request("**/api/inbox"):
+        bell.get_by_role("button", name="Retry").click()
+    requests = bell.get_by_role("button", name=re.compile("^Requests"))
+    requests.focus()
+    held.pop().continue_()
+    expect(bell.get_by_role("button", name=re.compile("^Updates"))).to_contain_text("1")
+    page.wait_for_timeout(200)
+    expect(requests).to_be_focused()
+
+
+def test_a_failed_first_read_shows_on_updates_but_not_activity(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    expect(bell_button(page)).to_have_accessible_name("Notifications, 1 unread")
+    with closing(sqlite3.connect(server.data / "state.db")) as db:
+        db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+        bell_button(page).click()
+        bell = page.get_by_role("dialog")
+        expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
+        expect(bell).not_to_contain_text("Loading notifications")
+        expect(bell).not_to_contain_text("No notifications")
+        bell.get_by_role("button", name="Sync and app updates").click()
+        expect(bell.get_by_role("button", name="Back", exact=True)).to_be_visible()
+        expect(bell.get_by_role("button", name="Retry")).to_have_count(0)
+        expect(bell.get_by_role("alert")).to_have_count(0)
+        bell.get_by_role("button", name="Back", exact=True).click()
+        db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+    bell.get_by_role("button", name="Retry").click()
+    bell.get_by_role("button", name=re.compile("^Updates")).click()
+    expect(bell).to_contain_text("Harbor Lights")
+    expect(bell.get_by_role("alert")).to_have_count(0)
+
+
+def test_bell_announcements_continue_after_closing(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    bell.get_by_role("button", name="Mark all read").click()
+    expect(bell.get_by_role("status")).to_have_text("All marked read")
+    page.keyboard.press("Escape")
+    expect(bell_button(page)).to_be_focused()
+    bell_button(page).click()
+    bell.get_by_role("button", name="Clear completed").click()
+    expect(bell.get_by_role("status")).to_have_text("Completed updates cleared")
+    bell.get_by_role("button", name="Close").click()
+    expect(page.locator("#live")).to_be_attached()
+
+
+def test_reopening_the_bell_chooses_updates_when_no_requests_wait(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    expect(bell).to_contain_text("Harbor Lights")
+    bell.get_by_role("button", name=re.compile("^Requests")).click()
+    expect(bell).to_contain_text("No requests")
+    page.keyboard.press("Escape")
+    bell_button(page).click()
+    expect(bell).to_contain_text("Harbor Lights")
+    expect(bell.get_by_role("button", name=re.compile("^Updates"))).to_have_attribute("aria-pressed", "true")
 
 
 def test_the_inbox_shows_what_waits_first_and_marks_read_and_clears(downstream, tmp_path, screen):

@@ -653,11 +653,8 @@ def inbox_audio_question_count(coordinator: JobCoordinator | None = None) -> int
 
 def inbox_unread_count(coordinator: JobCoordinator | None = None) -> int:
     db, inbox_path = _inbox_db(coordinator)
-    try:
-        _ensure_inbox_migrated(db, inbox_path)
-        return db.inbox_unread_count()
-    except OSError:
-        return 0
+    _ensure_inbox_migrated(db, inbox_path)
+    return db.inbox_unread_count()
 
 
 def change_inbox(change) -> dict:
