@@ -4291,7 +4291,7 @@ def follow_job(
                 time.sleep(min(e.retry_after, 120))
                 continue
             misses += 1
-            if misses >= POLL_MISSES or not (e.retryable or TRANSIENT.search(str(e)) or e.status == 500):
+            if misses >= POLL_MISSES or not engine_poll_error_transient(e):
                 give_up()
                 raise
             time.sleep(max(poll, 5))
@@ -4605,6 +4605,7 @@ REMOTE_SESSION = re.compile(
 
 
 SERVER_DRAINING = re.compile(r"\[SERVER_DRAINING\]", re.IGNORECASE)
+_BARE_SERVER_DRAINING = re.compile(r"\bSERVER_DRAINING\b", re.IGNORECASE)
 
 
 def server_draining(cause: str, error_code: str = "") -> bool:
@@ -4612,6 +4613,17 @@ def server_draining(cause: str, error_code: str = "") -> bool:
     if code:
         return code == APIErrorCode.SERVER_DRAINING.value
     return bool(SERVER_DRAINING.search(cause))
+
+
+def engine_poll_error_transient(error: EngineError) -> bool:
+    """Whether a jobs.get poll error should count as a miss rather than a lost job."""
+    if error.retryable or error.code == APIErrorCode.SERVER_DRAINING or error.status == 500:
+        return True
+    if TRANSIENT.search(str(error)):
+        return True
+    if error.code == APIErrorCode.AUTH_FAILED:
+        return False
+    return bool(_BARE_SERVER_DRAINING.search(str(error)))
 
 
 def login_failure(cause: str, error_code: str = "") -> bool:

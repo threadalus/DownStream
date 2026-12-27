@@ -1314,6 +1314,12 @@ class TestServerDrainingDetection:
 
         assert server_draining(cause)
 
+    @staticmethod
+    def test_bare_server_draining_without_error_code_is_not_draining():
+        from downstream.web.sync import server_draining
+
+        assert not server_draining("Peer reported SERVER_DRAINING during an auth refresh")
+
 
 def test_a_code_only_server_draining_job_failed_is_retried(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
@@ -1329,6 +1335,21 @@ def test_a_code_only_server_draining_job_failed_is_retried(tmp_path, monkeypatch
     monkeypatch.setattr(sync, "run_job", job)
     assert sync.run_job_retrying({}, sleep=waits.append) == ["/downloads/x.mkv"]
     assert (len(tries), waits) == (3, [30, 120])
+
+
+def test_auth_failed_mentioning_server_draining_is_not_retried_as_transient(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    tries, waits = [], []
+    cause = "Server error [SERVER_DRAINING]: authentication failed for this session"
+
+    def job(payload, run=None):
+        tries.append(1)
+        raise sync.JobFailed(cause, "failed", cause, error_code="AUTH_FAILED")
+
+    monkeypatch.setattr(sync, "run_job", job)
+    with pytest.raises(sync.JobFailed):
+        sync.run_job_retrying({}, sleep=waits.append)
+    assert (len(tries), waits) == (1, [])
 
 
 def test_a_run_keeps_every_track_it_saw_and_its_parts(tmp_path, monkeypatch):
@@ -4598,6 +4619,59 @@ def test_one_http_500_from_a_status_poll_does_not_cancel_the_job(tmp_path, monke
     )
     assert sync.run_job({"service": "X", "title_id": "t"}) == ["/downloads/x.mkv"]
     assert not cancels()
+
+
+def test_a_status_poll_that_mentions_server_draining_without_brackets_is_retried(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    answers = iter(
+        [
+            EngineError(
+                APIErrorCode.SERVER_DRAINING,
+                "This server is restarting for an update",
+                retryable=False,
+                http_status=409,
+            ),
+            {"status": "completed", "output_files": ["/downloads/x.mkv"]},
+        ]
+    )
+    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+
+    def get_job(job_id, **kw):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    fake.on_call("jobs.start", lambda *a, **kw: JobStarted(job_id="j1", status="queued", created_time=""))
+    fake.on_call("jobs.get", get_job)
+    sync.set_engine(fake.sync())
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    assert sync.run_job({"service": "X", "title_id": "t"}) == ["/downloads/x.mkv"]
+
+
+def test_an_auth_failed_status_poll_mentioning_server_draining_is_not_retried(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    monkeypatch.setattr(sync, "POLL_MISSES", 2)
+    draining_auth = EngineError(
+        APIErrorCode.AUTH_FAILED,
+        "Server error [SERVER_DRAINING]: authentication failed",
+        retryable=False,
+        http_status=401,
+    )
+    polls = []
+    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+
+    def get_job(job_id, **kw):
+        polls.append(job_id)
+        raise draining_auth
+
+    fake.on_call("jobs.start", lambda *a, **kw: JobStarted(job_id="j1", status="queued", created_time=""))
+    fake.on_call("jobs.get", get_job)
+    sync.set_engine(fake.sync())
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    with pytest.raises(EngineError):
+        sync.run_job({"service": "X", "title_id": "t"})
+    assert len(polls) == 1
 
 
 def test_a_job_whose_status_answers_500_every_time_is_cancelled_after_the_usual_misses(tmp_path, monkeypatch):
