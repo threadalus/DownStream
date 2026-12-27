@@ -1253,6 +1253,30 @@ def test_config_fallback_reports_only_the_parse_error_type(tmp_path, capsys):
     assert "private-value" not in output
 
 
+@pytest.mark.parametrize(("boolean_key", "integer_key"), [("true", "1"), ("false", "0")])
+@pytest.mark.parametrize("learned", [False, True])
+def test_config_save_refuses_boolean_integer_key_collisions(tmp_path, monkeypatch, boolean_key, integer_key, learned):
+    web = reloaded_web(tmp_path, monkeypatch)
+    path = web.sonarr_sync.CONFIG_FILE
+    original = (
+        "# keep this comment\n"
+        "series:\n"
+        f"  {boolean_key}: {{service: NF, title: bool}}\n"
+        f"  {integer_key}: {{service: NF, title: number}}\n"
+        "  2: {service: NF, title: learned}\n"
+        "custom_unrelated_key: keep\n"
+    )
+    path.write_text(original, encoding="utf8")
+
+    with pytest.raises(web.ConfigCorruptError, match="duplicate"):
+        if learned:
+            assert web.release_learned(2, "06:00", 1)
+        else:
+            web.write_config({"settings": {"late_warning_hours": 37}})
+
+    assert path.read_text(encoding="utf8") == original
+
+
 async def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch, aiohttp_client):
     import os
     import stat
@@ -14985,6 +15009,8 @@ def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale
 
     current = web.public_config(web.read_config())
     web.write_config({**web.read_config(), "settings": {**web.read_config()["settings"], "tmdb_api_key": "other-key"}})
+    replaced = web.public_config(web.read_config())
+    assert replaced["versions"]["settings"] not in {initial["versions"]["settings"], first["versions"]["settings"]}
 
     async def stale():
         return as_page_sends(
@@ -14996,6 +15022,33 @@ def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale
     with pytest.raises(web.web.HTTPConflict):
         asyncio.run(web.save_config(SimpleNamespace(json=stale)))
     assert web.read_config()["settings"]["tmdb_api_key"] == "other-key"
+
+
+def test_settings_revision_changes_on_undo_and_repeat(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+
+    async def save(value, versions):
+        async def body():
+            return as_page_sends(
+                web,
+                {"settings": {**web.public_config(web.read_config())["settings"], "late_warning_hours": value}},
+                versions,
+            )
+
+        return json.loads((await web.save_config(SimpleNamespace(json=body))).text)
+
+    initial = web.public_config(web.read_config())
+    first = asyncio.run(save(37, initial["versions"]))
+    undo = asyncio.run(save(24, first["versions"]))
+    repeat = asyncio.run(save(37, undo["versions"]))
+    revisions = [
+        initial["versions"]["settings"],
+        first["versions"]["settings"],
+        undo["versions"]["settings"],
+        repeat["versions"]["settings"],
+    ]
+    assert len(set(revisions)) == 4
 
 
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):

@@ -928,6 +928,10 @@ def _dump_config_preserving_comments(path: Path, config: dict) -> str:
                 rt.dump(existing, buf)
                 return buf.getvalue()
         except Exception as error:
+            if type(error).__name__ == "DuplicateKeyError":
+                raise ConfigCorruptError(
+                    "Refusing to rewrite config.yaml because it has duplicate keys. Rename the conflicting key, then try again."
+                ) from None
             print(f"Could not preserve configuration comments: {type(error).__name__}", flush=True)
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
 
