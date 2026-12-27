@@ -341,7 +341,7 @@ export class SettingsStore {
       previous = result;
     }
     let base = chooseSaveBase(draft, previous);
-    if (previous && base === previous.saved && related.length && Object.keys(draft.fields).length) {
+    if (previous && related.length && Object.keys(draft.fields).length) {
       const { config } = await this.runtime.http.request('/api/ui/config', { validate: parseUiConfigPayload });
       if (mineEra !== this.era) {
         return;

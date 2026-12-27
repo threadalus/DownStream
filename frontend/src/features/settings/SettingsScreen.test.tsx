@@ -6,7 +6,7 @@ import { queryKeys } from '../../query/index';
 import { ConfirmProvider } from '../../ui/index';
 import { SettingsScreen } from './SettingsScreen';
 import { getSettingsStore } from './settingsStore';
-import type { SettingsPart } from './types';
+import type { PendingSettingsSave, SettingsConfig, SettingsPart, SettingsSaveResult } from './types';
 
 vi.mock('@tanstack/react-router', async (orig) => ({
   ...(await orig<typeof import('@tanstack/react-router')>()),
@@ -141,6 +141,48 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     expect(JSON.stringify(runtime.queryClient.getMutationCache().getAll().map((m) => m.state.variables))).not.toContain('pw123');
     expect(runtime.queryClient.getQueryData<{ config: { settings: { history_days: number } } }>(queryKeys.config)?.config.settings.history_days).toBe(99);
     expect(container.querySelector<HTMLInputElement>('input[name="history_days"]')?.value).toBe('99');
+  });
+
+  it('refetches before saving a draft related to a completed save', async () => {
+    const calls: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      const url = urlOf(input);
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url === '/api/ui/config' && init?.method === 'PUT') return json(uiCfg({ sync_every_hours: 8 }, 'saved').config);
+      if (url === '/api/ui/config') return json(uiCfg({ sync_every_hours: 9 }, 'current'));
+      return json({});
+    });
+    const runtime = createAppRuntime({ fetchImpl });
+    const store = getSettingsStore(runtime);
+    onTestFinished(() => runtime.dispose());
+    const base = uiCfg().config as SettingsConfig;
+    const sent: SettingsConfig['settings'] = { ...base.settings, sync_every_hours: 7 };
+    const sentDraft = { baseConfig: base, fields: { sync_every_hours: 7 }, routes: {}, fieldErrors: [] };
+    const saved: SettingsConfig = {
+      ...base,
+      settings: { ...sent, debug: true },
+      versions: { ...base.versions, settings: 'saved' },
+    };
+    const pending: PendingSettingsSave & { saved?: SettingsConfig } = {
+      part: 'automation',
+      sent: sentDraft,
+      result: Promise.resolve({ sent: sentDraft, saved } satisfies SettingsSaveResult),
+    };
+    store.setReader({
+      saving: () => pending,
+      read: () => null,
+      discard: () => {},
+      refuse: () => {},
+      take: () => {},
+      drop: () => {},
+    });
+    store.flushReader();
+    await flush();
+    calls.length = 0;
+
+    await store.saveDraft({ baseConfig: base, fields: { sync_every_hours: 8 }, routes: {}, fieldErrors: [] });
+
+    expect(calls.filter((call) => call === 'GET /api/ui/config')).toHaveLength(1);
   });
 
   it('backs off availability recheck polling to 15s on error even with stale running state', async () => {
