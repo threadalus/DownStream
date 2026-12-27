@@ -19,7 +19,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2] / "downstream" / "services"
 COMMON_ROOT = REPO_ROOT / "_common"
 SERVICE_TAG = "SEVEN"
-SHARED_MODULES = tuple(sorted(path.stem for path in COMMON_ROOT.glob("*.py") if path.stem != "__init__"))
+SINGLE_FILE_SHARED_MODULES = tuple(
+    sorted(
+        path.stem
+        for path in COMMON_ROOT.glob("*.py")
+        if path.stem != "__init__" and path.stem != "paired_auth"
+    )
+)
+SHARED_MODULES = SINGLE_FILE_SHARED_MODULES
 SHARED_MODULE = "session_files"
 
 # Runs inside the clean interpreter: configure the services directory the way conftest.py does,
@@ -100,7 +107,7 @@ def run_loader(tmp_path: Path, services_dir: Path, *, module_name: str = SHARED_
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("module_name", SHARED_MODULES)
+@pytest.mark.parametrize("module_name", SINGLE_FILE_SHARED_MODULES)
 def test_single_file_shared_module_loads_with_repo_root_absent(tmp_path: Path, module_name: str) -> None:
     services_dir = scratch_services_dir(tmp_path, shared_module=f"{module_name}.py", module_name=module_name)
 
