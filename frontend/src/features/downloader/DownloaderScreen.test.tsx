@@ -182,7 +182,7 @@ it('refreshes activity and service caches after maintenance without stealing sig
   expect(fullReads()).toHaveLength(2);
   await act(async () => {
     await vi.waitFor(() => {
-      expect(client.getQueryData(queryKeys.services.cookies)).toMatchObject({ used: [] });
+      expect(client.getQueryData(queryKeys.services.cookies)).toEqual({ used: [], files: {} });
     });
   });
 });
