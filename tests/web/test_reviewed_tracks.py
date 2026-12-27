@@ -45,6 +45,9 @@ def test_profile_keeps_video_and_subtitles(monkeypatch, caplog, source, defaults
     assert plain == {"video": video, "audio": ["a0"], "subs": subtitles}
     for flags, subs in [({}, ["s0"]), ({"forced_subs": True}, ["s0", "s1"]), ({"forced_subs_only": True}, ["s1"])]:
         request = queued([listed], {**REQUEST, **flags})
+        if not flags:
+            key = next(iter(defaults))
+            assert not job_spec(request, None, None).params[key]
         assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": subs}
 
 
@@ -94,3 +97,118 @@ def test_review_detects_replacement_before_submission():
     listed["audio"][0]["id"] = "replacement"
     with pytest.raises(ValueError, match="Review this download again"):
         sync.apply_ladder_tracks({"service": "NF", "_profile_stamp": stamp}, dict(REQUEST), ladder_for(), [listed])
+
+
+def test_reviewed_parts_cannot_be_swapped_or_omitted(monkeypatch, caplog):
+    from copy import deepcopy
+
+    first = ListedService(part(ENGLISH)).listed
+    second = deepcopy(first)
+    first["title"] = {"part": 1}
+    second["title"] = {"part": 2}
+    for kind in ("video", "audio", "subtitles"):
+        second[kind][0]["id"] += "b"
+    request = reviewed([first, second])
+    assert request["reviewed_tracks"] == {
+        "1": {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]},
+        "2": {"video": ["v0b"], "audio": ["a0b"], "subtitles": ["s0b"]},
+    }
+    assert worker(monkeypatch, caplog, request, first) == 1
+
+
+def test_renewed_hls_tracks_must_still_be_unique(monkeypatch, caplog):
+    from downstream.downloader.core.wire import build_tracks, serialize_tracks
+
+    listed = ListedService(part(ENGLISH)).listed
+    for rows in listed.values():
+        rows[0]["descriptor"] = "HLS"
+    listed = serialize_tracks(build_tracks(listed), ListedService(listed).get_titles()[0])
+    request = reviewed([listed])
+    for rows in listed.values():
+        rows[0]["id"] += "-renewed"
+    assert worker(monkeypatch, caplog, request, listed) == {
+        "video": ["v0-renewed"],
+        "audio": ["a0-renewed"],
+        "subs": ["s0-renewed"],
+    }
+    listed["audio"].append({**listed["audio"][0], "id": "duplicate"})
+    assert worker(monkeypatch, caplog, request, listed) == 1
+    assert "Review this download again" in caplog.text
+
+
+def test_reordered_tracks_cannot_replace_the_reviewed_mix(monkeypatch, caplog):
+    listed = ListedService(part(ENGLISH)).listed
+    request = reviewed([listed])
+    for rows in listed.values():
+        rows.insert(0, {**rows[0], "id": "other-" + rows[0]["id"]})
+    assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
+
+
+def test_old_queued_job_keeps_its_video_id_and_audio_filters(monkeypatch, caplog):
+    listed = ListedService(part(ENGLISH)).listed
+    old = {**REQUEST, "reviewed_video_ids": {"0": ["v0"]}}
+    assert worker(monkeypatch, caplog, old, listed) == {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
+    listed["video"][0]["id"] = "other"
+    assert worker(monkeypatch, caplog, old, listed) == 1
+
+
+def test_reviewed_parts_cannot_skip_a_missing_track(monkeypatch, caplog):
+    service = harness.FakeService({1: {}, 2: {}})
+    episodes = service.get_titles()
+    for episode in episodes:
+        episode.part = episode.number
+    monkeypatch.setattr(service, "get_titles", lambda: episodes)
+    pins = {"video": ["v"], "audio": ["a"], "subtitles": ["s"]}
+    review = {"1": {**pins, "audio": ["gone"]}, "2": pins}
+    assert harness.run(monkeypatch, caplog, {}, service=service, reviewed_tracks=review, skip_missing=True) == 1
+    assert "Review this download again" in caplog.text
+
+
+def test_reviewed_subtitles_cannot_be_dropped_or_augmented(monkeypatch, caplog):
+    from downstream.web.sync import subs_dropped
+    from tests.downloader.lang_selection.test_cea708_extraction import captions, extract
+
+    pins = {"0": {"video": ["v"], "audio": ["a"], "subtitles": ["en"]}}
+    assert subs_dropped({"s_lang": ["en"], "reviewed_tracks": pins}, {"en"}) is None
+    assert extract(monkeypatch, caplog, "in_addition", captions, reviewed_tracks=pins) == ({"en"}, [])
+
+
+def test_incomplete_review_cannot_fall_back_to_filters():
+    from downstream.web import profiles, sync
+    from tests.web.test_profile_audio_filters import ladder_for
+
+    for parts in ([part(ENGLISH)], [ListedService(part(ENGLISH)).listed] * 2):
+        with pytest.raises(ValueError, match="Review this download again"):
+            reviewed(parts)
+    original = ListedService(part(ENGLISH)).listed
+    stamp = profiles.select(ladder_for(), "NF", [original], REQUEST).public("show")["stamp"]
+    with pytest.raises(ValueError, match="Review this download again"):
+        sync.apply_ladder_tracks({"service": "NF", "_profile_stamp": stamp}, dict(REQUEST), ladder_for(), [])
+
+
+def test_worker_cannot_drop_an_entire_reviewed_kind(monkeypatch, caplog):
+    listed = ListedService(part(ENGLISH)).listed
+    assert worker(monkeypatch, caplog, {**reviewed([listed]), "no_audio": True}, listed) == 1
+    assert "Review this download again" in caplog.text
+
+
+def test_unscored_preview_must_match_the_reviewed_parts_and_tracks():
+    from downstream.web import sync
+
+    listed = ListedService(part(ENGLISH)).listed
+    pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]}
+    preview = {"download_tracks": pins}
+    for bad in ([], [preview, preview], [{"title": {"part": 2}, **preview}]):
+        with pytest.raises(sync.ReviewError, match="Selected parts changed"):
+            sync.pin_preview({}, [listed], bad)
+    for bad_tracks in (None, {}, {**pins, "video": ""}, {**pins, "audio": ["replacement"]}):
+        with pytest.raises(sync.ReviewError, match="[Rr]eview this download again"):
+            sync.pin_preview({}, [listed], [{"download_tracks": bad_tracks}])
+
+
+def test_manual_audio_ids_are_not_replaced_by_profile_picks(monkeypatch, caplog):
+    from tests.web.test_profile_audio_filters import COMMENTARY
+
+    listed = ListedService(part(ENGLISH, COMMENTARY)).listed
+    request = queued([listed], {**REQUEST, "audio_ids": ["a1"]})
+    assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a1"]

@@ -805,6 +805,21 @@ def reviewed_video_id(track: Video | dict[str, Any]) -> str:
     return "hls-" + hashlib.sha256(json.dumps([track.get(k) for k in fields]).encode()).hexdigest()
 
 
+def reviewed_track_id(track: Video | Audio | Subtitle | dict[str, Any]) -> str:
+    """Identify an HLS rendition across playlist renewals without recording the signed URL."""
+    if isinstance(track, Video):
+        return reviewed_video_id(track)
+    if isinstance(track, (Audio, Subtitle)):
+        if descriptor_name(track) != "HLS":
+            return str(track.id)
+        track = serialize_audio_track(track) if isinstance(track, Audio) else serialize_subtitle_track(track)
+    if "height" in track or track.get("descriptor") != "HLS":
+        return reviewed_video_id(track)
+    fields = ("codec", "language", "name", "channels", "bitrate", "atmos", "descriptive", "forced", "sdh", "cc")
+    values = [track.get(k) for k in fields] + [bool((track.get("data") or {}).get("audio_variant"))]
+    return "hls-" + hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
 def serialize_video_track(
     track: Video, include_url: bool = False, *, names: _TrackNames | None = None
 ) -> dict[str, Any]:

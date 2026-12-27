@@ -156,6 +156,7 @@ class TrackSelection:
     video_ids: list[str] = field(default_factory=list)
     audio_ids: list[str] = field(default_factory=list)
     subtitle_ids: list[str] = field(default_factory=list)
+    reviewed_tracks: dict[str, dict[str, list[str]]] | None = None
 
     def sort(self, title: Title_T, audio_language_priority: Sequence[str] = ()) -> None:
         """Rank the videos and the audio of the title, best first, because select() takes the first audio track of each
@@ -287,6 +288,30 @@ class TrackSelection:
                 missing_required.append(f"Required {kind} language(s) not found: {', '.join(missing)}")
         if missing_required:
             return Skip("; ".join(missing_required))
+
+        audio_ids, subtitle_ids = self.audio_ids, self.subtitle_ids
+        reviewed = self.reviewed_tracks[str(getattr(title, "part", None) or 0)] if self.reviewed_tracks else None
+        if reviewed:
+            from downstream.downloader.core.wire import reviewed_track_id
+
+            changed = Skip("Selected tracks changed. Review this download again.")
+            current: dict[str, list[str]] = {}
+            for kind, pool in (
+                ("video", title.tracks.videos),
+                ("audio", title.tracks.audio),
+                ("subtitles", title.tracks.subtitles),
+            ):
+                by_identity: dict[str, list[str]] = {}
+                for track in pool:
+                    by_identity.setdefault(reviewed_track_id(track), []).append(str(track.id))
+                if any(len(by_identity.get(key, [])) != 1 for key in reviewed[kind]):
+                    return changed
+                current[kind] = [by_identity[key][0] for key in reviewed[kind]]
+            title.tracks.videos = [v for v in title.tracks.videos if str(v.id) in current["video"]]
+            audio_ids, subtitle_ids = current["audio"], current["subtitles"]
+            keep_videos = keep_videos and bool(current["video"])
+            keep_audio = keep_audio and bool(audio_ids)
+            keep_subtitles = keep_subtitles and bool(subtitle_ids)
 
         if not keep_videos:
             title.tracks.videos = []
@@ -592,8 +617,8 @@ class TrackSelection:
                             else:
                                 return Skip(gate_failure)
 
-                if keep_subtitles and self.subtitle_ids:
-                    picked_subs, skip = _select_by_ids(title.tracks.subtitles, self.subtitle_ids, "subtitle")
+                if keep_subtitles and subtitle_ids:
+                    picked_subs, skip = _select_by_ids(title.tracks.subtitles, subtitle_ids, "subtitle")
                     if skip:
                         return skip
                     title.tracks.subtitles = picked_subs
@@ -665,8 +690,8 @@ class TrackSelection:
                         if not title.tracks.subtitles:
                             return Skip("There's no forced subtitle track for the selected languages.", kind_only=True)
 
-            if keep_audio and self.audio_ids:
-                picked_audio, skip = _select_by_ids(title.tracks.audio, self.audio_ids, "audio")
+            if keep_audio and audio_ids:
+                picked_audio, skip = _select_by_ids(title.tracks.audio, audio_ids, "audio")
                 if skip:
                     return skip
                 title.tracks.audio = picked_audio
@@ -737,6 +762,16 @@ class TrackSelection:
                             return Skip(
                                 f"There's no {as_requested(processed_lang, a_orig_token) or 'orig'} Audio Track..."
                             )
+
+            if reviewed and any(
+                {str(t.id) for t in pool} != set(current[kind])
+                for kind, pool in (
+                    ("video", title.tracks.videos),
+                    ("audio", title.tracks.audio),
+                    ("subtitles", title.tracks.subtitles),
+                )
+            ):
+                return changed
 
             kept_tracks: list[AnyTrack | Chapter | Attachment] = []
             if keep_videos:

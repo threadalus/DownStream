@@ -453,7 +453,9 @@ def test_off_review_keeps_unexpected_details_in_the_log(monkeypatch, tmp_path, c
     assert "'int' object is not iterable" in caplog.text
 
 
-@pytest.mark.parametrize("failure", [KeyError, TypeError, OSError, requests.RequestException, "cancelled"])
+@pytest.mark.parametrize(
+    "failure", [KeyError, TypeError, OSError, requests.RequestException, "cancelled", "replacement"]
+)
 def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypatch, failure):
     from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
 
@@ -466,6 +468,7 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
     part = {
         **manifest(SDR),
         "download_video_ids": ["sdr"],
+        "download_tracks": {"video": ["sdr"], "audio": ["a"], "subtitles": []},
         "video_options": {"range": ["SDR"], "range_priority": [], "range_fallback": False, "vcodec_priority": []},
     }
     monkeypatch.setattr(engine, "list_tracks", lambda *a, **kw: [part])
@@ -478,12 +481,16 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
 
     def recheck(page, request, *args, **kwargs):
         if request["wanted"] == ["S01E01"]:
+            if failure == "replacement":
+                changed = {**part, "download_tracks": {**part["download_tracks"], "audio": ["new"]}}
+                return review(page, request, None, [changed], **kwargs)
             if failure == "cancelled":
                 raise engine.JobFailed("Stopped", "cancelled")
             raise failure("unusable video data")
         return review(page, request, *args, **kwargs)
 
     def start(request, run, **kwargs):
+        assert request["reviewed_tracks"] == {"0": part["download_tracks"]}
         starts.append(request["wanted"])
         folder = Path(request["output_dir"])
         folder.mkdir(parents=True, exist_ok=True)
@@ -500,6 +507,9 @@ def test_off_recheck_failure_stops_only_the_affected_episode(tmp_path, monkeypat
         assert failed["outcome"] == "stopped"
         return
     assert failed["outcome"] == "failed"
+    if failure == "replacement":
+        assert "Review this download again" in str(failed)
+        return
     assert (
         "DownStream could not verify the requested video. Check your download settings or choose another source."
         in str(failed)

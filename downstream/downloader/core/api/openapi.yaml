@@ -42,7 +42,7 @@ paths:
                     type: array
                     items:
                       type: string
-                    description: Feature capabilities advertised by this downloader engine (e.g. `track_ids`).
+                    description: Supported features include `track_ids` for manual choices and `reviewed_tracks` for per-part reviews.
   /api/services:
     get:
       summary: Show services
@@ -581,6 +581,12 @@ paths:
                         type: array
                         items:
                           type: string
+                  download_tracks:
+                    type: object
+                    description: Video, audio and subtitle IDs the worker would keep for this part, stable across HLS URL renewals.
+                    additionalProperties:
+                      type: array
+                      items: {type: string}
                   download_video_ids:
                     type: array
                     items:
@@ -793,6 +799,22 @@ paths:
                   default: []
                   description: Audio languages that must exist. When one is missing, the job fails, also with `best_available`,
                     or skips the title with `skip_missing`.
+                reviewed_tracks:
+                  type: object
+                  minProperties: 1
+                  additionalProperties:
+                    type: object
+                    required: [video, audio, subtitles]
+                    additionalProperties: false
+                    properties:
+                      video: &reviewed_ids
+                        type: array
+                        uniqueItems: true
+                        items: {type: string, minLength: 1}
+                      audio: *reviewed_ids
+                      subtitles: *reviewed_ids
+                  description: Reviewed track IDs by part number. Use "0" for an unsplit title and an empty list for
+                    an omitted kind. A missing or ambiguous track requires a new review.
                 reviewed_video_ids:
                   type: object
                   minProperties: 1

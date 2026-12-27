@@ -18,6 +18,7 @@ from downstream.downloader.core.tracks.priority import PRIORITY_CONFIG
 from downstream.downloader.core.tracks.selection import Skip, TrackSelection
 from downstream.downloader.core.utils.collections import ci_get
 from downstream.downloader.core.utils.redact import no_credentials
+from downstream.downloader.core.wire import reviewed_track_id
 
 log = logging.getLogger("api")
 
@@ -67,6 +68,11 @@ class JobPreview:
                 reverse=True,
             )
         settings["download_video_ids"] = [str(video.id) for video in videos]
+        settings["download_tracks"] = {
+            "video": [reviewed_track_id(t) for t in videos],
+            "audio": [reviewed_track_id(t) for t in outcome.tracks.audio],
+            "subtitles": [reviewed_track_id(t) for t in outcome.tracks.subtitles],
+        }
         if self.ranked:
             settings["selected"] = {
                 "video": settings["download_video_ids"],

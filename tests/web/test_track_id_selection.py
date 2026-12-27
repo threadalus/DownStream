@@ -315,6 +315,14 @@ def test_remote_worker_honours_track_ids_and_rejects_old_worker(tmp_path: Path) 
         assert "old-worker" in str(exc_info.value)
         assert "track" in str(exc_info.value).lower()
         assert not legacy.recorded("jobs.start")
+        review = {"0": {"video": ["v"], "audio": [], "subtitles": []}}
+        reviewed = {"service": "TEST", "title_id": "show-1", "reviewed_tracks": review}
+        with pytest.raises(EngineError, match="Update the worker"):
+            sync.submit_job(supported.sync(), reviewed, None, backend="nas-worker")
+        assert len(supported.recorded("jobs.start")) == 1
+        upgraded = FakeEngine(health=HealthInfo(status="ok", version="6.2.0", capabilities=("reviewed_tracks",)))
+        sync.submit_job(upgraded.sync(), reviewed, None, backend="nas-worker")
+        assert upgraded.recorded("jobs.start")[0][1]["options"]["reviewed_tracks"] == review
 
 
 @pytest.mark.asyncio
@@ -377,7 +385,14 @@ async def test_remote_worker_engine_http_checks_track_ids_capability() -> None:
             assert received_bodies[-1]["audio_ids"] == ["a-en-20", "a-fr-51"]
             assert received_bodies[-1]["subtitle_ids"] == ["s-en-comm"]
 
-            # Worker downgraded/replaced at the same endpoint: health() must reset _supports_track_ids
+            pins = {"reviewed_tracks": {"0": {"video": ["v"], "audio": ["a"], "subtitles": []}}}
+            with pytest.raises(EngineError, match="Update the worker"):
+                await client.jobs.start("TEST", "show-1", options=pins)
+            assert "reviewed_tracks" not in received_bodies[-1]
+            capabilities.append("reviewed_tracks")
+            await client.jobs.start("TEST", "show-1", options=pins)
+            assert received_bodies[-1]["reviewed_tracks"] == pins["reviewed_tracks"]
+
             capabilities.clear()
             health = await client.system.health()
             assert CAPABILITY_TRACK_IDS not in health.capabilities

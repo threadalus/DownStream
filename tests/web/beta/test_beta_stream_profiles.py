@@ -6,6 +6,22 @@ from downstream.web.profiles import templates
 from downstream.web.sources import listing_id
 
 
+@pytest.fixture(autouse=True)
+def listed_ids(monkeypatch):
+    from beta_harness import FakeDownloader
+
+    listing = FakeDownloader._list_tracks
+
+    def with_ids(*args, **kwargs):
+        reply = listing(*args, **kwargs)
+        for part in reply.episodes:
+            for kind in ("video", "audio", "subtitles"):
+                part[kind] = [{"id": f"{kind}-{i}", **row} for i, row in enumerate(part[kind])]
+        return reply
+
+    monkeypatch.setattr(FakeDownloader, "_list_tracks", with_ids)
+
+
 def second_listing(server, service):
     """A distinct Harbor Lights listing with explicit access to the episodes under review."""
     server.downloader.titles_by_source[service, "harbor"] = [

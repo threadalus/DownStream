@@ -235,6 +235,7 @@ def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
         "cdm",
         "profile_original_audio",
         "reviewed_video_ids",
+        "reviewed_tracks",
     }
     assert {key: properties[key].get("default") for key in DEFAULT_DOWNLOAD_PARAMS} == DEFAULT_DOWNLOAD_PARAMS
 
@@ -252,3 +253,12 @@ def test_a_review_can_pin_each_part_and_both_hybrid_tracks():
 
 def test_profile_original_audio_takes_a_list_of_language_tags():
     assert refusal({"profile_original_audio": "en-GB"}) == "profile_original_audio must be an array of language strings"
+
+
+def test_reviewed_tracks_require_part_numbers_and_unique_ids_per_kind():
+    part = {"video": ["v"], "audio": ["a"], "subtitles": []}
+    assert refusal({"reviewed_tracks": {"0": part}}) is None
+    for bad in ([part], {}, {1: part}, {"-1": part}, {"1": []}, {"1": {"video": []}}):
+        assert refusal({"reviewed_tracks": bad})
+    for ids in ("en", [1], [""], ["a", "a"]):
+        assert refusal({"reviewed_tracks": {"0": {**part, "audio": ids}}})

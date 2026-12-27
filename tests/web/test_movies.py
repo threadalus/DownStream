@@ -4304,3 +4304,34 @@ def test_listing_requires_preloaded_library_unless_allow_live_is_explicit(env, m
     listed = movies.listing(URL, KEY, coord, allow_live=True)
     assert [m["tmdbId"] for m in listed] == [603]
     assert live_calls == [(URL, KEY)]
+
+
+@pytest.mark.parametrize("mode", ["profile", "legacy", "off"])
+def test_reviewed_movie_keeps_track_ids_through_dispatch(env, mode):
+    from tests.web.test_off_range_selection import preview_part
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, mode)
+    listed = fake.catalogue.tracks[("AA", "AA-603")]
+    listed["audio"][0]["language"] = "en"
+    listed.update(preview_part(listed, "NF", "film", {"range": [listed["video"][0]["range"]]}))
+    config = sync.read_file()
+    hit = movies.judged(
+        movies.MovieCandidate("AA", "AA-603", "The Matrix", 1999, "id"),
+        movies.movie_ladder({}, config),
+        [listed],
+        False,
+    ).to_public()
+    entry = {"_profile_stamp": hit["decision"]["stamp"]} if mode == "profile" else {"_track_stamp": hit["track_stamp"]}
+    request = movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
+    listed["audio"][0]["id"] = "replacement"
+    listed["download_tracks"]["audio"] = ["replacement"]
+    with pytest.raises(ValueError, match="Review this download again"):
+        movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
+    fake.on_call("jobs.get", lambda *a, **kw: {"status": "failed", "error_message": "stopped"})
+    movies.dispatch(request, sync.COORDINATOR)
+    join_downloads(sync)
+    sent = fake.recorded("jobs.start")[0][1]["options"]
+    assert sent["reviewed_tracks"] == {"0": {"video": ["video-0"], "audio": ["audio-0"], "subtitles": ["subtitles-0"]}}
+    if mode == "profile":
+        assert sent["no_audio"] is sent["audio_only"] is False

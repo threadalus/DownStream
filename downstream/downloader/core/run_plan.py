@@ -319,8 +319,9 @@ def api_plan(params: Mapping[str, Any], client_keys: Collection[str] | None = No
 
     plan = cast_plan(params, params.keys() if client_keys is None else client_keys)
     check_options(plan.params)
-    if params.get("reviewed_video_ids") is not None:
-        plan.params["reviewed_video_ids"] = params["reviewed_video_ids"]
+    for key in ("reviewed_video_ids", "reviewed_tracks"):
+        if params.get(key) is not None:
+            plan.params[key] = params[key]
     # A serve: value is configured like a dl: value, so it counts as DEFAULT_MAP: a service dl override still
     # replaces it, and an AUTO range priority list does not.
     serve_keys = {key for key, value in (config.serve or {}).items() if value is not None}

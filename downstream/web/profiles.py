@@ -13,7 +13,7 @@ from downstream.downloader.core.run_plan import bitrate_range
 from downstream.downloader.core.tracks import Audio, Tracks
 from downstream.downloader.core.tracks.selection import filter_audio, select_best_audio
 from downstream.downloader.core.utilities import every_subtitle
-from downstream.downloader.core.wire import deserialize_audio, enum_get
+from downstream.downloader.core.wire import deserialize_audio, enum_get, reviewed_track_id
 
 from . import quality
 
@@ -92,10 +92,15 @@ class Decision:
     parts: list[dict] = field(default_factory=list)
     options: dict = field(default_factory=dict)
     score_first: bool = False
+    track_ids: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
     def public(self, listing: object = "") -> dict:
         result = deepcopy(vars(self))
-        result["stamp"] = hashlib.sha256(json.dumps([str(listing), result], sort_keys=True).encode()).hexdigest()
+        ids = result.pop("track_ids")
+        evidence = [str(listing), result]
+        if listing and ids:
+            evidence.append(ids)
+        result["stamp"] = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
         return result
 
 
@@ -543,10 +548,41 @@ def select(
     if choice.reasons:
         return choice
     downloads = _audio_check(parts, bool((request or {}).get("audio_description_only")))
-    if downloads(choice.parts):
-        return choice
-    choice = _choose(ladder, service, parts, request, show, downloads)
-    return Decision(service, reasons=[AUDIO_REPLACED]) if choice.reasons else choice
+    if not downloads(choice.parts):
+        choice = _choose(ladder, service, parts, request, show, downloads)
+        if choice.reasons:
+            return Decision(service, reasons=[AUDIO_REPLACED])
+    choice.track_ids = _reviewed_ids(parts, choice.parts, request or {})
+    return choice
+
+
+def _reviewed_ids(parts: Sequence[Row], selected: list[dict], request: Row) -> dict[str, dict[str, list[str]]]:
+    ids: dict[str, dict[str, list[str]]] = {}
+    only = any(request.get(key) for key in ("audio_only", "video_only", "subs_only", "chapters_only"))
+    for raw, chosen in zip(parts, selected):
+        number = str((raw.get("title") or {}).get("part") or 0)
+        if number in ids:
+            return {}
+        ids[number] = {}
+        for kind, flag, picks in (
+            ("video", "video_only", [chosen["video"]]),
+            ("audio", "audio_only", [chosen["audio"], *chosen["other_audio"]]),
+            ("subtitles", "subs_only", chosen["subtitles"]),
+        ):
+            remaining = [] if only and not request.get(flag) else list(picks)
+            found = []
+            candidates = (
+                t for t in raw.get(kind) or [] if t.get("id") and not (t.get("data") or {}).get("audio_variant")
+            )
+            for track in sorted(candidates, key=reviewed_track_id):
+                fields = compact(track)
+                if fields in remaining:
+                    found.append(reviewed_track_id(track))
+                    remaining.remove(fields)
+            if remaining:
+                return {}
+            ids[number][kind] = found
+    return ids
 
 
 def _choose(

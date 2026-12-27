@@ -2086,6 +2086,7 @@ class dl:
         nfo: bool | None = None,
         license_first: bool = False,
         reviewed_video_ids: dict[str, list[str]] | None = None,
+        reviewed_tracks: dict[str, dict[str, list[str]]] | None = None,
         video_ids: list[str] | None = None,
         audio_ids: list[str] | None = None,
         subtitle_ids: list[str] | None = None,
@@ -2159,6 +2160,7 @@ class dl:
             vcodec_priority=vcodec_priority,
             acodec_priority=acodec_priority,
             audio_quality_priority=audio_quality_priority,
+            reviewed_tracks=reviewed_tracks,
             video_ids=video_ids or [],
             audio_ids=audio_ids or [],
             subtitle_ids=subtitle_ids or [],
@@ -2493,6 +2495,10 @@ class dl:
         post_script_folders: list[Path] = []
         post_script_sample: dict[str, str] = {}
         wanted_total = sum(post_script_pending.values())
+        if reviewed_tracks:
+            parts = [str(getattr(t, "part", None) or 0) for t in titles if title_wanted(t, wanted)]
+            if sorted(parts) != sorted(reviewed_tracks):
+                raise RunStopped("Selected parts changed. Review this download again.")
 
         def settle_post_script_group(title: Any) -> None:
             """Count one title of its group as done; send the season event after the last one."""
@@ -2508,7 +2514,7 @@ class dl:
             Only a kind-only miss (-ado, -fso, no track left) skips without --skip-missing; any other miss
             stops the run. A run with one title always stops, because it has nothing else to download.
             """
-            if wanted_total <= 1 or not (kind_only or skip_missing):
+            if reviewed_tracks or wanted_total <= 1 or not (kind_only or skip_missing):
                 stop = f"{title}: {reason}"
                 self.log.error(stop)
                 raise RunStopped(stop)
@@ -3099,6 +3105,7 @@ class dl:
                     and not no_video
                     and sdh_mode != "off"
                     and not selection.subtitle_ids
+                    and not reviewed_tracks
                 ):
                     for video_track_n, video_track in enumerate(title.tracks.videos):
                         has_manifest_cc = bool(getattr(video_track, "closed_captions", None))

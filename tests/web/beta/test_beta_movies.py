@@ -1488,3 +1488,18 @@ def test_a_batch_leaves_out_a_movie_whose_file_changed_since_its_search(downstre
         review.get_by_role("button", name="Queue 1 title").click()
     assert queued.value.ok and queued.value.request.post_data_json["movieFileId"] == 6
     wait_until(lambda: len(started(server)) == 1)
+
+
+def test_a_reviewed_movie_sends_the_worker_choices(downstream, tmp_path, page):
+    from tests.web.test_off_range_selection import SDR, manifest, preview_part
+
+    server = shelf(downstream, tmp_path, page)
+    listed = preview_part(manifest(SDR), "DSNP", FILM_PAGES["DSNP"], {})
+    server.downloader.tracks_payload_by_source["DSNP", FILM_PAGES["DSNP"]] = listed
+    movie_page(server, page)
+    found = search_services(page)
+    with page.expect_request("**/download") as asked:
+        confirm_download(page, found.get_by_role("button", name="Download from Disney+"))
+    assert asked.value.post_data_json["track_stamp"]
+    wait_until(lambda: started(server) == ["DSNP"])
+    assert next(iter(server.downloader.job_options.values()))["reviewed_tracks"] == {"0": listed["download_tracks"]}
