@@ -4059,7 +4059,11 @@ def submit_job(
         jobs.direct_output_path(str(run.direct_output_dir), coord.downloads_dir())
         run.failure_stage = ""
     explicit_ids = any(payload.get(k) for k in options.TRACK_ID_OPTIONS)
-    if backend_name and not coord.is_builtin_backend(backend_name) and (explicit_ids or payload.get("reviewed_tracks")):
+    if (
+        backend_name
+        and not coord.is_builtin_backend(backend_name)
+        and (explicit_ids or payload.get("reviewed_tracks") or payload.get("reviewed_video_ids"))
+    ):
         health = engine.system.health()
         if payload.get("reviewed_tracks") and CAPABILITY_REVIEWED_TRACKS not in health.capabilities:
             raise EngineError(
