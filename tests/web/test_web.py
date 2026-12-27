@@ -15022,6 +15022,54 @@ def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale
     assert web.read_config()["settings"]["tmdb_api_key"] == "other-key"
 
 
+def test_stale_worker_secret_edit_is_refused_and_keeps_the_stored_key(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    config = web.read_config()
+    config["settings"] = {
+        **config["settings"],
+        "workers": [{"name": "us", "url": "http://us.test", "api_key": "first-key"}],
+    }
+    web.write_config(config)
+    initial = web.public_config(web.read_config())
+
+    changed = web.read_config()
+    changed["settings"]["workers"][0]["api_key"] = "other-key"
+    web.write_config(changed)
+
+    async def stale():
+        worker = {**initial["settings"]["workers"][0], "api_key": "stale-key"}
+        return as_page_sends(
+            web,
+            {"settings": {**initial["settings"], "workers": [worker]}},
+            initial["versions"],
+        )
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(web.save_config(SimpleNamespace(json=stale)))
+    assert web.read_config()["settings"]["workers"][0]["api_key"] == "other-key"
+
+
+def test_a_stale_settings_base_is_refused_without_overwriting_the_current_value(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    initial = web.public_config(web.read_config())
+    changed = web.read_config()
+    changed["settings"]["late_warning_hours"] = 50
+    web.write_config(changed)
+
+    async def stale():
+        return as_page_sends(
+            web,
+            {"settings": {**initial["settings"], "late_warning_hours": 38}},
+            initial["versions"],
+        )
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(web.save_config(SimpleNamespace(json=stale)))
+    assert web.read_config()["settings"]["late_warning_hours"] == 50
+
+
 def test_settings_revision_changes_on_undo_and_repeat(tmp_path, monkeypatch):
     web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
