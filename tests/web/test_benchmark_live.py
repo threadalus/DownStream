@@ -179,6 +179,36 @@ def test_counts_reports_an_unreadable_inbox_and_keeps_the_queue_and_run_approval
     assert server.counts() == {"running": 1, "queued": 2, "approvals": [approval], "inbox_error": INBOX_ERROR}
 
 
+def test_activity_counts_paused_episodes_within_the_queue(server):
+    idle(server)
+    server.coordinator.waiting.update({1: {"paused": True}, 2: {"paused": False}})
+    for reply in (server.counts(), server.activity()):
+        assert reply["queued"] == 2 and reply["paused"] == 1
+
+
+def test_v1_status_distinguishes_an_unreadable_inbox_from_zero(server):
+    def status():
+        request = make_mocked_request("GET", "/api/v1/status", app=server.app)
+        response = asyncio.run(server.web.v1_status(request))
+        assert response.status == 200
+        return json.loads(response.body)
+
+    idle(server)
+    server.ask()
+    server.coordinator.waiting.update({1: {}, 2: {}})
+    before = status()
+    assert before["unread"] == 1 and "inbox_error" not in before
+    assert before["downloads"] == {"running": 0, "queued": 2}
+    with closing(sqlite3.connect(server.data / "state.db")) as db:
+        db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+        assert status() == {**before, "unread": 0, "inbox_error": "DownStream couldn’t read the inbox. Try again."}
+        db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+    assert status() == before
+    with server.sync.on_coordinator(server.coordinator):
+        server.sync.change_inbox(lambda box: box["items"].clear())
+    assert status() == {**before, "unread": 0}
+
+
 def test_both_lookups_can_fail_without_hiding_a_local_sign_in(server):
     unreadable_inbox(server)
     server.fail_lookup()

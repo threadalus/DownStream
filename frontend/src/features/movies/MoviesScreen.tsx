@@ -692,6 +692,7 @@ function MoviesShelfView() {
       />
 
       <QuickPickerDialog
+        key={pickerTmdb}
         target={pickerTarget}
         onClose={() => {
           setPickerTmdb(null);

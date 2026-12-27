@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { unseatFrom } from '../../ui/index';
 import { closeNativeDialog, openNativeDialog } from './libraryState';
 
 export interface BatchReviewItem {
@@ -18,8 +19,11 @@ export interface BatchReviewDialogProps {
   readonly onQueueDownloads?: (items: readonly BatchReviewItem[]) => Promise<void>;
 }
 
-export function BatchReviewDialog({
-  open,
+export function BatchReviewDialog(props: BatchReviewDialogProps) {
+  return props.open ? <BatchReview {...props} /> : null;
+}
+
+function BatchReview({
   items,
   onRemove,
   onClearAll,
@@ -28,16 +32,17 @@ export function BatchReviewDialog({
 }: BatchReviewDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) {
-      return;
-    }
-    if (!open) {
-      closeNativeDialog(dialog);
       return;
     }
     openNativeDialog(dialog);
@@ -45,18 +50,15 @@ export function BatchReviewDialog({
 
     const onCancel = (event: Event) => {
       event.preventDefault();
-      onClose();
+      onCloseRef.current();
     };
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      unseatFrom(dialog);
       closeNativeDialog(dialog);
     };
-  }, [open, onClose]);
-
-  if (!open) {
-    return null;
-  }
+  }, []);
 
   const actionableItems = items.filter((item) => item.actionable);
 
@@ -68,8 +70,7 @@ export function BatchReviewDialog({
     setErrorMsg(null);
     void onQueueDownloads(actionableItems).then(
       () => {
-        setBusy(false);
-        onClose();
+        if (dialogRef.current) onClose();
       },
       (caught: unknown) => {
         setBusy(false);

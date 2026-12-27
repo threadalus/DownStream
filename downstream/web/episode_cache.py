@@ -101,6 +101,14 @@ def _digest(revision):
     return revision.rpartition(":")[2] if revision else None
 
 
+def _same_show(previous, revision):
+    if not previous or not revision:
+        return False
+    if ":" in previous and ":" in revision:
+        return previous.partition(":")[0] == revision.partition(":")[0]
+    return _digest(previous) == _digest(revision)
+
+
 def _valid_index(entry):
     return (
         isinstance(entry, list)
@@ -288,11 +296,8 @@ class Episodes:
                 self.quality.pop(key, None)
                 continue
             previous, saved = index[key]
-            current = bool(revision and _digest(previous) == _digest(revision))
-            same_show = (
-                previous and revision and ":" in previous and previous.partition(":")[0] == revision.partition(":")[0]
-            )
-            if current or same_show:
+            if _same_show(previous, revision):
+                current = _digest(previous) == _digest(revision)
                 result[sid] = (rows[key], current and not self._expired(key, saved, now), saved)
         return result
 
@@ -300,17 +305,29 @@ class Episodes:
         """Return local (rows, complete) pairs by series ID, omitting unknown lists."""
         return {sid: (rows, complete) for sid, (rows, complete, _) in self.cached_with_saved(target, revisions).items()}
 
+    async def _saved_rows(self, key):
+        def snapshot():
+            with self.db.read() as conn:
+                return self.db.get_cache_entry_in(conn, ROWS, key), self.db.get_cache_entry_in(conn, INDEX, key)
+
+        rows, index = await asyncio.to_thread(snapshot)
+        if not _valid_rows(rows):
+            return None
+        if key in self.library:
+            target, series_id, revision = self.library[key]
+            previous = index[0] if _valid_index(index) else None
+            if ":" in (revision or "") and not _same_show(previous, revision):
+                self.queue_refresh(target, [series_id])
+                return []
+        return rows
+
     async def read(self, target, series_id, *, refresh=False):
         key = self.key(target, series_id)
-        if not refresh:
-            saved = await asyncio.to_thread(self.db.get_cache_entry, ROWS, key)
-            if _valid_rows(saved):
-                return saved
+        if not refresh and (saved := await self._saved_rows(key)) is not None:
+            return saved
         async with self.locks.setdefault(key, asyncio.Lock()):
-            if not refresh:
-                saved = await asyncio.to_thread(self.db.get_cache_entry, ROWS, key)
-                if _valid_rows(saved):
-                    return saved
+            if not refresh and (saved := await self._saved_rows(key)) is not None:
+                return saved
             revision = self.library[key][2] if key in self.library else None
             rows = await asyncio.to_thread(self.fetch, target, series_id)
             await asyncio.to_thread(self.save, key, rows, revision)

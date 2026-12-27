@@ -51,13 +51,13 @@ export function FloatingProgress() {
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   const activeRuns = runs ?? [];
-  const totalCount = Math.max(
+  const paused = counts?.paused ?? 0;
+  const active = Math.max(
     activeRuns.length,
-    counts ? counts.running + counts.queued : 0,
+    counts ? counts.running + counts.queued - paused : 0,
   );
-  const hasActive = totalCount > 0;
   const isDisconnected = connectionState !== 'connected';
-  const visible = hasActive || isDisconnected;
+  const visible = active > 0 || paused > 0 || isDisconnected;
 
   useLayoutEffect(() => {
     if (typeof document === 'undefined') {
@@ -113,6 +113,13 @@ export function FloatingProgress() {
 
   const primaryRun = activeRuns[0];
   const pct = primaryRun ? readProgressPct(primaryRun) : null;
+  const activeLabel = primaryRun && !isDisconnected
+    ? readCardMeta(primaryRun) + (active > 1 ? ` · +${String(active - 1)} more` : '')
+    : `${String(active)} active` + (isDisconnected ? (active === 1 ? ' download' : ' downloads') : '');
+  const summary = [
+    active > 0 ? activeLabel : '',
+    paused > 0 ? `${String(paused)} paused` : '',
+  ].filter(Boolean).join(' · ');
 
   const handleOpenDownloads = (event: MouseEvent<HTMLAnchorElement>) => {
     if (
@@ -150,13 +157,7 @@ export function FloatingProgress() {
                 ? 'Offline · Showing saved data'
                 : 'Reconnecting…'}
             </div>
-            {hasActive ? (
-              <div className="s num">
-                {totalCount === 1
-                  ? '1 active download'
-                  : `${String(totalCount)} active downloads`}
-              </div>
-            ) : null}
+            {summary ? <div className="s num">{summary}</div> : null}
           </div>
           <button
             type="button"
@@ -172,26 +173,22 @@ export function FloatingProgress() {
           <div className="fp-row">
             <div className="fp-copy">
               <div className="t ell">
-                {primaryRun ? readCardTitle(primaryRun) : 'Downloading'}
+                {primaryRun ? readCardTitle(primaryRun) : active ? 'Downloading' : 'Downloads'}
               </div>
-              <div className="s ell">
-                {primaryRun
-                  ? `${readCardMeta(primaryRun)}${
-                      totalCount > 1 ? ` · +${String(totalCount - 1)} more` : ''
-                    }`
-                  : `${String(totalCount)} active`}
-              </div>
+              <div className="s ell">{summary}</div>
             </div>
             <span className="fp-pct num">
-              {pct !== null ? `${String(pct)}%` : <Icon name="down" />}
+              {pct !== null ? `${String(pct)}%` : <Icon name={active ? 'down' : 'pause'} />}
             </span>
           </div>
-          <progress
-            className="bar fp-bar"
-            max={100}
-            value={pct !== null ? pct : undefined}
-            aria-label="Download progress"
-          />
+          {active > 0 ? (
+            <progress
+              className="bar fp-bar"
+              max={100}
+              value={pct !== null ? pct : undefined}
+              aria-label="Download progress"
+            />
+          ) : null}
         </a>
       )}
     </div>

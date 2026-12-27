@@ -384,3 +384,14 @@ describe('API boundary schemas', () => {
     });
   });
 });
+
+describe('paused downloads', () => {
+  const counts = { running: 0, queued: 1, approvals: [], audio_questions: 0 };
+
+  it.each([parseCountsPayload, parseBusyPayload])('accepts only a whole number within the queue: %o', (parse) => {
+    expect(parse({ ...counts, paused: 1 }).paused).toBe(1);
+    for (const paused of [-1, 0.5, 2, '1']) {
+      expect(() => parse({ ...counts, paused })).toThrow('paused must be a count within the queue');
+    }
+  });
+});

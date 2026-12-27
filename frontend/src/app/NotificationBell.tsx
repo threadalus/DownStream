@@ -21,6 +21,7 @@ import {
   Icon,
   ServiceLogo,
   say,
+  unseatFrom,
   when,
   type GlyphTone,
   type IconName,
@@ -212,11 +213,6 @@ export function NotificationBell() {
     if (!dialog) {
       return;
     }
-    if (!isOpen) {
-      userPickedTabRef.current = false;
-      closeDialog(dialog);
-      return;
-    }
     openDialog(dialog);
     closeBtnRef.current?.focus({ preventScroll: true });
 
@@ -227,6 +223,8 @@ export function NotificationBell() {
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
+      userPickedTabRef.current = false;
+      unseatFrom(dialog);
       closeDialog(dialog);
     };
   }, [isOpen, closeBell]);
@@ -465,20 +463,27 @@ export function NotificationBell() {
             {actionError}
           </p>
         ) : null}
-        {loadError && !box ? (
-          <div className="bell-empty">
-            <p className="s">{loadError}</p>
+        {loadError && activeTab !== 'activity' ? (
+          <div className="bell-err">
+            <p className="fnote bad" role="alert">{loadError}</p>
             <button
               type="button"
               className="btn sm"
-              onClick={() => {
-                void inboxQuery.refetch();
+              onClick={(event) => {
+                const retry = event.currentTarget;
+                void inboxQuery.refetch().then(({ isError }) => {
+                  const focused = document.activeElement;
+                  if (!isError && (focused === retry || focused === document.body)) {
+                    closeBtnRef.current?.focus({ preventScroll: true });
+                  }
+                });
               }}
             >
               Retry
             </button>
           </div>
-        ) : activeTab === 'activity' ? (
+        ) : null}
+        {activeTab === 'activity' ? (
           subview === 'log' ? (
             <div className="bell-activity">
               {statusLoading && !statusData ? (
@@ -634,7 +639,7 @@ export function NotificationBell() {
               </button>
             </div>
           )
-        ) : !box ? (
+        ) : loadError && !box?.items.length ? null : !box ? (
           <div className="bell-empty">
             <p className="quiet">Loading notifications…</p>
           </div>

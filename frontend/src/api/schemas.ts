@@ -36,9 +36,13 @@ export interface ApprovalItem {
   [key: string]: unknown;
 }
 
-export interface CountsPayload {
+interface DownloadCounts {
   running: number;
   queued: number;
+  paused?: number;
+}
+
+export interface CountsPayload extends DownloadCounts {
   approvals: ApprovalItem[];
   audio_questions?: number;
   unread?: number;
@@ -71,9 +75,7 @@ interface SignInObservation {
   observation: { state: string };
 }
 
-export interface BusyPayload {
-  running: number;
-  queued: number;
+export interface BusyPayload extends DownloadCounts {
   approvals: ApprovalItem[];
   audio_questions?: number;
   inbox_error?: string;
@@ -258,34 +260,42 @@ export function parseSessionPayload(raw: unknown): SessionPayload {
   return payload;
 }
 
+function downloadCounts(raw: Record<string, unknown>, source: string): DownloadCounts {
+  const running = raw['running'];
+  const queued = raw['queued'];
+  const paused = raw['paused'];
+  if (!isFiniteNumber(running)) {
+    throw new PayloadValidationError(`${source}.running must be a finite number`);
+  }
+  if (!isFiniteNumber(queued)) {
+    throw new PayloadValidationError(`${source}.queued must be a finite number`);
+  }
+  if (paused === undefined) return { running, queued };
+  if (!isFiniteNumber(paused) || !Number.isInteger(paused) || paused < 0 || paused > queued) {
+    throw new PayloadValidationError(`${source}.paused must be a count within the queue`);
+  }
+  return { running, queued, paused };
+}
+
 export function parseCountsPayload(raw: unknown): CountsPayload {
   if (!isRecord(raw)) {
     throw new PayloadValidationError('counts payload must be an object');
   }
-  const running = raw['running'];
-  const queued = raw['queued'];
+  const downloads = downloadCounts(raw, 'counts');
   const audioQuestions = raw['audio_questions'];
   const unread = raw['unread'];
-
-  if (!isFiniteNumber(running)) {
-    throw new PayloadValidationError('counts.running must be a finite number');
-  }
-  if (!isFiniteNumber(queued)) {
-    throw new PayloadValidationError('counts.queued must be a finite number');
-  }
   const approvals = parseApprovalsArray(raw['approvals'], 'counts');
   const inboxError = raw['inbox_error'];
   checkActivityError(inboxError, 'counts.inbox_error');
   if (typeof inboxError === 'string') {
-    return { running, queued, approvals, inbox_error: inboxError };
+    return { ...downloads, approvals, inbox_error: inboxError };
   }
   if (!isFiniteNumber(audioQuestions)) {
     throw new PayloadValidationError('counts.audio_questions must be a finite number');
   }
 
   const payload: CountsPayload = {
-    running,
-    queued,
+    ...downloads,
     approvals,
     audio_questions: audioQuestions,
   };
@@ -352,21 +362,13 @@ export function parseBusyPayload(raw: unknown): BusyPayload {
   if (!isRecord(raw)) {
     throw new PayloadValidationError('busy payload must be an object');
   }
-  const running = raw['running'];
-  const queued = raw['queued'];
-  if (!isFiniteNumber(running)) {
-    throw new PayloadValidationError('busy.running must be a finite number');
-  }
-  if (!isFiniteNumber(queued)) {
-    throw new PayloadValidationError('busy.queued must be a finite number');
-  }
+  const downloads = downloadCounts(raw, 'busy');
   const approvals = parseApprovalsArray(raw['approvals'], 'busy');
   checkActivityError(raw['inbox_error'], 'busy.inbox_error');
   checkActivityError(raw['remote_sign_in_error'], 'busy.remote_sign_in_error');
   const payload: BusyPayload = {
     ...raw,
-    running,
-    queued,
+    ...downloads,
     approvals,
   };
   const audioQuestions = raw['audio_questions'];

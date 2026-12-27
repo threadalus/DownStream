@@ -54,7 +54,8 @@ Whether everything works, and what is going on.
 ```
 
 `ok` is `null` until the first check, a few seconds after start. `unread` counts the notifications
-not seen yet.
+not seen yet. If DownStream cannot read the inbox, the response includes an `inbox_error` message
+and keeps `unread` at `0` for older clients. Ignore that count while `inbox_error` is present.
 
 ### `POST /api/v1/sync`
 
