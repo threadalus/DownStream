@@ -1424,19 +1424,15 @@ def _title_and_tracks_with_manifest(
         return title, service.get_tracks(title)
 
 
-def _tracks_with_manifest(mpd: str) -> Tracks:
-    return _title_and_tracks_with_manifest(mpd)[1]
-
-
 def test_get_tracks_uses_stream_language_when_playback_has_no_default_audio() -> None:
-    tracks = _tracks_with_manifest(_mpd(' lang="ja"'))
+    tracks = _title_and_tracks_with_manifest(_mpd(' lang="ja"'))[1]
 
     assert [track.language for track in tracks.audio] == [Language.get("ja")]
 
 
 def test_get_tracks_reports_parser_error_when_stream_needs_missing_fallback() -> None:
     with pytest.raises(ValueError, match=r"(?i)fallback language"):
-        _tracks_with_manifest(_mpd(""))
+        _title_and_tracks_with_manifest(_mpd(""))
 
 
 def language_attr(language: str) -> str:

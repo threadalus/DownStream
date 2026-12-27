@@ -1352,20 +1352,6 @@ async def test_input_handler_rejects_bad_requests(
     assert await error_code("1", job.job_id) is APIErrorCode.JOB_NOT_FOUND
 
 
-FAKE_FAILING_WORKER = """
-import sys
-from downstream.downloader.core.api import download_worker
-
-
-def fail(*args, **kwargs):
-    {}[[1]] = 2
-
-
-download_worker.perform_download = fail
-sys.exit(download_worker.main(["worker"] + sys.argv[1:]))
-"""
-
-
 def test_client_job_view_hides_debug_fields_without_debug_api() -> None:
     from downstream.downloader.core.api.job_handlers import client_job_view
     from downstream.downloader.core.api.key_policy import KeyPolicy
@@ -1376,21 +1362,6 @@ def test_client_job_view_hides_debug_fields_without_debug_api() -> None:
     assert client_job_view(job, off) == {"job_id": "j"}
     assert client_job_view(job, None) == {"job_id": "j"}
     assert client_job_view(job, on) == job
-
-
-FAKE_SKIPPING_WORKER = """
-import sys
-from downstream.downloader.core.api import download_worker
-
-
-def skip_then_stop(*args, progress_callback, **kwargs):
-    progress_callback({"skipped_titles": [{"title": "Show S01E02", "reason": "missing ko"}]})
-    raise RuntimeError("Download failed: Skipped all 2 titles")
-
-
-download_worker.perform_download = skip_then_stop
-sys.exit(download_worker.main(["worker"] + sys.argv[1:]))
-"""
 
 
 def test_a_stopped_run_names_its_reason_in_the_job_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

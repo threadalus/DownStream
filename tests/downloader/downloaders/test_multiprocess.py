@@ -9,8 +9,6 @@ Pins the spawned-child fan-out path in ``requests()``/``download_multiprocess``:
   the advances summed by a caller equal the segment count.
 - A child that dies (its worker sends ``__mp_error__``) surfaces as a ``RuntimeError`` from
   the generator without hanging.
-- A process-global ``DOWNLOAD_CANCELLED`` set mid-batch terminates the spawned children (which
-  carry their own fresh flag and can't see it) and the teardown join reaps them promptly.
 - A live speed limit set, raised or removed mid-batch reaches the spawned children, which split it.
 
 Children are spawned and re-import the module, so monkeypatched module attributes do NOT reach
@@ -46,9 +44,6 @@ def seg_body(index: int, repeat: int = SEG_REPEAT) -> bytes:
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         server = self.server
-        delay = getattr(server, "delay", 0.0)
-        if delay:
-            time.sleep(delay)
         path, _, query = self.path.partition("?")
         required = getattr(server, "require_query", "")
         if required and query != required:
@@ -85,7 +80,6 @@ class _Server(ThreadingHTTPServer):
 @pytest.fixture
 def server():
     srv = _Server(("127.0.0.1", 0), _Handler)
-    srv.delay = 0.0
     srv.require_query = ""
     srv.repeat = SEG_REPEAT
     srv.gate = None  # an Event that holds every segment outside ``ungated`` until it is set
@@ -236,16 +230,6 @@ def test_children_carry_session_params(server, tmp_path):
     assert len(files) == n
     for f in files:
         assert f.read_bytes() == seg_body(int(f.stem.split("_")[1]))
-
-
-def test_child_rate_share_splits_the_cap_between_running_children():
-    assert dl.child_rate_share(2) == 0.0  # no limiter: nothing to split
-    dl.set_speed_limit(None, live=True)
-    assert dl.child_rate_share(2) == 0.0  # a live limiter with no cap
-    dl.set_speed_limit(1_000_000, live=True)
-    assert dl.child_rate_share(4) == 250_000.0
-    assert dl.child_rate_share(1) == 1_000_000.0
-    assert dl.child_rate_share(0) == 0.0
 
 
 def test_a_child_follows_each_share_its_parent_writes():

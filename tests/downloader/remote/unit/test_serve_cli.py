@@ -19,7 +19,6 @@ def runner() -> CliRunner:
 
 def test_serve_api_only_with_no_widevine_rejected(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
     """`--api-only` is mutually exclusive with `--no-widevine`/`--no-playready`."""
-    monkeypatch.setenv("DOWNSTREAM_NO_RUN", "1")  # belt-and-braces; not currently checked
 
     # Stub web.run_app to avoid actually starting the server if validation passes.
     from aiohttp import web

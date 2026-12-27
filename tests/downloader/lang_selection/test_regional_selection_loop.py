@@ -268,17 +268,10 @@ class HdrRegionalService(RegionalVideoService):
         )
 
 
-class SelectedWithStandalone(harness.Selected):
-    def __init__(self, tracks: Tracks) -> None:
-        super().__init__(tracks)
-        self.ids["standalone"] = [t.id for t in tracks.videos if not t.hybrid_base_only]
-
-
 def run_hdr(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, videos: list, ranges: list, **flags: Any
 ) -> Any:
     harness.stub_hybrid(monkeypatch)
-    monkeypatch.setattr(harness, "Selected", SelectedWithStandalone)
     service = HdrRegionalService("en", videos)
     range_ = [Video.Range[r] for r in ranges]
     return run(monkeypatch, caplog, service, quality=[2160], v_lang=["en"], range_=range_, **flags)

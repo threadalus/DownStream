@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,22 +11,10 @@ import pytest
 from downstream.downloader.commands.dl import dl
 from downstream.downloader.core.dl_options import DEFAULT_DOWNLOAD_PARAMS, cast_dl_params
 from downstream.downloader.core.run_plan import PlanError, api_plan, check_options
-from downstream.downloader.core.titles import Episode
-from downstream.downloader.core.tracks import Audio, Subtitle, Tracks, Video
-from downstream.downloader.core.tracks.selection import Kept, Skip, TrackSelection
+from downstream.downloader.core.tracks import Audio, Subtitle, Video
+from downstream.downloader.core.tracks.selection import Kept, Skip
 from tests.downloader.admission import refusal
-
-
-class EXAMPLE:
-    """Test service marker class."""
-
-
-def selection(**flags: Any) -> TrackSelection:
-    """Build a TrackSelection with every filter off except the supplied flags."""
-    off: dict[str, Any] = {}
-    for flag in fields(TrackSelection):
-        off[flag.name] = None if "None" in str(flag.type) else [] if str(flag.type).startswith("list") else False
-    return TrackSelection(**{**off, **flags})
+from tests.downloader.lang_selection.test_track_selection import episode, kept, selection
 
 
 def video(id_: str = "v1", language: str = "en", **kwargs: Any) -> Video:
@@ -47,21 +34,6 @@ def audio(id_: str = "a1", language: str = "en", **kwargs: Any) -> Audio:
 def subtitle(id_: str = "s1", language: str = "en", **kwargs: Any) -> Subtitle:
     kwargs.setdefault("codec", Subtitle.Codec.WebVTT)
     return Subtitle(id_=id_, url=f"https://cdn.example/{id_}", language=language, **kwargs)
-
-
-def episode(*tracks: Any, language: str = "en") -> Episode:
-    title = Episode(id_="show-s01-e001", service=EXAMPLE, title="Show", season=1, number=1, language=language)
-    title.tracks = Tracks(list(tracks))
-    return title
-
-
-def kept(outcome: Kept | Skip) -> dict[str, list[str]]:
-    assert isinstance(outcome, Kept), outcome
-    return {
-        "video": [t.id for t in outcome.tracks.videos],
-        "audio": [t.id for t in outcome.tracks.audio],
-        "subs": [t.id for t in outcome.tracks.subtitles],
-    }
 
 
 def test_same_language_subtitles_choosing_one_downloads_only_that_one() -> None:

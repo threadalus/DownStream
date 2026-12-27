@@ -21,8 +21,8 @@ command, and learn where the finished file lands.
 
 downstream drives several external tools (FFmpeg, MKVToolNix, shaka-packager, and
 others) to decrypt, repack, and mux media, and it needs a config file. The
-`downstream setup` command prepares both. If you used the install script, setup
-has already run. You can run it again at any time:
+`downstream setup` command prepares both. Run it after `uv sync`, and you can
+run it again at any time:
 
 ```shell
 downstream setup

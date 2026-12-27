@@ -13,7 +13,7 @@ from downstream.downloader.core.api.service_options import listed_titles
 from downstream.downloader.core.engine import EmbeddedEngine
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.downloader.core.titles.episode import Episode
-from downstream.downloader.core.tracks import Audio, Subtitle, Video
+from downstream.downloader.core.tracks import Video
 from downstream.downloader.core.tracks.track import Track
 from downstream.downloader.core.wire import (
     serialize_drm,
@@ -43,37 +43,6 @@ def video(**overrides) -> Video:
     )
     base.update(overrides)
     return Video(**base)
-
-
-def audio(**overrides) -> Audio:
-    base = dict(
-        url="https://example.com/a.mpd",
-        language=Language.get("en"),
-        descriptor=Track.Descriptor.URL,
-        codec=Audio.Codec.AAC,
-        bitrate=128_000,
-        channels=2,
-        joc=0,
-        descriptive=False,
-        id_="audio-001",
-    )
-    base.update(overrides)
-    return Audio(**base)
-
-
-def subtitle(**overrides) -> Subtitle:
-    base = dict(
-        url="https://example.com/s.vtt",
-        language=Language.get("en"),
-        descriptor=Track.Descriptor.URL,
-        codec=Subtitle.Codec.WebVTT,
-        cc=False,
-        sdh=False,
-        forced=False,
-        id_="sub-001",
-    )
-    base.update(overrides)
-    return Subtitle(**base)
 
 
 @pytest.mark.parametrize(

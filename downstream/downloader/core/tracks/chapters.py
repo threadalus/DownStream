@@ -65,9 +65,6 @@ class Chapters(SortedKeyList, ABC):
                     f"The chapter numbers {line_1_number} and {line_2_number} do not match on:\n{line_1}\n{line_2}"
                 )
 
-            if not timestamp:
-                raise SyntaxError(f"The timestamp is missing on: {line_1}")
-
             chapters.append(Chapter(timestamp, name))
 
         return cls(chapters)

@@ -52,19 +52,6 @@ class UpdateChecker:
             return {}
 
     @staticmethod
-    def parse_version(version_string: str) -> str:
-        """
-        Parse and normalise version string by removing 'v' prefix.
-
-        Args:
-            version_string: Raw version string from API
-
-        Returns:
-            Cleaned version string
-        """
-        return version_string.lstrip("v")
-
-    @staticmethod
     def is_valid_version(version: str) -> bool:
         """
         Validate version string format.
@@ -105,7 +92,7 @@ class UpdateChecker:
                 return None
 
             data = response.json()
-            latest_version = cls.parse_version(data.get("tag_name", ""))
+            latest_version = data.get("tag_name", "").lstrip("v")
 
             return latest_version if cls.is_valid_version(latest_version) else None
 

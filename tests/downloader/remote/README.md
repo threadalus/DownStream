@@ -1,18 +1,18 @@
-# tests/remote/
+# tests/downloader/remote/
 
-Test suite for the unshackle remote-services subsystem:
+Test suite for the DownStream remote-services subsystem:
 
-- `unshackle/core/remote_service.py`: `RemoteClient`, `RemoteService`, helpers
-- `unshackle/core/api/`: routes, handlers, session_store, input_bridge,
+- `downstream/downloader/core/remote_service.py`: `RemoteClient`, `RemoteService`, helpers
+- `downstream/downloader/core/api/`: routes, handlers, session_store, input_bridge,
   download_manager, errors, compression
-- `unshackle/commands/serve.py`: CLI surface
+- `downstream/downloader/commands/serve.py`: CLI surface (`downstream-dl serve`)
 
 Two tiers:
 
 | Tier | Where | Network | Default |
 |------|-------|---------|---------|
-| **unit** | `tests/remote/unit/` | mocked (`responses`, in-process aiohttp) | runs by default |
-| **e2e**  | `tests/remote/e2e/`  | hits an `unshackle serve` instance | skipped unless `--live` |
+| **unit** | `tests/downloader/remote/unit/` | mocked (`responses`, in-process aiohttp) | runs by default |
+| **e2e**  | `tests/downloader/remote/e2e/`  | hits a `downstream-dl serve` instance | skipped unless `--live` |
 
 ## Install test deps
 
@@ -23,7 +23,7 @@ uv sync --group test
 ## Run unit tests
 
 ```powershell
-uv run pytest tests/remote/unit -v
+uv run pytest tests/downloader/remote/unit -v
 ```
 
 Fast, hermetic, no external calls.
@@ -32,7 +32,7 @@ Fast, hermetic, no external calls.
 
 The suite can either:
 1. **Spawn its own serve** (default with `--live`): starts
-   `uv run unshackle serve --host 127.0.0.1 --port <free> --no-key --remote-only`
+   `uv run downstream-dl serve --host 127.0.0.1 --port <free> --no-key --remote-only`
    for the session, waits for `/api/health`, tears it down at the end.
 2. **Talk to an external serve** you started in another shell: pass
    `--server-url http://host:port`.
@@ -43,35 +43,35 @@ Spawn mode is controlled by `--spawn-serve {auto, always, never}` (default
 ### Auto-spawn (recommended)
 
 ```powershell
-uv run pytest tests/remote/e2e -v --live
+uv run pytest tests/downloader/remote/e2e -v --live
 ```
 
 ### External serve
 
 ```powershell
 # in shell A
-uv run unshackle serve --host 0.0.0.0 --no-key --remote-only
+uv run downstream-dl serve --host 0.0.0.0 --no-key --remote-only
 
 # in shell B
-uv run pytest tests/remote/e2e -v --live --server-url http://localhost:8786
+uv run pytest tests/downloader/remote/e2e -v --live --server-url http://localhost:8786
 ```
 
 ### With API key
 
 ```powershell
-uv run pytest tests/remote/e2e -v --live --secret-key your-key
+uv run pytest tests/downloader/remote/e2e -v --live --secret-key your-key
 ```
 
 ### Limit which services run
 
 ```powershell
-uv run pytest tests/remote/e2e -v --live --services FOO,BAR
+uv run pytest tests/downloader/remote/e2e -v --live --services FOO,BAR
 ```
 
 ## Configure e2e scenarios
 
-Copy `tests/remote/e2e/fixtures/fixtures-example.yaml` to
-`tests/remote/e2e/fixtures/fixtures.yaml` (gitignored) and fill in the
+Copy `tests/downloader/remote/e2e/fixtures/fixtures-example.yaml` to
+`tests/downloader/remote/e2e/fixtures/fixtures.yaml` (gitignored) and fill in the
 services you have access to. Schema (see the example file for full docs):
 
 ```yaml
@@ -99,7 +99,7 @@ geofence, etc.) or if the matching `runs_*_test` flag is false.
 ## Run everything
 
 ```powershell
-uv run pytest tests/remote -v --live
+uv run pytest tests/downloader/remote -v --live
 ```
 
 ## CLI flags added
@@ -107,9 +107,9 @@ uv run pytest tests/remote -v --live
 | Flag | Default | Purpose |
 |------|---------|---------|
 | `--live` | off | Opt in to e2e tests |
-| `--server-url URL` | `""` (or `$UNSHACKLE_SERVE_URL`) | Target external server; empty triggers auto-spawn |
+| `--server-url URL` | `""` (or `$DOWNSTREAM_SERVE_URL`) | Target external server; empty triggers auto-spawn |
 | `--spawn-serve {auto,always,never}` | `auto` | Spawn serve when no URL given |
-| `--secret-key KEY` | `""` (or `$UNSHACKLE_SECRET_KEY`) | `X-Secret-Key` header |
+| `--secret-key KEY` | `""` (or `$DOWNSTREAM_SECRET_KEY`) | `X-Secret-Key` header |
 | `--services A,B` | (all) | Restrict e2e to these tags |
 
 ## Markers
@@ -121,7 +121,7 @@ uv run pytest tests/remote -v --live
 Run only fast unit tests:
 
 ```powershell
-uv run pytest tests/remote -n auto -m "unit and not slow"
+uv run pytest tests/downloader/remote -n auto -m "unit and not slow"
 ```
 
 ## Adding a new service to e2e

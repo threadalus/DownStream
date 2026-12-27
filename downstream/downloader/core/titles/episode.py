@@ -14,7 +14,7 @@ from sortedcontainers import SortedKeyList
 from downstream.downloader.core.config import config
 from downstream.downloader.core.titles.title import Title, wanted_selects
 from downstream.downloader.core.utilities import sanitize_filename
-from downstream.downloader.core.utils.template_formatter import TemplateFormatter, detect_spacer
+from downstream.downloader.core.utils.template_formatter import TemplateFormatter, format_folder
 
 
 class Episode(Title):
@@ -248,13 +248,7 @@ class Episode(Title):
                 else:
                     # folders keep the year, unless the season label is already the air year
                     context["year"] = "" if str(self.year) == context["season"] else self.year or ""
-                spacer = detect_spacer(template)  # one style for the whole path
-                segments = [
-                    TemplateFormatter(seg, spacer).format(context)
-                    for seg in re.split(r"[\\/]", template)
-                    if seg.strip()
-                ]
-                return "/".join(s for s in segments if s)
+                return format_folder(template, context)
 
             series_template = config.output_template.get(self.template_kind())
             if series_template:
@@ -305,7 +299,6 @@ class Series(SortedKeyList, ABC):
     def tree(self, verbose: bool = False) -> RenderableType:
         seasons = Counter(x.season for x in self)
         num_seasons = len(seasons)
-        sum(seasons.values())
         season_breakdown = ", ".join(f"S{season}({count})" for season, count in sorted(seasons.items()))
         tree = Tree(
             f"{num_seasons} season{'s'[: num_seasons ^ 1]}, {season_breakdown}",

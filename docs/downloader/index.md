@@ -10,7 +10,7 @@ Smooth Streaming (ISM) parsing, both **Widevine** and **PlayReady** DRM, and a
 built-in HTTP server.
 
 !!! warning "Use responsibly"
-    The [GPL-3.0](https://github.com/downstream-dl/downstream/blob/main/LICENSE) licence covers downstream.
+    The [GPL-3.0](https://github.com/threadalus/DownStream/blob/main/LICENSE) licence covers downstream.
     Do not use it for content you do not have the rights to. Keep the core free and
     open, keep your own services private, and be kind.
 
@@ -47,21 +47,22 @@ at a title and it will:
 
 ## Installation at a glance
 
-A git clone with the install script is the recommended way to install downstream.
+A git clone with `uv` is the recommended way to install downstream.
 
 === "Linux (recommended)"
 
     ```shell
-    git clone https://github.com/downstream-dl/downstream.git
-    cd downstream
-    sh install.sh
+    git clone https://github.com/threadalus/DownStream.git
+    cd DownStream
+    uv sync --locked --python 3.13 --group dev --group test
+    uv run downstream setup
     uv run downstream-dl env check
     ```
 
 === "Advanced: uv tool"
 
     ```shell
-    uv tool install git+https://github.com/downstream-dl/downstream.git
+    uv tool install git+https://github.com/threadalus/DownStream.git
     downstream setup
     ```
 
@@ -69,8 +70,7 @@ A git clone with the install script is the recommended way to install downstream
     choose. `downstream setup` then puts the tools, config, and data in your user
     data and config directories.
 
-The install script installs `uv` and downstream, then runs `downstream setup`. In a
-clone, run every command as `uv run downstream ...`. The examples on this site use
+In a clone, run every command as `uv run downstream ...`. The examples on this site use
 the bare `downstream` command.
 
 !!! note "External tools"
