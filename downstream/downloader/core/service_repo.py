@@ -371,7 +371,10 @@ def _matches_checkout(dest: Path, spec: str, *, fetching_tag: bool = False) -> b
                 return True
             if not binaries.Git:
                 return pin in _offline_tags(metadata, current)
-            return pin in read("tag", "--points-at", "HEAD").splitlines()
+            if tags := read("tag", "--points-at", "HEAD").splitlines():
+                return pin in tags
+            # Older promotions moved HEAD and left the tag behind, so only the original tag can vouch for it.
+            return True if source == f"refs/tags/{pin}" else None
         if not pin:
             pin = _default_branch(dest)
             if pin is None:
@@ -1620,9 +1623,14 @@ def _promote_locked(staged: StagedServiceRepo) -> Callable[[], str | None]:
         with _refresh_lock(dest):
             if head(dest) != staged.sha or (tracked and head_of(dest, tracked) != target_oid):
                 return
-            restore_head()
+            # An interrupted undo must not leave HEAD on a commit that only other tags name.
+            tag_first = (tracked or "").startswith("refs/tags/")
+            if not tag_first:
+                restore_head()
             if tracked and old_upstream:
                 _run_git([*git, "update-ref", tracked, old_upstream], check=True)
+            if tag_first:
+                restore_head()
 
     try:
         _run_git([*update, staged.sha, "--"], check=True)

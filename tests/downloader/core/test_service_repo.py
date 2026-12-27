@@ -3959,3 +3959,70 @@ def test_a_pinned_reload_survives_a_git_check_that_turns_inconclusive(upstream, 
     monkeypatch.setattr(service_repo, "_run_git", timeout)
     finish_reload(staging)
     assert service_repo.head(dest) == old
+
+
+@pytest.mark.parametrize("release_tag", [False, True])
+@pytest.mark.parametrize("stopped", ["promotion", "rollback"])
+def test_a_tag_checkout_left_between_two_git_steps_keeps_running_and_updates(
+    upstream, monkeypatch, caplog, stopped, release_tag
+):
+    """Promotions before this version always left the first state: the new commit beside the old local tag."""
+    from downstream.downloader.core.config import config
+
+    url = "https://git.invalid/o/svc.git"
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", url)
+    spec = f"{url}@v1"
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", [spec])
+    old = service_repo.head(upstream.repo)
+    upstream.git("tag", "v1")
+    dest = service_repo.resolve_service_repo(spec)
+    if release_tag:
+        git_out(dest, "tag", "v1.0.0")
+    new = upstream.commit("X = 2\n")
+    upstream.git("tag", "-f", "v1")
+    service_repo.stamp_for(dest).unlink(missing_ok=True)
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([spec], data_dir=upstream.data)
+    run = service_repo._run_git
+
+    class Killed(BaseException):
+        pass
+
+    def kill(args, **kwargs):
+        moves = [word for word in ("reset", "checkout", "update-ref") if word in args]
+        if moves and seen and moves[0] != seen[0]:
+            raise Killed
+        seen.extend(moves)
+        return run(args, **kwargs)
+
+    seen = []
+    if stopped == "rollback":
+        staging.promote()
+    monkeypatch.setattr(service_repo, "_run_git", kill)
+    with pytest.raises(Killed):
+        staging.promote() if stopped == "promotion" else staging.rollback()
+    monkeypatch.setattr(service_repo, "_run_git", run)
+    assert (service_repo.head(dest) == service_repo.head_of(dest, "v1")) is False
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    caplog.clear()
+    assert service_repo.resolve_service_repo(spec) == dest and not warnings_in(caplog)
+    assert service_repo.head(dest) in (old, new)
+    service_repo.stamp_for(dest).unlink()
+    again = service_repo.StagedServiceRepos()
+    again.stage([spec], data_dir=upstream.data)
+    finish_reload(again)
+    assert service_repo.head(dest) == service_repo.head_of(dest, "v1") == new
+
+
+def test_a_moved_tag_from_an_older_promotion_keeps_running_with_a_warning(upstream, tagged_repo, caplog):
+    url, dest = tagged_repo
+    assert service_repo.refresh_repo(f"{url}@v1") == (dest, ["~EXAMPLE"])
+    moved = upstream.commit("X = 3\n")
+    git_out(dest, "fetch", "-q", "--no-tags", "--depth", "1", upstream.spec, moved)
+    git_out(dest, "reset", "-q", "--hard", moved)
+    service_repo.write_stamp(service_repo.stamp_for(dest))
+    caplog.clear()
+    assert service_repo.resolve_service_repo(f"{url}@v1") == dest
+    [warning] = warnings_in(caplog)
+    assert "could not check" in warning and dest.name not in warning
