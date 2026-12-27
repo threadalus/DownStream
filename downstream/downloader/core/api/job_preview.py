@@ -41,19 +41,26 @@ class JobPreview:
     listing_filters: dict[str, Any]
     audio_language_priority: list[str]
     video_options: dict[str, Any]
+    service_tag: str
+    subtitle: dict[str, Any]
 
     def selected(self, title: Title_T, tracks: Tracks, service: TitleSource) -> dict[str, Any]:
         """The job's video IDs for review and, when a priority list applies, its picks for Choose Tracks.
 
         ``video`` has the track that a file is made from first: for a hybrid, its base and not the Dolby Vision track.
         """
+        from downstream.downloader.commands.dl import prepare_subtitles, select_licensable
+
         settings: dict[str, Any] = {"video_options": self.video_options}
         job_title = copy.copy(title)
         job_title.tracks = Tracks()
         try:
             job_title.tracks.add(tracks, warn_only=True)
+            if self.selection.chapters_only:
+                job_title.tracks.chapters = service.get_chapters(job_title)
+            prepare_subtitles(job_title.tracks, self.subtitle, self.selection.sdh_mode)
             self.selection.sort(job_title, self.audio_language_priority)
-            outcome = self.selection.select(job_title, service.NO_SUBTITLES)
+            outcome = select_licensable(self.selection, job_title, service, self.service_tag, log)
         except Exception as e:  # the tracks are listed even so
             log.warning(f"Could not tell which tracks of {title} a download keeps: {no_credentials(e)}")
             return settings
@@ -105,8 +112,9 @@ def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPol
         audio = {**config.audio, **(own_audio if isinstance(own_audio, dict) else {})}
         languages = audio.get("language_priority") or []
         ranked = languages or any(ctx.params[name] for name in PRIORITY_CONFIG)
-        if not ctx.params["sdh_mode"] and isinstance(own_subtitle, dict):
-            ctx.params["sdh_mode"] = own_subtitle.get("sdh_mode")
+        subtitle = {**config.subtitle, **(own_subtitle if isinstance(own_subtitle, dict) else {})}
+        if not ctx.params["sdh_mode"]:
+            ctx.params["sdh_mode"] = subtitle.get("sdh_mode")
         filters = session_request(ctx.params, {})
         return JobPreview(
             track_selection(**ctx.params),
@@ -114,6 +122,8 @@ def job_preview(job: dict[str, Any], service: str, title_id: str, policy: KeyPol
             {k: v for k, v in filters.items() if k not in ("service_params", "profile", "no_proxy")},
             languages,
             _video_options(ctx.params),
+            service,
+            subtitle,
         )
     except Exception as e:  # the tracks are listed even so
         log.warning(f"Could not tell which tracks a {service} download keeps: {no_credentials(e)}")

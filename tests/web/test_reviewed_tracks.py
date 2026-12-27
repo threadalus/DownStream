@@ -44,7 +44,7 @@ def test_profile_keeps_video_and_subtitles(monkeypatch, caplog, source, defaults
     plain = worker(monkeypatch, caplog, REQUEST, listed)
     assert plain == {"video": video, "audio": ["a0"], "subs": subtitles}
     for flags, subs in [({}, ["s0"]), ({"forced_subs": True}, ["s0", "s1"]), ({"forced_subs_only": True}, ["s1"])]:
-        request = queued([listed], {**REQUEST, **flags})
+        request = reviewed([listed], **flags)
         if not flags:
             key = next(iter(defaults))
             assert not job_spec(request, None, None).params[key]
@@ -53,12 +53,20 @@ def test_profile_keeps_video_and_subtitles(monkeypatch, caplog, source, defaults
 
 def reviewed(listed, **flags):
     from downstream.web import profiles, sync
+    from tests.web.test_off_range_selection import preview_part
     from tests.web.test_profile_audio_filters import ladder_for
 
     request = {**REQUEST, **flags}
     ladder = ladder_for()
     stamp = profiles.select(ladder, "NF", listed, request).public("show")["stamp"]
-    sync.apply_ladder_tracks({"service": "NF", "_profile_stamp": stamp}, request, ladder, listed)
+
+    sync.apply_ladder_tracks(
+        {"service": "NF", "_profile_stamp": stamp},
+        request,
+        ladder,
+        listed,
+        preview=lambda params: [preview_part(p, "NF", "show", params) for p in listed],
+    )
     return request
 
 
@@ -90,7 +98,13 @@ def test_profile_honours_kind_only(monkeypatch, caplog, flag, expected):
 
     monkeypatch.setattr(harness.FakeService, "get_chapters", lambda self, title: Chapters([Chapter(0)]))
     listed = ListedService(part(ENGLISH)).listed
-    assert worker(monkeypatch, caplog, reviewed([listed], **{flag: True}), listed) == expected
+    request = reviewed([listed], **{flag: True})
+    assert request["reviewed_tracks"]["0"] == {
+        "video": expected["video"],
+        "audio": expected["audio"],
+        "subtitles": expected["subs"],
+    }
+    assert worker(monkeypatch, caplog, request, listed) == expected
 
 
 def test_review_detects_replacement_before_submission():
@@ -100,7 +114,7 @@ def test_review_detects_replacement_before_submission():
     listed = ListedService(part(ENGLISH)).listed
     stamp = profiles.select(ladder_for(), "NF", [listed], REQUEST).public("show")["stamp"]
     listed["audio"][0]["id"] = "replacement"
-    with pytest.raises(ValueError, match="Review this download again"):
+    with pytest.raises(ValueError, match="Selected tracks changed"):
         sync.apply_ladder_tracks({"service": "NF", "_profile_stamp": stamp}, dict(REQUEST), ladder_for(), [listed])
 
 
@@ -267,10 +281,11 @@ def test_worker_checks_required_language_against_all_listed_audio(monkeypatch, c
 
 
 def test_profile_audio_matching_does_not_relax_required_subtitles(monkeypatch, caplog):
-    monkeypatch.setattr(config, "serve", {"require_subs": ["fr"]})
     listed = ListedService(part(ENGLISH)).listed
     listed["subtitles"][0]["language"] = "fr-CA"
-    assert worker(monkeypatch, caplog, reviewed([listed]), listed) == 1
+    request = reviewed([listed])
+    monkeypatch.setattr(config, "serve", {"require_subs": ["fr"]})
+    assert worker(monkeypatch, caplog, request, listed) == 1
     assert "Required subtitle language(s) not found: fr" in caplog.text
 
 
@@ -367,6 +382,15 @@ def test_review_keeps_worker_prepared_tracks(tmp_path, monkeypatch, caplog, mode
         expected["audio"] = ["playable"]
     request = reviewed_episode(tmp_path, monkeypatch, mode, listed)
     assert worker(monkeypatch, caplog, request, listed) == expected
+
+
+def test_service_subtitle_settings_override_global_preparation(monkeypatch):
+    monkeypatch.setattr(config, "subtitle", {"strip_sdh": True, "dedupe_codecs": ["srt", "vtt"]})
+    monkeypatch.setattr(config, "services", {"NF": {"subtitle": {"strip_sdh": False, "dedupe_codecs": ["vtt", "srt"]}}})
+    listed = ListedService(part(ENGLISH)).listed
+    listed["subtitles"][0]["sdh"] = True
+    listed["subtitles"].append({**listed["subtitles"][0], "id": "s1", "codec": "SubRip"})
+    assert reviewed([listed])["reviewed_tracks"]["0"]["subtitles"] == ["s0"]
 
 
 @pytest.mark.parametrize("source", ["global", "service"])

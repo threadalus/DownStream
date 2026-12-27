@@ -551,37 +551,15 @@ def select(
         choice = _choose(ladder, service, parts, request, show, downloads)
         if choice.reasons:
             return Decision(service, reasons=[AUDIO_REPLACED])
-    choice.track_ids = _reviewed_ids(parts, choice.parts, request or {})
+    # Bind the review to the listing. The worker resolves the profile's filters into download IDs.
+    choice.track_ids = {
+        str((part.get("title") or {}).get("part") or 0): {
+            kind: sorted(reviewed_track_id(t) for t in part.get(kind) or [] if t.get("id"))
+            for kind in ("video", "audio", "subtitles")
+        }
+        for part in parts
+    }
     return choice
-
-
-def _reviewed_ids(parts: Sequence[Row], selected: list[dict], request: Row) -> dict[str, dict[str, list[str]]]:
-    ids: dict[str, dict[str, list[str]]] = {}
-    only = any(request.get(key) for key in ("audio_only", "video_only", "subs_only", "chapters_only"))
-    for raw, chosen in zip(parts, selected):
-        number = str((raw.get("title") or {}).get("part") or 0)
-        if number in ids:
-            return {}
-        ids[number] = {}
-        for kind, flag, picks in (
-            ("video", "video_only", [chosen["video"]]),
-            ("audio", "audio_only", [chosen["audio"], *chosen["other_audio"]]),
-            ("subtitles", "subs_only", chosen["subtitles"]),
-        ):
-            remaining = [] if only and not request.get(flag) else list(picks)
-            found = []
-            candidates = (
-                t for t in raw.get(kind) or [] if t.get("id") and not (t.get("data") or {}).get("audio_variant")
-            )
-            for track in sorted(candidates, key=reviewed_track_id):
-                fields = compact(track)
-                if fields in remaining:
-                    found.append(reviewed_track_id(track))
-                    remaining.remove(fields)
-            if remaining:
-                return {}
-            ids[number][kind] = found
-    return ids
 
 
 def _choose(

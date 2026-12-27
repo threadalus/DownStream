@@ -7555,7 +7555,14 @@ def apply_ladder(
         if show.get("_season_override"):
             show = profile_page(show, ladder, config)
         show = profile_source(show, config)
-    return apply_ladder_tracks(show, request, ladder, episodes, listed_fallback)
+    return apply_ladder_tracks(
+        show,
+        request,
+        ladder,
+        episodes,
+        listed_fallback,
+        preview=lambda params: list_tracks(show, config, params, ladder, engine, for_choice=True),
+    )
 
 
 class _WrongNumberError(ValueError):
@@ -7759,7 +7766,16 @@ def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> Non
         if number not in originals or number in pins:
             raise ReviewError("Selected parts changed. Review this download again.")
         for kind in ("video", "audio", "subtitles"):
-            available = [reviewed_track_id(t) for t in originals[number].get(kind) or [] if t.get("id")]
+            listed = [t for t in originals[number].get(kind) or [] if t.get("id")]
+            available = [reviewed_track_id(t) for t in listed]
+            if kind == "subtitles":
+                # The worker makes a clean copy only when this language lacks a plain track.
+                plain = {t.get("language") for t in listed if not t.get("sdh") and not t.get("forced")}
+                available.extend(
+                    reviewed_track_id({**t, "id": t["id"] + "_stripped", "sdh": False})
+                    for t in listed
+                    if t.get("sdh") and t.get("language") not in plain
+                )
             if not isinstance(chosen[kind], list) or any(available.count(key) != 1 for key in chosen[kind]):
                 raise ReviewError("Selected tracks changed. Review this download again.")
         pins[number] = chosen
@@ -8229,7 +8245,13 @@ def missing_video_codec(error: JobFailed | EngineError) -> bool:
 
 
 def apply_ladder_tracks(
-    show: dict, request: dict, ladder: dict, episodes: list, listed_fallback: dict | None = None
+    show: dict,
+    request: dict,
+    ladder: dict,
+    episodes: list,
+    listed_fallback: dict | None = None,
+    *,
+    preview: Callable[[dict], list[dict]] | None = None,
 ) -> int:
     if "profile" in ladder:
         explicit_v = list(request.get("video_ids") or ())
@@ -8257,8 +8279,6 @@ def apply_ladder_tracks(
                 raise ValueError("This movie no longer qualifies for an upgrade. Search again.")
         if not all_explicit:
             only = {key: bool(request.get(key)) for key in ("audio_only", "video_only", "subs_only", "chapters_only")}
-            if stamp and not has_explicit_ids and choice.track_ids:
-                request["reviewed_tracks"] = choice.track_ids
             for key in (
                 _MANUAL_TRACK_YAML_KEYS
                 - {
@@ -8360,6 +8380,8 @@ def apply_ladder_tracks(
                 request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
             else:
                 request["profile_original_audio"] = originals
+        if stamp and not has_explicit_ids:
+            pin_preview(request, episodes, preview(request) if preview else [])
         return choice.tier or 0
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     if request.get("video_ids"):

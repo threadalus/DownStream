@@ -997,7 +997,14 @@ def movie_request(
         if not listed:
             raise ValueError(f"No tracks listed on {service} to check against quality ladder {ladder['name']}")
         found = quality.climb(ladder, listed, bool(asked.get("generate_dv")))
-        sonarr_sync.apply_ladder_tracks(show, asked, ladder, listed, listed_step)
+        sonarr_sync.apply_ladder_tracks(
+            show,
+            asked,
+            ladder,
+            listed,
+            listed_step,
+            preview=lambda params: sonarr_sync.list_tracks(show, config, params, ladder, engine, for_choice=True),
+        )
         if found and not _improves_file(movie, ladder, *found):
             listed_step = {}
         params = asked
