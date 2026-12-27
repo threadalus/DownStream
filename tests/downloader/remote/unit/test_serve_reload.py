@@ -1015,9 +1015,7 @@ async def test_revoked_key_in_flight_login_leaves_no_identity_cache_after_reload
 
     monkeypatch.setattr(service_launch, "launch_served", launch)
     login = asyncio.create_task(
-        EmbeddedEngine().auth.create_session(
-            "EXAMPLE", title_id="movie", policy=KeyPolicy.of("gone", config.serve)
-        )
+        EmbeddedEngine().auth.create_session("EXAMPLE", title_id="movie", policy=KeyPolicy.of("gone", config.serve))
     )
     assert await asyncio.to_thread(started.wait, 5)
     if method == "reload":
