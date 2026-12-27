@@ -22,23 +22,6 @@ HALF_GZIP = gzip.compress(b"x" * 5000)[:20]
 CUT_GZIP = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Encoding: gzip\r\nContent-Length: 20\r\n\r\n" + HALF_GZIP
 SERVER_ERROR = b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 
-QUOTED = (
-    'is_request error: wreq::Error { kind: Request, url: "https://cdn.example.invalid/seg", source: hyper::Error(Io, '
-    'Custom { kind: BrokenPipe, error: "stream closed because of a broken pipe" }) }'
-)
-UNQUOTED = (
-    "is_decode error: wreq::Error { kind: Decode, source: wreq::Error { kind: Body, source: hyper::Error(Body, "
-    "Custom { kind: UnexpectedEof, error: IncompleteBody }) } }"
-)
-REFUSED = (
-    'is_connect error: wreq::Error { kind: Request, url: "http://127.0.0.1:1/x", source: crate::util::client::Error('
-    'Connect, ConnectError("tcp connect error", Os { code: 111, kind: ConnectionRefused, message: "refused" })) }'
-)
-
-
-class DecodingError(Exception):
-    """Stands in for an rnet error, which carries its debug text."""
-
 
 @pytest.fixture
 def reply() -> Iterator[Callable[[bytes], str]]:
