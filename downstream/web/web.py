@@ -559,10 +559,11 @@ def _drop_obsolete_sonarr_fields(config: dict) -> None:
             show.pop("main_off", None)
 
 
-def public_config(config: Mapping) -> dict:
+def public_config(config: Mapping, coordinator: JobCoordinator | None = None) -> dict:
     """What the browser gets: no password hash, and API keys only as "set" or not."""
     settings = sources.thaw(sonarr_sync.load_settings(config))
     config = sources.thaw(config)
+    private_units = config_units(config)
     shown = {k: v for k, v in settings.items() if k not in SECRET_SETTINGS}
     shown.update({f"{k}_set": bool(settings.get(k)) for k in SECRET_SETTINGS})
     shown["downloader_mode"] = "local"
@@ -639,7 +640,8 @@ def public_config(config: Mapping) -> dict:
         "movies": movies,
     }
     _drop_obsolete_sonarr_fields(public)
-    return {**public, "versions": unit_versions(public)}
+    active = sonarr_sync.current_coordinator(coordinator)
+    return {**public, "versions": unit_versions(public, private_units, active.config_store)}
 
 
 def config_units(public: dict) -> dict:
@@ -654,16 +656,35 @@ UNIT_SEEN_MAX = 5000
 UNIT_SEEN_LOCK = threading.Lock()
 
 
-def unit_versions(public: dict) -> dict:
-    """A short fingerprint of each part as the page got it: a save says which parts it changed and from which version."""
+def _unit_digest(value: object) -> str:
+    text = json.dumps(value, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def _has_secret_edit(body: Mapping[str, object]) -> bool:
+    settings = body.get("settings")
+    if isinstance(settings, Mapping) and any(key in settings for key in SECRET_SETTINGS):
+        return True
+    workers = settings.get("workers") if isinstance(settings, Mapping) else None
+    return any(isinstance(worker, Mapping) and "api_key" in worker for worker in workers or ())
+
+
+def unit_versions(public: dict, private: Mapping[str, object] | None = None, store: ConfigStore | None = None) -> dict:
+    """Return opaque revisions for each part and retain public snapshots for conflict merges."""
+    private = private or public
+    store = store or CONFIG_STORE
     versions = {}
-    entries: list[tuple[str, object]] = []
-    for unit, value in config_units(public).items():
+    entries: list[tuple[str, object, str]] = []
+    public_units = config_units(public)
+    private_units = {unit: private.get(unit) for unit in public_units}
+    revisions = store.unit_revisions(private_units)
+    for unit, value in public_units.items():
         text = json.dumps(value, sort_keys=True, default=str)
-        versions[unit] = digest = hashlib.sha256(text.encode()).hexdigest()[:12]
-        entries.append((digest, json.loads(text)))
+        entries.append((revisions[unit], json.loads(text), _unit_digest(value)))
+        versions[unit] = revisions[unit]
     with UNIT_SEEN_LOCK:
-        for digest, parsed in entries:
+        for revision, parsed, digest in entries:
+            UNIT_SEEN[revision] = parsed
             UNIT_SEEN[digest] = parsed
         while len(UNIT_SEEN) > UNIT_SEEN_MAX:  # the oldest first (insertion order)
             UNIT_SEEN.pop(next(iter(UNIT_SEEN)))
@@ -702,7 +723,9 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
     changed, base = {str(u) for u in body.pop("changed")}, body.pop("base", None) or {}
     norm = lambda v: json.loads(json.dumps(v, sort_keys=True, default=str))
     now = norm(config_units(current))
-    versions = unit_versions(current)
+    versions = current.get("versions") or unit_versions(current)
+    legacy_versions = {unit: _unit_digest(value) for unit, value in config_units(current).items()}
+    secret_edit = _has_secret_edit(body)
     mine = norm(
         config_units(
             {
@@ -715,7 +738,10 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
     for unit in changed:
         if unit not in mine and unit not in now:
             continue
-        if base.get(unit) == versions.get(unit):
+        current_revision = base.get(unit) in (versions.get(unit), legacy_versions.get(unit))
+        if unit == "settings" and secret_edit and not current_revision:
+            clash.append(unit)
+        elif current_revision:
             taken[unit] = mine.get(unit)
         else:
             with UNIT_SEEN_LOCK:
@@ -1857,9 +1883,7 @@ async def save_config(request):
 
     def _apply_save() -> dict:
         nonlocal refresh_managed, refresh_releases
-        with (
-            coord.config_store.lock
-        ):  # read, merged, checked and written at once: nothing saved in between is written over
+        with coord.config_store.lock:  # read, merged, checked and written at once: nothing saved in between is written over
             original = read_config()
             previous = series_by_id(original)
             edited = merge_page_changes(body, public_config(previous))
@@ -1909,6 +1933,7 @@ async def save_config(request):
                 changes = {key: config["series"].get(key) for key in edited}
                 to_write = {**config, "series": _replace_edited_ids(original["series"], changes)}
             write_config(to_write)
+            saved = public_config(to_write, coord)
             with sonarr_sync.held_lock:  # a release held for its episode order: a save may have fixed its numbering
                 sonarr_sync.held_bursts.clear()
         if config["settings"].get(
@@ -1917,8 +1942,7 @@ async def save_config(request):
             upgrade_pending.update(
                 UpgradeTarget("series", tvdb) for tvdb in newly_set_up(config["series"], previous.get("series") or {})
             )
-        return public_config(read_config())
-
+        return saved
     with sonarr_sync.on_coordinator(coord):
         saved = await asyncio.to_thread(_apply_save)
     if refresh_managed:

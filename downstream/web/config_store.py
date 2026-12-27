@@ -8,6 +8,7 @@ atomically, eliminating torn stamp/payload reads under concurrent access.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import math
 import os
@@ -346,6 +347,10 @@ class ConfigStore:
         self._settings: SettingsSnapshot | None = None
         self._settings_generation: int = -1
         self._normalized: tuple[int, object, Mapping[str, Any]] | None = None
+        self._revision_lock = threading.Lock()
+        self._revision_counter = 0
+        self._revision_values: dict[str, str] = {}
+        self._revisions: dict[str, str] = {}
 
     @property
     def load_error(self) -> str | None:
@@ -374,6 +379,21 @@ class ConfigStore:
     def settings_env_signature(self) -> tuple[str | None, ...]:
         """Use the same canonical names, aliases and coordinator overrides as load_settings."""
         return tuple(self._resolve_setting_env(name) for name in SETTINGS_FROM_ENV.values())
+
+    def unit_revisions(self, units: Mapping[str, Any]) -> dict[str, str]:
+        """Return opaque revisions that advance whenever a unit's saved value changes."""
+        values = {
+            str(unit): json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+            for unit, value in units.items()
+        }
+        with self._revision_lock:
+            for unit, value in values.items():
+                if self._revision_values.get(unit) == value:
+                    continue
+                self._revision_counter += 1
+                self._revision_values[unit] = value
+                self._revisions[unit] = f"r{self._revision_counter}"
+            return {unit: self._revisions[unit] for unit in values}
 
     def config_path(self) -> Path:
         return self._config_path() if callable(self._config_path) else self._config_path

@@ -14919,6 +14919,85 @@ def test_a_save_merges_against_the_config_as_it_is_when_written(tmp_path, monkey
     assert saved[1].get("episode_offset") == 2
 
 
+def test_a_save_reply_keeps_the_snapshot_written_by_that_save(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    web = importlib.reload(downstream.web.web)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    real_read_config = web.read_config
+    reads = 0
+
+    def read_config(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads > 1:
+            raise AssertionError("save response reread the configuration")
+        return real_read_config(*args, **kwargs)
+
+    monkeypatch.setattr(web, "read_config", read_config)
+
+    def page(changes, public):
+        return as_page_sends(web, {"settings": {**public["settings"], **changes}}, public["versions"])
+
+    async def save(changes, public):
+        async def body():
+            return page(changes, public)
+
+        return await web.save_config(SimpleNamespace(json=body))
+
+    async def run():
+        initial = web.public_config(web.read_config())
+        nonlocal reads
+        reads = 0
+        return await save({"late_warning_hours": 37}, initial)
+
+    first_response = asyncio.run(run())
+    first = json.loads(first_response.text)
+    assert first["settings"]["late_warning_hours"] == 37
+
+
+def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale_secret_edit(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    web = importlib.reload(downstream.web.web)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    web.write_config({**web.read_config(), "settings": {**web.read_config()["settings"], "tmdb_api_key": "first-key"}})
+    initial = web.public_config(web.read_config())
+
+    async def body(settings):
+        return as_page_sends(web, {"settings": settings}, initial["versions"])
+
+    first = asyncio.run(
+        web.save_config(
+            SimpleNamespace(
+                json=lambda: body({**initial["settings"], "tmdb_api_key": "second-key", "min_free_gb": 10})
+            )
+        )
+    )
+    first = json.loads(first.text)
+    assert first["versions"]["settings"] != initial["versions"]["settings"]
+
+    current = web.public_config(web.read_config())
+    web.write_config({**web.read_config(), "settings": {**web.read_config()["settings"], "tmdb_api_key": "other-key"}})
+
+    async def stale():
+        return as_page_sends(
+            web,
+            {"settings": {**current["settings"], "tmdb_api_key": "third-key", "min_free_gb": 20}},
+            current["versions"],
+        )
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(web.save_config(SimpleNamespace(json=stale)))
+    assert web.read_config()["settings"]["tmdb_api_key"] == "other-key"
+
+
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
