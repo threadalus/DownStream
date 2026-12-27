@@ -175,7 +175,9 @@ class DsnpAuth:
                     self._session_profile_index = None
                     self._rejected_session_method = None
                 self._lifecycle.ready()
-                client_id, client_key = self._web_client()
+            client_id, client_key = self._web_client()
+            with self.sessions.lock() as session_path:
+                session_path_box[0] = session_path
                 self._client_key = client_key
                 client_key_box[0] = client_key
                 self._set_bamsdk_headers(client_id)
