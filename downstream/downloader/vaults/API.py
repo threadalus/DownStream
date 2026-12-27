@@ -277,7 +277,13 @@ class Exceptions:
 
 
 def _raise_vault_write_code(data: dict[str, object]) -> None:
-    code = int(data.get("code", 0))
+    raw_code = data.get("code", 0)
+    if isinstance(raw_code, int):
+        code = raw_code
+    elif isinstance(raw_code, str):
+        code = int(raw_code)
+    else:
+        code = 0
     message = data.get("message")
     error = {
         0: None,
