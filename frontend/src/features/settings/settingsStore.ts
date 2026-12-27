@@ -1,3 +1,4 @@
+import { parseUiConfigPayload } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
@@ -51,7 +52,7 @@ export class SettingsStore {
   private readonly runtime: AppRuntime;
   private readonly listeners = new Set<() => void>();
   private draft: SettingsDraft | null = null;
-  private sectionSave: (PendingSettingsSave & { saved?: SettingsConfig }) | null = null;
+  private sectionSaves: Array<PendingSettingsSave & { saved?: SettingsConfig }> = [];
   private warmCache: SettingsWarmCache | null = null;
   private reader: ActiveDraftReader | null = null;
   private leavingPromise: Promise<void> | null = null;
@@ -144,15 +145,13 @@ export class SettingsStore {
     return this.draft;
   }
 
-  getSectionSave(): SettingsDraft | null {
-    return this.sectionSave?.sent ?? null;
+  getSectionSave(part: SettingsPart): SettingsDraft | null {
+    return this.sectionSaves.findLast((save) => save.part === part)?.sent ?? null;
   }
 
   completedSave(part?: SettingsPart): SettingsSaveResult | null {
-    const pending = this.sectionSave;
-    return pending?.saved && (!part || pending.part === part)
-      ? { ...pending, saved: pending.saved }
-      : null;
+    const save = this.sectionSaves.findLast((candidate) => candidate.saved && (!part || candidate.part === part));
+    return save?.saved ? { ...save, saved: save.saved } : null;
   }
 
   sectionLoaded(
@@ -161,13 +160,13 @@ export class SettingsStore {
     kept: SettingsDraft | null,
     completed?: SettingsSaveResult | null,
   ): void {
-    const pending = this.sectionSave;
-    if (!pending || pending.part !== part) {
+    const pending = this.sectionSaves.findLast((save) => save.part === part);
+    if (!pending) {
       return;
     }
     pending.carried = carriedSaveKeys(kept, pending, config);
     if (pending.sent === completed?.sent || !pending.carried.size) {
-      this.sectionSave = null;
+      this.sectionSaves = this.sectionSaves.filter((save) => save !== pending);
     }
   }
 
@@ -198,17 +197,20 @@ export class SettingsStore {
     }
     const pending = this.reader.saving();
     if (pending) {
-      this.sectionSave = pending;
+      const tracked = pending as PendingSettingsSave & { saved?: SettingsConfig };
+      if (!this.sectionSaves.includes(tracked)) {
+        this.sectionSaves.push(tracked);
+      }
       void pending.result.then(
         (result) => {
-          if (result && this.sectionSave === pending) {
-            this.sectionSave.saved = result.saved;
+          if (result && this.sectionSaves.includes(tracked)) {
+            tracked.saved = result.saved;
+            this.notify();
           }
         },
         () => {
-          if (this.sectionSave === pending) {
-            this.sectionSave = null;
-          }
+          this.sectionSaves = this.sectionSaves.filter((save) => save !== tracked);
+          this.notify();
         },
       );
     }
@@ -229,9 +231,6 @@ export class SettingsStore {
 
   setReader(reader: ActiveDraftReader | null): void {
     this.reader = reader;
-    if (!reader) {
-      this.sectionSave = null;
-    }
   }
 
   getPending(): (SettingsDraft & {
@@ -271,7 +270,7 @@ export class SettingsStore {
   /** Once a backup is restored: forgets the saved Radarr address and any save still on its way. */
   settingsRestored(): void {
     this.era += 1;
-    this.sectionSave = null;
+    this.sectionSaves = [];
     this.lastRadarrSave = ++this.saveOrder;
     this.latestRadarrUrl = undefined;
     this.runtime.configRestored();
@@ -325,16 +324,30 @@ export class SettingsStore {
     onSend?: (base: SettingsConfig) => void,
   ): Promise<SettingsSaveResult | undefined> {
     const mineEra = this.era;
-    const pending = this.sectionSave;
-    let previous = this.completedSave();
-    if (pending && !previous && !('workers' in draft.fields) && carriedSaveKeys(draft, pending).size) {
-      const result = await pending.result;
-      if (!result || mineEra !== this.era) {
+    const related = this.sectionSaves.filter(
+      (save) => !('workers' in draft.fields) && carriedSaveKeys(draft, save).size,
+    );
+    const pending = related.filter((save) => !save.saved);
+    let previous = this.completedSave(related.at(-1)?.part);
+    if (pending.length && !previous) {
+      const results = await Promise.all(pending.map((save) => save.result));
+      if (mineEra !== this.era) {
         return;
       }
-      previous = { ...pending, saved: result.saved };
+      const result = results.filter((item): item is SettingsSaveResult => item !== undefined).at(-1);
+      if (!result) {
+        return;
+      }
+      previous = result;
     }
-    const base = chooseSaveBase(draft, previous);
+    let base = chooseSaveBase(draft, previous);
+    if (previous && base === previous.saved && related.length && Object.keys(draft.fields).length) {
+      const { config } = await this.runtime.http.request('/api/ui/config', { validate: parseUiConfigPayload });
+      if (mineEra !== this.era) {
+        return;
+      }
+      base = chooseSaveBase(draft, previous, asSettingsConfig(config));
+    }
     if (!base) {
       throw new Error(
         'These settings were changed elsewhere since this page was loaded. Reload the page, then make your change again.',
@@ -346,8 +359,8 @@ export class SettingsStore {
     if (mineEra !== this.era) {
       return;
     }
-    if (this.sectionSave === pending) {
-      this.sectionSave = null;
+    if (related.length) {
+      this.sectionSaves = this.sectionSaves.filter((save) => !related.includes(save));
     }
     if (this.draft === draft) {
       this.draft = null;
@@ -363,7 +376,7 @@ export class SettingsStore {
     this.latestRadarrUrl = undefined;
     this.warmCache = null;
     this.draft = null;
-    this.sectionSave = null;
+    this.sectionSaves = [];
     this.reader = null;
     this.leavingPromise = null;
     this.notify();

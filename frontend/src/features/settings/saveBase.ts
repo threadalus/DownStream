@@ -109,6 +109,7 @@ export function combineDrafts(
 export function chooseSaveBase(
   draft: SettingsDraft,
   previous: SettingsSaveResult | null,
+  current?: SettingsConfig,
 ): SettingsConfig | null {
   const confirmed = new Set<Unit>();
   const carried = previous?.carried;
@@ -116,7 +117,7 @@ export function chooseSaveBase(
   const editsApiKey = Object.keys(draft.fields).some((name) => KEY_FIELDS.has(name));
   if (previous && !('workers' in draft.fields) && !editsApiKey) {
     for (const unit of ['settings', 'service_defaults'] as const) {
-      if (onlyOurChanges(previous, unit)) {
+      if (onlyOurChanges(previous, unit) && (!current || sameVersion(current, previous.saved, unit))) {
         confirmed.add(unit);
       }
     }
@@ -132,10 +133,14 @@ export function chooseSaveBase(
   if (!origins.length) {
     return draft.baseConfig;
   }
-  const skippedUndo = origins.some(({ key, typed, from, follows }) =>
-    follows && previous && from !== previous.saved &&
-    sameValue(value(from, key), typed) && !sameValue(value(previous.saved, key), typed),
-  );
+  const skippedUndo = origins.some(({ key, typed, from, follows }) => {
+    if (!follows || !previous || from === previous.saved) {
+      return false;
+    }
+    const before = value(from, key);
+    return !sameValue(before, value(previous.saved, key)) &&
+      (sameValue(before, typed) || (current && sameValue(before, value(current, key))));
+  });
   if (skippedUndo) {
     return null;
   }
