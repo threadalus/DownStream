@@ -17,7 +17,7 @@ from typing import Any
 
 from aiohttp import web
 
-from downstream.downloader.core import config as config_module, service_repo
+from downstream.downloader.core import config as config_module
 from downstream.downloader.core import login, services
 from downstream.downloader.core.api import api_proxy, http
 from downstream.downloader.core.api.compression import safe_inflate
@@ -281,7 +281,7 @@ def validate_server_accounts(
             and getattr(cfg, "directories", None) is not config_module.config.directories
             and has_candidate_dirs
         )
-    for tag, spec in accounts.items():
+    for tag, spec in list(accounts.items()):
         if spec is not True and (not isinstance(spec, dict) or not spec):
             raise ValueError(f"serve.server_accounts.{tag}: expected true or a mapping of profile to regions")
         if use_candidate and candidate_metadata is None:
@@ -289,14 +289,11 @@ def validate_server_accounts(
         registry = candidate_metadata or Services
         canonical_tag = registry.get_tag(str(tag))
         if spec is True:
-            # A service that never loaded has no live aliases, but its source still declares them.
-            broken = set() if candidate_metadata else services.failed_tags(services.LOAD_ERRORS) - set(services.MODULES)
-            declared = CandidateServiceMetadata(path for path in services.SERVICES if path.parent.stem in broken)
-            if declared.get_tag(canonical_tag) not in registry.get_tags():
+            if not services.has_account_service(canonical_tag, candidate_metadata):
                 if (
                     not candidate_metadata
                     and getattr(cfg, "directories", None) is config_module.config.directories
-                    and service_repo.has_pending_folder_errors(cfg.directories.services)
+                    and services.defer_account(accounts, tag)
                 ):
                     continue
                 raise ValueError(
@@ -327,7 +324,7 @@ def server_account_spec(service: str, serve: dict[str, Any] | None = None) -> An
     """The ``serve.server_accounts`` entry for ``service`` (``True`` or a profile->regions map), else None."""
     accounts = ((config_module.config.serve if serve is None else serve) or {}).get("server_accounts") or {}
     tag = Services.get_tag(service).upper()
-    spec = next((v for k, v in accounts.items() if Services.get_tag(str(k)).upper() == tag), None)
+    spec = next((v for k, v in list(accounts.items()) if Services.get_tag(str(k)).upper() == tag), None)
     return spec if spec is True or (isinstance(spec, dict) and spec) else None
 
 
