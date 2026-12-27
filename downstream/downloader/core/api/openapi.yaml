@@ -678,16 +678,20 @@ paths:
                   description: Video bitrate in kbps.
                 abitrate:
                   type: integer
+                  nullable: true
                   minimum: 1
                   description: Audio bitrate in kbps.
+                    Omit to inherit the worker default. Send `null` to clear the filter.
                 vbitrate_range:
                   type: string
                   description: Video bitrate window in kbps as `"MIN-MAX"`, such as `"6000-7000"`. Selects the highest bitrate
                     in the window. Not valid with `vbitrate`.
                 abitrate_range:
                   type: string
+                  nullable: true
                   description: Audio bitrate window in kbps as `"MIN-MAX"`, such as `"128-256"`. Selects the highest bitrate
                     in the window. Not valid with `abitrate`.
+                    Omit to inherit the worker default. Send `null` to clear the filter.
                 range:
                   type: array
                   items:
@@ -699,7 +703,9 @@ paths:
                     HYBRID.'
                 channels:
                   type: number
+                  nullable: true
                   description: Audio channels, a positive number such as 2.0, 5.1 or 7.1. 5.1 also matches a 6.0 layout.
+                    Omit to inherit the worker default. Send `null` to clear the filter.
                 no_atmos:
                   type: boolean
                   default: false

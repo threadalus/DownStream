@@ -262,3 +262,16 @@ def test_reviewed_tracks_require_part_numbers_and_unique_ids_per_kind():
         assert refusal({"reviewed_tracks": bad})
     for ids in ("en", [1], [""], ["a", "a"]):
         assert refusal({"reviewed_tracks": {"0": {**part, "audio": ids}}})
+
+
+@pytest.mark.parametrize("name,default", [("channels", 2.0), ("abitrate", 384), ("abitrate_range", "128-256")])
+def test_nullable_audio_filters_clear_worker_defaults(monkeypatch, name, default):
+    from downstream.downloader.core.api.job_admission import job_spec
+
+    monkeypatch.setattr(config, "serve", {name: default})
+    body = {"service": "NF", "title_id": "film"}
+    assert job_spec(body, None, None).params[name] == default
+    cleared = job_spec({**body, name: None}, None, None).params
+    assert cleared[name] is None and name in cleared["client_keys"]
+    assert refusal({"abitrate": 384, "abitrate_range": "128-256"})
+    assert download_fields.request_schema()["properties"][name].get("nullable") is True
