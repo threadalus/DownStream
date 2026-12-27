@@ -355,6 +355,7 @@ class TestMakeSearchResult:
         assert blank.channel is None
         assert blank.catalog is None
 
+
 class TestCookieHelpers:
     def test_cookie_value_filters_by_domain_and_expiry(self) -> None:
         from requests.cookies import RequestsCookieJar, create_cookie

@@ -713,7 +713,9 @@ class SBS(Service):
             )
         )
         response.raise_for_status()
-        manifest_url = _PAYLOAD.https_url(require_object(response.json(), "DAI stream").get("stream_manifest"), "manifest")
+        manifest_url = _PAYLOAD.https_url(
+            require_object(response.json(), "DAI stream").get("stream_manifest"), "manifest"
+        )
         tracks = load_manifest_tracks(
             HLS, manifest_url, session=self.session, service="SBS", language=title.language or "unk"
         )
