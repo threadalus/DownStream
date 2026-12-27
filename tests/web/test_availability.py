@@ -1861,6 +1861,7 @@ def test_itunes_split_discovery_keeps_earlier_seasons_returned_last(season_count
     rows = availability.probe_service_availability_rows(
         {"tag": "ATVP"},
         {"title": "Example", "seasonCount": season_count},
+        discover=season_count is None,
         search_fn=lambda *_: offers,
         list_titles_fn=lambda source: _episode_list({int(source["title"][-1]): 6}),
         list_tracks_fn=lambda *_: [],
