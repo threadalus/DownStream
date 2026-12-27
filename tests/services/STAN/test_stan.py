@@ -371,7 +371,10 @@ def test_reauthentication_without_a_device_cookie_keeps_the_fallback_id_for_leas
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -470,7 +473,10 @@ def test_authentication_closes_stream_leases_from_the_previous_session() -> None
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -501,7 +507,10 @@ def test_authentication_with_the_same_cookie_keeps_stream_leases() -> None:
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -533,7 +542,10 @@ def test_authentication_releases_leases_when_the_playback_identity_changes() -> 
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -845,10 +857,10 @@ def test_tracks_honour_avc_and_attach_playback(monkeypatch: Any) -> None:
             lease_args.append(args)
             lease_kwargs.append(kwargs)
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -921,10 +933,10 @@ def test_tracks_fetch_each_requested_codec_and_keep_variant_drm(monkeypatch: Any
         def __init__(self, *args: object, **kwargs: object) -> None:
             leases.append(args)
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -2411,10 +2423,10 @@ def test_paired_tracks_request_the_android_tv_stream_body(monkeypatch: Any, tmp_
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -2473,10 +2485,10 @@ def test_stream_request_names_the_drm_system_of_the_configured_cdm(
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -2626,10 +2638,10 @@ def test_paired_stream_rejection_falls_back_to_cookies_once(
         def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             pass
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             pass
 
     monkeypatch.setattr(
@@ -2781,7 +2793,10 @@ def test_paired_repair_releases_discarded_variant_leases_before_restart(
     calls = 0
 
     class DiscardedLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             released.append(True)
 
     def fetch_once(_title: Any, codec: Video.Codec | None, range_: Video.Range) -> Tracks:
@@ -3479,7 +3494,10 @@ def test_adopting_a_different_paired_identity_releases_leases(tmp_path: Path) ->
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -3552,10 +3570,10 @@ def test_stream_request_follows_the_post_mint_identity_snapshot(monkeypatch: Any
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -3662,7 +3680,10 @@ def test_a_renewed_token_for_the_same_identity_keeps_active_leases(tmp_path: Pat
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -3689,7 +3710,10 @@ def test_a_changed_paired_device_releases_leases(tmp_path: Path) -> None:
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -3722,11 +3746,11 @@ def test_a_session_switch_during_lease_registration_releases_the_new_lease(monke
             with instance._auth.lock:
                 instance._auth._generation += 1
 
-        def close(self) -> None:
-            closed.append("closed")
-
         def request_close(self) -> None:
             return None
+
+        def close(self, *, timeout: float | None = None) -> None:
+            closed.append("closed")
 
     class DummyManifest:
         manifest = Element("MPD")
@@ -4193,7 +4217,10 @@ def test_the_identity_transition_is_marked_before_releasing_leases(tmp_path: Pat
     generations_at_close: list[int] = []
 
     class ObservingLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             generations_at_close.append(instance._auth.generation)
 
     instance._stream_leases.append(ObservingLease())
@@ -4293,10 +4320,10 @@ def test_the_tv_stream_lease_receives_the_captured_common_access_token(monkeypat
         def __init__(self, *args: object, **kwargs: object) -> None:
             lease_kwargs.append(dict(kwargs))
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -4346,10 +4373,10 @@ def test_the_common_access_token_lookup_survives_mixed_case_header_names(monkeyp
         def __init__(self, *args: object, **kwargs: object) -> None:
             lease_kwargs.append(dict(kwargs))
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:

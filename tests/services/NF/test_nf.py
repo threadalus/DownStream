@@ -1889,10 +1889,12 @@ def test_get_titles_requests_metadata_in_the_service_default_language(
     attribute: str | None, configured: str | None, expected: str
 ) -> None:
     service = make_service(FakeResponse({"video": {"id": 1, "type": "movie", "title": "M", "year": 2025}}))
-    if attribute is not None:
-        service.default_language = attribute
     if configured is not None:
         service.config["default_language"] = configured
+    if attribute is not None:
+        service.default_language = attribute
+    elif configured is not None:
+        service.default_language = configured
 
     service.get_titles()
 

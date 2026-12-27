@@ -14,6 +14,7 @@ from downstream.downloader.core.tracks import Chapters, Tracks, Video
 
 from service_helpers import StubHTTPAdapter, make_response
 from downstream.services.SBS import SBS
+from downstream.services._common.payloads import PayloadValidator
 
 
 class FakeResponse:
@@ -1171,7 +1172,7 @@ def test_get_chapters_is_empty_before_the_playback_reply_is_cached() -> None:
 )
 def test_https_url_rejects_hostless_credentialed_and_backslash_urls(bad_url: str) -> None:
     with pytest.raises(ValueError, match="SBS manifest URL must use HTTPS"):
-        SBS._https_url(bad_url, "manifest")
+        PayloadValidator("SBS").https_url(bad_url, "manifest")
 
 
 def test_artwork_is_populated_across_search_series_and_direct_stream() -> None:

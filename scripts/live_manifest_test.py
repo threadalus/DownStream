@@ -133,10 +133,6 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
     work = Path(mkdtemp(prefix="live_"))
     save_path = work / "out.mp4"
     counter = Counter()
-    # adaptive_workers only exists on the downloader-speed branch; skip on older checkouts
-    extra = (
-        {"adaptive_workers": True} if "adaptive_workers" in getattr(DownloadContext, "__dataclass_fields__", {}) else {}
-    )
     ctx = DownloadContext(
         save_path=save_path,
         save_dir=work / "segs",
@@ -144,7 +140,7 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
         session=session,
         proxy=None,
         max_workers=workers,
-        **extra,
+        adaptive_workers=True,
     )
 
     track.drm = None  # download-speed only: time raw segment download, no license/decrypt

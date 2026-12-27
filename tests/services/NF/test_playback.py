@@ -52,6 +52,22 @@ class FakeMsl:
             raise result
         return result
 
+    def request_with_common(
+        self,
+        endpoint: str,
+        *,
+        params: dict[str, object],
+        application_data: dict[str, object],
+        user_auth: dict[str, object],
+    ) -> tuple[dict[str, object] | None, object]:
+        result = self.request(
+            endpoint,
+            params=params,
+            application_data=application_data,
+            user_auth=user_auth,
+        )
+        return self.last_common, result
+
 
 def sample_config() -> dict[str, object]:
     return {
