@@ -57,6 +57,7 @@ Each PR runs every Python unit test and the browser tests for the screens it cha
 | Redact secrets, tokens, and tracebacks from HTTP errors and logs | `tests/web/test_error_redaction_guard.py` |
 | Keep `docs/web/module-map.md` landmarks aligned with `downstream/web/web.py` and `downstream/web/sync.py` | `tests/web/test_module_map.py` |
 | Follow service adapter conventions and keep repo doc paths valid | `tests/services/test_adapter_conventions.py`, `tests/services/test_session_lock_wiring.py` |
+| Living install/Docker docs match the shipped Compose file and clone URLs | `tests/web/test_doc_truth_phantoms.py` |
 | Scheduler and adapter tests share one sign-in error pattern (`downstream/web/sign_in.py::LOGIN`) | `tests/services/test_adapter_conventions.py` (`test_scheduler_sign_in_words_is_shared_login_pattern`) |
 | Living agent docs name `threadalus/DownStream`, never the pre-rename GitHub owner | `tests/services/test_adapter_conventions.py` (`test_living_docs_use_current_github_owner`) |
 | Prevent DOM XSS sinks, unsafe CSS, and SSRF push endpoints | `tests/web/test_dom_xss_guard.py`, `tests/web/test_css_hygiene.py`, `tests/web/test_push_endpoint_guard.py` |

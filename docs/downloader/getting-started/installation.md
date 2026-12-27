@@ -1,44 +1,45 @@
 # Installation
 
 downstream is a modular archival tool for movies, TV, and music. It ships as a
-single Python package named `downstream` that installs one console command, also
-called `downstream`. This page covers the install script, the `downstream setup`
-command, the Python version downstream needs, and the external command-line tools
-it expects to find.
+single Python package named `downstream` that installs two console commands:
+`downstream` (web UI) and `downstream-dl` (download engine). This page covers
+`uv sync`, the `downstream setup` command, the Python version downstream needs,
+and the external command-line tools it expects to find.
 
 !!! note "What you get"
-    Installing the package registers a single entry point, the `downstream`
-    command. It covers everything: downloading, key-vault management, device
-    provisioning, the REST server, and the helper utilities.
+    Installing the package registers `downstream` and `downstream-dl`. Together
+    they cover downloading, key-vault management, device provisioning, the REST
+    server, the web UI, and the helper utilities.
 
 ## Install from a git clone (recommended)
 
-A git clone with the install script is the recommended way to install downstream.
+A git clone with `uv` is the recommended way to install downstream.
 A clone keeps downstream, its external tools, its config, its data folders, and
 your services together in one folder that you can see.
 
-The repository has an install script, `install.sh`. The script installs `uv`
-if it is not found, installs downstream, and then runs [`downstream setup`](#what-downstream-setup-does).
+Install [uv](https://docs.astral.sh/uv/), then sync the locked environment and run
+[`downstream setup`](#what-downstream-setup-does):
 
 === "Linux"
 
     ```shell
-    git clone https://github.com/downstream-dl/downstream.git
-    cd downstream
-    sh install.sh
+    git clone https://github.com/threadalus/DownStream.git
+    cd DownStream
+    uv sync --locked --python 3.13 --group dev --group test
+    uv run downstream setup
     ```
 
-In a clone, the script runs `uv sync` and then `uv run downstream setup`. The last
-lines of setup tell you to check your tools with `uv run downstream-dl env check`.
-Run downstream from the clone with `uv run downstream ...`.
+The last lines of setup tell you to check your tools with
+`uv run downstream-dl env check`. Run downstream from the clone with
+`uv run downstream ...`.
 
 To install without a clone, see
 [Advanced: install as a uv tool](#advanced-install-as-a-uv-tool).
 
 ## What `downstream setup` does
 
-`downstream setup` prepares a new installation. The install script runs it for
-you, and you can run it yourself at any time:
+`downstream setup` prepares a new installation. Run it after `uv sync`, and you
+can run it again at any time:
 
 === "From a clone"
 
@@ -151,9 +152,8 @@ virtual environment, make sure that it is on a supported version.
 
 ## Installing by hand
 
-If you do not use the install script, install downstream with `uv` and then run
-`downstream setup`, or install the [external tools](#external-tools-on-your-path)
-yourself.
+Install downstream with `uv` and then run `downstream setup`, or install the
+[external tools](#external-tools-on-your-path) yourself.
 
 ### Running from a clone
 
@@ -162,8 +162,9 @@ for the duration of the command, so you do not have to activate it yourself. It
 also installs the dependencies on the first run.
 
 ```shell title="Run from a git clone"
-git clone https://github.com/downstream-dl/downstream.git
-cd downstream
+git clone https://github.com/threadalus/DownStream.git
+cd DownStream
+uv sync --locked --python 3.13 --group dev --group test
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend build
 uv run downstream setup
@@ -195,15 +196,12 @@ their `PATH` without a clone.
 Install the tool and run setup:
 
 ```shell title="Install as a uv tool"
-uv tool install git+https://github.com/downstream-dl/downstream.git
+uv tool install git+https://github.com/threadalus/DownStream.git
 downstream setup
 ```
 
-The install scripts also do this when you run one alone, without a clone: when
-the script does not find the downstream `pyproject.toml` next to it, it runs
-`uv tool install` and then `downstream setup`. When it finishes, it tells you to
-open a new terminal, because the `PATH` change only applies to new terminals.
-Run `downstream-dl env check` there.
+When it finishes, open a new terminal if the `PATH` change has not applied yet,
+then run `downstream-dl env check` there.
 
 !!! tip "Upgrading and removing"
     Because you installed it from a git URL, re-run the same
