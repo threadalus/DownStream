@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import threading
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -367,6 +368,7 @@ class ConfigStore:
         self._settings_generation: int = -1
         self._normalized: tuple[int, object, Mapping[str, Any]] | None = None
         self._revision_lock = threading.Lock()
+        self._revision_namespace = secrets.token_hex(8)
         self._revision_counter = 0
         self._revision_values: dict[str, str] = {}
         self._revisions: dict[str, str] = {}
@@ -408,7 +410,7 @@ class ConfigStore:
                     continue
                 self._revision_counter += 1
                 self._revision_values[unit] = value
-                self._revisions[unit] = f"r{self._revision_counter}"
+                self._revisions[unit] = f"{self._revision_namespace}:r{self._revision_counter}"
             return {unit: self._revisions[unit] for unit in values}
 
     def config_path(self) -> Path:

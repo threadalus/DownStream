@@ -676,7 +676,7 @@ def unit_versions(public: dict, private: Mapping[str, object] | None = None, sto
     versions = {}
     entries: list[tuple[str, object, str]] = []
     public_units = config_units(public)
-    private_source = config_units(dict(private)) if "series" in private else private
+    private_source = config_units(series_by_id(dict(private))) if "series" in private else private
     private_units = {unit: private_source.get(unit) for unit in public_units}
     revisions = store.unit_revisions(private_units)
     for unit, value in public_units.items():
