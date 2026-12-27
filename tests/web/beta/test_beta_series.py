@@ -1563,6 +1563,89 @@ def test_episode_page_keeps_a_delayed_release_when_the_tv_catalogue_is_busy(down
     expect(page.locator('[data-episode-row="1003"]')).to_contain_text("21:00")
 
 
+def _hold_episode_cache_refresh(server) -> None:
+    cache = server.web.app.get(server.web.episode_cache.CACHE)
+    ready = getattr(cache, "ready", None)
+    if ready is not None and hasattr(ready, "hold"):
+        ready.hold = True
+
+
+def _release_episode_cache_refresh(server) -> None:
+    cache = server.web.app.get(server.web.episode_cache.CACHE)
+    ready = getattr(cache, "ready", None)
+    if ready is not None and hasattr(ready, "hold"):
+        ready.hold = False
+        ready.set()
+
+
+def _evict_cached_episodes(server, sonarr_series_id: int) -> None:
+    web = server.web
+    cache = web.app.get(web.episode_cache.CACHE)
+    target = web.sonarr_sync.COORDINATOR.sonarr_target()
+    key = cache.key(target, sonarr_series_id)
+    db = web.sonarr_sync.COORDINATOR.state_db()
+    db.delete_cache_entry(web.episode_cache.ROWS, key)
+    db.delete_cache_entry(web.episode_cache.INDEX, key)
+    db.delete_cache_entry(web.episode_cache.CALENDAR, cache.calendar_key(target))
+    cache.quality.pop(key, None)
+    cache._aired.pop(key, None)
+    cache._calendar_target = None
+    cache._calendar_fetched_at = None
+    cache.refresh_requested.add(key)
+
+
+@MELBOURNE
+def test_home_upcoming_fills_in_after_episode_cache_warms_on_cold_start(downstream, tmp_path, page, monkeypatch):
+    import asyncio
+
+    import tests.web.beta.conftest as beta_conftest
+
+    class HoldingReady(beta_conftest._TrackedReady):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hold = True
+
+    monkeypatch.setattr(beta_conftest, "_TrackedReady", HoldingReady)
+
+    config, before = evening_release(tmp_path)
+    config["series"][900001]["release_time"] = "20:00"
+    server = downstream(config)
+    _evict_cached_episodes(server, 1)
+    held_calendar: list[Route] = []
+    page.route(re.compile(r"/api/calendar\?"), lambda route: held_calendar.append(route))
+    server.log_in(page)
+    page.clock.set_fixed_time(before - timedelta(hours=2))
+    page.goto(server.url)
+    expect(page.locator("[data-home-hero]")).to_contain_text("Today 20:00")
+    wait_until(lambda: held_calendar)
+    expect(page.locator(".home-upcoming-empty")).to_contain_text("Checking upcoming releases")
+
+    async def _warm_episodes() -> None:
+        cache = server.web.app.get(server.web.episode_cache.CACHE)
+        index = await cache._hydrate_index()
+        await cache.refresh_calendar(force=True, _index=index)
+        await cache.refresh(_index=index)
+
+    _release_episode_cache_refresh(server)
+    asyncio.run_coroutine_threadsafe(_warm_episodes(), server.loop).result(15)
+    while held_calendar:
+        held_calendar.pop().continue_()
+    tomorrow = page.locator(".home-upcoming-card").filter(has_text="S01E04")
+    expect(tomorrow).to_contain_text("20:00")
+
+
+@MELBOURNE
+def test_home_shows_empty_upcoming_when_the_calendar_has_no_near_releases(downstream, tmp_path, page):
+    config, before = evening_release(tmp_path)
+    far = before.date() + timedelta(days=10)
+    config["series"][900001]["broadcast"].update({"from": "S01E01", "start": far.isoformat()})
+    server = signed_in(downstream, tmp_path, page, config)
+    server.warm_catalogue()
+    page.clock.set_fixed_time(before - timedelta(hours=2))
+    page.goto(server.url)
+    expect(page.locator(".home-upcoming-empty")).to_contain_text("No upcoming releases in the next 3 days.")
+
+
 @MELBOURNE
 def test_saved_release_time_updates_home_and_library(downstream, tmp_path, page):
     config, before = evening_release(tmp_path)
