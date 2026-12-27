@@ -128,6 +128,7 @@ from downstream.web.config_store import (
     SETTINGS_FROM_ENV as SETTINGS_FROM_ENV,
 )
 from downstream.web.config_store import (
+    ConfigCorruptError,
     ConfigStore,
     SettingsSnapshot,
     series_by_id,
@@ -9118,9 +9119,11 @@ def learn_release(ep: dict, show: dict, settings: dict) -> None:
     )
     if not found or found["episodes"] < LEARN_AFTER:
         return
-    if not on_release_learned(
-        tvdb, found["time"], found["day"], str(show.get("release_zone") or "")
-    ):  # `show` was read when the run started: a time (or another zone) may be stored since
+    try:
+        if not on_release_learned(tvdb, found["time"], found["day"], str(show.get("release_zone") or "")):
+            return
+    except ConfigCorruptError as error:
+        print(f"Could not save the learned release time. {error}", flush=True)
         return
     when = {0: "the day it airs", 1: "the day after"}.get(found["day"], f"{-found['day']} days before")
     notify_series(
