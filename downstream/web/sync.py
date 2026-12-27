@@ -3142,7 +3142,7 @@ def prune_runs(coordinator: JobCoordinator | None = None) -> None:
         pending = _pending_publish_runs(runs_dir)
     except OSError:
         return  # Retry retention when the runs folder can identify every publish owner.
-    pruned_ids = [stem for stem in pruned_ids if stem not in pending]
+    pruned_ids = [stem for stem in pruned_ids if stem not in pending and stem not in active.active_runs]
     delete_run_cards(pruned_ids, coordinator=active, remove_sidecars=False)
     for stem in pruned_ids:
         for name in files.get(stem, ()):
@@ -10731,15 +10731,22 @@ def _reconcile_published_activity(journal: Path, entries: list[dict], coord: Job
     attempt = owner["job_id"]
     if not any(card.get("job_id") == attempt and card.get("outcome") == "downloaded" for card in cards):
         return
-    # A kill between starting the worker and saving its ID leaves only the staging folder as evidence.
-    interrupted = [
+
+    def interrupted(card: dict) -> bool:
+        # A kill between starting the worker and saving its ID leaves only the staging folder as evidence.
+        return (
+            card.get("outcome") in (None, "interrupted")
+            and card["id"] not in coord.active_runs
+            and (card.get("job_id") == attempt or (not card.get("job_id") and card["id"] == journal.stem))
+        )
+
+    candidates = {card["id"] for card in cards if interrupted(card)}
+    interrupted_ids = [
         card["id"]
-        for card in cards
-        if card.get("outcome") in (None, "interrupted")
-        and card["id"] not in coord.active_runs
-        and (card.get("job_id") == attempt or (not card.get("job_id") and card["id"] == journal.stem))
+        for card in runs_for_batches([owner["batch"]], coordinator=coord)
+        if card.get("childId") == owner["childId"] and card["id"] in candidates and interrupted(card)
     ]
-    delete_run_cards(interrupted, coordinator=coord)
+    delete_run_cards(interrupted_ids, coordinator=coord)
 
 
 def completed_publish(
