@@ -10,7 +10,7 @@ from downstream.downloader.core.api.job_admission import job_spec
 from downstream.downloader.core.config import config
 from downstream.downloader.core.run_plan import api_plan
 from tests.downloader.lang_selection import test_kind_only_selection as harness
-from tests.web.test_profile_audio_filters import ENGLISH, ListedService, part, queued
+from tests.web.test_profile_audio_filters import ENGLISH, ListedService, part
 
 REQUEST = {"service": "NF", "title_id": "show", "a_lang": ["en"], "range": ["HDR10"]}
 
@@ -44,14 +44,14 @@ def test_profile_keeps_video_and_subtitles(monkeypatch, caplog, source, defaults
     plain = worker(monkeypatch, caplog, REQUEST, listed)
     assert plain == {"video": video, "audio": ["a0"], "subs": subtitles}
     for flags, subs in [({}, ["s0"]), ({"forced_subs": True}, ["s0", "s1"]), ({"forced_subs_only": True}, ["s1"])]:
-        request = reviewed([listed], **flags)
+        request = profile_job([listed], **flags)
         if not flags:
             key = next(iter(defaults))
             assert not job_spec(request, None, None).params[key]
         assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": subs}
 
 
-def reviewed(listed, **flags):
+def profile_job(listed, *, automatic=False, **flags):
     from downstream.web import profiles, sync
     from tests.web.test_off_range_selection import preview_part
     from tests.web.test_profile_audio_filters import ladder_for
@@ -61,7 +61,7 @@ def reviewed(listed, **flags):
     stamp = profiles.select(ladder, "NF", listed, request).public("show")["stamp"]
 
     sync.apply_ladder_tracks(
-        {"service": "NF", "_profile_stamp": stamp},
+        {"service": "NF"} if automatic else {"service": "NF", "_profile_stamp": stamp},
         request,
         ladder,
         listed,
@@ -75,7 +75,7 @@ def test_worker_refuses_replacements_on_retry(monkeypatch, caplog, kind):
     from downstream.downloader.core.api.job_admission import resubmission
 
     listed = ListedService(part(ENGLISH)).listed
-    request = reviewed([listed])
+    request = profile_job([listed])
     assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
     job = job_spec(request, None, None)
     retry = resubmission(job.service, job.title_id, job.params)
@@ -98,7 +98,7 @@ def test_profile_honours_kind_only(monkeypatch, caplog, flag, expected):
 
     monkeypatch.setattr(harness.FakeService, "get_chapters", lambda self, title: Chapters([Chapter(0)]))
     listed = ListedService(part(ENGLISH)).listed
-    request = reviewed([listed], **{flag: True})
+    request = profile_job([listed], **{flag: True})
     assert request["reviewed_tracks"]["0"] == {
         "video": expected["video"],
         "audio": expected["audio"],
@@ -123,7 +123,7 @@ def test_review_detects_replacement_before_submission():
 
 def test_enriched_profile_keeps_its_filters_without_a_worker_preview(monkeypatch, caplog):
     listed = ListedService(part(ENGLISH)).listed
-    request = reviewed([listed], enrich=True, anilist_id="21")
+    request = profile_job([listed], enrich=True, anilist_id="21")
     assert request["enrich"] and "reviewed_tracks" not in request
     assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
 
@@ -137,7 +137,7 @@ def test_reviewed_parts_cannot_be_swapped_or_omitted(monkeypatch, caplog):
     second["title"] = {"part": 2}
     for kind in ("video", "audio", "subtitles"):
         second[kind][0]["id"] += "b"
-    request = reviewed([first, second])
+    request = profile_job([first, second])
     assert request["reviewed_tracks"] == {
         "1": {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]},
         "2": {"video": ["v0b"], "audio": ["a0b"], "subtitles": ["s0b"]},
@@ -153,7 +153,7 @@ def test_renewed_hls_tracks_must_still_be_unique(monkeypatch, caplog):
     for rows in listed.values():
         rows[0]["descriptor"] = "HLS"
     listed = serialize_tracks(build_tracks(listed), ListedService(listed).get_titles()[0])
-    request = reviewed([listed])
+    request = profile_job([listed])
     for rows in listed.values():
         rows[0]["id"] += "-renewed"
     assert worker(monkeypatch, caplog, request, listed) == {
@@ -168,7 +168,7 @@ def test_renewed_hls_tracks_must_still_be_unique(monkeypatch, caplog):
 
 def test_reordered_tracks_cannot_replace_the_reviewed_mix(monkeypatch, caplog):
     listed = ListedService(part(ENGLISH)).listed
-    request = reviewed([listed])
+    request = profile_job([listed])
     for rows in listed.values():
         rows.insert(0, {**rows[0], "id": "other-" + rows[0]["id"]})
     assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
@@ -223,7 +223,7 @@ def test_incomplete_review_cannot_fall_back_to_filters():
 
     for parts in ([part(ENGLISH)], [ListedService(part(ENGLISH)).listed] * 2):
         with pytest.raises(ValueError, match="Review this download again"):
-            reviewed(parts)
+            profile_job(parts)
     original = ListedService(part(ENGLISH)).listed
     stamp = profiles.select(ladder_for(), "NF", [original], REQUEST).public("show")["stamp"]
     with pytest.raises(ValueError, match="Review this download again"):
@@ -232,7 +232,7 @@ def test_incomplete_review_cannot_fall_back_to_filters():
 
 def test_worker_cannot_drop_an_entire_reviewed_kind(monkeypatch, caplog):
     listed = ListedService(part(ENGLISH)).listed
-    assert worker(monkeypatch, caplog, {**reviewed([listed]), "no_audio": True}, listed) == 1
+    assert worker(monkeypatch, caplog, {**profile_job([listed]), "no_audio": True}, listed) == 1
     assert "Review this download again" in caplog.text
 
 
@@ -278,7 +278,7 @@ def test_manual_audio_ids_are_not_replaced_by_profile_picks(monkeypatch, caplog)
     from tests.web.test_profile_audio_filters import COMMENTARY
 
     listed = ListedService(part(ENGLISH, COMMENTARY)).listed
-    request = reviewed([listed], audio_ids=["a1"])
+    request = profile_job([listed], audio_ids=["a1"])
     assert "reviewed_tracks" not in request
     assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a1"]
 
@@ -292,7 +292,7 @@ def test_worker_checks_required_language_against_all_listed_audio(monkeypatch, c
     monkeypatch.setattr(config, "serve", defaults if source == "serve" else {})
     monkeypatch.setattr(config, "services", {"NF": {"dl": defaults}} if source == "service" else {})
     listed = ListedService(part(ENGLISH, audio("fr-CA", 384))).listed
-    request = reviewed([listed], a_lang=[selected])
+    request = profile_job([listed], a_lang=[selected])
     assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a0" if selected == "en" else "a1"]
     if selected == "en":
         defaults["require_audio"] = ["fr-FR"]
@@ -308,7 +308,7 @@ def test_worker_checks_required_language_against_all_listed_audio(monkeypatch, c
 def test_profile_audio_matching_does_not_relax_required_subtitles(monkeypatch, caplog):
     listed = ListedService(part(ENGLISH)).listed
     listed["subtitles"][0]["language"] = "fr-CA"
-    request = reviewed([listed])
+    request = profile_job([listed])
     monkeypatch.setattr(config, "serve", {"require_subs": ["fr"]})
     assert worker(monkeypatch, caplog, request, listed) == 1
     assert "Required subtitle language(s) not found: fr" in caplog.text
@@ -320,7 +320,7 @@ def test_automatic_profile_uses_the_worker_listing(monkeypatch, caplog, change):
     if change == "duplicate-hls":
         monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda *args: False)
         listed["audio"][0]["descriptor"] = "HLS"
-    request = queued([listed], REQUEST)
+    request = profile_job([listed], automatic=True)
     if change == "duplicate-hls":
         listed["audio"].append({**listed["audio"][0], "id": "duplicate"})
     else:
@@ -340,7 +340,7 @@ def test_automatic_profile_runs_on_old_and_new_workers(tmp_path, capabilities):
     from downstream.web.coordinator import JobCoordinator
 
     remote = FakeEngine(health=HealthInfo(status="ok", version="6.1.0", capabilities=capabilities))
-    request = queued([ListedService(part(ENGLISH)).listed], REQUEST)
+    request = profile_job([ListedService(part(ENGLISH)).listed], automatic=True)
     with sync.on_coordinator(JobCoordinator(data_dir=tmp_path)):
         sync.submit_job(remote.sync(), request, None, backend="nas")
     assert "reviewed_tracks" not in remote.recorded("jobs.start")[0][1]["options"]
@@ -433,7 +433,7 @@ def test_service_subtitle_settings_override_global_preparation(monkeypatch):
     listed = ListedService(part(ENGLISH)).listed
     listed["subtitles"][0]["sdh"] = True
     listed["subtitles"].append({**listed["subtitles"][0], "id": "s1", "codec": "SubRip"})
-    assert reviewed([listed])["reviewed_tracks"]["0"]["subtitles"] == ["s0"]
+    assert profile_job([listed])["reviewed_tracks"]["0"]["subtitles"] == ["s0"]
 
 
 @pytest.mark.parametrize("source", ["global", "service"])
