@@ -167,6 +167,7 @@ export interface SettingsDraft {
   fieldErrors: Array<readonly [string, string]>;
   baseConfig: SettingsConfig;
   observed?: Record<string, SettingsConfig> | undefined;
+  advancedFromSave?: boolean | undefined;
 }
 
 export interface SettingsWarmCache {

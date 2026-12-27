@@ -264,6 +264,7 @@ function formDraft(
     fieldErrors: [],
     baseConfig: kept?.baseConfig ?? baseConfig,
     observed: kept ? observed : undefined,
+    advancedFromSave: kept?.advancedFromSave,
   };
 }
 
@@ -294,6 +295,7 @@ function splitDraftForPart(
     fieldErrors,
     baseConfig: draft.baseConfig,
     observed: draft.observed,
+    advancedFromSave: draft.advancedFromSave,
   };
 }
 

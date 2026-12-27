@@ -191,6 +191,7 @@ export class SettingsStore {
         fieldErrors: snapshot.fieldErrors,
         baseConfig: snapshot.baseConfig,
         observed: snapshot.observed,
+        advancedFromSave: snapshot.advancedFromSave,
       };
     } else {
       this.draft = null;

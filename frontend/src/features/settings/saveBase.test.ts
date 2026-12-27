@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
 import { advanceDraft, carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import { mergeDraftOver } from './settingsStore';
-import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
+import {
+  buildSettingsUnits,
+  computeWorkerRoutes,
+  type SettingsConfig,
+  type SettingsDraft,
+  type SettingsSaveResult,
+} from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
   return {
@@ -95,9 +101,32 @@ describe('the snapshot for a Settings write', () => {
   });
 
   it('does not treat a later read as part of the previous save', () => {
-    const current = snapshot(50);
+    const current = snapshot(24, 4, 40);
     current.versions.settings = 'current';
     expect(chooseSaveBase(edit(original, history), own, current)).toBe(original);
+  });
+
+  it('keeps the confirmed base when a later read changed another field', () => {
+    const current = snapshot(37, 4, 40);
+    current.versions.settings = 'current';
+    expect(chooseSaveBase(edit(original, { late_warning_hours: 38 }), own, current)).toBe(first);
+  });
+
+  it('does not reuse an own value after another revision restored it', () => {
+    const current = snapshot(37);
+    current.versions.settings = 'restored-and-repeated';
+    expect(chooseSaveBase(edit(original, { late_warning_hours: 38 }), own, current)).toBe(original);
+  });
+
+  it('keeps the observed origin after advancing a retained edit', () => {
+    const current = snapshot(37);
+    current.versions.settings = 'restored-and-repeated';
+    const advanced = advanceDraft(edit(original, { late_warning_hours: 38 }), own);
+    expect(advanced.baseConfig).toBe(first);
+    expect(advanced.observed?.late_warning_hours).toBe(original);
+    expect(advanced.advancedFromSave).toBe(true);
+    expect(chooseSaveBase(advanced, null)).toBe(first);
+    expect(chooseSaveBase(advanced, own, current)).toBe(original);
   });
 
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
@@ -292,6 +321,18 @@ it('advances a retained edit from the request base after an earlier save', () =>
   expect(advanced.observed).toBeUndefined();
 });
 
+it('does not advance a retained edit past its own older base', () => {
+  const workerSent = edit(first, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(37, 4, 45);
+  workerSaved.settings.workers = [{
+    name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false,
+  }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  expect(advanceDraft(retained, { sent: workerSent, saved: workerSaved })).toBe(retained);
+});
+
 describe('reopening a section while a save is pending', () => {
   it.each([
     ['no draft', null, returned, sent, []],
@@ -313,5 +354,143 @@ describe('reopening a section while a save is pending', () => {
     expect(chooseSaveBase(edit(returned, sync), previous)).toBe(previous.saved);
     expect(chooseSaveBase(edit(returned, typed), previous)).toBe(returned);
     expect(chooseSaveBase(edit(returned, { ...typed, ...sync }), previous)).toBe(returned);
+  });
+});
+
+describe('retained drafts across every short save order', () => {
+  type Event = 'edit' | 'save' | 'answer-old' | 'answer-new' | 'fail' | 'external' | 'undo' | 'reopen';
+  type Field = 'late_warning_hours' | 'history_days';
+  const events: readonly Event[] = [
+    'edit', 'save', 'answer-old', 'answer-new', 'fail', 'external', 'undo', 'reopen',
+  ];
+
+  function sequences(length: number, prefix: Event[] = []): Event[][] {
+    if (length === 0) {
+      return [prefix];
+    }
+    return events.flatMap((event) => sequences(length - 1, [...prefix, event]));
+  }
+
+  function configValue(config: SettingsConfig, field: Field): unknown {
+    return config.settings[field];
+  }
+
+  function changeField(draft: SettingsDraft, field: Field, typed: number): SettingsDraft {
+    const observed = { ...draft.observed };
+    if (!(field in draft.fields)) {
+      observed[field] = draft.observed?.[field] ?? draft.baseConfig;
+    }
+    return {
+      ...draft,
+      fields: { ...draft.fields, [field]: typed },
+      observed,
+    };
+  }
+
+  function undoField(draft: SettingsDraft, field: Field): SettingsDraft {
+    if (!(field in draft.fields)) {
+      return draft;
+    }
+    const seen = draft.observed?.[field] ?? draft.baseConfig;
+    const fields = { ...draft.fields };
+    const observed = { ...draft.observed };
+    if (configValue(seen, field) === fields[field]) {
+      const nextFields = Object.fromEntries(Object.entries(fields).filter(([key]) => key !== field));
+      const nextObserved = Object.fromEntries(Object.entries(observed).filter(([key]) => key !== field));
+      return {
+        ...draft,
+        fields: nextFields,
+        observed: Object.keys(nextObserved).length ? nextObserved : undefined,
+      };
+    } else {
+      fields[field] = configValue(seen, field);
+    }
+    return { ...draft, fields, observed: Object.keys(observed).length ? observed : undefined };
+  }
+
+  function ownSavedValue(save: SettingsSaveResult, field: Field): boolean {
+    const typed = save.sent.fields[field];
+    if (typed === undefined || configValue(save.saved, field) !== typed) {
+      return false;
+    }
+    return (['late_warning_hours', 'history_days'] as const).every((other) =>
+      other === field || configValue(save.saved, other) === configValue(save.sent.baseConfig, other),
+    );
+  }
+
+  function expectSafeAdvance(before: SettingsDraft, save: SettingsSaveResult): void {
+    const keys = Object.keys(before.fields) as Field[];
+    for (const field of keys) {
+      const seen = before.observed?.[field] ?? before.baseConfig;
+      const stayedObserved = configValue(save.saved, field) === configValue(seen, field);
+      expect(stayedObserved || ownSavedValue(save, field)).toBe(true);
+    }
+  }
+
+  it('keeps edits and advances only from an observed or own saved value', () => {
+    let checked = 0;
+    for (const path of sequences(5)) {
+      let server = snapshot(24, 4, 30);
+      let draft = edit(server, {});
+      let pending: SettingsSaveResult[] = [];
+      let editCount = 0;
+      let saveCount = 0;
+      let externalCount = 0;
+
+      for (const event of path) {
+        const field: Field = (editCount + saveCount + externalCount) % 2 === 0
+          ? 'late_warning_hours'
+          : 'history_days';
+        if (event === 'edit') {
+          editCount += 1;
+          draft = changeField(draft, field, 37 + editCount);
+        } else if (event === 'undo') {
+          draft = undoField(draft, field);
+        } else if (event === 'external') {
+          externalCount += 1;
+          const next = externalCount % 2 === 0 ? 50 : 60;
+          server = snapshot(
+            field === 'late_warning_hours' ? next : Number(server.settings.late_warning_hours),
+            4,
+            field === 'history_days' ? next : Number(server.settings.history_days),
+          );
+          server.versions.settings = `external-${String(externalCount)}`;
+        } else if (event === 'save') {
+          saveCount += 1;
+          if (draft.fields[field] === undefined) {
+            continue;
+          }
+          const sent = edit(draft.baseConfig, { [field]: draft.fields[field] });
+          const saved = snapshot(
+            field === 'late_warning_hours' ? Number(draft.fields[field]) : Number(server.settings.late_warning_hours),
+            4,
+            field === 'history_days' ? Number(draft.fields[field]) : Number(server.settings.history_days),
+          );
+          saved.versions.settings = `save-${String(saveCount)}`;
+          pending = [...pending, { sent, saved }];
+          server = saved;
+        } else if (event === 'answer-old' || event === 'answer-new') {
+          const save = event === 'answer-old' ? pending.shift() : pending.pop();
+          if (!save) {
+            continue;
+          }
+          const before = draft;
+          draft = advanceDraft(draft, save);
+          expect(draft.fields).toEqual(before.fields);
+          if (draft.baseConfig !== before.baseConfig) {
+            expectSafeAdvance(before, save);
+          }
+          checked += 1;
+        } else if (event === 'fail') {
+          pending = pending.slice(1);
+        } else {
+          const before = draft;
+          draft = combineDrafts(draft, edit(server, {}));
+          expect(draft.fields).toEqual(before.fields);
+          expect(draft.routes).toEqual(before.routes);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
