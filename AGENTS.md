@@ -59,6 +59,7 @@ Each PR runs every Python unit test and the browser tests for the screens it cha
 | Follow service adapter conventions and keep repo doc paths valid | `tests/services/test_adapter_conventions.py`, `tests/services/test_session_lock_wiring.py` |
 | Living install/Docker docs match the shipped Compose file and clone URLs | `tests/web/test_doc_truth_phantoms.py` |
 | Scheduler and adapter tests share one sign-in error pattern (`downstream/web/sign_in.py::LOGIN`) | `tests/services/test_adapter_conventions.py` (`test_scheduler_sign_in_words_is_shared_login_pattern`) |
+| Living docs name current repo paths and skip retired agent tooling and archived companion repos | `tests/web/test_doc_truth.py` |
 | Living agent docs name `threadalus/DownStream`, never the pre-rename GitHub owner | `tests/services/test_adapter_conventions.py` (`test_living_docs_use_current_github_owner`) |
 | Prevent DOM XSS sinks, unsafe CSS, and SSRF push endpoints | `tests/web/test_dom_xss_guard.py`, `tests/web/test_css_hygiene.py`, `tests/web/test_push_endpoint_guard.py` |
 | Keep pre-push checks, CI parity, and beta xdist isolation intact | `tools/ci/check_local.py`, `tests/web/test_ci_parity.py`, `tests/web/test_pre_push_drift.py`, `tests/web/test_beta_xdist_guard.py` |

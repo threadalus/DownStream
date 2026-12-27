@@ -11665,7 +11665,7 @@ def _run_episodes_in_context(
         except Kept as e:
             # Deliberate: the library keeps its better (or equal) file; ours waits in the downloads folder.
             run.say(f"{label}: not imported, the library keeps its file: {e}")
-            changed = isinstance(e, FileChanged)  # each reason a whole text, for tools/i18n/extract.py to find
+            changed = isinstance(e, FileChanged)
             if changed:  # Upgrades would take this download's answer for the file Sonarr imported meanwhile
                 for member in ep.get("_covered") or [ep]:
                     if member.get("id"):
