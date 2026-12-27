@@ -371,10 +371,6 @@ def test_service_refresh_denial_releases_deferred_lease_after_three_attempts(
     refresh_calls: list[str] = []
 
     class DenyingSession:
-        headers: dict[str, str] = {}
-        proxies: dict[str, str] = {}
-        trust_env = False
-
         def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
             del method, kwargs
             refresh_calls.append(url)
