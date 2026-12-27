@@ -1649,6 +1649,173 @@ def test_itunes_split_normalizes_country_qualifier_for_franchise_key() -> None:
     assert [row["url"] for row in view["services"]] == [first, second]
 
 
+def test_itunes_split_skips_discovery_when_not_discovering_without_season_count() -> None:
+    """Non-managed probes must not run iTunes season splits without a known Sonarr season count."""
+    first = "https://tv.apple.com/au/show/secret-city/umc.cmc.first"
+    second = "https://tv.apple.com/au/show/under-the-eagle/umc.cmc.second"
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        {**purchase, "title": "Secret City: Under the Eagle", "url": second},
+        {**purchase, "title": "Secret City", "url": first},
+    ]
+    show = {
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+    searches: list[tuple[str, str]] = []
+
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        {"title": "Secret City", "year": 2016},
+        show=show,
+        discover=False,
+        search_fn=lambda tag, query: searches.append((tag, query)) or offers,
+        list_titles_fn=lambda source: _episode_list({2 if source["title"] == second else 1: 6}),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert searches == []
+    assert [row["url"] for row in view["services"]] == [second]
+
+
+def test_itunes_split_suppression_recognizes_catalog_only_cached_rows() -> None:
+    """Suppressed locators merge must treat catalog-only ATVP rows as iTunes listings."""
+    first = "https://tv.apple.com/au/show/secret-city/umc.cmc.first"
+    second = "https://tv.apple.com/au/show/under-the-eagle/umc.cmc.second"
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        {**purchase, "title": "Secret City: Under the Eagle", "url": second},
+        {**purchase, "title": "Secret City", "url": first + "?l=en"},
+    ]
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+    cached_rows = [
+        {
+            "service": "ATVP",
+            "catalog": "itunes",
+            "status": "found",
+            "match": "confident",
+            "configured": True,
+            "url": first,
+            "seasons": {"1": {"episodes": 6}},
+        }
+    ]
+    params = dict(
+        serie={"title": "Secret City", "year": 2016, "seasonCount": 2},
+        show=show,
+        discover=True,
+        search_fn=lambda *_: offers,
+        list_titles_fn=lambda source: _episode_list({2 if source["title"] == second else 1: 6}),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    first_pass = availability.probe_series_availability([{"tag": "ATVP"}], **params, cached_rows={"ATVP": cached_rows})
+    merged = availability.merge_availability_cache_entry(
+        {"services": cached_rows},
+        probed_rows=first_pass["services"],
+        kept_rows=None,
+        current_tags=["ATVP"],
+        service_signatures={"ATVP": "sig"},
+        full_probe_signature="sig",
+        probe_started=1,
+        checked="2026-01-01T00:00:00Z",
+    )
+    assert "umc.cmc.first" in merged[availability.ITUNES_SUPPRESSED_LOCATORS_FIELD]
+
+
+async def test_refresh_series_passes_itunes_suppressed_locators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import downstream.web.sync as sonarr_sync
+
+    web_mod = _reload_web(tmp_path, monkeypatch)
+    first = "https://tv.apple.com/au/show/secret-city/umc.cmc.first"
+    second = "https://tv.apple.com/au/show/under-the-eagle/umc.cmc.second"
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        {**purchase, "title": "Secret City: Under the Eagle", "url": second},
+        {**purchase, "title": "Secret City", "url": first},
+    ]
+    cookies_dir = tmp_path / "cookies"
+    cookies_dir.mkdir()
+    cookie_line = "# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t0\tsession\tok\n"
+    (cookies_dir / "ATVP.txt").write_text(cookie_line, encoding="utf-8")
+    fake = FakeEngine(
+        paths=EnginePaths(
+            cookies=cookies_dir,
+            cache=tmp_path / "cache",
+            config=tmp_path / "dl_config",
+            downloads=tmp_path / "downloads",
+            temp=tmp_path / "temp",
+            wvds=tmp_path / "WVDs",
+            prds=tmp_path / "PRDs",
+        ),
+        services=[{"tag": "ATVP", "url": "https://tv.apple.com", "has_search": True, "auth_methods": ["cookies"]}],
+        search_results={("ATVP", "Secret City"): offers},
+        titles={
+            ("ATVP", second): _episode_list({2: 6}),
+            ("ATVP", first): _episode_list({1: 6}),
+        },
+        tracks={},
+    )
+    coord = JobCoordinator(data_dir=tmp_path, engine=fake)
+    tvdb = 349422
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+    config = {
+        **web_mod.read_config(coord),
+        "settings": {
+            **web_mod.read_config(coord)["settings"],
+            "country": "AU",
+            "service_priority": ["ATVP"],
+            "quality_ladder": "4K-1080p",
+        },
+        "quality_ladders": [FOUR_K_LADDER],
+        "series": {tvdb: show},
+    }
+    coord.config_store.write(
+        config,
+        writer=web_mod.write_atomic,
+        serializer=web_mod._dump_config_preserving_comments,
+    )
+    monkeypatch.setattr(
+        web_mod,
+        "sonarr_series",
+        lambda: [{"id": 10, "tvdbId": tvdb, "title": "Secret City", "year": 2016, "seasonCount": 2}],
+    )
+    seed_availability(
+        coord,
+        str(tvdb),
+        {
+            "checked": datetime.now(timezone.utc).isoformat(),
+            "services": [
+                {
+                    "service": "ATVP",
+                    "display_service": "ITUNES",
+                    "catalog": "itunes",
+                    "status": "found",
+                    "match": "confident",
+                    "configured": True,
+                    "url": second,
+                    "seasons": {"2": {"episodes": 6}},
+                }
+            ],
+            availability.ITUNES_SUPPRESSED_LOCATORS_FIELD: [first],
+        },
+    )
+    serie = {"tvdbId": tvdb, "title": "Secret City", "year": 2016, "seasonCount": 2}
+    with sonarr_sync.on_coordinator(coord):
+        context = await web_mod._tv_services(coord, config)
+        view = await web_mod._refresh_series(coord, serie, show, context, time.time_ns(), force_refresh=True)
+    assert view is not None
+    urls = [row["url"] for row in view["services"]]
+    assert urls == [second]
+    assert first not in urls
+
+
 @pytest.mark.parametrize(
     ("catalog", "title", "seasons", "sonarr", "expected_listings"),
     [
