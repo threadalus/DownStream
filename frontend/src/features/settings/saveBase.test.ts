@@ -241,6 +241,36 @@ it('keeps the older field’s snapshot and replaces the one for a field edited a
   expect(combined.observed?.['late_warning_hours']).toBe(first);
 });
 
+it('uses a changed worker route elsewhere to adopt a saved route base', () => {
+  const sentBase = snapshot(24);
+  sentBase.versions = { settings: 'base', service_defaults: 'base-sd' };
+  const saved = snapshot(24, 4, 30, 'eu');
+  saved.versions = { settings: 'saved', service_defaults: 'saved-sd' };
+  const previous = { sent: edit(sentBase, {}, { ATVP: 'eu' }), saved };
+  const draft = edit(sentBase, { history_days: 45 }, { ATVP: 'us' });
+  const otherRouteChanged = snapshot(24, 4, 30, 'eu');
+  otherRouteChanged.service_defaults = {
+    ...otherRouteChanged.service_defaults,
+    DSNP: { worker: 'uk' },
+  };
+  otherRouteChanged.versions = { settings: 'saved', service_defaults: 'current-sd' };
+  const noOtherRouteChange = {
+    ...otherRouteChanged,
+    service_defaults: { ...saved.service_defaults },
+  };
+
+  expect(chooseSaveBase(draft, previous, otherRouteChanged)).toBe(saved);
+  expect(chooseSaveBase(draft, previous, noOtherRouteChange)).toBe(sentBase);
+});
+
+it('keeps the advanced origin when combining it with a fresh edit', () => {
+  const advanced = advanceDraft(edit(original, { late_warning_hours: 38 }), own);
+  const combined = combineDrafts(advanced, edit(first, { history_days: 45 }));
+
+  expect(combined.advancedFromSave).toBe(true);
+  expect(chooseSaveBase(combined, null)).toBe(first);
+});
+
 describe('retrying a failed queued save', () => {
   it('keeps a later edit on the submitted version only if it came from the same form', () => {
     const undo = { late_warning_hours: 24 };
