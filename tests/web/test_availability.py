@@ -1592,6 +1592,43 @@ def test_itunes_original_after_saving_only_the_later_listing(saved_title, origin
     assert [src["title"] for src in sources.selection_show(show, view["services"])["sources"]] == [second]
 
 
+def test_itunes_original_after_saving_only_the_later_listing_without_discovery():
+    first, second = "umc.cmc.first", "umc.cmc.second"
+    offers = [
+        {"title": "Secret City", "id": first, "catalog": "itunes", "year": 2016},
+        {"title": "Secret City: Under the Eagle", "id": second, "catalog": "itunes", "year": 2019},
+    ]
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+    params = dict(
+        discover=False,
+        list_titles_fn=lambda source: _episode_list({first: {1: 6}, second: {2: 6}}[source["title"]]),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    service, series = [{"tag": "ATVP"}], {"title": "Secret City", "year": 2016, "seasonCount": 2}
+    initial = availability.probe_series_availability(
+        service, series, show=show, search_fn=lambda *_: [offers[1]], **params
+    )["services"]
+
+    view = availability.probe_series_availability(
+        service,
+        series,
+        show=show,
+        cached_rows={"ATVP": initial},
+        force_tracks=True,
+        search_fn=lambda *_: offers,
+        **params,
+    )
+
+    rows = {row["url"]: row for row in view["services"]}
+    assert set(rows) == {first, second}
+    assert rows[first]["match"] == "needs_confirmation"
+    assert not rows[first]["configured"]
+
+
 def test_itunes_split_discovery_shares_failed_search_with_subscription():
     search = Mock(side_effect=RuntimeError("503"))
     view = availability.probe_series_availability(

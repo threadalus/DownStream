@@ -28,7 +28,7 @@ from downstream.downloader.core.api import catalogue_handlers, service_launch, s
 from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.events import bus
-from downstream.downloader.core.api.auth_policy import api_key_authentication, dashboard_authentication
+from downstream.downloader.core.api.auth_policy import api_key_authentication, dashboard_authentication, request_policy
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.api.request_cache import RequestCache, key_namespace
 from downstream.downloader.core.api.routes import setup_routes
@@ -1151,6 +1151,27 @@ async def test_search_keeps_the_admitted_policy_while_reading_the_body(
     assert (await client.post("/api/search", headers=headers, json={})).status == 401
     assert seen == [("old", True, False, ["EXAMPLE"])]
     assert all(not (root / "_identity" / key_namespace("old")).exists() for root in (a, b))
+
+
+@pytest.mark.parametrize("no_key", [True, False])
+def test_unpinned_request_policy_rejects_a_key_removed_during_reload(no_key: bool) -> None:
+    key = "old"
+    users = {key: {}} if no_key else {"kept": {}}
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": key},
+        match_info=SimpleNamespace(route=None),
+        app={
+            "config": {"no_key": no_key, "users": users},
+            # A request can observe this stale snapshot while a reload swaps the live users table.
+            "server_runtime": SimpleNamespace(raw_serve={"users": {key: {"service_config": {"EXAMPLE": {}}}}}),
+        },
+        remote="127.0.0.1",
+    )
+
+    policy = request_policy(request)
+
+    assert policy.owner_key == "anonymous"
+    assert not policy.configured
 
 
 def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(

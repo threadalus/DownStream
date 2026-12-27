@@ -10977,6 +10977,32 @@ def test_download_wire_response_controls_attempt_persistence(tmp_path, monkeypat
         run.finish("failed", str(refusal.value))
 
 
+def test_follow_job_retries_non_retryable_server_draining_poll(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+    polls = iter(
+        [
+            EngineError(
+                APIErrorCode.SERVER_DRAINING,
+                "server is draining",
+                retryable=False,
+            ),
+            {"status": "completed", "output_files": ["ok.mkv"]},
+        ]
+    )
+
+    def get_job(*_args, **_kwargs):
+        result = next(polls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    fake.on_call("jobs.get", get_job)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    assert sync.follow_job(fake.sync(), {}, None, poll=0, job_id="old") == ["ok.mkv"]
+
+
 @pytest.mark.parametrize(
     "failure",
     [
