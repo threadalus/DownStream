@@ -70,6 +70,7 @@ export function fmtOpts(
         (!skip || !skip.has(k)) &&
         v !== null &&
         v !== undefined &&
+        v !== false &&
         v !== '' &&
         !isExplicitEmpty(v),
     )
