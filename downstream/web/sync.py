@@ -8241,7 +8241,7 @@ def apply_ladder_tracks(
                 raise ValueError("This movie no longer qualifies for an upgrade. Search again.")
         if not all_explicit:
             only = {key: bool(request.get(key)) for key in ("audio_only", "video_only", "subs_only", "chapters_only")}
-            if not has_explicit_ids and choice.track_ids:
+            if show.get("_profile_stamp") and not has_explicit_ids and choice.track_ids:
                 request["reviewed_tracks"] = choice.track_ids
             for key in (
                 _MANUAL_TRACK_YAML_KEYS
