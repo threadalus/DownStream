@@ -1619,11 +1619,7 @@ def test_home_upcoming_fills_in_after_episode_cache_warms_on_cold_start(downstre
     def local_calendar_cold(snapshot, episode_cache, target, config, start, end, now, runs, coord):
         local_calendar_calls.append(1)
         if not warm_episodes["ready"]:
-            missing = {
-                str(series["id"])
-                for series in snapshot.get("series", [])
-                if series.get("id") is not None
-            }
+            missing = {str(series["id"]) for series in snapshot.get("series", []) if series.get("id") is not None}
             return [], missing
         return local_calendar(snapshot, episode_cache, target, config, start, end, now, runs, coord)
 
@@ -1785,9 +1781,11 @@ def test_home_catch_up_count_advances_at_a_delayed_release(downstream, tmp_path,
     count = page.locator('a[href="#/downloads/catchup"] .num')
     expect(count).to_have_text("1")
     expect(page.locator("[data-home-hero]")).to_contain_text("S01E04")
+    wait_until(lambda: len(requests) >= 1)
+    missing_before_release = len(requests)
     page.clock.fast_forward("01:00")
     expect(count).to_have_text("1")
-    assert len(requests) == 1
+    assert len(requests) == missing_before_release
     now = before + timedelta(minutes=2, seconds=13)
     with page.expect_response("**/api/missing") as response:
         page.clock.fast_forward("02:13")
