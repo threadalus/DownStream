@@ -1,22 +1,7 @@
-"""Unified single-process aiohttp server combining DownStream's web UI and external REST APIs.
+"""Unified aiohttp app wiring the web UI and Downloader REST APIs in one process.
 
-Thin adapter over :class:`downstream.downloader.core.server_runtime.ServerRuntime`:
-- Thin root Application: shared compression + explicit route-family dispatch ONLY (no auth,
-  CSRF, CORS, or 5xx-rewriting middleware on root).
-- Sibling sub-apps (PrefixedSubAppResource) with isolated middleware stacks:
-  * /api/v1         — External automation API (X-Api-Key or UI cookie; no CORS; preserves 5xx)
-  * /api/session, /api/download/jobs, /api/maintenance, /api/remote, /api/cdm/devices,
-    /api/env, /api/history, /api/speed-limit, /api/tunnel
-                    — Downloader REST API (X-Secret-Key; CORS + no_5xx + stats)
-  * /api/dashboard  — Optional developer dashboard (X-Dashboard-Key; 404 when disabled)
-  * /api/docs       — Optional Swagger UI / OpenAPI spec (X-Secret-Key; 404 when disabled)
-  * /playready      — Optional PlayReady CDM endpoints (X-Secret-Key; 404 when disabled)
-- Root-level routes isolated by family_dispatch:
-  * "ui"             — Web GUI + UI-private routes (/api/ui/health, /api/ui/config, /api/ui/download, ...)
-                       with same_origin_only + password_required + security_headers (no CORS, preserves 5xx)
-  * "downloader_api" — Single-segment Downloader REST routes (/api/health, /api/services, /api/search,
-                       /api/list-titles, /api/list-tracks, /api/download, /api/profiles, /api/config)
-  * "widevine_cdm"   — Optional pywidevine /{device}/* routes (GET / excluded; {device} regex guards UI prefixes)
+Adapter over :class:`downstream.downloader.core.server_runtime.ServerRuntime`; see that module
+for route families, sub-app mounting, auth middleware, and lifecycle details.
 """
 
 from __future__ import annotations
@@ -38,7 +23,6 @@ from downstream.downloader.core.api.routes import DASHBOARD_ROUTES, ROUTES
 from downstream.downloader.core.api.stats import cdm_log_middleware, stats_middleware
 from downstream.downloader.core.engine import Engine, get_default_engine
 from downstream.downloader.core.server_runtime import (
-    WIDEVINE_DEVICE_PATTERN,
     ServerRuntime,
     ServerRuntimeOptions,
     make_api_auth_middleware,
@@ -65,13 +49,7 @@ DOWNLOADER_SUBAPP_PREFIXES: tuple[str, ...] = (
     "/api/env",
 )
 
-__all__ = (
-    "COMPRESSED",
-    "DOWNLOADER_SUBAPP_PREFIXES",
-    "WIDEVINE_DEVICE_PATTERN",
-    "create_app",
-    "shared_compress",
-)
+__all__ = ("create_app", "shared_compress")
 
 
 @web.middleware
@@ -287,11 +265,9 @@ def create_app(
         "remote_only": runtime.remote_only,
     }
 
-    # 1. Root-level UI routes registered FIRST so exact paths like GET /api/session beat /api/session/* sub-apps.
     for route in root.add_routes(list(ui_routes)):
         route_families[route.resource] = "ui"
 
-    # 2. Mount /api/v1 as an isolated sibling sub-app (X-Api-Key or UI cookie; NO CORS; preserves 5xx).
     v1_app = web.Application(middlewares=list(v1_middlewares))
     v1_app["_subapp_prefix"] = "/api/v1"
     v1_app["engine"] = resolved_engine
@@ -304,7 +280,6 @@ def create_app(
     mounted_apps.append(v1_app)
     root["_subapp_families"]["/api/v1"] = "v1"
 
-    # 3. Mount Downloader REST prefix sub-apps (each isolated with CORS + no_5xx + X-Secret-Key).
     active_dl_routes = [entry for entry in ROUTES if not runtime.remote_only or entry[3]]
     grouped_dl: dict[str, list[tuple[str, str, Any]]] = {p: [] for p in DOWNLOADER_SUBAPP_PREFIXES}
     root_dl_routes: list[tuple[str, str, Any]] = []
@@ -329,7 +304,6 @@ def create_app(
         mounted_apps.append(sub)
         root["_subapp_families"][prefix] = "downloader_api"
 
-    # 4. Optional /api/dashboard sibling sub-app (serve.dashboard.key; returns 404 when no key is configured).
     dash_app: web.Application | None = None
     if runtime.dashboard_mounted:
         dash_app = web.Application(
@@ -350,7 +324,6 @@ def create_app(
         mounted_apps.append(dash_app)
         root["_subapp_families"][dash_prefix] = "dashboard"
 
-    # 5. Optional /api/docs sibling sub-app (Swagger UI + OpenAPI spec).
     if runtime.docs_enabled:
         docs_app = _make_docs_subapp(active_dl_routes, dl_middlewares, shared_dl_state)
         docs_app["_subapp_prefix"] = "/api/docs"
@@ -358,7 +331,6 @@ def create_app(
         mounted_apps.append(docs_app)
         root["_subapp_families"]["/api/docs"] = "docs"
 
-    # 6. Optional /playready sibling sub-app (PlayReady CDM endpoints).
     playready_app: web.Application | None = None
     if runtime.playready_enabled:
         playready_app = mount_playready_subapp(root, runtime.playready_config, no_key=no_key, isolated=True)
@@ -366,17 +338,14 @@ def create_app(
             mounted_apps.append(playready_app)
         root["_subapp_families"]["/playready"] = "playready_cdm"
 
-    # 7. Root-level single-segment Downloader REST routes (/api/health, /api/services, /api/download, /api/config, ...).
     for method, path, handler in root_dl_routes:
         route = root.router.add_route(method, path, handler)
         route_families[route.resource] = "downloader_api"
 
-    # 8. Optional Widevine CDM routes (GET / excluded; {device} regex guards UI/API prefixes).
     if runtime.widevine_enabled:
         for route in mount_widevine_routes(root, guard_ui_prefixes=True):
             route_families[route.resource] = "widevine_cdm"
 
-    # 9. Bind shared ServerRuntime, Engine hooks, and unified lifecycle.
     runtime.attach(
         root,
         playready_app=playready_app,

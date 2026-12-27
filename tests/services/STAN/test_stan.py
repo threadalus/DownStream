@@ -41,7 +41,8 @@ from downstream.downloader.core.tracks import Audio, Subtitle, Tracks, Video
 import downstream.services.STAN as stan_module
 import downstream.services.STAN.auth as auth_module
 from downstream.services.STAN import STAN
-from downstream.services.STAN.auth import SessionSnapshot, _jwt_expiry
+from downstream.services.STAN.auth import SessionSnapshot
+from downstream.services._common.payloads import jwt_expiry
 from downstream.services.STAN.pairing import DevicePairing, JsonObject, SessionDeniedError, renew_paired_token
 from downstream.services.STAN.session import REQUEST_TIMEOUT_SECONDS, RenewalDeferred
 
@@ -681,12 +682,12 @@ def test_jwt_expiry_tolerates_malformed_payloads() -> None:
 
     # Non-UTF-8 payloads and out-of-range or non-finite exp values fall back
     # instead of aborting playback.
-    assert _jwt_expiry(token_with(b"\xff\xfe\xfd")) is None
-    assert _jwt_expiry(token_with(json.dumps({"exp": 10**400}).encode())) is None
-    assert _jwt_expiry(token_with(b'{"exp": NaN}')) is None
-    assert _jwt_expiry(token_with(b'{"exp": Infinity}')) is None
-    assert _jwt_expiry(token_with(json.dumps({"exp": "soon"}).encode())) is None
-    assert _jwt_expiry(token_with(json.dumps({"exp": 123}).encode())) == 123.0
+    assert jwt_expiry(token_with(b"\xff\xfe\xfd")) is None
+    assert jwt_expiry(token_with(json.dumps({"exp": 10**400}).encode())) is None
+    assert jwt_expiry(token_with(b'{"exp": NaN}')) is None
+    assert jwt_expiry(token_with(b'{"exp": Infinity}')) is None
+    assert jwt_expiry(token_with(json.dumps({"exp": "soon"}).encode())) is None
+    assert jwt_expiry(token_with(json.dumps({"exp": 123}).encode())) == 123.0
 
 
 def test_episode_input_resolves_parent_series_catalogue() -> None:
@@ -4052,7 +4053,7 @@ def test_the_adoption_revalidates_the_identity_under_the_token_lock(tmp_path: Pa
     # the result (Kody review on #219) — so a request attempt fails here.
     instance.session.responses = iter([])
 
-    real_jwt_expiry = auth_module._jwt_expiry
+    real_jwt_expiry = auth_module.jwt_expiry
     reauthenticated = False
 
     def reauthenticating_expiry(token: str) -> float | None:
@@ -4068,7 +4069,7 @@ def test_the_adoption_revalidates_the_identity_under_the_token_lock(tmp_path: Pa
                 instance._auth._generation += 1
         return real_jwt_expiry(token)
 
-    monkeypatch.setattr(auth_module, "_jwt_expiry", reauthenticating_expiry)
+    monkeypatch.setattr(auth_module, "jwt_expiry", reauthenticating_expiry)
 
     with pytest.raises(ValueError, match="session changed during renewal"):
         instance._playback_session()
@@ -4094,7 +4095,7 @@ def test_the_adoption_revalidates_the_generation_under_the_token_lock(tmp_path: 
     # renewal request, so a request attempt fails the test.
     instance.session.responses = iter([])
 
-    real_jwt_expiry = auth_module._jwt_expiry
+    real_jwt_expiry = auth_module.jwt_expiry
     reauthenticated = False
 
     def reauthenticating_expiry(token: str) -> float | None:
@@ -4109,7 +4110,7 @@ def test_the_adoption_revalidates_the_generation_under_the_token_lock(tmp_path: 
                 instance._auth._generation += 1
         return real_jwt_expiry(token)
 
-    monkeypatch.setattr(auth_module, "_jwt_expiry", reauthenticating_expiry)
+    monkeypatch.setattr(auth_module, "jwt_expiry", reauthenticating_expiry)
 
     with pytest.raises(ValueError, match="session changed during renewal"):
         instance._playback_session()

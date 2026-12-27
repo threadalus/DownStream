@@ -31,17 +31,8 @@ from downstream.downloader.core.authentication import (
     AuthenticationState,
 )
 
-if __package__:
-    from .provider_http import ProviderUnavailableError
-    from .session_files import ActivityBridge, JsonObject, SessionStore, ensure_user_present
-else:
-    from provider_http import ProviderUnavailableError  # type: ignore[import-not-found,no-redef]
-    from session_files import (  # type: ignore[import-not-found,no-redef]
-        ActivityBridge,
-        JsonObject,
-        SessionStore,
-        ensure_user_present,
-    )
+from .provider_http import ProviderUnavailableError
+from .session_files import ActivityBridge, JsonObject, SessionStore, ensure_user_present
 
 __all__ = [
     "ApprovalWaiter",
