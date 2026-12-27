@@ -4177,3 +4177,22 @@ def test_a_branch_checkout_with_a_detached_head_keeps_running(upstream, monkeypa
     git_out(dest, "checkout", "-q", "--detach")
     service_repo.write_stamp(service_repo.stamp_for(dest))
     assert service_repo.resolve_service_repo(upstream.spec) == dest
+
+
+@pytest.mark.parametrize("command", [("checkout", "-q"), ("reset", "-q", "--hard")])
+def test_a_tag_checked_out_by_hand_is_refused_under_another_pin(upstream, tagged_repo, command):
+    url, dest = tagged_repo  # cloned at v2
+    git_out(dest, "fetch", "-q", "--depth", "1", "origin", "refs/tags/v1:refs/tags/v1")
+    git_out(dest, *command, "v1")
+    assert service_repo.resolve_service_repo(f"{url}@v2") is None
+    assert service_repo.resolve_service_repo(f"{url}@v1") == dest
+
+
+def test_a_switched_tag_without_a_reflog_runs_with_a_warning(tagged_repo, caplog):
+    url, dest = tagged_repo
+    assert service_repo.refresh_repo(f"{url}@v1")[0] == dest
+    git_out(dest, "reflog", "expire", "--expire=now", "--all")
+    caplog.clear()
+    assert service_repo.resolve_service_repo(f"{url}@v2") == dest
+    [warning] = warnings_in(caplog)
+    assert "could not check" in warning

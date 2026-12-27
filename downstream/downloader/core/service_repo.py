@@ -372,9 +372,12 @@ def _matches_checkout(dest: Path, spec: str, *, fetching_tag: bool = False) -> b
             if not binaries.Git:
                 return pin in _offline_tags(metadata, current)
             tags = read("tag", "--points-at", "HEAD").splitlines()
-            named = _last_named_tag(read("log", "-g", "--format=%gs", "HEAD"))
-            if pin in tags or pin == (named or source.removeprefix("refs/tags/")):
+            moves = read("log", "-g", "--format=%gs", "HEAD")
+            named = _last_named_tag(moves, tags)
+            if pin in tags or pin == named:
                 return True
+            if not named and source == f"refs/tags/{pin}":
+                return True if moves or not tags else None  # without a reflog, HEAD may be on another tag
             return False if tags or named else None
         if not pin:
             pin = _default_branch(dest)
@@ -400,10 +403,14 @@ def _matches_checkout(dest: Path, spec: str, *, fetching_tag: bool = False) -> b
         return None
 
 
-def _last_named_tag(moves: str) -> str | None:
+def _last_named_tag(moves: str, tags: list[str]) -> str | None:
     """The tag a refresh last moved HEAD to by name, as an interrupted or refused update can leave that tag elsewhere.
-    ``moves`` is HEAD's reflog, newest first. None means HEAD still follows the tag the clone was made with."""
+    ``moves`` is HEAD's reflog, newest first, and ``tags`` the ones at HEAD. None means HEAD still follows the tag the
+    clone was made with."""
     for move in moves.splitlines():
+        by_hand = re.fullmatch(r"(?:checkout: moving from .+ to|reset: moving to) (.+)", move)
+        if by_hand and by_hand[1] in tags:
+            return by_hand[1]
         if named := re.fullmatch(r"(?:reset: moving to|pull .*) refs/tags/(.+?)(?:: Fast-forward)?", move):
             return named[1]
         if move.startswith("pull") and move.endswith("Fast-forward"):
