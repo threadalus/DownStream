@@ -498,8 +498,6 @@ def test_reviewed_ladder_submission(tmp_path, monkeypatch, action, blind):
                 coord.stop_waiting_runs(list(coord.active_runs))
             elif action == "resume":
                 coord.pause_job("batch", True)
-            if params["vcodec"] == ["AV1"]:
-                return [manifest(SDR)]
         return [listed]
 
     def start(*args, **kwargs):

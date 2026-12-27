@@ -676,6 +676,7 @@ def test_reviewed_movie_tries_the_unlisted_codec_then_the_listed_step(film: Film
     listed = film.fake.catalogue.tracks["AMZN", "AMZN-603"]
     for index, track in enumerate(listed["video"]):
         track["id"] = f"video-{index}"
+    listed["download_tracks"] = {"video": ["video-0"], "audio": [], "subtitles": []}
     candidate = film.movies.judged(
         film.movies.MovieCandidate("AMZN", "AMZN-603", "The Matrix", 1999, "id"),
         film.movies.movie_ladder({}, config),
