@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCANNER = REPO_ROOT / "tools" / "ci" / "check_zero_residue.py"
@@ -21,6 +24,34 @@ def test_residue_scanner_includes_markdown_and_cname() -> None:
     scanner = _load_scanner()
     assert ".md" in scanner.SCAN_EXTENSIONS
     assert "CNAME" in scanner.SCAN_BASENAMES
+
+
+def test_tracked_files_includes_markdown_and_cname(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scanner = _load_scanner()
+    monkeypatch.setattr(scanner, "ROOT", tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "guide.md").write_text("guide\n", encoding="utf-8")
+    (tmp_path / "CNAME").write_text("example.dev\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("note\n", encoding="utf-8")
+    (tmp_path / "draft.md").write_text("draft\n", encoding="utf-8")
+    subprocess.run(["git", "add", "guide.md", "CNAME", "notes.txt"], cwd=tmp_path, check=True)
+    found = {path.relative_to(tmp_path).as_posix() for path in scanner.tracked_files()}
+    assert {"guide.md", "CNAME", "draft.md"} <= found
+    assert "notes.txt" not in found
+
+
+def test_scan_skips_allowlisted_deployment_and_cname(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scanner = _load_scanner()
+    legacy = "un" + "shackle"
+    deployment = tmp_path / "docs" / "DEPLOYMENT.md"
+    deployment.parent.mkdir()
+    deployment.write_text(f"{legacy.upper()}_EXAMPLE=1\n", encoding="utf-8")
+    cname = tmp_path / "docs" / "downloader" / "CNAME"
+    cname.parent.mkdir(parents=True)
+    cname.write_text(f"docs.{legacy}.dev\n", encoding="utf-8")
+    monkeypatch.setattr(scanner, "ROOT", tmp_path)
+    monkeypatch.setattr(scanner, "tracked_files", lambda: [deployment, cname])
+    assert scanner.scan() == []
 
 
 def test_residue_pattern_matches_past_remote_readme_mistake() -> None:
