@@ -10,6 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # Keep each token as a real past mistake agents still copy.
 PHANTOM_STRINGS = (
     "install.sh",
+    "install script",
     "compose.yaml",
     "github.com/downstream-dl/downstream",
     "github.com/downstream-dl/mediaexport",
@@ -18,6 +19,7 @@ PHANTOM_STRINGS = (
 PHANTOM_DOCS = (
     REPO_ROOT / "docs/downloader/index.md",
     REPO_ROOT / "docs/downloader/getting-started/installation.md",
+    REPO_ROOT / "docs/downloader/getting-started/quickstart.md",
     REPO_ROOT / "docs/downloader/guide/docker.md",
     REPO_ROOT / "docs/downloader/guide/downloading.md",
     REPO_ROOT / "docs/DEPLOYMENT.md",
