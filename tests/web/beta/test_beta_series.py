@@ -5,6 +5,7 @@ with no series, Sonarr down, an answer that never comes) is an API answer replac
 the screen makes of it, the server's words shown as written.
 """
 
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,7 @@ from beta_harness import (
     tab_key,
     wait_until,
 )
+from downstream.web import episode_cache
 
 DOWN = "Sonarr didn't answer: connection refused"  # a server's words for an answer the page shows as written
 MELBOURNE = pytest.mark.browser_context_args(
@@ -1561,6 +1563,83 @@ def test_episode_page_keeps_a_delayed_release_when_the_tv_catalogue_is_busy(down
     expect(page.locator('[data-ep="1003"] .ep-pill')).to_contain_text("21:00")
     page.goto(f"{server.url}/#/series/900001")
     expect(page.locator('[data-episode-row="1003"]')).to_contain_text("21:00")
+
+
+@MELBOURNE
+def test_open_tab_waits_for_delayed_releases_after_restart(downstream, tmp_path, page, monkeypatch):
+    config, before = evening_release(tmp_path)
+    show = config["series"][900001]
+    show["release_day"] = 1
+    show["broadcast"]["start"] = (before.date() - timedelta(days=1)).isoformat()
+    server = signed_in(downstream, tmp_path, page, config)
+    server.warm_catalogue()
+    page.clock.set_fixed_time(before)
+    page.goto(f"{server.url}/#/series")
+    expect(page.locator('.lib-tile[data-item-key="900001"]')).to_be_visible()
+
+    server = downstream(config, replaces=server)
+    shelf = server.web.app[server.web.catalogue.SHELVES]["tv"]
+    read = shelf.read
+    resume = asyncio.Event()
+
+    async def delayed_read(**kwargs):
+        if not kwargs.get("cached_only"):
+            await resume.wait()
+        return await read(**kwargs)
+
+    monkeypatch.setattr(shelf, "read", delayed_read)
+    cache = server.web.app[episode_cache.CACHE]
+    cache.db.delete_cache_entry("catalogue.v1", "tv")
+    cache.db.delete_cache_entry(episode_cache.INDEX, cache.key(server.web.COORDINATOR.sonarr_target(), 1))
+    client = server.web.sonarr_sync._sonarr_client(server.web.COORDINATOR)
+    monkeypatch.setattr(client, "cached_series", lambda target: [])
+    with page.expect_response("**/api/series/1/episodes") as first:
+        page.goto(f"{server.url}/#/series/900001/episodes")
+    assert "release" not in first.value.json()[2]
+    row = page.locator('[data-ep="1003"]')
+    drawn(page)
+    expect(on_screen(page, "Loading episodes")).to_be_attached()
+    expect(row.get_by_role("checkbox")).to_have_count(0)
+    server.loop.call_soon_threadsafe(resume.set)
+    expect(row.locator(".ep-pill")).to_contain_text("21:00")
+    expect(row.get_by_role("checkbox")).to_have_count(0)
+    expect(page.get_by_role("button", name="Select Missing, Season 1")).to_have_count(0)
+
+
+@MELBOURNE
+def test_home_recovers_when_the_first_episode_refresh_finishes(downstream, tmp_path, page, monkeypatch):
+    resume = asyncio.Event()
+    refresh = episode_cache.Episodes.refresh
+
+    async def delayed_refresh(cache, **kwargs):
+        await resume.wait()
+        await refresh(cache, **kwargs)
+
+    monkeypatch.setattr(episode_cache.Episodes, "refresh", delayed_refresh)
+    config, before = evening_release(tmp_path)
+    config["series"][900001]["release_time"] = "20:00"
+    server = signed_in(downstream, tmp_path, page, config)
+    page.clock.set_fixed_time(before - timedelta(hours=2))
+    assert page.request.get(f"{server.url}/api/state").json()["series"]
+    hero = held(page, "series/1/episodes")
+    with page.expect_response("**/api/calendar?*") as calendar:
+        page.goto(server.url)
+    assert not any(ep["sxxeyy"] == "S01E04" for ep in calendar.value.json())
+    expect(page.locator("[data-home-hero]")).to_contain_text("Today 20:00")
+    expect(page.locator(".home-upcoming-empty")).to_contain_text("Checking upcoming releases")
+    until(page, lambda: hero)
+    server.loop.call_soon_threadsafe(resume.set)
+    hero[0].continue_()
+    expect(page.locator(".home-upcoming-card").filter(has_text="S01E04")).to_contain_text("20:00")
+
+
+@MELBOURNE
+def test_home_shows_an_empty_calendar_after_the_catalogue_is_ready(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    server.warm_catalogue()
+    page.clock.set_fixed_time(NOW)
+    page.goto(server.url)
+    expect(page.locator(".home-upcoming-empty")).to_have_text("No upcoming releases in the next 3 days.")
 
 
 @MELBOURNE

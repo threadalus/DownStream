@@ -557,6 +557,49 @@ def settings_rail(page: Page):
     return page.get_by_role("navigation", name="Settings sections")
 
 
+def test_scheduler_shows_both_years_in_the_schedule_zone(downstream, tmp_path, page):
+    page.route(
+        "**/api/upgrades?schedule=1",
+        lambda route: route.fulfill(
+            json={
+                "timezone": "Australia/Melbourne",
+                "checked": "2026-11-30T16:10:00Z",
+                "next": "2027-11-30T16:10:00Z",
+                "due": False,
+                "running": False,
+                "stopping": False,
+            }
+        ),
+    )
+    visit(downstream, tmp_path, page, "settings/scheduler")
+    checks = page.get_by_role("region", name="Full Library Upgrade Checks")
+    expect(checks).to_contain_text("1 Dec 2026, 03:10")
+    expect(checks).to_contain_text("1 Dec 2027, 03:10")
+
+
+def test_scheduler_refreshes_zone_and_check_times_without_losing_edits(downstream, tmp_path, page):
+    config = configured(tmp_path)
+    config["settings"].update(timezone="Australia/Melbourne", upgrade_check_days=7)
+    server = downstream(config)
+    server.log_in(page)
+    server.web.UPGRADES_FILE.write_text('{"checked":"2026-11-30T16:10:00Z"}')
+    page.clock.install()
+    page.goto(f"{server.url}/#/settings/scheduler")
+    checks = page.get_by_role("region", name="Full Library Upgrade Checks")
+    days = checks.get_by_role("spinbutton", name=re.compile("Check Every"))
+    expect(checks).to_contain_text("Australia/Melbourne")
+    expect(checks).to_contain_text("1 Dec, 03:10")
+    days.fill("4")
+    settings = page.request.get(f"{server.url}/api/state").json()["config"]["settings"]
+    assert save_config(page, server.url, {"settings": {**settings, "timezone": "UTC"}}).ok
+    with page.expect_response("**/api/upgrades?schedule=1"):
+        page.clock.fast_forward(15_000)
+    expect(checks).to_contain_text("30 Nov, 16:10")
+    expect(checks).to_contain_text("UTC")
+    expect(days).to_have_value("4")
+    expect(page.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+
 def test_scheduler_saves_local_upgrade_time_and_links_to_other_schedules(downstream, tmp_path, screen):
     config = configured(tmp_path)
     config["settings"].update(

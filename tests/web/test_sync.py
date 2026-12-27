@@ -489,6 +489,45 @@ def test_automatic_sync_takes_new_episodes_only(tmp_path, monkeypatch):
     assert wanted(calls) == ["S01E01"]
 
 
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, "2026-06-02T22:00:00+10:00"),
+        ({"release_gap": 45}, "2026-06-02T22:45:00+10:00"),
+        (
+            {
+                "release_zone": "UTC",
+                "broadcast": {"start": "2026-06-02", "time": "03:00", "per_evening": 2, "gap": 45},
+            },
+            "2026-06-02T08:45:00+10:00",
+        ),
+    ],
+)
+def test_release_slot_uses_the_explicit_coordinator_for_the_whole_plan(tmp_path, monkeypatch, settings, expected):
+    from zoneinfo import ZoneInfo
+
+    from downstream.web.sonarr import FakeSonarr
+
+    sync = load(tmp_path, monkeypatch)
+    utc = sync.JobCoordinator(data_dir=tmp_path / "utc", timezone_provider=lambda: ZoneInfo("UTC"))
+    episodes = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-06-02T10:00:00Z"}
+        for n in (1, 2)
+    ]
+    melbourne = sync.JobCoordinator(
+        data_dir=tmp_path / "melbourne",
+        timezone_provider=lambda: ZoneInfo("Australia/Melbourne"),
+        sonarr=FakeSonarr(episodes=episodes),
+    )
+    show = {"release_time": "22:00", **settings}
+    with sync.on_coordinator(utc):
+        explicit = sync.release_slot(show, episodes[1], coordinator=melbourne)
+        with sync.on_coordinator(melbourne):
+            bound = sync.release_slot(show, episodes[1])
+    assert bound.isoformat() == expected
+    assert explicit.isoformat() == expected
+
+
 def test_release_slot(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     slot = lambda time, aired, day=0: sync.release_slot(
