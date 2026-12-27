@@ -59,6 +59,7 @@ Each PR runs every Python unit test and the browser tests for the screens it cha
 | Follow service adapter conventions and keep repo doc paths valid | `tests/services/test_adapter_conventions.py`, `tests/services/test_session_lock_wiring.py` |
 | Prevent DOM XSS sinks, unsafe CSS, and SSRF push endpoints | `tests/web/test_dom_xss_guard.py`, `tests/web/test_css_hygiene.py`, `tests/web/test_push_endpoint_guard.py` |
 | Keep pre-push checks, CI parity, and beta xdist isolation intact | `tools/ci/check_local.py`, `tests/web/test_ci_parity.py`, `tests/web/test_pre_push_drift.py`, `tests/web/test_beta_xdist_guard.py` |
+| No leftover legacy package names in tracked code or markdown outside the scanner allowlist | `tools/ci/check_zero_residue.py`, `tests/web/test_zero_residue.py` |
 | Leave `CHANGELOG.md` and version edits to the release workflow | `docs/releasing.md` (release workflow) |
 | Architectural & domain judgment (ADRs, error copy, impossible adapter constraints) | `docs/adr/`, `docs/error-messages.md`, `docs/services/IMPOSSIBLE.md`, `docs/reference/stan-androidtv-contract.md` (review only) |
 
