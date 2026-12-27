@@ -22,7 +22,7 @@ import yaml
 from aiohttp import web
 
 from downstream.downloader.commands import serve as serve_cmd
-from downstream.downloader.core import config as config_module
+from downstream.downloader.core import cacher, config as config_module
 from downstream.downloader.core import server_runtime
 from downstream.downloader.core.api import catalogue_handlers, service_launch, session_store
 from downstream.downloader.core.api.download_manager import DownloadQueueManager
@@ -35,6 +35,7 @@ from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.api.session_store import SessionStore
 from downstream.downloader.core.api.stats import stats
 from downstream.downloader.core.config import config
+from downstream.downloader.core.cacher import IdentityCacheWrites
 from downstream.downloader.core.engine import EmbeddedEngine
 
 pytestmark = pytest.mark.unit
@@ -856,6 +857,121 @@ def test_removing_a_key_after_two_cache_moves_cleans_every_folder_and_keeps_othe
     assert [path for path in removed if path.exists()] == []
     assert all(path.exists() for path in kept)
     assert all(root.is_dir() for root in (a, b, c))
+
+
+async def test_authenticated_request_does_not_wait_for_worker_reload_before_apply(
+    running: tuple[web.Application, Path], aiohttp_client
+) -> None:
+    app, path = running
+    _write(path, users={"old": {"devices": ["dev"]}})
+    runtime = server_runtime.ServerRuntime.for_existing_app(
+        app, no_key=False, serve_widevine=True, serve_playready=True, require_api_secret=False
+    )
+    candidate = config_module.read_reload_config(path)
+    entered_before_apply = threading.Event()
+    release_before_apply = threading.Event()
+    worker_errors: list[BaseException] = []
+
+    def before_apply() -> None:
+        entered_before_apply.set()
+        if not release_before_apply.wait(5):
+            raise AssertionError("reload did not resume")
+
+    def reload() -> None:
+        try:
+            runtime.apply_config_reload(candidate, before_apply=before_apply)
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    worker = threading.Thread(target=reload)
+    worker.start()
+    assert entered_before_apply.wait(5)
+
+    app.middlewares.append(server_runtime.make_api_auth_middleware())
+    app.router.add_get("/api/health", lambda _request: web.json_response({"ok": True}))
+    client = await aiohttp_client(app)
+    timer = threading.Timer(0.25, release_before_apply.set)
+    timer.start()
+    try:
+        started = asyncio.get_running_loop().time()
+        response = await client.get("/api/health", headers={"X-Secret-Key": "old"})
+        elapsed = asyncio.get_running_loop().time() - started
+    finally:
+        release_before_apply.set()
+        timer.cancel()
+        worker.join(5)
+
+    assert worker_errors == []
+    assert response.status == 200
+    assert elapsed < 0.15
+
+
+async def test_admission_of_another_key_does_not_wait_for_revoked_disk_write(
+    running: tuple[web.Application, Path], monkeypatch: pytest.MonkeyPatch, aiohttp_client, tmp_path: Path
+) -> None:
+    app, path = running
+    _write(path, users={"old": {"devices": ["dev"]}, "api": {"devices": ["dev"]}})
+    runtime = server_runtime.ServerRuntime.for_existing_app(
+        app, no_key=False, serve_widevine=True, serve_playready=True, require_api_secret=False
+    )
+    app.middlewares.append(server_runtime.make_api_auth_middleware())
+    app.router.add_get("/api/health", lambda _request: web.json_response({"ok": True}))
+    client = await aiohttp_client(app)
+
+    write_started = threading.Event()
+    release_write = threading.Event()
+    real_write_cache_file = cacher.write_cache_file
+
+    def paused_write(path: Path, content: bytes) -> None:
+        write_started.set()
+        if not release_write.wait(5):
+            raise AssertionError("identity write did not resume")
+        real_write_cache_file(path, content)
+
+    monkeypatch.setattr(cacher, "write_cache_file", paused_write)
+    writes = IdentityCacheWrites.for_key("old")
+    writer = threading.Thread(target=lambda: writes.write(tmp_path / "identity.json", b"old"))
+    writer.start()
+    assert write_started.wait(5)
+
+    revoked = threading.Event()
+    real_revoke = IdentityCacheWrites.revoke.__func__
+
+    def revoke(cls, key: str):  # type: ignore[no-untyped-def]
+        result = real_revoke(cls, key)
+        if key == "old":
+            revoked.set()
+        return result
+
+    monkeypatch.setattr(IdentityCacheWrites, "revoke", classmethod(revoke))
+    _write(path, users={"api": {"devices": ["dev"]}})
+    worker_errors: list[BaseException] = []
+
+    def reload() -> None:
+        try:
+            runtime.reload_from_path(path)
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    reload_worker = threading.Thread(target=reload)
+    reload_worker.start()
+    assert revoked.wait(5)
+
+    timer = threading.Timer(0.25, release_write.set)
+    timer.start()
+    try:
+        started = asyncio.get_running_loop().time()
+        response = await client.get("/api/health", headers={"X-Secret-Key": "api"})
+        elapsed = asyncio.get_running_loop().time() - started
+    finally:
+        release_write.set()
+        timer.cancel()
+        writer.join(5)
+        reload_worker.join(5)
+
+    assert worker_errors == []
+    assert response.status == 200
+    assert elapsed < 0.15
 
 
 @pytest.mark.parametrize("method", ["reload", "sync"])
