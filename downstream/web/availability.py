@@ -1176,7 +1176,7 @@ def probe_service_availability_rows(
             return rows
         first = min(map(int, original["seasons"]))
         last = max(map(int, original["seasons"]))
-        need_backward = first > 1 and (discover or bool(season_count))
+        need_backward = first > 1
         if discover:
             need_forward = not season_count or last < season_count
         else:

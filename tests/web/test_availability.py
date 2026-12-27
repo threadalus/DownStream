@@ -1649,8 +1649,7 @@ def test_itunes_split_normalizes_country_qualifier_for_franchise_key() -> None:
     assert [row["url"] for row in view["services"]] == [first, second]
 
 
-def test_itunes_split_skips_discovery_when_not_discovering_without_season_count() -> None:
-    """Non-managed probes must not run iTunes season splits without a known Sonarr season count."""
+def _secret_city_second_only_split_params(*, discover: bool, season_count: int | None) -> dict[str, Any]:
     first = "https://tv.apple.com/au/show/secret-city/umc.cmc.first"
     second = "https://tv.apple.com/au/show/under-the-eagle/umc.cmc.second"
     purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
@@ -1661,20 +1660,79 @@ def test_itunes_split_skips_discovery_when_not_discovering_without_season_count(
     show = {
         "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
     }
+    serie: dict[str, Any] = {"title": "Secret City", "year": 2016}
+    if season_count is not None:
+        serie["seasonCount"] = season_count
+    return dict(
+        first=first,
+        second=second,
+        offers=offers,
+        show=show,
+        serie=serie,
+        discover=discover,
+        list_titles_fn=lambda source: _episode_list({2 if source["title"] == second else 1: 6}),
+    )
+
+
+def test_itunes_split_backward_when_not_discovering_without_season_count() -> None:
+    """Backward splits use the saved listing seasons even when Sonarr has no season count."""
+    split = _secret_city_second_only_split_params(discover=False, season_count=None)
     searches: list[tuple[str, str]] = []
 
     view = availability.probe_series_availability(
         [{"tag": "ATVP"}],
-        {"title": "Secret City", "year": 2016},
-        show=show,
+        split["serie"],
+        show=split["show"],
         discover=False,
-        search_fn=lambda tag, query: searches.append((tag, query)) or offers,
-        list_titles_fn=lambda source: _episode_list({2 if source["title"] == second else 1: 6}),
+        search_fn=lambda tag, query: searches.append((tag, query)) or split["offers"],
+        list_titles_fn=split["list_titles_fn"],
         list_tracks_fn=lambda *_: [],
         title_key_fn=_simple_title_key,
     )
-    assert searches == []
-    assert [row["url"] for row in view["services"]] == [second]
+    assert searches == [("ATVP", "Secret City")]
+    assert [row["url"] for row in view["services"]] == [split["second"], split["first"]]
+
+
+def test_itunes_split_skips_forward_when_not_discovering_without_season_count() -> None:
+    """Non-managed probes must not search forward without a known Sonarr season count."""
+    split = _secret_city_second_only_split_params(discover=False, season_count=None)
+    third = "https://tv.apple.com/au/show/finale/umc.cmc.third"
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        *split["offers"],
+        {**purchase, "title": "Secret City: Finale", "url": third},
+    ]
+    searches: list[tuple[str, str]] = []
+
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        split["serie"],
+        show=split["show"],
+        discover=False,
+        search_fn=lambda tag, query: searches.append((tag, query)) or offers,
+        list_titles_fn=lambda source: _episode_list(
+            {3 if source["title"] == third else 2 if source["title"] == split["second"] else 1: 6}
+        ),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert searches == [("ATVP", "Secret City")]
+    assert [row["url"] for row in view["services"]] == [split["second"], split["first"]]
+
+
+def test_itunes_split_backward_when_not_discovering_with_known_season_count() -> None:
+    split = _secret_city_second_only_split_params(discover=False, season_count=2)
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        split["serie"],
+        show=split["show"],
+        discover=False,
+        search_fn=lambda *_: split["offers"],
+        list_titles_fn=split["list_titles_fn"],
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert [row["url"] for row in view["services"]] == [split["second"], split["first"]]
 
 
 def test_itunes_split_suppression_recognizes_catalog_only_cached_rows() -> None:
@@ -1722,6 +1780,53 @@ def test_itunes_split_suppression_recognizes_catalog_only_cached_rows() -> None:
         checked="2026-01-01T00:00:00Z",
     )
     assert "umc.cmc.first" in merged[availability.ITUNES_SUPPRESSED_LOCATORS_FIELD]
+    second_pass = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        **params,
+        cached_rows={"ATVP": merged["services"]},
+        itunes_suppressed_locators=merged[availability.ITUNES_SUPPRESSED_LOCATORS_FIELD],
+    )
+    assert [row["url"] for row in second_pass["services"]] == [second]
+    merged_again = availability.merge_availability_cache_entry(
+        merged,
+        probed_rows=second_pass["services"],
+        kept_rows=None,
+        current_tags=["ATVP"],
+        service_signatures={"ATVP": "sig"},
+        full_probe_signature="sig",
+        probe_started=2,
+        checked="2026-01-02T00:00:00Z",
+    )
+    assert "umc.cmc.first" in merged_again[availability.ITUNES_SUPPRESSED_LOCATORS_FIELD]
+
+
+def test_itunes_split_discovery_rejects_unrelated_backward_precursor() -> None:
+    second = "umc.cmc.second"
+    abroad = "umc.cmc.abroad"
+    offers = [
+        {"title": "Example Abroad", "id": abroad, "catalog": "itunes"},
+        {"title": "Example", "id": second, "catalog": "itunes"},
+    ]
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+
+    def titles(source: dict[str, Any]) -> list[dict[str, Any]]:
+        listing = str(source["title"])
+        return _episode_list({1: 2} if listing == abroad else {2: 2})
+
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        {"title": "Example", "seasonCount": 2},
+        show=show,
+        discover=True,
+        search_fn=lambda *_: offers,
+        list_titles_fn=titles,
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    assert [row["url"] for row in view["services"]] == [second]
 
 
 async def test_refresh_series_passes_itunes_suppressed_locators(
