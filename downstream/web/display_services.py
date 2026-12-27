@@ -20,7 +20,6 @@ DEFAULT_CATALOGS = {"ATVP": "subscription"}
 CATALOG_DISPLAY_SERVICES = {
     ("ATVP", "itunes"): DisplayService(tag="ITUNES", name="iTunes", adapter="ATVP", catalog="itunes"),
 }
-DISPLAY_SERVICE_NAMES = {ds.tag: ds.name for ds in CATALOG_DISPLAY_SERVICES.values()}
 _DISPLAY_SERVICE_BY_TAG = {ds.tag: ds for ds in CATALOG_DISPLAY_SERVICES.values()}
 _PURCHASED_LABEL_RE = re.compile(r"\bpurchas(?:e|ed)\b", re.I)
 
