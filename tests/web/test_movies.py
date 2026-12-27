@@ -4459,23 +4459,58 @@ def test_movie_review_without_a_matching_ladder_step_keeps_the_search_result(env
     assert len(fake.recorded("catalogue.list_tracks")) == 1
 
 
-def test_movie_review_saved_with_default_worker_filters(env):
+def test_movie_review_refuses_a_newly_available_ladder_dub(env):
     from tests.web.test_off_range_selection import manifest
 
     sync, movies, downloads, fake, _ = env
-    in_mode(sync, fake, "off")
-    listed = manifest({**video(2160, "HDR10", 8000), "id": "chosen"}, {**video(1080, "SDR", 6000), "id": "other"})
+    in_mode(sync, fake, "legacy")
+    config = set_config(sync, quality_ladders=[{**LADDER, "audio": ["fr"]}])
+    listed = manifest({**video(1080), "id": "hd"})
+    listed["audio"][0]["is_original"] = True
     preview_movie_tracks(fake, listed)
-    # Saved by 3dabc3591 for this listing, before Off previewed the job's HDR filters.
-    stamp = (
-        "08738717120c5a0df11bacd06945b9abcffb094a66f8fca0c6fe1a0ee01639c1."
-        "3d3b2c0e93bf5c83dc8ec0dc1a98367306d160fb9209ca7a793f52ff8733e747."
-        "b4501436a7dfbfd8642489eecb1c88e5d1bb48520dde9fb209753096c4d34a05"
-    )
-    job = movies.movie_request(
-        {"_track_stamp": stamp}, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync()
-    )
-    assert job.runtime_options()["reviewed_tracks"]["0"]["video"] == ["chosen"]
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    assert hit.audio == ("en",)
+
+    listed["audio"].append({**listed["audio"][0], "id": "fr", "language": "fr", "is_original": False})
+    entry = {"_track_stamp": hit.track_stamp}
+    with pytest.raises(ValueError, match="Selected tracks changed"):
+        movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+
+
+@pytest.mark.parametrize("mode", ["legacy", "off"])
+def test_movie_review_refuses_new_hdr_after_sdr_review(env, mode):
+    from tests.web.test_off_range_selection import manifest
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, mode)
+    steps = [{"range": "HDR10", "min": 1080}, {"range": "SDR", "min": 1080}]
+    config = set_config(sync, quality_ladders=[{**LADDER, "steps": steps}])
+    listed = manifest({**video(1080, "SDR", 6000), "id": "sdr"})
+    preview_movie_tracks(fake, listed)
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    assert (hit.height, hit.video_range) == (1080, "SDR")
+
+    listed["video"].append({**video(2160 if mode == "off" else 1080, "HDR10", 8000), "id": "hdr"})
+    entry = {"_track_stamp": hit.track_stamp}
+    with pytest.raises(ValueError, match="Selected tracks changed"):
+        movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+
+
+@responses.activate
+def test_movie_review_refuses_a_missing_movie_before_dispatch_in_off_mode(env, monkeypatch):
+    from tests.web.test_off_range_selection import SDR, manifest
+
+    sync, movies, _, fake, _ = env
+    in_mode(sync, fake, "off")
+    radarr_has(None)
+    preview_movie_tracks(fake, manifest(SDR))
+    hit = movies.search_movie(603, sync.COORDINATOR).matches[0]
+    sent = sent_by(movies, monkeypatch)
+
+    fake.fail_next("catalogue.list_tracks", EngineError(APIErrorCode.NO_CONTENT, "No titles found"))
+    with pytest.raises(ValueError, match="Selected tracks changed"):
+        movies.download_now(603, sync.COORDINATOR, service="AA", title=hit.title_id, track_stamp=hit.track_stamp)
+    assert sent == []
 
 
 @pytest.mark.parametrize("mode", ["profile", "legacy", "off"])

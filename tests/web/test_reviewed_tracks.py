@@ -243,6 +243,16 @@ def test_worker_cannot_drop_an_entire_reviewed_kind(monkeypatch, caplog):
     assert "Review this download again" in caplog.text
 
 
+@pytest.mark.parametrize("preview", [[], [{}]])
+def test_pin_preview_rejects_empty_parts(preview):
+    from downstream.web import sync
+
+    request = {}
+    with pytest.raises(sync.ReviewError, match="Selected parts changed"):
+        sync.pin_preview(request, [], preview)
+    assert "reviewed_tracks" not in request
+
+
 def test_unscored_preview_must_match_the_reviewed_parts_and_tracks():
     from downstream.web import sync
 
