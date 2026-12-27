@@ -28,7 +28,12 @@ from downstream.downloader.core.api import catalogue_handlers, service_launch, s
 from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.events import bus
-from downstream.downloader.core.api.auth_policy import api_key_authentication, dashboard_authentication, request_policy
+from downstream.downloader.core.api.auth_policy import (
+    admit_api_key,
+    api_key_authentication,
+    dashboard_authentication,
+    request_policy,
+)
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.api.request_cache import RequestCache, key_namespace
 from downstream.downloader.core.api.routes import setup_routes
@@ -1215,6 +1220,33 @@ def test_request_policy_prefers_app_users_without_runtime() -> None:
     assert not policy.denied
     assert policy.owner_key == "good-key"
     assert policy.services is None
+
+
+def test_request_policy_uses_raw_serve_permissions_for_the_api_secret() -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": "master"},
+        app={
+            "config": {"users": {"master": {"devices": ["dev"], "username": "api_user"}}},
+            "server_runtime": SimpleNamespace(
+                raw_serve={"api_secret": "master", "users": {"named": {"server_accounts": True}}}
+            ),
+        },
+    )
+
+    policy = request_policy(request)
+
+    assert not policy.denied
+    assert policy.owner_key == "master"
+    assert not policy.configured
+    assert policy.admin
+    assert policy.allows("server_accounts")
+
+
+def test_non_ascii_api_keys_are_rejected_without_a_server_error() -> None:
+    request = SimpleNamespace(headers={"X-Secret-Key": "é"}, app={"config": {"users": {"ascii": {}}}})
+
+    assert request_policy(request).denied
+    assert not admit_api_key(request, "é")
 
 
 def test_request_policy_fails_closed_when_app_config_is_missing() -> None:
