@@ -260,12 +260,15 @@ def test_preview_refuses_ambiguous_ids_in_the_listing():
         sync.pin_preview({}, [listed], [{"download_tracks": pins}])
 
 
-@pytest.mark.parametrize("subtitle", [{"forced": True}, {"sdh": True}])
+@pytest.mark.parametrize(
+    "subtitle",
+    [{"language": "fr", "forced": True}, {"language": "en", "sdh": True}, {"language": "en-US", "sdh": True}],
+)
 def test_preview_rejects_a_clean_copy_the_worker_cannot_make(subtitle):
     from downstream.web import sync
 
     listed = ListedService(part(ENGLISH)).listed
-    listed["subtitles"].append({"id": "extra", "language": "en" if subtitle.get("sdh") else "fr", **subtitle})
+    listed["subtitles"].append({"id": "extra", **subtitle})
     pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["extra_stripped"]}
     with pytest.raises(sync.ReviewError, match="Selected tracks changed"):
         sync.pin_preview({}, [listed], [{"download_tracks": pins}])
