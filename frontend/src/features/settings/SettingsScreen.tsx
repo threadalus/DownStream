@@ -51,6 +51,7 @@ import {
   mergeDraftOver,
   type SettingsStore,
 } from './settingsStore';
+import { UpgradeScheduleDisplay, type UpgradeScheduleView } from './upgradeScheduleDisplay';
 import {
   BOOL_FIELDS,
   KEY_FIELDS,
@@ -111,31 +112,39 @@ function intervalSummary(value: number | undefined, unit = 'Day'): string {
   return value ? `Every ${String(value)} ${unit}${value === 1 ? '' : 's'}` : 'Off';
 }
 
-interface UpgradeSchedule {
-  checked: string | null;
-  next: string | null;
-  due: boolean;
+interface UpgradeSchedule extends UpgradeScheduleView {
   running: boolean;
   stopping: boolean;
   timezone: string;
 }
 
-function UpgradeStatus({ version }: { version: string | undefined }) {
+function UpgradeStatus({
+  version,
+  fallbackTimezone,
+}: {
+  version: string | undefined;
+  fallbackTimezone: string | undefined;
+}) {
   const { http } = useAppRuntime();
   const { data, error } = useQuery({
     queryKey: ['upgrades', 'schedule', version],
     queryFn: ({ signal }) => http.request<UpgradeSchedule>('/api/upgrades?schedule=1', { signal }),
     refetchInterval: (q) => q.state.data?.running ? 3000 : 15000,
   });
-  const stamp = (at: string) => day(at, {
-    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: data?.timezone,
-  });
+  const schedule: UpgradeScheduleView | undefined = data && {
+    checked: data.checked,
+    next: data.next,
+    due: data.due,
+    timezone: data.timezone,
+  };
+  const timezoneLabel = schedule?.timezone ?? fallbackTimezone;
   return (
     <>
-      {error ? <div className="cell bad" role="alert">{error.message}</div> : data && (
+      <div className="cell">Time Zone<span className="trail">{timezoneLabel ?? '—'}</span></div>
+      {error ? <div className="cell bad" role="alert">{error.message}</div> : schedule && (
         <>
-          <div className="cell">Last Full Check<span className="trail">{data.checked ? stamp(data.checked) : 'Never'}</span></div>
-          <div className="cell">Next Full Check<span className="trail">{data.due ? 'Due now' : data.next ? stamp(data.next) : 'Off'}</span></div>
+          <div className="cell">Last Full Check<span className="trail">{UpgradeScheduleDisplay.lastCheck(schedule)}</span></div>
+          <div className="cell">Next Full Check<span className="trail">{UpgradeScheduleDisplay.nextCheck(schedule)}</span></div>
         </>
       )}
       <GoRow to="/downloads/upgrades" label="Upgrades"
@@ -2400,8 +2409,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         <div className="group">
           {renderField('upgrade_check_days', 'Check Every (days, 0 for off)', { type: 'number', min: 0, max: 365 })}
           {renderField('upgrade_check_time', 'Start Time (optional)', { type: 'time' })}
-          <div className="cell">Time Zone<span className="trail">{settings.timezone}</span></div>
-          <UpgradeStatus version={config.versions['settings']} />
+          <UpgradeStatus version={config.versions['settings']} fallbackTimezone={settings.timezone} />
         </div>
       </section>
     );

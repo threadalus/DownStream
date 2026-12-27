@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from tests.downloader.core.test_dovi_info_frame import FakeCompleted
 from downstream.downloader.core.config import config
 from downstream.downloader.core.tracks import hybrid as hybrid_mod
 from downstream.downloader.core.tracks.hybrid import Hybrid
@@ -27,13 +28,6 @@ MASTERING = {
     "max_luminance": "10000000/10000",
 }
 CLL = {"side_data_type": "Content light level metadata", "max_content": 588, "max_average": 148}
-
-
-class FakeCompleted:
-    def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = stderr
 
 
 @pytest.fixture(autouse=True)

@@ -6,20 +6,10 @@ from datetime import date, datetime
 
 import pytest
 
+from tests.downloader.core.test_episode_absolute import DummyService, StubMediaInfo
 from downstream.downloader.core.config import config
 from downstream.downloader.core.titles.episode import Episode
 from downstream.downloader.core.utils.click_types import SeasonRange
-
-
-class DummyService:
-    pass
-
-
-class StubMediaInfo:
-    """Minimal MediaInfo stand-in: the template context only reads track lists."""
-
-    video_tracks: list = []
-    audio_tracks: list = []
 
 
 def make_episode(**overrides) -> Episode:

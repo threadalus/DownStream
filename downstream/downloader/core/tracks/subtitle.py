@@ -283,18 +283,10 @@ class Subtitle(Track):
             if self.descriptor == Track.Descriptor.DASH:
                 text = rebase_webvtt(text, *self.dash_offset_ms())
                 if len(self.data["dash"]["segment_durations"]) > 1:
-                    text = merge_segmented_webvtt(
-                        text,
-                        segment_durations=self.data["dash"]["segment_durations"],
-                        timescale=self.data["dash"]["timescale"],
-                    )
+                    text = merge_segmented_webvtt(text)
             elif self.descriptor == Track.Descriptor.HLS:
                 if len(self.data["hls"]["segment_durations"]) > 1:
-                    text = merge_segmented_webvtt(
-                        text,
-                        segment_durations=self.data["hls"]["segment_durations"],
-                        timescale=1,  # ?
-                    )
+                    text = merge_segmented_webvtt(text)
 
             text = Subtitle.sanitize_webvtt_timestamps(text)
             text = Subtitle.sanitize_webvtt_cue_identifiers(text)
@@ -483,26 +475,8 @@ class Subtitle(Track):
 
     @staticmethod
     def has_webvtt_cue_identifiers(text: str) -> bool:
-        """
-        Examine WebVTT text for cue identifiers that need removal.
-
-        Parameters:
-            text: The WebVTT text as string
-
-        Returns:
-            True if the text has cue identifiers, False otherwise
-        """
-        lines = text.split("\n")
-
-        for i, line in enumerate(lines):
-            line = line.strip()
-            if Subtitle.CUE_ID_PATTERN.match(line):
-                j = i + 1
-                while j < len(lines) and not lines[j].strip():
-                    j += 1
-                if j < len(lines) and ("-->" in lines[j] or Subtitle.TIMING_START_PATTERN.match(lines[j].strip())):
-                    return True
-        return False
+        """Whether sanitizing the WebVTT text would remove cue identifiers."""
+        return Subtitle.sanitize_webvtt_cue_identifiers(text) != text
 
     @staticmethod
     def sanitize_webvtt_cue_identifiers(text: str) -> str:
@@ -520,9 +494,6 @@ class Subtitle(Track):
         Returns:
             Sanitized WebVTT text with cue identifiers removed
         """
-        if not Subtitle.has_webvtt_cue_identifiers(text):
-            return text
-
         lines = text.split("\n")
         sanitized_lines = []
 

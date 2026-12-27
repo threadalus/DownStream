@@ -8,70 +8,24 @@ segments are decrypted in place during the merge pass.
 
 from __future__ import annotations
 
-import importlib
-import threading
-from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import requests
 
-from downstream.downloader.core.config import config
+from tests.downloader.core.test_resume_integration import (
+    _Handler as _Handler,
+    base,
+    make_ctx,
+    resume_enabled as resume_enabled,
+    server as server,
+    sidecar,
+)
 from downstream.downloader.core.constants import DOWNLOAD_CANCELLED
 from downstream.downloader.core.manifests import HLS
-from downstream.downloader.core.tracks import Video
-from downstream.downloader.core.tracks.segment_store import SegmentStore
-from downstream.downloader.core.tracks.track import DownloadContext
 
 PART0 = bytes([0xA0]) * 300
 PART1 = bytes([0xB1]) * 200
 AES_KEY = bytes(range(16))
-
-
-class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        server = self.server
-        with server.lock:
-            server.requests.append(self.path)
-        body = server.routes.get(self.path)
-        if body is None:
-            self.send_response(404)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
-
-
-@pytest.fixture
-def server():
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    srv.lock = threading.Lock()
-    srv.requests = []
-    srv.routes = {}
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    yield srv
-    srv.shutdown()
-    thread.join(timeout=5)
-
-
-@pytest.fixture(autouse=True)
-def resume_enabled(monkeypatch):
-    monkeypatch.setattr(config, "continue_downloads", True)
-    monkeypatch.setattr(importlib.import_module("downstream.downloader.core.downloaders.requests"), "MAX_ATTEMPTS", 1)
-    DOWNLOAD_CANCELLED.clear()
-    yield
-    DOWNLOAD_CANCELLED.clear()
-
-
-def base(srv) -> str:
-    return f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
 MASTER = """#EXTM3U
@@ -96,19 +50,6 @@ def make_track(srv):
     return HLS.from_text(MASTER, url=f"{base(srv)}master.m3u8").to_tracks(language="en").videos[0]
 
 
-def sidecar(ctx):
-    return SegmentStore(Video(url="", language="en"), ctx.save_dir).sidecar
-
-
-def make_ctx(tmp_path):
-    return DownloadContext(
-        save_path=tmp_path / "out.mp4",
-        save_dir=tmp_path / "v0_segments",
-        progress=partial(lambda **kw: None),
-        max_workers=1,
-    )
-
-
 def test_hls_second_run_reuses_completed_segments(server, tmp_path):
     server.routes["/media.m3u8"] = media_playlist()
     server.routes["/part0.bin"] = PART0
@@ -120,14 +61,15 @@ def test_hls_second_run_reuses_completed_segments(server, tmp_path):
 
     assert (ctx.save_dir / "segments" / "0.bin").read_bytes() == PART0
     assert sidecar(ctx).exists()
-    part0_fetches_run1 = server.requests.count("/part0.bin")
+    assert server.requests.count("/part0.bin") == 1
+    assert server.requests.count("/part1.bin") == 1
 
     DOWNLOAD_CANCELLED.clear()
     server.routes["/part1.bin"] = PART1
     HLS.download_track(make_track(server), ctx)
 
     assert ctx.save_path.read_bytes() == PART0 + PART1
-    assert server.requests.count("/part0.bin") == part0_fetches_run1
+    assert server.requests.count("/part0.bin") == 1
     assert not sidecar(ctx).exists()
 
 

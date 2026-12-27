@@ -6,6 +6,28 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.12] - 2026-12-28
+
+### Changed
+
+- None (#1102)
+- ELI5: The tests still check the same downloader behavior with less repeated setup. (#1102)
+- None (#1103)
+- ELI5: The tests are shorter and clearer while checking the same behavior. (#1103)
+- None (#1101)
+- ELI5: The tests cover the same service behavior with less repeated code. (#1101)
+
+### Fixed
+
+- Interrupted service clones no longer leave stale staging folders behind. (#1096)
+- ELI5: If a clone is interrupted, DownStream cleans up the leftover temporary folder without touching a real checkout. (#1096)
+
+## [2.6.11] - 2026-12-28
+
+### Fixed
+
+- Settings › Scheduler keeps the time zone label in sync with refreshed last and next full check times, and shows the year when those dates span different years. (#1080)
+
 ## [2.6.10] - 2026-12-27
 
 ### Fixed

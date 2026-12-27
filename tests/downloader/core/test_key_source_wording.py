@@ -14,7 +14,6 @@ from downstream.downloader.core.tracks import Audio, Track, Video
 from tests.downloader.drm_plugins import EXAMPLE
 
 KID = UUID(hex="0123456789abcdef0123456789abcdef")
-KEY = "a5" * 16
 
 
 def tracks(*drms: list) -> list:

@@ -141,10 +141,6 @@ class ISM:
         return Video.Range.from_cicp(*cicp), fps
 
     @staticmethod
-    def get_video_range(fourcc: str, codec_private_data: str) -> Video.Range:
-        return ISM.get_video_range_and_fps(fourcc, codec_private_data)[0]
-
-    @staticmethod
     def init_segment(track: AnyTrack, session_drm: DRM_T | None, first_segment: bytes | None = None) -> bytes | None:
         # Smooth fragments are moof+mdat only; rebuild the ftyp+moov init box from
         # the manifest CodecPrivateData (and KID, when encrypted) so the merged file

@@ -67,9 +67,7 @@ Sites with the same verdict and reason share a row only when every function is n
 | `yaml-editor.js` load and save catches | Kept | Failures use `api` and remain attached to the editor operation. |
 | `index.html` static error labels | Kept | Each label identifies its setting or empty state; runtime detail comes from the audited scripts. |
 
-## Translation and regression coverage
+## Regression coverage
 
-`tools/i18n/extract.py` remains the source of truth for user-visible English text and now avoids catastrophic backtracking on long code literals.
-The regenerated English catalog has no stale keys.
-Every locale contains the changed error templates with the same placeholders.
-Regression tests cover provider/server attribution, safe HTTP detail preservation, server and browser credential redaction, empty and HTML responses, persisted attempt failures, push failures, locale synchronization, and extractor performance.
+Failure text is English only. [Error messages](../error-messages.md) is the rule for that text.
+Regression tests cover provider and server attribution, safe HTTP detail, credential redaction, empty and HTML responses, persisted attempt failures, and push failures.

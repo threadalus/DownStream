@@ -3,30 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from uuid import UUID
 
 import mediaexport
 import pytest
 
-from tests.downloader.core.test_export import make_writer
+from tests.downloader.core.test_export import StubDRM, StubService, make_writer
 from downstream.downloader.core.config import config
 from downstream.downloader.core.export_name import export_name, move_export, quality_parts, season_episodes
 from downstream.downloader.core.titles import Episode, Movie, Song
 from downstream.downloader.core.tracks import Audio, Subtitle, Video
-
-KID = UUID(hex="00000000000000000000000000000001")
-
-
-class StubService:
-    """Stands in for the service class slot on a title; never instantiated."""
-
-
-class StubDRM:
-    def __init__(self) -> None:
-        self.content_keys = {KID: "aa" * 16}
-
-    def to_dict(self) -> dict:
-        return {"system": "Widevine", "pssh_b64": "AAAA"}
 
 
 def video(
