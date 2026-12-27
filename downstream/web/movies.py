@@ -984,15 +984,19 @@ def movie_request(
                 params.pop("s_lang", None)
             else:
                 params["s_lang"] = [sub]
-    listed_step: dict = {}
-    if ladder := movie_ladder(entry, config):
-        asked = {
+
+    def listing_request() -> dict:
+        return {
             **params,
             **sonarr_sync.serve_params(show, config, engine),
             "service": service,
             "title_id": title_id,
             "wanted": None,
         }
+
+    listed_step: dict = {}
+    if ladder := movie_ladder(entry, config):
+        asked = listing_request()
         listed = sonarr_sync.list_tracks(show, config, asked, ladder, engine)
         if not listed:
             raise ValueError(f"No tracks listed on {service} to check against quality ladder {ladder['name']}")
@@ -1009,13 +1013,7 @@ def movie_request(
             listed_step = {}
         params = asked
     elif not any(params.get(k) for k in ("quality", "vcodec", "range")):
-        asked = {
-            **params,
-            **sonarr_sync.serve_params(show, config, engine),
-            "service": service,
-            "title_id": title_id,
-            "wanted": None,
-        }
+        asked = listing_request()
         with contextlib.suppress(EngineError):
             if (listed := sonarr_sync.list_tracks(show, config, asked, ANY_VIDEO, engine)) and (
                 chosen := quality.best_video_track(listed)
@@ -1028,8 +1026,7 @@ def movie_request(
                     params["range"] = [video_range]
     if stamp := entry.get("_track_stamp"):
         if not ladder:
-            ask = {**params, "service": service, "title_id": title_id, "wanted": None}
-            listed = sonarr_sync.list_tracks(show, config, ask, ANY_VIDEO, engine, for_choice=True)
+            listed = sonarr_sync.list_tracks(show, config, listing_request(), ANY_VIDEO, engine, for_choice=True)
         if stamp != sonarr_sync.unscored_stamp(
             {"service": service, "title": title_id}, {"wanted": None}, ladder or ANY_VIDEO, listed, {}
         ):
