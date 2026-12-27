@@ -80,10 +80,15 @@ def test_worker_refuses_replacements_on_retry(monkeypatch, caplog, kind):
     "flag,expected",
     [
         ("audio_only", {"video": [], "audio": ["a0"], "subs": []}),
+        ("video_only", {"video": ["v0"], "audio": [], "subs": []}),
+        ("chapters_only", {"video": [], "audio": [], "subs": []}),
         ("subs_only", {"video": [], "audio": [], "subs": ["s0"]}),
     ],
 )
 def test_profile_honours_kind_only(monkeypatch, caplog, flag, expected):
+    from downstream.downloader.core.tracks import Chapter, Chapters
+
+    monkeypatch.setattr(harness.FakeService, "get_chapters", lambda self, title: Chapters([Chapter(0)]))
     listed = ListedService(part(ENGLISH)).listed
     assert worker(monkeypatch, caplog, reviewed([listed], **{flag: True}), listed) == expected
 
@@ -165,13 +170,27 @@ def test_reviewed_parts_cannot_skip_a_missing_track(monkeypatch, caplog):
     assert "Review this download again" in caplog.text
 
 
-def test_reviewed_subtitles_cannot_be_dropped_or_augmented(monkeypatch, caplog):
-    from downstream.web.sync import subs_dropped
+@pytest.mark.parametrize("mode", ["profile", "ladder", "off"])
+def test_reviewed_subtitles_allow_filtered_captions(tmp_path, monkeypatch, caplog, mode):
     from tests.downloader.lang_selection.test_cea708_extraction import captions, extract
+
+    service = ListedService(part(ENGLISH))
+    listed = service.listed
+    request = reviewed_episode(tmp_path, monkeypatch, mode, listed)
+    tracks = service.get_tracks(service.get_titles()[0])
+    tracks.videos[0].closed_captions = [{"language": "en", "instream_id": "SERVICE1"}]
+    monkeypatch.setattr(service, "get_tracks", lambda title: tracks)
+    flags = {k: request[k] for k in ("reviewed_tracks", "reviewed_video_ids") if k in request}
+    assert extract(
+        monkeypatch, caplog, "in_addition", captions, service, s_lang=["en"], range_=[tracks.videos[0].range], **flags
+    ) == ({"s0", "cea708-1"}, [])
+
+
+def test_retry_cannot_drop_reviewed_subtitles():
+    from downstream.web.sync import subs_dropped
 
     pins = {"0": {"video": ["v"], "audio": ["a"], "subtitles": ["en"]}}
     assert subs_dropped({"s_lang": ["en"], "reviewed_tracks": pins}, {"en"}) is None
-    assert extract(monkeypatch, caplog, "in_addition", captions, reviewed_tracks=pins) == ({"en"}, [])
 
 
 def test_incomplete_review_cannot_fall_back_to_filters():
@@ -205,6 +224,16 @@ def test_unscored_preview_must_match_the_reviewed_parts_and_tracks():
     for bad_tracks in (None, {}, {**pins, "video": ""}, {**pins, "audio": ["replacement"]}):
         with pytest.raises(sync.ReviewError, match="[Rr]eview this download again"):
             sync.pin_preview({}, [listed], [{"download_tracks": bad_tracks}])
+
+
+def test_preview_refuses_ambiguous_ids_in_the_listing():
+    from downstream.web import sync
+
+    listed = ListedService(part(ENGLISH)).listed
+    listed["audio"].append(dict(listed["audio"][0]))
+    pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]}
+    with pytest.raises(sync.ReviewError, match="Selected tracks changed"):
+        sync.pin_preview({}, [listed], [{"download_tracks": pins}])
 
 
 def test_manual_audio_ids_are_not_replaced_by_profile_picks(monkeypatch, caplog):
@@ -275,3 +304,80 @@ def test_automatic_profile_runs_on_old_and_new_workers(tmp_path, capabilities):
     with sync.on_coordinator(JobCoordinator(data_dir=tmp_path)):
         sync.submit_job(remote.sync(), request, None, backend="nas")
     assert "reviewed_tracks" not in remote.recorded("jobs.start")[0][1]["options"]
+
+
+def reviewed_episode(tmp_path, monkeypatch, mode, listed):
+    from pathlib import Path
+
+    from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
+    from tests.web.test_off_range_selection import preview_part
+    from tests.web.test_profile_audio_filters import config_for
+
+    monkeypatch.setattr(config, "serve", {"range": ["HDR10"]})
+    sync, web = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    show = {
+        "service": "NF",
+        "title": "show",
+        "file_name": "FBI",
+        "ladder": "1080p Quality HDR" if mode == "profile" else mode,
+    }
+    cfg = {**config_for(), "series": {349464: show}}
+    cfg["quality_ladders"].append({"name": "ladder", "steps": [{"codec": "HEVC", "range": "HDR10", "min": 1080}]})
+    ep = _episode(1, 1, 1)
+    starts = []
+
+    def listing(page, config, request, *args, for_choice=False, **kwargs):
+        params = {k: v for k, v in request.items() if k != "output_dir"}
+        return [preview_part(listed, "NF", "show", params) if for_choice else listed]
+
+    def start(request, run, **kwargs):
+        starts.append(request)
+        folder = Path(request["output_dir"])
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "FBI.S01E01.mkv").write_bytes(b"video")
+
+    monkeypatch.setattr(sync, "list_tracks", listing)
+    monkeypatch.setattr(sync, "wrong_number", lambda *a: None)
+    monkeypatch.setattr(sync, "run_job_retrying", start)
+    report = web.profile_episode(show, ep, cfg, sync.current_coordinator())
+    assert report["matches"], report["failures"]
+    extra = {"profile_stamps": {"1": report["matches"][0]["stamp"]}}
+    sync.run_episodes(cfg, {}, [ep], manual=True, replace=False, kind="manual", extra=extra)
+    assert len(starts) == 1, sync.list_run_cards()
+    starts[0].pop("output_dir")
+    return starts[0]
+
+
+@pytest.mark.parametrize("mode", ["profile", "ladder", "off"])
+@pytest.mark.parametrize("case", ["dedupe", "strip", "fairplay"])
+def test_review_keeps_worker_prepared_tracks(tmp_path, monkeypatch, caplog, mode, case):
+    listed = ListedService(part(ENGLISH)).listed
+    expected = {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
+    if case == "dedupe":
+        monkeypatch.setattr(config, "subtitle", {"dedupe_codecs": ["vtt", "srt"]})
+        listed["subtitles"].append({**listed["subtitles"][0], "id": "s1", "codec": "SubRip"})
+    elif case == "strip":
+        listed["subtitles"][0]["sdh"] = True
+        expected["subs"].append("s0_stripped")
+    else:
+        monkeypatch.setattr(harness.FakeService, "fairplay_bridge", lambda self: None)
+        monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda track, _: track.id == "a0")
+        listed["audio"].append({**listed["audio"][0], "id": "playable"})
+        expected["audio"] = ["playable"]
+    request = reviewed_episode(tmp_path, monkeypatch, mode, listed)
+    assert worker(monkeypatch, caplog, request, listed) == expected
+
+
+@pytest.mark.parametrize("source", ["global", "service"])
+@pytest.mark.parametrize("mode,expected", [("instead", ["sdh"]), ("off", ["s0"])])
+def test_reviewed_profile_honours_worker_sdh_mode(tmp_path, monkeypatch, caplog, source, mode, expected):
+    settings = {"sdh_mode": mode}
+    monkeypatch.setattr(config, "subtitle", settings if source == "global" else {})
+    monkeypatch.setattr(config, "services", {"NF": {"subtitle": settings}} if source == "service" else {})
+    listed = ListedService(part(ENGLISH)).listed
+    listed["subtitles"].append({**listed["subtitles"][0], "id": "sdh", "sdh": True})
+    request = reviewed_episode(tmp_path, monkeypatch, "profile", listed)
+    # The harness starts at dl.result, after the service overrides have been loaded.
+    monkeypatch.setattr(config, "subtitle", settings)
+    assert worker(monkeypatch, caplog, request, listed)["subs"] == expected
