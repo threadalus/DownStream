@@ -4561,7 +4561,7 @@ def follow_job(
 # Worth another try in a moment: the network or the service stumbled, nothing is wrong with the request.
 TRANSIENT = re.compile(
     r"timed? ?out|timeout|connection (reset|refused|aborted|error)|remote end closed|temporarily|"
-    r"NETWORK_ERROR|SERVICE_UNAVAILABLE|SERVER_DRAINING|\b424\b|"
+    r"NETWORK_ERROR|SERVICE_UNAVAILABLE|\b424\b|"
     r"max retries|\b50[234]\b|service unavailable|bad gateway|name resolution|network is unreachable",
     re.IGNORECASE,
 )
@@ -4604,11 +4604,14 @@ REMOTE_SESSION = re.compile(
 )
 
 
-SERVER_DRAINING = re.compile(r"\bSERVER_DRAINING\b", re.IGNORECASE)
+SERVER_DRAINING = re.compile(r"\[SERVER_DRAINING\]", re.IGNORECASE)
 
 
 def server_draining(cause: str, error_code: str = "") -> bool:
-    return error_code.upper() == APIErrorCode.SERVER_DRAINING.value or bool(SERVER_DRAINING.search(cause))
+    code = str(error_code or "").strip().upper()
+    if code:
+        return code == APIErrorCode.SERVER_DRAINING.value
+    return bool(SERVER_DRAINING.search(cause))
 
 
 def login_failure(cause: str, error_code: str = "") -> bool:
@@ -4885,6 +4888,9 @@ def retrying(
                     run.card["attempts"] = run.card.get("attempts", 1) + 1
                 sleep(5)
                 continue
+            raw_code = getattr(e, "error_code", "")
+            error_code = raw_code.value if hasattr(raw_code, "value") else str(raw_code or "")
+            transient_draining = server_draining(cause, error_code)
             transient_engine_error = isinstance(e, EngineError) and (
                 e.retryable
                 or e.code
@@ -4898,7 +4904,12 @@ def retrying(
             if (
                 wait is None
                 or getattr(e, "status", "failed") == "cancelled"
-                or not (transient_engine_error or getattr(e, "status", "") == "stalled" or TRANSIENT.search(cause))
+                or not (
+                    transient_engine_error
+                    or transient_draining
+                    or getattr(e, "status", "") == "stalled"
+                    or TRANSIENT.search(cause)
+                )
             ):
                 raise
             if run:

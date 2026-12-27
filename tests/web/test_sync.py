@@ -1279,6 +1279,58 @@ def test_a_draining_remote_server_is_not_a_login_failure(cause):
     assert not login_failure(cause)
 
 
+class TestServerDrainingDetection:
+    @staticmethod
+    def test_code_only_job_failed_error_code_is_draining():
+        from downstream.web.sync import server_draining
+
+        cause = "This server is restarting for an update and starts no new sessions or downloads"
+        assert server_draining(cause, "SERVER_DRAINING")
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "cause",
+        [
+            "Authentication failed while upstream [SERVER_DRAINING] was mentioned in logs",
+            "Peer reported SERVER_DRAINING during an auth refresh",
+            "Server error [SERVER_DRAINING]: This server restarts for an update",
+        ],
+    )
+    def test_explicit_auth_failed_is_never_draining_even_with_draining_text(cause):
+        from downstream.web.sync import server_draining
+
+        assert not server_draining(cause, "AUTH_FAILED")
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "cause",
+        [
+            "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
+            "Server error [SERVER_DRAINING]: Draining before restart; sessions and login closed",
+        ],
+    )
+    def test_bracketed_legacy_messages_without_error_code_are_draining(cause):
+        from downstream.web.sync import server_draining
+
+        assert server_draining(cause)
+
+
+def test_a_code_only_server_draining_job_failed_is_retried(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    tries, waits = [], []
+    cause = "This server is restarting for an update and starts no new sessions or downloads"
+
+    def job(payload, run=None):
+        tries.append(1)
+        if len(tries) < 3:
+            raise sync.JobFailed(cause, "failed", cause, error_code="SERVER_DRAINING")
+        return ["/downloads/x.mkv"]
+
+    monkeypatch.setattr(sync, "run_job", job)
+    assert sync.run_job_retrying({}, sleep=waits.append) == ["/downloads/x.mkv"]
+    assert (len(tries), waits) == (3, [30, 120])
+
+
 def test_a_run_keeps_every_track_it_saw_and_its_parts(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     ep, show = episode(111, 2, 5), {"service": "RTLP"}
