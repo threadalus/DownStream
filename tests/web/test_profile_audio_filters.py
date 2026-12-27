@@ -360,7 +360,7 @@ def test_commentary_labels_do_not_change_profile_identity_or_download(first: boo
     for evidence in ([listed], sample):
         decision = profiles.select(ladder_for(), "ATVP", evidence)
         assert decision.public() == original
-        assert profiles.estimate_audio_label(decision, evidence) == ("EC3 5.1 (commentary)" if first else "EC3 5.1")
+        assert profiles.estimate_audio_label(decision, evidence) == "EC3 5.1"
     assert download(queued([listed], {"a_lang": ["en"]}), listed) == listed["audio"][:1]
 
 
@@ -493,3 +493,24 @@ def test_generated_listings_download_exactly_what_was_approved(download: Downloa
         for listed, chosen in zip(parts, approved(decision)):
             assert same(download(request, listed), chosen), (wanted, parts, decision.options)
     assert min(*accepted.values(), replaced) >= 5, (accepted, replaced)
+
+
+def test_summary_uses_main_audio_instead_of_higher_bitrate_commentary():
+    from downstream.web import quality
+
+    assert quality.summarize_tracks([part(COMMENTARY, audio("en", 384, channels=2.0))])["audio"] == "EC3 2.0"
+    assert quality.best_audio_track([part({**COMMENTARY, "name": ""})]) is None
+    assert quality.best_audio_track([part({**COMMENTARY, "data": {}})]) is None
+    assert quality.best_audio_track([part({**ENGLISH, "data": "unknown"})])["id"] == "a0"
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_choose_tracks_offers_commentary_without_selecting_it(configured):
+    from downstream.web import tracks
+
+    listed = part({**COMMENTARY, "bitrate": 384}, ENGLISH, FRENCH)
+    rows = tracks.build_season_tracks(
+        [listed], show={"service": "ATVP"}, config=config_for() if configured else {}, request={"a_lang": ["en", "fr"]}
+    )
+    assert {row["id"] for row in rows["audio"]} == {"a0", "a1", "a2"}
+    assert sorted(rows["defaults"]["audio"]) == ["a1", "a2"]

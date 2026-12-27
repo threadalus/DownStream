@@ -27,7 +27,8 @@ SortOrder = Literal["asc", "desc"]
 CancelAction = Literal["cancelled", "removed"]
 
 CAPABILITY_TRACK_IDS = "track_ids"
-ENGINE_CAPABILITIES: tuple[str, ...] = (CAPABILITY_TRACK_IDS,)
+CAPABILITY_REVIEWED_TRACKS = "reviewed_tracks"
+ENGINE_CAPABILITIES: tuple[str, ...] = (CAPABILITY_TRACK_IDS, CAPABILITY_REVIEWED_TRACKS)
 
 
 @dataclass(frozen=True)

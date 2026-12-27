@@ -155,6 +155,7 @@ it('refreshes activity and service caches after maintenance without stealing sig
   const exclusive = [queryKeys.busy, queryKeys.services.status('auth')];
   const shared = [queryKeys.state, queryKeys.services.status(), queryKeys.runs.list, queryKeys.runs.live];
   for (const key of [...exclusive, ...shared]) client.setQueryData(key, {});
+  expect(client.getQueryData(queryKeys.services.cookies)).toMatchObject({ used: ['ATVP'] });
   const run = async (action: string) => {
     const button = container.querySelector<HTMLButtonElement>(`[data-upkeep="${action}"]`);
     if (!button) throw new Error(`Missing ${action}`);
@@ -171,9 +172,19 @@ it('refreshes activity and service caches after maintenance without stealing sig
   }
   expect(fullReads()).toHaveLength(1);
   release();
+  const respond = request.getMockImplementation();
+  request.mockImplementation((url, init) => {
+    if (url === '/api/cookies') return Promise.resolve({ used: [], files: {} });
+    return respond?.(url, init) ?? Promise.resolve({});
+  });
   await run('clear-finished');
   for (const key of exclusive) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   expect(fullReads()).toHaveLength(2);
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(client.getQueryData(queryKeys.services.cookies)).toEqual({ used: [], files: {} });
+    });
+  });
 });
 
 it('keeps the saved settings base when an older read finishes late', async () => {
@@ -301,12 +312,96 @@ it('keeps a cancellation busy until fresh status replaces the job and refreshes 
   expect(container.textContent).toContain('No Jobs');
 
   seed();
+  const settingsKey = ['downloader', 'settings'] as const;
+  expect(client.getQueryData(settingsKey)).toMatchObject({ base: 'v1' });
+  const respondAfterRestart = request.getMockImplementation();
+  request.mockImplementation((url, init) => {
+    if (url === '/api/downloader/settings') {
+      return Promise.resolve({
+        exists: true, read_only: false, base: 'v3',
+        settings: { tag: '' }, serve: { max_concurrent_downloads: 2, job_retention_hours: 24, history_limit: 100 },
+      });
+    }
+    return respondAfterRestart?.(url, init) ?? Promise.resolve({});
+  });
   act(() => { container.querySelector<HTMLButtonElement>('[data-restart]')?.click(); });
   act(() => { container.querySelector<HTMLButtonElement>('dialog.confirm button[value="yes"]')?.click(); });
   await flushQueries();
   expect(request).toHaveBeenCalledWith('/api/downloader/restart', expect.objectContaining({ method: 'POST' }));
   for (const key of activity) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   expect(request.mock.calls.filter(([url]) => url === '/api/status?full=1')).toHaveLength(3);
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(client.getQueryData(settingsKey)).toMatchObject({ base: 'v3' });
+    });
+  });
+});
+
+it('clears one service cache through the tagged clear endpoint', async () => {
+  const { container, request, finishLoad } = await mountWithPendingSettings();
+  await finishLoad();
+  const button = container.querySelector<HTMLButtonElement>('[data-cache="ATVP"]');
+  expect(button).not.toBeNull();
+  act(() => { button?.click(); });
+  await flushQueries();
+  expect(request).toHaveBeenCalledWith(
+    '/api/downloader/cache/ATVP/clear',
+    expect.objectContaining({ method: 'POST' }),
+  );
+});
+
+it('opens a previous config version while keeping the saved base for the next apply', async () => {
+  const { container, runtime, request, finishLoad } = await mountWithPendingSettings();
+  await finishLoad();
+  const submitPassword = async () => {
+    const input = document.querySelector<HTMLInputElement>('dialog input[name="password"]');
+    if (!input) throw new Error('Missing password prompt');
+    fill(input, 'fixture-password');
+    act(() => { input.form?.requestSubmit(); });
+    await flushQueries();
+  };
+
+  act(() => { container.querySelector<HTMLButtonElement>('[aria-labelledby="un-s"] button')?.click(); });
+  const fields = { serve: { api_secret: 'fixture-secret' } };
+  request.mockResolvedValueOnce({
+    fields,
+    versions: [{ id: 'v-old', at: '2026-01-01T00:00:00Z' }],
+    base: 'file-base',
+  });
+  await submitPassword();
+  expect(request).toHaveBeenCalledWith(
+    '/api/downloader/config-file/fields',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ password: 'fixture-password' }) }),
+  );
+
+  const versionButton = container.querySelector<HTMLButtonElement>('button[aria-label^="Open version"]');
+  expect(versionButton).not.toBeNull();
+  act(() => { versionButton?.click(); });
+  request.mockResolvedValueOnce({
+    fields: { serve: { api_secret: 'fixture-old' } },
+    versions: [{ id: 'v-old', at: '2026-01-01T00:00:00Z' }],
+    base: 'other-base',
+  });
+  await submitPassword();
+  expect(request).toHaveBeenCalledWith(
+    '/api/downloader/config-file/fields',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ password: 'fixture-password', id: 'v-old' }),
+    }),
+  );
+
+  act(() => { container.querySelector<HTMLButtonElement>('[aria-labelledby="advanced-settings"] button[type="submit"]')?.click(); });
+  request.mockResolvedValueOnce({ exists: true, base: 'v2', settings: {}, serve: {} });
+  await submitPassword();
+  const apply = request.mock.calls.find(([url]) => url.endsWith('/config-file/apply'));
+  expect(bodyOf(apply?.[1])).toMatchObject({
+    password: 'fixture-password',
+    base: 'file-base',
+    id: 'v-old',
+    fields: { serve: { api_secret: 'fixture-old' } },
+  });
+  expect(runtime.queryClient.getQueryData(['downloader', 'settings'])).toMatchObject({ base: 'v2' });
 });
 
 it('keeps the settings form mounted while a previously unavailable log retries', async () => {

@@ -9,6 +9,7 @@ import {
   parseOpts,
   type OptionSpec,
   type ExplicitEmptyEntry,
+  splitDisabled,
 } from '../options/explicitEmpty';
 
 export interface RetryPayload {
@@ -42,8 +43,10 @@ function JobOptionsSheetContent({
   onSave,
 }: Omit<JobOptionsSheetProps, 'open' | 'batch'>) {
   const eeSkip = new Set(eeSpecs.map((o) => o.flag));
-  const [optionsText, setOptionsText] = useState(() => fmtOpts(initialOptions, eeSkip));
-  const [serviceOptionsText, setServiceOptionsText] = useState(() => fmtOpts(initialServiceOptions));
+  const [shown, disabled] = splitDisabled(initialOptions);
+  const [shownService, disabledService] = splitDisabled(initialServiceOptions);
+  const [optionsText, setOptionsText] = useState(() => fmtOpts(shown, eeSkip));
+  const [serviceOptionsText, setServiceOptionsText] = useState(() => fmtOpts(shownService));
   const [eeMap, setEeMap] = useState<Record<string, ExplicitEmptyEntry>>(() =>
     eeStateFromOptions(initialOptions, eeSpecs),
   );
@@ -73,8 +76,8 @@ function JobOptionsSheetContent({
         const svcOpts = parseOpts(serviceOptionsText);
         await onSave({
           service,
-          options: merged,
-          service_options: svcOpts,
+          options: { ...disabled, ...merged },
+          service_options: { ...disabledService, ...svcOpts },
         });
       }}
     >

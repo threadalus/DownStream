@@ -18,6 +18,9 @@ node_modules/
 frontend/dist/
 downstream/web/dist/
 
+# Benchmark script output (scripts/bench_suite.*)
+scripts/bench-results/
+
 # Local test & editor artifacts
 .DS_Store
 .env

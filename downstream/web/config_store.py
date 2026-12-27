@@ -8,10 +8,12 @@ atomically, eliminating torn stamp/payload reads under concurrent access.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import math
 import os
 import re
+import secrets
 import threading
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -39,6 +41,25 @@ class ConfigCorruptError(RuntimeError):
 
 
 T = TypeVar("T")
+
+
+def _revision_value(value: Any) -> Any:
+    """Return JSON-safe, order-independent data for an opaque unit revision."""
+    if isinstance(value, Mapping):
+        pairs = [(_revision_value(key), _revision_value(item)) for key, item in value.items()]
+        return ["mapping", sorted(pairs, key=repr)]
+    if isinstance(value, (list, tuple)):
+        return ["sequence", [_revision_value(item) for item in value]]
+    if isinstance(value, (set, frozenset)):
+        return ["set", sorted((_revision_value(item) for item in value), key=repr)]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return [type(value).__name__, value]
+    return [type(value).__name__, str(value)]
+
+
+def _revision_text(value: Any) -> str:
+    return json.dumps(_revision_value(value), sort_keys=True, separators=(",", ":"))
+
 
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
@@ -346,6 +367,11 @@ class ConfigStore:
         self._settings: SettingsSnapshot | None = None
         self._settings_generation: int = -1
         self._normalized: tuple[int, object, Mapping[str, Any]] | None = None
+        self._revision_lock = threading.Lock()
+        self._revision_namespace = secrets.token_hex(8)
+        self._revision_counter = 0
+        self._revision_values: dict[str, str] = {}
+        self._revisions: dict[str, str] = {}
 
     @property
     def load_error(self) -> str | None:
@@ -374,6 +400,18 @@ class ConfigStore:
     def settings_env_signature(self) -> tuple[str | None, ...]:
         """Use the same canonical names, aliases and coordinator overrides as load_settings."""
         return tuple(self._resolve_setting_env(name) for name in SETTINGS_FROM_ENV.values())
+
+    def unit_revisions(self, units: Mapping[str, Any]) -> dict[str, str]:
+        """Return opaque revisions that advance whenever a unit's saved value changes."""
+        values = {str(unit): _revision_text(value) for unit, value in units.items()}
+        with self._revision_lock:
+            for unit, value in values.items():
+                if self._revision_values.get(unit) == value:
+                    continue
+                self._revision_counter += 1
+                self._revision_values[unit] = value
+                self._revisions[unit] = f"{self._revision_namespace}:r{self._revision_counter}"
+            return {unit: self._revisions[unit] for unit in values}
 
     def config_path(self) -> Path:
         return self._config_path() if callable(self._config_path) else self._config_path
