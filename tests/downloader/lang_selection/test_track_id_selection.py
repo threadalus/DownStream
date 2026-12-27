@@ -198,12 +198,11 @@ def test_explicit_subtitle_id_fails_when_service_reports_subtitles_unsupported()
 
 def test_select_licensable_never_swaps_fairplay_only_explicit_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """AC 5: select_licensable must fail naming the FairPlay-only chosen track rather than swapping in another."""
+    import logging
+
     import downstream.downloader.commands.dl as dl_mod
 
     monkeypatch.setattr(dl_mod, "fairplay_only", lambda track, _session: track.id == "v-fp")
-    runner = object.__new__(dl)
-    runner.service = "TEST"
-    runner.log = SimpleNamespace(info=lambda *_a, **_kw: None)
     service = SimpleNamespace(
         NO_SUBTITLES=False,
         fairplay_bridge=lambda: None,
@@ -211,7 +210,9 @@ def test_select_licensable_never_swaps_fairplay_only_explicit_id(monkeypatch: py
         session=None,
     )
     title = episode(video("v-fp"), video("v-wv"), audio("a-en"))
-    outcome = runner.select_licensable(selection(video_ids=["v-fp"], audio_ids=["a-en"]), title, service)
+    outcome = dl_mod.select_licensable(
+        selection(video_ids=["v-fp"], audio_ids=["a-en"]), title, service, "TEST", logging.getLogger("test")
+    )
     assert isinstance(outcome, Skip)
     assert "v-fp" in outcome.reason
     assert "FairPlay" in outcome.reason

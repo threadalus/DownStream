@@ -23,6 +23,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.api.key_policy import KeyPolicy
 from downstream.downloader.core.authentication import AuthenticationObservation
 from downstream.downloader.core.engine.types import (
+    CAPABILITY_REVIEWED_TRACKS,
     CAPABILITY_TRACK_IDS,
     AuthOperations,
     AuthSessionCreated,
@@ -235,7 +236,14 @@ class _RemoteJobs:
         body["title_id"] = title_id
         if remote is not None and "remote" not in body:
             body["remote"] = remote
-        if any(body.get(k) for k in _TRACK_ID_KEYS) and not self._client._supports_track_ids:
+        if body.get("reviewed_tracks") and CAPABILITY_REVIEWED_TRACKS not in self._client._capabilities:
+            health = await self._client.system.health()
+            if CAPABILITY_REVIEWED_TRACKS not in health.capabilities:
+                raise EngineError(
+                    APIErrorCode.INVALID_PARAMETERS,
+                    "The remote worker cannot verify reviewed tracks. Update the worker or choose another worker.",
+                )
+        if any(body.get(k) for k in _TRACK_ID_KEYS) and CAPABILITY_TRACK_IDS not in self._client._capabilities:
             health = await self._client.system.health()
             if CAPABILITY_TRACK_IDS not in health.capabilities:
                 worker_label = self._client.name or self._client.url
@@ -610,7 +618,7 @@ class _RemoteSystem:
             if isinstance(raw_caps, list)
             else ()
         )
-        self._client._supports_track_ids = CAPABILITY_TRACK_IDS in caps
+        self._client._capabilities = caps
         return HealthInfo(
             status=str(data.get("status") or "ok"),
             version=str(data.get("version") or ""),
@@ -718,7 +726,7 @@ class RemoteWorkerEngine:
         self.api_key = api_key
         self.timeout = float(timeout)
         self.name = name
-        self._supports_track_ids = False
+        self._capabilities: tuple[str, ...] = ()
         self._sessions_lock = threading.Lock()
         self._sessions: dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
         self._session: aiohttp.ClientSession | None = None

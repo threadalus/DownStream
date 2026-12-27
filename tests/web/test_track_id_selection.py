@@ -315,6 +315,14 @@ def test_remote_worker_honours_track_ids_and_rejects_old_worker(tmp_path: Path) 
         assert "old-worker" in str(exc_info.value)
         assert "track" in str(exc_info.value).lower()
         assert not legacy.recorded("jobs.start")
+        review = {"0": {"video": ["v"], "audio": [], "subtitles": []}}
+        reviewed = {"service": "TEST", "title_id": "show-1", "reviewed_tracks": review}
+        with pytest.raises(EngineError, match="Update the worker"):
+            sync.submit_job(supported.sync(), reviewed, None, backend="nas-worker")
+        assert len(supported.recorded("jobs.start")) == 1
+        upgraded = FakeEngine(health=HealthInfo(status="ok", version="6.2.0", capabilities=("reviewed_tracks",)))
+        sync.submit_job(upgraded.sync(), reviewed, None, backend="nas-worker")
+        assert upgraded.recorded("jobs.start")[0][1]["options"]["reviewed_tracks"] == review
 
 
 @pytest.mark.asyncio
@@ -377,7 +385,14 @@ async def test_remote_worker_engine_http_checks_track_ids_capability() -> None:
             assert received_bodies[-1]["audio_ids"] == ["a-en-20", "a-fr-51"]
             assert received_bodies[-1]["subtitle_ids"] == ["s-en-comm"]
 
-            # Worker downgraded/replaced at the same endpoint: health() must reset _supports_track_ids
+            pins = {"reviewed_tracks": {"0": {"video": ["v"], "audio": ["a"], "subtitles": []}}}
+            with pytest.raises(EngineError, match="Update the worker"):
+                await client.jobs.start("TEST", "show-1", options=pins)
+            assert "reviewed_tracks" not in received_bodies[-1]
+            capabilities.append("reviewed_tracks")
+            await client.jobs.start("TEST", "show-1", options=pins)
+            assert received_bodies[-1]["reviewed_tracks"] == pins["reviewed_tracks"]
+
             capabilities.clear()
             health = await client.system.health()
             assert CAPABILITY_TRACK_IDS not in health.capabilities
@@ -415,6 +430,40 @@ def test_build_season_tracks_marks_whitespace_padded_ids_as_placeholder() -> Non
     audio_by_id = {t["id"]: t for t in built["audio"]}
     assert audio_by_id["a-en-20"]["id_placeholder"] is True
     assert audio_by_id["a-clean"]["id_placeholder"] is False
+
+
+def test_paused_remote_video_review_waits_for_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    coord = sync.JobCoordinator(data_dir=tmp_path)
+    remote = FakeEngine(health=HealthInfo(status="ok", version="1", capabilities=()))
+    run = sync.EpisodeRun(
+        {"series": {"title": "Show", "tvdbId": 1}, "seasonNumber": 1, "episodeNumber": 1},
+        {"service": "TEST"},
+        "manual",
+        batch="batch",
+        coordinator=coord,
+    )
+    payload = {"service": "TEST", "title_id": "show", "reviewed_video_ids": {"0": ["v"]}}
+    paused = threading.Event()
+    wait = coord.slots.wait
+
+    def waiting(*args, **kwargs):
+        paused.set()
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(coord.slots, "wait", waiting)
+    coord.pause_job("batch", True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        started = pool.submit(sync.submit_job, remote.sync(), payload, run, backend="nas")
+        try:
+            assert paused.wait(2)
+            assert not remote.recorded("jobs.start")
+        finally:
+            coord.pause_job("batch", False)
+        assert started.result(timeout=5)
+    assert [kw["options"] for _, kw in remote.recorded("jobs.start")] == [{"reviewed_video_ids": {"0": ["v"]}}]
 
 
 def test_submit_job_rechecks_pause_after_remote_health_check(tmp_path: Path) -> None:

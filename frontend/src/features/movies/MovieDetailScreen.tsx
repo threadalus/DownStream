@@ -344,6 +344,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
             service: hit.service,
             title: hit.title,
             ...(hit.catalog ? { catalog: hit.catalog } : {}),
+            ...(hit.track_stamp ? { track_stamp: hit.track_stamp } : {}),
             ...(hit.decision?.stamp !== undefined ? { profile_stamp: hit.decision.stamp } : {}),
             ...(fileId ? { movieFileId: hit.decision?.movieFileId ?? movie.search?.movie_file_id } : {}),
             ...(tracks?.audio || tracks?.subtitles ? { tracks: {

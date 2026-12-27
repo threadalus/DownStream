@@ -394,6 +394,11 @@ def best_video_track(
     return max(videos, key=video_track_rank_key, default=None)
 
 
+def main_audio(track: Mapping[str, Any]) -> bool:
+    data = track.get("data")
+    return not is_commentary(track) and not (isinstance(data, Mapping) and data.get("audio_variant"))
+
+
 def best_audio_track(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """Return the highest-ranked audio track across ``parts``."""
     audios = [
@@ -401,7 +406,7 @@ def best_audio_track(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any] | Non
         for part in parts
         if isinstance(part, Mapping)
         for t in (part.get("audio") or ())
-        if isinstance(t, Mapping)
+        if isinstance(t, Mapping) and main_audio(t)
     ]
     return max(audios, key=audio_track_rank_key, default=None)
 

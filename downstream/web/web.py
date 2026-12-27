@@ -3577,6 +3577,7 @@ async def download_movie(request):
         retry=retry,
         **({"profile_upgrade": True} if upgrade else {}),
         **({"profile_stamp": body["profile_stamp"]} if body.get("profile_stamp") else {}),
+        **({"track_stamp": body["track_stamp"]} if body.get("track_stamp") else {}),
         **({"reviewed_file": reviewed} if reviewed is not None else {}),
         **({"tracks": tracks} if tracks else {}),
     )

@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.8] - 2026-12-27
+
+### Fixed
+
+- Kept reviewed video, audio and subtitles on downloads and retries, fixed regional audio checks and commentary defaults, and preserved disabled switches when saving Job Options. (#1054)
+
 ## [2.6.7] - 2026-12-27
 
 ### Fixed
