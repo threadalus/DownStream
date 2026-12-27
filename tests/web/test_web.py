@@ -10881,7 +10881,9 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
         {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
         for n in (1, 2)
     ]
-    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]}))
+    shelf = SimpleNamespace(
+        source=lambda: "one", read_cached=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]})
+    )
     cache = SimpleNamespace(read=AsyncMock(return_value=episodes))
     request = SimpleNamespace(
         match_info={"series_id": "3"},
@@ -11002,7 +11004,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
     revision = web.episode_cache.version({"id": 3, "tvdbId": 2}) if mapping != "unknown" else None
     cache.save(cache.key(target, 3), [episode], revision)
     snapshot = {"series": [other]} if mapping == "shelf" else None
-    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value=snapshot))
+    shelf = SimpleNamespace(source=lambda: "one", read_cached=AsyncMock(return_value=snapshot))
     request = SimpleNamespace(
         match_info={"series_id": "3"},
         query={"tvdb": "2"},

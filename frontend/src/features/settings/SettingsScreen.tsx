@@ -129,13 +129,18 @@ function UpgradeStatus({ version }: { version: string | undefined }) {
     queryFn: ({ signal }) => http.request<UpgradeSchedule>('/api/upgrades?schedule=1', { signal }),
     refetchInterval: (q) => q.state.data?.running ? 3000 : 15000,
   });
+  const timeZone = data?.timezone;
+  const year = (at: string) => day(at, { year: 'numeric', timeZone });
+  const showYear = data?.checked && data.next && year(data.checked) !== year(data.next);
   const stamp = (at: string) => day(at, {
-    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: data?.timezone,
+    day: 'numeric', month: 'short', year: showYear ? 'numeric' : undefined,
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone,
   });
   return (
     <>
       {error ? <div className="cell bad" role="alert">{error.message}</div> : data && (
         <>
+          <div className="cell">Time Zone<span className="trail">{timeZone}</span></div>
           <div className="cell">Last Full Check<span className="trail">{data.checked ? stamp(data.checked) : 'Never'}</span></div>
           <div className="cell">Next Full Check<span className="trail">{data.due ? 'Due now' : data.next ? stamp(data.next) : 'Off'}</span></div>
         </>
@@ -2393,7 +2398,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         <div className="group">
           {renderField('upgrade_check_days', 'Check Every (days, 0 for off)', { type: 'number', min: 0, max: 365 })}
           {renderField('upgrade_check_time', 'Start Time (optional)', { type: 'time' })}
-          <div className="cell">Time Zone<span className="trail">{settings.timezone}</span></div>
           <UpgradeStatus version={config.versions['settings']} />
         </div>
       </section>

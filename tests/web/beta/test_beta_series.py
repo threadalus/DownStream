@@ -1528,6 +1528,21 @@ def test_library_download_missing_queues_only_released_episodes(downstream, tmp_
     assert pending.value.post_data_json["episodeIds"] == expected
 
 
+def test_library_download_missing_waits_for_release_dates(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    server.warm_catalogue()
+    page.route(
+        "**/api/series/1/episodes",
+        lambda route: route.fulfill(json=server.sonarr.episodes(1), headers={"X-DownStream-Incomplete": "1"}),
+    )
+    downloads = held(page, "ui/download")
+    page.goto(f"{server.url}/#/series")
+    page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+    page.get_by_role("button", name="Download 2 missing episodes").click()
+    expect(page.locator("#live")).to_have_text("DownStream is loading episodes. Try again in a moment.")
+    assert not downloads
+
+
 def evening_release(tmp_path):
     today = NOW.astimezone(MEL).date() + timedelta(days=2)
     config = configured(tmp_path)
@@ -1631,6 +1646,7 @@ def test_home_recovers_when_the_first_episode_refresh_finishes(downstream, tmp_p
     server.loop.call_soon_threadsafe(resume.set)
     hero[0].continue_()
     expect(page.locator(".home-upcoming-card").filter(has_text="S01E04")).to_contain_text("20:00")
+    expect(page.locator("[data-home-hero]")).to_contain_text("S01E03")
 
 
 @MELBOURNE
