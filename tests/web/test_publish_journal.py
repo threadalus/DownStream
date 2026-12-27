@@ -11,6 +11,7 @@ import shutil
 import stat
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -287,7 +288,8 @@ def test_startup_does_not_repeat_a_success_saved_by_another_run_of_the_attempt(e
 
     sync.settle_publish_journals(store.load(), coord)
 
-    assert [card["id"] for card in sync.list_run_cards() if card["outcome"] == "downloaded"] == [resumed.id]
+    assert sync.list_run_cards() == [resumed.card]
+    assert resumed.card["outcome"] == "downloaded"
     assert not sync._publish_journal_path(stage, coord).exists()
 
 
@@ -312,6 +314,90 @@ def adopted(env, monkeypatch):
     monkeypatch.setattr(coord.engine.system, "config", lambda: SimpleNamespace(dl={}))
     monkeypatch.setattr(sync, "_resolve_direct_existing_file_policy", lambda *_: "replace")
     return sync, job, stage, out, marker
+
+
+@pytest.mark.parametrize("saved_attempt", [True, False])
+def test_adopted_attempt_has_one_download_in_activity(adopted, saved_attempt):
+    import downstream.web.web as web
+
+    sync, job, stage, out, _ = adopted
+    child = job.children[0]
+    original = sync.read_run_card(stage.name)
+    original["staging_dir"] = str(stage)
+    if saved_attempt:
+        original["job_id"] = child.attempt_job_id
+    sync.write_run_card(stage.name, original)
+
+    sync.run_direct_child(job, child)
+
+    page = web._paginated_runs(sync.COORDINATOR, limit=1, offset=0, outcome="all", run_id=None)
+    assert page["total"] == page["counts"]["downloaded"] == 1
+    assert page["counts"]["stopped"] == 0 and not page["has_more"]
+    (download,) = sync.list_run_cards()
+    assert page["items"] == [download]
+    assert download["outcome"] == "downloaded" and download["job_id"] == child.attempt_job_id
+    assert set(download["output_files"]) == {str(out / name) for name in FILES}
+
+
+def test_separate_retry_keeps_the_previous_attempt_in_activity(adopted):
+    sync, job, stage, _, _ = adopted
+    store, child = sync.job_store(), job.children[0]
+    previous = sync.read_run_card(stage.name)
+    previous["job_id"] = child.attempt_job_id
+    sync.write_run_card(stage.name, previous)
+    store.fail_child(job.id, child.id, jobs.classify_failure())
+    store.retry_item(job.id, child.id)
+    retry = store.start_child_attempt(job.id, child.id, "new-worker-job")
+
+    sync.run_direct_child(retry, retry.children[0])
+
+    assert sync.read_run_card(stage.name) == previous
+    assert [(c["job_id"], c["outcome"]) for c in sync.list_run_cards()] == [
+        ("new-worker-job", "downloaded"),
+        ("worker-job", None),
+    ]
+
+
+@pytest.mark.parametrize("limit", ["count", "age"])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_prune_preserves_pending_publish_across_restart(env, adopted, monkeypatch, limit, legacy):
+    sync, job, stage, out, _ = adopted
+    _, run, _, _ = env
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        if legacy:
+            _publish(sync, run, stage, out)
+        else:
+            sync.run_direct_child(job, job.children[0])
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    entry = json.loads(journal.read_text())[0]
+    owner = stage.name if legacy else entry["owner"]["id"]
+    assert (owner == stage.name) == legacy
+    sync.job_store().fail_child(job.id, job.children[0].id, jobs.classify_failure())
+    away = out.rename(out.with_name("disconnected"))
+
+    coord = sync.JobCoordinator(data_dir=sync.DATA, settings_provider=run.coordinator.settings_snapshot)
+    sync.settle_publish_journals(coord.job_store().load(), coord)
+    assert journal.is_file()
+    log = coord.runs_dir() / f"{owner}.log"
+    sync.write_run_card("99991231-new", {"id": "99991231-new"}, coordinator=coord)
+    sync.write_run_card("20000101-old", {"id": "20000101-old"}, coordinator=coord)
+    if limit == "count":
+        monkeypatch.setattr(sync, "RUNS_KEEP", 1)
+    else:
+        later = coord.now() + timedelta(days=sync.RUNS_MAX_DAYS + 1)
+        monkeypatch.setattr(sync, "datetime", SimpleNamespace(now=lambda tz: later))
+    sync.prune_runs(coord)
+    assert sync.run_card_exists(owner, coordinator=coord) and log.is_file()
+    assert not sync.run_card_exists("20000101-old", coordinator=coord)
+
+    away.rename(out)
+    sync.settle_publish_journals(coord.job_store().load(), coord)
+    assert not journal.exists()
+    assert _contents(out) == {name: f"old {name}" for name in FILES[:2]}
+    sync.prune_runs(coord)
+    assert sync.list_run_cards(coordinator=coord) == [{"id": "99991231-new"}]
+    assert not log.exists()
 
 
 @pytest.mark.parametrize("fault", ["read_journal", "stat_destination", "unreadable_journal"])
@@ -1074,7 +1160,8 @@ def test_waiting_publisher_sees_the_journal_created_under_the_lock(env, monkeypa
             other.finish("failed")
 
 
-def test_restarted_live_attempt_reserves_its_absent_numbered_destination(env, monkeypatch):
+@pytest.mark.parametrize("state", ["live", "inactive", "blocked"])
+def test_keep_both_protects_an_interrupted_numbered_replacement(env, monkeypatch, state):
     sync, run, stage, out = env
     numbered = "movie (1).mkv"
     (out / numbered).write_text("original")
@@ -1089,15 +1176,28 @@ def test_restarted_live_attempt_reserves_its_absent_numbered_destination(env, mo
                 run, stage, out, [numbered], str(stage), require_video=True, policy="replace"
             )
     run.coordinator.active_runs.discard(run.id)
+    if state != "live":
+        run.finish("failed")
     assert not (out / numbered).exists()
     other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
     fresh = stage.with_name(other.id)
     fresh.mkdir()
     (fresh / FILES[0]).write_text("other")
     try:
+        journal = sync._publish_journal_path(stage, run.coordinator)
+        if state == "blocked":
+            (out / numbered).write_text("conflict")
+            with pytest.raises(sync.JobFailed, match=r"movie \(1\)\.mkv.*try again"):
+                _publish(sync, other, fresh, out, "keep_both")
+            assert (out / numbered).read_text() == "conflict"
+            assert Path(json.loads(journal.read_text())[0]["backups"][0]).read_text() == "original"
+            assert (fresh / FILES[0]).read_text() == "other"
+            return
         assert _publish(sync, other, fresh, out, "keep_both") == ("downloaded", [str(out / "movie (2).mkv")])
-        assert not (out / numbered).exists()
-        assert sync._discard_staging(stage, run.coordinator)
+        if state == "live":
+            assert not (out / numbered).exists()
+            assert sync._discard_staging(stage, run.coordinator)
+        assert not journal.exists()
         assert (out / numbered).read_text() == "original"
     finally:
         other.finish("failed")
