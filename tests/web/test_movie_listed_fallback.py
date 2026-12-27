@@ -669,3 +669,36 @@ def test_a_listed_step_replaces_only_a_worse_file(film: Film, file: dict, falls_
     film.admit(film.request(**file))
     film.run()
     assert film.engine.asked == (["HEVC", "AVC"] if falls_back else ["HEVC"])
+
+
+def test_reviewed_movie_tries_the_unlisted_codec_then_the_listed_step(film: Film) -> None:
+    config = film.sync.read_file()
+    listed = film.fake.catalogue.tracks["AMZN", "AMZN-603"]
+    for index, track in enumerate(listed["video"]):
+        track["id"] = f"video-{index}"
+    candidate = film.movies.judged(
+        film.movies.MovieCandidate("AMZN", "AMZN-603", "The Matrix", 1999, "id"),
+        film.movies.movie_ladder({}, config),
+        [listed],
+        False,
+    )
+    request = film.movies.movie_request(
+        {"_track_stamp": candidate.track_stamp}, MATRIX, "AMZN", "AMZN-603", config, film.downloads, film.fake.sync()
+    )
+    film.admit(request)
+    assert film.run() == "completed"
+    assert film.engine.asked == ["HEVC", "AVC"]
+    assert all("reviewed_tracks" not in job["parameters"] for job in film.engine.jobs.values())
+
+
+def test_direct_job_sends_its_review_only_on_the_primary_attempt(film: Film) -> None:
+    request = film.request()
+    pins = {"0": {"video": ["first"], "audio": ["en"], "subtitles": []}}
+    options = {**request.runtime_options(), "reviewed_tracks": pins, "profile_original_audio": ["en"]}
+    film.admit(replace(request, effective_options=options))
+    assert film.run() == "completed"
+    primary, fallback = [job["parameters"] for job in film.engine.jobs.values()]
+    assert primary["reviewed_tracks"] == pins
+    assert primary["profile_original_audio"] == ["en"]
+    assert fallback["vcodec"] == ["AVC"]
+    assert "reviewed_tracks" not in fallback

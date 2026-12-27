@@ -413,3 +413,70 @@ def test_reviewed_profile_keeps_the_matching_alternate_mix(tmp_path, monkeypatch
     listed = ListedService(part(ENGLISH, {**COMMENTARY, "bitrate": 384})).listed
     request = reviewed_episode(tmp_path, monkeypatch, "profile", listed)
     assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a0", "a1"]
+
+
+@pytest.mark.parametrize("action,blind", [("stop", False), ("resume", False), ("run", True)])
+def test_reviewed_ladder_submission(tmp_path, monkeypatch, action, blind):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from downstream.downloader.core.engine import EngineError, FakeEngine
+    from downstream.downloader.core.remote_protocol import APIErrorCode
+    from tests.web.test_multi_service_sync import _episode, _reload, _stub_sync_runtime
+    from tests.web.test_off_range_selection import SDR, manifest, preview_part
+
+    sync, web = _reload(tmp_path, monkeypatch)
+    _stub_sync_runtime(sync, tmp_path, monkeypatch)
+    show = {"service": "NF", "title": "show", "file_name": "FBI", "ladder": "HD"}
+    steps = [{"codec": c, "range": "SDR", "min": 1080, "max": 1080} for c in ("AV1", "AVC")]
+    cfg = {"series": {349464: show}, "quality_ladders": [{"name": "HD", "steps": steps, "blind": blind}]}
+    ep = _episode(1, 1, 1)
+    listed = preview_part(manifest(SDR), "NF", "show", {})
+    monkeypatch.setattr(sync, "list_tracks", lambda *a, **kw: [listed])
+    monkeypatch.setattr(sync, "wrong_number", lambda *a: None)
+    coord = sync.current_coordinator()
+    stamp = web.profile_episode(show, ep, cfg, coord)["matches"][0]["stamp"]
+    extra = {"profile_stamps": {"1": stamp}}
+    remote = FakeEngine()
+    sync.set_engine(remote.sync())
+    paused = threading.Event()
+    wait = coord.slots.wait
+
+    def waiting(*args, **kwargs):
+        paused.set()
+        return wait(*args, **kwargs)
+
+    def listing(page, config, params, *args, for_choice=False, **kwargs):
+        if for_choice and params.get("vcodec"):
+            if action == "stop":
+                coord.stop_waiting_runs(list(coord.active_runs))
+            elif action == "resume":
+                coord.pause_job("batch", True)
+            if params["vcodec"] == ["AV1"]:
+                return [manifest(SDR)]
+        return [listed]
+
+    def start(*args, **kwargs):
+        raise EngineError(APIErrorCode.TRACK_NOT_FOUND, "Unavailable")
+
+    remote.on_call("jobs.start", start)
+    monkeypatch.setattr(coord.slots, "wait", waiting)
+    monkeypatch.setattr(sync, "list_tracks", listing)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(sync.run_episodes, cfg, {}, [ep], True, False, "manual", "batch", extra=extra)
+        try:
+            if action == "resume":
+                assert paused.wait(3)
+                assert not remote.recorded("jobs.start")
+        finally:
+            coord.pause_job("batch", False)
+        result.result(timeout=5)
+    payloads = [kw["options"] for _, kw in remote.recorded("jobs.start")]
+    if action == "stop":
+        assert not payloads
+        assert sync.list_run_cards()[0]["outcome"] == "stopped"
+    elif blind:
+        assert [p["vcodec"] for p in payloads] == [["AV1"], ["AVC"]]
+        assert all("reviewed_tracks" not in p for p in payloads)
+    else:
+        assert [p["reviewed_tracks"] for p in payloads] == [{"0": listed["download_tracks"]}]
