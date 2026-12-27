@@ -11,7 +11,7 @@ const yamlBad = () => DATA.yaml.text.replace('  default: pixel6_l3', '  default:
 const yamlEdit = () => DATA.yaml.text.replace('workers: 4', 'workers: 3');
 // Server texts this batch shows. Places named are written as this interface has them (#465); two read badly here and show the
 // wording the issue that builds the screen puts on the server (listed in the report with their handlers)
-const UNREACHABLE = 'downstream-dl serve is unreachable at http://downloader:8786: Connection refused';            // backend.py:470
+const UNREACHABLE = 'downstream-dl serve is unreachable at http://downloader:8786: Connection refused';            // web.py:downloader_health (prototype wording)
 const CACHE_RUNNING = () => `${svcName('ATVP')} is downloading: clear its cache once it is done`;             // proposed for web.py:3849
 const CACHE_UNMOUNTED = "DownStream cannot see Downloader's Cache folder: mount it and set its path in Settings › Downloader (CACHE_DIR with Docker)";
 const YAML_CHANGED = 'downstream.yaml changed since you opened it (Services › Devices writes to it too): open it again';  // web.py:3770, #465

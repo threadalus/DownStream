@@ -9,8 +9,8 @@ Sites with the same verdict and reason share a row only when every function is n
 | Site | Verdict | Reason |
 | --- | --- | --- |
 | `files.py:no_credentials` | Restructured | The public-message boundary masks URL credentials, sensitive query values, authorization and API-key headers, and cookies. |
-| `backend.py:response_error` | Restructured | DownStream responses retain a safe reason and support reference; empty or HTML responses become a named HTTP failure. |
-| `backend.py:DownStream.call` | Restructured | Failures identify DownStream or the streaming service, keep HTTP status and safe detail, and distinguish provider login rejection from the internal API key. |
+| `errors.py:build_error_response` | Restructured | Downloader REST errors keep a credential-redacted message and support `ref`; non-`EngineError` exceptions become a structured JSON failure. |
+| `errors.py:EngineError`, `sync_adapter.py:SyncEngine`, `web.py:_engine_for_backend_async` | Restructured | Engine and UI HTTP boundaries identify DownStream or the streaming service, keep safe detail via `no_credentials()`, and map failures to `HTTPBadGateway` or typed codes. |
 | `sync.py:send_to` | Restructured | Notification transport failures keep safe delivery detail; unknown internals point to the log instead of reaching the person. |
 | `sync.py:inbox_add` | Restructured | Every persisted inbox title and body passes through the credential redactor. |
 | `sync.py:notify_series`, `notify`, `send_held`, `deliver` | Restructured | Every immediate, quiet-hours, local-push, and external notification path receives redacted content before storage or delivery. |
@@ -20,7 +20,7 @@ Sites with the same verdict and reason share a row only when every function is n
 | `sync.py:tell_failure`, `run_episodes`, `finishing_loop` | Restructured | Expected and unexpected download/import exceptions converge on the audited output, history, and notification sinks. |
 | `push.py:Push.send` | Restructured | Push-service status and safe detail remain visible; HTML and unexpected internals become an actionable message while safe detail stays in the log. |
 | `web.py:service_options`, `series_search`, `suggest` | Restructured | Service discovery and search exceptions are redacted before their HTTP response. |
-| `web.py:downstream_health`, `server_health` | Restructured | Health-card errors are redacted before JSON serialization and notification reuse. |
+| `web.py:downloader_health`, `health_check` | Restructured | Downloader health-card errors are redacted before JSON serialization and notification reuse. |
 | `web.py:state` | Restructured | The page-state response redacts an unavailable DownStream server's exception before JSON serialization. |
 | `web.py:cdm_details` | Restructured | CDM detail failures retain the actionable compatibility message or a redacted DownStream reason. |
 | `web.py:restart_downstream` | Restructured | Restart failures keep safe server detail and identify DownStream as the failing party. |
@@ -47,25 +47,13 @@ Sites with the same verdict and reason share a row only when every function is n
 
 ## Browser
 
+The shipped web UI is React in `frontend/src/`. Pre-React scripts (`core.js`, `setup.js`, per-screen `*.js`) are removed; this table names the current client boundary only.
+
 | Site | Verdict | Reason |
 | --- | --- | --- |
-| `core.js:responseError` | Restructured | The shared formatter masks credentials and HTTP metadata in plain-text detail, suppresses HTML, and otherwise names DownStream with HTTP status and retry action. |
-| `core.js:api` | Restructured | Timeout and connection failures identify DownStream and give the next action; every non-success response uses `responseError`. |
-| `setup.js` startup state request | Restructured | The early request uses `responseError` before its result is displayed after translations load. |
-| `activity.js:downloadDiagnostic` | Restructured | Diagnostic-download failures use `responseError` instead of exposing an empty or HTML body. |
-| `attempts.js` request and action catches | Kept | Server failures use `api`; local messages name the affected attempt and action. |
-| `bulk.js` save path | Kept | It has no independent error sink; failures use the shared save/request path. |
-| `cookies-cdm.js` request and validation catches | Kept | Server failures use `api`; local states name the cookie or CDM operation. |
-| `inbox.js` request and action catches | Kept | Server failures use `api`; action failures name the affected notification action. |
-| `navigation.js` unsaved-settings blocker | Kept | The blocking message identifies unsaved settings and the required save/discard action. |
-| `news.js` loading catch | Kept | Loading failures display the shared request reason with a retry action. |
-| `quality.js` connection and lookup catches | Kept | Failures use `api` detail and remain attached to the relevant setting. |
-| `schedule.js` request and action catches | Kept | Failures use `api` and identify the schedule, calendar, series, or download action. |
-| `series.js` request and action catches | Kept | Failures use `api` and identify the affected series, episode list, availability lookup, or download. |
-| `settings-options.js` save and test catches | Kept | Failures use `api` and remain attached to the relevant backup, notification, or account setting. |
-| `settings-services.js` save and test catches | Kept | Failures use `api` and remain attached to the relevant DownStream, service, or notification action. |
-| `yaml-editor.js` load and save catches | Kept | Failures use `api` and remain attached to the editor operation. |
-| `index.html` static error labels | Kept | Each label identifies its setting or empty state; runtime detail comes from the audited scripts. |
+| `http.ts:createHttpClient` / `execute` | Restructured | Connection failures become `HttpError` with `NO_ANSWER_MESSAGE`; HTTP errors use the server's plain-text `text=` body or the status line; bad JSON becomes `UNREADABLE_ANSWER_MESSAGE`. |
+| `http.ts:extractTextError` | Restructured | Uses `text/plain` bodies when present; otherwise exposes HTTP status without treating HTML as message text. |
+| Route and screen handlers | Kept | TanStack Query and screen code show the `HttpError` message beside the control that failed; rules live in [Error messages](../error-messages.md). |
 
 ## Regression coverage
 
