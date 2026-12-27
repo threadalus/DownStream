@@ -941,10 +941,7 @@ class PMTP(Service):
                 if require_session and isinstance(token, str) and token and now < cached_expires:
                     return token, None
             access_granted = (
-                isinstance(cached, tuple)
-                and len(cached) >= 3
-                and cached[0] == ls_session
-                and bool(cached[2])
+                isinstance(cached, tuple) and len(cached) >= 3 and cached[0] == ls_session and bool(cached[2])
             )
             if expires_at > fetched_at:
                 self._session_cache[content_id] = (ls_session, expires_at, access_granted)
