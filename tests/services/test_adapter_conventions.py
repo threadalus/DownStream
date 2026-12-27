@@ -46,9 +46,11 @@ REPO_DOCS = (
 RUNTIME_FILENAMES = frozenset({"downstream.yaml"})
 # Living docs must name the current GitHub owner, not the pre-rename account.
 FORBIDDEN_REPO_OWNERS = ("Artic0din/DownStream",)
+AGENTS_DIR = REPO_ROOT / ".agents"
+assert AGENTS_DIR.is_dir(), f"missing agent docs directory: {AGENTS_DIR}"
 OWNER_DOCS = REPO_DOCS + (
     REPO_ROOT / "eval/inventory.md",
-    *sorted((REPO_ROOT / ".agents").rglob("*.md")),
+    *sorted(AGENTS_DIR.rglob("*.md")),
 )
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 # Nested paths under known roots, plus bare root filenames with a repo-file extension.
