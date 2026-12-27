@@ -20,11 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2] / "downstream" / "services"
 COMMON_ROOT = REPO_ROOT / "_common"
 SERVICE_TAG = "SEVEN"
 SINGLE_FILE_SHARED_MODULES = tuple(
-    sorted(
-        path.stem
-        for path in COMMON_ROOT.glob("*.py")
-        if path.stem != "__init__" and path.stem != "paired_auth"
-    )
+    sorted(path.stem for path in COMMON_ROOT.glob("*.py") if path.stem != "__init__" and path.stem != "paired_auth")
 )
 SHARED_MODULES = SINGLE_FILE_SHARED_MODULES
 SHARED_MODULE = "session_files"

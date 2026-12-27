@@ -1080,7 +1080,10 @@ def test_push_devices_come_and_go(tmp_path, monkeypatch):
 
     sub = {"endpoint": "https://push.example/a", "keys": {"p256dh": "k", "auth": "a"}}
     p.check(sub)
-    p.add(sub, "iPhone",)
+    p.add(
+        sub,
+        "iPhone",
+    )
 
     sub = {"endpoint": "https://push.example/b", "keys": {"p256dh": "k", "auth": "a"}}
     p.check(sub)
@@ -4829,7 +4832,6 @@ def test_a_new_password_or_logging_out_others_forgets_every_push_device(tmp_path
     def plant() -> None:
         web.sonarr_sync.PUSH.check(sub)
         web.sonarr_sync.PUSH.add(sub)
-
 
     async def go():
         async with TestClient(TestServer(web.app)) as client:

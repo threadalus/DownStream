@@ -197,7 +197,6 @@ def test_single_device_logout_unsubscribes_only_caller_and_requires_login(web):
     web.sonarr_sync.PUSH.check(sub)
     web.sonarr_sync.PUSH.add(sub, "Tablet")
 
-
     async def steps(client):
         r = await client.post("/api/logout", json={"endpoint": other["endpoint"]}, headers=PAGE)
         assert r.status == 200
@@ -267,7 +266,6 @@ def test_coordinator_password_change_and_logout_others_scope_push_revocation(web
     sub = {"endpoint": "https://push.example/alt-device", "keys": {"p256dh": "k", "auth": "a"}}
     coord.push().check(sub)
     coord.push().add(sub, "Alt")
-
 
     async def go():
         async with TestClient(TestServer(web.build_app(coordinator=coord, register_loops=False))) as client:
