@@ -256,9 +256,9 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   ].filter(Boolean);
 
   const retry = () => {
-    if (hasRadarr && moviesQuery.error) void moviesQuery.refetch({ cancelRefetch: false });
-    if (calendarQuery.error) void calendarQuery.refetch({ cancelRefetch: false });
-    if (missingError || missingData?.incomplete) void missingQuery.refetch({ cancelRefetch: false });
+    if (hasRadarr && moviesQuery.error) void moviesQuery.refetch();
+    if (calendarQuery.error) void calendarQuery.refetch();
+    if (missingError || missingData?.incomplete) void missingQuery.refetch();
     inputRef.current?.focus();
   };
 

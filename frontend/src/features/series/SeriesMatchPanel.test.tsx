@@ -1222,6 +1222,20 @@ describe('Available Services', () => {
     expect(badge?.textContent).toContain('HDR10+');
   });
 
+  it('shows the best remaining season sample when the cached winner is missing', () => {
+    const listing = seriesAvailability({}, [], null, {
+      winners: { 1: { service: 'GONE' } },
+      services: [
+        { service: 'AAAA', status: 'found', seasons: { 1: { quality: { video: '720p' } } } },
+        { service: 'BBBB', status: 'found', seasons: { 1: { quality: { video: '1080p' } } } },
+      ],
+    });
+    mount(<SeasonPills season={listing.seasons.get(1)} />);
+    const badge = appEl.querySelector('.season-quality');
+    expect(badge?.getAttribute('aria-label')).toBe('Season sample from BBBB');
+    expect(badge?.textContent).toBe('1080p');
+  });
+
   function servicesView(config: SeriesConfigEntry, availability: AvailabilityResponse | null) {
     const state = makeState();
     const runtime = makeRuntime(state);

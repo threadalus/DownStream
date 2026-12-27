@@ -1339,6 +1339,40 @@ async def test_overlapping_availability_requests_share_the_corrected_listing(tmp
         assert (await (await client.get(path)).json())["cached"]
 
 
+async def test_cancelling_one_availability_caller_keeps_the_shared_probe_running(tmp_path, monkeypatch):
+    show = {"service": "STAN", "title": "https://www.stan.com.au/watch/fbi"}
+    web, fake, _, _ = _setup_delta_app(tmp_path, monkeypatch, show_cfg=show)
+    context = await web._tv_services(web.COORDINATOR, web.read_config())
+    serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
+    started, release = threading.Event(), threading.Event()
+    original = fake._catalogue.list_titles
+
+    async def list_titles(*args, **kwargs):
+        started.set()
+        await asyncio.to_thread(release.wait, 10)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(fake._catalogue, "list_titles", list_titles)
+
+    def refresh():
+        return web._refresh_series(
+            web.COORDINATOR, serie, show, context, time.time_ns(), requested_services=["STAN"], cache={}
+        )
+
+    first = asyncio.create_task(refresh())
+    second = asyncio.create_task(refresh())
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    finally:
+        release.set()
+    result = await second
+    assert [(row["status"], row["url"]) for row in result["services"]] == [("found", show["title"])]
+    assert [args for op, args, _ in fake.calls if op == "catalogue.list_titles"] == [("STAN", show["title"])]
+
+
 async def test_corrected_match_does_not_wait_for_the_previous_listing(tmp_path, monkeypatch):
     corrected = "https://www.stan.com.au/watch/fbi"
     web, fake, password, app = _setup_delta_app(tmp_path, monkeypatch, show_cfg={"service": "STAN", "title": "old"})

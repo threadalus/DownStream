@@ -7827,6 +7827,28 @@ def test_ladder_languages_networks_and_the_catch_up_list(tmp_path, monkeypatch):
     assert listed(30) == []
 
 
+def test_missing_episodes_use_the_ranked_source_and_its_season_page(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    show = {
+        "service": "ATVP",
+        "title": "saved",
+        "sources": [
+            {"service": "ATVP", "title": "saved"},
+            {"service": "STAN", "title": "primary", "season_pages": {2: {"service": "BINGE", "url": "second"}}},
+        ],
+    }
+    web.write_config({"series": {1: show}, "settings": {"service_priority": ["STAN", "ATVP"]}})
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "rev"}}
+    episodes = [
+        {"id": n, "seasonNumber": n, "episodeNumber": 1, "airDateUtc": f"2026-01-0{n}T00:00:00Z"} for n in (1, 2)
+    ]
+    cache = Mock()
+    cache.cached.return_value = {"7": (episodes, True)}
+    now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
+    result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+    assert [(item["episodeId"], item["service"]) for item in result["items"]] == [(1, "STAN"), (2, "BINGE")]
+
+
 @pytest.mark.parametrize("key", ["abc", " 1 "])
 async def test_only_numbered_series_reach_release_groups_and_managed_refresh(tmp_path, monkeypatch, key):
     web = reloaded_web(tmp_path, monkeypatch)

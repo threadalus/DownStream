@@ -836,8 +836,8 @@ export function seriesAvailability(
 
   for (const [n, entry] of seasons) {
     const ranked = displayServiceTag((cached?.winners ?? cached?.configured_winners)?.[n]);
-    if (ranked) {
-      if (entry.samples.has(ranked)) entry.winner = ranked;
+    if (ranked && entry.samples.has(ranked)) {
+      entry.winner = ranked;
       continue;
     }
     const probeTag = qualityDisplayTag(probe?.qualities?.[n]);

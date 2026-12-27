@@ -1248,6 +1248,29 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
     assert requests == ["missing" if source == "incomplete" else source]
 
 
+def test_search_retry_replaces_a_pending_missing_refresh(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads")
+    page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}), times=1)
+    page.get_by_role("button", name="Search everything").click()
+    dialog = page.get_by_role("dialog", name="Search everything")
+    dialog.get_by_role("searchbox").fill("Harbor 3")
+    retry = dialog.get_by_role("button", name="Retry")
+    expect(retry).to_be_visible()
+    held = hold(page, "/api/missing")
+    retry.click()
+    until(page, lambda: held)
+    answer_missing(page, 3)
+    retry.click()
+    episode = dialog.locator('a[href="#/series/900001/episodes/1003"]')
+    expect(episode).to_be_visible()
+    held.pop().fulfill(json={"items": [], "incomplete": True})
+    redrawn(page)
+    expect(dialog.get_by_role("status")).to_have_count(0)
+    expect(episode).to_be_visible()
+
+
 def test_search_reports_each_failure_once(downstream, tmp_path, page):
     server = downstream(with_radarr(tmp_path))
     server.log_in(page)
