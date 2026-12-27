@@ -32,6 +32,7 @@ from downstream.downloader.core.service_repo import (
     clear_folder_error,
     clone_stat,
     configured_address,
+    has_pending_folder_errors,
     head,
     is_repo_spec,
     log_folder_error,
@@ -55,6 +56,8 @@ log = logging.getLogger("services")
 
 DIRTY_REPOS: list[str] = []
 SHADOWED: list[str] = []
+FOLDER_ERROR_RETRIES: set[tuple[str, str | None]] = set()
+DEFERRED_ACCOUNTS: tuple[dict[str, Any], set[str]] | None = None
 _STARTUP_DISCOVERY = False
 
 
@@ -75,7 +78,7 @@ def _service_files(
     entry: Path | str,
     extra: Mapping[Path, list[Path]] | None,
     preserved: Mapping[Path, list[Path]] | None = None,
-) -> list[Path]:
+) -> list[Path] | None:
     if isinstance(entry, str):
         folder = repos_base() / parse_spec(entry)[2]
         if preserved and folder in preserved:
@@ -85,9 +88,9 @@ def _service_files(
         except DirtyServiceRepo:
             if (dirty := shown_address(entry)) not in DIRTY_REPOS:
                 DIRTY_REPOS.append(dirty)
-            return []
+            return None
         if resolved is None:
-            return []
+            return None
         service_dir = resolved
         spec: str | None = entry
     else:
@@ -98,9 +101,9 @@ def _service_files(
     with unnamed_folder(spec):
         try:
             if not stat.S_ISDIR(service_dir.stat().st_mode):
-                return []
+                return None
         except (FileNotFoundError, NotADirectoryError):
-            return []
+            return None
         found = [child / "__init__.py" for child in service_dir.iterdir() if child.is_dir()]
         found.extend((extra or {}).get(service_dir, ()))
         return [path for path in found if path.is_file()]
@@ -112,16 +115,23 @@ def _scan_service_dirs(
     *,
     on_error: Callable[[Path | str, OSError], list[Path]] | None = None,
     preserved: Mapping[Path, list[Path]] | None = None,
+    skipped: set[Path | str] | None = None,
+    local_only: bool = False,
 ) -> tuple[list[Path], list[str]]:
     seen: dict[str, Path] = {}
     shadowed: list[str] = []
     for entry in service_dirs:
         try:
-            paths = _service_files(entry, extra, preserved)
+            source = repos_base() / parse_spec(entry)[2] if local_only and isinstance(entry, str) else entry
+            paths = _service_files(source, extra, preserved)
         except OSError as exc:
             if on_error is None:
                 raise
             paths = on_error(entry, exc)
+        if paths is None:
+            if skipped is not None:
+                skipped.add(entry)
+            continue
         for path in paths:
             tag = path.parent.stem
             if tag.startswith("_"):
@@ -697,10 +707,58 @@ class CandidateServiceMetadata:
         return value
 
 
+def has_account_service(canonical_tag: str, candidate: CandidateServiceMetadata | None = None) -> bool:
+    if candidate is not None:
+        return canonical_tag in candidate.get_tags()
+    broken = failed_tags(LOAD_ERRORS) - set(MODULES)
+    declared = CandidateServiceMetadata(path for path in SERVICES if path.parent.stem in broken)
+    return declared.get_tag(canonical_tag) in Services.get_tags()
+
+
+def defer_account(accounts: dict[str, Any], tag: str) -> bool:
+    """Whether to accept ``tag`` for now. Each deferral is recorded at once, as non-strict startup can keep accounts
+    after a later error."""
+    global DEFERRED_ACCOUNTS
+    with RELOAD_LOCK:
+        if has_pending_folder_errors(config.directories.services):
+            if DEFERRED_ACCOUNTS is None or DEFERRED_ACCOUNTS[0] is not accounts:
+                DEFERRED_ACCOUNTS = accounts, set()
+            DEFERRED_ACCOUNTS[1].add(tag)
+            return True
+    return has_account_service(Services.get_tag(str(tag)))  # the folder can recover just before this check
+
+
+def _recheck_deferred_accounts(paths: list[Path]) -> None:
+    global DEFERRED_ACCOUNTS
+    if DEFERRED_ACCOUNTS is None:
+        return
+    accounts, deferred = DEFERRED_ACCOUNTS
+    DEFERRED_ACCOUNTS = None
+    if accounts is not (config.serve or {}).get("server_accounts"):
+        return
+    known = set(Services.get_tags())
+    SERVICES.extend(path for path in paths if path.parent.stem not in known)
+    recovered = CandidateServiceMetadata(paths)  # a fallback can still run without the recovered copy's aliases
+    for tag in deferred:
+        if (
+            accounts.get(tag) is True
+            and not has_account_service(Services.get_tag(str(tag)))
+            and not has_account_service(recovered.get_tag(str(tag)), recovered)
+        ):
+            del accounts[tag]
+            log.error(
+                "DownStream disabled serve.server_accounts.%s because no service has this tag or alias. "
+                "Check the service folder name and reload the configuration.",
+                no_credentials(tag),
+            )
+
+
 def discover_services(
     *,
     unavailable: dict[str, str] | None = None,
     operation: ServiceRefreshState | None = None,
+    skipped_folders: set[Path | str] | None = None,
+    local_only: bool = False,
 ) -> tuple[list[Path], list[str]]:
     """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
 
@@ -716,10 +774,10 @@ def discover_services(
             preserved[folder] = [path for path in SERVICES if path.parent.parent == folder]
 
     def on_error(entry: Path | str, exc: OSError) -> list[Path]:
+        if isinstance(entry, str) and (_STARTUP_DISCOVERY or operation is not None):
+            FOLDER_ERROR_RETRIES.add((entry, None))
         if operation is not None:
             message = operation.record_folder_error(entry, exc)
-            if isinstance(entry, str):
-                FOLDER_ERROR_RETRIES.add((entry, None))
         else:
             message = log_folder_error_once(entry, exc) if _STARTUP_DISCOVERY else log_folder_error(entry, exc)
         folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else entry
@@ -728,13 +786,22 @@ def discover_services(
             return []
         return [path for path in SERVICES if path.parent.parent == folder]
 
+    skipped = skipped_folders if skipped_folders is not None else set()
     paths, shadowed = _scan_service_dirs(
-        (e if is_repo_spec(e) else Path(e) for e in entries), on_error=on_error, preserved=preserved
+        (e if is_repo_spec(e) else Path(e) for e in entries),
+        on_error=on_error,
+        preserved=preserved,
+        skipped=skipped,
+        local_only=local_only,
     )
+    skipped.update(failed_folders)
     for entry in entries:
         folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) and is_repo_spec(entry) else Path(entry)
-        if folder not in failed_folders:
+        if entry not in skipped and folder not in skipped:
             clear_folder_error(entry)
+    if skipped_folders is None and not skipped and DEFERRED_ACCOUNTS is not None:
+        with RELOAD_LOCK:
+            _recheck_deferred_accounts(paths)
     if unavailable is not None:
         for path in paths:
             if message := failed_folders.get(path.parent.parent):
@@ -874,7 +941,6 @@ MODULES: dict[str, type[Service]] = {}
 LOAD_ERRORS: list[str] = []
 ALIASES: dict[str, tuple[str, ...]] = {}
 
-FOLDER_ERROR_RETRIES: set[tuple[str, str | None]] = set()
 PENDING: set[str] = set()
 PENDING_SINCE: dict[str, float] = {}
 LOADED_COMMITS: dict[str, str] = {}
@@ -978,7 +1044,10 @@ def reload_services(
         import downstream.services as services_pkg
 
         unavailable: dict[str, str] = {}
-        paths, shadowed = discover_services(unavailable=unavailable, operation=operation)
+        skipped_folders: set[Path | str] = set()
+        paths, shadowed = discover_services(
+            unavailable=unavailable, operation=operation, skipped_folders=skipped_folders
+        )
         skipped = wanted & unavailable.keys()
         if operation is not None:
             operation.skipped_tags.update(skipped)
@@ -1000,14 +1069,12 @@ def reload_services(
         errors: list[str] = []
         imported: list[str] = []
         found = {path.parent.stem: path for path in paths}
-        local = _local_service_dirs()
         for tag in wanted:
             if tag not in found:
                 MODULES.pop(tag, None)
                 ALIASES.pop(tag, None)
                 continue
-            if found[tag].parent.parent in local:
-                # Bytecode is checked by whole-second mtime and size: a same-size edit within a second reuses it.
+            if found[tag].parent.parent != getattr(config.directories, "builtin_services", None):
                 _drop_bytecode(found[tag])
             try:
                 MODULES[tag] = load_service(found[tag])
@@ -1038,6 +1105,8 @@ def reload_services(
         # Only the tags that imported: a failed re-import keeps the old module running, so
         # stamping it with the new HEAD would name code that is not running.
         record_loaded_commits(imported)
+        if not skipped_folders and not (operation and operation.folder_errors):
+            _recheck_deferred_accounts(paths)
         if operation is None:
             return [f"{tag}: {unavailable[tag]}" for tag in sorted(skipped)] + errors
         return errors
@@ -1115,6 +1184,8 @@ def refresh_and_reload(busy: set[str] | None = None) -> list[dict[str, Any]]:
                 **({"folder_error_tags": skipped} if skipped else {}),
             }
         )
+    if DEFERRED_ACCOUNTS is not None and not operation.folder_errors and all(repo["updated"] for repo in repos):
+        discover_services(operation=operation, local_only=True)
     for spec, result in zip(specs, repos, strict=True):
         message = operation.folder_errors.get(spec)
         result["folder_errors"] = [message] if message else []
@@ -1194,6 +1265,16 @@ def _can_refresh_repo(spec: str) -> bool:
 SUMMARY_LOGGED = False
 
 
+def _local_work_warning() -> str:
+    repos = "\n".join(f"  - {repo}" for repo in DIRTY_REPOS)
+    return (
+        f"DownStream skipped service repos that may have local changes:\n{repos}\n"
+        "Git may no longer remember a previous upstream commit. In each clone, run git status and "
+        "git log '@{u}..HEAD' to inspect edits and commits. Back up any work you want to keep in all service repos. "
+        "Run downstream-dl util refresh-services only if you want to discard local changes in all of them."
+    )
+
+
 def log_load_issues() -> None:
     """Log every service load problem without raising - for long-running hosts like serve.
 
@@ -1203,8 +1284,8 @@ def log_load_issues() -> None:
     log.info(f"Loaded {len(MODULES)} services" + (f" ({len(SHADOWED)} duplicate(s) ignored)" if SHADOWED else ""))
     for shadow in SHADOWED:
         log.debug("%s", shadow)
-    for repo in DIRTY_REPOS:
-        log.warning(f"Service repo has local changes, not refreshed: {repo}")
+    if DIRTY_REPOS:
+        log.warning("%s", _local_work_warning())
     for err in LOAD_ERRORS:
         log.error(f"Service skipped: {err}")
 
@@ -1221,8 +1302,7 @@ def check_load_errors(tag: str | None = None) -> None:
     only a duplicate of that tag.
     """
     if DIRTY_REPOS:
-        joined = "\n".join(f"  - {p}" for p in DIRTY_REPOS)
-        raise click.ClickException("Service repo has local changes, not refreshing:\n" + joined)
+        raise click.ClickException(_local_work_warning())
     errors = [err for err in LOAD_ERRORS if tag is None or err.startswith(f"{tag}: ")]
     if errors:
         joined = "\n".join(f"  - {err}" for err in errors)
