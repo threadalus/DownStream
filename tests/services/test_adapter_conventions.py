@@ -280,8 +280,7 @@ def test_living_docs_use_current_github_owner(doc: Path) -> None:
     text = doc.read_text(encoding="utf-8")
     hits = [owner for owner in FORBIDDEN_REPO_OWNERS if owner in text]
     assert hits == [], (
-        f"{doc.relative_to(REPO_ROOT)} still names the pre-rename owner {hits}; "
-        "use threadalus/DownStream"
+        f"{doc.relative_to(REPO_ROOT)} still names the pre-rename owner {hits}; use threadalus/DownStream"
     )
 
 
