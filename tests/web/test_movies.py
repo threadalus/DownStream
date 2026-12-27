@@ -4321,7 +4321,7 @@ def test_listing_requires_preloaded_library_unless_allow_live_is_explicit(env, m
 
 @pytest.mark.parametrize("mode", ["profile", "legacy", "off"])
 @pytest.mark.parametrize("preview", [True, False])
-@pytest.mark.parametrize("change", ["new-dub", "renew-low-video"])
+@pytest.mark.parametrize("change", ["new-dub", "renew-low-video", "reordered"])
 def test_reviewed_movie_ignores_unselected_tracks(env, mode, preview, change):
     from tests.web.test_off_range_selection import preview_part
 
@@ -4344,6 +4344,8 @@ def test_reviewed_movie_ignores_unselected_tracks(env, mode, preview, change):
     entry = {"_profile_stamp": hit["decision"]["stamp"]} if mode == "profile" else {"_track_stamp": hit["track_stamp"]}
     if change == "new-dub":
         listed["audio"].append({**listed["audio"][0], "id": "dub", "language": "fr", "is_original": False})
+    elif change == "reordered":
+        listed["video"].reverse()
     else:
         listed["video"][1]["id"] = "renewed"
     job = movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync()).runtime_options()
@@ -4355,6 +4357,125 @@ def test_reviewed_movie_ignores_unselected_tracks(env, mode, preview, change):
             movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
     else:
         assert "reviewed_tracks" not in job
+
+
+def preview_movie_tracks(fake, listed):
+    from tests.web.test_off_range_selection import preview_part
+
+    def tracks(tag, title, *, options, **kwargs):
+        return TrackList(raw=preview_part(listed, "NF", title, options["download_params"]))
+
+    fake.on_call("catalogue.list_tracks", tracks)
+
+
+@pytest.mark.parametrize("mode", ["hdr", "1080p", "off", "blind"])
+@pytest.mark.parametrize("change", ["gone", "replaced", "renew-other"])
+def test_movie_review_checks_the_video_shown_at_search(env, mode, change):
+    from tests.web.test_off_range_selection import manifest
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, "off" if mode == "off" else "legacy")
+    steps = [
+        {"range": "SDR" if mode == "1080p" else "HDR10", "min": 1080, "max": 1080},
+        {"range": "SDR", "min": 720},
+    ]
+    if mode == "blind":
+        steps.insert(0, {"codec": "AV1", "range": "HDR10", "min": 1080})
+    config = set_config(sync, quality_ladders=[{**LADDER, "steps": steps, "blind": mode == "blind"}])
+    chosen = video(2160 if mode == "off" else 1080, "SDR" if mode == "1080p" else "HDR10", 8000)
+    other = video(2160 if mode == "1080p" else 1080, "SDR", 6000)
+    listed = manifest({**chosen, "id": "chosen"}, {**other, "id": "other"})
+
+    preview_movie_tracks(fake, listed)
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    assert (hit.height, hit.video_range) == (chosen["height"], chosen["range"])
+    entry = {"_track_stamp": hit.track_stamp}
+    if change == "renew-other":
+        assert len(fake.recorded("catalogue.list_tracks")) == 2
+        listed["video"][1]["id"] = "renewed"
+        job = movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+        if mode == "blind":
+            assert job.runtime_options()["listed_fallback"]["--range"] == ["HDR10"]
+            assert "reviewed_tracks" not in job.runtime_options()
+        else:
+            assert job.runtime_options()["reviewed_tracks"]["0"]["video"] == ["chosen"]
+        assert len(fake.recorded("catalogue.list_tracks")) == 4
+        return
+    if change == "gone":
+        listed["video"].pop(0)
+    else:
+        listed["video"][0]["id"] = "replacement"
+    with pytest.raises(ValueError, match="Review this download again"):
+        movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+
+
+@pytest.mark.parametrize("mode", ["ladder", "settings"])
+@pytest.mark.parametrize("change", ["replace-french", "renew-english", "override"])
+def test_movie_review_checks_the_requested_dub(env, mode, change):
+    from tests.web.test_off_range_selection import manifest
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, "legacy" if mode == "ladder" else "off")
+    config = set_config(
+        sync,
+        quality_ladders=[{**LADDER, "audio": ["fr"]}],
+        defaults={"--a-lang": ["fr"], "--quality": [1080]} if mode == "settings" else {},
+    )
+    listed = manifest({**video(1080), "id": "hd"})
+    if mode == "settings":
+        listed["video"].append({**video(2160), "id": "uhd", "language": "en"})
+    listed["audio"][0]["is_original"] = True
+    listed["audio"].append({**listed["audio"][0], "id": "fr", "language": "fr", "is_original": False})
+
+    preview_movie_tracks(fake, listed)
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    entry = {"_track_stamp": hit.track_stamp}
+    if change == "replace-french":
+        listed["audio"][1]["id"] = "replacement"
+        with pytest.raises(ValueError, match="Review this download again"):
+            movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+    elif change == "override":
+        job = movies.movie_request(
+            entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync(), tracks={"audio": "en"}
+        )
+        assert job.runtime_options()["reviewed_tracks"]["0"]["audio"] == ["a"]
+    else:
+        listed["audio"][0]["id"] = "renewed"
+        job = movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+        assert job.runtime_options()["reviewed_tracks"]["0"] == {"video": ["hd"], "audio": ["fr"], "subtitles": []}
+        if mode == "settings":
+            assert len(fake.recorded("catalogue.list_tracks")) == 2
+
+
+def test_movie_review_without_a_matching_ladder_step_keeps_the_search_result(env):
+    from tests.web.test_off_range_selection import LOW, manifest
+
+    sync, movies, _, fake, _ = env
+    in_mode(sync, fake, "legacy")
+    preview_movie_tracks(fake, manifest(LOW))
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    assert not hit.ladder_fit
+    assert hit.height == 720
+    assert len(fake.recorded("catalogue.list_tracks")) == 1
+
+
+def test_movie_review_saved_with_default_worker_filters(env):
+    from tests.web.test_off_range_selection import manifest
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, "off")
+    listed = manifest({**video(2160, "HDR10", 8000), "id": "chosen"}, {**video(1080, "SDR", 6000), "id": "other"})
+    preview_movie_tracks(fake, listed)
+    # Saved by 3dabc3591 for this listing, before Off previewed the job's HDR filters.
+    stamp = (
+        "08738717120c5a0df11bacd06945b9abcffb094a66f8fca0c6fe1a0ee01639c1."
+        "3d3b2c0e93bf5c83dc8ec0dc1a98367306d160fb9209ca7a793f52ff8733e747."
+        "b4501436a7dfbfd8642489eecb1c88e5d1bb48520dde9fb209753096c4d34a05"
+    )
+    job = movies.movie_request(
+        {"_track_stamp": stamp}, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync()
+    )
+    assert job.runtime_options()["reviewed_tracks"]["0"]["video"] == ["chosen"]
 
 
 @pytest.mark.parametrize("mode", ["profile", "legacy", "off"])
@@ -4391,7 +4512,7 @@ def test_reviewed_movie_keeps_track_ids_through_dispatch(env, mode):
 @pytest.mark.parametrize("mode", ["legacy", "off"])
 @pytest.mark.parametrize("change", ["new-subtitles", "no-preview", "ambiguous-audio"])
 def test_movie_review_checks_only_previously_selected_tracks(env, mode, change, monkeypatch):
-    from downstream.downloader.core.wire import build_tracks, serialize_tracks
+    from downstream.downloader.core.wire import build_tracks, reviewed_track_id, serialize_tracks
     from tests.web.test_off_range_selection import SDR, ListedService, manifest, preview_part
 
     monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda *args: False)
@@ -4413,7 +4534,12 @@ def test_movie_review_checks_only_previously_selected_tracks(env, mode, change, 
             movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
         return
     job = movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
-    assert ("reviewed_tracks" in job.runtime_options()) == (change != "no-preview")
+    if change == "no-preview":
+        assert "reviewed_tracks" not in job.runtime_options()
+    else:
+        assert job.runtime_options()["reviewed_tracks"] == {
+            "0": {"video": ["sdr"], "audio": [reviewed_track_id(listed["audio"][0])], "subtitles": ["fr"]}
+        }
 
 
 @pytest.mark.parametrize(

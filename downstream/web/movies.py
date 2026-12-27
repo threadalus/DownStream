@@ -568,6 +568,37 @@ class MovieSearchReport:
         }
 
 
+def _best_movie_video(params: dict, listed: list[dict]) -> None:
+    if chosen := quality.best_video_track(listed):
+        height = int(chosen.get("height") or 0) or quality.eq_height(chosen)
+        for key, value in (("quality", height), ("vcodec", chosen.get("codec")), ("range", chosen.get("range"))):
+            if value:
+                params[key] = [value]
+
+
+def _movie_review(
+    show: dict, config: dict, request: dict, ladder: dict | None, engine: SyncEngine, deadline: float | None = None
+) -> tuple[list[dict], list[dict]]:
+    """Keep the original preview for older stamps. Preview the listed step even on a blind ladder."""
+    profile = ladder and "profile" in ladder
+
+    def listing(params: dict) -> list[dict]:
+        bounded = _engine_within(engine, deadline) if deadline is not None else engine
+        return sonarr_sync.list_tracks(
+            show, config, params, ladder or ANY_VIDEO, bounded, deadline=deadline, for_choice=not profile
+        )
+
+    parts = listing(request)
+    if profile or not (show.get("_track_stamp") or any("download_video_ids" in p for p in parts)):
+        return parts, parts
+    asked = dict(request)
+    if ladder and quality.climb(ladder, parts, bool(request.get("generate_dv"))):
+        sonarr_sync.apply_ladder_tracks(show, asked, {**ladder, "blind": False}, parts)
+    elif not ladder and not any(asked.get(k) for k in ("quality", "vcodec", "range")):
+        _best_movie_video(asked, parts)
+    return parts, listing(asked) if asked != request else parts
+
+
 def _movie_track_stamp(service: str, title_id: str, ladder: dict | None, parts: list[dict]) -> str:
     """Check each pick separately so additions are harmless. A new look-alike changes its match count."""
     page = {"service": service, "title": title_id}
@@ -694,15 +725,8 @@ def search_service(
                 "wanted": None,
             }
             try:
-                parts = sonarr_sync.list_tracks(
-                    show,
-                    config,
-                    request,
-                    ladder or ANY_VIDEO,
-                    _engine_within(engine, deadline),
-                    deadline=deadline if deadline is not None else time.monotonic() + SEARCH_TIMEOUT,
-                    for_choice=not (ladder and "profile" in ladder),
-                )
+                limit = deadline if deadline is not None else time.monotonic() + SEARCH_TIMEOUT
+                _, parts = _movie_review(show, config, request, ladder, engine, limit)
             except EngineError as e:
                 if e.code in (APIErrorCode.NOT_ENTITLED, APIErrorCode.GEOFENCE):
                     return replace(film, ladder_fit=False, track_error=no_credentials(e), probe_failed=False)
@@ -985,24 +1009,20 @@ def movie_request(
     params = movie_params(show, config, engine)
 
     def listing_request() -> dict:
-        return {
-            **params,
-            **sonarr_sync.serve_params(show, config, engine),
-            "service": service,
-            "title_id": title_id,
-            "wanted": None,
-        }
+        auth = sonarr_sync.serve_params(show, config, engine)
+        return {**params, **auth, "service": service, "title_id": title_id, "wanted": None}
 
     ladder = movie_ladder(entry, config)
-    listed = None
+    listed = checked = None
     if stamp := entry.get("_track_stamp"):
         # Recheck the search with its original settings, before any one-off language or quality overrides.
-        listed = sonarr_sync.list_tracks(show, config, listing_request(), ladder or ANY_VIDEO, engine, for_choice=True)
+        listed, checked = _movie_review(show, config, listing_request(), ladder, engine)
         page = {"service": service, "title": title_id}
-        current = _movie_track_stamp(service, title_id, ladder, listed)
+        current = _movie_track_stamp(service, title_id, ladder, checked)
         if (
-            any("download_tracks" in part for part in listed)
+            any("download_tracks" in part for part in checked)
             and not set(str(stamp).split(".")).issubset(current.split("."))
+            and stamp != _movie_track_stamp(service, title_id, ladder, listed)
             and stamp != sonarr_sync.unscored_stamp(page, {"wanted": None}, ladder or ANY_VIDEO, listed, {})
         ):
             raise ValueError("Selected tracks changed. Review this download again.")
@@ -1017,6 +1037,11 @@ def movie_request(
             else:
                 params["s_lang"] = [sub]
 
+    def preview(asked: dict) -> list[dict]:
+        if checked is not None and not tracks:
+            return checked
+        return sonarr_sync.list_tracks(show, config, asked, ladder or ANY_VIDEO, engine, for_choice=True)
+
     listed_step: dict = {}
     if ladder:
         asked = listing_request()
@@ -1025,14 +1050,7 @@ def movie_request(
         if not listed:
             raise ValueError(f"No tracks listed on {service} to check against quality ladder {ladder['name']}")
         found = quality.climb(ladder, listed, bool(asked.get("generate_dv")))
-        sonarr_sync.apply_ladder_tracks(
-            show,
-            asked,
-            ladder,
-            listed,
-            listed_step,
-            preview=lambda params: sonarr_sync.list_tracks(show, config, params, ladder, engine, for_choice=True),
-        )
+        sonarr_sync.apply_ladder_tracks(show, asked, ladder, listed, listed_step, preview=preview)
         if found and not _improves_file(movie, ladder, *found):
             listed_step = {}
         params = asked
@@ -1041,16 +1059,9 @@ def movie_request(
         with contextlib.suppress(EngineError):
             if listed is None:
                 listed = sonarr_sync.list_tracks(show, config, asked, ANY_VIDEO, engine)
-            if chosen := quality.best_video_track(listed):
-                if height := int(chosen.get("height") or 0) or quality.eq_height(chosen):
-                    params["quality"] = [height]
-                if codec := chosen.get("codec"):
-                    params["vcodec"] = [codec]
-                if video_range := chosen.get("range"):
-                    params["range"] = [video_range]
+            _best_movie_video(params, listed)
     if stamp and not ladder and listed is not None:
-        preview = sonarr_sync.list_tracks(show, config, listing_request(), ANY_VIDEO, engine, for_choice=True)
-        sonarr_sync.pin_preview(params, listed, preview)
+        sonarr_sync.pin_preview(params, listed, preview(listing_request()))
     metadata = {key: params.pop(key) for key in ("profile_original_audio", "reviewed_tracks") if key in params}
     flags, listed_flags = (
         {options.flag_of(k): v for k, v in step.items() if k not in NOT_FLAGS} for step in (params, listed_step)
