@@ -29,7 +29,8 @@ from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.events import bus
 from downstream.downloader.core.api.auth_policy import dashboard_authentication
-from downstream.downloader.core.api.request_cache import key_namespace
+from downstream.downloader.core.api.key_policy import KeyPolicy
+from downstream.downloader.core.api.request_cache import RequestCache, key_namespace
 from downstream.downloader.core.api.routes import setup_routes
 from downstream.downloader.core.api.session_store import SessionStore
 from downstream.downloader.core.api.stats import stats
@@ -855,6 +856,81 @@ def test_removing_a_key_after_two_cache_moves_cleans_every_folder_and_keeps_othe
     assert [path for path in removed if path.exists()] == []
     assert all(path.exists() for path in kept)
     assert all(root.is_dir() for root in (a, b, c))
+
+
+@pytest.mark.parametrize("method", ["reload", "sync"])
+@pytest.mark.parametrize("move", [False, True])
+async def test_a_request_cannot_restore_a_revoked_identity_after_eviction(
+    running: tuple[web.Application, Path],
+    run_evicting: Callable[[Callable[[], bool]], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    method: str,
+    move: bool,
+) -> None:
+    app, path = running
+    a, b = tmp_path / "a", tmp_path / "b"
+    monkeypatch.setattr(config.directories, "cache", a)
+    monkeypatch.setattr(stats, "mode", "remote_only")
+    kept = {"kept": {"devices": ["dev"]}}
+    _write(path, cache=a, users={**kept, "old": {"devices": ["dev"]}})
+    assert _reload(app)
+    runtime = app["server_runtime"]
+    store = SessionStore()
+    monkeypatch.setattr(session_store, "session_store", store)
+    other = await store.create("EXAMPLE", None, owner_key="kept")
+    kept_file = _identity_file(a, "kept")
+    request = RequestCache()
+    service = SimpleNamespace(IDENTITY_CACHE=("device",))
+    policy = KeyPolicy.of("old")
+    request.attach(service, {}, "EXAMPLE", True, policy)
+    device = service.cache.get("device")
+    device.set("synthetic")
+    assert device.path.is_file()
+
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def finish_request() -> None:
+        started.set()
+        await resume.wait()
+        device.set("renewed")
+        service.cache.get("device2").set("another")
+        await request.cleanup()
+        # A login admitted before reload can also finish launching its service afterwards.
+        login = RequestCache()
+        login.attach(service, {}, "EXAMPLE", True, policy)
+        service.cache.get("device3").set("late")
+        await login.cleanup()
+
+    pending = asyncio.create_task(finish_request())
+    try:
+        await started.wait()
+        if method == "reload":
+            _write(path, cache=a, users=kept)
+            assert run_evicting(lambda: _reload(app)) == []
+        else:
+            config.serve["users"] = kept
+            assert run_evicting(lambda: runtime.sync_live_serve_config().applied) == []
+        assert not device.path.exists()
+        if move:
+            _write(path, cache=b, users=kept)
+            assert _reload(app)
+            assert config.directories.cache == b
+    finally:
+        resume.set()
+        await pending
+
+    assert all(not (root / "_identity" / key_namespace("old")).exists() for root in (a, b))
+    assert kept_file.is_file() and store.peek(other.session_id) is other
+
+    _write(path, cache=b if move else a, users={**kept, "old": {"devices": ["dev"]}})
+    assert _reload(app)
+    fresh = RequestCache()
+    fresh.attach(service, {}, "EXAMPLE", True, KeyPolicy.of("old"))
+    service.cache.get("device").set("fresh")
+    device.set("stale")
+    assert service.cache.get("device").data == "fresh"
+    await fresh.cleanup()
 
 
 def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(

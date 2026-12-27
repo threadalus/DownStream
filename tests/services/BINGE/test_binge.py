@@ -29,6 +29,8 @@ from langcodes import Language
 from downstream.downloader.core.manifests import DASH
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.session import MaxRetriesError, RnetSession, session as core_session
+from downstream.downloader.core.config import config
+from downstream.downloader.core.title_cacher import TitleCacher
 from downstream.downloader.core.titles import Movie
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.utilities import resolve_sort_langs
@@ -1230,6 +1232,33 @@ def test_get_titles_movie_uses_article_id_as_playable_id() -> None:
     assert [(type(title).__name__, title.id, title.name, title.year) for title in titles] == [
         ("Movie", "4ssmj2vzf8cc3jltoq6rg3foc", "Back To The Future", 1985)
     ]
+
+
+@pytest.mark.parametrize(
+    ("cached_id", "expired"), [("catalogue-id", False), ("catalogue-id", True), ("playable-id", False)]
+)
+def test_cached_movie_matches_fresh_listing(tmp_path, monkeypatch, cached_id, expired):
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    monkeypatch.setattr(config, "title_cache_enabled", True)
+    tile = {"AssetId": "catalogue-id", "Type": "Movie", "Title": "Example", "Article": {"Id": "playable-id"}}
+    session = FakeSession()
+    session.add("GET", RAIL_URL, FakeResponse({"Tiles": [tile]}), FakeResponse(status_code=503))
+    service = make_service("catalogue-id", session)
+    service.ctx = service.current_region = service.credential = None
+    service.title_cache = TitleCacher("BINGE")
+    fresh = service.get_titles()
+    assert fresh[0].id == "playable-id"
+    fresh[0].id = cached_id
+    cache = service.title_cache.cacher.get(service.title_cache.generate_cache_key(service.title))
+    cache.set(fresh, expiration=time.time() - 60 if expired else 1800)
+    original = cache.path.read_bytes()
+
+    (movie,) = service.get_titles_cached()
+    assert movie.id == "playable-id"
+    assert service.title_cache.stats["fallbacks" if expired else "hits"] == 1
+    if not expired:
+        assert cache.path.read_bytes() == original
+        assert len(session.calls) == 1
 
 
 def show_listing_service(season_tile: dict[str, object], episode_tile: dict[str, object]) -> BINGE:
