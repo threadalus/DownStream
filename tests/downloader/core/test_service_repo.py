@@ -4220,3 +4220,15 @@ def test_a_branch_made_by_hand_from_a_tag_is_refused(tagged_repo):
     assert service_repo.refresh_repo(f"{url}@v1")[0] == dest
     git_out(dest, "checkout", "-q", "-b", "mine")
     assert service_repo.resolve_service_repo(f"{url}@v1") is None
+
+
+def test_two_addresses_for_one_clone_folder_conflict(upstream, monkeypatch, caplog):
+    from downstream.downloader.core.config import config
+
+    specs = ["https://git.invalid/o/svc.git", "http://git.invalid/o/svc.git"]
+    [name] = {service_repo.parse_spec(spec)[2] for spec in specs}
+    set_git_config(monkeypatch, upstream.repo.parent, f"url.{upstream.spec}.insteadOf", specs[0])
+    monkeypatch.setattr(config.directories, "data", upstream.data)
+    monkeypatch.setattr(config.directories, "services", specs)
+    assert [service_repo.resolve_service_repo(spec) for spec in specs] == [None, None]
+    assert "conflicting entries" in caplog.text and not (upstream.base / name).exists()
