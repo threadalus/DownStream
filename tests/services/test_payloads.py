@@ -6,7 +6,6 @@ import base64
 import json
 import math
 import traceback
-from types import SimpleNamespace
 
 import pytest
 

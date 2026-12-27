@@ -17,7 +17,6 @@ import argparse
 import http.cookiejar
 import json
 import os
-import re
 import secrets
 import shutil
 import signal
@@ -32,8 +31,10 @@ from pathlib import Path
 
 try:
     from tools.ci.constants import EXPECTED_SERVICES
+    from tools.ci.verify_web_bundle import verify_vite_production_bundle
 except ModuleNotFoundError:
     from constants import EXPECTED_SERVICES  # type: ignore[import-not-found,no-redef]
+    from verify_web_bundle import verify_vite_production_bundle  # type: ignore[import-not-found,no-redef]
 
 DISCOVERY_AND_OVERRIDE_SCRIPT = """
 import os
@@ -463,8 +464,6 @@ def verify_wheel(wheel_path: Path, python_version: str = "3.13") -> None:
                 urllib.request.ProxyHandler({}),
                 urllib.request.HTTPCookieProcessor(jar),
             )
-
-            from tools.ci.verify_web_bundle import verify_vite_production_bundle
 
             def fetch(url: str) -> tuple[int, bytes]:
                 try:
