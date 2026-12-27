@@ -1887,7 +1887,9 @@ async def save_config(request):
 
     def _apply_save() -> dict:
         nonlocal refresh_managed, refresh_releases
-        with coord.config_store.lock:  # read, merged, checked and written at once: nothing saved in between is written over
+        with (
+            coord.config_store.lock
+        ):  # read, merged, checked and written at once: nothing saved in between is written over
             original = read_config()
             previous = series_by_id(original)
             edited = merge_page_changes(body, public_config(previous))
@@ -1947,6 +1949,7 @@ async def save_config(request):
                 UpgradeTarget("series", tvdb) for tvdb in newly_set_up(config["series"], previous.get("series") or {})
             )
         return saved
+
     with sonarr_sync.on_coordinator(coord):
         saved = await asyncio.to_thread(_apply_save)
     if refresh_managed:

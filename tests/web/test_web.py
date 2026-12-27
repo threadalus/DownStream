@@ -14999,9 +14999,7 @@ def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale
 
     first = asyncio.run(
         web.save_config(
-            SimpleNamespace(
-                json=lambda: body({**initial["settings"], "tmdb_api_key": "second-key", "min_free_gb": 10})
-            )
+            SimpleNamespace(json=lambda: body({**initial["settings"], "tmdb_api_key": "second-key", "min_free_gb": 10}))
         )
     )
     first = json.loads(first.text)
