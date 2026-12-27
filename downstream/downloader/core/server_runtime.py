@@ -289,7 +289,6 @@ def _configured_user_keys(serve: Mapping[str, Any] | None, *, no_key: bool = Fal
     return keys
 
 
-_identity_evict_lock = threading.Lock()
 _CONFIG_RELOAD_LOCK = threading.RLock()
 
 
@@ -330,10 +329,12 @@ def _evict_identity_cache_off_loop(
             roots.append(resolved)
 
     def _evict() -> None:
-        with _identity_evict_lock:
+        def _drop() -> None:
             for root in roots or (None,):
                 # A generator checks each key just before its files go, as a reload can add it back meanwhile.
                 drop_identity_cache((k for k in removed if is_revoked is None or is_revoked(k)), cache_root=root)
+
+        RevokedIdentityWrites.while_identity_locked(_drop)
 
     # PBKDF2 key derivation + recursive directory removal: always keep off the event loop.
     threading.Thread(target=_evict, daemon=True).start()

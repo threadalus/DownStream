@@ -998,7 +998,7 @@ async def test_revoked_key_in_flight_login_leaves_no_identity_cache_after_reload
     def launch(*args: object, **kwargs: object) -> service_launch.Launched:
         launched = real_launch(*args, **kwargs)
 
-        users = dict(config.serve["users"])
+        kept_users = {"kept": config.serve["users"]["kept"]}
 
         def authenticate(*_auth_args: object, **_auth_kwargs: object) -> None:
             launched.service.cache.get("device/during").set("during")
@@ -1006,7 +1006,7 @@ async def test_revoked_key_in_flight_login_leaves_no_identity_cache_after_reload
             assert resume.wait(5)
             launched.service.cache.get("device/late").set("late")
             for root in (b, c):
-                _write(path, cache=root, users=users)
+                _write(path, cache=root, users=kept_users)
                 assert _reload(app) is True
                 launched.service.cache.get("device/new_root").set("after-move")
 
@@ -1040,6 +1040,67 @@ async def test_revoked_key_in_flight_login_leaves_no_identity_cache_after_reload
     assert other_cache is not None
 
 
+def test_identity_write_after_revocation_and_eviction_leaves_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from downstream.downloader.core.api.request_cache import drop_identity_cache
+    from downstream.downloader.core.cacher import write_cache_file
+
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    target = tmp_path / f"_identity/{key_namespace('gone')}/EXAMPLE/device/token.json"
+    RevokedIdentityWrites.revoke_keys(["gone"])
+    RevokedIdentityWrites.while_identity_locked(lambda: drop_identity_cache(["gone"], cache_root=tmp_path))
+    write_cache_file(target, b'{"crc32":1,"data":1}')
+    assert not target.exists()
+
+
+def test_identity_eviction_waits_for_an_in_flight_publish(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Eviction and publication share one lock, so cleanup cannot run mid-write."""
+    from downstream.downloader.core.api.request_cache import drop_identity_cache
+    from downstream.downloader.core.cacher import write_cache_file
+
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    target = tmp_path / f"_identity/{key_namespace('gone')}/EXAMPLE/device/token.json"
+    publishing, proceed = threading.Event(), threading.Event()
+    real_publish = RevokedIdentityWrites.publish_cache_file
+
+    def gated_publish(path: Path, write: Callable[[], None]) -> None:
+        def body() -> None:
+            publishing.set()
+            assert proceed.wait(5)
+            write()
+
+        real_publish(path, body)
+
+    monkeypatch.setattr(RevokedIdentityWrites, "publish_cache_file", staticmethod(gated_publish))
+
+    def writer() -> None:
+        write_cache_file(target, b"xy")
+
+    thread = threading.Thread(target=writer)
+    evicted = threading.Event()
+    errors: list[BaseException] = []
+
+    def evictor() -> None:
+        try:
+            RevokedIdentityWrites.while_identity_locked(lambda: drop_identity_cache(["gone"], cache_root=tmp_path))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            evicted.set()
+
+    thread.start()
+    assert publishing.wait(5)
+    eviction = threading.Thread(target=evictor)
+    eviction.start()
+    assert not evicted.wait(0.2)
+    proceed.set()
+    thread.join(5)
+    eviction.join(5)
+    assert errors == []
+    assert evicted.is_set()
+
+
 def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(
     running: tuple[web.Application, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -1066,7 +1127,7 @@ def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_f
     errors: list[threading.ExceptHookArgs] = []
     monkeypatch.setattr(threading, "excepthook", errors.append)
     running_before = set(threading.enumerate())
-    with server_runtime._identity_evict_lock:
+    with RevokedIdentityWrites._lock:
         _write(path, cache=c, users={"kept": {"devices": ["dev"]}})
         assert _reload(app) is True
         _write(path, cache=c, users={"back": {"devices": ["dev"]}, "kept": {"devices": ["dev"]}})

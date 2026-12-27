@@ -358,20 +358,21 @@ def write_cache_file(path: Path, content: bytes) -> None:
     """Write a cache file so a reader never sees it half-written, and a failed write keeps the old file."""
     from downstream.downloader.core.api.identity_revocation import RevokedIdentityWrites
 
-    if RevokedIdentityWrites.blocks_path(path):
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # mkstemp creates the file 0600 whatever the umask, so a private session cache stays private, and its
-    # short name fits beside any destination name the filesystem accepts
-    descriptor, name = tempfile.mkstemp(dir=path.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-        temporary.replace(path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    def _publish() -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # mkstemp creates the file 0600 whatever the umask, so a private session cache stays private, and its
+        # short name fits beside any destination name the filesystem accepts
+        descriptor, name = tempfile.mkstemp(dir=path.parent)
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+            temporary.replace(path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    RevokedIdentityWrites.publish_cache_file(path, _publish)
 
 
 class Cacher:
