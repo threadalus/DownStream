@@ -116,7 +116,7 @@ from downstream.downloader.core.engine import (
     get_default_loop_bridge,
 )
 from downstream.downloader.core.placement import fit_utf8_name, stage_beside
-from downstream.downloader.core.utilities import every_subtitle, profile_required_audio
+from downstream.downloader.core.utilities import every_subtitle, matching_languages, profile_required_audio
 from downstream.downloader.core.wire import reviewed_track_id
 from downstream.migration import legacy_web_config_path, resolve_env
 from downstream.web import display_services, i18n, jobs, options, profiles, quality, sources, state_db
@@ -7772,11 +7772,11 @@ def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> Non
             available = [reviewed_track_id(t) for t in listed]
             if kind == "subtitles":
                 # The worker makes a clean copy only when this language lacks a plain track.
-                plain = {t.get("language") for t in listed if not t.get("sdh") and not t.get("forced")}
+                plain = [t.get("language") for t in listed if not t.get("sdh") and not t.get("forced")]
                 available.extend(
                     reviewed_track_id({**t, "id": t["id"] + "_stripped", "sdh": False})
                     for t in listed
-                    if t.get("sdh") and t.get("language") not in plain
+                    if t.get("sdh") and not matching_languages(t.get("language"), plain, exact=True)
                 )
             if not isinstance(chosen[kind], list) or any(available.count(key) != 1 for key in chosen[kind]):
                 raise ReviewError("Selected tracks changed. Review this download again.")
