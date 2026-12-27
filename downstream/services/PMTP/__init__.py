@@ -791,7 +791,7 @@ class PMTP(Service):
         if granted:
             with self._session_cache_lock:
                 cached = self._session_cache.get(content_id)
-                if isinstance(cached, tuple) and len(cached) >= 2:
+                if isinstance(cached, tuple) and len(cached) >= 2 and cached[0] == ls_session:
                     self._session_cache[content_id] = (cached[0], cached[1], True)
         if isinstance(data, dict):
             record_episode_access(title, data, granted=granted)
