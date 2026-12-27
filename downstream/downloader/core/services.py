@@ -720,12 +720,12 @@ def defer_account(accounts: dict[str, Any], tag: str) -> bool:
     after a later error."""
     global DEFERRED_ACCOUNTS
     with RELOAD_LOCK:
-        if not has_pending_folder_errors(config.directories.services):
-            return has_account_service(Services.get_tag(str(tag)))  # the folder can recover just before this check
-        if DEFERRED_ACCOUNTS is None or DEFERRED_ACCOUNTS[0] is not accounts:
-            DEFERRED_ACCOUNTS = accounts, set()
-        DEFERRED_ACCOUNTS[1].add(tag)
-        return True
+        if has_pending_folder_errors(config.directories.services):
+            if DEFERRED_ACCOUNTS is None or DEFERRED_ACCOUNTS[0] is not accounts:
+                DEFERRED_ACCOUNTS = accounts, set()
+            DEFERRED_ACCOUNTS[1].add(tag)
+            return True
+    return has_account_service(Services.get_tag(str(tag)))  # the folder can recover just before this check
 
 
 def _recheck_deferred_accounts(paths: list[Path]) -> None:
