@@ -107,9 +107,11 @@ export function useSeriesEpisodes(runtime: AppRuntime, series: SeriesItem, confi
   const recovery = useQuery({ ...refresh, enabled: false });
   const { refetch } = episodes;
   const loadingState = useIsFetching({ queryKey: queryKeys.state, exact: true });
+  const previousLoadingState = useRef(loadingState);
   const incomplete = episodes.data === null;
   useEffect(() => {
-    if (incomplete && !loadingState) void refetch();
+    if (incomplete && previousLoadingState.current > 0 && loadingState === 0) void refetch();
+    previousLoadingState.current = loadingState;
   }, [incomplete, loadingState, refetch]);
   const reload = useCallback(() => {
     // A refetch alone would join a still-pending first read from before the run ended.
