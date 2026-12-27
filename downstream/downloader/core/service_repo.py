@@ -806,6 +806,8 @@ def _publish(source: Path, dest: Path, spec: str) -> _PublishedDir | None:
     """Recheck under the lock in case another download finished or someone added files during validation."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_lock(dest.parent / PUBLISH_LOCK):
+        # Git from an interrupted clone may have released its staging lock during this download.
+        _sweep_workspaces(dest.parent)
         state = _clone_state(dest, spec)
         if state == "present":
             # Another caller can publish the same checkout during our download. Never undo its work.
