@@ -158,8 +158,7 @@ class PMTP(Service):
         self.region_config = self.config["regions"]["INTL"]
         self.endpoints = self.region_config["endpoints"]
 
-        # P0: irdeto session cache (content_id -> (ls_session, expires_at))
-        self._session_cache: dict[str, tuple[str, float]] = {}
+        self._session_cache: dict[str, tuple[str, float, bool]] = {}
         self._session_cache_lock = threading.Lock()
 
     def close(self) -> None:
@@ -780,22 +779,20 @@ class PMTP(Service):
         if not irdeto_url:
             record_episode_access(title, granted=False)
             return
-        lock = self.__dict__.setdefault("_session_cache_lock", threading.Lock())
-        access_cache = self.__dict__.setdefault("_access_cache", {})
-        with lock:
-            cached_access = access_cache.get(content_id)
-            if isinstance(cached_access, tuple) and len(cached_access) == 2:
-                cached_granted, expires_at = cached_access
-                if cached_granted is True and time.time() < expires_at:
+        with self._session_cache_lock:
+            cached = self._session_cache.get(content_id)
+            if isinstance(cached, tuple) and len(cached) >= 3:
+                _, expires_at, access_granted = cached
+                if access_granted and time.time() < expires_at:
                     record_episode_access(title, granted=True)
                     return
         ls_session, data = self._fetch_irdeto_session(content_id, require_session=False)
         granted = self._irdeto_grants_episode_access(content_id, ls_session, data)
         if granted:
-            with lock:
+            with self._session_cache_lock:
                 cached = self._session_cache.get(content_id)
-                if isinstance(cached, tuple) and len(cached) == 2:
-                    access_cache[content_id] = (True, cached[1])
+                if isinstance(cached, tuple) and len(cached) >= 2:
+                    self._session_cache[content_id] = (cached[0], cached[1], True)
         if isinstance(data, dict):
             record_episode_access(title, data, granted=granted)
         else:
@@ -877,71 +874,82 @@ class PMTP(Service):
         return token
 
     def _fetch_irdeto_session(self, content_id: str, *, require_session: bool) -> tuple[str | None, JsonObject | None]:
-        lock = self.__dict__.setdefault("_session_cache_lock", threading.Lock())
-        with lock:
+        with self._session_cache_lock:
             now = time.time()
             cached = self._session_cache.get(content_id)
-            if require_session and isinstance(cached, tuple) and len(cached) == 2:
-                token, expires_at = cached
-                if isinstance(token, str) and token and now < expires_at:
+            if isinstance(cached, tuple) and len(cached) >= 2:
+                token, expires_at = cached[0], cached[1]
+                if require_session and isinstance(token, str) and token and now < expires_at:
                     return token, None
 
-            irdeto_url = self.region_config["endpoints"].get("irdeto_session")
-            if not irdeto_url:
-                self._fail(" - irdeto_session endpoint not configured in YAML")
+        irdeto_url = self.region_config["endpoints"].get("irdeto_session")
+        if not irdeto_url:
+            self._fail(" - irdeto_session endpoint not configured in YAML")
 
-            device_cfg = self.config.get("device", {})
-            platform = device_cfg.get("platform", "PP_AndroidApp")
-            app_version = device_cfg.get("app_version", "17.2.0")
+        device_cfg = self.config.get("device", {})
+        platform = device_cfg.get("platform", "PP_AndroidApp")
+        app_version = device_cfg.get("app_version", "17.2.0")
 
-            params = self._api.params(
-                {
-                    "contentId": content_id,
-                    "model": device_cfg.get("model", "SM-S911B"),
-                    "firmwareVersion": device_cfg.get("firmware_version", "14"),
-                    "version": f"{platform} {app_version}",
-                    "platform": platform,
-                    "locale": self._locale(),
-                }
-            )
+        params = self._api.params(
+            {
+                "contentId": content_id,
+                "model": device_cfg.get("model", "SM-S911B"),
+                "firmwareVersion": device_cfg.get("firmware_version", "14"),
+                "version": f"{platform} {app_version}",
+                "platform": platform,
+                "locale": self._locale(),
+            }
+        )
 
-            response = self._authenticated_get(
-                irdeto_url,
-                authenticated_operation=True,
-                params=params,
-                headers={"Cache-Control": "max-age=10", "Accept-Encoding": "gzip"},
-            )
+        response = self._authenticated_get(
+            irdeto_url,
+            authenticated_operation=True,
+            params=params,
+            headers={"Cache-Control": "max-age=10", "Accept-Encoding": "gzip"},
+        )
 
-            if response.status_code != 200:
-                if not require_session and response.status_code in (400, 403, 404):
-                    return None, None
-                self._fail(f" - Failed to get irdeto session: {response.status_code}")
+        if response.status_code != 200:
+            if not require_session and response.status_code in (400, 403, 404):
+                return None, None
+            self._fail(f" - Failed to get irdeto session: {response.status_code}")
 
-            data = self._json_object(response, "irdeto session")
+        data = self._json_object(response, "irdeto session")
 
-            if not data.get("success"):
-                if not require_session:
-                    return None, data
-                self._fail(f" - irdeto session error: {_error_detail(data.get('message', 'Unknown error'))}")
-            ls_session = data.get("ls_session")
-            if not isinstance(ls_session, str) or not ls_session.strip():
-                if not require_session:
-                    return None, data
-                self._fail(" - irdeto session reply has no ls_session")
+        if not data.get("success"):
+            if not require_session:
+                return None, data
+            self._fail(f" - irdeto session error: {_error_detail(data.get('message', 'Unknown error'))}")
+        ls_session = data.get("ls_session")
+        if not isinstance(ls_session, str) or not ls_session.strip():
+            if not require_session:
+                return None, data
+            self._fail(" - irdeto session reply has no ls_session")
 
-            fetched_at = time.time()
-            exp = jwt_expiry(ls_session)
-            if exp is not None and exp <= fetched_at:
-                if not require_session:
-                    return None, data
-                self._fail(" - irdeto session reply returned an expired ls_session")
-            expires_at = (
-                exp - IRDETO_EXPIRY_MARGIN_SECONDS if exp is not None else fetched_at + IRDETO_SESSION_TTL_SECONDS
+        fetched_at = time.time()
+        exp = jwt_expiry(ls_session)
+        if exp is not None and exp <= fetched_at:
+            if not require_session:
+                return None, data
+            self._fail(" - irdeto session reply returned an expired ls_session")
+        expires_at = exp - IRDETO_EXPIRY_MARGIN_SECONDS if exp is not None else fetched_at + IRDETO_SESSION_TTL_SECONDS
+
+        with self._session_cache_lock:
+            now = time.time()
+            cached = self._session_cache.get(content_id)
+            if isinstance(cached, tuple) and len(cached) >= 2:
+                token, cached_expires = cached[0], cached[1]
+                if require_session and isinstance(token, str) and token and now < cached_expires:
+                    return token, None
+            access_granted = (
+                isinstance(cached, tuple)
+                and len(cached) >= 3
+                and cached[0] == ls_session
+                and bool(cached[2])
             )
             if expires_at > fetched_at:
-                self._session_cache[content_id] = (ls_session, expires_at)
-            self.log.debug(f" + irdeto session OK for {content_id} (JWT ~2h TTL)")
-            return ls_session, data
+                self._session_cache[content_id] = (ls_session, expires_at, access_granted)
+        self.log.debug(f" + irdeto session OK for {content_id} (JWT ~2h TTL)")
+        return ls_session, data
 
     def _post_license(
         self, title: Title_T, endpoint: str, challenge: bytes, headers: dict[str, str]

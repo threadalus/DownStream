@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -62,6 +63,7 @@ def make_service(session_file: Path) -> AMZN:
     }
     service._paired_authentication = False
     service._fallback_cookies = CookieJar()
+    service._tv_auth_lock = threading.Lock()
     return service
 
 

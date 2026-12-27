@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 from http import HTTPStatus
 from pathlib import Path
@@ -117,6 +118,8 @@ def service_with(session_file: Path, session: FakeSession) -> HMAX:
     service._paired_expires_at = 0
     service._rejected_paired_tokens = set()
     service._input_bridge = None
+    service._auth_lock = threading.RLock()
+    service._license_url_lock = threading.Lock()
     return service
 
 
