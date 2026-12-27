@@ -937,7 +937,7 @@ async def test_admission_of_another_key_does_not_wait_for_revoked_disk_write(
     revoked = threading.Event()
     real_revoke = IdentityCacheWrites.revoke.__func__
 
-    def revoke(cls, key: str):  # type: ignore[no-untyped-def]
+    def revoke(cls: type[IdentityCacheWrites], key: str) -> IdentityCacheWrites | None:
         result = real_revoke(cls, key)
         if key == "old":
             revoked.set()
@@ -1153,25 +1153,113 @@ async def test_search_keeps_the_admitted_policy_while_reading_the_body(
     assert all(not (root / "_identity" / key_namespace("old")).exists() for root in (a, b))
 
 
-@pytest.mark.parametrize("no_key", [True, False])
-def test_unpinned_request_policy_rejects_a_key_removed_during_reload(no_key: bool) -> None:
+def test_unpinned_request_policy_rejects_a_key_removed_during_reload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     key = "old"
-    users = {key: {}} if no_key else {"kept": {}}
+    stale_serve = {"users": {key: {"service_config": {"EXAMPLE": {}}}}}
     request = SimpleNamespace(
-        headers={"X-Secret-Key": key},
+        headers={"X-Secret-Key": key, "X-Client-Id": "client"},
         match_info=SimpleNamespace(route=None),
         app={
-            "config": {"no_key": no_key, "users": users},
-            # A request can observe this stale snapshot while a reload swaps the live users table.
-            "server_runtime": SimpleNamespace(raw_serve={"users": {key: {"service_config": {"EXAMPLE": {}}}}}),
+            "config": {"users": {"kept": {}}, "no_key": False},
+            "debug_api": True,
+            "server_runtime": SimpleNamespace(raw_serve=stale_serve),
         },
         remote="127.0.0.1",
     )
 
     policy = request_policy(request)
 
-    assert policy.owner_key == "anonymous"
+    assert policy.owner_key == key
     assert not policy.configured
+    assert not policy.admin
+    assert not policy.allows("server_cdm", "EXAMPLE")
+    assert policy.client_id == "client"
+    assert policy.debug_api
+    assert policy.remote_addr == "127.0.0.1"
+
+    monkeypatch.setattr(stats, "mode", "remote_only")
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    service = SimpleNamespace(IDENTITY_CACHE=("device",))
+    request_cache = RequestCache()
+    request_cache.attach(service, {}, "EXAMPLE", True, policy)
+    service.cache.get("device").set("late")
+    assert not (tmp_path / "_identity" / key_namespace(key) / "EXAMPLE" / "device.json").exists()
+
+
+def test_request_policy_does_not_accept_a_stale_api_secret() -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": "api"},
+        app={
+            "config": {"users": {"kept": {}}, "no_key": False},
+            "server_runtime": SimpleNamespace(raw_serve={"api_secret": "api", "users": {"kept": {}}}),
+        },
+    )
+
+    policy = request_policy(request)
+
+    assert policy.denied
+    assert not policy.admin
+    assert policy.services == []
+
+
+def test_request_policy_prefers_app_users_without_runtime() -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": "good-key"},
+        app={"config": {"users": {"good-key": {}}, "no_key": False}},
+    )
+
+    policy = request_policy(request)
+
+    assert not policy.denied
+    assert policy.owner_key == "good-key"
+    assert policy.services is None
+
+
+def test_request_policy_fails_closed_when_app_config_is_missing() -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": "removed"},
+        app={"server_runtime": SimpleNamespace(raw_serve={"users": {"kept": {}}})},
+    )
+
+    policy = request_policy(request)
+
+    assert policy.denied
+    assert not policy.admin
+    assert policy.services == []
+
+
+def test_no_key_request_policy_keeps_a_supplied_key() -> None:
+    key = "old"
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": key},
+        app={
+            "config": {"no_key": True, "users": {key: {}}},
+            "server_runtime": SimpleNamespace(raw_serve={"users": {key: {}}}),
+        },
+        remote="127.0.0.1",
+    )
+
+    policy = request_policy(request)
+
+    assert policy.owner_key == key
+    assert policy.configured
+
+
+def test_no_key_request_policy_rejects_a_removed_key() -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": "old"},
+        app={
+            "config": {"no_key": True, "users": {"kept": {}}},
+            "server_runtime": SimpleNamespace(raw_serve={"users": {"old": {}}}),
+        },
+    )
+
+    policy = request_policy(request)
+
+    assert policy.denied
+    assert policy.services == []
 
 
 def test_removing_a_key_after_two_cache_moves_keeps_a_readded_key_across_every_folder(

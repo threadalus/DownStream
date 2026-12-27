@@ -387,6 +387,12 @@ class IdentityCacheWrites:
         self._writing = 0
 
     @classmethod
+    def revoked(cls) -> IdentityCacheWrites:
+        writes = cls()
+        writes._revoked = True
+        return writes
+
+    @classmethod
     def for_key(cls, key: str) -> IdentityCacheWrites:
         digest = hashlib.sha256(key.encode()).digest()
         with cls._changed:

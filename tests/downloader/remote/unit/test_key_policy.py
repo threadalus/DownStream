@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from downstream.downloader.core.api.key_policy import KeyPolicy, api_keys, named_services
+from downstream.downloader.core.cacher import IdentityCacheWrites
 from downstream.downloader.core.services import Services
 
 pytestmark = pytest.mark.unit
@@ -42,6 +43,17 @@ def test_an_empty_entry_holds_no_grant():
     assert policy.configured and not policy.admin
     assert not any(policy.allows(name, "EXAMPLE") for name in (*GRANTS, "server_proxy"))
     assert policy.grant("server_cdm") is False
+
+
+def test_removed_key_does_not_rearm_identity_writes(tmp_path: Path):
+    key = "removed"
+    IdentityCacheWrites.revoke(key)
+
+    policy = KeyPolicy.of(key, {"users": {"kept": {}}})
+    path = tmp_path / "identity.json"
+    policy.identity_writes.write(path, b"late")
+
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("value", ["true", 1, "yes"])

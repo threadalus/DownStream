@@ -35,6 +35,15 @@ def users_table(serve: dict[str, Any] | None = None) -> dict[str, Any]:
     return {str(k): v for k, v in users.items()} if isinstance(users, dict) else {}
 
 
+def _identity_key_authorized(api_key: str, serve: dict[str, Any] | None) -> bool:
+    raw = _serve(serve)
+    users = raw.get("users")
+    if not isinstance(users, dict):
+        return True
+    api_secret = raw.get("api_secret")
+    return api_key in users_table(raw) or (api_secret is not None and api_key == str(api_secret))
+
+
 def api_keys(serve: dict[str, Any] | None = None) -> list[str]:
     """Every API key that has a ``serve.users`` entry."""
     return [str(key) for key in users_table(serve)]
@@ -116,6 +125,7 @@ class KeyPolicy:
     debug_api: bool = field(default=False, repr=False, compare=False)
     quality: int | None = None
     identity_writes: IdentityCacheWrites = field(default_factory=IdentityCacheWrites, repr=False, compare=False)
+    denied: bool = field(default=False, repr=False, compare=False)
 
     @classmethod
     def internal(cls, serve: dict[str, Any] | None = None) -> KeyPolicy:
@@ -143,6 +153,27 @@ class KeyPolicy:
         return cls(entry if isinstance(entry, dict) else {}, serve)
 
     @classmethod
+    def rejected(
+        cls,
+        api_key: str | None,
+        serve: dict[str, Any] | None = None,
+        *,
+        remote_addr: str | None = None,
+        client_id: str | None = None,
+        debug_api: bool = False,
+    ) -> KeyPolicy:
+        return cls(
+            None,
+            serve=_serve(serve),
+            caller_key=api_key,
+            remote_addr=remote_addr,
+            client_id=client_id,
+            debug_api=debug_api,
+            identity_writes=IdentityCacheWrites.revoked(),
+            denied=True,
+        )
+
+    @classmethod
     def of(
         cls,
         api_key: str | None,
@@ -154,10 +185,17 @@ class KeyPolicy:
     ) -> KeyPolicy:
         """The policy of ``api_key`` in ``serve`` (the live config when None); a malformed entry grants nothing."""
         policy = cls.for_config(api_key, serve)
+        identity_writes = policy.identity_writes
+        if api_key:
+            identity_writes = (
+                IdentityCacheWrites.for_key(api_key)
+                if _identity_key_authorized(api_key, serve)
+                else IdentityCacheWrites.revoked()
+            )
         return replace(
             policy,
             caller_key=api_key,
-            identity_writes=IdentityCacheWrites.for_key(api_key) if api_key else policy.identity_writes,
+            identity_writes=identity_writes,
             remote_addr=remote_addr,
             client_id=client_id,
             debug_api=debug_api,
@@ -180,11 +218,13 @@ class KeyPolicy:
     @property
     def admin(self) -> bool:
         """Whether the API key may run server maintenance and see admin-only fields."""
-        return not self.configured or self._entry.get("admin") is True
+        return not self.denied and (not self.configured or self._entry.get("admin") is True)
 
     @property
     def services(self) -> list[str] | None:
         """The services the API key may use: ``serve.services`` and its own ``services`` together; None for all."""
+        if self.denied:
+            return []
         sets = [
             {Services.get_tag(s) for s in names}
             for names in (self.serve.get("services"), self._entry.get("services"))
@@ -198,6 +238,8 @@ class KeyPolicy:
         ``server_proxy`` is a plain bool that only a real yaml ``true`` on an entry (or an internal
         in-process policy) sets. Any other malformed grant, which serve refuses, grants nothing.
         """
+        if self.denied:
+            return False
         if name == "server_proxy":
             return self.is_internal or (self.configured and self._entry.get(name) is True)
         if not self.configured:
@@ -240,6 +282,8 @@ class KeyPolicy:
 
     def device_scope(self, kind: Literal["widevine", "playready"]) -> frozenset[str] | None:
         """Device allowlist for ``kind``, or None when unrestricted (internal or unconfigured admin)."""
+        if self.denied:
+            return frozenset()
         if self.is_internal or not self.configured:
             return None
         allowed = self.devices("devices" if kind == "widevine" else "playready_devices")

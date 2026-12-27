@@ -38,20 +38,60 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
         return KeyPolicy.of(None)
     if isinstance(request, Mapping) and (pinned := request.get(_REQUEST_POLICY)) is not None:
         return pinned
-    return _resolve_request_policy(request, http.request_secret_key(request))
+    secret_key = http.request_secret_key(request)
+    if not secret_key:
+        return _resolve_request_policy(request, None)
+    from downstream.downloader.core.server_runtime import ServerRuntime
+
+    with ServerRuntime.admission_lock:
+        app = getattr(request, "app", None)
+        app_config = app.get("config") if isinstance(app, Mapping) else None
+        serve = _request_serve(request)
+        users = serve.get("users")
+        restricted = isinstance(app_config, Mapping) or isinstance(users, Mapping)
+        if restricted and not (
+            isinstance(users, Mapping) and any(hmac.compare_digest(secret_key, str(key)) for key in users)
+        ):
+            return _resolve_request_policy(request, secret_key, rejected=True, serve=serve)
+        return _resolve_request_policy(request, secret_key, serve=serve)
 
 
-def _resolve_request_policy(request: web.Request, secret_key: str | None) -> KeyPolicy:
+def _request_serve(request: web.Request) -> dict[str, Any]:
+    app = getattr(request, "app", None)
+    if isinstance(app, Mapping):
+        config = app.get("config")
+        if isinstance(config, Mapping):
+            return dict(config)
+        runtime = app.get("server_runtime")
+        raw_serve = getattr(runtime, "raw_serve", None) if runtime is not None else None
+        if isinstance(raw_serve, Mapping):
+            return dict(raw_serve)
+    return dict(config_module.config.serve) if isinstance(config_module.config.serve, Mapping) else {}
+
+
+def _resolve_request_policy(
+    request: web.Request,
+    secret_key: str | None,
+    *,
+    rejected: bool = False,
+    serve: dict[str, Any] | None = None,
+) -> KeyPolicy:
     headers = getattr(request, "headers", None)
     client_id = (headers.get("X-Client-Id", "")[:64] or None) if headers is not None else None
     app = getattr(request, "app", None)
     debug_api = bool(app.get("debug_api", False)) if isinstance(app, Mapping) else False
-    runtime = app.get("server_runtime") if isinstance(app, Mapping) else None
-    effective_serve = getattr(runtime, "raw_serve", None) if runtime is not None else None
+    effective_serve = _request_serve(request) if serve is None else serve
+    if rejected:
+        return KeyPolicy.rejected(
+            secret_key,
+            serve=effective_serve,
+            remote_addr=getattr(request, "remote", None),
+            client_id=client_id,
+            debug_api=debug_api,
+        )
     return KeyPolicy.of(
         secret_key,
-        # The runtime updates the top-level mapping in place on reload.
-        serve=effective_serve.copy() if isinstance(effective_serve, dict) else None,
+        serve=effective_serve,
         remote_addr=getattr(request, "remote", None),
         client_id=client_id,
         debug_api=debug_api,
