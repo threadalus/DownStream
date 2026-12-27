@@ -9,6 +9,8 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
+from downstream.web import sync
+from downstream.web.sign_in import LOGIN
 from service_helpers import SCHEDULER_SIGN_IN_WORDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -237,6 +239,11 @@ def test_readme_auth_and_cdm_table_matches_adapters() -> None:
         if rows[tag] != expected:
             drift.append(f"{tag}: README={rows[tag]} code={expected}")
     assert drift == [], "README Authentication and CDM table drifted from adapter code"
+
+
+def test_scheduler_sign_in_words_is_shared_login_pattern() -> None:
+    assert SCHEDULER_SIGN_IN_WORDS is LOGIN
+    assert sync.LOGIN is LOGIN
 
 
 def test_backtick_path_re_matches_root_filenames() -> None:

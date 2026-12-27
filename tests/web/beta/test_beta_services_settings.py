@@ -3,6 +3,7 @@
 A refusal shows in the server's own words, so each test asks the server for them and looks for them on the page.
 """
 
+import json
 import re
 import threading
 from datetime import datetime, timezone
@@ -601,6 +602,37 @@ def test_scheduler_saves_local_upgrade_time_and_links_to_other_schedules(downstr
     wait_until(lambda: server.config()["settings"].get("upgrade_check_days") == 0)
     expect(on_screen(main, "Off", exact=True)).to_be_visible()
     assert server.config()["settings"]["upgrade_check_time"] == ""
+
+
+def scheduler_trail(main, label: str):
+    return main.locator(".cell").filter(has_text=label).locator(".trail")
+
+
+def test_scheduler_refresh_uses_schedule_timezone_years_and_keeps_edits(downstream, tmp_path, page: Page):
+    checked = "2026-11-30T16:10:00Z"  # 1 Dec 2026 03:10 Australia/Melbourne
+    config = configured(tmp_path)
+    config["settings"].update(
+        timezone="Australia/Melbourne",
+        upgrade_check_days=365,
+        upgrade_check_time="03:10",
+    )
+    fixed = datetime(2026, 12, 15, 10, tzinfo=MELBOURNE)
+    page.clock.install(time=fixed)
+    server = visit(downstream, tmp_path, page, "settings/scheduler", config)
+    server.web.UPGRADES_FILE.write_text(json.dumps({"checked": checked}), encoding="utf-8")
+    page.reload()
+    main = page.get_by_role("main")
+    days = main.get_by_role("spinbutton", name=re.compile("Check Every"))
+    expect(scheduler_trail(main, "Time Zone")).to_have_text("Australia/Melbourne")
+    expect(scheduler_trail(main, "Last Full Check")).to_have_text("1 Dec 2026, 03:10")
+    expect(scheduler_trail(main, "Next Full Check")).to_have_text("1 Dec 2027, 03:10")
+    days.fill("99")
+    change_settings_elsewhere(page, server, timezone="UTC")
+    page.clock.fast_forward("00:15:01")
+    expect(scheduler_trail(main, "Time Zone")).to_have_text("UTC")
+    expect(scheduler_trail(main, "Last Full Check")).to_have_text("30 Nov 2026, 16:10")
+    expect(scheduler_trail(main, "Next Full Check")).to_have_text("30 Nov 2027, 03:10")
+    expect(days).to_have_value("99")
 
 
 def elsewhere_in_settings(page: Page):
