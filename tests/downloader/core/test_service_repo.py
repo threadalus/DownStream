@@ -4026,3 +4026,20 @@ def test_a_moved_tag_from_an_older_promotion_keeps_running_with_a_warning(upstre
     assert service_repo.resolve_service_repo(f"{url}@v1") == dest
     [warning] = warnings_in(caplog)
     assert "could not check" in warning and dest.name not in warning
+
+
+def test_a_clone_published_meanwhile_is_kept_when_git_cannot_check_it(upstream, monkeypatch):
+    staging = service_repo.StagedServiceRepos()
+    staging.stage([upstream.spec], data_dir=upstream.data)
+    service_repo.shallow_clone(upstream.spec, None, upstream.dest)
+    published = upstream.dest.stat().st_ino
+    run = service_repo._run_git
+
+    def timeout(args, **kwargs):
+        if "remote.origin.fetch" in args:
+            raise subprocess.TimeoutExpired(args, 1)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(service_repo, "_run_git", timeout)
+    finish_reload(staging)
+    assert upstream.dest.stat().st_ino == published

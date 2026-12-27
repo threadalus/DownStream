@@ -716,11 +716,12 @@ def has_account_service(canonical_tag: str, candidate: CandidateServiceMetadata 
 
 
 def defer_account(accounts: dict[str, Any], tag: str) -> bool:
-    """Record each deferral immediately. Non-strict startup can retain accounts after a later error."""
+    """Whether to accept ``tag`` for now. Each deferral is recorded at once, as non-strict startup can keep accounts
+    after a later error."""
     global DEFERRED_ACCOUNTS
     with RELOAD_LOCK:
         if not has_pending_folder_errors(config.directories.services):
-            return False
+            return has_account_service(Services.get_tag(str(tag)))  # the folder can recover just before this check
         if DEFERRED_ACCOUNTS is None or DEFERRED_ACCOUNTS[0] is not accounts:
             DEFERRED_ACCOUNTS = accounts, set()
         DEFERRED_ACCOUNTS[1].add(tag)

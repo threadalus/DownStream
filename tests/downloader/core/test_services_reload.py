@@ -1406,6 +1406,38 @@ def test_rechecking_accounts_waits_for_the_last_unreadable_folder(incomplete_acc
         validate_server_accounts()
 
 
+def test_validation_accepts_a_service_that_recovers_while_it_runs(incomplete_accounts, monkeypatch):
+    from downstream.downloader.core.api.auth_policy import validate_server_accounts
+
+    _, accounts = incomplete_accounts
+    del accounts["TYPO"]
+    check = services.has_account_service
+
+    def recover_after_check(*args):
+        found = check(*args)
+        monkeypatch.setattr(services, "has_account_service", check)
+        services.reload_services(["BACK"])
+        return found
+
+    monkeypatch.setattr(services, "has_account_service", recover_after_check)
+    assert validate_server_accounts() == {"BACK": True, "FOO": True}
+
+
+def test_new_accounts_take_over_the_deferral_from_the_ones_they_replace(incomplete_accounts, monkeypatch):
+    from downstream.downloader.core.api.auth_policy import validate_server_accounts
+
+    root, accounts = incomplete_accounts
+    validate_server_accounts()
+    replacement = dict(accounts)
+    monkeypatch.setattr(config, "serve", {"server_accounts": replacement})
+    with monkeypatch.context() as patch:
+        deny_stat(patch, root)
+        validate_server_accounts()
+    services.discover_services()
+    assert replacement == {"BACK": True, "FOO": True}
+    assert accounts["TYPO"] is True
+
+
 @pytest.mark.parametrize("read", ["validation", "lookup"])
 def test_account_read_can_finish_during_recovery(incomplete_accounts, monkeypatch, read):
     from downstream.downloader.core.api.auth_policy import server_account_spec, validate_server_accounts
