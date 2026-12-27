@@ -243,3 +243,35 @@ def test_profile_audio_matching_does_not_relax_required_subtitles(monkeypatch, c
     listed["subtitles"][0]["language"] = "fr-CA"
     assert worker(monkeypatch, caplog, reviewed([listed]), listed) == 1
     assert "Required subtitle language(s) not found: fr" in caplog.text
+
+
+@pytest.mark.parametrize("change", ["audio", "subtitles", "duplicate-hls"])
+def test_automatic_profile_uses_the_worker_listing(monkeypatch, caplog, change):
+    listed = ListedService(part(ENGLISH)).listed
+    if change == "duplicate-hls":
+        monkeypatch.setattr("downstream.downloader.commands.dl.fairplay_only", lambda *args: False)
+        listed["audio"][0]["descriptor"] = "HLS"
+    request = queued([listed], REQUEST)
+    if change == "duplicate-hls":
+        listed["audio"].append({**listed["audio"][0], "id": "duplicate"})
+    else:
+        listed[change][0]["id"] = "renewed"
+    assert worker(monkeypatch, caplog, request, listed) == {
+        "video": ["v0"],
+        "audio": ["renewed" if change == "audio" else "a0"],
+        "subs": ["renewed" if change == "subtitles" else "s0"],
+    }
+
+
+@pytest.mark.parametrize("capabilities", [(), ("reviewed_tracks",)])
+def test_automatic_profile_runs_on_old_and_new_workers(tmp_path, capabilities):
+    from downstream.downloader.core.engine.fake import FakeEngine
+    from downstream.downloader.core.engine.types import HealthInfo
+    from downstream.web import sync
+    from downstream.web.coordinator import JobCoordinator
+
+    remote = FakeEngine(health=HealthInfo(status="ok", version="6.1.0", capabilities=capabilities))
+    request = queued([ListedService(part(ENGLISH)).listed], REQUEST)
+    with sync.on_coordinator(JobCoordinator(data_dir=tmp_path)):
+        sync.submit_job(remote.sync(), request, None, backend="nas")
+    assert "reviewed_tracks" not in remote.recorded("jobs.start")[0][1]["options"]
