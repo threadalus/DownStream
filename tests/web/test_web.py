@@ -15152,6 +15152,7 @@ def test_large_library_retains_settings_merge_base(tmp_path, monkeypatch, before
     config["settings"]["late_warning_hours"] = 50
     web.merge_page_changes(body, read_page(after))
     assert (body["settings"]["late_warning_hours"], body["settings"]["history_days"]) == (50, 45)
+    assert len(web.UNIT_SEEN) <= max(web.UNIT_SEEN_MIN_CAPACITY, 4 * len(web.config_units(config)))
 
 
 def test_main_tab_can_save_an_unchanged_public_revision_without_a_cached_base(tmp_path, monkeypatch):

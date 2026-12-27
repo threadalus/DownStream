@@ -265,6 +265,15 @@ it('keeps the advanced origin when combining it with a fresh edit', () => {
   expect(chooseSaveBase(combined, null)).toBe(first);
 });
 
+it.each([24, 37])('uses the saved 37 as the base after Maintenance reads Late Warning %i', (late) => {
+  const current = snapshot(late);
+  current.settings.auto_days = 51;
+  current.versions.settings = 'r3';
+  const combined = combineDrafts(trial, edit(current, history));
+
+  expect(chooseSaveBase(combined, own, current)).toBe(first);
+});
+
 describe('retrying a failed queued save', () => {
   it('keeps a later edit on the submitted version only if it came from the same form', () => {
     const undo = { late_warning_hours: 24 };

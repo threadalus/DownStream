@@ -943,6 +943,36 @@ def test_key_typed_during_a_pending_disk_save(downstream, tmp_path, page: Page, 
     assert (saved["tmdb_api_key"], saved["min_free_gb"]) == (other or "queued-key", 10 if other else second)
 
 
+@pytest.mark.parametrize("case", ["stay_during_save", "reopen_section"])
+def test_section_save_keeps_another_tabs_replaced_key(downstream, tmp_path, page: Page, case):
+    config = with_radarr(tmp_path)
+    config["settings"]["tmdb_api_key"] = "first-key"
+    save = page.get_by_role("button", name="Save", exact=True)
+    if case == "stay_during_save":
+        key = "tmdb_api_key"
+        server = visit(downstream, tmp_path, page, "settings/downloads", config)
+        held = hold_saves(page)
+        page.get_by_label("Minimum Free Disk (GB)").fill("10")
+        save.click()
+        sent = held_one(page, held)
+        page.get_by_label("TMDB API Key").fill("queued-key")
+        change_settings_elsewhere(page, server, tmdb_api_key="other-key")
+        with page.expect_response(lambda r: r.request == sent.request) as first:
+            sent.continue_()
+        assert first.value.ok and server.config()["settings"]["min_free_gb"] == 10
+    else:
+        key = "radarr_api_key"
+        server = visit(downstream, tmp_path, page, "settings/connections", config)
+        page.get_by_label("Radarr API Key").fill("queued-key")
+        open_settings_link(page, "Display")
+        change_settings_elsewhere(page, server, radarr_api_key="other-key")
+        open_settings_link(page, "Connections")
+        expect(page.get_by_label("Radarr API Key")).to_have_value("queued-key")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save.click()
+    assert (answer.value.status, server.config()["settings"][key]) == (409, "other-key")
+
+
 @pytest.mark.parametrize("edit_sync", [False, True])
 def test_leaving_during_save_keeps_another_clients_edit(downstream, tmp_path, page: Page, edit_sync):
     config = configured(tmp_path)
@@ -1308,6 +1338,27 @@ def test_settings_dialog_refuses_two_section_save_after_another_tab_undo(downstr
     assert answer.value.status == 409
     assert server.config()["settings"]["late_warning_hours"] == 24
     assert server.config()["settings"]["history_days"] == 30
+
+
+@pytest.mark.parametrize("undo", [True, False], ids=["external-undo", "disjoint"])
+def test_settings_dialog_opens_maintenance_after_another_tab_saves(downstream, tmp_path, page: Page, undo):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, history_days=30, auto_days=30)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    changes = {"late_warning_hours": 24} if undo else {}
+    change_settings_elsewhere(page, server, auto_days=51, **changes)
+    open_settings_link(page, "Maintenance")
+    page.get_by_label("History Days").fill("45")
+    with page.expect_response(lambda response: response.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    saved = server.config()["settings"]
+    assert (answer.value.status, saved["late_warning_hours"], saved["auto_days"], saved["history_days"]) == (
+        (409, 24, 51, 30) if undo else (200, 38, 51, 45)
+    )
 
 
 @pytest.mark.parametrize("failed, stay", [(False, False), (True, False), (True, True)])

@@ -4,12 +4,15 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AppRuntimeProvider, createAppRuntime } from '../../app/index';
 import { queryKeys } from '../../query/index';
 import { ConfirmProvider } from '../../ui/index';
+import { SettingsModal } from './SettingsModal';
 import { SettingsScreen } from './SettingsScreen';
 import { getSettingsStore } from './settingsStore';
 import type { PendingSettingsSave, SettingsConfig, SettingsDraft, SettingsPart, SettingsSaveResult } from './types';
 
 vi.mock('@tanstack/react-router', async (orig) => ({
   ...(await orig<typeof import('@tanstack/react-router')>()),
+  useRouterState: () => undefined,
+  useBlocker: () => ({ status: 'idle' }),
   Link: ({ to, className, children }: { to: string; className?: string; children: ReactNode }) => <a href={`#${to}`} className={className}>{children}</a>,
 }));
 
@@ -32,12 +35,16 @@ function mountSettings(part: SettingsPart, fetchImpl: typeof fetch, opts?: { key
   document.body.append(container);
   const root = createRoot(container);
   const keyed = opts?.keyed ?? true;
-  const renderPart = (p: SettingsPart) => {
+  const renderPart = (p: SettingsPart | 'backups') => {
     act(() => {
       root.render(
         <AppRuntimeProvider runtime={runtime} autoBoot={false}>
           <ConfirmProvider routeKey={`/settings/${p}`}>
-            {keyed ? <SettingsScreen key={p} part={p} /> : <SettingsScreen part={p} />}
+            {p === 'backups' ? (
+              <SettingsModal pathname="/settings/backups" scrollRef={{ current: null }} onClose={() => { root.render(null); }}>
+                <main>Backups</main>
+              </SettingsModal>
+            ) : keyed ? <SettingsScreen key={p} part={p} /> : <SettingsScreen part={p} />}
           </ConfirmProvider>
         </AppRuntimeProvider>,
       );
@@ -338,11 +345,14 @@ describe('saving Settings against concurrent changes', () => {
   async function scenario(part: SettingsPart) {
     type Fields = Record<string, unknown>;
     let boot = 1, revision = 1;
-    let fields: Fields = { ...uiCfg().config.settings, late_warning_hours: 24, min_free_gb: 1, tmdb_api_key: 'existing-key' };
+    let fields: Fields = {
+      ...uiCfg().config.settings, late_warning_hours: 24, min_free_gb: 1,
+      tmdb_api_key: 'existing-key', radarr_api_key: 'existing-key',
+    };
     const history = new Map<string, Fields>();
     const snapshot = () => {
-      const { tmdb_api_key, ...visible } = fields;
-      const settings = { ...visible, tmdb_api_key_set: Boolean(tmdb_api_key) };
+      const { tmdb_api_key, radarr_api_key, ...visible } = fields;
+      const settings = { ...visible, tmdb_api_key_set: Boolean(tmdb_api_key), radarr_api_key_set: Boolean(radarr_api_key) };
       const version = `${boot}:r${revision}.${JSON.stringify(settings)}`;
       history.set(version, fields);
       return uiCfg(settings, version);
@@ -367,8 +377,10 @@ describe('saving Settings against concurrent changes', () => {
             (current.slice(current.indexOf('.')) === base.settings.slice(base.settings.indexOf('.')) && !settings['tmdb_api_key'] ? fields : undefined);
           const conflict = () => resolve(new Response('These settings were changed elsewhere', { status: 409 }));
           if (!before) return conflict();
-          const keyBase = history.get(secret_bases?.['tmdb_api_key'] ?? base.settings);
-          if (settings['tmdb_api_key'] && (!keyBase || keyBase['tmdb_api_key'] !== fields['tmdb_api_key'])) return conflict();
+          for (const key of ['tmdb_api_key', 'radarr_api_key']) {
+            const keyBase = history.get(secret_bases?.[key] ?? base.settings);
+            if (settings[key] && (!keyBase || keyBase[key] !== fields[key])) return conflict();
+          }
           const patch: Fields = {};
           for (const [key, typed] of Object.entries(settings)) {
             if (key.endsWith('_set') || typed === before[key]) continue;
@@ -387,6 +399,7 @@ describe('saving Settings against concurrent changes', () => {
     await flush();
     return {
       store,
+      container,
       edit(name: string, value: string) {
         act(() => setInput(must(container.querySelector<HTMLInputElement>(`input[name="${name}"]`)), value));
       },
@@ -394,7 +407,7 @@ describe('saving Settings against concurrent changes', () => {
         act(() => must(container.querySelector<HTMLButtonElement>('button[type="submit"]')).click());
         await flush();
       },
-      async open(next: SettingsPart) {
+      async open(next: SettingsPart | 'backups') {
         window.location.hash = `#/settings/${next}`;
         renderPart(next);
         await flush();
@@ -481,6 +494,29 @@ describe('saving Settings against concurrent changes', () => {
     expect(s.saved()).toMatchObject({ min_free_gb: 10, tmdb_api_key: 'other-key' });
   });
 
+  it.each([
+    ['stay_during_save', 'downloads', 'tmdb_api_key'],
+    ['reopen_section', 'connections', 'radarr_api_key'],
+  ] as const)('section Save refuses a replaced key in %s', async (mode, part, key) => {
+    const s = await scenario(part);
+    if (mode === 'stay_during_save') {
+      s.edit('min_free_gb', '10');
+      await s.save();
+      s.edit(key, 'queued-key');
+      s.change({ [key]: 'other-key' });
+      await s.answer(0);
+    } else {
+      s.edit(key, 'queued-key');
+      await s.open('display');
+      s.change({ [key]: 'other-key' });
+      await s.open(part);
+    }
+    await s.save();
+    await s.answer(mode === 'stay_during_save' ? 1 : 0);
+    expect(s.saved()[key]).toBe('other-key');
+    expect(s.container.textContent).toContain('These settings were changed elsewhere');
+  });
+
   it.each([false, true])('merges only untouched fields when leaving during a save, conflict=%s', async (conflict) => {
     const s = await scenario('automation');
     s.edit('late_warning_hours', '37');
@@ -525,14 +561,22 @@ describe('saving Settings against concurrent changes', () => {
     expect(s.saved()).toMatchObject({ history_days: 45, late_warning_hours: 37 });
   });
 
-  it.each([true, false])('forgets a typed key on close, pending=%s', async (pending) => {
+  it.each([true, false])('forgets a typed key on close from Backups, pending=%s', async (pending) => {
+    const dialog = HTMLDialogElement.prototype;
+    const { showModal, close } = dialog;
+    Object.assign(dialog, { showModal: vi.fn(), close: vi.fn() });
+    onTestFinished(() => { Object.assign(dialog, { showModal, close }); });
+    vi.stubGlobal('ResizeObserver', class {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    });
     const s = await scenario('downloads');
     s.edit('tmdb_api_key', 'fixture-key');
     await s.save();
-    await s.open('display');
+    await s.open('backups');
     if (!pending) await s.answer(0);
     expect(s.store.getSectionSave('downloads')?.fields).toHaveProperty('tmdb_api_key');
-    s.store.setReader(null);
+    act(() => must(s.container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')).click());
     if (pending) await s.answer(0);
     expect(s.saved()['tmdb_api_key']).toBe('fixture-key');
     expect(s.store.getSectionSave('downloads')).toBeNull();
