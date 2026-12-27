@@ -144,7 +144,7 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
   });
 
   it('refetches before saving a draft related to a completed save', async () => {
-    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    const calls: Array<{ method: string; url: string; body: Record<string, unknown> | undefined }> = [];
     const fetchImpl = vi.fn<typeof fetch>((input, init) => {
       const url = urlOf(input);
       const method = init?.method ?? 'GET';
