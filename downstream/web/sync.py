@@ -4290,7 +4290,9 @@ def follow_job(
                 time.sleep(min(e.retry_after, 120))
                 continue
             misses += 1
-            if misses >= POLL_MISSES or not (e.retryable or TRANSIENT.search(str(e)) or e.status == 500):
+            if misses >= POLL_MISSES or not (
+                e.retryable or server_draining(str(e), e.error_code) or TRANSIENT.search(str(e)) or e.status == 500
+            ):
                 give_up()
                 raise
             time.sleep(max(poll, 5))
@@ -4560,7 +4562,7 @@ def follow_job(
 # Worth another try in a moment: the network or the service stumbled, nothing is wrong with the request.
 TRANSIENT = re.compile(
     r"timed? ?out|timeout|connection (reset|refused|aborted|error)|remote end closed|temporarily|"
-    r"NETWORK_ERROR|SERVICE_UNAVAILABLE|SERVER_DRAINING|\b424\b|"
+    r"NETWORK_ERROR|SERVICE_UNAVAILABLE|\b424\b|"
     r"max retries|\b50[234]\b|service unavailable|bad gateway|name resolution|network is unreachable",
     re.IGNORECASE,
 )
@@ -4603,11 +4605,13 @@ REMOTE_SESSION = re.compile(
 )
 
 
-SERVER_DRAINING = re.compile(r"\bSERVER_DRAINING\b", re.IGNORECASE)
+SERVER_DRAINING = re.compile(r"\[SERVER_DRAINING\]", re.IGNORECASE)
 
 
 def server_draining(cause: str, error_code: str = "") -> bool:
-    return error_code.upper() == APIErrorCode.SERVER_DRAINING.value or bool(SERVER_DRAINING.search(cause))
+    if code := error_code.strip():
+        return code.upper() == APIErrorCode.SERVER_DRAINING.value
+    return bool(SERVER_DRAINING.search(cause))
 
 
 def login_failure(cause: str, error_code: str = "") -> bool:
@@ -4886,18 +4890,18 @@ def retrying(
                 continue
             transient_engine_error = isinstance(e, EngineError) and (
                 e.retryable
-                or e.code
-                in (
-                    APIErrorCode.NETWORK_ERROR,
-                    APIErrorCode.SERVICE_UNAVAILABLE,
-                    APIErrorCode.SERVER_DRAINING,
-                )
+                or e.code in (APIErrorCode.NETWORK_ERROR, APIErrorCode.SERVICE_UNAVAILABLE)
                 or e.http_status in (424, 502, 503, 504)
             )
             if (
                 wait is None
                 or getattr(e, "status", "failed") == "cancelled"
-                or not (transient_engine_error or getattr(e, "status", "") == "stalled" or TRANSIENT.search(cause))
+                or not (
+                    transient_engine_error
+                    or server_draining(cause, e.error_code)
+                    or getattr(e, "status", "") == "stalled"
+                    or TRANSIENT.search(cause)
+                )
             ):
                 raise
             if run:
