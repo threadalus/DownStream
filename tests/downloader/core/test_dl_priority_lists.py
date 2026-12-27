@@ -74,8 +74,6 @@ def run(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, servi
     return harness.run(monkeypatch, caplog, {1: {}}, service=service, **flags)
 
 
-
-
 def test_auto_range_takes_one_track_of_the_best_listed_range(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -180,8 +178,6 @@ def test_auto_audio_follows_the_format_then_the_channel_priority(
     assert run(monkeypatch, caplog, service, **sdr, acodec_priority=["AAC", "ATMOS"])["audio"] == ["aac-20"]
 
 
-
-
 @pytest.fixture
 def lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
     sections: dict[str, dict[str, Any]] = {"video": {}, "audio": {}}
@@ -275,8 +271,6 @@ def test_the_cli_flags_parse_and_reject() -> None:
     assert options["audio_quality_priority"].opts == ["--audio-quality-priority"]
     with pytest.raises(click.BadParameter, match="HDR11"):
         options["range_priority"].type_cast_value(ctx, "HDR11")
-
-
 
 
 def test_the_fetch_helper_skips_a_listed_range_the_title_lacks() -> None:
@@ -560,8 +554,6 @@ def test_a_null_range_leaves_the_job_range_auto(tmp_path: Any, monkeypatch: pyte
     assert range_source({}) == ParameterSource.DEFAULT
     assert range_source({"range": None}) == ParameterSource.DEFAULT
     assert range_source({"range": ["SDR"]}) == ParameterSource.COMMANDLINE
-
-
 
 
 def test_the_api_takes_each_list_by_its_api_name() -> None:

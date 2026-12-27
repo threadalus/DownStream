@@ -131,8 +131,6 @@ def test_repeats_keep_the_first_position() -> None:
     assert parse_range_priority(["HDR10", "SDR", "hdr10"]) == ["HDR10", "SDR"]
 
 
-
-
 @pytest.mark.parametrize(
     "track, token",
     [
@@ -159,8 +157,6 @@ def test_requested_ranges_ask_for_every_range_a_listed_entry_can_come_from() -> 
         Video.Range.HDR10,
         Video.Range.SDR,
     ]
-
-
 
 
 def test_range_priority_picks_the_best_listed_range_at_each_resolution() -> None:
@@ -258,8 +254,6 @@ def test_explicit_codecs_keep_the_best_listed_range_of_each() -> None:
 def test_no_lists_change_nothing() -> None:
     pool = [video("dv", Video.Range.DV), video("sdr")]
     assert prefer_videos(pool, [], []) == pool
-
-
 
 
 def test_atmos_ranks_where_the_list_puts_it() -> None:
