@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import secrets
@@ -1299,6 +1300,43 @@ def _setup_delta_app(
         serve_playready=False,
     )
     return web_mod, fake, password, app
+
+
+async def test_overlapping_availability_requests_share_the_corrected_listing(tmp_path, monkeypatch):
+    original = "https://www.stan.com.au/watch/fbi"
+    web, fake, password, app = _setup_delta_app(tmp_path, monkeypatch, show_cfg={"service": "STAN", "title": original})
+    path = "/api/series/349422/availability"
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post("/api/login", json={"password": password}, headers={"X-DownStream": "1"})
+        assert login.status == 200
+        assert (await client.get(path)).status == 200
+        config = web.read_config()
+        config["series"][349422]["title"] = "corrected"
+        web.write_config(config)
+        fake._catalogue.titles["STAN", "corrected"] = _episode_list({1: 4})
+        fake._catalogue.tracks["STAN", "corrected"] = fake._catalogue.tracks["STAN", original]
+
+        # Both readers see the pre-save result before either can finish checking the new listing.
+        readers = threading.Barrier(2, timeout=5)
+        read = web._read_availability_entry
+
+        def read_together(*args):
+            entry = read(*args)
+            readers.wait()
+            return entry
+
+        with monkeypatch.context() as patch:
+            patch.setattr(web, "_read_availability_entry", read_together)
+            responses = await asyncio.gather(client.get(path), client.get(path))
+        for response in responses:
+            assert response.status == 200
+            rows = (await response.json())["services"]
+            assert any(row["service"] == "STAN" and row["url"] == "corrected" and row["seasons"] for row in rows)
+        assert [args for op, args, _ in fake.calls if op == "catalogue.list_titles" and args[0] == "STAN"] == [
+            ("STAN", original),
+            ("STAN", "corrected"),
+        ]
+        assert (await (await client.get(path)).json())["cached"]
 
 
 def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
