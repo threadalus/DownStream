@@ -1339,6 +1339,38 @@ async def test_overlapping_availability_requests_share_the_corrected_listing(tmp
         assert (await (await client.get(path)).json())["cached"]
 
 
+async def test_corrected_match_does_not_wait_for_the_previous_listing(tmp_path, monkeypatch):
+    corrected = "https://www.stan.com.au/watch/fbi"
+    web, fake, password, app = _setup_delta_app(tmp_path, monkeypatch, show_cfg={"service": "STAN", "title": "old"})
+    started, release = threading.Event(), threading.Event()
+    original = fake._catalogue.list_titles
+
+    async def list_titles(service, title_id, **kwargs):
+        if title_id == "old":
+            started.set()
+            await asyncio.to_thread(release.wait, 10)
+        return await original(service, title_id, **kwargs)
+
+    monkeypatch.setattr(fake._catalogue, "list_titles", list_titles)
+    path = "/api/series/349422/availability?service=STAN"
+    async with TestClient(TestServer(app)) as client:
+        await client.post("/api/login", json={"password": password}, headers={"X-DownStream": "1"})
+        pending = asyncio.create_task(client.get(path))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            config = web.read_config()
+            config["series"][349422]["title"] = corrected
+            web.write_config(config)
+            response = await asyncio.wait_for(client.get(path), timeout=5)
+            assert (await response.json())["services"][0]["url"] == corrected
+            assert not pending.done()
+        finally:
+            release.set()
+            await pending
+        cached = await client.get("/api/series/349422/availability?cached=1")
+        assert (await cached.json())["services"][0]["url"] == corrected
+
+
 def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
     fixed_now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
     serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}

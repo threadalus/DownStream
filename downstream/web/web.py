@@ -4145,18 +4145,9 @@ async def _refresh_series(
         probe_show = src if src is not None else {"service": service_tag}
         return sonarr_sync.generate_dv_of(probe_show, config)
 
-    if cached_only:
-        is_cache_hit = True
-        attached = {sources.listing_key(src) for src in attached_sources}
-        compatible_rows = [
-            row
-            for tag, group in (plan.kept_rows | plan.cached_rows_for_delta).items()
-            for row in group
-            if not plan.force_tracks_by_service.get(tag) or sources.listing_key(row) in attached
-        ]
-        hit = {**(cached_entry or {}), "services": compatible_rows}
-    elif plan.to_probe:
-        is_cache_hit = False
+    discover = bool(show.get("managed") or (sources.managed(show) and (policy or force_refresh)))
+
+    async def probe_and_save():
         probe_started = snapshot_started
 
         def _search_service(tag: str, query: str) -> list[dict]:
@@ -4199,7 +4190,7 @@ async def _refresh_series(
             cached_checked=str(cached_entry.get("checked") or "") if cached_entry is not None else None,
             force_tracks=False,
             force_tracks_by_service=plan.force_tracks_by_service,
-            discover=bool(show.get("managed") or (sources.managed(show) and (policy or force_refresh))),
+            discover=discover,
             quality_ttl=policy.ttl if policy else timedelta(days=AVAILABILITY_QUALITY_TTL_DAYS),
             now=plan_now,
         )
@@ -4239,6 +4230,32 @@ async def _refresh_series(
                     for row in (hit.get("services") or ())
                 ],
             }
+        return hit
+
+    if cached_only:
+        is_cache_hit = True
+        attached = {sources.listing_key(src) for src in attached_sources}
+        compatible_rows = [
+            row
+            for tag, group in (plan.kept_rows | plan.cached_rows_for_delta).items()
+            for row in group
+            if not plan.force_tracks_by_service.get(tag) or sources.listing_key(row) in attached
+        ]
+        hit = {**(cached_entry or {}), "services": compatible_rows}
+    elif plan.to_probe:
+        if policy:
+            return await probe_and_save()
+        is_cache_hit = False
+        # Share the probe through the cache write. Each caller still ranks the rows with its own priority.
+        work = tuple(sorted(plan.force_tracks_by_service.items()))
+        key = (asyncio.get_running_loop(), tvdb, full_probe_signature, work, discover)
+        pending = coord.availability_probes
+        task = pending.get(key)
+        if task is None:
+            task = asyncio.create_task(probe_and_save())
+            pending[key] = task
+            task.add_done_callback(lambda _: pending.pop(key, None))
+        hit = await asyncio.shield(task)
     elif plan.removed_tags:
         is_cache_hit = True
         existing_checked = str(cached_entry.get("checked") or "") if cached_entry is not None else ""
@@ -4439,7 +4456,7 @@ async def _refresh_managed(coord: JobCoordinator):
     """Refresh managed series independently of optional whole-library checks."""
     with sonarr_sync.on_coordinator(coord):
         config = series_by_id(await asyncio.to_thread(_read_config_readonly))
-        managed = {int(k): v for k, v in config["series"].items() if sources.managed(v)}
+        managed = {k: v for k, v in config["series"].items() if type(k) is int and sources.managed(v)}
         if not managed or not _library_connected("tv", await asyncio.to_thread(coord.settings)):
             return
         entries = await asyncio.to_thread(_tv_library, coord)
@@ -12732,6 +12749,9 @@ async def probe_qualities(request):
         show = dict(config["series"].get(tvdb) or {})
     else:
         show = {}
+    if show.get("sources") and (ordered := sources.ordered_sources(show, config)):
+        primary = ordered[0]
+        show.update(service=primary["service"], title=primary["title"], service_options=primary["service_options"])
     if not show.get("service") or not show.get("title"):
         raise web.HTTPBadRequest(text="Pick a service and its URL first")
     raw_smap = show.get("season_map") or {}
@@ -14685,7 +14705,8 @@ def _has_no_missing_episodes(series: dict) -> bool:
 def missing_of_managed(snapshot, cache, target, days: int | None, now: datetime | None = None) -> dict:
     """List released episodes DownStream can catch up on, oldest first."""
     now = now or datetime.now(timezone.utc)
-    shows = series_by_id(_read_config_readonly()).get("series") or {}
+    config = series_by_id(_read_config_readonly())
+    shows = config.get("series") or {}
     eligible = _missing_candidates(snapshot, shows)
     cached = cache.cached(target, {sid: snapshot["versions"].get(sid) for sid in eligible})
     incomplete = len(cached) != len(eligible)
@@ -14695,6 +14716,8 @@ def missing_of_managed(snapshot, cache, target, days: int | None, now: datetime 
         series = eligible[sid]
         tvdb = series["tvdbId"]
         show = shows[tvdb]
+        ordered = sources.ordered_sources(show, config) if show.get("sources") else []
+        primary = ordered[0] if ordered else show
         if _has_release(show):
             eps = _episode_releases(show, eps) or eps
         for ep in eps:
@@ -14710,11 +14733,13 @@ def missing_of_managed(snapshot, cache, target, days: int | None, now: datetime 
                 or sonarr_sync.episode_folder({**ep, "series": series}).exists()
             ):
                 continue
+            service = sonarr_sync.season_page(primary, ep["seasonNumber"]).get("service")
             out.append(
                 {
                     "episodeId": ep["id"],
                     "tvdbId": tvdb,
                     "series": series["title"],
+                    **({"service": service} if service else {}),
                     "aired": ep["airDateUtc"],
                     "sxxeyy": f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}",
                     "title": ep.get("title"),
@@ -14821,7 +14846,7 @@ def upgrade_candidates(
     if not target.url and isinstance(client, sonarr.HttpSonarrClient):
         return []
     other_groups = bool(sonarr_sync.SETTINGS.get("upgrade_other_groups"))
-    shows = {int(k): v for k, v in (config.get("series") or {}).items() if sources.managed(v)}
+    shows = {k: v for k, v in (config.get("series") or {}).items() if type(k) is int and sources.managed(v)}
     work: list[tuple] = []
     for tvdb, serie in client.series_by_tvdb(target, set(shows)).items():
         if only and tvdb not in only:
@@ -15142,7 +15167,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
         ask: dict[tuple, list] = {}
         multi_ask: dict[tuple, list] = {}
         multi_state: dict[int, dict] = {}
-        shows = {int(k): v for k, v in (config.get("series") or {}).items()}
+        shows = {k: v for k, v in (config.get("series") or {}).items() if type(k) is int}
         numbers = {}
         for w in work:
             e = w[3]
@@ -15790,13 +15815,13 @@ async def upgrade_groups(_):
         defaults = sonarr_sync.release_group_defaults()
         out, none = {}, []
         for key, show in (config.get("series") or {}).items():
-            if not show.get("service"):
+            if type(key) is not int or not show.get("service"):
                 continue
             tag, where = sonarr_sync.release_group_of(show, config, defaults=defaults)
             if tag:
-                out.setdefault((tag, where), []).append(int(key))
+                out.setdefault((tag, where), []).append(key)
             else:
-                none.append(int(key))
+                none.append(key)
         return [
             {"group": t, "where": w, "series": ids} for (t, w), ids in sorted(out.items(), key=lambda x: -len(x[1]))
         ], none
@@ -15840,7 +15865,11 @@ def scan_languages() -> None:
     config, found = series_by_id(read_config()), []
     language_scan.update(running=True, done=0, total=0, series="", errors=0)  # stop: cleared by languages_action
     try:
-        shows = {int(k): v for k, v in (config.get("series") or {}).items() if v.get("service") and v.get("title")}
+        shows = {
+            k: v
+            for k, v in (config.get("series") or {}).items()
+            if type(k) is int and v.get("service") and v.get("title")
+        }
         client = sonarr_sync._sonarr_client()
         target = sonarr_sync.sonarr_target()
         series = [(tvdb, s) for tvdb, s in client.series_by_tvdb(target, set(shows)).items() if tvdb in shows]
