@@ -666,7 +666,7 @@ def _has_secret_edit(body: Mapping[str, object]) -> bool:
     if isinstance(settings, Mapping) and any(key in settings for key in SECRET_SETTINGS):
         return True
     workers = settings.get("workers") if isinstance(settings, Mapping) else None
-    return any(isinstance(worker, Mapping) and "api_key" in worker for worker in workers or ())
+    return isinstance(workers, list) and any(isinstance(worker, Mapping) and "api_key" in worker for worker in workers)
 
 
 def unit_versions(public: dict, private: Mapping[str, object] | None = None, store: ConfigStore | None = None) -> dict:

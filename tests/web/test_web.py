@@ -15050,6 +15050,21 @@ def test_stale_worker_secret_edit_is_refused_and_keeps_the_stored_key(tmp_path, 
     assert web.read_config()["settings"]["workers"][0]["api_key"] == "other-key"
 
 
+def test_malformed_worker_settings_are_refused_without_changing_config(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    before = json.loads(json.dumps(web.read_config()))
+    initial = web.public_config(web.read_config())
+    malformed = {**initial["settings"], "workers": 42}
+
+    async def body():
+        return as_page_sends(web, {"settings": malformed}, initial["versions"])
+
+    with pytest.raises(web.web.HTTPBadRequest):
+        asyncio.run(web.save_config(SimpleNamespace(json=body)))
+    assert web.read_config() == before
+
+
 def test_a_stale_settings_base_is_refused_without_overwriting_the_current_value(tmp_path, monkeypatch):
     web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
