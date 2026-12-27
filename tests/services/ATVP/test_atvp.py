@@ -477,7 +477,6 @@ def test_licence_request_refuses_to_send_tokens_off_apple_hosts() -> None:
 
 def test_get_titles_paginates_every_show_episode() -> None:
     show_url = "https://tv.apple.com/api/uts/v3/shows/umc.cmc.show"
-    episodes_url = "https://tv.apple.com/api/uts/v3/shows/umc.cmc.show/episodes"
     first_page = [episode(number) for number in range(1, 11)]
     second_page = [episode(number) for number in range(11, 13)]
     session = FakeSession(
@@ -495,9 +494,6 @@ def test_get_titles_paginates_every_show_episode() -> None:
                         },
                     }
                 )
-            ),
-            ("GET", episodes_url): FakeResponse(
-                payload=response_data({"episodes": first_page, "totalEpisodeCount": 12})
             ),
         }
     )
@@ -1662,10 +1658,6 @@ def test_media_playlist_failures_keep_the_signed_url_out_of_the_error(
     if outage:
         assert_retryable_outage(raised.value)
 
-
-HOME_PAGE = """<html><head>
-<script id="serialized-server-data" type="application/json">{"data":[{"data":{"configureParams":{"baseUrl":"https://tv.apple.com/api","developerToken":"developer"},"configuration":{"applicationProps":{"requiredParamsMap":{"Default":{"caller":"web","locale":"en-AU","pfm":"web","sf":"143460","utsk":"public","v":"101"}}}}}}]}</script>
-</head><body></body></html>"""
 
 SEVERANCE_URL = "https://tv.apple.com/au/show/severance/umc.cmc.1sxm2gd8m9mra6m9k8e0y0p3i"
 WOLFS_URL = "https://tv.apple.com/au/movie/wolfs/umc.cmc.62rn7pvtl6aekyhqk2v9w5s0d"

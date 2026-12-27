@@ -11,7 +11,7 @@ from Cryptodome.Hash import HMAC, SHA256
 from Cryptodome.PublicKey import RSA
 from Cryptodome.Util.Padding import pad, unpad
 
-from downstream.services.NF.msl import MslClient, MslError
+from downstream.services.NF.msl import MslClient, MslError, decode_objects
 
 
 ENCRYPTION_KEY = b"0123456789ABCDEF"
@@ -20,17 +20,6 @@ SIGNING_KEY = b"0123456789ABCDEF0123456789ABCDEF"
 
 def json_bytes(value: object) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode()
-
-
-def decode_objects(value: str) -> list[dict[str, object]]:
-    decoder = json.JSONDecoder()
-    objects: list[dict[str, object]] = []
-    offset = 0
-    while offset < len(value):
-        item, offset = decoder.raw_decode(value, offset)
-        assert isinstance(item, dict)
-        objects.append(item)
-    return objects
 
 
 @pytest.mark.parametrize("response_code", [4, 7, 10])
@@ -330,7 +319,7 @@ def test_msl_client_concurrent_requests_have_consistent_unique_message_ids() -> 
     import threading
     import time
 
-    from downstream.services.NF.msl import decode_objects, decrypt_envelope
+    from downstream.services.NF.msl import decrypt_envelope
 
     seen_pairs: list[tuple[int, int]] = []
     pair_lock = threading.Lock()

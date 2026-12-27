@@ -931,7 +931,7 @@ def test_get_tracks_reads_the_dai_drm_stream_and_drops_ad_segments(monkeypatch: 
     assert video.OnSegmentFilter(content) is False
 
 
-def test_get_tracks_rejects_a_drm_stream_without_a_licence_url_for_the_cdm(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_tracks_rejects_a_drm_stream_without_a_licence_url_for_the_cdm() -> None:
     service = make_service(drm_stream_payload())
     service.cdm = cdm_type_stub("widevine", 3)
 
