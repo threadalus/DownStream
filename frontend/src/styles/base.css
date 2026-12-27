@@ -375,6 +375,7 @@ dialog[open]::backdrop { background: var(--scrim); }
 .stage .in:not(:has(.band, .art)) .copy { margin-top: 0; padding-top: var(--s5); }
 .stage .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font: 500 var(--t-foot)/1.3 var(--font); color: color-mix(in oklch, var(--label) 82%, transparent); }
 .feature-sk { width: auto; height: auto; aspect-ratio: 16 / 13; border-radius: var(--r-card); }
+@container app (min-width: 800px) { .feature-sk { aspect-ratio: auto; height: 340px; } }
 
 
 .titlebar.pg { flex-wrap: wrap; align-items: flex-end; } .titlebar.pg > h1 { flex: 1 1 auto; } .titlebar.pg > .tb-acts { margin-left: 0; flex-wrap: wrap; }

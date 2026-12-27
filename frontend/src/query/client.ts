@@ -47,7 +47,6 @@ export interface SignInLock {
   begin(owner?: string): () => void;
   end(owner?: string): void;
   isActive(): boolean;
-  canSpeculativelyRead(path: string): boolean;
   reset(): void;
 }
 
@@ -123,10 +122,6 @@ export function createSignInLock(): SignInLock {
 
     isActive(): boolean {
       return activeTokens.size > 0;
-    },
-
-    canSpeculativelyRead(path: string): boolean {
-      return activeTokens.size === 0 || !isSignInExclusivePath(path);
     },
 
     reset(): void {

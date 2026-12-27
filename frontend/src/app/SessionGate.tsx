@@ -53,7 +53,7 @@ export function SessionGate({ createRouter }: SessionGateProps) {
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
-            appEl.removeEventListener('click', onDisabledClick, true);
+      appEl.removeEventListener('click', onDisabledClick, true);
     };
   }, []);
 

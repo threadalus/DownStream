@@ -73,7 +73,8 @@ describe('format helpers', () => {
     const now = new Date(2024, 0, 15, 12, 0, 0);
     expect(day(now)).toBe('15 Jan 2024');
     expect(time(now)).toMatch(/^\d{2}:\d{2}$/);
-    expect(when(now)).toBe(day(now));
+    vi.useFakeTimers({ now });
+    expect(when(now)).toBe(time(now));
     expect(when('2020-01-15T12:00:00Z')).toContain('2020');
 
     expect(language('orig')).toBe('Original');
