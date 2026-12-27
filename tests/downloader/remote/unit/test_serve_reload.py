@@ -967,6 +967,9 @@ async def test_revoked_key_in_flight_request_leaves_no_identity_cache_after_relo
     for root in (a, b, c):
         assert _identity_json_under(root, "gone") == []
     assert any(_identity_json_under(root, "kept") for root in (a, b, c))
+    kept_after = _write_identity_cache("kept", cache_key="device/after-revoke", value="fresh")
+    assert kept_after.exists()
+    assert kept_after.is_relative_to(Path(config.directories.cache))
     cache = await EmbeddedEngine().auth.close_session("kept-session")
     assert cache is not None
 
@@ -1036,8 +1039,22 @@ async def test_revoked_key_in_flight_login_leaves_no_identity_cache_after_reload
     for root in (a, b, c):
         assert _identity_json_under(root, "gone") == []
     assert any(_identity_json_under(root, "kept") for root in (a, b, c))
+    kept_after = _write_identity_cache("kept", cache_key="device/after-revoke", value="fresh")
+    assert kept_after.exists()
+    assert kept_after.is_relative_to(Path(config.directories.cache))
     other_cache = await EmbeddedEngine().auth.close_session("other")
     assert other_cache is not None
+
+
+def test_readmitted_api_key_can_publish_identity_cache(
+    running: tuple[web.Application, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _two_identity_users(running[0])
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    RevokedIdentityWrites.revoke_keys(["gone"])
+    RevokedIdentityWrites.admit_keys(["gone"])
+    path = _write_identity_cache("gone", cache_key="device/restored", value="back")
+    assert path.exists()
 
 
 def test_identity_write_after_revocation_and_eviction_leaves_no_file(
