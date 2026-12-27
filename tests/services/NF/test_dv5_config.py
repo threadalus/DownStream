@@ -1,9 +1,4 @@
-"""The shipped NF config must request Netflix's Dolby Vision Profile 5 ladder.
-
-A live NAS run showed the DV5 names return a 1920x1080 ladder up to 3672 kbps that the
-current config never requests. These tests pin the config contract so a later edit cannot
-silently drop the DV5 family again.
-"""
+"""NF ``config.yaml`` must request the DV5 ladder (see ``test_dv5.py``)."""
 
 from __future__ import annotations
 

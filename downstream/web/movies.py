@@ -1,26 +1,4 @@
-"""Find Radarr's missing movies on the services set up here, download the one picked, then have Radarr import it (#273).
-
-A movie belongs to no service: a search asks every service set up (configured_services) at once, matches the film by its
-TMDB or IMDb id when the service lists one, else by its title and Radarr's very year, so a remake or another film of the
-same name is never taken for it, and reads its tracks there. The matches are ranked by the quality ladder's steps, then
-by their picture, and kept in SQLite (state.db ``movies_state``) for the page. In config.yaml, languages apply to all movies:
-
-    settings:
-      movie_audio: "en, fr"          # Downloader's --a-lang, in order
-      movie_subtitles: "en"         # --s-lang
-    movies:
-      603:
-        ladder: 1080p                # its quality ladder (off: none); else the settings'
-        options: {--quality: 2160}   # over defaults and service_defaults, as a series' own; only here, never on the page
-        service_options: {}
-
-A download starts only when asked for by hand: one direct job, a film, so no `wanted`. It lands in
-radarr-<tmdb>/<Title (Year)> of the downloads folder. A video waiting there is the "already downloaded" marker: it is
-handed to Radarr (DownloadedMoviesScan, the folder as Radarr sees it), never downloaded again, and Radarr's import is
-followed to its end and checked on the Radarr set up now, by the movie's TMDB id: the movie must have a new file. The
-sync never downloads: it finishes the imports left over, a scan whose outcome went unread (Radarr out of reach just
-then) checked again.
-"""
+"""Radarr missing-movie search, manual download, import, and ``movies_state`` persistence (#273)."""
 
 from __future__ import annotations
 

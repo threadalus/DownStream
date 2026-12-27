@@ -1,9 +1,4 @@
-"""The beta UI's browser tests: a made-up Sonarr and Downloader (only what the core paths of #447 need), their data, two helpers.
-
-Sonarr is faked at the HTTP layer (requests.Session.request), so sonarr_status's requests.get and the ManualImport
-post reach it too. Other network requests fail as offline.
-Downloader is faked at Downloader.call.
-"""
+"""Fake Sonarr (HTTP) and Downloader (FakeEngine) for beta Playwright tests. See ``beta/conftest.py``."""
 
 import functools
 import json
@@ -82,52 +77,38 @@ RADARR_KEY = "radarr-key-for-the-beta-tests-0001"
 DOWNLOADER_KEY = "downloader-key-for-the-beta-tests-0001"
 PASSWORD = "beta-password"
 SETUP_CODE = "beta-setup-code"
-SONARR_DOWNLOADS = "/downloads"  # the downloads folder as Sonarr sees it
-PASTED_TITLE = "harbor-lights"  # what a series save changes Harbor Lights' page to: the service's own id for it
-MOVED_DOWNLOADS = "/library/downloads"  # what a Settings save changes it to: Save may be off until something changed
-HEADERS = {"X-DownStream": "1"}  # what every write from the page sends
-API_KEY = re.compile(r"^[A-Za-z0-9_-]{43}$")  # a new API key: secrets.token_urlsafe(32)
+SONARR_DOWNLOADS = "/downloads"
+PASTED_TITLE = "harbor-lights"
+MOVED_DOWNLOADS = "/library/downloads"
+HEADERS = {"X-DownStream": "1"}
+API_KEY = re.compile(r"^[A-Za-z0-9_-]{43}$")
 JOB_PROMPT = "Enter the 6-digit code sent to your phone"
 SIGN_IN_PROMPT = "Enter the one-time code sent to your email"
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
-# (Sonarr id, TVDB id, title, the service's page, the service's number for Sonarr's season 1): Harbor Lights is
-# managed, The Long Field is not, and the service numbers its first season 2 (the probe suggests a season map)
+# Harbour Lights scenario: managed vs unmanaged series, upgrade ladder, audio (#459), devices (#462), movies (#273).
 SERIES = [
     (1, 900001, "Harbor Lights", "https://tv.apple.com/show/harbor-lights", 1),
     (2, 900002, "The Long Field", "https://tv.apple.com/show/the-long-field", 2),
 ]
-AIRED_DAYS_AGO = [
-    40,
-    30,
-    20,
-    3,
-    -7,
-]  # E01 to E05; E03 and E04 aired but missing, E05 not out yet
-# a file's picture as Sonarr reads it: 720p H.264, below the 1080p ladder's first step, which the service has (Upgrades)
+AIRED_DAYS_AGO = [40, 30, 20, 3, -7]
 FILE_MEDIA = {
     "resolution": "1280x720",
     "videoCodec": "x264",
     "videoDynamicRangeType": "",
 }
 SERVICE_VIDEO = [{"codec": "AVC", "range": "SDR", "width": 1920, "height": 1080}]
-# Audio (#459): the languages a file must have one of and the one preferred; the tracks of the episodes' files by
-# episode id (Sonarr 5's mediaInfo): E01 has none accepted, E02 lacks the preferred one, the others have both
 AUDIO = {"audio_accept": "en, fr", "audio_prefer": "fr"}
 TRACKS = {1001: (["jpn"], []), 1002: (["eng"], ["fre"])}
-# downstream.yaml with serve.dashboard.key: what the Downloader screen's log and the drain before a restart need
 DASHBOARD_KEY = "dashboard-key-for-the-beta-tests"
 DOWNLOADER_YAML = f"serve:\n  api_secret: x\n  dashboard:\n    key: {DASHBOARD_KEY}\n"
-LOG_LINE = "downloader.serve: GET /api/download/jobs 200"  # the fake log's one record, as the server words it
-FREED = 340_000_000  # what the fake serve's maintenance frees
-# the offsite target: a WebDAV folder, its user and password
+LOG_LINE = "downloader.serve: GET /api/download/jobs 200"
+FREED = 340_000_000
 DAV_URL, DAV_USER, DAV_PASSWORD = (
     "https://dav.example.com/backups",
     "beta",
     "dav-secret",
 )
-# Decryption devices (#462): a Widevine file and a PlayReady one in downloader/WVDs and downloader/PRDs, the Widevine one
-# the default; serve describes both, and tests a device by its name: REVOKED fails as revoked, any other passes with KEYS
 WIDEVINE, PLAYREADY, REVOKED, KEYS = "beta_l3", "beta_sl2000", "beta_revoked_l3", 4
 DEVICES_YAML = f"serve:\n  api_secret: x\ncdm:\n  default: {WIDEVINE}\n"
 SERVICES = [

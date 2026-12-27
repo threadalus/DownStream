@@ -198,8 +198,6 @@ function computeQualityEdits(
   return { units, duplicateSeasonTvdb };
 }
 
-/* ---------- Legacy Ladder Editor ---------- */
-
 interface LadderEditorProps {
   config: ConfigSnapshot;
   index: number;
@@ -699,8 +697,6 @@ function LadderEditor({
   );
 }
 
-/* ---------- Main View (shared by QualityScreen & ProfilesScreen) ---------- */
-
 interface QualityAndProfilesViewProps {
   ladder?: string | undefined;
   profiles: boolean;
@@ -767,7 +763,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const groups = groupsQuery.data ?? EMPTY_GROUPS;
   const templates = templatesData ?? null;
 
-  // Shared save handler for LadderEditor and ProfileEditor
   const handleSaveEditorUnits = useCallback(
     async (units: Record<string, unknown>, extra: ConfigSaveExtra, nextPath: string, announcement: string) => {
       if (!config) return;
@@ -781,7 +776,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
 
   const ladders = config?.quality_ladders ?? [];
 
-  // Determine editor mode when ladder or preset is present
   const editorIndex = preset || ladder === 'new' ? -1 : ladder !== undefined ? Number(ladder) : null;
   const existingLadder =
     config && editorIndex !== null && editorIndex >= 0
@@ -805,7 +799,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
     (needsGroups && (groupsQuery.isPending || (groupsQuery.isError && groupsQuery.isFetching))) ||
     (needsTemplates && templates === null && templatesError === null);
 
-  // Redirect if invalid ladder/preset
   const shouldRedirect =
     !loading &&
     config !== null &&
@@ -888,7 +881,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
     );
   }
 
-  // Editor view (ladder or preset route)
   if (editorIndex !== null) {
     const showProfileEditor =
       Boolean(existingLadder?.profile) || Boolean(chosenPreset) || convertedPreset.active;
@@ -928,7 +920,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
     );
   }
 
-  // Download Profiles List (`/settings/profiles`)
   if (profiles) {
     const savedProfileRows = ladders
       .map((l, idx) => ({ ladder: l, idx }))
@@ -993,7 +984,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
     );
   }
 
-  // Quality Overview Screen (`/settings/quality`)
   const form = activeForm ?? initQualityForm(config, servicesList, managedSeries);
   const setQForm = (updater: (prev: QualityFormState | null) => QualityFormState) => {
     clearSaveError();

@@ -1,9 +1,4 @@
-"""Dolby Vision tracks must be labelled DV, not SDR.
-
-Netflix returns the DV ladder as hevc-dv5-main10-*. The track builder used to hardcode
-Video.Range.SDR, which meant a DV download was filed as SDR and every downstream
-range-aware choice (hybrid building, range filtering, naming) treated it as plain SDR.
-"""
+"""hevc-dv5-main10-* streams map to ``Video.Range.DV``, not SDR."""
 
 from __future__ import annotations
 

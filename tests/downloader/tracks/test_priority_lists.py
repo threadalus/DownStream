@@ -61,9 +61,6 @@ def sorted_ids(tracks: list[Audio], **priorities: Any) -> list[str]:
     return [t.id for t in holder.audio]
 
 
-# parsing
-
-
 def test_range_priority_takes_both_spellings_and_returns_the_canonical_one() -> None:
     assert parse_range_priority("dv+hdr10p, DV+HDR10,dv,HDR10P,hdr10,HDR Vivid,hlg,SDR") == [
         "DV+HDR10+",
@@ -134,7 +131,6 @@ def test_repeats_keep_the_first_position() -> None:
     assert parse_range_priority(["HDR10", "SDR", "hdr10"]) == ["HDR10", "SDR"]
 
 
-# what a track ranks as, and what a service is asked for
 
 
 @pytest.mark.parametrize(
@@ -165,7 +161,6 @@ def test_requested_ranges_ask_for_every_range_a_listed_entry_can_come_from() -> 
     ]
 
 
-# video AUTO picks
 
 
 def test_range_priority_picks_the_best_listed_range_at_each_resolution() -> None:
@@ -265,7 +260,6 @@ def test_no_lists_change_nothing() -> None:
     assert prefer_videos(pool, [], []) == pool
 
 
-# audio AUTO picks
 
 
 def test_atmos_ranks_where_the_list_puts_it() -> None:

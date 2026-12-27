@@ -74,7 +74,6 @@ def run(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, servi
     return harness.run(monkeypatch, caplog, {1: {}}, service=service, **flags)
 
 
-# dl selection
 
 
 def test_auto_range_takes_one_track_of_the_best_listed_range(
@@ -181,7 +180,6 @@ def test_auto_audio_follows_the_format_then_the_channel_priority(
     assert run(monkeypatch, caplog, service, **sdr, acodec_priority=["AAC", "ATMOS"])["audio"] == ["aac-20"]
 
 
-# config, flags and the AUTO range request
 
 
 @pytest.fixture
@@ -279,7 +277,6 @@ def test_the_cli_flags_parse_and_reject() -> None:
         options["range_priority"].type_cast_value(ctx, "HDR11")
 
 
-# the service fetch helper and the remote session
 
 
 def test_the_fetch_helper_skips_a_listed_range_the_title_lacks() -> None:
@@ -565,7 +562,6 @@ def test_a_null_range_leaves_the_job_range_auto(tmp_path: Any, monkeypatch: pyte
     assert range_source({"range": ["SDR"]}) == ParameterSource.COMMANDLINE
 
 
-# /api/download
 
 
 def test_the_api_takes_each_list_by_its_api_name() -> None:

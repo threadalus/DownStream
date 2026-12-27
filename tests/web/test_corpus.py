@@ -1,9 +1,4 @@
-"""Real series, as a real Sonarr and their services had them on 2026-10-13 (the Australian ones on 2026-11-19, 10's on
-2026-12-06): the service's listing, Sonarr's episodes and the titles TMDB and TheTVDB (SkyHook) gave, with how each
-Sonarr episode is found on the service. Every title-matching rule meets them all: a new rule that breaks one of them
-fails here first. US series mostly, Koh-Lanta and a French one, and one series each on 9Now, 7plus, 10, ABC iview, SBS On Demand, Stan
-and Binge.
-To add one: capture its inputs the same way (tools/corpus-capture.py, inside a running DownStream) and check the result by hand."""
+"""Title-matching regression cases from frozen Sonarr/TMDB/TVDB captures under ``corpus/``. Add cases via ``tools/corpus-capture.py``."""
 
 import json
 from pathlib import Path
