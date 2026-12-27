@@ -113,9 +113,19 @@ def test_review_detects_replacement_before_submission():
 
     listed = ListedService(part(ENGLISH)).listed
     stamp = profiles.select(ladder_for(), "NF", [listed], REQUEST).public("show")["stamp"]
+    request = dict(REQUEST)
+    sync.apply_ladder_tracks({"service": "NF", "_profile_stamp": stamp}, request, ladder_for(), [listed])
+    assert "reviewed_tracks" not in request
     listed["audio"][0]["id"] = "replacement"
     with pytest.raises(ValueError, match="Selected tracks changed"):
         sync.apply_ladder_tracks({"service": "NF", "_profile_stamp": stamp}, dict(REQUEST), ladder_for(), [listed])
+
+
+def test_enriched_profile_keeps_its_filters_without_a_worker_preview(monkeypatch, caplog):
+    listed = ListedService(part(ENGLISH)).listed
+    request = reviewed([listed], enrich=True, anilist_id="21")
+    assert request["enrich"] and "reviewed_tracks" not in request
+    assert worker(monkeypatch, caplog, request, listed) == {"video": ["v0"], "audio": ["a0"], "subs": ["s0"]}
 
 
 def test_reviewed_parts_cannot_be_swapped_or_omitted(monkeypatch, caplog):
@@ -374,6 +384,24 @@ def reviewed_episode(tmp_path, monkeypatch, mode, listed):
     assert len(starts) == 1, sync.list_run_cards()
     starts[0].pop("output_dir")
     return starts[0]
+
+
+@pytest.mark.parametrize("mode", ["profile", "ladder", "off"])
+def test_review_on_a_worker_that_only_previews_video(tmp_path, monkeypatch, mode):
+    from tests.web import test_off_range_selection as off
+
+    preview = off.preview_part
+
+    def video_only(*args):
+        part = preview(*args)
+        part.pop("download_tracks", None)
+        return part
+
+    monkeypatch.setattr(off, "preview_part", video_only)
+    request = reviewed_episode(tmp_path, monkeypatch, mode, ListedService(part(ENGLISH)).listed)
+    assert "reviewed_tracks" not in request
+    if mode == "off":
+        assert request["reviewed_video_ids"] == {"0": ["v0"]}
 
 
 @pytest.mark.parametrize("mode", ["profile", "ladder", "off"])
