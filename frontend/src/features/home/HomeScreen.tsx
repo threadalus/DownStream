@@ -173,13 +173,12 @@ export function HomeScreen() {
     staleTime: 30_000,
     retry: false,
     refetchInterval: ({ state: query }) => {
-      const missing = queryClient.getQueryData<MissingPayload>([
-        'home',
-        'missing',
-        catalogueMissingCount,
-      ]);
+      const missingEntry = queryClient
+        .getQueriesData<MissingPayload>({ queryKey: ['home', 'missing'] })
+        .at(-1)?.[1];
+      const catalogueLoading = missingEntry === undefined || missingEntry.incomplete === true;
       const empty = !query.data || query.data.length === 0;
-      if (!missing?.incomplete || !empty) {
+      if (!catalogueLoading || !empty) {
         return false;
       }
       return query.dataUpdateCount === 1 ? 1_000 : 30_000;

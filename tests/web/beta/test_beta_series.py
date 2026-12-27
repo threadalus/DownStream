@@ -1563,13 +1563,6 @@ def test_episode_page_keeps_a_delayed_release_when_the_tv_catalogue_is_busy(down
     expect(page.locator('[data-episode-row="1003"]')).to_contain_text("21:00")
 
 
-def _hold_episode_cache_refresh(server) -> None:
-    cache = server.web.app.get(server.web.episode_cache.CACHE)
-    ready = getattr(cache, "ready", None)
-    if ready is not None and hasattr(ready, "hold"):
-        ready.hold = True
-
-
 def _release_episode_cache_refresh(server) -> None:
     cache = server.web.app.get(server.web.episode_cache.CACHE)
     ready = getattr(cache, "ready", None)
@@ -1611,14 +1604,79 @@ def test_home_upcoming_fills_in_after_episode_cache_warms_on_cold_start(downstre
     config["series"][900001]["release_time"] = "20:00"
     server = downstream(config)
     _evict_cached_episodes(server, 1)
-    held_calendar: list[Route] = []
-    page.route(re.compile(r"/api/calendar\?"), lambda route: held_calendar.append(route))
+    warm_episodes = {"ready": False}
+    local_calendar_calls: list[int] = []
+    web = server.web
+    cache = web.app.get(web.episode_cache.CACHE)
+    read_saved = cache.cached_with_saved
+    local_calendar = web._local_calendar_items
+
+    def cached_with_saved_cold(target, revisions):
+        if not warm_episodes["ready"]:
+            return {}
+        return read_saved(target, revisions)
+
+    def local_calendar_cold(snapshot, episode_cache, target, config, start, end, now, runs, coord):
+        local_calendar_calls.append(1)
+        if not warm_episodes["ready"]:
+            missing = {
+                str(series["id"])
+                for series in snapshot.get("series", [])
+                if series.get("id") is not None
+            }
+            return [], missing
+        return local_calendar(snapshot, episode_cache, target, config, start, end, now, runs, coord)
+
+    cache.cached_with_saved = cached_with_saved_cold
+    monkeypatch.setattr(server.web, "_local_calendar_items", local_calendar_cold)
+
+    async def _tv_snapshot_ready() -> bool:
+        shelf = web.app[web.catalogue.SHELVES]["tv"]
+        snapshot = await shelf.read(cached_only=True)
+        return bool(snapshot and snapshot.get("versions"))
+
+    def snapshot_ready() -> bool:
+        return asyncio.run_coroutine_threadsafe(_tv_snapshot_ready(), server.loop).result(2)
+
+    wait_until(snapshot_ready, 15)
+
+    calendar_payloads: list = []
+    calendar_requests: list[str] = []
+    home_calendar = re.compile(r"/api/calendar\?.*\bdays=20\b")
+
+    def record_calendar(response) -> None:
+        if home_calendar.search(response.url) and response.ok:
+            calendar_payloads.append(response.json())
+
+    page.on("response", record_calendar)
+    page.on(
+        "request",
+        lambda req: calendar_requests.append(req.url) if home_calendar.search(req.url) else None,
+    )
+
     server.log_in(page)
-    page.clock.set_fixed_time(before - timedelta(hours=2))
+    page.clock.install(time=before - timedelta(hours=2))
     page.goto(server.url)
     expect(page.locator("[data-home-hero]")).to_contain_text("Today 20:00")
-    wait_until(lambda: held_calendar)
-    expect(page.locator(".home-upcoming-empty")).to_contain_text("Checking upcoming releases")
+    wait_until(lambda: len(calendar_payloads) >= 1)
+    assert local_calendar_calls, "Home calendar should use the local catalogue path"
+    assert calendar_payloads[0] == []
+    assert page.request.get(f"{server.url}/api/missing").json().get("incomplete") is True
+    upcoming_empty = page.locator(".home-upcoming-empty")
+    expect(upcoming_empty).to_contain_text("Checking upcoming releases")
+    expect(upcoming_empty).not_to_contain_text("No upcoming releases in the next 3 days")
+
+    requests_before_poll = len(calendar_requests)
+
+    def home_calendar_response(response) -> bool:
+        return home_calendar.search(response.url) and response.ok
+
+    with page.expect_response(home_calendar_response) as polled:
+        page.clock.run_for(1_000)
+    polled_calendar = polled.value.json()
+    calendar_payloads.append(polled_calendar)
+    assert len(calendar_requests) > requests_before_poll
+    assert polled_calendar == []
 
     async def _warm_episodes() -> None:
         cache = server.web.app.get(server.web.episode_cache.CACHE)
@@ -1628,10 +1686,18 @@ def test_home_upcoming_fills_in_after_episode_cache_warms_on_cold_start(downstre
 
     _release_episode_cache_refresh(server)
     asyncio.run_coroutine_threadsafe(_warm_episodes(), server.loop).result(15)
-    while held_calendar:
-        held_calendar.pop().continue_()
+    warm_episodes["ready"] = True
+    assert page.request.get(f"{server.url}/api/missing").json().get("incomplete") is False
+
+    with page.expect_response(home_calendar_response, timeout=60_000) as warmed:
+        page.clock.run_for(30_000)
+    warmed_calendar = warmed.value.json()
+    calendar_payloads.append(warmed_calendar)
+    assert any(ep.get("sxxeyy") == "S01E04" for ep in warmed_calendar)
+
     tomorrow = page.locator(".home-upcoming-card").filter(has_text="S01E04")
-    expect(tomorrow).to_contain_text("20:00")
+    expect(tomorrow).to_contain_text("20:00", timeout=15_000)
+    assert len(calendar_requests) >= 3
 
 
 @MELBOURNE
