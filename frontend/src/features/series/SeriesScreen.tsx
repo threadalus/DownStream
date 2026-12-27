@@ -374,6 +374,15 @@ export function SeriesScreen() {
     }
   }, [hasSeries, visibleRecords.length, noneTitle]);
 
+  const missingIds = useCallback(async (series: SeriesItem, config?: SeriesConfigEntry) => {
+    const eps = await runtime.queryClient.query(seriesEpisodesQueryOptions(runtime.http, series, config));
+    if (!eps) throw new Error('DownStream is loading episodes. Try again in a moment.');
+    const active = new Set(cards.map((c) => c.episodeId));
+    return eps
+      .filter((ep) => ep.seasonNumber > 0 && ep.monitored && !ep.hasFile && due(ep) && !active.has(ep.id))
+      .map((ep) => ep.id);
+  }, [runtime, cards]);
+
   const handleDownloadSeriesMissing = useCallback(
     async (s: SeriesItem) => {
       if (!state || dlBusyTvdb !== null) {
@@ -381,20 +390,7 @@ export function SeriesScreen() {
       }
       setDlBusyTvdb(s.tvdbId);
       try {
-        const eps = await runtime.queryClient.query(
-          seriesEpisodesQueryOptions(runtime.http, s, state.config.series?.[String(s.tvdbId)]),
-        );
-        const active = new Set(cards.map((c) => c.episodeId));
-        const ids = eps
-          .filter(
-            (x) =>
-              x.seasonNumber > 0 &&
-              x.monitored &&
-              !x.hasFile &&
-              due(x) &&
-              !active.has(x.id),
-          )
-          .map((x) => x.id);
+        const ids = await missingIds(s, state.config.series?.[String(s.tvdbId)]);
         if (!ids.length) {
           say('Nothing missing');
           return;
@@ -409,7 +405,7 @@ export function SeriesScreen() {
         setDlBusyTvdb(null);
       }
     },
-    [state, dlBusyTvdb, runtime, cards, ask],
+    [state, dlBusyTvdb, missingIds, ask],
   );
 
   const batchItems = useMemo<BatchReviewItem[]>(() => {
@@ -448,18 +444,7 @@ export function SeriesScreen() {
         if (!rec || !rec.config) {
           continue;
         }
-        const eps = await runtime.queryClient.query(seriesEpisodesQueryOptions(runtime.http, rec.series, rec.config));
-        const active = new Set(cards.map((c) => c.episodeId));
-        const ids = eps
-          .filter(
-            (x) =>
-              x.seasonNumber > 0 &&
-              x.monitored &&
-              !x.hasFile &&
-              due(x) &&
-              !active.has(x.id),
-          )
-          .map((x) => x.id);
+        const ids = await missingIds(rec.series, rec.config);
         if (ids.length > 0) {
           const res = await ask(ids);
           if (res.refusal) {
@@ -475,7 +460,7 @@ export function SeriesScreen() {
           : 'No missing episodes queued',
       );
     },
-    [state, recordByKey, runtime, cards, ask, controller],
+    [state, recordByKey, missingIds, ask, controller],
   );
 
   const pickerTarget = useMemo<QuickPickerTarget | null>(() => {

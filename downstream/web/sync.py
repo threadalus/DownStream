@@ -5211,9 +5211,10 @@ def release_zone(show: dict) -> ZoneInfo:
 
 class ReleasePlan:
     def __init__(self, show: dict, episodes: list[dict], *, coordinator: JobCoordinator | None = None):
-        self.local = current_coordinator(coordinator).local_timezone()
-        self.zone = release_zone(show) if show.get("release_time") else self.local
-        self.slots = broadcast_slots(show, episodes) if episodes else {}
+        with on_coordinator(coordinator) as coord:
+            self.local = coord.local_timezone()
+            self.zone = release_zone(show) if show.get("release_time") else self.local
+            self.slots = broadcast_slots(show, episodes) if episodes else {}
         self.episodes = episodes
         self.by_evening: dict[date, list[tuple[int, int]]] = {}
 
