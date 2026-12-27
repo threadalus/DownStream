@@ -34,6 +34,17 @@ def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 # ---- ConfigStore tests (Audit Must-fix #7) ----
 
 
+def test_config_store_revision_tokens_are_unique_per_instance(tmp_path: Path):
+    cfg_path = tmp_path / "config.yaml"
+    first = ConfigStore(cfg_path)
+    second = ConfigStore(cfg_path)
+
+    first_revision = first.unit_revisions({"settings": {"country": "AU"}})["settings"]
+    second_revision = second.unit_revisions({"settings": {"country": "AU"}})["settings"]
+
+    assert first_revision != second_revision
+
+
 def test_config_store_immutable_snapshots_never_tear_under_concurrent_writes(tmp_path: Path):
     cfg_path = tmp_path / "config.yaml"
     store = ConfigStore(cfg_path, data_dir=tmp_path)

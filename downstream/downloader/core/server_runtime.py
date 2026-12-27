@@ -1010,9 +1010,7 @@ class ServerRuntime:
         self._playready_config: dict[str, Any] = prepared.playready_config
         self._remote_only: bool = prepared.remote_only
         self._startup_refresh_interval: int = prepared.refresh_interval
-        self._startup_max_concurrent_downloads: int = configured_max_concurrent_downloads(
-            self._raw_serve, core_config_module.config
-        )
+        self._startup_max_concurrent_downloads: int = configured_max_concurrent_downloads(self._raw_serve)
         self._widevine_enabled: bool = (
             False
             if self._remote_only
@@ -1249,7 +1247,7 @@ class ServerRuntime:
         if (
             not self._options.cdm_only
             and not self._remote_only
-            and configured_max_concurrent_downloads(fresh_raw, cfg_obj) != self._startup_max_concurrent_downloads
+            and configured_max_concurrent_downloads(fresh_raw) != self._startup_max_concurrent_downloads
         ):
             blocking.append("serve.max_concurrent_downloads")
         if (
@@ -1487,7 +1485,7 @@ class ServerRuntime:
                     writes for key in old_users - new_users if (writes := IdentityCacheWrites.revoke(key)) is not None
                 ]
 
-            sync_download_manager_retention(prepared.serve, core_config_module.config)
+            sync_download_manager_retention(prepared.serve)
             if self._options.headless:
 
                 def _is_revoked(key: str) -> bool:

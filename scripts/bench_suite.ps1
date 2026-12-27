@@ -71,7 +71,6 @@ function Run($a) {
     # 1. Synthetic downloader benchmark (offline, deterministic)
     Run @("scripts/bench_downloader.py", "--segments", "64", "--workers", "1,2,4,8,16", "--runs", "3")
     Run @("scripts/bench_downloader.py", "--segments", "64", "--workers", "1,2,4,8,16", "--adaptive")
-    Run @("scripts/bench_downloader.py", "--workers", "4,8,16", "--no-read1")
 
     # 2. Fault paths (--fault-stall is EXPECTED to fail + exit non-zero)
     Run @("scripts/bench_downloader.py", "--fault-503", "2", "--fast-timeouts", "--segments", "8")

@@ -307,7 +307,7 @@ class TEN(Service):
 
         episode_video_id = match.group("id") or match.group("show_video_id") or v3_video_id
         if episode_video_id:
-            return Series([self._episode(episode_video_id)])
+            return Series([self._episode_from_data(self._video(episode_video_id))])
 
         show_code = match.group("show_code")
         if show_code:
@@ -919,16 +919,6 @@ class TEN(Service):
         if not isinstance(response, dict):
             raise ValueError("TEN video response was not an object")
         return response
-
-    def _episode(self, video_id: str) -> Episode:
-        response = self._request(
-            "GET",
-            f"{self.config['endpoints']['videos']}/{video_id}",
-            timeout=REQUEST_TIMEOUT,
-        )
-        if not isinstance(response, dict):
-            raise ValueError("TEN episode response was not an object")
-        return self._episode_from_data(response)
 
     def _episode_from_data(self, episode: dict[str, Any], *, fallback_series_cover_url: str | None = None) -> Episode:
         vod_title = episode.get("vodTitle")

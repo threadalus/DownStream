@@ -35,7 +35,6 @@ from downstream.services._common.payloads import (
     JsonObject,
     PayloadValidator,
     optional_https_url,
-    service_default,
     optional_int,
     parse_secure_url,
     make_search_result,
@@ -155,10 +154,6 @@ class ATVP(Service):
             raise ValueError("Expected an Apple TV+ show, movie, or episode ID or URL")
         return match.group(0)
 
-    @staticmethod
-    def https_url(value: object, name: str) -> str:
-        return _PAYLOAD.https_url(value, name)
-
     def _credentials(self, url: str) -> dict[str, str]:
         if parse_secure_url(url, domains=("apple.com",)) is None:
             raise ValueError("Apple TV+ credentials are only sent over HTTPS to apple.com hosts")
@@ -167,7 +162,7 @@ class ATVP(Service):
     def _endpoint(self, name: str, **values: str) -> str:
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
         template = require_string(endpoints.get(name), f"{name} endpoint")
-        return self.https_url(template.format(**values), name)
+        return _PAYLOAD.https_url(template.format(**values), name)
 
     def _cookie(self, name: str) -> str:
         values = [
@@ -258,7 +253,7 @@ class ATVP(Service):
         self.observe_authentication(
             AuthenticationObservation(AuthenticationState.READY, available_methods=self.AUTH_METHODS)
         )
-        country = (service_default(self, "default_country") or self._cookie("itua")).lower()
+        country = (self.default_country or self._cookie("itua")).lower()
         self._user_token = self._cookie("media-user-token")
         self.observe_authentication(AuthenticationObservation(AuthenticationState.SESSION_PRESENT, method="cookies"))
         self._guard_account_token()
@@ -293,9 +288,9 @@ class ATVP(Service):
         if not all(isinstance(key, str) and isinstance(value, str) for key, value in default_parameters.items()):
             raise ValueError("Apple TV+ returned invalid default parameters")
 
-        self.api_base = self.https_url(configure.get("baseUrl"), "API base")
+        self.api_base = _PAYLOAD.https_url(configure.get("baseUrl"), "API base")
         self.api_params = cast(dict[str, str], default_parameters)
-        language = service_default(self, "default_language")
+        language = self.default_language
         if language:
             self.api_params["locale"] = language
         self._developer_token = require_string(configure.get("developerToken"), "developer token")
@@ -844,9 +839,9 @@ class ATVP(Service):
             manifest_url, self._playback[title_id] = self._itunes_playback(playable)
         else:
             assets = require_object(playable.get("assets"), "playable assets")
-            manifest_url = self.https_url(assets.get("hlsUrl"), "HLS manifest")
+            manifest_url = _PAYLOAD.https_url(assets.get("hlsUrl"), "HLS manifest")
             self._playback[title_id] = {
-                "licence_url": self.https_url(assets.get("fpsKeyServerUrl"), "PlayReady licence"),
+                "licence_url": _PAYLOAD.https_url(assets.get("fpsKeyServerUrl"), "PlayReady licence"),
                 "key_parameters": require_object(assets.get("fpsKeyServerQueryParameters"), "licence parameters"),
                 "is_external": True,
             }
@@ -901,12 +896,12 @@ class ATVP(Service):
                 APIErrorCode.NOT_ENTITLED,
             )
         offer = next((o for o in offers if o.get("variant") == "HD"), offers[0])
-        manifest_url = self.https_url(offer.get("hlsUrl"), "HLS manifest")
+        manifest_url = _PAYLOAD.https_url(offer.get("hlsUrl"), "HLS manifest")
         adam_id = media.get("id") or playable.get("externalId")
         if isinstance(adam_id, bool) or not isinstance(adam_id, (str, int)):
             raise ValueError("Apple TV+ returned no iTunes adam id")
         return manifest_url, {
-            "licence_url": self.https_url(
+            "licence_url": _PAYLOAD.https_url(
                 f"https://{urlsplit(manifest_url).hostname}/WebObjects/MZPlayLocal.woa/wa/fpsRequest",
                 "PlayReady licence",
             ),
