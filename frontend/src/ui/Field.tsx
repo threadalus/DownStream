@@ -136,7 +136,7 @@ export function Field({
         control
       )}
       {error ? (
-        <p className="fnote bad" id={noteId}>
+        <p className="fnote bad" id={noteId} role="alert">
           <Icon name="alert" />
           {error}
         </p>

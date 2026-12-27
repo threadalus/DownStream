@@ -7,6 +7,7 @@ import {
   ServiceLogo,
   ServiceLogos,
   displayServiceName,
+  displayServiceTag,
   fullFile,
   plural,
   qualityName,
@@ -15,7 +16,6 @@ import {
 } from '../../ui/index';
 import {
   UNSEARCHED_FILE,
-  displayTag,
   isUpgradeHit,
   searchCoversFile,
   searchedAnotherFile,
@@ -228,7 +228,7 @@ export function QuickPickerDialog({
         <div className="lib-picker-body">
           {matches.length > 0 ? (
             matches.map((hit, idx) => {
-              const tag = displayTag(hit);
+              const tag = displayServiceTag(hit);
               const qText = qualityName(hit.quality) || (hit.height ? `${String(hit.height)}p` : 'Available');
               const tracks = [
                 spokenLine('Audio', hit.audio),

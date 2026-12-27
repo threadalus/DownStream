@@ -223,12 +223,6 @@ export class SettingsStore {
     return this.draft;
   }
 
-  consumeDraft(): SettingsDraft | null {
-    this.flushReader();
-    const current = this.draft;
-    this.draft = null;
-    return current;
-  }
 
   setReader(reader: ActiveDraftReader | null): void {
     this.reader = reader;

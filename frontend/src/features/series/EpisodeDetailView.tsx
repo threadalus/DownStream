@@ -51,6 +51,7 @@ import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
+import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 
 export interface EpisodeDetailViewProps {
   tvdb: string;
@@ -59,27 +60,6 @@ export interface EpisodeDetailViewProps {
 
 const EMPTY_CONFIG: SeriesConfigEntry = {};
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 interface EpisodeDetailLoadedProps {
   readonly tvdb: string;
@@ -167,13 +147,13 @@ function EpisodeDetailLoaded({
     }
     if (!pendingOffer) {
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       return undefined;
     }
     const returnFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openDialog(dialog);
+    openNativeDialog(dialog);
     seat();
     const onCancel = (event: Event) => {
       event.preventDefault();
@@ -183,7 +163,7 @@ function EpisodeDetailLoaded({
     return () => {
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       if (returnFocus?.isConnected) {
         queueMicrotask(() => {

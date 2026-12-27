@@ -76,7 +76,7 @@ function defaultCreateEventSource(url: string): EventSourceLike {
   return new EventSource(url) as unknown as EventSourceLike;
 }
 
-function defaultGetDocument(): DocumentVisibilityLike | null {
+export function defaultGetDocument(): DocumentVisibilityLike | null {
   return typeof document === 'undefined' ? null : document;
 }
 

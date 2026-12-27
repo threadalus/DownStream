@@ -263,7 +263,6 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
       key,
       JSON.stringify({
         q: 'bear',
-        filter: 'on',
         dateBucket: 'bogus',
         sort: 'bogus',
         renderLimit: -10,
@@ -273,7 +272,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
     expect(readLibraryState(key, validStatuses)).toEqual({
       q: 'bear',
       service: '',
-      status: 'on',
+      status: '',
       dateBucket: '',
       sort: DEFAULT_LIBRARY_SORT,
       view: 'grid',

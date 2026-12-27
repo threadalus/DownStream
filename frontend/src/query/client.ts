@@ -2,7 +2,6 @@ import {
   QueryClient,
   type InvalidateOptions,
   type InvalidateQueryFilters,
-  type QueryExecuteOptions,
   type QueryKey,
 } from '@tanstack/react-query';
 
@@ -22,7 +21,6 @@ export function createAppQueryClient(): QueryClient {
     },
   });
 }
-
 /**
  * Endpoints whose backend handlers call authentication_setups() and can consume a
  * one-shot terminal service sign-in result (sync.py / web.py). Speculative reads
@@ -150,24 +148,4 @@ export function invalidateQueriesSafely<TQueryKey extends QueryKey = QueryKey>(
     ...filters,
     predicate: (q) => (!lock.isActive() || !isSignInExclusiveQueryKey(q.queryKey)) && (callerPredicate ? callerPredicate(q) : true),
   }, options);
-}
-
-export function speculativePrefetch<
-  TQueryFnData,
-  TError = Error,
-  TData = TQueryFnData,
-  TQueryKey extends QueryKey = QueryKey,
->(
-  queryClient: QueryClient,
-  lock: SignInLock,
-  path: string,
-  options: QueryExecuteOptions<TQueryFnData, TError, TData, TQueryFnData, TQueryKey>,
-): Promise<void> {
-  if (!lock.canSpeculativelyRead(path)) {
-    return Promise.resolve();
-  }
-  return queryClient.query(options).then(
-    () => undefined,
-    () => undefined,
-  );
 }

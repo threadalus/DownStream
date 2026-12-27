@@ -1,3 +1,4 @@
+import { closeNativeDialog, openNativeDialog } from '../features/library/libraryState';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter, useRouterState } from '@tanstack/react-router';
 import {
@@ -111,27 +112,6 @@ function rankSearchItems(
     .filter((item, index) => index < 24 || itemSelector(item) === returnedTo);
 }
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 function collectSeriesServices(
   tvdbId: string,
@@ -259,7 +239,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     if (!dialog) {
       return;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     if (bodyRef.current) {
       bodyRef.current.scrollTop = restored.scrollTop;
     }
@@ -294,7 +274,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       dialog.removeEventListener('cancel', onCancel);
       window.removeEventListener('mousedown', ignoreSecondPress, true);
       window.removeEventListener('click', ignoreSecondPress, true);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
     };
   }, [restored, movedOnRef, clearPendingSearchItemSelector, closeGlobalSearch]);
 
