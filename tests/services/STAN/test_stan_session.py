@@ -1394,7 +1394,7 @@ def test_stream_lease_stops_promptly_on_session_denied_during_normal_beat() -> N
 def test_stream_lease_timed_out_close_unregisters_from_atexit_and_exit_shares_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from downstream.services.STAN import session as stan_session
+    from downstream.services._common import concurrency_lease
 
     release = threading.Event()
     entered = threading.Event()
@@ -1415,10 +1415,10 @@ def test_stream_lease_timed_out_close_unregisters_from_atexit_and_exit_shares_de
         autostart=True,
     )
     try:
-        assert lease in stan_session._ATEXIT_LEASES
+        assert lease in concurrency_lease._ATEXIT_LEASES
         with pytest.raises(ValueError, match="still running"):
             lease.close(timeout=0.01)
-        assert lease not in stan_session._ATEXIT_LEASES
+        assert lease not in concurrency_lease._ATEXIT_LEASES
     finally:
         release.set()
         if lease._thread is not None:
@@ -1439,18 +1439,18 @@ def test_stream_lease_timed_out_close_unregisters_from_atexit_and_exit_shares_de
             timeouts.append(timeout)
 
     fake_a, fake_b = FakeExitLease("a"), FakeExitLease("b")
-    with stan_session._ATEXIT_LOCK:
-        saved = set(stan_session._ATEXIT_LEASES)
-        stan_session._ATEXIT_LEASES.clear()
-        stan_session._ATEXIT_LEASES.update({fake_a, fake_b})  # type: ignore[arg-type]
+    with concurrency_lease._ATEXIT_LOCK:
+        saved = set(concurrency_lease._ATEXIT_LEASES)
+        concurrency_lease._ATEXIT_LEASES.clear()
+        concurrency_lease._ATEXIT_LEASES.update({fake_a, fake_b})  # type: ignore[arg-type]
     clock = iter([10.0, 10.0, 35.0])
     try:
-        monkeypatch.setattr(stan_session.time, "monotonic", lambda: next(clock))
-        stan_session._close_leases_at_exit()
+        monkeypatch.setattr(concurrency_lease.time, "monotonic", lambda: next(clock))
+        concurrency_lease._close_leases_at_exit()
     finally:
-        with stan_session._ATEXIT_LOCK:
-            stan_session._ATEXIT_LEASES.clear()
-            stan_session._ATEXIT_LEASES.update(saved)
+        with concurrency_lease._ATEXIT_LOCK:
+            concurrency_lease._ATEXIT_LEASES.clear()
+            concurrency_lease._ATEXIT_LEASES.update(saved)
 
     assert len([e for e in events[:2] if e.startswith("signal:")]) == 2
     assert len([e for e in events[2:] if e.startswith("join:")]) == 2

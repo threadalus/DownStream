@@ -46,6 +46,14 @@ REPO_DOCS = (
     REPO_ROOT / "docs/reference/stan-androidtv-contract.md",
 )
 RUNTIME_FILENAMES = frozenset({"downstream.yaml"})
+# Living docs must name the current GitHub owner, not the pre-rename account.
+FORBIDDEN_REPO_OWNERS = ("Artic0din/DownStream",)
+AGENTS_DIR = REPO_ROOT / ".agents"
+assert AGENTS_DIR.is_dir(), f"missing agent docs directory: {AGENTS_DIR}"
+OWNER_DOCS = REPO_DOCS + (
+    REPO_ROOT / "eval/inventory.md",
+    *sorted(AGENTS_DIR.rglob("*.md")),
+)
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 # Nested paths under known roots, plus bare root filenames with a repo-file extension.
 BACKTICK_PATH_RE = re.compile(
@@ -274,6 +282,15 @@ def test_repo_docs_reference_existing_paths(doc: Path) -> None:
         if not (REPO_ROOT / rel.rstrip("/")).exists():
             missing.append(rel)
     assert missing == [], f"{doc.relative_to(REPO_ROOT)} references missing repository paths: {missing}"
+
+
+@pytest.mark.parametrize("doc", OWNER_DOCS, ids=lambda path: str(path.relative_to(REPO_ROOT)))
+def test_living_docs_use_current_github_owner(doc: Path) -> None:
+    text = doc.read_text(encoding="utf-8")
+    hits = [owner for owner in FORBIDDEN_REPO_OWNERS if owner in text]
+    assert hits == [], (
+        f"{doc.relative_to(REPO_ROOT)} still names the pre-rename owner {hits}; use threadalus/DownStream"
+    )
 
 
 @pytest.mark.parametrize("tag", TAGS)

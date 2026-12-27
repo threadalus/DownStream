@@ -855,33 +855,29 @@ def test_settings_dialog_detects_a_save_whose_response_includes_another_write(
     sent = edit_again_while_saving(page, label, first, second)
     open_settings_link(page, "Display")
     written, resume = threading.Event(), threading.Event()
-    write, read = server.web.write_config, server.web.read_config
-    writer = None
+    json_response = server.web.web.json_response
+    paused = False
 
-    def mark_writer(*args, **kwargs):
-        nonlocal writer
-        write(*args, **kwargs)
-        if writer is None:
-            writer = threading.current_thread()
-
-    def pause_before_reply(*args, **kwargs):
-        if threading.current_thread() is writer:
+    def pause_before_reply(payload, *args, **kwargs):
+        nonlocal paused
+        if not paused and str((payload.get("settings") or {}).get(key, "")) == first.rstrip("/"):
+            paused = True
             written.set()
             assert resume.wait(10)
-        return read(*args, **kwargs)
+        return json_response(payload, *args, **kwargs)
 
-    monkeypatch.setattr(server.web, "write_config", mark_writer)
-    monkeypatch.setattr(server.web, "read_config", pause_before_reply)
+    monkeypatch.setattr(server.web.web, "json_response", pause_before_reply)
     with page.expect_request_finished(lambda request: request == sent.request):
         sent.continue_()
         try:
             assert written.wait(5)
             assert str(server.config()["settings"][key]) == first.rstrip("/")
-            change_settings_elsewhere(page, server, **{key: other})
+            current = server.web.read_config()
+            server.web.write_config({**current, "settings": {**current["settings"], key: other}})
         finally:
             resume.set()
     response = sent.request.response()
-    assert response.ok and response.json()["settings"][key] == other
+    assert response.ok and str(response.json()["settings"][key]) == first.rstrip("/")
     if reopen:
         open_settings_link(page, section.title())
         expect(page.get_by_label(label)).to_have_value(second)
@@ -892,37 +888,141 @@ def test_settings_dialog_detects_a_save_whose_response_includes_another_write(
     assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
 
 
-@pytest.mark.parametrize(
-    "section, label, key, first, stored, second",
-    [
-        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "/srv/cache-2"),
-        ("downloads", "Audio Languages", "movie_audio", "en,fr", "en, fr", "en, de"),
-    ],
-)
-def test_settings_dialog_refuses_a_followup_after_a_normalized_save(
-    downstream, tmp_path, page: Page, section, label, key, first, stored, second
-):
-    server = visit(downstream, tmp_path, page, f"settings/{section}")
-    sent = edit_again_while_saving(page, label, first, second)
-    saved = finish_save_on_display(page, sent)
-    assert saved["settings"][key] == stored
-    expect_leave_conflict(page, server, key, stored)
+def test_fresh_edit_after_a_separate_save_uses_the_value_just_shown(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"].update(history_days=30, late_warning_hours=24, sync_every_hours=4)
+    server = visit(downstream, tmp_path, page, "settings/maintenance", config)
+    page.get_by_label("History Days").fill("45")
+    open_settings_link(page, "Automation")
+    page.get_by_label("Sync Every (hours)").fill("7")
+    with page.expect_response(lambda r: r.request.method == "PUT") as first:
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert first.value.ok
+    open_settings_link(page, "Display")
+    change_settings_elsewhere(page, server, late_warning_hours=50)
+    open_settings_link(page, "Automation")
+    late = page.get_by_label("Late Warning (hours)")
+    expect(late).to_have_value("50")
+    late.fill("24")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.ok
+    saved = server.config()["settings"]
+    assert (saved["history_days"], saved["sync_every_hours"], saved["late_warning_hours"]) == (45, 7, 24)
 
 
-def test_settings_dialog_refuses_an_undo_after_a_normalized_save(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/connections")
-    sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", "")
+def test_settings_tab_survives_a_restart(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    page.get_by_label("Late Warning (hours)").fill("37")
+    server = downstream(replaces=server)
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert answer.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == 37
+
+
+@pytest.mark.parametrize("second, other", [(10, None), (20, None), (20, "different-key")])
+def test_key_typed_during_a_pending_disk_save(downstream, tmp_path, page: Page, second, other):
+    config = configured(tmp_path)
+    config["settings"]["tmdb_api_key"] = "first-key"
+    server = visit(downstream, tmp_path, page, "settings/downloads", config)
+    held = hold_saves(page)
+    disk = page.get_by_label("Minimum Free Disk (GB)")
+    disk.fill("10")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    page.get_by_label("TMDB API Key").fill("queued-key")
+    disk.fill(str(second))
+    if other:
+        change_settings_elsewhere(page, server, tmdb_api_key=other)
     finish_save_on_display(page, sent)
-    puts = []
-    page.on("request", lambda r: r.method == "PUT" and puts.append(r))
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == (409 if other else 200)
+    saved = server.config()["settings"]
+    assert (saved["tmdb_api_key"], saved["min_free_gb"]) == (other or "queued-key", 10 if other else second)
+
+
+@pytest.mark.parametrize("case", ["stay_during_save", "reopen_section"])
+def test_section_save_keeps_another_tabs_replaced_key(downstream, tmp_path, page: Page, case):
+    config = with_radarr(tmp_path)
+    config["settings"]["tmdb_api_key"] = "first-key"
+    save = page.get_by_role("button", name="Save", exact=True)
+    if case == "stay_during_save":
+        key = "tmdb_api_key"
+        server = visit(downstream, tmp_path, page, "settings/downloads", config)
+        held = hold_saves(page)
+        page.get_by_label("Minimum Free Disk (GB)").fill("10")
+        save.click()
+        sent = held_one(page, held)
+        page.get_by_label("TMDB API Key").fill("queued-key")
+        change_settings_elsewhere(page, server, tmdb_api_key="other-key")
+        with page.expect_response(lambda r: r.request == sent.request) as first:
+            sent.continue_()
+        assert first.value.ok and server.config()["settings"]["min_free_gb"] == 10
+    else:
+        key = "radarr_api_key"
+        server = visit(downstream, tmp_path, page, "settings/connections", config)
+        page.get_by_label("Radarr API Key").fill("queued-key")
+        open_settings_link(page, "Display")
+        change_settings_elsewhere(page, server, radarr_api_key="other-key")
+        open_settings_link(page, "Connections")
+        expect(page.get_by_label("Radarr API Key")).to_have_value("queued-key")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save.click()
+    assert (answer.value.status, server.config()["settings"][key]) == (409, "other-key")
+
+
+@pytest.mark.parametrize("edit_sync", [False, True])
+def test_leaving_during_save_keeps_another_clients_edit(downstream, tmp_path, page: Page, edit_sync):
+    config = configured(tmp_path)
+    config["settings"].update(sync_every_hours=4, late_warning_hours=24)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = save_late_warning(page)
+    if edit_sync:
+        page.get_by_label("Sync Every (hours)").fill("7")
+    else:
+        page.get_by_label("Late Warning (hours)").fill("38")
     save_on_leaving_settings(page)
-    expect(page.locator("dialog.sheet[open]")).to_contain_text("These settings were changed elsewhere")
-    assert not puts
-    assert server.config()["settings"]["cache_dir"] == "/srv/cache"
+    change_settings_elsewhere(page, server, sync_every_hours=9)
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.request != sent.request) as answer:
+        sent.continue_()
+    assert answer.value.status == (409 if edit_sync else 200)
+    saved = server.config()["settings"]
+    assert (saved["late_warning_hours"], saved["sync_every_hours"]) == (37 if edit_sync else 38, 9)
+    if edit_sync:
+        dialog = page.get_by_role("dialog", name="Save Changes to Settings?")
+        expect(dialog).to_contain_text("These settings were changed elsewhere")
+        dialog.get_by_role("button", name="Continue Editing").click()
+        expect(page.get_by_label("Sync Every (hours)")).to_have_value("7")
+        expect(on_screen(page.get_by_role("main"), "Changed elsewhere since you typed this")).to_be_visible()
+
+
+@pytest.mark.parametrize("second", ["/srv/cache-2", ""])
+def test_settings_dialog_accepts_a_normalized_cache_path(downstream, tmp_path, page: Page, second):
+    server = visit(downstream, tmp_path, page, "settings/connections")
+    sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", second)
+    saved = finish_save_on_display(page, sent)
+    assert saved["settings"]["cache_dir"] == "/srv/cache"
+    open_settings_link(page, "Connections")
+    expect(page.get_by_label("Cache Folder")).to_have_value(second)
+    expect(page.get_by_role("main")).not_to_contain_text("Changed elsewhere since you typed this")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert server.config()["settings"]["cache_dir"] == second
+
+
+def test_settings_dialog_refuses_a_followup_after_normalizing_languages(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/downloads")
+    sent = edit_again_while_saving(page, "Audio Languages", "en,fr", "en, de")
+    saved = finish_save_on_display(page, sent)
+    assert saved["settings"]["movie_audio"] == "en, fr"
+    expect_leave_conflict(page, server, "movie_audio", "en, fr")
 
 
 @pytest.mark.parametrize("reopen", [True, False])
-def test_settings_dialog_refuses_a_followup_while_the_normalized_save_is_pending(
+def test_settings_dialog_accepts_a_followup_while_the_normalized_save_is_pending(
     downstream, tmp_path, page: Page, reopen
 ):
     server = visit(downstream, tmp_path, page, "settings/connections")
@@ -938,9 +1038,8 @@ def test_settings_dialog_refuses_a_followup_while_the_normalized_save_is_pending
         else:
             save_on_leaving_settings(page)
             sent.continue_()
-    assert answer.value.status == 409
-    expect(on_screen(page, "These settings were changed elsewhere")).to_be_visible()
-    assert server.config()["settings"]["cache_dir"] == "/srv/cache"
+    assert answer.value.status == 200
+    assert server.config()["settings"]["cache_dir"] == "/srv/cache-2"
 
 
 @pytest.mark.parametrize("service", ["tmdb", "radarr"])
@@ -982,14 +1081,34 @@ def test_settings_dialog_keeps_another_clients_replaced_key(downstream, tmp_path
     saved = finish_save_on_display(page, sent)
     assert key not in saved["settings"] and saved["settings"][f"{key}_set"]
     other = save_config(page, server.url, {"settings": {**saved["settings"], key: "other-key"}})
-    assert other.ok and other.json()["versions"]["settings"] == saved["versions"]["settings"]
+    assert other.ok and other.json()["versions"]["settings"] != saved["versions"]["settings"]
     assert server.config()["settings"][key] == "other-key"
     followup = expect_leave_conflict(page, server, key, "other-key")
     assert followup["settings"][key] == "queued-key"
     assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
 
 
-@pytest.mark.parametrize("failure", ["before_close", "during_prompt", "during_save"])
+def test_leave_keeps_a_refusal_on_the_original_field(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/connections")
+    held = hold_saves(page)
+    address = page.get_by_role("region", name="Sonarr").get_by_label("URL")
+    address.fill("http://sonarr.elsewhere.test:8989")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    folder = page.get_by_label("Cache Folder")
+    folder.fill("/srv/cache")
+    save_on_leaving_settings(page)
+    sent.continue_()
+    dialog = page.get_by_role("dialog", name="Save Changes to Settings?")
+    expect(dialog).to_contain_text("A new Sonarr URL needs its API key too")
+    dialog.get_by_role("button", name="Continue Editing").click()
+    expect(address).to_have_attribute("aria-invalid", "true")
+    expect(folder).not_to_have_attribute("aria-invalid", "true")
+    expect(folder).to_have_value("/srv/cache")
+    assert server.config()["settings"]["sonarr_url"] == SONARR_URL
+
+
+@pytest.mark.parametrize("failure", ["before_close", "during_prompt", "reopened_prompt", "during_save"])
 def test_settings_dialog_reports_the_failed_save_before_retry(downstream, tmp_path, page: Page, failure):
     server = visit(downstream, tmp_path, page, "settings/automation")
     original = server.config()["settings"].get("late_warning_hours")
@@ -997,7 +1116,10 @@ def test_settings_dialog_reports_the_failed_save_before_retry(downstream, tmp_pa
     dialog = page.locator("dialog.sheet[open]")
     if failure == "during_save":
         save_on_leaving_settings(page)
-    elif failure == "during_prompt":
+    elif failure in ("during_prompt", "reopened_prompt"):
+        if failure == "reopened_prompt":
+            open_settings_link(page, "Automation")
+            expect(page.get_by_label("Late Warning (hours)")).to_have_value("38")
         page.get_by_role("button", name="Close settings").click()
         expect(dialog).to_be_visible()
     with page.expect_request_finished(lambda request: request == sent.request):
@@ -1023,6 +1145,53 @@ def test_settings_dialog_refuses_a_conflict_after_its_own_save(downstream, tmp_p
         save_on_leaving_settings(page)
     assert answer.value.status == 409
     expect(page.locator("dialog.sheet[open]")).to_contain_text("These settings were changed elsewhere")
+    assert server.config()["settings"]["late_warning_hours"] == 50
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_settings_dialog_keeps_another_clients_undo_after_its_own_save(downstream, tmp_path, page: Page, repeat):
+    config = configured(tmp_path)
+    config["settings"]["late_warning_hours"] = 24
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    change_settings_elsewhere(page, server, late_warning_hours=24)
+    if repeat:
+        change_settings_elsewhere(page, server, late_warning_hours=37)
+    save_on_leaving_settings(page)
+    expect(page.locator("dialog.sheet[open]")).to_contain_text("These settings were changed elsewhere")
+    assert server.config()["settings"]["late_warning_hours"] == (37 if repeat else 24)
+
+
+@pytest.mark.parametrize("edit_again, change_before_reopen", [(False, True), (True, True), (True, False)])
+def test_reopened_failed_save_keeps_its_original_version(
+    downstream, tmp_path, page: Page, edit_again, change_before_reopen
+):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    sent = save_late_warning(page)
+    late = page.get_by_label("Late Warning (hours)")
+    if edit_again:
+        late.fill("38")
+    open_settings_link(page, "Display")
+    if change_before_reopen:
+        change_settings_elsewhere(page, server, late_warning_hours=50)
+    open_settings_link(page, "Automation")
+    expect(late).to_have_value("38" if edit_again else "50")
+    if not change_before_reopen:
+        change_settings_elsewhere(page, server, late_warning_hours=50)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
+    page.get_by_role("button", name="Close settings").click()
+    dialog = page.get_by_role("dialog", name="Save Changes to Settings?")
+    expect(dialog).to_contain_text("DownStream is restarting")
+    with page.expect_response(lambda response: response.request.method == "PUT") as retry:
+        dialog.get_by_role("button", name="Save Changes").click()
+    assert retry.value.status == 409
+    assert retry.value.request.post_data_json["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
+    expect(dialog).to_contain_text("These settings were changed elsewhere")
+    expect(late).to_have_value("38" if edit_again else "37")
     assert server.config()["settings"]["late_warning_hours"] == 50
 
 
@@ -1153,8 +1322,47 @@ def test_settings_dialog_keeps_the_pending_save_across_sections(
     assert server.config()["settings"]["history_days"] == 45
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page, failed):
+def test_settings_dialog_refuses_two_section_save_after_another_tab_undo(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, history_days=30, auto_days=30)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    settings_place(page, "Maintenance")
+    page.get_by_label("History Days").fill("45")
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    change_settings_elsewhere(page, server, late_warning_hours=24, auto_days=51)
+    with page.expect_response(lambda response: response.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 409
+    assert server.config()["settings"]["late_warning_hours"] == 24
+    assert server.config()["settings"]["history_days"] == 30
+
+
+@pytest.mark.parametrize("undo", [True, False], ids=["external-undo", "disjoint"])
+def test_settings_dialog_opens_maintenance_after_another_tab_saves(downstream, tmp_path, page: Page, undo):
+    config = configured(tmp_path)
+    config["settings"].update(late_warning_hours=24, history_days=30, auto_days=30)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = edit_late_warning_during_save(page)
+    with page.expect_request_finished(lambda request: request == sent.request):
+        sent.continue_()
+    assert server.config()["settings"]["late_warning_hours"] == 37
+    changes = {"late_warning_hours": 24} if undo else {}
+    change_settings_elsewhere(page, server, auto_days=51, **changes)
+    open_settings_link(page, "Maintenance")
+    page.get_by_label("History Days").fill("45")
+    with page.expect_response(lambda response: response.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    saved = server.config()["settings"]
+    assert (answer.value.status, saved["late_warning_hours"], saved["auto_days"], saved["history_days"]) == (
+        (409, 24, 51, 30) if undo else (200, 38, 51, 45)
+    )
+
+
+@pytest.mark.parametrize("failed, stay", [(False, False), (True, False), (True, True)])
+def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_path, page: Page, failed, stay):
     server = visit(downstream, tmp_path, page, "settings/maintenance")
     backup = tmp_path / "backup.yaml"
     restored = configured(tmp_path)
@@ -1171,7 +1379,8 @@ def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_pa
     expect(history).to_have_value("10")
     if not failed:
         history.fill("50")
-    settings_place(page, "Display")
+    if not stay:
+        settings_place(page, "Display")
     if failed:
         with page.expect_request_finished(lambda request: request == sent.request):
             sent.fulfill(status=502, content_type="text/plain", body="DownStream is restarting")
@@ -1179,6 +1388,8 @@ def test_settings_dialog_ignores_a_save_from_before_a_restore(downstream, tmp_pa
         expect(settings_rail(page).get_by_role("link", name=re.compile(r"^Maintenance\b"))).not_to_contain_text(
             "Unsaved"
         )
+        if stay:
+            expect(history).to_have_value("10")
         expect(main).not_to_contain_text("DownStream is restarting")
         assert server.config()["settings"]["history_days"] == 10
         return
@@ -1590,7 +1801,10 @@ def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, p
     main = page.get_by_role("main")
     open_settings_link(page, "Display")
     observed = open_settings_link(page, "Automation")
-    assert observed["settings"] == sent.request.post_data_json["base"]["settings"]
+    if other == "none":
+        assert observed["settings"] == sent.request.post_data_json["base"]["settings"]
+    else:
+        assert observed["settings"] != sent.request.post_data_json["base"]["settings"]
     late = page.get_by_label("Late Warning (hours)")
     expect(late).to_have_value("24")
     expect(sync).to_have_value("7" if with_sync else "4")
@@ -3478,6 +3692,31 @@ def test_radarr_is_tested_and_saved_in_settings_without_its_key_coming_back(down
     radarr.get_by_role("button", name="Test").click()  # never the saved key to another address
     expect(radarr.get_by_text("Enter the API key to test this Radarr")).to_be_visible()
     assert_accessible(page)
+
+
+def test_leaving_settings_hub_keeps_wrong_password_off_the_proxy_draft(downstream, tmp_path, page: Page):
+    visit(downstream, tmp_path, page, "settings")
+    settings_rail(page).get_by_role("link", name="Account").click()
+    page.get_by_label("Reverse-Proxy Auth Header").fill("X-Auth-User")
+    page.get_by_label("Trusted Proxy CIDRs").fill("127.0.0.1/32")
+    page.go_back()
+    expect(page.get_by_role("heading", name="Display", exact=True)).to_be_visible()
+
+    close = page.get_by_role("button", name="Close settings")
+    close.click()
+    dialog = page.locator("dialog.sheet[open]")
+    dialog.get_by_label("Password").fill("wrong-password")
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/ui/config")) as response:
+        dialog.get_by_role("button", name="Save Changes").click()
+    assert response.value.status == 403
+    expect(on_screen(dialog, "Wrong password")).to_be_visible()
+    dialog.get_by_role("button", name="Continue Editing").click()
+    expect(dialog).to_have_count(0)
+
+    # A fresh sheet still sees the draft and would show any error stored on it.
+    close.click()
+    expect(dialog.get_by_label("Password")).to_be_visible()
+    expect(on_screen(dialog, "Wrong password")).to_have_count(0)
 
 
 def test_leaving_settings_with_proxy_auth_asks_password_and_error_keeps_anchor(downstream, tmp_path, page: Page):

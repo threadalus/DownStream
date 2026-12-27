@@ -1253,6 +1253,30 @@ def test_config_fallback_reports_only_the_parse_error_type(tmp_path, capsys):
     assert "private-value" not in output
 
 
+@pytest.mark.parametrize(("boolean_key", "integer_key"), [("true", "1"), ("false", "0")])
+@pytest.mark.parametrize("learned", [False, True])
+def test_config_save_refuses_boolean_integer_key_collisions(tmp_path, monkeypatch, boolean_key, integer_key, learned):
+    web = reloaded_web(tmp_path, monkeypatch)
+    path = web.sonarr_sync.CONFIG_FILE
+    original = (
+        "# keep this comment\n"
+        "series:\n"
+        f"  {boolean_key}: {{service: NF, title: bool}}\n"
+        f"  {integer_key}: {{service: NF, title: number}}\n"
+        "  2: {service: NF, title: learned}\n"
+        "custom_unrelated_key: keep\n"
+    )
+    path.write_text(original, encoding="utf8")
+
+    with pytest.raises(web.ConfigCorruptError, match="duplicate"):
+        if learned:
+            assert web.release_learned(2, "06:00", 1)
+        else:
+            web.write_config({"settings": {"late_warning_hours": 37}})
+
+    assert path.read_text(encoding="utf8") == original
+
+
 async def test_downloader_yaml_is_checked_kept_and_saved_with_its_permissions(tmp_path, monkeypatch, aiohttp_client):
     import os
     import stat
@@ -14917,6 +14941,307 @@ def test_a_save_merges_against_the_config_as_it_is_when_written(tmp_path, monkey
     saved = web.read_config()["series"]
     assert saved[2]["title"] == "z", "the other tab's save stays"
     assert saved[1].get("episode_offset") == 2
+
+
+def test_a_save_reply_keeps_the_snapshot_written_by_that_save(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    web = importlib.reload(downstream.web.web)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    real_read_config = web.read_config
+    reads = 0
+
+    def read_config(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads > 1:
+            raise AssertionError("save response reread the configuration")
+        return real_read_config(*args, **kwargs)
+
+    monkeypatch.setattr(web, "read_config", read_config)
+
+    def page(changes, public):
+        return as_page_sends(web, {"settings": {**public["settings"], **changes}}, public["versions"])
+
+    async def save(changes, public):
+        async def body():
+            return page(changes, public)
+
+        return await web.save_config(SimpleNamespace(json=body))
+
+    async def run():
+        initial = web.public_config(web.read_config())
+        nonlocal reads
+        reads = 0
+        return await save({"late_warning_hours": 37}, initial)
+
+    first_response = asyncio.run(run())
+    first = json.loads(first_response.text)
+    assert first["settings"]["late_warning_hours"] == 37
+
+
+def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale_secret_edit(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
+    import downstream.web.sync
+    import downstream.web.web
+
+    importlib.reload(downstream.web.sync)
+    web = importlib.reload(downstream.web.web)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    web.write_config({**web.read_config(), "settings": {**web.read_config()["settings"], "tmdb_api_key": "first-key"}})
+    initial = web.public_config(web.read_config())
+
+    async def body(settings):
+        return as_page_sends(web, {"settings": settings}, initial["versions"])
+
+    first = asyncio.run(
+        web.save_config(
+            SimpleNamespace(json=lambda: body({**initial["settings"], "tmdb_api_key": "second-key", "min_free_gb": 10}))
+        )
+    )
+    first = json.loads(first.text)
+    assert first["versions"]["settings"] != initial["versions"]["settings"]
+
+    current = web.public_config(web.read_config())
+    web.write_config({**web.read_config(), "settings": {**web.read_config()["settings"], "tmdb_api_key": "other-key"}})
+    replaced = web.public_config(web.read_config())
+    assert replaced["versions"]["settings"] not in {initial["versions"]["settings"], first["versions"]["settings"]}
+
+    async def stale():
+        return as_page_sends(
+            web,
+            {"settings": {**current["settings"], "tmdb_api_key": "third-key", "min_free_gb": 20}},
+            current["versions"],
+        )
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(web.save_config(SimpleNamespace(json=stale)))
+    assert web.read_config()["settings"]["tmdb_api_key"] == "other-key"
+
+
+def test_stale_worker_secret_edit_is_refused_and_keeps_the_stored_key(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    config = web.read_config()
+    config["settings"] = {
+        **config["settings"],
+        "workers": [{"name": "us", "url": "http://us.test", "api_key": "first-key"}],
+    }
+    web.write_config(config)
+    initial = web.public_config(web.read_config())
+
+    changed = web.read_config()
+    changed["settings"]["workers"][0]["api_key"] = "other-key"
+    web.write_config(changed)
+
+    async def stale():
+        worker = {**initial["settings"]["workers"][0], "api_key": "stale-key"}
+        return as_page_sends(
+            web,
+            {"settings": {**initial["settings"], "workers": [worker]}},
+            initial["versions"],
+        )
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(web.save_config(SimpleNamespace(json=stale)))
+    assert web.read_config()["settings"]["workers"][0]["api_key"] == "other-key"
+
+
+def test_malformed_worker_settings_are_refused_without_changing_config(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    before = json.loads(json.dumps(web.read_config()))
+    initial = web.public_config(web.read_config())
+    malformed = {**initial["settings"], "workers": 42}
+
+    async def body():
+        return as_page_sends(web, {"settings": malformed}, initial["versions"])
+
+    with pytest.raises(web.web.HTTPBadRequest):
+        asyncio.run(web.save_config(SimpleNamespace(json=body)))
+    assert web.read_config() == before
+
+
+def test_a_stale_settings_base_is_refused_without_overwriting_the_current_value(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    initial = web.public_config(web.read_config())
+    changed = web.read_config()
+    changed["settings"]["late_warning_hours"] = 50
+    web.write_config(changed)
+
+    async def stale():
+        return as_page_sends(
+            web,
+            {"settings": {**initial["settings"], "late_warning_hours": 38}},
+            initial["versions"],
+        )
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(web.save_config(SimpleNamespace(json=stale)))
+    assert web.read_config()["settings"]["late_warning_hours"] == 50
+
+
+def test_settings_revision_changes_on_undo_and_repeat(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+
+    async def save(value, versions):
+        async def body():
+            return as_page_sends(
+                web,
+                {"settings": {**web.public_config(web.read_config())["settings"], "late_warning_hours": value}},
+                versions,
+            )
+
+        return json.loads((await web.save_config(SimpleNamespace(json=body))).text)
+
+    initial = web.public_config(web.read_config())
+    first = asyncio.run(save(37, initial["versions"]))
+    undo = asyncio.run(save(24, first["versions"]))
+    repeat = asyncio.run(save(37, undo["versions"]))
+    revisions = [
+        initial["versions"]["settings"],
+        first["versions"]["settings"],
+        undo["versions"]["settings"],
+        repeat["versions"]["settings"],
+    ]
+    assert len(set(revisions)) == 4
+
+
+def test_series_revision_uses_canonical_id_for_private_values(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["series"] = {"007": {"service": "A", "title": "x", "release_zone": "unknown-a"}}
+    first = web.public_config(config)
+    config["series"]["007"]["release_zone"] = "unknown-b"
+    second = web.public_config(config)
+    assert first["series"][7] == second["series"][7]
+    assert first["versions"]["series:7"] != second["versions"]["series:7"]
+
+
+def test_release_learning_skips_duplicate_keys_without_aborting_the_download(tmp_path, monkeypatch, capsys):
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    original = "settings: {release_learn: true}\nseries: {2: {service: NF, title: learned}}\nextra: a\nextra: b\n"
+    sync.CONFIG_FILE.write_text(original, encoding="utf8")
+    web.read_config()
+    monkeypatch.setattr(sync, "suggest_release", lambda *_: {"episodes": sync.LEARN_AFTER, "time": "06:00", "day": 1})
+    monkeypatch.setattr(sync, "notify_series", Mock())
+    sync.learn_release({"series": {"tvdbId": 2, "title": "Show"}}, {"service": "NF"}, {})
+    assert "duplicate keys" in capsys.readouterr().out
+    sync.notify_series.assert_not_called()
+    assert sync.CONFIG_FILE.read_text(encoding="utf8") == original
+
+
+@pytest.mark.parametrize(("before", "after"), [("A", "A"), ("B", "C")], ids=["unchanged", "series-churn"])
+def test_large_library_retains_settings_merge_base(tmp_path, monkeypatch, before, after):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+
+    def read_page(service):
+        config["series"] = {i: {"service": service, "title": str(i)} for i in range(1, 2601)}
+        return web.public_config(config)
+
+    read_page("A")
+    initial = read_page(before)
+    body = as_page_sends(web, {"settings": {**initial["settings"], "history_days": 45}}, initial["versions"])
+    config["settings"]["late_warning_hours"] = 50
+    web.merge_page_changes(body, read_page(after))
+    assert (body["settings"]["late_warning_hours"], body["settings"]["history_days"]) == (50, 45)
+    assert len(web.UNIT_SEEN) <= max(web.UNIT_SEEN_MIN_CAPACITY, 4 * len(web.config_units(config)))
+
+
+def test_main_tab_can_save_an_unchanged_public_revision_without_a_cached_base(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    current = web.public_config(web.read_config())
+    version = hashlib.sha256(json.dumps(current["settings"], sort_keys=True).encode()).hexdigest()[:12]
+    body = as_page_sends(web, {"settings": {**current["settings"], "history_days": 45}}, {"settings": version})
+    web.UNIT_SEEN.clear()
+    web.merge_page_changes(body, current)
+    assert body["settings"]["history_days"] == 45
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_open_tab_after_restart_can_save_public_fields_but_not_replace_an_unseen_secret(tmp_path, monkeypatch, legacy):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["tmdb_api_key"] = "old-key"
+    initial = web.public_config(config)
+    public_digest = hashlib.sha256(json.dumps(initial["settings"], sort_keys=True).encode()).hexdigest()[:12]
+    versions = {"settings": public_digest} if legacy else initial["versions"]
+    web = reloaded_web(tmp_path, monkeypatch)
+    config["settings"]["tmdb_api_key"] = "new-key"
+    web.write_config(config)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+
+    async def save(**patch):
+        async def body():
+            return as_page_sends(web, {"settings": {**initial["settings"], **patch}}, versions)
+
+        return await web.save_config(SimpleNamespace(json=body))
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(save(tmdb_api_key="stale-key"))
+    assert asyncio.run(save(history_days=45)).status == 200
+    saved = web.read_config()["settings"]
+    assert (saved["tmdb_api_key"], saved["history_days"]) == ("new-key", 45)
+
+
+@pytest.mark.parametrize("worker, old_eu_key", [(False, "old-eu"), (True, "old-eu"), (True, "")])
+def test_secret_edit_merges_with_another_key_and_an_unrelated_field(tmp_path, monkeypatch, worker, old_eu_key):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    config = web.read_config()
+    settings = config["settings"]
+    settings.update(
+        tmdb_api_key="old-tmdb",
+        workers=[
+            {"name": "us", "url": "https://us.test", "api_key": "old-us"},
+            {"name": "eu", "url": "https://eu.test", "api_key": old_eu_key},
+        ],
+    )
+    web.write_config(config)
+    initial = web.public_config(web.read_config())
+    settings["workers"][1]["api_key"] = "new-eu"
+    web.write_config(config)
+    replaced = web.public_config(web.read_config())
+    settings["min_free_gb"] = 10
+    web.write_config(config)
+    patch = {**initial["settings"]}
+    if worker:
+        us, eu = patch["workers"]
+        patch["workers"] = [{**us, "api_key": "new-us"}, eu]
+    else:
+        patch["tmdb_api_key"] = "new-tmdb"
+
+    async def body():
+        return as_page_sends(web, {"settings": patch}, initial["versions"])
+
+    response = asyncio.run(web.save_config(SimpleNamespace(json=body)))
+    assert response.status == 200
+    saved = web.read_config()["settings"]
+    assert saved["min_free_gb"] == 10
+    assert saved["tmdb_api_key"] == ("old-tmdb" if worker else "new-tmdb")
+    assert [w["api_key"] for w in saved["workers"]] == ["new-us" if worker else "old-us", "new-eu"]
+    assert "new-" not in response.text and "old-" not in response.text
+    assert initial["versions"]["settings"] != replaced["versions"]["settings"]
+    digest = hashlib.sha256(json.dumps(initial["settings"], sort_keys=True).encode()).hexdigest()[:12]
+    assert initial["versions"]["settings"].endswith(f".{digest}")
+    if old_eu_key:
+        assert replaced["versions"]["settings"].endswith(f".{digest}")
+
+
+def test_invalid_secret_bases_do_not_disable_conflict_checks(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    current = web.public_config(web.read_config())
+    body = as_page_sends(web, {"settings": {**current["settings"], "tmdb_api_key": "key"}}, current["versions"])
+    with pytest.raises(web.web.HTTPBadRequest) as refused:
+        web.merge_page_changes({**body, "secret_bases": []}, current)
+    assert "Reload Settings" in refused.value.text
 
 
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):

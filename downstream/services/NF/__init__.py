@@ -42,7 +42,6 @@ from downstream.services._common.payloads import (
     PayloadValidator,
     cookie_dict,
     optional_https_url,
-    service_default,
     optional_string,
     parse_secure_url,
     make_search_result,
@@ -366,21 +365,8 @@ class NF(Service):
         if not downstream_config.title_cache_enabled or no_cache:
             return super().get_titles_cached(title_id)
         cache_title_id = str(title_id or self.title)
-        has_locale_cache = hasattr(type(self), "title_cache_region")
-        if has_locale_cache:
-            try:
-                cache_region = self.title_cache_region
-            except AttributeError:
-                cache_region = self.current_region
-            super_title_id = title_id
-        else:
-            cache_region = self.current_region
-            language = service_default(self, "default_language")
-            if language:
-                cache_title_id = f"{cache_title_id}:l-{language.lower()}"
-                super_title_id = cache_title_id
-            else:
-                super_title_id = title_id
+        cache_region = self.title_cache_region
+        super_title_id = title_id
         cache_key = self.title_cache.generate_cache_key(
             cache_title_id,
             cache_region,
@@ -536,7 +522,7 @@ class NF(Service):
                 "drmSystem": "widevine",
                 "isWatchlistEnabled": False,
                 "isShortformEnabled": False,
-                "languages": service_default(self, "default_language") or "en-US",
+                "languages": self.default_language or "en-US",
             },
         )
         if response.status_code == 401:

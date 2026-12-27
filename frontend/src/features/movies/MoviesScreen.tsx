@@ -328,6 +328,7 @@ function MoviesShelfView() {
           service: hit.service,
           title: hit.title,
           ...(hit.catalog ? { catalog: hit.catalog } : {}),
+          ...(hit.track_stamp ? { track_stamp: hit.track_stamp } : {}),
           ...(hit.decision?.stamp !== undefined ? { profile_stamp: hit.decision.stamp } : {}),
           ...(imported
             ? { replace: true, movieFileId: hit.decision?.movieFileId ?? rec.movie.search?.movie_file_id }

@@ -13,7 +13,7 @@ from downstream.downloader.core.run_plan import bitrate_range
 from downstream.downloader.core.tracks import Audio, Tracks
 from downstream.downloader.core.tracks.selection import filter_audio, select_best_audio
 from downstream.downloader.core.utilities import every_subtitle
-from downstream.downloader.core.wire import deserialize_audio, enum_get
+from downstream.downloader.core.wire import deserialize_audio, enum_get, reviewed_track_id
 
 from . import quality
 
@@ -92,10 +92,23 @@ class Decision:
     parts: list[dict] = field(default_factory=list)
     options: dict = field(default_factory=dict)
     score_first: bool = False
+    track_ids: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
-    def public(self, listing: object = "") -> dict:
+    def public(self, listing: object = "", *, legacy: bool = False, previous_parts: Sequence[Row] = ()) -> dict:
         result = deepcopy(vars(self))
-        result["stamp"] = hashlib.sha256(json.dumps([str(listing), result], sort_keys=True).encode()).hexdigest()
+        ids = result.pop("track_ids")
+        if previous_parts:  # Early per-part reviews included the entire listing.
+            ids = {
+                str((part.get("title") or {}).get("part") or 0): {
+                    kind: sorted(reviewed_track_id(t) for t in part.get(kind) or [] if t.get("id"))
+                    for kind in ("video", "audio", "subtitles")
+                }
+                for part in previous_parts
+            }
+        evidence = [str(listing), result]
+        if listing and not legacy:
+            evidence.append(ids)
+        result["stamp"] = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
         return result
 
 
@@ -272,11 +285,10 @@ def estimate_audio_label(choice: Decision, parts: Sequence[Row]) -> str:
     if choice.reasons or not choice.parts:
         return ""
     audio = choice.parts[0]["audio"]
-    # Equal choices keep listing order. Alternate mixes never compete for the primary slot.
     for track in parts[0].get("audio") or ():
-        if not (track.get("data") or {}).get("audio_variant") and compact(track) == audio:
-            return quality.listed_audio_label({**audio, "commentary": quality.is_commentary(track)})
-    return quality.listed_audio_label(audio)
+        if quality.main_audio(track) and compact(track) == audio:
+            return quality.listed_audio_label(audio)
+    return ""
 
 
 def tokens(raw: Any) -> list[str]:
@@ -543,10 +555,22 @@ def select(
     if choice.reasons:
         return choice
     downloads = _audio_check(parts, bool((request or {}).get("audio_description_only")))
-    if downloads(choice.parts):
-        return choice
-    choice = _choose(ladder, service, parts, request, show, downloads)
-    return Decision(service, reasons=[AUDIO_REPLACED]) if choice.reasons else choice
+    if not downloads(choice.parts):
+        choice = _choose(ladder, service, parts, request, show, downloads)
+        if choice.reasons:
+            return Decision(service, reasons=[AUDIO_REPLACED])
+    choice.track_ids = {
+        str((part.get("title") or {}).get("part") or 0): {
+            kind: sorted(reviewed_track_id(t) for t in part.get(kind) or [] if t.get("id") and compact(t) in picked)
+            for kind, picked in (
+                ("video", [chosen["video"]]),
+                ("audio", [chosen["audio"], *chosen["other_audio"]]),
+                ("subtitles", chosen["subtitles"]),
+            )
+        }
+        for part, chosen in zip(parts, choice.parts, strict=True)
+    }
+    return choice
 
 
 def _choose(
