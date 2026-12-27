@@ -7753,7 +7753,9 @@ def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]
 
 
 def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> None:
-    """Check a worker preview against the listing that supplied the ladder or movie choice."""
+    """Keep the job's filters when the worker lists tracks without predicting its selection."""
+    if preview and all("download_tracks" not in part for part in preview):
+        return
     originals = {str((part.get("title") or {}).get("part") or 0): part for part in reviewed}
     pins = {}
     for part in preview:
@@ -8380,8 +8382,8 @@ def apply_ladder_tracks(
                 request["require_audio"] = profile_required_audio(required, request["a_lang"], originals)
             else:
                 request["profile_original_audio"] = originals
-        if stamp and not has_explicit_ids:
-            pin_preview(request, episodes, preview(request) if preview else [])
+        if preview and stamp and not has_explicit_ids:
+            pin_preview(request, episodes, preview(request))
         return choice.tier or 0
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = None
@@ -12266,25 +12268,25 @@ def _run_episodes_in_context(
                                 fresh = listing()
                                 if not fresh:
                                     raise ReviewError("Selected tracks changed. Review this download again.")
-                                current_review, _, _ = _unscored_review(
+                                current_review, _, picked = _unscored_review(
                                     use, request, ladder, fresh, remote_worker=bool(backend_name)
                                 )
                                 if current_review["stamp"] != reviewed:
-                                    previous, _, picked = _unscored_review(
+                                    previous, _, _ = _unscored_review(
                                         use, request, ladder, fresh, remote_worker=bool(backend_name), legacy=True
                                     )
                                     if previous["stamp"] != reviewed:
                                         raise ReviewError("Selected tracks changed. Review this download again.")
-                                    if picked:
-                                        request["reviewed_video_ids"] = {
-                                            number: [reviewed_track_id(video) for video in part["video"]]
-                                            for number, part in picked.items()
-                                        }
                                 elif not use.get("_bypass_track_defaults"):
                                     if ladder:
                                         ladder_show = {**use, "_track_stamp": reviewed}
                                     else:
                                         pin_preview(request, fresh, fresh)
+                                if picked and "reviewed_tracks" not in request:
+                                    request["reviewed_video_ids"] = {
+                                        number: [reviewed_track_id(video) for video in part["video"]]
+                                        for number, part in picked.items()
+                                    }
                             except REVIEW_ERRORS as err:
                                 raise _review_failure(err) from None
                         if any(wanted_langs.values()):
