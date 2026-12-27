@@ -48,7 +48,6 @@ def prepare_repo(tmp_path, check_script=""):
     git("init", "--template=", "--bare", "../remote.git")
     git("remote", "add", "origin", "../remote.git")
     (work / "tools/ci").mkdir(parents=True)
-    shutil.copy(ROOT / "tools/ci/constants.py", work / "tools/ci/constants.py")
     (work / "tools/ci/check_local.py").write_text(f"""\
 from pathlib import Path
 with Path('../runs').open('a') as log:
@@ -166,15 +165,9 @@ def test_rejects_failed_or_stale_checks(tmp_path, script):
 
 
 def test_ci_python_pin_matches_workflow_and_the_hook():
-    hook_text = HOOK.read_text()
-    assert "from tools.ci.constants import CI_PYTHON" in hook_text
-    assert "_import_ci_python" in hook_text
-    loader = importlib.machinery.SourceFileLoader("pre_push_hook", str(HOOK))
-    spec = importlib.util.spec_from_loader("pre_push_hook", loader=loader)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    assert module.CI_PYTHON == CI_PYTHON
+    assigned = re.search(r'^CI_PYTHON = "([^"]+)"$', HOOK.read_text(), re.M)
+    assert assigned is not None
+    assert assigned.group(1) == CI_PYTHON
     setup_action = (ROOT / ".github/actions/setup/action.yml").read_text()
     setup_pins = re.findall(r'(?m)^(?!\s*#).*python-version:\s*"([^"]+)"', setup_action)
     sync_pins = re.findall(r"(?m)^(?!\s*#).*uv sync --locked --python (\S+)", setup_action)

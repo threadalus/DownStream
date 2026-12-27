@@ -52,7 +52,7 @@ def prepare_repo(tmp_path, monkeypatch, installed=None):
 
 
 def drifted_copy():
-    return HOOK.read_bytes().replace(b"CI_PYTHON = _import_ci_python()\n", b"")
+    return HOOK.read_bytes().replace(b'CI_PYTHON = "3.13"\n', b"")
 
 
 def test_matching_installed_hook_is_silent(tmp_path, monkeypatch, capsys):
