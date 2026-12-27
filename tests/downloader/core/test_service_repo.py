@@ -344,9 +344,11 @@ def _upstream_template(tmp_path_factory):
     repo = tmp_path_factory.mktemp("upstream_svc_tpl") / "svc.git"
     (repo / "EXAMPLE").mkdir(parents=True)
     (repo / "EXAMPLE" / "__init__.py").write_text("X = 1\n")
+    # Background maintenance can hold a lock file that vanishes while a test copies the template.
+    quiet = ("-c", "maintenance.auto=false", "-c", "commit.gpgsign=false")
     for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-qm", "init")):
         subprocess.run(
-            [git, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+            [git, "-c", "user.name=t", "-c", "user.email=t@t", *quiet, *args],
             cwd=repo,
             check=True,
             capture_output=True,

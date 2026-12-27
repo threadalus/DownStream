@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.7] - 2026-12-27
+
+### Fixed
+
+- Fixed reloads that ran the wrong service version, dropped a working service or kept a fallback after a folder recovered. DownStream also checked server account names again after recovery and explained how to protect local work. (#1048)
+
 ## [2.6.6] - 2026-12-27
 
 ### Fixed
