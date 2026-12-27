@@ -15114,14 +15114,116 @@ def test_settings_revision_changes_on_undo_and_repeat(tmp_path, monkeypatch):
 
 def test_series_revision_uses_canonical_id_for_private_values(tmp_path, monkeypatch):
     web = reloaded_web(tmp_path, monkeypatch)
-    show = {"service": "A", "title": "x"}
-    public = {"settings": {}, "series": {7: show}}
-    first = web.unit_versions(public, {"settings": {}, "series": {"007": show}})
+    config = web.read_config()
+    config["series"] = {"007": {"service": "A", "title": "x", "release_zone": "unknown-a"}}
+    first = web.public_config(config)
+    config["series"]["007"]["release_zone"] = "unknown-b"
+    second = web.public_config(config)
+    assert first["series"][7] == second["series"][7]
+    assert first["versions"]["series:7"] != second["versions"]["series:7"]
 
-    changed = {"service": "A", "title": "y"}
-    second = web.unit_versions(public, {"settings": {}, "series": {"007": changed}})
 
-    assert first["series:7"] != second["series:7"]
+def test_release_learning_skips_duplicate_keys_without_aborting_the_download(tmp_path, monkeypatch, capsys):
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
+    original = "settings: {release_learn: true}\nseries: {2: {service: NF, title: learned}}\nextra: a\nextra: b\n"
+    sync.CONFIG_FILE.write_text(original, encoding="utf8")
+    web.read_config()
+    monkeypatch.setattr(sync, "suggest_release", lambda *_: {"episodes": sync.LEARN_AFTER, "time": "06:00", "day": 1})
+    monkeypatch.setattr(sync, "notify_series", Mock())
+    sync.learn_release({"series": {"tvdbId": 2, "title": "Show"}}, {"service": "NF"}, {})
+    assert "duplicate keys" in capsys.readouterr().out
+    sync.notify_series.assert_not_called()
+    assert sync.CONFIG_FILE.read_text(encoding="utf8") == original
+
+
+def test_large_library_retains_settings_merge_base(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["series"] = {i: {"service": "A", "title": str(i)} for i in range(1, 2601)}
+    initial = web.public_config(config)
+    body = as_page_sends(web, {"settings": {**initial["settings"], "history_days": 45}}, initial["versions"])
+    config["settings"]["late_warning_hours"] = 50
+    web.merge_page_changes(body, web.public_config(config))
+    assert (body["settings"]["late_warning_hours"], body["settings"]["history_days"]) == (50, 45)
+
+
+def test_main_tab_can_save_an_unchanged_public_revision_without_a_cached_base(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    current = web.public_config(web.read_config())
+    version = hashlib.sha256(json.dumps(current["settings"], sort_keys=True).encode()).hexdigest()[:12]
+    body = as_page_sends(web, {"settings": {**current["settings"], "history_days": 45}}, {"settings": version})
+    web.UNIT_SEEN.clear()
+    web.merge_page_changes(body, current)
+    assert body["settings"]["history_days"] == 45
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_open_tab_after_restart_can_save_public_fields_but_not_replace_an_unseen_secret(tmp_path, monkeypatch, legacy):
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["tmdb_api_key"] = "old-key"
+    initial = web.public_config(config)
+    public_digest = hashlib.sha256(json.dumps(initial["settings"], sort_keys=True).encode()).hexdigest()[:12]
+    versions = {"settings": public_digest} if legacy else initial["versions"]
+    web = reloaded_web(tmp_path, monkeypatch)
+    config["settings"]["tmdb_api_key"] = "new-key"
+    web.write_config(config)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+
+    async def save(**patch):
+        async def body():
+            return as_page_sends(web, {"settings": {**initial["settings"], **patch}}, versions)
+
+        return await web.save_config(SimpleNamespace(json=body))
+
+    with pytest.raises(web.web.HTTPConflict):
+        asyncio.run(save(tmdb_api_key="stale-key"))
+    assert asyncio.run(save(history_days=45)).status == 200
+    saved = web.read_config()["settings"]
+    assert (saved["tmdb_api_key"], saved["history_days"]) == ("new-key", 45)
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_secret_edit_merges_with_another_key_and_an_unrelated_field(tmp_path, monkeypatch, worker):
+    web = reloaded_web(tmp_path, monkeypatch)
+    monkeypatch.setattr(web, "known_services", lambda: None)
+    config = web.read_config()
+    settings = config["settings"]
+    settings.update(
+        tmdb_api_key="old-tmdb",
+        workers=[
+            {"name": "us", "url": "https://us.test", "api_key": "old-us"},
+            {"name": "eu", "url": "https://eu.test", "api_key": "old-eu"},
+        ],
+    )
+    web.write_config(config)
+    initial = web.public_config(web.read_config())
+    settings["workers"][1]["api_key"] = "new-eu"
+    web.write_config(config)
+    replaced = web.public_config(web.read_config())
+    settings["min_free_gb"] = 10
+    web.write_config(config)
+    patch = {**initial["settings"]}
+    if worker:
+        us, eu = patch["workers"]
+        patch["workers"] = [{**us, "api_key": "new-us"}, eu]
+    else:
+        patch["tmdb_api_key"] = "new-tmdb"
+
+    async def body():
+        return as_page_sends(web, {"settings": patch}, initial["versions"])
+
+    response = asyncio.run(web.save_config(SimpleNamespace(json=body)))
+    assert response.status == 200
+    saved = web.read_config()["settings"]
+    assert saved["min_free_gb"] == 10
+    assert saved["tmdb_api_key"] == ("old-tmdb" if worker else "new-tmdb")
+    assert [w["api_key"] for w in saved["workers"]] == ["new-us" if worker else "old-us", "new-eu"]
+    assert "new-" not in response.text and "old-" not in response.text
+    assert initial["versions"]["settings"] != replaced["versions"]["settings"]
+    digest = hashlib.sha256(json.dumps(initial["settings"], sort_keys=True).encode()).hexdigest()[:12]
+    assert all(snapshot["versions"]["settings"].endswith(f".{digest}") for snapshot in (initial, replaced))
 
 
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):

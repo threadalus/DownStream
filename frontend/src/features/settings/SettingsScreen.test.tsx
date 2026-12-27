@@ -332,3 +332,179 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     expect(container.textContent).toContain('Movies');
   });
 });
+
+describe('saving Settings against concurrent changes', () => {
+  async function scenario(part: SettingsPart) {
+    type Fields = Record<string, unknown>;
+    let boot = 1, revision = 1;
+    let fields: Fields = { ...uiCfg().config.settings, late_warning_hours: 24, min_free_gb: 1 };
+    const history = new Map<string, Fields>();
+    const snapshot = () => {
+      const { tmdb_api_key, ...visible } = fields;
+      const settings = { ...visible, tmdb_api_key_set: Boolean(tmdb_api_key) };
+      const version = `${boot}:r${revision}.${JSON.stringify(settings)}`;
+      history.set(version, fields);
+      return uiCfg(settings, version);
+    };
+    const change = (patch: Fields) => {
+      fields = { ...fields, ...patch };
+      revision++;
+    };
+    const held: Array<(failure?: string) => void> = [];
+    let hold = true;
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (urlOf(input) !== '/api/ui/config') return json({});
+      if (init?.method !== 'PUT') return json(snapshot());
+      const { base, settings } = JSON.parse(String(init.body)) as { base: { settings: string }; settings: Fields };
+      return new Promise<Response>((resolve) => {
+        const answer = (failure?: string) => {
+          if (failure) return resolve(new Response(failure, { status: 400 }));
+          const current = snapshot().config.versions.settings;
+          const before = history.get(base.settings) ??
+            (current.split('.')[1] === base.settings.split('.')[1] && !settings['tmdb_api_key'] ? fields : undefined);
+          const conflict = () => resolve(new Response('These settings were changed elsewhere', { status: 409 }));
+          if (!before) return conflict();
+          const patch: Fields = {};
+          for (const [key, typed] of Object.entries(settings)) {
+            if (key.endsWith('_set') || typed === before[key]) continue;
+            if (fields[key] !== before[key] && fields[key] !== typed) return conflict();
+            patch[key] = typed;
+          }
+          change(patch);
+          resolve(json(snapshot().config));
+        };
+        if (hold) held.push(answer);
+        else answer();
+      });
+    };
+    const { container, runtime, renderPart } = mountSettings(part, fetchImpl);
+    const store = getSettingsStore(runtime);
+    await flush();
+    return {
+      store,
+      edit(name: string, value: string) {
+        act(() => setInput(must(container.querySelector<HTMLInputElement>(`input[name="${name}"]`)), value));
+      },
+      async save() {
+        act(() => must(container.querySelector<HTMLButtonElement>('button[type="submit"]')).click());
+        await flush();
+      },
+      async open(next: SettingsPart) {
+        window.location.hash = `#/settings/${next}`;
+        renderPart(next);
+        await flush();
+      },
+      async answer(index: number, failure?: string) {
+        const respond = held[index];
+        if (!respond) throw new Error('No pending save');
+        await act(async () => { respond(failure); });
+        await flush();
+      },
+      async leave() {
+        hold = false;
+        const draft = must(store.getPending());
+        if (draft.save) await draft.save();
+        else await store.saveDraft(draft);
+      },
+      change,
+      restart() { boot++; history.clear(); },
+      saved: () => fields,
+    };
+  }
+
+  it('keeps the new edit after reopening with an advanced draft', async () => {
+    const s = await scenario('maintenance');
+    s.edit('history_days', '45');
+    await s.open('automation');
+    s.edit('sync_every_hours', '7');
+    await s.save();
+    await s.answer(0);
+    await s.open('display');
+    s.change({ late_warning_hours: 50 });
+    await s.open('automation');
+    s.edit('late_warning_hours', '24');
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ late_warning_hours: 24, sync_every_hours: 7, history_days: 45 });
+  });
+
+  it('can undo its own save after a restart', async () => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    s.edit('late_warning_hours', '24');
+    await s.open('display');
+    await s.answer(0);
+    s.restart();
+    await act(s.leave);
+    expect(s.saved()['late_warning_hours']).toBe(24);
+  });
+
+  it('saves a key and a second disk edit after the first disk save', async () => {
+    const s = await scenario('downloads');
+    s.edit('min_free_gb', '10');
+    await s.save();
+    s.edit('min_free_gb', '20');
+    s.edit('tmdb_api_key', 'fixture-key');
+    await s.open('display');
+    await s.answer(0);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ min_free_gb: 20, tmdb_api_key: 'fixture-key' });
+  });
+
+  it.each([false, true])('merges only untouched fields when leaving during a save, conflict=%s', async (conflict) => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    if (conflict) s.edit('sync_every_hours', '7');
+    else s.edit('late_warning_hours', '38');
+    const outcome = s.leave().then(() => 'ok', (error: Error) => error.message);
+    s.change({ sync_every_hours: 9 });
+    await s.answer(0);
+    expect(await outcome).toBe(conflict ? 'These settings were changed elsewhere' : 'ok');
+    expect(s.saved()).toMatchObject({ sync_every_hours: 9, late_warning_hours: conflict ? 37 : 38 });
+  });
+
+  it.each([0, 1])('keeps both edits when reply %i arrives first', async (first) => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    s.edit('late_warning_hours', '38');
+    await s.open('maintenance');
+    s.edit('history_days', '45');
+    await s.save();
+    s.edit('history_days', '46');
+    await s.open('display');
+    await s.answer(first);
+    await s.answer(1 - first);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ history_days: 46, late_warning_hours: 38 });
+  });
+
+  it.each([0, 1])('reports failure of save %i on its own edit and allows retry', async (failed) => {
+    const s = await scenario('automation');
+    s.edit('late_warning_hours', '37');
+    await s.save();
+    await s.open('maintenance');
+    s.edit('history_days', '45');
+    await s.save();
+    await s.open('display');
+    await s.answer(failed, 'invalid field');
+    await s.answer(1 - failed);
+    expect(s.store.getPending()?.fieldErrors).toEqual([[failed ? 'history_days' : 'late_warning_hours', 'invalid field']]);
+    await act(s.leave);
+    expect(s.saved()).toMatchObject({ history_days: 45, late_warning_hours: 37 });
+  });
+
+  it.each([true, false])('forgets a typed key on close, pending=%s', async (pending) => {
+    const s = await scenario('downloads');
+    s.edit('tmdb_api_key', 'fixture-key');
+    await s.save();
+    await s.open('display');
+    if (!pending) await s.answer(0);
+    expect(s.store.getSectionSave('downloads')?.fields).toHaveProperty('tmdb_api_key');
+    s.store.setReader(null);
+    if (pending) await s.answer(0);
+    expect(s.saved()['tmdb_api_key']).toBe('fixture-key');
+    expect(s.store.getSectionSave('downloads')).toBeNull();
+  });
+});

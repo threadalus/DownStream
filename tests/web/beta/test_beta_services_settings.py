@@ -888,37 +888,104 @@ def test_settings_dialog_detects_a_save_whose_response_includes_another_write(
     assert followup["base"]["settings"] == sent.request.post_data_json["base"]["settings"]
 
 
-@pytest.mark.parametrize(
-    "section, label, key, first, stored, second",
-    [
-        ("connections", "Cache Folder", "cache_dir", "/srv/cache/", "/srv/cache", "/srv/cache-2"),
-        ("downloads", "Audio Languages", "movie_audio", "en,fr", "en, fr", "en, de"),
-    ],
-)
-def test_settings_dialog_refuses_a_followup_after_a_normalized_save(
-    downstream, tmp_path, page: Page, section, label, key, first, stored, second
-):
-    server = visit(downstream, tmp_path, page, f"settings/{section}")
-    sent = edit_again_while_saving(page, label, first, second)
-    saved = finish_save_on_display(page, sent)
-    assert saved["settings"][key] == stored
-    expect_leave_conflict(page, server, key, stored)
+def test_fresh_edit_after_a_separate_save_uses_the_value_just_shown(downstream, tmp_path, page: Page):
+    config = configured(tmp_path)
+    config["settings"].update(history_days=30, late_warning_hours=24, sync_every_hours=4)
+    server = visit(downstream, tmp_path, page, "settings/maintenance", config)
+    page.get_by_label("History Days").fill("45")
+    open_settings_link(page, "Automation")
+    page.get_by_label("Sync Every (hours)").fill("7")
+    with page.expect_response(lambda r: r.request.method == "PUT") as first:
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert first.value.ok
+    open_settings_link(page, "Display")
+    change_settings_elsewhere(page, server, late_warning_hours=50)
+    open_settings_link(page, "Automation")
+    late = page.get_by_label("Late Warning (hours)")
+    expect(late).to_have_value("50")
+    late.fill("24")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.ok
+    saved = server.config()["settings"]
+    assert (saved["history_days"], saved["sync_every_hours"], saved["late_warning_hours"]) == (45, 7, 24)
 
 
-def test_settings_dialog_refuses_an_undo_after_a_normalized_save(downstream, tmp_path, page: Page):
-    server = visit(downstream, tmp_path, page, "settings/connections")
-    sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", "")
+def test_settings_tab_survives_a_restart(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/automation")
+    page.get_by_label("Late Warning (hours)").fill("37")
+    server = downstream(replaces=server)
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert answer.value.status == 200
+    assert server.config()["settings"]["late_warning_hours"] == 37
+
+
+def test_key_typed_during_a_pending_disk_save(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/downloads")
+    held = hold_saves(page)
+    page.get_by_label("Minimum Free Disk (GB)").fill("10")
+    page.get_by_role("button", name="Save", exact=True).click()
+    sent = held_one(page, held)
+    page.get_by_label("TMDB API Key").fill("queued-key")
     finish_save_on_display(page, sent)
-    puts = []
-    page.on("request", lambda r: r.method == "PUT" and puts.append(r))
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    saved = server.config()["settings"]
+    assert (saved["tmdb_api_key"], saved["min_free_gb"]) == ("queued-key", 10)
+
+
+@pytest.mark.parametrize("edit_sync", [False, True])
+def test_leaving_during_save_keeps_another_clients_edit(downstream, tmp_path, page: Page, edit_sync):
+    config = configured(tmp_path)
+    config["settings"].update(sync_every_hours=4, late_warning_hours=24)
+    server = visit(downstream, tmp_path, page, "settings/automation", config)
+    sent = save_late_warning(page)
+    if edit_sync:
+        page.get_by_label("Sync Every (hours)").fill("7")
+    else:
+        page.get_by_label("Late Warning (hours)").fill("38")
     save_on_leaving_settings(page)
-    expect(page.locator("dialog.sheet[open]")).to_contain_text("These settings were changed elsewhere")
-    assert not puts
-    assert server.config()["settings"]["cache_dir"] == "/srv/cache"
+    change_settings_elsewhere(page, server, sync_every_hours=9)
+    with page.expect_response(lambda r: r.request.method == "PUT" and r.request != sent.request) as answer:
+        sent.continue_()
+    assert answer.value.status == (409 if edit_sync else 200)
+    saved = server.config()["settings"]
+    assert (saved["late_warning_hours"], saved["sync_every_hours"]) == (37 if edit_sync else 38, 9)
+    if edit_sync:
+        dialog = page.get_by_role("dialog", name="Save Changes to Settings?")
+        expect(dialog).to_contain_text("These settings were changed elsewhere")
+        dialog.get_by_role("button", name="Continue Editing").click()
+        expect(page.get_by_label("Sync Every (hours)")).to_have_value("7")
+        expect(on_screen(page.get_by_role("main"), "Changed elsewhere since you typed this")).to_be_visible()
+
+
+@pytest.mark.parametrize("second", ["/srv/cache-2", ""])
+def test_settings_dialog_accepts_a_normalized_cache_path(downstream, tmp_path, page: Page, second):
+    server = visit(downstream, tmp_path, page, "settings/connections")
+    sent = edit_again_while_saving(page, "Cache Folder", "/srv/cache/", second)
+    saved = finish_save_on_display(page, sent)
+    assert saved["settings"]["cache_dir"] == "/srv/cache"
+    open_settings_link(page, "Connections")
+    expect(page.get_by_label("Cache Folder")).to_have_value(second)
+    expect(page.get_by_role("main")).not_to_contain_text("Changed elsewhere since you typed this")
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    assert server.config()["settings"]["cache_dir"] == second
+
+
+def test_settings_dialog_refuses_a_followup_after_normalizing_languages(downstream, tmp_path, page: Page):
+    server = visit(downstream, tmp_path, page, "settings/downloads")
+    sent = edit_again_while_saving(page, "Audio Languages", "en,fr", "en, de")
+    saved = finish_save_on_display(page, sent)
+    assert saved["settings"]["movie_audio"] == "en, fr"
+    expect_leave_conflict(page, server, "movie_audio", "en, fr")
 
 
 @pytest.mark.parametrize("reopen", [True, False])
-def test_settings_dialog_refuses_a_followup_while_the_normalized_save_is_pending(
+def test_settings_dialog_accepts_a_followup_while_the_normalized_save_is_pending(
     downstream, tmp_path, page: Page, reopen
 ):
     server = visit(downstream, tmp_path, page, "settings/connections")
@@ -934,9 +1001,8 @@ def test_settings_dialog_refuses_a_followup_while_the_normalized_save_is_pending
         else:
             save_on_leaving_settings(page)
             sent.continue_()
-    assert answer.value.status == 409
-    expect(on_screen(page, "These settings were changed elsewhere")).to_be_visible()
-    assert server.config()["settings"]["cache_dir"] == "/srv/cache"
+    assert answer.value.status == 200
+    assert server.config()["settings"]["cache_dir"] == "/srv/cache-2"
 
 
 @pytest.mark.parametrize("service", ["tmdb", "radarr"])
