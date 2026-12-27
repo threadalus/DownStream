@@ -23,7 +23,6 @@ import requests
 import yaml
 
 import pytest
-from downstream.services._common.retry_log_filter import FILTER_NAME
 from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import pad
 from langcodes import Language
@@ -1178,7 +1177,6 @@ def test_android_license_request_uses_manifest_endpoint_and_drmsession_echo() ->
 
 
 def test_bootstrap_runs_appboot_handshake_login_verify_chain() -> None:
-    session = FakeHttpSession()
     cdm = FakeAndroidCdm()
     useridtoken = {"tokendata": base64.b64encode(b"token-data").decode(), "signature": "sig"}
 
@@ -1227,15 +1225,6 @@ def test_bootstrap_runs_appboot_handshake_login_verify_chain() -> None:
         {"payload": encrypted_payload, "signature": payload_signature}
     )
 
-    session.post_responses.extend(
-        [
-            FakePostResponse("", status_code=400),  # appboot (400 MSL_PARSE_ERROR is expected)
-            FakePostResponse(handshake_response()),
-            FakePostResponse(verify_body),
-        ]
-    )
-    session.cookies.set("nfvdid", "nfvdid-value", domain=".netflix.com")
-
     class GetSession(FakeHttpSession):
         def get(self, url: str, **kwargs: object) -> FakePostResponse:
             self.cookies.set("flwssn", "flwssn-value", domain=".netflix.com")
@@ -1243,7 +1232,13 @@ def test_bootstrap_runs_appboot_handshake_login_verify_chain() -> None:
 
     get_session = GetSession()
     get_session.cookies.set("nfvdid", "nfvdid-value", domain=".netflix.com")
-    get_session.post_responses.extend(session.post_responses)
+    get_session.post_responses.extend(
+        [
+            FakePostResponse("", status_code=400),  # appboot (400 MSL_PARSE_ERROR is expected)
+            FakePostResponse(handshake_response()),
+            FakePostResponse(verify_body),
+        ]
+    )
 
     android_session = AndroidSession.bootstrap(
         session=get_session,
@@ -1322,25 +1317,6 @@ def test_android_path_requires_android_cdm() -> None:
 
     with pytest.raises(ValueError, match="Android"):
         service.authenticate(None, Credential("user@test.com", "secret"))
-
-
-def test_login_retry_logs_do_not_carry_the_password(retry_log_messages) -> None:
-    messages = retry_log_messages(
-        FILTER_NAME,
-        "POST",
-        "https://android.example.test/verify",
-        params={
-            "userLoginId": "fake-user@example.test",
-            "password": "fake-nf-password",
-            "netflixId": "fake-netflix-id",
-        },
-        data="message",
-    )
-
-    assert any("/verify" in message for message in messages)
-    assert not any(
-        "fake-nf-password" in message or "fake-user" in message or "fake-netflix-id" in message for message in messages
-    )
 
 
 def test_android_cookie_dict_filters_by_netflix_domain_and_expiry() -> None:

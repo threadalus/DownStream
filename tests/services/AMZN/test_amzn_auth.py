@@ -405,10 +405,8 @@ def test_authenticate_tries_saved_pairing_before_retained_cookies(
 def test_authenticate_rejects_a_malformed_profile_preference_before_pairing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    authentication_observations: list[object],
 ) -> None:
     service = make_service(tmp_path / "amazon.json")
-    service.observe_authentication = authentication_observations.append
     service.config["preferences"] = {"profile": "Kids"}
     service._ensure_fresh_paired_session = lambda: pytest.fail("pairing must not start")  # type: ignore[method-assign]
     monkeypatch.setattr("downstream.services.AMZN.Service.authenticate", lambda *_args, **_kwargs: None)
@@ -420,11 +418,9 @@ def test_authenticate_rejects_a_malformed_profile_preference_before_pairing(
 def test_cookie_authentication_ignores_a_malformed_profile_preference(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    authentication_observations: list[object],
 ) -> None:
     service = make_service(tmp_path / "amazon.json")
     del service.config["session_file"]
-    service.observe_authentication = authentication_observations.append
     service.config["preferences"] = {"profile": "Kids"}
     service._configure_account = lambda: None  # type: ignore[method-assign]
     monkeypatch.setattr("downstream.services.AMZN.Service.authenticate", lambda *_args, **_kwargs: None)
@@ -1478,12 +1474,9 @@ def test_cookie_fallback_reports_the_web_cdm_client(tmp_path: Path) -> None:
     assert reported_client(service) == "web"
 
 
-def test_tv_fallback_retries_playback_on_the_web_device(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authentication_observations: list[object]
-) -> None:
+def test_tv_fallback_retries_playback_on_the_web_device(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # #191 review: the retried browser request asked for the TV device's Widevine while the web device is PlayReady.
     service = make_service(tmp_path / "amazon.json")
-    service.observe_authentication = authentication_observations.append
     service.cdm_clients = ("tv", "web")
     service.cdm_client = "tv"
     service._retain_cookie_fallback(browser_cookies())
