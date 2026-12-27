@@ -41,6 +41,24 @@ class ConfigCorruptError(RuntimeError):
 
 T = TypeVar("T")
 
+
+def _revision_value(value: Any) -> Any:
+    """Return JSON-safe, order-independent data for an opaque unit revision."""
+    if isinstance(value, Mapping):
+        pairs = [(_revision_value(key), _revision_value(item)) for key, item in value.items()]
+        return ["mapping", sorted(pairs, key=repr)]
+    if isinstance(value, (list, tuple)):
+        return ["sequence", [_revision_value(item) for item in value]]
+    if isinstance(value, (set, frozenset)):
+        return ["set", sorted((_revision_value(item) for item in value), key=repr)]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return [type(value).__name__, value]
+    return [type(value).__name__, str(value)]
+
+
+def _revision_text(value: Any) -> str:
+    return json.dumps(_revision_value(value), sort_keys=True, separators=(",", ":"))
+
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 # Everything a user sets from the web UI's Settings (the ``settings:`` section of config.yaml).
@@ -383,7 +401,7 @@ class ConfigStore:
     def unit_revisions(self, units: Mapping[str, Any]) -> dict[str, str]:
         """Return opaque revisions that advance whenever a unit's saved value changes."""
         values = {
-            str(unit): json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
+            str(unit): _revision_text(value)
             for unit, value in units.items()
         }
         with self._revision_lock:
