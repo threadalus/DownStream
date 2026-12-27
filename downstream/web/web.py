@@ -563,7 +563,8 @@ def public_config(config: Mapping, coordinator: JobCoordinator | None = None) ->
     """What the browser gets: no password hash, and API keys only as "set" or not."""
     settings = sources.thaw(sonarr_sync.load_settings(config))
     config = sources.thaw(config)
-    private_units = config_units(config)
+    private_units = config_units(series_by_id(config))
+    private_units["settings"] = settings
     shown = {k: v for k, v in settings.items() if k not in SECRET_SETTINGS}
     shown.update({f"{k}_set": bool(settings.get(k)) for k in SECRET_SETTINGS})
     shown["downloader_mode"] = "local"
@@ -644,7 +645,7 @@ def public_config(config: Mapping, coordinator: JobCoordinator | None = None) ->
     return {**public, "versions": unit_versions(public, private_units, active.config_store)}
 
 
-def config_units(public: dict) -> dict:
+def config_units(public: Mapping) -> dict:
     """The parts a page saves on their own: each section, and each series ("series:<tvdb>")."""
     units = {k: v for k, v in public.items() if k not in ("series", "versions")}
     units.update({f"series:{k}": v for k, v in (public.get("series") or {}).items()})
@@ -652,7 +653,8 @@ def config_units(public: dict) -> dict:
 
 
 UNIT_SEEN: dict[str, object] = {}  # the parts as pages got them, by fingerprint: what a later save changed from
-UNIT_SEEN_MAX = 5000
+SECRET_SEEN: dict[str, dict[str, str]] = {}  # private values by opaque revision only, evicted with UNIT_SEEN
+UNIT_SEEN_MAX = 10000
 UNIT_SEEN_LOCK = threading.Lock()
 
 
@@ -661,34 +663,43 @@ def _unit_digest(value: object) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def _has_secret_edit(body: Mapping[str, object]) -> bool:
-    settings = body.get("settings")
-    if isinstance(settings, Mapping) and any(key in settings for key in SECRET_SETTINGS):
-        return True
-    workers = settings.get("workers") if isinstance(settings, Mapping) else None
-    return isinstance(workers, list) and any(isinstance(worker, Mapping) and "api_key" in worker for worker in workers)
+def _setting_secrets(settings: object) -> dict[str, str]:
+    if not isinstance(settings, Mapping):
+        return {}
+    values = {key: str(settings[key]) for key in SECRET_SETTINGS if settings.get(key)}
+    workers = settings.get("workers")
+    if isinstance(workers, list):
+        for worker in workers:
+            if isinstance(worker, Mapping) and worker.get("api_key"):
+                name = str(worker.get("name") or "").strip().lower()
+                values[f"worker:{name}"] = str(worker["api_key"])
+    return values
 
 
 def unit_versions(public: dict, private: Mapping[str, object] | None = None, store: ConfigStore | None = None) -> dict:
     """Return opaque revisions for each part and retain public snapshots for conflict merges."""
-    private = private or public
     store = store or CONFIG_STORE
     versions = {}
     entries: list[tuple[str, object, str]] = []
     public_units = config_units(public)
-    private_source = config_units(series_by_id(dict(private))) if "series" in private else private
-    private_units = {unit: private_source.get(unit) for unit in public_units}
-    revisions = store.unit_revisions(private_units)
+    private = private or public_units
+    revisions = store.unit_revisions({unit: private.get(unit) for unit in public_units})
+    secrets = _setting_secrets(private.get("settings"))
     for unit, value in public_units.items():
         text = json.dumps(value, sort_keys=True, default=str)
-        entries.append((revisions[unit], json.loads(text), _unit_digest(value)))
-        versions[unit] = revisions[unit]
+        digest = _unit_digest(value)
+        versions[unit] = f"{revisions[unit]}.{digest}"
+        entries.append((versions[unit], json.loads(text), digest))
     with UNIT_SEEN_LOCK:
+        if "settings" in versions:
+            SECRET_SEEN[versions["settings"]] = secrets
         for revision, parsed, digest in entries:
             UNIT_SEEN[revision] = parsed
             UNIT_SEEN[digest] = parsed
         while len(UNIT_SEEN) > UNIT_SEEN_MAX:  # the oldest first (insertion order)
-            UNIT_SEEN.pop(next(iter(UNIT_SEEN)))
+            oldest = next(iter(UNIT_SEEN))
+            UNIT_SEEN.pop(oldest)
+            SECRET_SEEN.pop(oldest, None)
     return versions
 
 
@@ -725,8 +736,7 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
     norm = lambda v: json.loads(json.dumps(v, sort_keys=True, default=str))
     now = norm(config_units(current))
     versions = current.get("versions") or unit_versions(current)
-    legacy_versions = {unit: _unit_digest(value) for unit, value in config_units(current).items()}
-    secret_edit = _has_secret_edit(body)
+    secret_edits = _setting_secrets(body.get("settings"))
     mine = norm(
         config_units(
             {
@@ -739,10 +749,20 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
     for unit in changed:
         if unit not in mine and unit not in now:
             continue
-        current_revision = base.get(unit) in (versions.get(unit), legacy_versions.get(unit))
-        if unit == "settings" and secret_edit and not current_revision:
-            clash.append(unit)
-        elif current_revision:
+        sent, now_version = str(base.get(unit) or ""), str(versions.get(unit) or "")
+        token, _, digest = sent.rpartition(".")
+        exact = sent == now_version
+        current_revision = exact or (
+            token.partition(":")[0] != now_version.partition(":")[0] and digest == _unit_digest(now.get(unit))
+        )
+        if unit == "settings" and secret_edits and not exact:
+            with UNIT_SEEN_LOCK:
+                before = SECRET_SEEN.get(sent)
+                latest = SECRET_SEEN.get(now_version)
+            if before is None or latest is None or any(before.get(key) != latest.get(key) for key in secret_edits):
+                clash.append(unit)
+                continue
+        if current_revision:
             taken[unit] = mine.get(unit)
         else:
             with UNIT_SEEN_LOCK:
