@@ -381,3 +381,11 @@ def test_reviewed_profile_honours_worker_sdh_mode(tmp_path, monkeypatch, caplog,
     # The harness starts at dl.result, after the service overrides have been loaded.
     monkeypatch.setattr(config, "subtitle", settings)
     assert worker(monkeypatch, caplog, request, listed)["subs"] == expected
+
+
+def test_reviewed_profile_keeps_the_matching_alternate_mix(tmp_path, monkeypatch, caplog):
+    from tests.web.test_profile_audio_filters import COMMENTARY
+
+    listed = ListedService(part(ENGLISH, {**COMMENTARY, "bitrate": 384})).listed
+    request = reviewed_episode(tmp_path, monkeypatch, "profile", listed)
+    assert worker(monkeypatch, caplog, request, listed)["audio"] == ["a0", "a1"]
