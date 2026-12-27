@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from downstream.downloader.core import config as config_module
@@ -115,7 +115,7 @@ class KeyPolicy:
     client_id: str | None = field(default=None, repr=False, compare=False)
     debug_api: bool = field(default=False, repr=False, compare=False)
     quality: int | None = None
-    identity_writes: IdentityCacheWrites | None = field(default=None, repr=False, compare=False)
+    identity_writes: IdentityCacheWrites = field(default_factory=IdentityCacheWrites, repr=False, compare=False)
 
     @classmethod
     def internal(cls, serve: dict[str, Any] | None = None) -> KeyPolicy:
@@ -133,6 +133,16 @@ class KeyPolicy:
         return policy
 
     @classmethod
+    def for_config(cls, api_key: str | None, serve: dict[str, Any] | None = None) -> KeyPolicy:
+        """Read settings for validation and reporting without registering a caller for cache writes."""
+        serve = _serve(serve)
+        table = users_table(serve)
+        if not api_key or api_key not in table:
+            return cls(None, serve)
+        entry = table[api_key]
+        return cls(entry if isinstance(entry, dict) else {}, serve)
+
+    @classmethod
     def of(
         cls,
         api_key: str | None,
@@ -143,23 +153,11 @@ class KeyPolicy:
         debug_api: bool = False,
     ) -> KeyPolicy:
         """The policy of ``api_key`` in ``serve`` (the live config when None); a malformed entry grants nothing."""
-        serve = _serve(serve)
-        table = users_table(serve)
-        if not api_key or api_key not in table:
-            return cls(
-                None,
-                serve,
-                caller_key=api_key,
-                remote_addr=remote_addr,
-                client_id=client_id,
-                debug_api=debug_api,
-            )
-        entry = table[api_key]
-        return cls(
-            entry if isinstance(entry, dict) else {},
-            serve,
+        policy = cls.for_config(api_key, serve)
+        return replace(
+            policy,
             caller_key=api_key,
-            identity_writes=IdentityCacheWrites.for_key(api_key),
+            identity_writes=IdentityCacheWrites.for_key(api_key) if api_key else policy.identity_writes,
             remote_addr=remote_addr,
             client_id=client_id,
             debug_api=debug_api,

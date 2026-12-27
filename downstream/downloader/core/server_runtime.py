@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hmac
 import logging
 import os
 import re
@@ -47,6 +46,7 @@ from downstream.downloader.core.api.events import (
 )
 from downstream.downloader.core.api.auth_policy import (
     add_rate_limit_headers,
+    admit_api_key,
     dashboard_key,
     rate_limit_response,
     validate_server_accounts,
@@ -417,7 +417,7 @@ def _user_policy_error(user_key: str, serve: dict[str, Any], cfg: Any) -> str | 
     entry = users_table(serve).get(user_key)
     if not isinstance(entry, dict):
         return f"serve.users.{key_id(user_key)} must be a mapping"
-    policy = KeyPolicy.of(user_key, serve)
+    policy = KeyPolicy.for_config(user_key, serve)
     username = policy.username or user_key[:8] + "..."
     tier = entry.get("tier")
     if tier is not None and not isinstance(tier, str):
@@ -527,7 +527,7 @@ def prepare_serve_config(
         for user_key in api_keys(serve):
             if problem := _user_policy_error(user_key, serve, cfg):
                 raise ValueError(problem)
-            policy = KeyPolicy.of(user_key, serve)
+            policy = KeyPolicy.for_config(user_key, serve)
             username = policy.username or user_key[:8] + "..."
             for dev_field in ("devices", "playready_devices"):  # unvalidated, a bad grant reads as no devices
                 dev_grants = (policy.entry or {}).get(dev_field)
@@ -604,11 +604,6 @@ def prepare_serve_config(
     )
 
 
-def _is_known_key(request: web.Request, secret_key: str) -> bool:
-    users = (request.app.get("config") or {}).get("users") or {}
-    return any(hmac.compare_digest(secret_key, str(k)) for k in users)
-
-
 def _request_serve_map(request: web.Request) -> dict[str, Any] | None:
     runtime = request.app.get("server_runtime")
     raw = getattr(runtime, "raw_serve", None) if runtime is not None else None
@@ -639,7 +634,7 @@ def make_api_auth_middleware(*, no_key: bool = False, skip_dashboard_prefix: boo
         secret_key = request_secret_key(request)
         if not secret_key:
             return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-        if not _is_known_key(request, secret_key):
+        if not admit_api_key(request, secret_key):
             return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
         serve_map = _request_serve_map(request)
         if request.path != HEALTH_ROUTE:
@@ -685,7 +680,7 @@ def make_cdm_auth_middleware(*, no_key: bool = False, is_playready: bool = False
             secret_key = request_secret_key(request)
             if not secret_key:
                 return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-            if not _is_known_key(request, secret_key):
+            if not admit_api_key(request, secret_key):
                 return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
             serve_map = _request_serve_map(request)
             limited = rate_limit_response(secret_key, serve=serve_map)
@@ -715,7 +710,7 @@ def make_integrated_auth_middleware(*, serve_playready: bool = False) -> Any:
         if request.path.startswith(DASHBOARD_PREFIX):
             return await handler(request)
         secret_key = request_secret_key(request)
-        known = _is_known_key(request, secret_key) if secret_key else False
+        known = admit_api_key(request, secret_key) if secret_key else False
         serve_map = _request_serve_map(request)
         if request.path != HEALTH_ROUTE and secret_key and known:
             limited = rate_limit_response(secret_key, serve=serve_map)

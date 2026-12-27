@@ -28,6 +28,7 @@ from downstream.downloader.core.remote_protocol import HEALTH_ROUTE, APIErrorCod
 from downstream.downloader.core.services import CandidateServiceMetadata, Services
 
 _account_counters: dict[str, int] = {}
+_REQUEST_POLICY = web.RequestKey("key_policy", KeyPolicy)
 log = logging.getLogger("api")
 
 
@@ -35,6 +36,12 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
     """Resolve the calling API key's policy once at the HTTP edge."""
     if request is None:
         return KeyPolicy.of(None)
+    if isinstance(request, Mapping) and (pinned := request.get(_REQUEST_POLICY)) is not None:
+        return pinned
+    return _resolve_request_policy(request, http.request_secret_key(request))
+
+
+def _resolve_request_policy(request: web.Request, secret_key: str | None) -> KeyPolicy:
     headers = getattr(request, "headers", None)
     client_id = (headers.get("X-Client-Id", "")[:64] or None) if headers is not None else None
     app = getattr(request, "app", None)
@@ -42,8 +49,9 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
     runtime = app.get("server_runtime") if isinstance(app, Mapping) else None
     effective_serve = getattr(runtime, "raw_serve", None) if runtime is not None else None
     return KeyPolicy.of(
-        http.request_secret_key(request),
-        serve=effective_serve if isinstance(effective_serve, dict) else None,
+        secret_key,
+        # The runtime updates the top-level mapping in place on reload.
+        serve=effective_serve.copy() if isinstance(effective_serve, dict) else None,
         remote_addr=getattr(request, "remote", None),
         client_id=client_id,
         debug_api=debug_api,
@@ -203,6 +211,18 @@ def add_rate_limit_headers(
     return response
 
 
+def admit_api_key(request: web.Request, secret_key: str) -> bool:
+    """Validate the key and pin its policy and cache writes before a reload can revoke it."""
+    from downstream.downloader.core.server_runtime import ServerRuntime
+
+    with ServerRuntime.reload_lock:
+        users = (request.app.get("config") or {}).get("users") or {}
+        if not any(hmac.compare_digest(secret_key, str(k)) for k in users):
+            return False
+        request[_REQUEST_POLICY] = _resolve_request_policy(request, secret_key)
+        return True
+
+
 @web.middleware
 async def api_key_authentication(request: web.Request, handler: Any) -> web.StreamResponse:
     """Gate every non-dashboard route behind an API key in ``app["config"]["users"]``, then rate limit it."""
@@ -211,7 +231,7 @@ async def api_key_authentication(request: web.Request, handler: Any) -> web.Stre
     secret_key = http.request_secret_key(request)
     if not secret_key:
         return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-    if not any(hmac.compare_digest(secret_key, k) for k in request.app["config"]["users"]):
+    if not admit_api_key(request, secret_key):
         return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
     if request.path == HEALTH_ROUTE:
         return await handler(request)
@@ -460,6 +480,7 @@ def resolve_handler_proxy(
 
 __all__ = (
     "add_rate_limit_headers",
+    "admit_api_key",
     "api_key_authentication",
     "caller_key",
     "dashboard_authentication",
