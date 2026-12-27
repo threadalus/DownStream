@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
-import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
+import { advanceDraft, carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import { mergeDraftOver } from './settingsStore';
 import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
 
@@ -241,6 +241,20 @@ describe('waiting for a save that the draft depends on', () => {
   ] as const)('%s', (_, draft, earlier, wait) => {
     expect(carriedSaveKeys(draft, { sent: earlier }).size > 0).toBe(wait);
   });
+});
+
+it('advances an unrelated retained edit to its own save response', () => {
+  const workerSent = edit(original, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(24);
+  workerSaved.settings.workers = [{ name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  const advanced = advanceDraft(retained, { sent: workerSent, saved: workerSaved });
+
+  expect(advanced.baseConfig).toBe(workerSaved);
+  expect(advanced.observed).toBeUndefined();
+  expect(advanced.fields).toEqual(retained.fields);
 });
 
 describe('reopening a section while a save is pending', () => {

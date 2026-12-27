@@ -162,7 +162,10 @@ export function advanceDraft(
 ): SettingsDraft {
   let current = draft;
   for (const save of saves) {
-    if (save && chooseSaveBase(current, save) === save.saved) {
+    const saveKeys = save && edits(save.sent);
+    const currentKeys = edits(current);
+    const doesNotTouchDraft = saveKeys && [...currentKeys.keys()].every((key) => !saveKeys.has(key));
+    if (save && (doesNotTouchDraft || chooseSaveBase(current, save) === save.saved)) {
       current = { ...current, baseConfig: save.saved, observed: undefined };
     }
   }

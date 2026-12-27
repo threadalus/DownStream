@@ -1636,7 +1636,10 @@ def test_reopened_section_starts_a_new_edit_while_saving(downstream, tmp_path, p
     main = page.get_by_role("main")
     open_settings_link(page, "Display")
     observed = open_settings_link(page, "Automation")
-    assert observed["settings"] == sent.request.post_data_json["base"]["settings"]
+    if other == "none":
+        assert observed["settings"] == sent.request.post_data_json["base"]["settings"]
+    else:
+        assert observed["settings"] != sent.request.post_data_json["base"]["settings"]
     late = page.get_by_label("Late Warning (hours)")
     expect(late).to_have_value("24")
     expect(sync).to_have_value("7" if with_sync else "4")
