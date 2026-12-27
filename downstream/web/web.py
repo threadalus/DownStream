@@ -4278,6 +4278,11 @@ async def _refresh_series(
             discover=bool(show.get("managed") or (sources.managed(show) and (policy or force_refresh))),
             quality_ttl=policy.ttl if policy else timedelta(days=AVAILABILITY_QUALITY_TTL_DAYS),
             now=plan_now,
+            itunes_suppressed_locators=(
+                cached_entry.get(availability.ITUNES_SUPPRESSED_LOCATORS_FIELD)
+                if isinstance(cached_entry, Mapping)
+                else None
+            ),
         )
         update = dict(
             probed_rows=probed["services"],

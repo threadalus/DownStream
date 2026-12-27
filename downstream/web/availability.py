@@ -597,6 +597,8 @@ def merge_availability_cache_entry(
                     }
                     if newer:
                         retained[listing] = newer
+    merged_services = [row for tag in present_tags for row in merged_rows[tag]]
+    previous_services = [row for group in existing_rows.values() for row in group]
     return {
         **({"_verified_started": retained} if retained else {}),
         "checked": merged_checked,
@@ -606,7 +608,10 @@ def merge_availability_cache_entry(
         "configured_services": expected_tags,
         "service_signatures": merged_sigs,
         "service_probe_started": merged_started,
-        "services": [row for tag in present_tags for row in merged_rows[tag]],
+        ITUNES_SUPPRESSED_LOCATORS_FIELD: _merge_itunes_suppressed_locators(
+            existing, previous_services, merged_services
+        ),
+        "services": merged_services,
     }
 
 
@@ -856,6 +861,45 @@ def _apple_locator(value: str) -> str:
     return suffix if suffix.startswith("umc.cmc.") else value
 
 
+ITUNES_SUPPRESSED_LOCATORS_FIELD = "itunes_suppressed_locators"
+
+
+def _itunes_franchise_key(title: str, title_key_fn: Callable[[str], str]) -> str:
+    stripped = TITLE_QUALIFIER.sub("", title).strip()
+    return title_key_fn(stripped if stripped else title)
+
+
+def _is_itunes_availability_row(row: Mapping[str, Any]) -> bool:
+    if row.get("service") != "ATVP" or not row.get("url"):
+        return False
+    if row.get("display_service") == "ITUNES":
+        return True
+    return sources.catalog_of(row) == "itunes"
+
+
+def _itunes_row_locator(row: Mapping[str, Any]) -> str:
+    return _apple_locator(str(row["url"]))
+
+
+def _merge_itunes_suppressed_locators(
+    existing: Mapping[str, Any] | None,
+    previous_services: Sequence[Mapping[str, Any]],
+    incoming_services: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Remember iTunes locators the user removed so rediscovery does not restore them."""
+    suppressed = {
+        _apple_locator(str(value))
+        for value in (existing or {}).get(ITUNES_SUPPRESSED_LOCATORS_FIELD) or ()
+        if value
+    }
+    prev_configured = {
+        _itunes_row_locator(row) for row in previous_services if _is_itunes_availability_row(row) and row.get("configured")
+    }
+    incoming_urls = {_itunes_row_locator(row) for row in incoming_services if _is_itunes_availability_row(row)}
+    suppressed.update(loc for loc in prev_configured if loc not in incoming_urls)
+    return sorted(suppressed)
+
+
 class ItunesSeasonDiscovery:
     """Find separate iTunes season listings related to a configured purchase."""
 
@@ -873,19 +917,15 @@ class ItunesSeasonDiscovery:
         cached_rows: CachedRows | None,
         *,
         configured_url: str = "",
+        persisted: Sequence[str] | None = None,
     ) -> set[str]:
         """iTunes locators the user saved before but removed from sources (deliberate replacement)."""
         current = ItunesSeasonDiscovery.saved_locators(show)
         configured = _apple_locator(configured_url)
-        suppressed: set[str] = set()
+        suppressed = {_apple_locator(str(value)) for value in persisted or () if value}
         for row in _rows(cached_rows):
-            if (
-                row.get("service") == "ATVP"
-                and row.get("display_service") == "ITUNES"
-                and row.get("configured")
-                and row.get("url")
-            ):
-                locator = _apple_locator(str(row["url"]))
+            if _is_itunes_availability_row(row) and row.get("configured"):
+                locator = _itunes_row_locator(row)
                 if locator not in current and locator != configured:
                     suppressed.add(locator)
         return suppressed
@@ -974,6 +1014,7 @@ def probe_service_availability_rows(
     force_tracks: bool = False,
     quality_ttl: timedelta = timedelta(days=DEFAULT_QUALITY_TTL_DAYS),
     now: datetime | None = None,
+    itunes_suppressed_locators: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Match and probe each catalog separately, even when two offers share a URL."""
     tag = str(service_info.get("tag") or "").strip()
@@ -1003,8 +1044,31 @@ def probe_service_availability_rows(
     displays = display_services.display_services_for_adapter(tag)
     cached_all = _rows(cached_row)
     cached = [r for r in cached_all if r.get("url") and (not configured or r["url"] == configured_url)]
-    details: dict[tuple[str, str], dict[str, Any]] = {}
+    episode_groups: dict[tuple[str, str], dict[int, list[Mapping[str, Any]]]] = {}
+    details: dict[tuple[str, str, int, int], dict[str, Any]] = {}
     title = str(serie.get("title") or "").strip()
+
+    def _episodes_for_direction(
+        episodes: dict[int, list[Mapping[str, Any]]],
+        *,
+        after_season: int,
+        before_season: int,
+    ) -> dict[int, list[Mapping[str, Any]]]:
+        if after_season and any(
+            season <= after_season
+            or (season_count and season > season_count)
+            or not _episodes_by_number(eps)
+            for season, eps in episodes.items()
+        ):
+            return {}
+        if before_season and any(
+            season >= before_season
+            or (season_count and season > season_count)
+            or not _episodes_by_number(eps)
+            for season, eps in episodes.items()
+        ):
+            return {}
+        return episodes
 
     def failure(err: Exception) -> dict[str, Any]:
         return {
@@ -1048,10 +1112,11 @@ def probe_service_availability_rows(
             if match
             else ((attached or {}).get("service_options") or {}).get("--catalog", "")
         )
-        key = (url, catalog)
-        if key not in details:
+        listing_key = (url, catalog)
+        cache_key = (url, catalog, after_season, before_season)
+        if cache_key not in details:
             if auth_failure is not None:
-                details[key] = dict(auth_failure)
+                details[cache_key] = dict(auth_failure)
             else:
                 source = {} if after_season or before_season else (attached or {})
                 probe_show = {**source, "service": tag, "title": url}
@@ -1068,39 +1133,38 @@ def probe_service_availability_rows(
                     ),
                     None,
                 )
-                try:
-                    episodes = _group_episodes_by_season(list_titles_fn(probe_show))
-                except Exception as err:
-                    details[key] = failure(err)
-                else:
-                    if after_season and any(
-                        n <= after_season or (season_count and n > season_count) or not _episodes_by_number(eps)
-                        for n, eps in episodes.items()
-                    ):
-                        episodes = {}
-                    if before_season and any(
-                        n >= before_season or (season_count and n > season_count) or not _episodes_by_number(eps)
-                        for n, eps in episodes.items()
-                    ):
-                        episodes = {}
-                    details[key] = _probe_seasons(
-                        episodes,
-                        probe_show,
-                        list_tracks_fn,
-                        ladder=ladder,
-                        generate_dv=generate_dv,
-                        sanitize_error_fn=sanitize_error_fn,
-                        cached_row=None if force_tracks else previous,
-                        cached_checked=cached_checked,
-                        now_utc=now_utc,
-                        quality_ttl=quality_ttl,
+                if listing_key not in episode_groups:
+                    try:
+                        episode_groups[listing_key] = _group_episodes_by_season(list_titles_fn(probe_show))
+                    except Exception as err:
+                        details[cache_key] = failure(err)
+                if cache_key not in details:
+                    episodes = _episodes_for_direction(
+                        episode_groups.get(listing_key, {}),
+                        after_season=after_season,
+                        before_season=before_season,
                     )
-                if details[key].get("status") == "needs_auth":
-                    auth_failure = {
-                        "status": "needs_auth",
-                        "error": details[key].get("error") or "Sign in required",
-                    }
-        row = {**base, **details[key], "url": url, "candidates": candidates, "match": "confident"}
+                    if not episodes:
+                        details[cache_key] = {"status": "empty"}
+                    else:
+                        details[cache_key] = _probe_seasons(
+                            episodes,
+                            probe_show,
+                            list_tracks_fn,
+                            ladder=ladder,
+                            generate_dv=generate_dv,
+                            sanitize_error_fn=sanitize_error_fn,
+                            cached_row=None if force_tracks else previous,
+                            cached_checked=cached_checked,
+                            now_utc=now_utc,
+                            quality_ttl=quality_ttl,
+                        )
+            if details[cache_key].get("status") == "needs_auth":
+                auth_failure = {
+                    "status": "needs_auth",
+                    "error": details[cache_key].get("error") or "Sign in required",
+                }
+        row = {**base, **details[cache_key], "url": url, "candidates": candidates, "match": "confident"}
         for field in ("title", "entitlement", "label", "channel"):
             row[field] = str(match.get(field) or "")
         if catalog:
@@ -1139,16 +1203,26 @@ def probe_service_availability_rows(
             original["title"] = _clean_candidate(originals[0])["title"]
         if not locator.startswith("umc.cmc.") or (not need_backward and not need_forward):
             return rows
-        base_key = title_key_fn(title)
-        suppressed = ItunesSeasonDiscovery.suppressed_locators(show, cached_all, configured_url=configured_url)
+        base_key = _itunes_franchise_key(title, title_key_fn)
+        suppressed = ItunesSeasonDiscovery.suppressed_locators(
+            show,
+            cached_all,
+            configured_url=configured_url,
+            persisted=itunes_suppressed_locators,
+        )
         display = cached_display(original)
+        appended_locators: set[str] = set()
 
         def append_split(candidate: Mapping[str, Any], *, after: int = 0, before: int = 0) -> None:
             url = str(candidate["url"] or candidate["id"])
+            locator = _apple_locator(url)
+            if locator in appended_locators:
+                return
             split = probe(url, candidate, [], display, after_season=after, before_season=before)
             if split["status"] != "empty":
                 split.update(match="needs_confirmation", configured=False, source_url="", split_from=original["url"])
                 rows.append(split)
+                appended_locators.add(locator)
 
         if need_backward:
             for candidate in ItunesSeasonDiscovery.precursors(
@@ -1156,12 +1230,10 @@ def probe_service_availability_rows(
             ):
                 append_split(candidate, before=first)
         if need_forward:
-            match, _ = match_search_results(originals, title, serie.get("year"), title_key_fn=title_key_fn)
-            if match:
-                for candidate in ItunesSeasonDiscovery.followups(
-                    purchases, locator, base_key, show, title_key_fn, suppressed=suppressed
-                ):
-                    append_split(candidate, after=last)
+            for candidate in ItunesSeasonDiscovery.followups(
+                purchases, locator, base_key, show, title_key_fn, suppressed=suppressed
+            ):
+                append_split(candidate, after=last)
         return rows
 
     def reprobe(row: Mapping[str, Any]) -> dict:
@@ -1937,6 +2009,7 @@ def probe_series_availability(
     discover: bool = False,
     quality_ttl: timedelta = timedelta(days=DEFAULT_QUALITY_TTL_DAYS),
     now: datetime | None = None,
+    itunes_suppressed_locators: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Probe configured services in parallel and compute sorted rows plus per-season winners."""
     saved = sources.series_sources(show)
@@ -1991,6 +2064,7 @@ def probe_series_availability(
                     now=probe_now,
                     discover=discover,
                     known_listings=known,
+                    itunes_suppressed_locators=itunes_suppressed_locators,
                 )
 
             rows: list[dict[str, Any]] = []

@@ -1551,18 +1551,99 @@ def test_itunes_split_does_not_restore_deliberately_removed_season() -> None:
             "seasons": {"1": {"episodes": 6}},
         }
     ]
-    view = availability.probe_series_availability(
-        [{"tag": "ATVP"}],
-        {"title": "Secret City", "year": 2016, "seasonCount": 2},
+    params = dict(
+        serie={"title": "Secret City", "year": 2016, "seasonCount": 2},
         show=show,
         discover=True,
-        cached_rows={"ATVP": cached_rows},
         search_fn=lambda *_: offers,
         list_titles_fn=lambda source: _episode_list({2 if source["title"] == second else 1: 6}),
         list_tracks_fn=lambda *_: [],
         title_key_fn=_simple_title_key,
     )
-    assert [row["url"] for row in view["services"]] == [second]
+    first_pass = availability.probe_series_availability([{"tag": "ATVP"}], **params, cached_rows={"ATVP": cached_rows})
+    assert [row["url"] for row in first_pass["services"]] == [second]
+    merged = availability.merge_availability_cache_entry(
+        {"services": cached_rows},
+        probed_rows=first_pass["services"],
+        kept_rows=None,
+        current_tags=["ATVP"],
+        service_signatures={"ATVP": "sig"},
+        full_probe_signature="sig",
+        probe_started=1,
+        checked="2026-01-01T00:00:00Z",
+    )
+    assert availability.ITUNES_SUPPRESSED_LOCATORS_FIELD in merged
+    assert "umc.cmc.first" in merged[availability.ITUNES_SUPPRESSED_LOCATORS_FIELD]
+    second_pass = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        **params,
+        cached_rows={"ATVP": merged["services"]},
+        itunes_suppressed_locators=merged[availability.ITUNES_SUPPRESSED_LOCATORS_FIELD],
+    )
+    assert [row["url"] for row in second_pass["services"]] == [second]
+
+
+def test_itunes_split_middle_season_discovers_both_directions() -> None:
+    middle = "https://tv.apple.com/au/show/example-return/umc.cmc.middle"
+    first = "https://tv.apple.com/au/show/example/umc.cmc.first"
+    last = "https://tv.apple.com/au/show/example-finale/umc.cmc.last"
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        {**purchase, "title": "Example", "url": first},
+        {**purchase, "title": "Example: Return", "url": middle},
+        {**purchase, "title": "Example: Finale", "url": last},
+    ]
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": middle, "service_options": {"--catalog": "itunes"}}],
+    }
+
+    def seasons_for(url: str) -> dict[int, int]:
+        if url == first:
+            return {1: 2}
+        if url == middle:
+            return {2: 2}
+        return {3: 2}
+
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        {"title": "Example", "seasonCount": 3},
+        show=show,
+        discover=True,
+        search_fn=lambda *_: offers,
+        list_titles_fn=lambda source: _episode_list(seasons_for(source["title"])),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    rows = view["services"]
+    assert [row["url"] for row in rows] == [middle, first, last]
+    assert rows[0]["match"] == "confident"
+    assert [row["match"] for row in rows[1:]] == ["needs_confirmation", "needs_confirmation"]
+    assert [{s for s in row["seasons"]} for row in rows] == [{"2"}, {"1"}, {"3"}]
+
+
+def test_itunes_split_normalizes_country_qualifier_for_franchise_key() -> None:
+    from downstream.web.web import title_key as web_title_key
+
+    first = "https://tv.apple.com/au/show/example/umc.cmc.first"
+    second = "https://tv.apple.com/au/show/finale/umc.cmc.second"
+    purchase = {"catalog": "itunes", "entitlement": "Episodes available"}
+    offers = [
+        {**purchase, "title": "Example", "url": first},
+        {**purchase, "title": "Example: Finale", "url": second},
+    ]
+    show = {"managed": True, "sources": [{"service": "ATVP", "title": first, "service_options": {"--catalog": "itunes"}}]}
+    view = availability.probe_series_availability(
+        [{"tag": "ATVP"}],
+        {"title": "Example (US)", "seasonCount": 2},
+        show=show,
+        discover=True,
+        search_fn=lambda *_: offers,
+        list_titles_fn=lambda source: _episode_list({1 if source["title"] == first else 2: 2}),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=web_title_key,
+    )
+    assert [row["url"] for row in view["services"]] == [first, second]
 
 
 @pytest.mark.parametrize(
