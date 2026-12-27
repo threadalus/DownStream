@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.10] - 2026-12-27
+
+### Fixed
+
+- Home **Upcoming** no longer says there are no releases in the next three days while the local episode catalogue is still warming after startup; it keeps checking until calendar data arrives. (#1074)
+
 ## [2.6.9] - 2026-12-27
 
 ### Fixed
