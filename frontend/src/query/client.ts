@@ -2,7 +2,6 @@ import {
   QueryClient,
   type InvalidateOptions,
   type InvalidateQueryFilters,
-  type QueryExecuteOptions,
   type QueryKey,
 } from '@tanstack/react-query';
 
@@ -28,7 +27,7 @@ export function createAppQueryClient(): QueryClient {
  * one-shot terminal service sign-in result (sync.py / web.py). Speculative reads
  * and router preloads must never touch them while a service sign-in is active.
  */
-export function isSignInExclusivePath(path: string): boolean {
+function isSignInExclusivePath(path: string): boolean {
   let url: URL;
   try {
     url = new URL(path, 'http://downstream.local');
@@ -138,7 +137,7 @@ export function createSignInLock(): SignInLock {
   };
 }
 
-export const isSignInExclusiveQueryKey = (queryKey: QueryKey): boolean =>
+const isSignInExclusiveQueryKey = (queryKey: QueryKey): boolean =>
   queryKey[0] === 'busy' ||
   (queryKey[0] === 'services' && queryKey[1] === 'status' && (queryKey[2] === 'auth' || queryKey[2] === 'full'));
 
@@ -150,24 +149,4 @@ export function invalidateQueriesSafely<TQueryKey extends QueryKey = QueryKey>(
     ...filters,
     predicate: (q) => (!lock.isActive() || !isSignInExclusiveQueryKey(q.queryKey)) && (callerPredicate ? callerPredicate(q) : true),
   }, options);
-}
-
-export function speculativePrefetch<
-  TQueryFnData,
-  TError = Error,
-  TData = TQueryFnData,
-  TQueryKey extends QueryKey = QueryKey,
->(
-  queryClient: QueryClient,
-  lock: SignInLock,
-  path: string,
-  options: QueryExecuteOptions<TQueryFnData, TError, TData, TQueryFnData, TQueryKey>,
-): Promise<void> {
-  if (!lock.canSpeculativelyRead(path)) {
-    return Promise.resolve();
-  }
-  return queryClient.query(options).then(
-    () => undefined,
-    () => undefined,
-  );
 }

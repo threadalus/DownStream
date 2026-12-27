@@ -1,29 +1,44 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildTrackOptions as downloadsIndexBuildTrackOptions,
-  formatEpisodeSpans as downloadsIndexFormatEpisodeSpans,
-  parseRangeExpr as downloadsIndexParseRangeExpr,
-} from '../features/downloads/index';
-import {
-  buildTrackOptions as downloadsSheetBuildTrackOptions,
-  formatEpisodeSpans as downloadsSheetFormatEpisodeSpans,
-  parseRangeExpr as downloadsSheetParseRangeExpr,
-  type SeasonTrackData as DlSeasonTrackData,
-  type SelectableEpisode,
-  type TrackAudioItem as DlAudio,
-  type TrackSelection as DlTrackSelection,
-  type TrackSubtitleItem as DlSub,
-  type TrackVideoItem as DlVideo,
-} from '../features/downloads/TrackPickerSheet';
-import {
   buildTrackOptions as seriesBuildTrackOptions,
   cmpPos as seriesCmpPos,
   formatEpisodeSpans as seriesFormatEpisodeSpans,
   parseRangeExpr as seriesParseRangeExpr,
   type TrackSelection as SeriesTrackSelection,
 } from '../features/series/seriesHelpers';
-import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
-import { applyAudioTrackOptions, applyVideoTrackOptions, audioGroupKey, audioHaystack, buildTrackOptions, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, hasUsableTrackId, isSafeTrackId, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack, type TrackSelection } from './trackOptions';
+import type {
+  SeasonTrackData as SeriesSeasonTrackData,
+  SeriesEpisode,
+  TrackAudioItem as SeriesAudio,
+  TrackSubtitleItem as SeriesSub,
+  TrackVideoItem as SeriesVideo,
+} from '../features/series/types';
+import {
+  applyAudioTrackOptions,
+  applyVideoTrackOptions,
+  audioGroupKey,
+  audioHaystack,
+  buildTrackOptions,
+  cmpPos,
+  defaultSelection,
+  fmtBitrate,
+  fmtBytes,
+  formatEpisodeSpans,
+  hasMedia,
+  hasUsableTrackId,
+  isSafeTrackId,
+  parseRangeExpr,
+  rangeCls,
+  seasonLabel,
+  subtitleHaystack,
+  videoHaystack,
+  type TrackAudioOptionItem,
+  type TrackDefaultsSource,
+  type TrackOptionsData,
+  type TrackSelection,
+  type TrackSubtitleOptionItem,
+  type TrackVideoOptionItem,
+} from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
   it('formats season labels including Specials for season 0', () => {
@@ -131,24 +146,35 @@ describe('trackOptions selection, grouping, and media presence', () => {
     expect(hasMedia({ sel: { ...empty, subtitles: new Set(['s1']) } })).toBe(true);
   });
 
-  it('accepts Series and Downloads track shapes without casts', () => {
+  it('accepts Series track shapes and nullable fields without casts', () => {
     const sV: SeriesVideo = { id: 'v1', codec: 'HEVC', range_badges: ['DV'], estimated_bytes: 1e6, bitrate: 1000 };
     const sA: SeriesAudio = { id: 'a1', language: 'en', codec: 'EC3', channels: '5.1' };
     const sS: SeriesSub = { id: 's1', language: 'en', forced: true };
     const sD: SeriesSeasonTrackData = { video: [sV], audio: [sA], subtitles: [sS], defaults: { video: 'v1', audio: ['a1'], subtitles: ['s1'], chapters: true } };
-    const dV: DlVideo = { id: 'v2', codec: null, codec_display: 'AVC', range_badges: null, estimated_bytes: null, bitrate: null };
-    const dA: DlAudio = { id: 'a2', language: 'fr', codec: null, channels: 6, descriptive: true };
-    const dS: DlSub = { id: 's2', language: null, kind: 'SDH', sdh: true };
-    const dD: DlSeasonTrackData = { video: [dV], audio: [dA], subtitles: [dS], defaults: { video: null, audio: null, subtitles: ['s2'], chapters: false } };
+    const sparseV = { id: 'v2', codec_display: 'AVC' };
+    const sparseA = { id: 'a2', language: 'fr', channels: 6, descriptive: true };
+    const sparseS = { id: 's2', kind: 'SDH', sdh: true };
+    const sparseD: TrackDefaultsSource & TrackOptionsData = {
+      video: [sparseV],
+      audio: [sparseA],
+      subtitles: [sparseS],
+      defaults: { video: null, audio: null, subtitles: ['s2'], chapters: false },
+    };
     expect([videoHaystack(sV), audioHaystack(sA), subtitleHaystack(sS), audioGroupKey(sA)]).toEqual(['hevc h.265 dv', 'en ec3 dolby digital+ 5.1', 'en forced', 'en|EC3|0']);
-    expect([videoHaystack(dV), audioHaystack(dA), subtitleHaystack(dS), audioGroupKey(dA)]).toEqual(['avc h.264', 'fr 6 ad descriptive', 'sdh sdh', 'fr||1']);
-    expect([fmtBytes(sV.estimated_bytes), fmtBitrate(sV.bitrate), fmtBytes(dV.estimated_bytes), fmtBitrate(dV.bitrate)]).toEqual(['1 MB', '1.0 Mbps', '', '']);
-    expect([hasMedia({ sel: defaultSelection(sD) }), hasMedia({ sel: defaultSelection(dD) })]).toEqual([true, true]);
+    expect([videoHaystack(sparseV), audioHaystack(sparseA), subtitleHaystack(sparseS), audioGroupKey(sparseA)]).toEqual(['avc h.264', 'fr 6 ad descriptive', 'sdh sdh', 'fr||1']);
+    expect([fmtBytes(sV.estimated_bytes), fmtBitrate(sV.bitrate), fmtBytes(undefined), fmtBitrate(undefined)]).toEqual(['1 MB', '1.0 Mbps', '', '']);
+    expect([hasMedia({ sel: defaultSelection(sD) }), hasMedia({ sel: defaultSelection(sparseD) })]).toEqual([true, true]);
   });
 });
 
+interface EpisodePos {
+  id: number;
+  seasonNumber: number;
+  episodeNumber: number;
+}
+
 describe('trackOptions episode range helpers', () => {
-  const eps: SelectableEpisode[] = [
+  const eps: EpisodePos[] = [
     { id: 101, seasonNumber: 1, episodeNumber: 1 },
     { id: 102, seasonNumber: 1, episodeNumber: 2 },
     { id: 103, seasonNumber: 1, episodeNumber: 3 },
@@ -197,7 +223,7 @@ describe('trackOptions episode range helpers', () => {
     expect(formatEpisodeSpans(many)).toBe('S01E01, S01E03, S01E05, S01E07 … +2 more');
   });
 
-  it('accepts SeriesEpisode and SelectableEpisode without casts and matches series and downloads re-exports', () => {
+  it('accepts SeriesEpisode shapes without casts and matches series re-exports', () => {
     const seriesEps: SeriesEpisode[] = [
       { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored: true },
       { id: 2, seasonNumber: 1, episodeNumber: 2, title: 'Next', hasFile: false, monitored: true },
@@ -209,10 +235,6 @@ describe('trackOptions episode range helpers', () => {
     expect(seriesCmpPos).toBe(cmpPos);
     expect(seriesParseRangeExpr).toBe(parseRangeExpr);
     expect(seriesFormatEpisodeSpans).toBe(formatEpisodeSpans);
-    expect(downloadsSheetParseRangeExpr).toBe(parseRangeExpr);
-    expect(downloadsSheetFormatEpisodeSpans).toBe(formatEpisodeSpans);
-    expect(downloadsIndexParseRangeExpr).toBe(parseRangeExpr);
-    expect(downloadsIndexFormatEpisodeSpans).toBe(formatEpisodeSpans);
   });
 });
 
@@ -253,9 +275,9 @@ describe('trackOptions video and audio option builders', () => {
     expect(runVideo('v-lo', vHi && vLo ? [vHi, { ...vLo, height: 1080 }] : [], undefined, { bulk: false, useIds: false })).toEqual({ '--quality': '1080', '--vcodec': 'HEVC', '--range': 'HDR10+', '--vbitrate': 5000 });
     expect(runVideo('v-dv-lo', videos, { video: 'v-dv-lo', video_range: 'HYBRID', video_max_kbps: 14999.6 }, { bulk: false, useIds: true })).toEqual({ '--quality': '2160', '--vcodec': 'HEVC', '--range': 'HYBRID', '--vbitrate-range': '0-15000' });
     expect(runVideo('v-dv-lo', videos, { video: 'v-dv-lo', video_range: 'HYBRID' }, { bulk: false, useIds: true })).toEqual({ '--quality': '2160', '--vcodec': 'HEVC', '--range': 'HYBRID', '--vbitrate-range': '0-12600' });
-    const dlVideos: DlVideo[] = [{ id: 'dv1', height: null, eq_height: 1080, codec: null, range: 'SDR', bitrate: null }];
+    const dlVideos: TrackVideoOptionItem[] = [{ id: 'dv1', eq_height: 1080, range: 'SDR' }];
     expect(runVideo('dv1', dlVideos, { video: null, video_range: null, video_max_kbps: null }, { bulk: false, useIds: true })).toEqual({ '--quality': '1080', '--range': 'SDR', '--video-ids': 'dv1' });
-    const guardVideos: DlVideo[] = [
+    const guardVideos: SeriesVideo[] = [
       { id: '--bad', height: 1080, codec: 'HEVC', range: 'SDR', bitrate: 4000 },
       { id: 'v-ph', id_placeholder: true, height: 1080, codec: 'HEVC', range: 'SDR', bitrate: 4000 },
       { id: 'v-hi2', height: 1080, codec: 'HEVC', range: 'SDR', bitrate: 8000 },
@@ -266,7 +288,7 @@ describe('trackOptions video and audio option builders', () => {
 
   it('builds audio flags across IDs, descriptive, atmos, codecs, numeric/string channels, and bitrates', () => {
     expect(runAudio(new Set(), [], { bulk: false, useIds: true })).toEqual({ '--no-audio': true });
-    const dlAudios: DlAudio[] = [
+    const dlAudios: TrackAudioOptionItem[] = [
       { id: 'a-en-hi', language: 'en', codec: 'EC3', channels: 6, atmos: true, descriptive: false, bitrate: 768 },
       { id: 'a-en-lo', language: 'en', codec: 'AAC', channels: 2, atmos: false, descriptive: false, bitrate: 128 },
       { id: 'a-en-mid', language: 'en', codec: 'AAC', channels: 2, atmos: false, descriptive: false, bitrate: 256 },
@@ -285,14 +307,11 @@ describe('trackOptions video and audio option builders', () => {
 describe('trackOptions buildTrackOptions', () => {
   const emptySel: TrackSelection = { video: null, audio: new Set(), subtitles: new Set(), chapters: false };
 
-  it('handles null and undefined track data and re-exports identically from series and downloads', () => {
+  it('handles null and undefined track data and re-exports identically from series', () => {
     const sel: SeriesTrackSelection = emptySel;
-    const dlSel: DlTrackSelection = emptySel;
     expect(buildTrackOptions(sel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
-    expect(buildTrackOptions(dlSel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
+    expect(buildTrackOptions(sel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
     expect(seriesBuildTrackOptions).toBe(buildTrackOptions);
-    expect(downloadsSheetBuildTrackOptions).toBe(buildTrackOptions);
-    expect(downloadsIndexBuildTrackOptions).toBe(buildTrackOptions);
   });
 
   it('builds subtitle IDs, forced-only, mixed forced, SDH/CC modes, and chapter flags', () => {
@@ -337,17 +356,15 @@ describe('trackOptions buildTrackOptions', () => {
     expect(pick(['s-ja-plain'], true)['--no-chapters']).toBeUndefined();
   });
 
-  it('falls back from subtitle IDs on placeholder or unsafe IDs and accepts Downloads SeasonTrackData', () => {
-    const dlData: DlSeasonTrackData = {
-      video: [{ id: 'v1', height: null, eq_height: 1080, codec: null, range: 'SDR', bitrate: null }],
-      audio: [{ id: 'a1', language: 'en', codec: null, channels: 2 }],
+  it('falls back from subtitle IDs on placeholder or unsafe IDs', () => {
+    const dlData: TrackOptionsData = {
+      video: [{ id: 'v1', eq_height: 1080, range: 'SDR' }],
+      audio: [{ id: 'a1', language: 'en', channels: 2 }],
       subtitles: [
         { id: 's-ok', id_placeholder: false, language: 'en', forced: false, sdh: false, cc: false },
         { id: 's-ph', id_placeholder: true, language: 'en', forced: false, sdh: false, cc: false },
         { id: '--bad', language: 'fr', forced: true, sdh: false, cc: false },
       ],
-      chapters: [],
-      defaults: null,
     };
     const pickDl = (subtitles: string[], flags?: { bulk?: boolean; singleEpisode?: boolean }) =>
       buildTrackOptions({ video: 'v1', audio: new Set(['a1']), subtitles: new Set(subtitles), chapters: false }, dlData, flags);
@@ -365,17 +382,17 @@ describe('trackOptions buildTrackOptions', () => {
       '--quality': '1080', '--range': 'SDR', '--video-ids': 'v1', '--audio-ids': 'a1',
       '--s-lang': 'en', '--forced-subs': true, '--forced-s-lang': 'fr',
     });
-    expect(buildTrackOptions(emptySel, { video: null, audio: null, subtitles: null, chapters: null, defaults: null })).toEqual({
+    expect(buildTrackOptions(emptySel, { video: [], audio: [], subtitles: [] })).toEqual({
       '--no-video': true, '--no-audio': true, '--no-subs': true,
     });
   });
 
   it('keeps --sdh-mode fallback when selected non-forced subtitles have no language', () => {
-    const noLangData: DlSeasonTrackData = {
+    const noLangData: TrackOptionsData = {
       subtitles: [
         { id: 's-plain', language: null, forced: false, sdh: false, cc: false },
         { id: 's-sdh', language: null, forced: false, sdh: true, cc: false },
-      ],
+      ] satisfies TrackSubtitleOptionItem[],
     };
     const pick = (subtitles: string[]) =>
       buildTrackOptions({ video: null, audio: new Set(), subtitles: new Set(subtitles), chapters: false }, noLangData, { bulk: true });

@@ -573,7 +573,7 @@ const notificationsRoute = createRoute({
   component: NotificationsScreen.Component,
 });
 
-// 9. Legacy /inbox route opens the Notification Bell overlay over Home.
+// /inbox opens Notification Bell over Home (legacy deep link).
 const inboxRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/inbox',
