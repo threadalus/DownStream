@@ -70,12 +70,22 @@ export function fmtOpts(
         (!skip || !skip.has(k)) &&
         v !== null &&
         v !== undefined &&
-        v !== false &&
         v !== '' &&
         !isExplicitEmpty(v),
     )
     .map(([k, v]) => (v === true ? k : `${k} ${String(v)}`))
     .join('\n');
+}
+
+/** Separates disabled switches, which look like arguments in text but must survive a save. */
+export function splitDisabled(
+  obj: Record<string, unknown>,
+): readonly [shown: Record<string, unknown>, disabled: Record<string, unknown>] {
+  const entries = Object.entries(obj);
+  return [
+    Object.fromEntries(entries.filter(([, v]) => v !== false)),
+    Object.fromEntries(entries.filter(([, v]) => v === false)),
+  ];
 }
 
 export function parseOpts(text: string): Record<string, unknown> {
