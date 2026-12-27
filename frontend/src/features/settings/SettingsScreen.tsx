@@ -18,7 +18,7 @@ import {
   useSession,
   type ThemePreference,
 } from '../../app/index';
-import { serviceStatusQueryOptions, sessionQueryOptions, uiConfigQueryOptions } from '../../query/index';
+import { serviceStatusQueryOptions, sessionQueryOptions, uiConfigQueryOptions, useSensitiveMutation } from '../../query/index';
 import {
   FailedScreen,
   Field,
@@ -42,7 +42,6 @@ import {
   RestoreBackupSheet,
   WhatsNewSheet,
   WorkerSheet,
-  useSensitiveMutation,
   type ChangelogData,
 } from './SettingsDialogs';
 import { advanceDraft, combineDrafts, onlyOurChanges, sameVersion } from './saveBase';
