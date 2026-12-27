@@ -1898,8 +1898,9 @@ def test_preferred_language_header_follows_the_service_default_language(
         **configured,
         "headers": {**CONFIG["headers"], "x-wbd-preferred-language": "en-AU,en"},
     }
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    for name, value in {**configured, **attributes}.items():
+        if name == "default_language":
+            setattr(service, name, value)
 
     headers = service._authentication_headers("token", "device-id")
 

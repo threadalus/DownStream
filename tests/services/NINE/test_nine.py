@@ -10,6 +10,7 @@ import pytest
 from langcodes import Language
 
 from downstream.services.NINE import NINE
+from downstream.services._common.payloads import PayloadValidator
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.services import load_service
 from downstream.downloader.core.tracks import Chapter, Chapters, Subtitle, Tracks
@@ -755,7 +756,7 @@ def test_drm_hooks_send_the_challenge_to_the_matching_endpoint() -> None:
 )
 def test_https_url_rejects_empty_host_userinfo_and_backslash(bad_url: str) -> None:
     with pytest.raises(ValueError, match="9Now manifest URL must use HTTPS"):
-        NINE._https_url(bad_url, "manifest")
+        PayloadValidator("9Now").https_url(bad_url, "manifest")
 
 
 def test_artwork_is_populated_across_search_show_and_episode_page() -> None:

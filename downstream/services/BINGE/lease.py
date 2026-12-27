@@ -101,22 +101,6 @@ class PlaybackLease(ConcurrencyLease):
     def session(self, value: requests.Session | RnetSession) -> None:
         self._transport = value
 
-    @property
-    def stopped(self) -> threading.Event:
-        return self._stopped
-
-    @stopped.setter
-    def stopped(self, value: threading.Event) -> None:
-        self._stopped = value
-
-    @property
-    def thread(self) -> threading.Thread | None:
-        return self._thread
-
-    @thread.setter
-    def thread(self, value: threading.Thread | None) -> None:
-        self._thread = value
-
     def _on_refresh_denied(self, error: Exception) -> None:
         logging.getLogger("BINGE").warning("Binge token refresh denied; stopping playback lease: %s", error)
 

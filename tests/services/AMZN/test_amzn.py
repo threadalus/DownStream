@@ -2179,8 +2179,9 @@ def test_playback_ux_locale_follows_the_service_default_language(
     }
     service = make_service(FakeResponse(metadata), FakeResponse({}))
     service.config.update(configured)
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    for name, value in {**configured, **attributes}.items():
+        if name in ("default_language", "default_country") and isinstance(value, str):
+            setattr(service, name, value)
 
     service._request_playback(SimpleNamespace(id="amzn1.dv.gti.movie-1234", data={}))
 

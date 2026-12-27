@@ -18,7 +18,6 @@ from downstream.services._common.payloads import (
     optional_int,
     optional_string,
     parse_secure_url,
-    service_default,
     with_artwork,
 )
 
@@ -328,37 +327,6 @@ class TestMakeSearchResult:
         )
         assert invalid.image is None
 
-    def test_make_search_result_omits_image_on_legacy_search_result_without_image_param(self) -> None:
-        from downstream.services._common.payloads import make_search_result
-
-        class LegacySearchResult:
-            def __init__(
-                self,
-                id_: str | int,
-                title: str,
-                description: str | None = None,
-                label: str | None = None,
-                url: str | None = None,
-            ) -> None:
-                self.id = id_
-                self.title = title
-                self.description = description
-                self.label = label
-                self.url = url
-
-        result = make_search_result(
-            LegacySearchResult,
-            id_="abc",
-            title="Legacy Show",
-            description="Desc",
-            label="Show",
-            url="https://example.test/show/abc",
-            image="https://cdn.example.test/poster.jpg",
-        )
-        assert result.id == "abc"
-        assert result.title == "Legacy Show"
-        assert not hasattr(result, "image")
-
     def test_make_search_result_forwards_entitlement_and_channel_when_supported(self) -> None:
         from downstream.downloader.core.search_result import SearchResult
 
@@ -387,66 +355,6 @@ class TestMakeSearchResult:
         assert blank.entitlement is None
         assert blank.channel is None
         assert blank.catalog is None
-
-    def test_make_search_result_omits_entitlement_and_channel_on_legacy_stub(self) -> None:
-        from downstream.services._common.payloads import make_search_result
-
-        class ImageOnlySearchResult:
-            def __init__(
-                self,
-                id_: str | int,
-                title: str,
-                description: str | None = None,
-                label: str | None = None,
-                url: str | None = None,
-                image: str | None = None,
-            ) -> None:
-                self.id = id_
-                self.title = title
-                self.description = description
-                self.label = label
-                self.url = url
-                self.image = image
-
-        result = make_search_result(
-            ImageOnlySearchResult,
-            id_="abc",
-            title="Legacy Show",
-            image="https://cdn.example.test/poster.jpg",
-            entitlement="Available",
-            channel="Paramount+",
-            catalog=" itunes ",
-        )
-        assert result.image == "https://cdn.example.test/poster.jpg"
-        assert not hasattr(result, "entitlement")
-        assert not hasattr(result, "channel")
-        assert not hasattr(result, "catalog")
-
-
-class TestServiceDefault:
-    """DownStream #49 per-service default_language/default_country, safe on pre-#49 runtimes."""
-
-    def test_service_attribute_wins_over_config(self) -> None:
-        service = SimpleNamespace(default_language="de", config={"default_language": "en-AU"})
-        assert service_default(service, "default_language") == "de"
-
-    def test_config_value_is_used_when_the_runtime_has_no_attribute(self) -> None:
-        service = SimpleNamespace(config={"default_country": "GB"})
-        assert service_default(service, "default_country") == "GB"
-
-    @pytest.mark.parametrize("value", [None, "", "   ", 3, ["en"]])
-    def test_blank_or_non_string_values_are_unset(self, value: object) -> None:
-        service = SimpleNamespace(default_language=value, config={"default_language": value})
-        assert service_default(service, "default_language") is None
-
-    def test_blank_attribute_falls_back_to_config(self) -> None:
-        service = SimpleNamespace(default_language="  ", config={"default_language": " en-GB "})
-        assert service_default(service, "default_language") == "en-GB"
-
-    @pytest.mark.parametrize("service", [object(), SimpleNamespace(config=None), SimpleNamespace(config="bad")])
-    def test_missing_attribute_and_config_never_raise(self, service: object) -> None:
-        assert service_default(service, "default_language") is None
-
 
 class TestCookieHelpers:
     def test_cookie_value_filters_by_domain_and_expiry(self) -> None:

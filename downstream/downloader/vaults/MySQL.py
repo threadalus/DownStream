@@ -129,10 +129,6 @@ class MySQL(Vault):
         return True
 
     def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:
-        if not isinstance(kid_keys, dict):
-            raise ValueError(f"The kid_keys provided is not a dictionary, {kid_keys!r}")
-        if not all(isinstance(kid, (str, UUID)) and isinstance(key_, str) for kid, key_ in kid_keys.items()):
-            raise ValueError("Expecting dict with Key of str/UUID and value of str.")
         for key in kid_keys.values():
             if is_null_key(key):
                 raise ValueError("You cannot add a NULL Content Key to a Vault.")

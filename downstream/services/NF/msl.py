@@ -378,10 +378,6 @@ class MslClient:
             )
         ]
 
-    def parse_response_with_header(self, message: str) -> tuple[JsonObject, object]:
-        header, _, result = self._parse_response_parts(message)
-        return header, result
-
     def _parse_response_parts(self, message: str) -> tuple[JsonObject, JsonObject | None, object]:
         with self._get_lock():
             self.last_common = None
