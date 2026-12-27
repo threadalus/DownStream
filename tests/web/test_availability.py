@@ -1841,6 +1841,7 @@ def test_itunes_split_rejects_unrelated_offers(catalog, title, seasons, sonarr, 
     rows = availability.probe_service_availability_rows(
         {"tag": "ATVP"},
         {"title": "Example", **sonarr},
+        discover=expected_listings > 1,
         search_fn=lambda *_: offers,
         list_titles_fn=titles,
         list_tracks_fn=lambda source, key: tracks.append(key) or [],
