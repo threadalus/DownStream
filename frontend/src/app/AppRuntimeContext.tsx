@@ -45,6 +45,7 @@ import {
   type SignInLock,
   type StatePayload,
 } from '../query/index';
+import { isRecord } from '../api/schemas/primitives';
 import { say } from '../ui/announcer';
 
 const SYNC_REFRESH_ROOTS = new Set<unknown>([queryKeys.state[0], queryKeys.missing[0], queryKeys.calendar[0], queryKeys.movies[0], queryKeys.runs.all[0]]);
@@ -52,10 +53,6 @@ const isSyncRefreshKey = (k: QueryKey): boolean =>
   SYNC_REFRESH_ROOTS.has(k[0]) ||
   (k[0] === 'home' && (k[1] === 'missing' || k[1] === 'calendar')) ||
   (k[0] === 'search' && (k[1] === 'missing' || (typeof k[1] === 'string' && k[1].startsWith('/api/calendar'))));
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function movieRunIds(cards: readonly LiveRunCard[]): string {
   return cards

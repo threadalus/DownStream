@@ -1898,8 +1898,9 @@ def test_preferred_language_header_follows_the_service_default_language(
         **configured,
         "headers": {**CONFIG["headers"], "x-wbd-preferred-language": "en-AU,en"},
     }
-    for name, value in attributes.items():
-        setattr(service, name, value)
+    for name, value in {**configured, **attributes}.items():
+        if name == "default_language":
+            setattr(service, name, value)
 
     headers = service._authentication_headers("token", "device-id")
 
@@ -1908,7 +1909,6 @@ def test_preferred_language_header_follows_the_service_default_language(
 
 
 SIGNED_URL = "https://default.any-apac.prd.api.discomax.com/play-ready?auth=synthetic-licence-token"
-CONTENT_URL = "https://api.example.test/cms/routes/show/show-id?include=default"
 SEASON_URL = "https://api.example.test/cms/collections/episodes-collection?include=default&pf[show.id]=show-id&pf[seasonNumber]=2"
 SEARCH_PAGE_URL = CONFIG["endpoints"]["search_page"]
 CHECKED_REQUESTS: dict[str, tuple[dict[tuple[str, str], FakeResponse], tuple[str, str], Callable[[HMAX], object]]] = {
@@ -2116,7 +2116,6 @@ def test_authenticated_request_serializes_concurrent_recovery() -> None:
 
     content_url = "https://default.prd.api.hbomax.com/content"
     both_rejected = threading.Barrier(2)
-    recovery_started = threading.Event()
     recovery_calls = 0
 
     class ConcurrentSession:
@@ -2141,7 +2140,6 @@ def test_authenticated_request_serializes_concurrent_recovery() -> None:
         if not force:
             return False
         recovery_calls += 1
-        recovery_started.set()
         time.sleep(0.05)
         service._paired_token = "fresh-token"
         service._api_headers = {"Authorization": "Bearer fresh-token"}

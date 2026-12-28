@@ -12,6 +12,7 @@ import {
   Skeleton,
   day,
   displayServiceName,
+  displayServiceTag,
   plural,
   posterHue,
   qualityName,
@@ -43,7 +44,7 @@ import { MovieDetailScreen } from './MovieDetailScreen';
 import {
   asMoviesPayload,
   bestHit,
-  displayTag,
+  parseMovieReleaseDate,
   isUpgradeHit,
   searchCoversFile,
   statusWord,
@@ -59,10 +60,7 @@ const VALID_MOVIE_STATUSES: readonly string[] = MOVIE_STATUS_OPTIONS.map((o) => 
 function formatMovieDate(movie: MovieItem): string {
   const raw = movie.digitalRelease || movie.physicalRelease || movie.inCinemas;
   if (raw) {
-    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
-    const parsed = dateOnly
-      ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
-      : new Date(raw);
+    const parsed = parseMovieReleaseDate(raw);
     if (Number.isFinite(parsed.getTime())) {
       return day(parsed, { day: 'numeric', month: 'short', year: 'numeric' });
     }
@@ -155,7 +153,7 @@ function MoviesShelfView() {
     }
     return movies.map((m, idx) => {
       const matchTags = sortServiceTagsAlphabetically(
-        (m.search?.matches ?? []).map((hit) => displayTag(hit)),
+        (m.search?.matches ?? []).map((hit) => displayServiceTag(hit)),
         resolveDisplayName,
       );
       const badge = movieStatusSummary(m);
@@ -299,7 +297,7 @@ function MoviesShelfView() {
       const targetSummary = downloading
         ? 'Already downloading'
         : hit
-          ? [displayServiceName(displayTag(hit), svc), qual].filter(Boolean).join(' · ')
+          ? [displayServiceName(displayServiceTag(hit), svc), qual].filter(Boolean).join(' · ')
           : searchCoversFile(rec.movie)
             ? 'Check availability first'
             : 'Check availability for this file first';
@@ -328,6 +326,7 @@ function MoviesShelfView() {
           service: hit.service,
           title: hit.title,
           ...(hit.catalog ? { catalog: hit.catalog } : {}),
+          ...(hit.track_stamp ? { track_stamp: hit.track_stamp } : {}),
           ...(hit.decision?.stamp !== undefined ? { profile_stamp: hit.decision.stamp } : {}),
           ...(imported
             ? { replace: true, movieFileId: hit.decision?.movieFileId ?? rec.movie.search?.movie_file_id }

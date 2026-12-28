@@ -169,9 +169,6 @@ export function movedFromLabel(ep: Pick<CalendarEpisode, 'release' | 'airDateUtc
     return null;
   }
   const airMs = Date.parse(ep.airDateUtc);
-  if (!Number.isFinite(airMs)) {
-    return null;
-  }
   return `Moved from ${shortDateLabel(localDayKey(airMs))} · ${formatReleaseTime(airMs)}`;
 }
 

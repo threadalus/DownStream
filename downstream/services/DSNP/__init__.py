@@ -19,13 +19,12 @@ from downstream.downloader.core.search_result import SearchResult
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.titles import Episode, Movie, Movies, Series, Title_T, Titles_T
 from downstream.downloader.core.tracks import Chapter, Chapters, Tracks
-from downstream.downloader.core.utilities import is_close_match
 from downstream.services._common.availability import record_episode_access
+from downstream.services._common.manifest_language import align_title_language_from_manifest
 from downstream.services._common.payloads import (
     JsonObject,
     PayloadValidator,
     optional_https_url,
-    service_default,
     optional_int as _optional_int,
     optional_string,
     parse_secure_url,
@@ -215,8 +214,8 @@ class DSNP(Service):
         response = self.session.get(
             self._endpoint(
                 "legacy_search",
-                region=service_default(self, "default_country") or "AU",
-                language=service_default(self, "default_language") or "en",
+                region=self.default_country or "AU",
+                language=self.default_language or "en",
                 query=quote(slug.replace("-", " "), safe=""),
             ),
             headers={"Authorization": device_authorization},
@@ -618,32 +617,8 @@ class DSNP(Service):
 
     @staticmethod
     def _align_title_language(title: Title_T, tracks: Tracks) -> None:
-        """Adopt the one language the manifest states when the title's label disagrees.
-
-        `targetLanguage` is the viewer's playback locale, so a manifest naming a
-        single audio language is better evidence of what the title carries — but
-        only where the catalogue gave no explicit language of its own.
-        """
-        languages = {str(track.language) for track in tracks.audio} - {"und", "unk"}
-        if len(languages) != 1:
-            return
-        manifest_language = Language.get(languages.pop())
-        if title.language is not None:
-            if is_close_match(manifest_language, [title.language]):
-                return
-            data = title.data if isinstance(title.data, dict) else {}
-            if not data.get("language_inferred"):
-                return
-        previous = title.language
-        title.language = manifest_language
-        for video in tracks.videos:
-            inherited = str(video.language) in {"und", "unk"} or (
-                previous is not None and is_close_match(video.language, [previous])
-            )
-            if inherited:
-                video.language = manifest_language
-        for track in tracks:
-            track.is_original_lang = is_close_match(track.language, [manifest_language])
+        """Adopt manifest audio language where the catalogue gave no explicit language."""
+        align_title_language_from_manifest(title, tracks, only_when_inferred=True)
 
     def get_chapters(self, title: Title_T) -> Chapters:
         playback = self._playback.get(str(title.id))

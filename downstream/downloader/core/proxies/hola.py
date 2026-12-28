@@ -31,9 +31,6 @@ class Hola(Proxy):
         Get an HTTP proxy URI for a Datacenter ('direct') or Residential ('lum') Hola server.
 
         Returns None for a query that is not a country Hola lists, or when Hola gives no proxy for it.
-
-        TODO: - Add ability to select 'lum' proxies (residential proxies).
-              - Return and use Proxy Authorization
         """
         query = query.lower()
         if not any(query in country for country in self.countries):

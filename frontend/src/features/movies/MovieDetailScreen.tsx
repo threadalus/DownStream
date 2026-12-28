@@ -32,6 +32,7 @@ import {
   Skeleton,
   day,
   displayServiceName,
+  displayServiceTag,
   qualityName,
   say,
   seat,
@@ -43,7 +44,7 @@ import { asAppState } from '../series/seriesHelpers';
 import {
   UNSEARCHED_FILE,
   asMoviesPayload,
-  displayTag,
+  parseMovieReleaseDate,
   isUpgradeHit,
   searchCoversFile,
   searchedAnotherFile,
@@ -67,10 +68,7 @@ interface PendingMovieAction {
 }
 
 function formatCalendarDate(raw: string): string {
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
-  const parsed = dateOnly
-    ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
-    : new Date(raw);
+  const parsed = parseMovieReleaseDate(raw);
   if (!Number.isFinite(parsed.getTime())) {
     return raw;
   }
@@ -344,6 +342,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
             service: hit.service,
             title: hit.title,
             ...(hit.catalog ? { catalog: hit.catalog } : {}),
+            ...(hit.track_stamp ? { track_stamp: hit.track_stamp } : {}),
             ...(hit.decision?.stamp !== undefined ? { profile_stamp: hit.decision.stamp } : {}),
             ...(fileId ? { movieFileId: hit.decision?.movieFileId ?? movie.search?.movie_file_id } : {}),
             ...(tracks?.audio || tracks?.subtitles ? { tracks: {
@@ -388,7 +387,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
 
   const returnHash = `#/movies/${String(movie.tmdbId)}`;
   const movieOffers: ServiceOfferInput[] = (search?.matches ?? []).map((h, i) => {
-    const tag = displayTag(h);
+    const tag = displayServiceTag(h);
     const actionKey = `get-${String(i)}`;
     const retryCheck = !h.ladder_fit && !!h.track_error && !h.track_error.startsWith('Outside quality ladder ');
     const extraContent = h.track_error ? null : h.decision ? (
@@ -435,7 +434,7 @@ export function MovieDetailScreen({ tmdb }: MovieDetailScreenProps) {
       )
     : '';
   const previewServiceName = pendingAction
-    ? displayServiceName(displayTag(pendingAction.hit), svc)
+    ? displayServiceName(displayServiceTag(pendingAction.hit), svc)
     : '';
   const previewDiffLine = pendingAction
     ? imported

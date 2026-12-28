@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 import re
 import sys
@@ -14,7 +13,7 @@ import requests
 
 from downstream.downloader.core.config import config
 from downstream.downloader.core.console import prompt_user
-from downstream.downloader.core.proxies.proxy import Proxy, cached_catalogue
+from downstream.downloader.core.proxies.proxy import Proxy, cached_catalogue, load_token_cache, slugify, write_private
 
 log = logging.getLogger("proxies.proton")
 
@@ -411,14 +410,7 @@ class ProtonVPN(Proxy):
         ]
 
     def load_cache(self) -> dict:
-        if not self.cache_path.is_file():
-            return {}
-        try:
-            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            log.warning("Proton: failed to read token cache %s: %s", self.cache_path, error)
-            return {}
-        return data if isinstance(data, dict) else {}
+        return load_token_cache(self.cache_path, "Proton", log)
 
     def save_session(self) -> None:
         tokens = {
@@ -445,28 +437,7 @@ class ProtonVPN(Proxy):
         return Path(config.directories.cache) / "vpn" / "protonvpn.json"
 
 
-def slugify(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-
-
 def server_no(server: dict) -> int | None:
     """Proton's server number from the logical name, e.g. "US#231" -> 231, "US-CO#21" -> 21."""
     match = re.search(r"#(\d+)", str(server.get("Name") or ""))
     return int(match.group(1)) if match else None
-
-
-def write_private(path: Path, content: str) -> None:
-    """Write text to path. The new file has owner-only (0600) permissions."""
-    if hasattr(os, "fchmod"):
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, content.encode("utf-8"))
-        finally:
-            os.close(fd)
-    else:
-        path.write_text(content, encoding="utf-8")
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass

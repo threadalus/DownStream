@@ -100,41 +100,42 @@ def test_changed_files_cover_the_whole_branch_and_both_sides_of_renames(tmp_path
     assert check_local.changed_files(["HEAD"]) == set()
 
 
-def test_ci_writes_outputs_and_runs_only_the_browser_tests_a_change_reaches(monkeypatch, tmp_path):
+def test_github_plan_writes_outputs_without_running_browser_tests(monkeypatch, tmp_path):
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github", "--base", "base"])
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--github-plan", "--base", "base"])
     changes = {"docs/guide.md"}
     monkeypatch.setattr(check_local, "changed_files", lambda bases, new_branch: changes)
     calls = []
     monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
     check_local.main()
     assert not calls
-    assert output.read_text() == "image=false\nwheel=false\n"
+    text = output.read_text()
+    assert "image=false" in text and "wheel=false" in text and "run_browser=false" in text
 
     changes.add("tools/ci/check_wheel_manifest.py")
     output.write_text("")
     check_local.main()
-    assert output.read_text() == "image=false\nwheel=true\n"
     assert not calls
+    assert "image=false" in output.read_text() and "wheel=true" in output.read_text()
 
     for path in (".github/workflows/ci.yml", ".github/actions/setup/action.yml"):
         changes.clear()
         changes.add(path)
         output.write_text("")
         check_local.main()
-        assert output.read_text() == "image=true\nwheel=true\n"
         assert not calls
+        assert "image=true" in output.read_text() and "wheel=true" in output.read_text()
 
     changes.clear()
     changes.add("frontend/src/features/detail/DetailPage.tsx")
     output.write_text("")
     check_local.main()
-    assert output.read_text() == "image=true\nwheel=true\n"
-    install, browser, late = calls
-    assert "playwright" in install and "chromium" in install
-    assert "no:asyncio" in browser and BETA + "test_beta_series.py" in browser
-    assert late[-3:] == ("-k", "series/900001", BETA + "test_beta_late_answers.py")
+    assert not calls
+    plan = output.read_text()
+    assert "image=true" in plan and "wheel=true" in plan and "run_browser=true" in plan
+    assert BETA + "test_beta_series.py" in plan
+    assert "series/900001" in plan
 
 
 def test_run_uses_ci_python_when_the_host_prefers_another_minor(tmp_path, monkeypatch, capsys):

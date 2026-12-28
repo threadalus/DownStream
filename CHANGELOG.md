@@ -6,6 +6,67 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.14] - 2026-12-28
+
+### Fixed
+
+- Protected original files when a later download used Keep both after an interrupted replacement. (#1099)
+- Kept Activity records needed for recovery and removed duplicate interrupted entries after a download resumed. (#1099)
+
+## [2.6.13] - 2026-12-28
+
+### Security
+
+- Prevented requests and sign-ins from restoring cached identity files after an API key was revoked. (#1100)
+
+### Fixed
+
+- Rejected non-ASCII API keys without returning a server error. (#1100)
+- Retried downloads while the server was draining and respected other explicit error codes. (#1100)
+- Made sign-in network errors name the service and explain how to retry. (#1100)
+- Fixed playback of Binge movies saved with an older catalogue ID. (#1100)
+- Restored earlier iTunes seasons for confirmation when only a later season was saved. (#1100)
+
+## [2.6.12] - 2026-12-28
+
+### Changed
+
+- None (#1102)
+- ELI5: The tests still check the same downloader behavior with less repeated setup. (#1102)
+- None (#1103)
+- ELI5: The tests are shorter and clearer while checking the same behavior. (#1103)
+- None (#1101)
+- ELI5: The tests cover the same service behavior with less repeated code. (#1101)
+
+### Fixed
+
+- Interrupted service clones no longer leave stale staging folders behind. (#1096)
+- ELI5: If a clone is interrupted, DownStream cleans up the leftover temporary folder without touching a real checkout. (#1096)
+
+## [2.6.11] - 2026-12-28
+
+### Fixed
+
+- Settings › Scheduler keeps the time zone label in sync with refreshed last and next full check times, and shows the year when those dates span different years. (#1080)
+
+## [2.6.10] - 2026-12-27
+
+### Fixed
+
+- Home **Upcoming** no longer says there are no releases in the next three days while the local episode catalogue is still warming after startup; it keeps checking until calendar data arrives. (#1074)
+
+## [2.6.9] - 2026-12-27
+
+### Fixed
+
+- Settings saves now keep concurrent edits and report conflicts only when the same edited field changed elsewhere. (#1058)
+
+## [2.6.8] - 2026-12-27
+
+### Fixed
+
+- Kept reviewed video, audio and subtitles on downloads and retries, fixed regional audio checks and commentary defaults, and preserved disabled switches when saving Job Options. (#1054)
+
 ## [2.6.7] - 2026-12-27
 
 ### Fixed

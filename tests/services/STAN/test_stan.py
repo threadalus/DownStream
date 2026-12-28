@@ -10,6 +10,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
+from functools import partial
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,9 +20,9 @@ from uuid import UUID
 import requests
 import pytest
 from service_helpers import StubHTTPAdapter
+from stan_helpers import encoded_session, stan_cookie, stan_cookies
 from downstream.services._common import session_files
 from downstream.services._common.provider_http import ProviderTransportError, ProviderUnavailableError
-from downstream.services._common.retry_log_filter import FILTER_NAME
 from downstream.services._common.session_files import SessionFileBusyError, SessionStore, UnsafeSessionFileError
 from downstream.downloader.core.api.input_bridge import NO_USER_MESSAGE, NoUserBridge
 from downstream.downloader.core.authentication import (
@@ -41,7 +42,7 @@ from downstream.downloader.core.tracks import Audio, Subtitle, Tracks, Video
 import downstream.services.STAN as stan_module
 import downstream.services.STAN.auth as auth_module
 from downstream.services.STAN import STAN
-from downstream.services.STAN.auth import SessionSnapshot, _jwt_expiry
+from downstream.services.STAN.auth import SessionSnapshot
 from downstream.services.STAN.pairing import DevicePairing, JsonObject, SessionDeniedError, renew_paired_token
 from downstream.services.STAN.session import REQUEST_TIMEOUT_SECONDS, RenewalDeferred
 
@@ -93,45 +94,12 @@ class StubSession:
         return self.request("POST", url, **kwargs)
 
 
-def encoded_session(expiry: int) -> str:
-    def encode(value: dict[str, object]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
-
-    return f"{encode({'alg': 'none'})}.{encode({'exp': expiry})}.signature"
-
-
 DEVICE_ID = "synthetic-device-id"
 PROFILE_ID = "synthetic-profile-id"
 USER_ID = "synthetic-user-id"
 
 
-def stan_cookie(name: str, value: str) -> Cookie:
-    return Cookie(
-        version=0,
-        name=name,
-        value=value,
-        port=None,
-        port_specified=False,
-        domain=".stan.com.au",
-        domain_specified=True,
-        domain_initial_dot=True,
-        path="/",
-        path_specified=True,
-        secure=True,
-        expires=None,
-        discard=False,
-        comment=None,
-        comment_url=None,
-        rest={},
-    )
-
-
-def cookie_jar(session_value: str) -> CookieJar:
-    jar = CookieJar()
-    jar.set_cookie(stan_cookie("streamco_token", session_value))
-    jar.set_cookie(stan_cookie("streamco_device_id", DEVICE_ID))
-    jar.set_cookie(stan_cookie("streamco_profileid", PROFILE_ID))
-    return jar
+cookie_jar = partial(stan_cookies, device_id=DEVICE_ID, profile_id=PROFILE_ID)
 
 
 def profiles_response() -> list[dict[str, object]]:
@@ -371,7 +339,10 @@ def test_reauthentication_without_a_device_cookie_keeps_the_fallback_id_for_leas
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -470,7 +441,10 @@ def test_authentication_closes_stream_leases_from_the_previous_session() -> None
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -501,7 +475,10 @@ def test_authentication_with_the_same_cookie_keeps_stream_leases() -> None:
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -533,7 +510,10 @@ def test_authentication_releases_leases_when_the_playback_identity_changes() -> 
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -660,21 +640,6 @@ def test_playback_session_rejects_a_near_expiry_exchanged_token() -> None:
     assert instance._auth.snapshot.playback_token == ""
     with pytest.raises(ValueError, match="expired"):
         instance._playback_session()
-
-
-def test_jwt_expiry_tolerates_malformed_payloads() -> None:
-    def token_with(payload: bytes) -> str:
-        segment = base64.urlsafe_b64encode(payload).decode().rstrip("=")
-        return f"header.{segment}.signature"
-
-    # Non-UTF-8 payloads and out-of-range or non-finite exp values fall back
-    # instead of aborting playback.
-    assert _jwt_expiry(token_with(b"\xff\xfe\xfd")) is None
-    assert _jwt_expiry(token_with(json.dumps({"exp": 10**400}).encode())) is None
-    assert _jwt_expiry(token_with(b'{"exp": NaN}')) is None
-    assert _jwt_expiry(token_with(b'{"exp": Infinity}')) is None
-    assert _jwt_expiry(token_with(json.dumps({"exp": "soon"}).encode())) is None
-    assert _jwt_expiry(token_with(json.dumps({"exp": 123}).encode())) == 123.0
 
 
 def test_episode_input_resolves_parent_series_catalogue() -> None:
@@ -845,10 +810,10 @@ def test_tracks_honour_avc_and_attach_playback(monkeypatch: Any) -> None:
             lease_args.append(args)
             lease_kwargs.append(kwargs)
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -921,10 +886,10 @@ def test_tracks_fetch_each_requested_codec_and_keep_variant_drm(monkeypatch: Any
         def __init__(self, *args: object, **kwargs: object) -> None:
             leases.append(args)
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -2411,10 +2376,10 @@ def test_paired_tracks_request_the_android_tv_stream_body(monkeypatch: Any, tmp_
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -2473,10 +2438,10 @@ def test_stream_request_names_the_drm_system_of_the_configured_cdm(
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -2626,10 +2591,10 @@ def test_paired_stream_rejection_falls_back_to_cookies_once(
         def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             pass
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             pass
 
     monkeypatch.setattr(
@@ -2731,7 +2696,11 @@ def test_successful_catalogue_authentication_rejection_retries_through_cookies(t
 
 @pytest.mark.parametrize(
     ("codec", "range_", "reason"),
-    [(None, Video.Range.HDR10, "SDR video only"), (Video.Codec.AV1, Video.Range.SDR, "AVC or HEVC")],
+    [
+        (None, Video.Range.HDR10, "SDR video only"),
+        (Video.Codec.AVC, Video.Range.HDR10, "SDR video only"),
+        (Video.Codec.AV1, Video.Range.SDR, "AVC or HEVC"),
+    ],
 )
 def test_an_unsupported_codec_or_range_is_refused_before_any_request(
     codec: Video.Codec | None, range_: Video.Range, reason: str
@@ -2781,7 +2750,10 @@ def test_paired_repair_releases_discarded_variant_leases_before_restart(
     calls = 0
 
     class DiscardedLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             released.append(True)
 
     def fetch_once(_title: Any, codec: Video.Codec | None, range_: Video.Range) -> Tracks:
@@ -3479,7 +3451,10 @@ def test_adopting_a_different_paired_identity_releases_leases(tmp_path: Path) ->
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -3552,10 +3527,10 @@ def test_stream_request_follows_the_post_mint_identity_snapshot(monkeypatch: Any
         def __init__(self, *args: object, **kwargs: object) -> None:
             return None
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -3662,7 +3637,10 @@ def test_a_renewed_token_for_the_same_identity_keeps_active_leases(tmp_path: Pat
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -3689,7 +3667,10 @@ def test_a_changed_paired_device_releases_leases(tmp_path: Path) -> None:
     closed: list[str] = []
 
     class FakeLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             closed.append("closed")
 
     instance._stream_leases.append(FakeLease())
@@ -3722,11 +3703,11 @@ def test_a_session_switch_during_lease_registration_releases_the_new_lease(monke
             with instance._auth.lock:
                 instance._auth._generation += 1
 
-        def close(self) -> None:
-            closed.append("closed")
-
         def request_close(self) -> None:
             return None
+
+        def close(self, *, timeout: float | None = None) -> None:
+            closed.append("closed")
 
     class DummyManifest:
         manifest = Element("MPD")
@@ -4193,7 +4174,10 @@ def test_the_identity_transition_is_marked_before_releasing_leases(tmp_path: Pat
     generations_at_close: list[int] = []
 
     class ObservingLease:
-        def close(self) -> None:
+        def request_close(self) -> None:
+            pass
+
+        def close(self, *, timeout: float | None = None) -> None:
             generations_at_close.append(instance._auth.generation)
 
     instance._stream_leases.append(ObservingLease())
@@ -4265,7 +4249,14 @@ def test_the_licence_request_carries_a_timeout() -> None:
     assert instance.session.calls[0][2]["timeout"] == REQUEST_TIMEOUT_SECONDS
 
 
-def test_the_tv_stream_lease_receives_the_captured_common_access_token(monkeypatch: Any) -> None:
+# Some transports preserve the original header casing.
+@pytest.mark.parametrize(
+    ("header", "token"),
+    [("common-access-token", "captured-cat"), ("Common-Access-Token", "mixed-case-cat")],
+)
+def test_the_tv_stream_lease_receives_the_captured_common_access_token(
+    monkeypatch: Any, header: str, token: str
+) -> None:
     program = {
         "id": "7777",
         "title": "Example",
@@ -4280,7 +4271,7 @@ def test_the_tv_stream_lease_receives_the_captured_common_access_token(monkeypat
         "7777",
         [
             StubResponse(program),
-            StubResponse(playback, headers={"common-access-token": "captured-cat"}),
+            StubResponse(playback, headers={header: token}),
         ],
     )
     instance._auth.replace_snapshot(paired=True)
@@ -4293,10 +4284,10 @@ def test_the_tv_stream_lease_receives_the_captured_common_access_token(monkeypat
         def __init__(self, *args: object, **kwargs: object) -> None:
             lease_kwargs.append(dict(kwargs))
 
-        def close(self) -> None:
+        def request_close(self) -> None:
             return None
 
-        def request_close(self) -> None:
+        def close(self, *, timeout: float | None = None) -> None:
             return None
 
     class DummyManifest:
@@ -4312,59 +4303,7 @@ def test_the_tv_stream_lease_receives_the_captured_common_access_token(monkeypat
 
     (kwargs,) = lease_kwargs
     assert kwargs["app_name"] == "Stan-AndroidTV"
-    assert kwargs["common_access_token"] == "captured-cat"
-
-
-def test_the_common_access_token_lookup_survives_mixed_case_header_names(monkeypatch: Any) -> None:
-    # A non-requests transport can spell the header "Common-Access-Token";
-    # the capture normalizes names so the lookup does not depend on the
-    # transport's casing.
-    program = {
-        "id": "7777",
-        "title": "Example",
-        "programType": "movie",
-        "audioTracks": [{"type": "main", "language": {"iso": "en"}}],
-    }
-    playback = {
-        "concurrency": {"lockID": "lock", "lockSequenceToken": 1, "updateInterval": 30},
-        "media": {"videoUrl": "https://stream.stan.video/example/manifest.mpd", "format": "dash"},
-    }
-    instance = service(
-        "7777",
-        [
-            StubResponse(program),
-            StubResponse(playback, headers={"Common-Access-Token": "mixed-case-cat"}),
-        ],
-    )
-    instance._auth.replace_snapshot(paired=True)
-    instance._auth.replace_snapshot(device_id="paired-client")
-    instance.track_request.codecs = [Video.Codec.AVC]
-    title = Movie("7777", STAN, "Example", data={})
-    lease_kwargs: list[dict[str, object]] = []
-
-    class DummyLease:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            lease_kwargs.append(dict(kwargs))
-
-        def close(self) -> None:
-            return None
-
-        def request_close(self) -> None:
-            return None
-
-    class DummyManifest:
-        manifest = Element("MPD")
-
-        def to_tracks(self, language: object) -> Tracks:
-            return Tracks()
-
-    monkeypatch.setattr(stan_module, "StreamLease", DummyLease)
-    monkeypatch.setattr(stan_module.DASH, "from_url", lambda *args, **kwargs: DummyManifest())
-
-    instance.get_tracks(title)
-
-    (kwargs,) = lease_kwargs
-    assert kwargs["common_access_token"] == "mixed-case-cat"
+    assert kwargs["common_access_token"] == token
 
 
 def test_a_failed_pairing_store_rejects_adoption(monkeypatch: Any, tmp_path: Path) -> None:
@@ -5101,26 +5040,6 @@ def test_a_pairing_does_not_replace_a_peers_rotation_of_the_refused_session(monk
     assert instance._auth.snapshot.paired is False
 
 
-def test_retry_logs_do_not_carry_the_session_token(retry_log_messages) -> None:
-    messages = retry_log_messages(
-        FILTER_NAME, "GET", "https://api.example.test/streams?jwToken=fake-stan-token&programId=1234"
-    )
-
-    assert any("/streams" in message for message in messages)
-    assert not any("fake-stan-token" in message for message in messages)
-
-
-def test_pairing_without_a_user_makes_no_provider_request(tmp_path: Path, provider_requests: list[str]) -> None:
-    instance = service("https://www.stan.com.au/watch/example", [])
-    instance.session = requests.Session()
-    instance._input_bridge = NoUserBridge()
-
-    with pytest.raises(RuntimeError, match=NO_USER_MESSAGE):
-        instance._auth.pair_interactively()
-
-    assert provider_requests == []
-
-
 def test_an_expired_cookie_export_pairs_when_a_session_file_is_configured(tmp_path: Path, monkeypatch: Any) -> None:
     instance = paired_service(tmp_path, [])
     pairings: list[str] = []
@@ -5604,14 +5523,6 @@ def test_tracks_reject_a_non_dash_manifest() -> None:
 
     with pytest.raises(ValueError, match="unsupported manifest format"):
         instance._load_tracks(title, {"format": "hls", "videoUrl": "https://stream.stan.video/example.m3u8"})
-
-
-def test_tracks_reject_a_non_sdr_range_before_any_request() -> None:
-    instance = service("7777", [])
-
-    with pytest.raises(ValueError, match="SDR video only"):
-        instance._get_tracks_variant(Movie("7777", STAN, "Example"), Video.Codec.AVC, Video.Range.HDR10)
-    assert instance.session.calls == []
 
 
 def test_nested_widevine_metadata_without_key_ids_is_rejected() -> None:

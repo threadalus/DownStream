@@ -179,10 +179,6 @@ export interface SeriesAvailabilityResult {
 
 const identityServiceName: ServiceNameResolver = (tag) => tag;
 
-export function offerDisplayService(offer: DisplayServiceRef) {
-  return displayServiceTag(offer);
-}
-
 export function upgradeOffer(
   upgrade: UpgradeCandidate | null,
   offers: readonly CachedAvailabilityService[],
@@ -192,7 +188,7 @@ export function upgradeOffer(
   const listing = upgrade.listing_id || upgrade.decision?.listing_id;
   const service = displayServiceTag(upgrade) || fallbackService;
   const matches = offers.filter((offer) => {
-    const display = offerDisplayService(offer);
+    const display = displayServiceTag(offer);
     if (upgrade.service && upgrade.service !== offer.service && upgrade.service !== display) return false;
     if (listing) return offer.listing_id === listing;
     // Older single-source upgrades can omit the service. Never guess between listings.
@@ -802,7 +798,7 @@ export function seriesAvailability(
           access.add('needs_confirmation');
           continue;
         }
-        const service = offerDisplayService(row);
+        const service = displayServiceTag(row);
         const video = info.verified?.[code];
         const change = row === target && upgrade && !upgrade.running ? upgradeChange(upgrade) : undefined;
         const key = row.alias_of || row.listing_id || service;
@@ -825,8 +821,8 @@ export function seriesAvailability(
     } else if (upgrade) {
       const legacy = displayServiceTag(upgrade) || pageTag(u, n);
       const uncached = !upgrade.listing_id && !upgrade.decision?.listing_id &&
-        !found.some((row) => row.service === legacy || offerDisplayService(row) === legacy);
-      const tag = target ? offerDisplayService(target) : uncached && legacy;
+        !found.some((row) => row.service === legacy || displayServiceTag(row) === legacy);
+      const tag = target ? displayServiceTag(target) : uncached && legacy;
       if (tag) addOffer(tag, { video: upgrade.better ?? null }, !upgrade.running && upgradeChange(upgrade));
     }
 
@@ -963,8 +959,6 @@ export function SeasonPills({
   );
 }
 
-export const AvailabilityBadge = SeasonPills;
-
 export interface AvailabilityLineProps {
   list: readonly EpisodeOffer[];
   disk?: number | null;
@@ -1052,14 +1046,6 @@ export function formatDiskPills(file: EpisodeFileInfo | null | undefined): DiskP
       : '';
   const summary = [video, audio].filter(Boolean).join(' · ');
   return { video, audio, size, summary };
-}
-
-export function qualitySummaryFromSample(
-  sample: QualitySample | null | undefined,
-  fallbackResolution = '',
-): string {
-  const text = qualityText(sample);
-  return text || fallbackResolution;
 }
 
 export function offerActionLabel(kind: ServiceOfferActionKind): string {

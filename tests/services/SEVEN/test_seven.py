@@ -1789,8 +1789,6 @@ def test_get_playready_license_error_does_not_carry_the_address() -> None:
 
 
 def test_get_playready_license_transport_failure_does_not_carry_the_address() -> None:
-    from downstream.services._common.provider_http import ProviderTransportError, ProviderUnavailableError
-
     class FailingPost:
         def request(self, method: str, url: str, **kwargs: object) -> FakeResponse:
             raise requests.exceptions.RetryError(f"too many 503 for url: {url}")

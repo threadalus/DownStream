@@ -641,7 +641,6 @@ def test_named_profile_sign_in_does_not_revive_dangling_default_symlink(
 
 def test_parse_cookie_text_marks_legacy_localstorage_non_routable() -> None:
     """Legacy .localstorage rows stay readable after copying into a plain requests.Session without being sent."""
-    import requests
 
     jar = login.parse_cookie_text(
         ".localstorage\tTRUE\t/\tFALSE\t0\tls_token\tsecret-token\n",

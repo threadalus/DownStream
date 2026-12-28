@@ -873,6 +873,27 @@ def test_retry_options_only_retry_distinct_failed_items_in_this_job(downstream, 
     expect(dialog).to_have_count(0)
 
 
+def test_job_options_hide_disabled_switches_and_keep_them_on_save(downstream, tmp_path, screen):
+    options = {"--no-audio": False, "--audio-only": False, "--no-subs": True, "--quality": 1080}
+    live = {**LIVE[0], "batch": BATCH}
+    streams(screen, [live])
+    answer(screen, "runs", [live])
+    saved_options = {"options": options, "service_options": {"--preview": False, "--region": "us"}}
+    answer(screen, f"jobs/{BATCH}/options", saved_options)
+    downloads(downstream, tmp_path, screen)
+    screen.get_by_role("button", name="Options", exact=True).click()
+    dialog = screen.get_by_role("dialog", name="Job Options")
+    shown = dialog.get_by_label("Download Options (--flag value)")
+    expect(shown).to_have_value("--no-subs\n--quality 1080")
+    expect(dialog.get_by_label("Service Options (--flag value)")).to_have_value("--region us")
+    shown.fill("--audio-only\n--quality 720")
+    with screen.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/jobs/{BATCH}/options")) as saved:
+        dialog.get_by_role("button", name="Save", exact=True).click()
+    data = saved.value.post_data_json
+    assert data["options"] == {"--no-audio": False, "--audio-only": True, "--quality": "720"}
+    assert data["service_options"] == {"--preview": False, "--region": "us"}
+
+
 def test_error_reference_shows_matching_log_entry_as_text(downstream, tmp_path, page):
     answer(page, "runs", [{**FAILED, "cause": "Failed (ref 123abc)"}])
     answer(page, "downloader/log", {"log": "Error ref 123abc: <b>missing</b>"})

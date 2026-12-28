@@ -14,6 +14,7 @@ from downstream.downloader.core.tracks import Chapters, Tracks, Video
 
 from service_helpers import StubHTTPAdapter, make_response
 from downstream.services.SBS import SBS
+from downstream.services._common.payloads import PayloadValidator
 
 
 class FakeResponse:
@@ -931,7 +932,7 @@ def test_get_tracks_reads_the_dai_drm_stream_and_drops_ad_segments(monkeypatch: 
     assert video.OnSegmentFilter(content) is False
 
 
-def test_get_tracks_rejects_a_drm_stream_without_a_licence_url_for_the_cdm(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_tracks_rejects_a_drm_stream_without_a_licence_url_for_the_cdm() -> None:
     service = make_service(drm_stream_payload())
     service.cdm = cdm_type_stub("widevine", 3)
 
@@ -1171,7 +1172,7 @@ def test_get_chapters_is_empty_before_the_playback_reply_is_cached() -> None:
 )
 def test_https_url_rejects_hostless_credentialed_and_backslash_urls(bad_url: str) -> None:
     with pytest.raises(ValueError, match="SBS manifest URL must use HTTPS"):
-        SBS._https_url(bad_url, "manifest")
+        PayloadValidator("SBS").https_url(bad_url, "manifest")
 
 
 def test_artwork_is_populated_across_search_series_and_direct_stream() -> None:

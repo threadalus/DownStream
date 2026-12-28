@@ -23,12 +23,6 @@ export type LibraryTab = 'series' | 'movies';
 export type BellTab = 'requests' | 'updates' | 'activity';
 export type BellSubview = 'main' | 'log';
 
-export interface CommandTargetItem {
-  readonly kind: 'series' | 'movie' | 'episode' | 'run' | 'service' | 'other';
-  readonly id?: string;
-  readonly title: string;
-  readonly href?: string;
-}
 
 export interface CommandAction {
   readonly id: string;
@@ -72,7 +66,6 @@ export type ActiveOverlay =
   | {
       readonly kind: 'command-palette';
       readonly returnFocus: HTMLElement | null;
-      readonly contextItem?: CommandTargetItem | null;
     };
 
 export interface OpenBellOptions {
@@ -94,7 +87,6 @@ export interface OpenGlobalSearchOptions {
 }
 
 export interface OpenCommandPaletteOptions {
-  contextItem?: CommandTargetItem | null;
   returnFocus?: HTMLElement | null;
 }
 
@@ -521,7 +513,6 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
     setOverlay({
       kind: 'command-palette',
       returnFocus,
-      ...(options.contextItem !== undefined ? { contextItem: options.contextItem } : {}),
     });
   }, []);
 

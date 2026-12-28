@@ -28,7 +28,6 @@ class SQLite(Vault):
     def __init__(self, name: str, path: str | Path, no_push: bool = False) -> None:
         super().__init__(name, no_push)
         self.path = Path(path).expanduser()
-        # TODO: Use a DictCursor or such to get fetches as dict?
         self.conn_factory = ConnectionFactory(self.path)
 
     def get_key(self, kid: UUID | str, service: str) -> str | None:
@@ -117,10 +116,6 @@ class SQLite(Vault):
         return True
 
     def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:
-        if not isinstance(kid_keys, dict):
-            raise ValueError(f"The kid_keys provided is not a dictionary, {kid_keys!r}")
-        if not all(isinstance(kid, (str, UUID)) and isinstance(key_, str) for kid, key_ in kid_keys.items()):
-            raise ValueError("Expecting dict with Key of str/UUID and value of str.")
         for key in kid_keys.values():
             if is_null_key(key):
                 raise ValueError("You cannot add a NULL Content Key to a Vault.")

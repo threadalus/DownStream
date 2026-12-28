@@ -568,9 +568,6 @@ class BINGE(Service):
         # slug starting with "watch" (e.g. /watchmen) must not match.
         return match.group("id"), "watch" in parsed.path.split("/")
 
-    def _parse_title(self) -> tuple[str, bool]:
-        return self._parse_title_value(self.title)
-
     def _image_url(self, container: object, preferred_keys: tuple[str, ...]) -> str | None:
         if not isinstance(container, dict):
             return None
@@ -588,6 +585,13 @@ class BINGE(Service):
             if (url := optional_https_url(template.format(id=image_id))) is not None:
                 return url
         return None
+
+    @classmethod
+    def _movie_id(cls, item: JsonObject, asset_id: str) -> str:
+        # A Hero tile's AssetId points to the catalogue page. Article.Id is the playable event.
+        article = item.get("Article")
+        article_id = article.get("Id") if isinstance(article, dict) else None
+        return article_id if isinstance(article_id, str) and cls.TITLE_ID_RE.fullmatch(article_id) else asset_id
 
     def _title_from(self, item: JsonObject, *, series_cover_url: str | None = None) -> Episode | Movie:
         asset_id = require_string(item.get("AssetId"), "asset ID")
@@ -623,15 +627,8 @@ class BINGE(Service):
                 description=item.get("Description") if isinstance(item.get("Description"), str) else None,
             )
         if item_type == "Movie":
-            # A Hero tile's AssetId is the catalogue page, not the playable event:
-            # playback 404s on it, while Article.Id is the event AssetId (as episode tiles carry).
-            article = item.get("Article")
-            article_id = article.get("Id") if isinstance(article, dict) else None
-            playable_id = (
-                article_id if isinstance(article_id, str) and self.TITLE_ID_RE.fullmatch(article_id) else asset_id
-            )
             return Movie(
-                id_=playable_id,
+                id_=self._movie_id(item, asset_id),
                 service=self.__class__,
                 name=require_string(item.get("Title"), "movie title"),
                 year=optional_int(item.get("ReleaseYear"), minimum=1, allow_str=True),
@@ -695,8 +692,17 @@ class BINGE(Service):
             image=self._image_url(item, ("PortraitImage", "Image")),
         )
 
+    def get_titles_cached(self, title_id: str | None = None) -> Titles_T:
+        titles = super().get_titles_cached(title_id)
+        # Older listings cached the catalogue ID, including in the fallback cache.
+        if isinstance(titles, Movies):
+            for movie in titles:
+                if isinstance(movie.data, dict) and movie.id == movie.data.get("AssetId"):
+                    movie.id = self._movie_id(movie.data, movie.id)
+        return titles
+
     def get_titles(self) -> Titles_T:
-        asset_id, direct_episode = self._parse_title()
+        asset_id, direct_episode = self._parse_title_value(self.title)
         if direct_episode:
             item = self._request_json(
                 "GET",

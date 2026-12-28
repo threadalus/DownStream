@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 import logging
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from downstream.downloader.core import config as config_module
 from downstream.downloader.core.api import licence_cap
 from downstream.downloader.core.api.errors import APIError, APIErrorCode
 from downstream.downloader.core.api.sanitize import sanitize_log
+from downstream.downloader.core.cacher import IdentityCacheWrites
 from downstream.downloader.core.cdm.choice import drm_system, is_quality_key, quality_key
 from downstream.downloader.core.cdm.loader import device_system
 from downstream.downloader.core.config import normalize_service_locale
@@ -32,6 +33,15 @@ def users_table(serve: dict[str, Any] | None = None) -> dict[str, Any]:
     """The ``serve.users`` mapping of ``serve`` (the live config when None); keys normalized to str."""
     users = _serve(serve).get("users")
     return {str(k): v for k, v in users.items()} if isinstance(users, dict) else {}
+
+
+def _identity_key_authorized(api_key: str, serve: dict[str, Any] | None) -> bool:
+    raw = _serve(serve)
+    users = raw.get("users")
+    if not isinstance(users, dict):
+        return True
+    api_secret = raw.get("api_secret")
+    return api_key in users_table(raw) or (api_secret is not None and api_key == str(api_secret))
 
 
 def api_keys(serve: dict[str, Any] | None = None) -> list[str]:
@@ -114,6 +124,8 @@ class KeyPolicy:
     client_id: str | None = field(default=None, repr=False, compare=False)
     debug_api: bool = field(default=False, repr=False, compare=False)
     quality: int | None = None
+    identity_writes: IdentityCacheWrites = field(default_factory=IdentityCacheWrites, repr=False, compare=False)
+    denied: bool = field(default=False, repr=False, compare=False)
 
     @classmethod
     def internal(cls, serve: dict[str, Any] | None = None) -> KeyPolicy:
@@ -131,6 +143,37 @@ class KeyPolicy:
         return policy
 
     @classmethod
+    def for_config(cls, api_key: str | None, serve: dict[str, Any] | None = None) -> KeyPolicy:
+        """Read settings for validation and reporting without registering a caller for cache writes."""
+        serve = _serve(serve)
+        table = users_table(serve)
+        if not api_key or api_key not in table:
+            return cls(None, serve)
+        entry = table[api_key]
+        return cls(entry if isinstance(entry, dict) else {}, serve)
+
+    @classmethod
+    def rejected(
+        cls,
+        api_key: str | None,
+        serve: dict[str, Any] | None = None,
+        *,
+        remote_addr: str | None = None,
+        client_id: str | None = None,
+        debug_api: bool = False,
+    ) -> KeyPolicy:
+        return cls(
+            None,
+            serve=_serve(serve),
+            caller_key=api_key,
+            remote_addr=remote_addr,
+            client_id=client_id,
+            debug_api=debug_api,
+            identity_writes=IdentityCacheWrites.revoked(),
+            denied=True,
+        )
+
+    @classmethod
     def of(
         cls,
         api_key: str | None,
@@ -141,22 +184,18 @@ class KeyPolicy:
         debug_api: bool = False,
     ) -> KeyPolicy:
         """The policy of ``api_key`` in ``serve`` (the live config when None); a malformed entry grants nothing."""
-        serve = _serve(serve)
-        table = users_table(serve)
-        if not api_key or api_key not in table:
-            return cls(
-                None,
-                serve,
-                caller_key=api_key,
-                remote_addr=remote_addr,
-                client_id=client_id,
-                debug_api=debug_api,
+        policy = cls.for_config(api_key, serve)
+        identity_writes = policy.identity_writes
+        if api_key:
+            identity_writes = (
+                IdentityCacheWrites.for_key(api_key)
+                if _identity_key_authorized(api_key, serve)
+                else IdentityCacheWrites.revoked()
             )
-        entry = table[api_key]
-        return cls(
-            entry if isinstance(entry, dict) else {},
-            serve,
+        return replace(
+            policy,
             caller_key=api_key,
+            identity_writes=identity_writes,
             remote_addr=remote_addr,
             client_id=client_id,
             debug_api=debug_api,
@@ -179,11 +218,13 @@ class KeyPolicy:
     @property
     def admin(self) -> bool:
         """Whether the API key may run server maintenance and see admin-only fields."""
-        return not self.configured or self._entry.get("admin") is True
+        return not self.denied and (not self.configured or self._entry.get("admin") is True)
 
     @property
     def services(self) -> list[str] | None:
         """The services the API key may use: ``serve.services`` and its own ``services`` together; None for all."""
+        if self.denied:
+            return []
         sets = [
             {Services.get_tag(s) for s in names}
             for names in (self.serve.get("services"), self._entry.get("services"))
@@ -197,6 +238,8 @@ class KeyPolicy:
         ``server_proxy`` is a plain bool that only a real yaml ``true`` on an entry (or an internal
         in-process policy) sets. Any other malformed grant, which serve refuses, grants nothing.
         """
+        if self.denied:
+            return False
         if name == "server_proxy":
             return self.is_internal or (self.configured and self._entry.get(name) is True)
         if not self.configured:
@@ -232,13 +275,20 @@ class KeyPolicy:
         return licence_cap.cap_for(self.max_height_setting, Services.get_tag(service) if service else None)
 
     def devices(self, kind: Literal["devices", "playready_devices"]) -> list[str]:
-        """The API key's device names of ``kind``; every device the server loaded for an API key with no entry."""
+        """Return no devices for rejected keys and all loaded devices for admitted callers without an entry."""
+        if self.denied:
+            return []
         if self.configured:
             return list(self._entry.get(kind) or [])
         return [d.stem if hasattr(d, "stem") else str(d) for d in (self.serve.get(kind) or [])]
 
     def device_scope(self, kind: Literal["widevine", "playready"]) -> frozenset[str] | None:
-        """Device allowlist for ``kind``, or None when unrestricted (internal or unconfigured admin)."""
+        """Internal and unlisted callers have unrestricted access (None).
+
+        A listed key without an allowlist for this kind has no devices of that kind.
+        """
+        if self.denied:
+            return frozenset()
         if self.is_internal or not self.configured:
             return None
         allowed = self.devices("devices" if kind == "widevine" else "playready_devices")
@@ -255,11 +305,13 @@ class KeyPolicy:
         return own if isinstance(own, dict) else {}
 
     def cdm_config(self) -> Any:
-        """The config the CDM lookups read: ``config`` itself unless the API key maps a device or ``quality`` is set.
+        """Return the config for CDM lookups, with an empty device map for rejected keys.
 
         Each service entry of the key's own ``cdm`` replaces the server's whole entry for that service. With
         ``quality``, the value of the quality key that covers it replaces the entry, so every lookup agrees.
         """
+        if self.denied:
+            return KeyCdmConfig({})
         own = self._own_cdm
         if not own and not self.quality:
             return config_module.config

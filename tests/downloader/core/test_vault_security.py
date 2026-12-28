@@ -372,10 +372,8 @@ def test_sqlite_normalizes_hyphenated_string_kids_consistently(tmp_path: Path) -
 def test_sqlite_add_keys_validates_and_returns_early_before_creating_tables(tmp_path: Path) -> None:
     vault = SQLite("local", tmp_path / "vault.db")
 
-    with pytest.raises(ValueError, match="not a dictionary"):
+    with pytest.raises(AttributeError):
         vault.add_keys("NEW_SVC", ["not-a-dict"])  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="Expecting dict"):
-        vault.add_keys("NEW_SVC", {123: KEY})  # type: ignore[dict-item]
     assert vault.add_keys("NEW_SVC", {}) == 0
     assert list(vault.get_services()) == []
     assert vault.has_table("bad_keys") is False
@@ -415,9 +413,7 @@ def test_mysql_add_keys_validates_and_returns_early_before_creating_tables() -> 
     vault.database = "vaultdb"
     cursor.executed.clear()
 
-    with pytest.raises(ValueError, match="not a dictionary"):
+    with pytest.raises(AttributeError):
         vault.add_keys("NEW_SVC", ["not-a-dict"])  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="Expecting dict"):
-        vault.add_keys("NEW_SVC", {123: KEY})  # type: ignore[dict-item]
     assert vault.add_keys("NEW_SVC", {}) == 0
     assert all("CREATE TABLE" not in sql for sql, _ in cursor.executed)

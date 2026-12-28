@@ -1,5 +1,5 @@
 import { isRecord } from '../../api/schemas/primitives';
-import type { ConfigQualityLadder, ConfigServiceDefaultEntry, ConfigSettings, ConfigSnapshot, ConfigWorkerEntry, SessionPayload, UiConfigPayload } from '../../api/index';
+import type { ConfigServiceDefaultEntry, ConfigSettings, ConfigSnapshot, ConfigWorkerEntry, SessionPayload, UiConfigPayload } from '../../api/index';
 import type { ServiceStatusPayload } from '../../query/index';
 
 export type SettingsPart =
@@ -18,7 +18,6 @@ export interface SettingsScreenProps {
 
 export type WorkerEntry = ConfigWorkerEntry;
 export type ServiceDefaultEntry = ConfigServiceDefaultEntry;
-export type QualityLadderSummary = ConfigQualityLadder;
 
 export interface SettingsValues extends ConfigSettings {
   sonarr_url?: string;

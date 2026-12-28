@@ -269,6 +269,87 @@ def load_tracks(
         apply_enrich(title, *enrichment)
 
 
+def prepare_subtitles(tracks: Tracks, settings: dict[str, Any], sdh_mode: str) -> list[str]:
+    """Prepare the same candidates for preview and download. Only a download needs the mux callbacks."""
+    if dedupe_codecs := settings.get("dedupe_codecs"):
+        codecs = map(SUBTITLE_CODEC.convert, dedupe_codecs)
+        tracks.dedupe_subtitle_codecs([c for c in codecs if isinstance(c, Subtitle.Codec)])
+
+    if not settings.get("strip_sdh", True) or sdh_mode == "off":
+        return []
+    # A plain en-GB track cannot cover an en-US SDH track when the user asks for en-US.
+    plain_langs = [s.language for s in tracks.subtitles if not s.sdh and not s.forced]
+    stripped = []
+    for subtitle in tracks.subtitles:
+        if subtitle.sdh and not matching_languages(subtitle.language, plain_langs, exact=True):
+            plain_langs.append(subtitle.language)
+            plain = deepcopy(subtitle)
+            plain.id += "_stripped"
+            plain.sdh = False
+            tracks.add(plain)
+            stripped.append(plain.id)
+    return stripped
+
+
+def select_licensable(
+    selection: TrackSelection, title: Title_T, service: TitleSource, tag: str, log: logging.Logger
+) -> Kept | Skip:
+    """Select the tracks of ``title`` and load their deferred DRM.
+
+    A selected video or audio track with no DRM that is FairPlay-only leaves the candidates and the selection runs
+    again; each pass removes a track, so the loop ends. A FairPlay bridge hook keeps the HLS ones, as DASH has no
+    bridge. An import has the keys of such a track in its export. A kind that loses each of its tracks skips the
+    title.
+    """
+    hook = service.fairplay_bridge() is not None
+    gate = service.key_arrival is not KeyArrival.EXPORT
+    reason = "DASH has no FairPlay bridge" if hook else f"{tag} has no FairPlay bridge hook"
+
+    def prepare(track: AnyTrack) -> bool:
+        track.load_drm_if_needed(service)
+        return (
+            gate
+            and isinstance(track, (Video, Audio))
+            and (not hook or track.descriptor is Track.Descriptor.DASH)
+            and not track.drm
+            and fairplay_only(track, service.session)
+        )
+
+    candidates = Tracks(title.tracks)
+    probed: dict[str, bool] = {}
+    while True:
+        outcome = selection.select(title, service.NO_SUBTITLES)
+        if isinstance(outcome, Skip):
+            break
+        if pending := [track for track in title.tracks if track.id not in probed]:
+            with ThreadPoolExecutor(min(16, len(pending))) as pool:
+                probed.update(zip((track.id for track in pending), pool.map(prepare, pending), strict=True))
+        if not any(probed[track.id] for track in title.tracks):
+            break
+        title.tracks = Tracks(candidates)
+        title.tracks.videos = [video for video in title.tracks.videos if not probed.get(video.id)]
+        title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
+    if left_out := [track for track in candidates if probed.get(track.id)]:
+        count = len(left_out)
+        log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")
+    if isinstance(outcome, Skip):
+        for kind, explicit_ids, track_type in (
+            ("video", selection.video_ids, Video),
+            ("audio", selection.audio_ids, Audio),
+        ):
+            blocked = [t.id for t in left_out if isinstance(t, track_type) and t.id in explicit_ids]
+            if blocked:
+                label = ", ".join(f"'{tid}'" for tid in blocked)
+                noun = "track" if len(blocked) == 1 else "tracks"
+                verb = "is" if len(blocked) == 1 else "are"
+                return Skip(f"Selected {kind} {noun} {label} {verb} FairPlay-only: {reason}")
+        return outcome
+    for kind, track_type, tracks in (("video", Video, title.tracks.videos), ("audio", Audio, title.tracks.audio)):
+        if not tracks and any(isinstance(track, track_type) for track in left_out):
+            return Skip(f"Each selected {kind} track is FairPlay-only: {reason}")
+    return outcome
+
+
 def server_url(server_name: str | None) -> str:
     """The configured URL of a remote server, or an empty string when the config cannot be read."""
     from downstream.downloader.core.remote_service import resolve_server
@@ -778,35 +859,6 @@ class dl:
             tail = f".{lang_suffix}{forced_suffix}{sdh_suffix}"
             path = output_dir / fit_utf8_name(base_filename, f"{tail}.{extension}")
         return path if used is None else unique_path(path, used, tail)
-
-    def output_subtitle_sidecars(
-        self,
-        subtitles: list[Subtitle],
-        targets: list[tuple[Path | None, str, Path]],
-        sidecar_format: str,
-        original_paths: dict[str, Path] | None = None,
-        policy: str = "replace",
-    ) -> dict[Path | None, list[Path]]:
-        """
-        Output subtitles as sidecar files beside each (mux output, its base file name, its folder) target,
-        converting if needed, and return the files saved for each mux output.
-
-        Each target gets its own sidecars, named from its own base, and no two sidecars of the call share a name: the
-        later one gets .2, .3... before its extension. ``policy`` is the existing-file policy for each sidecar, see
-        ``place_output``.
-        """
-        saved: dict[Path | None, list[Path]] = {}
-        used: set[Path] = set()
-        for muxed_path, base_filename, output_dir in targets:
-            output_dir.mkdir(parents=True, exist_ok=True)
-            created_paths = self.output_target_sidecars(
-                subtitles, base_filename, output_dir, sidecar_format, original_paths, used, policy=policy
-            )
-            if created_paths:
-                saved[muxed_path] = created_paths
-                self.log.info(f"Saved {len(created_paths)} sidecar subtitle files")
-
-        return saved
 
     def output_target_sidecars(
         self,
@@ -2085,7 +2137,9 @@ class dl:
         existing_file_policy: str | None = None,
         nfo: bool | None = None,
         license_first: bool = False,
+        profile_original_audio: list[str] | None = None,
         reviewed_video_ids: dict[str, list[str]] | None = None,
+        reviewed_tracks: dict[str, dict[str, list[str]]] | None = None,
         video_ids: list[str] | None = None,
         audio_ids: list[str] | None = None,
         subtitle_ids: list[str] | None = None,
@@ -2159,6 +2213,8 @@ class dl:
             vcodec_priority=vcodec_priority,
             acodec_priority=acodec_priority,
             audio_quality_priority=audio_quality_priority,
+            profile_original_audio=profile_original_audio,
+            reviewed_tracks=reviewed_tracks,
             video_ids=video_ids or [],
             audio_ids=audio_ids or [],
             subtitle_ids=subtitle_ids or [],
@@ -2493,6 +2549,10 @@ class dl:
         post_script_folders: list[Path] = []
         post_script_sample: dict[str, str] = {}
         wanted_total = sum(post_script_pending.values())
+        if reviewed_tracks:
+            parts = [str(getattr(t, "part", None) or 0) for t in titles if title_wanted(t, wanted)]
+            if sorted(parts) != sorted(reviewed_tracks):
+                raise RunStopped("Selected parts changed. Review this download again.")
 
         def settle_post_script_group(title: Any) -> None:
             """Count one title of its group as done; send the season event after the last one."""
@@ -2508,7 +2568,7 @@ class dl:
             Only a kind-only miss (-ado, -fso, no track left) skips without --skip-missing; any other miss
             stops the run. A run with one title always stops, because it has nothing else to download.
             """
-            if wanted_total <= 1 or not (kind_only or skip_missing):
+            if reviewed_tracks or wanted_total <= 1 or not (kind_only or skip_missing):
                 stop = f"{title}: {reason}"
                 self.log.error(stop)
                 raise RunStopped(stop)
@@ -2645,28 +2705,11 @@ class dl:
                         level="INFO", operation="get_tracks", service=self.service, context=tracks_info
                     )
 
-            if dedupe_codecs := config.subtitle.get("dedupe_codecs"):
-                codecs = map(SUBTITLE_CODEC.convert, dedupe_codecs)
-                title.tracks.dedupe_subtitle_codecs([c for c in codecs if isinstance(c, Subtitle.Codec)])
-
-            # a plain track covers an SDH track only when it is the same variant, as -sl selects them,
-            # so en-US SDH is stripped next to a plain en-GB: -sl en-US would otherwise keep only the SDH
-            # off drops every SDH track, so a stripped copy would only leak its cues under --no-mux
-            if config.subtitle.get("strip_sdh", True) and sdh_mode != "off":
-                plain_langs = [x.language for x in title.tracks.subtitles if not x.sdh and not x.forced]
-                for subtitle in title.tracks.subtitles:
-                    if subtitle.sdh and not matching_languages(subtitle.language, plain_langs, exact=True):
-                        plain_langs.append(subtitle.language)
-                        non_sdh_sub = deepcopy(subtitle)
-                        non_sdh_sub.id += "_stripped"
-                        non_sdh_sub.sdh = False
-                        title.tracks.add(non_sdh_sub)
-                        events.subscribe(
-                            events.Types.TRACK_MULTIPLEX,
-                            lambda track, sub_id=non_sdh_sub.id: (
-                                (track.strip_hearing_impaired()) if track.id == sub_id else None
-                            ),
-                        )
+            for sub_id in prepare_subtitles(title.tracks, config.subtitle, sdh_mode):
+                events.subscribe(
+                    events.Types.TRACK_MULTIPLEX,
+                    lambda track, sub_id=sub_id: track.strip_hearing_impaired() if track.id == sub_id else None,
+                )
 
             if real_video_bitrate:
                 with console.status("Probing real video bitrates...", spinner="dots"):
@@ -2723,7 +2766,7 @@ class dl:
             elif proxy_download:
                 console.log(f"Using a separate proxy for downloads: {mask_proxy(proxy_download)}")
 
-            outcome = self.select_licensable(selection, title, service)
+            outcome = select_licensable(selection, title, service, self.service, self.log)
             if isinstance(outcome, Skip):
                 skip_title(title, outcome.reason, outcome.kind_only)
                 continue
@@ -3425,62 +3468,6 @@ class dl:
 
         console.print(Padding(f"Processed all titles in [progress.elapsed]{dl_time}", (0, 5, 1, 5)))
         return self.outcome()
-
-    def select_licensable(self, selection: TrackSelection, title: Title_T, service: TitleSource) -> Kept | Skip:
-        """Select the tracks of ``title`` and load their deferred DRM.
-
-        A selected video or audio track with no DRM that is FairPlay-only leaves the candidates and the selection runs
-        again; each pass removes a track, so the loop ends. A FairPlay bridge hook keeps the HLS ones, as DASH has no
-        bridge. An import has the keys of such a track in its export. A kind that loses each of its tracks skips the
-        title.
-        """
-        hook = service.fairplay_bridge() is not None
-        gate = service.key_arrival is not KeyArrival.EXPORT
-        reason = "DASH has no FairPlay bridge" if hook else f"{self.service} has no FairPlay bridge hook"
-
-        def prepare(track: AnyTrack) -> bool:
-            track.load_drm_if_needed(service)
-            return (
-                gate
-                and isinstance(track, (Video, Audio))
-                and (not hook or track.descriptor is Track.Descriptor.DASH)
-                and not track.drm
-                and fairplay_only(track, service.session)
-            )
-
-        candidates = Tracks(title.tracks)
-        probed: dict[str, bool] = {}
-        while True:
-            outcome = selection.select(title, service.NO_SUBTITLES)
-            if isinstance(outcome, Skip):
-                break
-            if pending := [track for track in title.tracks if track.id not in probed]:
-                with ThreadPoolExecutor(min(16, len(pending))) as pool:
-                    probed.update(zip((track.id for track in pending), pool.map(prepare, pending), strict=True))
-            if not any(probed[track.id] for track in title.tracks):
-                break
-            title.tracks = Tracks(candidates)
-            title.tracks.videos = [video for video in title.tracks.videos if not probed.get(video.id)]
-            title.tracks.audio = [audio for audio in title.tracks.audio if not probed.get(audio.id)]
-        if left_out := [track for track in candidates if probed.get(track.id)]:
-            count = len(left_out)
-            self.log.info(f"Left out {count} FairPlay-only track{'s' * (count != 1)}: {reason}")
-        if isinstance(outcome, Skip):
-            for kind, explicit_ids, track_type in (
-                ("video", selection.video_ids, Video),
-                ("audio", selection.audio_ids, Audio),
-            ):
-                blocked = [t.id for t in left_out if isinstance(t, track_type) and t.id in explicit_ids]
-                if blocked:
-                    label = ", ".join(f"'{tid}'" for tid in blocked)
-                    noun = "track" if len(blocked) == 1 else "tracks"
-                    verb = "is" if len(blocked) == 1 else "are"
-                    return Skip(f"Selected {kind} {noun} {label} {verb} FairPlay-only: {reason}")
-            return outcome
-        for kind, track_type, tracks in (("video", Video, title.tracks.videos), ("audio", Audio, title.tracks.audio)):
-            if not tracks and any(isinstance(track, track_type) for track in left_out):
-                return Skip(f"Each selected {kind} track is FairPlay-only: {reason}")
-        return outcome
 
     def write_sample(
         self,

@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import functools
-import http.server
 import struct
-import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,18 +150,6 @@ def test_a_track_given_as_one_file_has_no_segment_timing(mpd: str, timed: bool) 
     aset = load_xml(mpd.encode()).find("Period").find("AdaptationSet")
     track = SimpleNamespace(data={"dash": {"adaptation_set": aset, "representation": aset.find("Representation")}})
     assert DASH.has_segment_timing(track) is timed
-
-
-@pytest.fixture
-def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
-    handler.log_message = lambda *args: None  # type: ignore[attr-defined]
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    (tmp_path / "temp").mkdir()
-    monkeypatch.setattr(config.directories, "temp", tmp_path / "temp")
-    yield f"http://127.0.0.1:{server.server_port}"
-    server.shutdown()
 
 
 def test_subtitle_trim_keeps_the_cues_of_the_window_from_zero(tmp_path: Path) -> None:

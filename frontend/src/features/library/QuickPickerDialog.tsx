@@ -7,6 +7,7 @@ import {
   ServiceLogo,
   ServiceLogos,
   displayServiceName,
+  displayServiceTag,
   fullFile,
   plural,
   qualityName,
@@ -15,7 +16,6 @@ import {
 } from '../../ui/index';
 import {
   UNSEARCHED_FILE,
-  displayTag,
   isUpgradeHit,
   searchCoversFile,
   searchedAnotherFile,
@@ -163,6 +163,7 @@ export function QuickPickerDialog({
         service: hit.service,
         title: hit.title,
         ...(hit.catalog ? { catalog: hit.catalog } : {}),
+        ...(hit.track_stamp ? { track_stamp: hit.track_stamp } : {}),
         ...(hit.decision?.stamp !== undefined ? { profile_stamp: hit.decision.stamp } : {}),
         ...(imported
           ? { replace: true, movieFileId: hit.decision?.movieFileId ?? movie.search?.movie_file_id }
@@ -227,7 +228,7 @@ export function QuickPickerDialog({
         <div className="lib-picker-body">
           {matches.length > 0 ? (
             matches.map((hit, idx) => {
-              const tag = displayTag(hit);
+              const tag = displayServiceTag(hit);
               const qText = qualityName(hit.quality) || (hit.height ? `${String(hit.height)}p` : 'Available');
               const tracks = [
                 spokenLine('Audio', hit.audio),

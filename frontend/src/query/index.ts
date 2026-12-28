@@ -5,7 +5,6 @@ export {
   invalidateQueriesSafely,
   isSignInExclusivePath,
   isSignInExclusiveQueryKey,
-  speculativePrefetch,
   type SignInLock,
 } from './client';
 
@@ -27,7 +26,6 @@ export {
   countsQueryOptions,
   inboxQueryOptions,
   leftoversQueryOptions,
-  matchSharedQueryPath,
   moviesQueryOptions,
   queryKeys,
   runsListQueryOptions,
@@ -38,11 +36,9 @@ export {
   serviceStatusQueryOptions,
   sessionQueryOptions,
   stateQueryOptions,
-  syncLogQueryOptions,
   uiConfigQueryOptions,
   type InboxPayload,
   type LeftoversPayload,
-  type MatchedSharedQuery,
   type MoviesPayload,
   type RunHistoryRow,
   type ServiceChecksPayload,

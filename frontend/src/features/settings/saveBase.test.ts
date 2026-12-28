@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { buildSaveConfigBody } from '../../api/http';
-import { carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
+import { advanceDraft, carriedSaveKeys, chooseSaveBase, combineDrafts } from './saveBase';
 import { mergeDraftOver } from './settingsStore';
-import { buildSettingsUnits, computeWorkerRoutes, type SettingsConfig, type SettingsDraft } from './types';
+import {
+  buildSettingsUnits,
+  computeWorkerRoutes,
+  type SettingsConfig,
+  type SettingsDraft,
+} from './types';
 
 function snapshot(late: number, sync = 4, history = 30, worker = ''): SettingsConfig {
   return {
@@ -52,8 +57,6 @@ later.settings.debug = true;
 describe('the snapshot for a Settings write', () => {
   it.each([
     ['another client’s write in the reply', { late_warning_hours: 37 }, { late_warning_hours: 50 }, typed],
-    ['cache path', { cache_dir: '/srv/cache/' }, { cache_dir: '/srv/cache' }, { cache_dir: '/srv/next' }],
-    ['cache undo', { cache_dir: '/srv/cache/' }, { cache_dir: '/srv/cache' }, { cache_dir: '' }],
     ['country', { country: 'ca' }, { country: 'CA' }, { country: 'gb' }],
     ['languages', { movie_audio: 'en,fr' }, { movie_audio: 'en, fr' }, { movie_audio: 'en, de' }],
     ['browser URL', { sonarr_public_url: 'https://one.test/' }, { sonarr_public_url: 'https://one.test' },
@@ -70,8 +73,7 @@ describe('the snapshot for a Settings write', () => {
     saved.settings = { ...base.settings, ...stored };
     const previous = { sent: edit(base, fields), saved };
     const draft = edit(base, next);
-    const undo = 'cache_dir' in next && next.cache_dir === '';
-    expect(chooseSaveBase(draft, previous)).toBe(undo ? null : base);
+    expect(chooseSaveBase(draft, previous)).toBe(base);
   });
 
   it('accepts worker defaults added on save but refuses a change to the worker limit', () => {
@@ -92,6 +94,34 @@ describe('the snapshot for a Settings write', () => {
       versions: { ...saved.versions, settings: 'with-worker-limit' },
     };
     expect(chooseSaveBase(draft, { ...previous, saved: changedLimit })).toBeNull();
+  });
+
+  it('does not treat a later read as part of the previous save', () => {
+    const current = snapshot(24, 4, 40);
+    current.versions.settings = 'current';
+    expect(chooseSaveBase(edit(original, history), own, current)).toBe(original);
+  });
+
+  it('keeps the confirmed base when a later read changed another field', () => {
+    const current = snapshot(37, 4, 40);
+    current.versions.settings = 'current';
+    expect(chooseSaveBase(edit(original, { late_warning_hours: 38 }), own, current)).toBe(first);
+  });
+
+  it('does not reuse an own value after another revision restored it', () => {
+    const current = snapshot(37);
+    current.versions.settings = 'restored-and-repeated';
+    expect(chooseSaveBase(edit(original, { late_warning_hours: 38 }), own, current)).toBe(original);
+  });
+
+  it.each(['/srv/next', ''])('keeps the saved cache folder as the base for "%s"', (cache_dir) => {
+    const base = snapshot(24);
+    base.settings.cache_dir = '';
+    const saved = snapshot(24);
+    saved.settings.cache_dir = '/srv/cache';
+    saved.versions.settings = 'normalized';
+    const previous = { sent: edit(base, { cache_dir: '/srv/cache/' }), saved };
+    expect(chooseSaveBase(edit(base, { cache_dir }), previous)).toBe(saved);
   });
 
   const cases: Array<[string, SettingsDraft, typeof own | null, SettingsConfig | null]> = [
@@ -206,6 +236,44 @@ it('keeps the older field’s snapshot and replaces the one for a field edited a
   expect(combined.observed?.['late_warning_hours']).toBe(first);
 });
 
+it('uses a changed worker route elsewhere to adopt a saved route base', () => {
+  const sentBase = snapshot(24);
+  sentBase.versions = { settings: 'base', service_defaults: 'base-sd' };
+  const saved = snapshot(24, 4, 30, 'eu');
+  saved.versions = { settings: 'saved', service_defaults: 'saved-sd' };
+  const previous = { sent: edit(sentBase, {}, { ATVP: 'eu' }), saved };
+  const draft = edit(sentBase, { history_days: 45 }, { ATVP: 'us' });
+  const otherRouteChanged = snapshot(24, 4, 30, 'eu');
+  otherRouteChanged.service_defaults = {
+    ...otherRouteChanged.service_defaults,
+    DSNP: { worker: 'uk' },
+  };
+  otherRouteChanged.versions = { settings: 'saved', service_defaults: 'current-sd' };
+  const noOtherRouteChange = {
+    ...otherRouteChanged,
+    service_defaults: { ...saved.service_defaults },
+  };
+
+  expect(chooseSaveBase(draft, previous, otherRouteChanged)).toBe(saved);
+  expect(chooseSaveBase(draft, previous, noOtherRouteChange)).toBe(sentBase);
+});
+
+it('keeps the advanced origin when combining it with a fresh edit', () => {
+  const advanced = advanceDraft(edit(original, { late_warning_hours: 38 }), own);
+  const combined = combineDrafts(advanced, edit(first, { history_days: 45 }));
+
+  expect(chooseSaveBase(combined, null)).toBe(first);
+});
+
+it.each([24, 37])('uses the saved 37 as the base after Maintenance reads Late Warning %i', (late) => {
+  const current = snapshot(late);
+  current.settings.auto_days = 51;
+  current.versions.settings = 'r3';
+  const combined = combineDrafts(trial, edit(current, history));
+
+  expect(chooseSaveBase(combined, own, current)).toBe(first);
+});
+
 describe('retrying a failed queued save', () => {
   it('keeps a later edit on the submitted version only if it came from the same form', () => {
     const undo = { late_warning_hours: 24 };
@@ -241,6 +309,68 @@ describe('waiting for a save that the draft depends on', () => {
   ] as const)('%s', (_, draft, earlier, wait) => {
     expect(carriedSaveKeys(draft, { sent: earlier }).size > 0).toBe(wait);
   });
+});
+
+it.each([
+  ['TMDB key', edit(original, { tmdb_api_key: 'queued', ...history })],
+  ['workers', worker],
+] as const)('keeps the original revision of a retained %s draft after an unrelated save', (_, draft) => {
+  expect(advanceDraft(draft, own)).toBe(draft);
+});
+
+it('advances an unrelated retained edit to its own save response', () => {
+  const workerSent = edit(original, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(24);
+  workerSaved.settings.workers = [{ name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  const advanced = advanceDraft(retained, { sent: workerSent, saved: workerSaved });
+
+  expect(advanced.baseConfig).toBe(workerSaved);
+  expect(advanced.observed).toBeUndefined();
+  expect(advanced.fields).toEqual(retained.fields);
+});
+
+it('keeps a retained edit anchored when the unrelated response changed that field', () => {
+  const workerSent = edit(original, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(24, 4, 60);
+  workerSaved.settings.workers = [{
+    name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false,
+  }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  const advanced = advanceDraft(retained, { sent: workerSent, saved: workerSaved });
+
+  expect(advanced).toBe(retained);
+});
+
+it('advances a retained edit from the request base after an earlier save', () => {
+  const workerSent = edit(first, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(37);
+  workerSaved.settings.workers = [{
+    name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false,
+  }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  const advanced = advanceDraft(retained, { sent: workerSent, saved: workerSaved });
+
+  expect(advanced.baseConfig).toBe(workerSaved);
+  expect(advanced.observed).toBeUndefined();
+});
+
+it('does not advance a retained edit past its own older base', () => {
+  const workerSent = edit(first, { workers: [{ name: 'us' }] });
+  const workerSaved = snapshot(37, 4, 45);
+  workerSaved.settings.workers = [{
+    name: 'us', url: 'http://us.test', enabled: true, downloads: '', max_concurrent: 0, api_key_set: false,
+  }];
+  workerSaved.versions.settings = 'worker-save';
+  const retained = edit(original, { history_days: 45 });
+
+  expect(advanceDraft(retained, { sent: workerSent, saved: workerSaved })).toBe(retained);
 });
 
 describe('reopening a section while a save is pending', () => {

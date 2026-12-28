@@ -1,7 +1,6 @@
 import { isRecord } from '../../api/schemas/primitives';
 import type { MoviesPayload } from '../../query/index';
 import {
-  displayServiceTag,
   language,
   type EpisodeFileInfo,
   type ProfileDecision,
@@ -26,6 +25,7 @@ export interface MovieSearchMatch extends OfferTracks {
   ladder_fit?: boolean;
   ladder_step?: number | string | null;
   step_label?: string | null;
+  track_stamp?: string;
   decision?: MovieDecision | null;
 }
 
@@ -88,8 +88,11 @@ export function statusWord(m: MovieItem): string {
   return STATUS_LABELS[m.status] ?? m.status;
 }
 
-export function displayTag(h: MovieSearchMatch): string {
-  return displayServiceTag(h);
+export function parseMovieReleaseDate(raw: string): Date {
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  return dateOnly
+    ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+    : new Date(raw);
 }
 
 export function isUpgradeHit(hit: MovieSearchMatch | null | undefined): boolean {

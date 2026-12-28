@@ -204,6 +204,65 @@ describe('Shared Inbox query and Series sheets', () => {
     expect([calls.some((c) => c.method === 'POST' && c.url === '/api/hidden'), runtime.queryClient.getQueryData<StatePayload>(queryKeys.state)?.config?.hidden_series, runtime.queryClient.getQueryData<UiConfigPayload>(queryKeys.config)?.config.hidden_series, onClose.mock.calls.length, onSaved.mock.calls.length]).toEqual([true, [900001], [900001], 1, 1]);
   });
 
+  it('clears only the corrected series option error and saves custom and empty overrides', async () => {
+    const dlOptions = ['--range-priority', '--audio-quality-priority'].map((flag) => ({
+      flag, kind: 'list', explicit_empty: true,
+    }));
+    const saves: unknown[] = [];
+    const { container } = mountApp((input, init) => {
+      const url = urlOf(input);
+      if (url === '/api/state') return json({ ...makeState(), dl_options: dlOptions });
+      if (url === '/api/ui/config' && init?.method === 'PUT') {
+        saves.push(jsonBody(init));
+        return json(makeUiCfg().config);
+      }
+      return json(url.startsWith('/api/services/') ? [] : {});
+    }, <SeriesSettingsSheet open series={SERIES} config={CFG} available={['ATVP']} onClose={vi.fn()} onSaved={vi.fn()} />, true);
+    await flush();
+
+    const rangeMode = container.querySelector<HTMLSelectElement>('[name="ser_m_range-priority"]');
+    const range = container.querySelector<HTMLInputElement>('[name="ser_v_range-priority"]');
+    const channelMode = container.querySelector<HTMLSelectElement>('[name="ser_m_audio-quality-priority"]');
+    const channels = container.querySelector<HTMLInputElement>('[name="ser_v_audio-quality-priority"]');
+    if (!rangeMode || !range || !channelMode || !channels) throw new Error('Missing series priority controls');
+    range.closest('details')?.querySelector('summary')?.click();
+    expect([rangeMode.value, range.hidden, range.disabled]).toEqual(['inherit', true, true]);
+    setVal(channelMode, 'custom', 'change');
+    setVal(rangeMode, 'custom', 'change');
+    await flush();
+    expect(document.activeElement).toBe(range);
+    expect([range.hidden, range.disabled]).toEqual([false, false]);
+
+    const cell = range.closest<HTMLElement>('.fcell');
+    if (cell) cell.scrollIntoView = vi.fn();
+    act(() => { range.form?.requestSubmit(); });
+    await flush();
+    expect(saves).toEqual([]);
+    expect(range.getAttribute('aria-invalid')).toBe('true');
+    expect(range.getAttribute('aria-describedby')).toBe('ee-ser-range-priority-v-error');
+    expect(container.querySelector('#ee-ser-range-priority-v-error[role="alert"]')?.textContent)
+      .toBe('Range Priority needs a value, or choose Clear (empty)');
+
+    setVal(range, 'HDR10,SDR');
+    expect(range.value).toBe('HDR10,SDR');
+    expect(range.hasAttribute('aria-invalid')).toBe(false);
+    expect(range.hasAttribute('aria-describedby')).toBe(false);
+    expect(container.querySelector('#ee-ser-range-priority-v-error')).toBeNull();
+    expect(channels.getAttribute('aria-invalid')).toBe('true');
+    setVal(channelMode, 'clear', 'change');
+    expect([channels.hidden, channels.disabled]).toEqual([true, true]);
+    expect(channels.hasAttribute('aria-invalid')).toBe(false);
+    expect(container.querySelector('#ee-ser-audio-quality-priority-v-error')).toBeNull();
+
+    act(() => { range.form?.requestSubmit(); });
+    await flush();
+    expect(saves).toEqual([{
+      changed: ['series:900001'],
+      base: { 'series:900001': 'v1' },
+      series: { '900001': { ...CFG, options: { '--range-priority': 'HDR10,SDR', '--audio-quality-priority': { clear: true } } } },
+    }]);
+  });
+
   it('preserves two-step partial failure semantics when POST /api/hidden rejects after saveConfig succeeds', async () => {
     const onClose = vi.fn();
     const { container, runtime } = mountApp(vi.fn<typeof fetch>((input, init) => {

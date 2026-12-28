@@ -3,13 +3,13 @@ import {
   LIVE_BACKOFF_MAX_MS,
   LIVE_STREAM_URL,
   createLiveController,
-  type DocumentVisibilityLike,
   type EventSourceLike,
   type EventSourceMessageLike,
   type LiveConnectionState,
   type OnlineWindowLike,
 } from './live';
 import { createSessionController } from './session';
+import { FakeVisibilityDocument } from './testHelpers';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -41,25 +41,6 @@ class FakeEventSource implements EventSourceLike {
   }
 }
 
-class FakeVisibilityDocument implements DocumentVisibilityLike {
-  hidden = false;
-  private readonly listeners = new Set<() => void>();
-
-  addEventListener(_type: 'visibilitychange', listener: () => void): void {
-    this.listeners.add(listener);
-  }
-
-  removeEventListener(_type: 'visibilitychange', listener: () => void): void {
-    this.listeners.delete(listener);
-  }
-
-  setHidden(next: boolean): void {
-    this.hidden = next;
-    for (const listener of [...this.listeners]) {
-      listener();
-    }
-  }
-}
 
 class FakeOnlineWindow implements OnlineWindowLike {
   online = true;
