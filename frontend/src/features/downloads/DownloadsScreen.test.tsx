@@ -55,6 +55,48 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     ]) expect(() => parseRunsPage(invalid)).toThrow();
   });
 
+  it('cancels a closed error log and can reopen or switch to another reference', async () => {
+    const pendingLogs: Array<{ ref: string; signal: AbortSignal; resolve: (response: Response) => void }> = [];
+    const other = { ...BASE, id: 'run-fail-2', sxxeyy: 'S01E04', episodeId: 1004, cause: 'Service timed out (ref 456def)' };
+    const { container } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
+      const url = urlOf(input);
+      if (url.startsWith('/api/runs?')) return json([BASE, other]);
+      if (url === '/api/leftovers') return json({ items: [], days: 7 });
+      if (url === '/api/busy') return json({ running: 0, queued: 0, approvals: [] });
+      if (url.startsWith('/api/downloader/log?ref=')) {
+        const ref = new URL(url, 'http://localhost').searchParams.get('ref') ?? '';
+        return new Promise<Response>((resolve) => {
+          pendingLogs.push({ ref, signal: init?.signal as AbortSignal, resolve });
+        });
+      }
+      return json(url === '/api/log' ? { running: false, updated: null } : url === '/api/state' ? STATE : {});
+    }), <DownloadsScreen run={BASE.id} />);
+
+    await flush();
+    click(container, '[data-error-ref="123abc"]'); await flush();
+    expect(pendingLogs).toHaveLength(1);
+    const first = pendingLogs[0];
+    if (!first) throw new Error('Expected the first downloader log request');
+    click(container, 'dialog.sheet [data-close]'); await flush();
+    expect(first.signal.aborted).toBe(true);
+    first.resolve(res({ log: 'late trace' })); await flush();
+    expect(container.querySelector('dialog.sheet pre')?.textContent).toBe('Loading…');
+
+    click(container, '[data-error-ref="123abc"]'); await flush();
+    const reopened = pendingLogs.filter(({ ref }) => ref === '123abc')[1];
+    if (!reopened) throw new Error('Expected the reopened downloader log request');
+    reopened.resolve(res({ log: 'loaded trace' })); await flush();
+    expect(container.querySelector('dialog.sheet pre')?.textContent).toBe('loaded trace');
+
+    click(container, 'dialog.sheet [data-close]'); await flush();
+    click(container, 'a[href="#/downloads/log/run-fail-2"]'); await flush();
+    click(container, '[data-error-ref="456def"]'); await flush();
+    expect(container.querySelector('dialog.sheet')?.getAttribute('aria-label')).toBe('Error ref 456def');
+    expect(pendingLogs.at(-1)?.ref).toBe('456def');
+    pendingLogs.at(-1)?.resolve(res({ log: 'second trace' })); await flush();
+    expect(container.querySelector('dialog.sheet pre')?.textContent).toBe('second trace');
+  });
+
   it('uses parameterized queries for runs, leftovers, job options, and downloader log, and guards /api/busy during SignInLock', async () => {
     const urls: string[] = [];
     const p1: PaginatedRunsResponse = { items: Array.from({ length: 20 }, (_, i) => ({ ...BASE, id: `r-${String(i)}`, sxxeyy: `S01E${String(i + 1).padStart(2, '0')}`, episodeId: 2000 + i })), total: 22, queued: [], counts: { all: 22, failed: 22 }, selected: null };
