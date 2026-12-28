@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.14] - 2026-12-28
+
+### Fixed
+
+- Protected original files when a later download used Keep both after an interrupted replacement. (#1099)
+- Kept Activity records needed for recovery and removed duplicate interrupted entries after a download resumed. (#1099)
+
 ## [2.6.13] - 2026-12-28
 
 ### Security
