@@ -32,6 +32,7 @@ from downstream.downloader.core.api.auth_policy import (
     admit_api_key,
     api_key_authentication,
     dashboard_authentication,
+    owns_job,
     request_policy,
 )
 from downstream.downloader.core.api.key_policy import KeyPolicy
@@ -1249,9 +1250,18 @@ def test_non_ascii_api_keys_are_rejected_without_a_server_error() -> None:
     assert not admit_api_key(request, "é")
 
 
-def test_request_policy_fails_closed_when_app_config_is_missing() -> None:
+@pytest.mark.parametrize(
+    ("caller", "owner", "expected"),
+    [("api", "api", True), ("api", "other", False), ("é", "api", False), ("api", "é", False), ("é", "é", False)],
+)
+def test_job_ownership_requires_matching_ascii_keys(caller: str, owner: str, expected: bool) -> None:
+    assert owns_job(SimpleNamespace(owner_key=owner), KeyPolicy(caller_key=caller)) is expected
+
+
+@pytest.mark.parametrize("key", ["removed", "kept"])
+def test_request_policy_fails_closed_when_app_config_is_missing(key: str) -> None:
     request = SimpleNamespace(
-        headers={"X-Secret-Key": "removed"},
+        headers={"X-Secret-Key": key},
         app={"server_runtime": SimpleNamespace(raw_serve={"users": {"kept": {}}})},
     )
 
