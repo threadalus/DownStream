@@ -483,7 +483,7 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
     )
     assert len(upgrade_hits) == left_upgrades, "upgradesOf timer kept polling after leaving series detail"
 
-    # 2. Downloads showReference closed before response must not throw; openJobOpts left must not open sheet.
+    # 2. Closing an error reference cancels its request. Reopening it must fetch a fresh log.
     held_ref: list[Route] = []
     held_opts: list[Route] = []
     page.route(re.compile(r"/api/downloader/log\?ref="), lambda r: held_ref.append(r))
@@ -516,14 +516,26 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
     }
     page.route(re.compile(r"/api/runs(\?.*)?$"), lambda r: r.fulfill(json=[run_with_ref, live_batch]))
     page.goto(f"{server.url}/#/downloads/log/{FAILED_RUN}")
-    expect(page.get_by_role("button", name="Error ref abc12345")).to_be_visible()
-    page.get_by_role("button", name="Error ref abc12345").click()
+    error_ref = page.get_by_role("button", name="Error ref abc12345")
+    dialog = page.get_by_role("dialog", name="Error ref abc12345")
+    expect(error_ref).to_be_visible()
+    error_ref.click()
     _until_route(page, lambda: len(held_ref) == 1)
-    page.get_by_role("dialog").get_by_role("button", name="Close").click()
+    with page.expect_event("requestfailed", lambda request: request == held_ref[0].request):
+        dialog.get_by_role("button", name="Close").click()
+    expect(dialog).to_be_hidden()
     held_ref[0].fulfill(json={"log": "late trace"})
-    page.wait_for_timeout(150)
     assert page.locator("dialog.sheet pre").text_content() == "Loading…", "Closed sheet was mutated by late response"
     assert not errors, f"Closing showReference mid-flight threw: {errors}"
+
+    error_ref.click()
+    _until_route(page, lambda: len(held_ref) == 2)
+    assert held_ref[1].request.url == held_ref[0].request.url
+    expect(dialog.get_by_role("log")).to_have_text("Loading…")
+    held_ref[1].fulfill(json={"log": "current trace"})
+    expect(dialog.get_by_role("log")).to_have_text("current trace")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
 
     # 2b. Downloads openJobOpts held while navigating away must not open sheet on next screen.
     page.evaluate("(c) => window.__es.at(-1).emit([c], '0')", live_batch)
