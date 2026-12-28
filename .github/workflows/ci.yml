@@ -30,6 +30,7 @@ jobs:
       image: ${{ steps.plan.outputs.image }}
       wheel: ${{ steps.plan.outputs.wheel }}
       browser_tests: ${{ steps.plan.outputs.browser_tests }}
+      webkit_test: ${{ steps.plan.outputs.webkit_test }}
       late_routes: ${{ steps.plan.outputs.late_routes }}
       run_browser: ${{ steps.plan.outputs.run_browser }}
       browser_shards: ${{ steps.plan.outputs.browser_shards }}
@@ -75,6 +76,7 @@ jobs:
               echo "image=false"
               echo "wheel=true"
               echo "browser_tests="
+              echo "webkit_test="
               echo "late_routes="
               echo "run_browser=false"
               echo "browser_shards=[1]"
@@ -347,6 +349,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        id: setup
       - name: Read Playwright version
         id: pw-version
         run: |
@@ -360,6 +363,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-v1-ubuntu24-${{ steps.pw-version.outputs.version }}
       - name: Build frontend and ensure Chromium headless shell + tzdata
+        id: frontend-build
         run: |
           set -euo pipefail
           pnpm --dir frontend run build &
@@ -378,7 +382,7 @@ jobs:
             uv run --group test playwright install-deps chromium
           fi
           wait "$pid_build"
-      - name: Beta UI Playwright tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+      - name: Beta UI Chromium tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         env:
           TZ: Australia/Melbourne
           BROWSER_TESTS: ${{ needs.changes.outputs.browser_tests }}
@@ -391,7 +395,7 @@ jobs:
             -p no:asyncio -p no:aiohttp \
             -n 4 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
-            "${test_targets[@]}" -q
+            --browser=chromium "${test_targets[@]}" -q
       - name: Beta UI late-answers route checks
         if: matrix.shard == 1 && needs.changes.outputs.late_routes != ''
         env:
@@ -403,6 +407,21 @@ jobs:
             -n 4 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
             -k "$LATE_ROUTES" tests/web/beta/test_beta_late_answers.py -q
+      - name: Narrow Global Search in WebKit
+        if: >-
+          ${{ !cancelled() &&
+              steps.setup.outcome == 'success' &&
+              steps.frontend-build.outcome == 'success' &&
+              matrix.shard == 1 &&
+              needs.changes.outputs.webkit_test != '' }}
+        env:
+          TZ: Australia/Melbourne
+          WEBKIT_TEST: ${{ needs.changes.outputs.webkit_test }}
+        run: |
+          uv run --group test playwright install --with-deps webkit
+          uv run --group test pytest -c pyproject.toml \
+            -p no:asyncio -p no:aiohttp -o "pythonpath=. tests/web/beta" \
+            --browser=webkit "$WEBKIT_TEST" -q
 
   docker-build-and-smoke:
     needs: [changes]

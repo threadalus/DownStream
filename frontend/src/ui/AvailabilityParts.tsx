@@ -143,10 +143,8 @@ export interface CachedAvailabilityService {
 
 export interface CachedAvailability {
   services?: CachedAvailabilityService[] | null;
-  configured_winners?: Record<
-    string | number,
-    { service?: string | null; display_service?: string | null } | undefined
-  > | null;
+  winners?: Record<string | number, DisplayServiceRef | undefined> | null;
+  configured_winners?: Record<string | number, DisplayServiceRef | undefined> | null;
 }
 
 export interface SeasonAvailability {
@@ -833,20 +831,13 @@ export function seriesAvailability(
   }
 
   for (const [n, entry] of seasons) {
-    const w = cached?.configured_winners?.[n];
-    const cachedWinnerTag = displayServiceTag(w);
-    const probeQuality = probe?.qualities?.[n];
-    const probeTag = qualityDisplayTag(probeQuality);
-    const preferredTag =
-      (probeTag
-        ? probeTag === w?.service && cachedWinnerTag && cachedWinnerTag !== probeTag
-          ? cachedWinnerTag
-          : probeTag === pageAdapter(u, n)
-            ? pageTag(u, n)
-            : probeTag
-        : '') ||
-      cachedWinnerTag ||
-      pageTag(u, n);
+    const ranked = displayServiceTag((cached?.winners ?? cached?.configured_winners)?.[n]);
+    if (ranked && entry.samples.has(ranked)) {
+      entry.winner = ranked;
+      continue;
+    }
+    const probeTag = qualityDisplayTag(probe?.qualities?.[n]);
+    const preferredTag = probeTag && probeTag !== pageAdapter(u, n) ? probeTag : pageTag(u, n);
     const [winner] = preferredTag ? catalogs(preferredTag, n) : [];
     if (winner && entry.samples.has(winner)) {
       entry.winner = winner;

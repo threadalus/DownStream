@@ -41,6 +41,8 @@ MYPY_PACKAGES: tuple[tuple[str, str], ...] = (
     ("downstream/services/", "downstream/services"),
 )
 BETA = "tests/web/beta/"
+NAVIGATION = BETA + "test_beta_navigation.py"
+NARROW_SEARCH = NAVIGATION + "::test_global_search_keeps_controls_inside_narrow_dialog"
 BUILD = {
     "pyproject.toml",
     "uv.lock",
@@ -326,8 +328,13 @@ def run_browser_tests(tests: set[str], changes: set[str]) -> None:
         return
     pytest = ("uv", "run", "--group", "test", "pytest", "-c", "pyproject.toml", "-q")
     browser = ("-p", "no:asyncio", "-p", "no:aiohttp", "-o", "pythonpath=. tests/web/beta")
-    run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", "chromium")
-    run(*pytest, *browser, "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests))
+    engines = ("chromium", "webkit") if NAVIGATION in tests else ("chromium",)
+    run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", *engines)
+    run(
+        *pytest, *browser, "--browser=chromium", "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests)
+    )
+    if NAVIGATION in tests:
+        run(*pytest, *browser, "--browser=webkit", NARROW_SEARCH)
     late_answers = BETA + "test_beta_late_answers.py"
     routes = leaf_route_filters(changes)
     if routes and late_answers not in tests:
@@ -453,6 +460,9 @@ def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool 
         _write_github_output(output, "image", str(image).lower())
         _write_github_output(output, "wheel", str(wheel).lower())
         _write_github_output(output, "browser_tests", " ".join(browser_targets))
+        _write_github_output(
+            output, "webkit_test", NARROW_SEARCH if all_browser or NAVIGATION in browser_targets else ""
+        )
         _write_github_output(output, "late_routes", late_routes)
         _write_github_output(output, "run_browser", str(run_browser).lower())
         _write_github_output(output, "browser_shards", json.dumps(matrix_shards))
@@ -486,6 +496,8 @@ def main() -> None:
     if args.list:
         tests = select_tests(changes)
         print(*sorted(tests), sep="\n")
+        if NAVIGATION in tests:
+            print("WebKit", NARROW_SEARCH)
         return
     lint(changes)
 

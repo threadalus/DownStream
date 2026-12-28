@@ -11,6 +11,7 @@ from tools.ci import check_local
 
 ROOT = Path(__file__).resolve().parents[2]
 BETA = "tests/web/beta/"
+NARROW_SEARCH = BETA + "test_beta_navigation.py::test_global_search_keeps_controls_inside_narrow_dialog"
 SHARED = {
     BETA + f"test_beta_{name}.py"
     for name in (
@@ -277,12 +278,41 @@ def test_browser_worker_count_ignores_missing_cgroup_files(tmp_path, monkeypatch
     assert check_local.browser_worker_count(env={}) == 1
 
 
+def test_narrow_search_runs_on_both_browsers_when_navigation_is_selected(monkeypatch):
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    changes = {"frontend/src/app/GlobalSearchModal.tsx"}
+    check_local.run_browser_tests(check_local.select_tests(changes), changes)
+    install, chromium, webkit = calls
+    assert install[-3:] == ("--with-deps", "chromium", "webkit")
+    assert "--browser=chromium" in chromium and BETA + "test_beta_navigation.py" in chromium
+    assert webkit[-2:] == ("--browser=webkit", NARROW_SEARCH)
+
+
+def test_workflow_runs_narrow_search_in_webkit_once():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["test-playwright"]["steps"]
+    webkit = next(step for step in steps if "--browser=webkit" in step.get("run", ""))
+    setup = next(step for step in steps if step.get("uses") == "./.github/actions/setup")
+    build = next(step for step in steps if "pnpm --dir frontend run build" in step.get("run", ""))
+    condition = webkit["if"]
+    assert "!cancelled()" in condition and "success()" not in condition
+    for prerequisite in (setup, build):
+        assert f"steps.{prerequisite['id']}.outcome == 'success'" in condition
+    assert "matrix.shard == 1" in condition and "needs.changes.outputs.webkit_test != ''" in condition
+    assert "playwright install --with-deps webkit" in webkit["run"]
+    assert webkit["env"]["WEBKIT_TEST"] == "${{ needs.changes.outputs.webkit_test }}"
+    assert '"$WEBKIT_TEST"' in webkit["run"]
+    assert any("--browser=chromium" in step.get("run", "") for step in steps)
+
+
 def test_run_browser_tests_uses_browser_worker_count(monkeypatch):
     calls = []
     monkeypatch.setattr(check_local, "browser_worker_count", lambda: 1)
     monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
     check_local.run_browser_tests({BETA + "test_beta_movies.py"}, set())
     _, browser = calls
+    assert "webkit" not in calls[0]
     idx = browser.index("-n")
     assert browser[idx + 1] == "1"
 
@@ -404,6 +434,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
         "image": "false",
         "wheel": "false",
         "browser_tests": "",
+        "webkit_test": "",
         "late_routes": "",
         "run_browser": "false",
         "browser_shards": "[1]",
@@ -419,6 +450,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed["run_browser"] == "true"
     assert parsed["browser_shards"] == "[1, 2, 3, 4]"
     assert set(parsed["browser_tests"].split()) == SHARED | GUARDS
+    assert parsed["webkit_test"] == NARROW_SEARCH
     assert parsed["late_routes"] == ""
 
     # Leaf detail screen change: selects the exact detail + guard tests and late-answers filter.
@@ -435,6 +467,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed["run_browser"] == "true"
     assert parsed["late_routes"] == "series/900001"
     assert set(parsed["browser_tests"].split()) == expected_detail
+    assert parsed["webkit_test"] == ""
 
     # Full suite (--all-browser) without --base (release tags): 6 shards without inspecting git diff.
     output.write_text("")
@@ -449,6 +482,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed["image"] == "false"
     assert parsed["run_browser"] == "true"
     assert parsed["browser_tests"] == "tests/web/beta"
+    assert parsed["webkit_test"] == NARROW_SEARCH
     assert parsed["browser_shards"] == "[1, 2, 3, 4, 5, 6]"
     assert parsed["late_routes"] == ""
 

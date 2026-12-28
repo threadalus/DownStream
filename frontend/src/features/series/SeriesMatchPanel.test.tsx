@@ -21,6 +21,7 @@ import {
 } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import {
+  SeasonPills,
   ServiceOfferList,
   buildServiceOfferItems,
   buildSignInHref,
@@ -1225,6 +1226,42 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
 });
 
 describe('Available Services', () => {
+  it.each([false, true])('shows the ranked season sample and score (configured source: %s)', (configured) => {
+    const cached: AvailabilityResponse = {
+      winners: { 1: { service: 'BBBB' } },
+      configured_winners: configured ? { 1: { service: 'AAAA' } } : {},
+      services: [
+        { service: 'AAAA', status: 'found', seasons: { 1: { quality: { video: '1080p HDR10', estimate: { score: 10 } } } } },
+        { service: 'BBBB', status: 'found', seasons: { 1: { quality: { video: '1080p HDR10+', estimate: { score: 25 } } } } },
+      ],
+    };
+    const listing = seriesAvailability(
+      configured ? { service: 'AAAA', title: 'saved' } : {},
+      [],
+      configured ? { qualities: { 1: { service: 'AAAA', video: '1080p HDR10' } } } : null,
+      cached,
+    );
+    mount(<SeasonPills season={listing.seasons.get(1)} />);
+    const badge = appEl.querySelector('.season-quality');
+    expect(badge?.getAttribute('aria-label')).toBe('Season sample from BBBB');
+    expect(badge?.textContent).toContain('25 points');
+    expect(badge?.textContent).toContain('HDR10+');
+  });
+
+  it('shows the best remaining season sample when the cached winner is missing', () => {
+    const listing = seriesAvailability({}, [], null, {
+      winners: { 1: { service: 'GONE' } },
+      services: [
+        { service: 'AAAA', status: 'found', seasons: { 1: { quality: { video: '720p' } } } },
+        { service: 'BBBB', status: 'found', seasons: { 1: { quality: { video: '1080p' } } } },
+      ],
+    });
+    mount(<SeasonPills season={listing.seasons.get(1)} />);
+    const badge = appEl.querySelector('.season-quality');
+    expect(badge?.getAttribute('aria-label')).toBe('Season sample from BBBB');
+    expect(badge?.textContent).toBe('1080p');
+  });
+
   function servicesView(config: SeriesConfigEntry, availability: AvailabilityResponse | null) {
     const state = makeState();
     const runtime = makeRuntime(state);

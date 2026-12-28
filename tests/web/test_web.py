@@ -7851,6 +7851,64 @@ def test_ladder_languages_networks_and_the_catch_up_list(tmp_path, monkeypatch):
     assert listed(30) == []
 
 
+def test_missing_episodes_use_the_ranked_source_and_its_season_page(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    show = {
+        "service": "ATVP",
+        "title": "saved",
+        "sources": [
+            {"service": "ATVP", "title": "saved"},
+            {"service": "STAN", "title": "primary", "season_pages": {2: {"service": "BINGE", "url": "second"}}},
+        ],
+    }
+    web.write_config({"series": {1: show}, "settings": {"service_priority": ["STAN", "ATVP"]}})
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "rev"}}
+    episodes = [
+        {"id": n, "seasonNumber": n, "episodeNumber": 1, "airDateUtc": f"2026-01-0{n}T00:00:00Z"} for n in (1, 2)
+    ]
+    cache = Mock()
+    cache.cached.return_value = {"7": (episodes, True)}
+    now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
+    result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+    assert [(item["episodeId"], item["service"]) for item in result["items"]] == [(1, "STAN"), (2, "BINGE")]
+
+
+@pytest.mark.parametrize(("catalog", "badge"), [("itunes", "ITUNES"), ("subscription", "ATVP")])
+def test_missing_episode_badge_uses_the_saved_apple_catalogue(tmp_path, monkeypatch, catalog, badge):
+    web = reloaded_web(tmp_path, monkeypatch)
+    source = {"service": "ATVP", "title": "saved", "service_options": {"--catalog": catalog}}
+    web.write_config({"series": {1: {"sources": [source]}}})
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "rev"}}
+    episode = {"id": 3, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-01-01T00:00:00Z"}
+    cache = Mock()
+    cache.cached.return_value = {"7": ([episode], True)}
+    now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
+    result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+    assert [item["service"] for item in result["items"]] == [badge]
+
+
+@pytest.mark.parametrize("key", ["abc", " 1 "])
+async def test_only_numbered_series_reach_release_groups_and_managed_refresh(tmp_path, monkeypatch, key):
+    web = reloaded_web(tmp_path, monkeypatch)
+    show = {"service": "STAN", "title": "saved"}
+    config = {
+        "series": {1: show, key: {**show, "title": "wrong"}},
+        "defaults": {"--tag": "Group"},
+        "settings": {"sonarr_url": "https://sonarr", "sonarr_api_key": "test"},
+    }
+    web.write_config(config)
+    monkeypatch.setattr(web.sonarr_sync, "release_group_defaults", dict)
+    groups = await web.upgrade_groups(None)
+    assert json.loads(groups.text) == {"groups": [{"group": "Group", "where": "", "series": [1]}], "none": []}
+
+    monkeypatch.setattr(web, "_tv_library", lambda coord: [{"tvdbId": 1, "title": "Show", "monitored": True}])
+    monkeypatch.setattr(web, "_tv_services", AsyncMock(return_value={}))
+    refresh = AsyncMock(return_value=None)
+    monkeypatch.setattr(web, "_refresh_series", refresh)
+    await web._refresh_managed(web.COORDINATOR)
+    assert [call.args[2]["title"] for call in refresh.await_args_list] == ["saved"]
+
+
 def test_a_successful_upgrade_check_clears_the_previous_error(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import requests
@@ -8851,7 +8909,8 @@ def test_a_season_on_another_service_is_upgraded_and_refused_by_that_services_se
     assert web.cdm_refusal([2]) == "Y has no CDM"  # X's device is not Y's
 
 
-def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, monkeypatch):
+@pytest.mark.parametrize("key", ["abc", " 2 "])
+def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, monkeypatch, key):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
     import downstream.web.web
@@ -8870,7 +8929,8 @@ def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, mon
                 "title": "123",
                 "ladder": "HEVC first",
                 "season_pages": {2: {"url": "123", "service": "Y"}},
-            }
+            },
+            key: {"service": "Z", "title": "wrong", "skip_upgrades": True},
         },
         "quality_ladders": [hevc_first],
     }
@@ -14102,7 +14162,8 @@ def test_an_empty_listing_is_told_only_once_episodes_are_out(tmp_path, monkeypat
     assert web.precheck(now) == ["Not ready for its release: Show2 S01E04"]  # Show1 S01E01: nothing can be listed yet
 
 
-def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_path, monkeypatch):
+@pytest.mark.parametrize("key", ["abc", " 1 "])
+def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_path, monkeypatch, key):
     # Sonarr 5 reads each file's tracks: the library is checked without opening a file
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -14113,6 +14174,7 @@ def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_pa
     sync = web.sonarr_sync
     (tmp_path / "config.yaml").write_text(
         "settings: {audio_accept: 'fr,en', audio_prefer: fr}\nseries:\n  1: {service: X, title: a}\n"
+        f"  '{key}': {{service: Y, title: wrong, audio_accept: de, audio_prefer: de}}\n"
     )
     monkeypatch.setattr(
         sync,
@@ -23487,6 +23549,36 @@ def test_post_probe_preserves_cached_qualities_and_qualities_checked(tmp_path, m
     assert body1["qualities_checked"] == prev_checked
     assert st2 == 200
     assert "qualities" not in body2
+
+
+@pytest.mark.parametrize("posted", [False, True], ids=["disk", "request"])
+@pytest.mark.parametrize(
+    ("services", "priority", "expected"),
+    [(["ATVP"], None, "ATVP"), (["ATVP", "STAN"], None, "STAN"), (["ATVP", "STAN"], [], "ATVP")],
+)
+async def test_check_episodes_uses_primary_saved_source(tmp_path, monkeypatch, posted, services, priority, expected):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    show = {"sources": [{"service": tag, "title": f"listing-{tag}"} for tag in services]}
+    if priority is not None:
+        show["service_priority"] = priority
+    config = web.read_config()
+    config["settings"]["service_priority"] = ["STAN", "ATVP"]
+    config["series"] = {7: show}
+    web.write_config(config)
+    probe = Mock(return_value={"available": {}, "titles": []})
+    monkeypatch.setattr(web, "probe_series", probe)
+    body = {"tvdbId": 7, "seriesId": 8, "title": "Show"}
+    if posted:
+        body["show"] = show
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app), cookies={web.SESSION_COOKIE: cookie}) as client:
+        response = await client.post("/api/probe/qualities", json=body, headers={"X-DownStream": "1"})
+        assert response.status == 200, await response.text()
+    checked = probe.call_args.args[0]
+    assert (checked["service"], checked["title"]) == (expected, f"listing-{expected}")
+    assert checked["sources"] == show["sources"]
 
 
 def test_post_probe_qualities_probes_missing_refreshes_persists_and_isolates_coordinators(tmp_path, monkeypatch):

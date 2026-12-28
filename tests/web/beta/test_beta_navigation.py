@@ -1141,8 +1141,8 @@ def test_search_finds_calendar_and_missing_episodes_once_on_each_open(downstream
             episode = dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')
             expect(episode).to_have_count(1)
             expect(episode).to_contain_text(f"Harbor Lights · S01E0{number}")
+            expect(episode.get_by_role("img", name="Apple TV+")).to_be_visible()
         overlap = dialog.locator('a[href="#/series/900001/episodes/1007"]')
-        expect(overlap.get_by_role("img", name="Apple TV+")).to_be_visible()
         for number in (3, 6):
             for term in (f"S01E0{number}", f"Episode {number}"):
                 search.fill(term)
@@ -1184,6 +1184,8 @@ def test_global_search_keeps_controls_inside_narrow_dialog(downstream, tmp_path,
             assert dialog.evaluate("d => d.scrollWidth - d.clientWidth") == 0
             expect(dialog).to_be_in_viewport(ratio=1)
             expect(close).to_be_in_viewport(ratio=1)
+            if incomplete:
+                expect(dialog.get_by_role("button", name="Retry")).to_be_in_viewport(ratio=1)
 
         assert_controls_fit()
         expect(clear).to_be_in_viewport(ratio=1)
@@ -1213,13 +1215,14 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
     server.log_in(page)
     page.goto(f"{server.url}/#/downloads")
     if source == "incomplete":
-        page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}))
+        page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}), times=1)
     else:
         page.route(
             re.compile(rf"/api/{source}(\?.*)?$"),
             lambda route: route.fulfill(
                 status=502, content_type="text/plain", body="DownStream could not load the list."
             ),
+            times=1,
         )
     page.get_by_role("button", name="Search everything").click()
     dialog = page.get_by_role("dialog", name="Search everything")
@@ -1236,6 +1239,36 @@ def test_search_warns_about_incomplete_results_and_keeps_matches(downstream, tmp
     search.fill(f"Episode {number}")
     expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
     expect(dialog.locator('a[href="#/series/900001"]')).to_have_count(0)
+    requests = []
+    page.on("request", lambda r: requests.extend(re.findall(r"/api/(calendar|missing|movies)\b", r.url)))
+    dialog.get_by_role("button", name="Retry").click()
+    expect(warning).to_have_count(0)
+    expect(search).to_have_value(f"Episode {number}")
+    expect(dialog.locator(f'a[href="#/series/900001/episodes/100{number}"]')).to_be_visible()
+    assert requests == ["missing" if source == "incomplete" else source]
+
+
+def test_search_retry_replaces_a_pending_missing_refresh(downstream, tmp_path, page):
+    server = downstream(configured(tmp_path))
+    server.log_in(page)
+    page.goto(f"{server.url}/#/downloads")
+    page.route("**/api/missing", lambda route: route.fulfill(json={"items": [], "incomplete": True}), times=1)
+    page.get_by_role("button", name="Search everything").click()
+    dialog = page.get_by_role("dialog", name="Search everything")
+    dialog.get_by_role("searchbox").fill("Harbor 3")
+    retry = dialog.get_by_role("button", name="Retry")
+    expect(retry).to_be_visible()
+    held = hold(page, "/api/missing")
+    retry.click()
+    until(page, lambda: held)
+    answer_missing(page, 3)
+    retry.click()
+    episode = dialog.locator('a[href="#/series/900001/episodes/1003"]')
+    expect(episode).to_be_visible()
+    held.pop().fulfill(json={"items": [], "incomplete": True})
+    redrawn(page)
+    expect(dialog.get_by_role("status")).to_have_count(0)
+    expect(episode).to_be_visible()
 
 
 def test_search_reports_each_failure_once(downstream, tmp_path, page):
@@ -1266,16 +1299,24 @@ def test_reopening_search_keeps_missing_episodes_if_the_refresh_fails(downstream
     dialog = page.get_by_role("dialog", name="Search everything")
     search = dialog.get_by_role("searchbox")
     episode = dialog.locator('a[href="#/series/900001/episodes/1003"]')
+    page.route(
+        "**/api/missing", lambda route: route.fulfill(json={**route.fetch().json(), "incomplete": True}), times=1
+    )
     opener.click()
     expect(search).to_be_focused()
     search.fill("S01E03")
     expect(episode).to_be_visible()
+    expect(dialog.get_by_role("status")).to_contain_text("still reading")
     dialog.get_by_role("button", name="Close").click()
-    page.route("**/api/missing", lambda route: route.fulfill(status=502))
+    page.route(
+        "**/api/missing",
+        lambda route: route.fulfill(status=502, content_type="text/plain", body="Sonarr did not answer."),
+    )
     opener.click()
     expect(search).to_be_focused()
     search.fill("S01E03")
-    expect(dialog.get_by_role("status")).to_contain_text("Results are incomplete")
+    expect(dialog.get_by_role("status")).to_contain_text("Sonarr did not answer.")
+    expect(dialog.get_by_role("status")).not_to_contain_text("still reading")
     expect(episode).to_be_visible()
     dialog.get_by_role("button", name="Close").click()
     pending = hold(page, "/api/missing")

@@ -227,12 +227,20 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     refetchOnWindowFocus: false,
   });
   const missingData = missingQuery.isFetchedAfterMount ? missingQuery.data : undefined;
+  const missingError = missingQuery.isFetchedAfterMount ? missingQuery.error : null;
   const problems = [
-    moviesQuery.error?.message,
+    hasRadarr && moviesQuery.error?.message,
     calendarQuery.error?.message,
-    missingQuery.isFetchedAfterMount && missingQuery.error?.message,
-    missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.',
+    missingError?.message ??
+      (missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.'),
   ].filter(Boolean);
+
+  const retry = () => {
+    if (hasRadarr && moviesQuery.error) void moviesQuery.refetch();
+    if (calendarQuery.error) void calendarQuery.refetch();
+    if (missingError || missingData?.incomplete) void missingQuery.refetch();
+    inputRef.current?.focus();
+  };
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -553,8 +561,9 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       </div>
 
       {problems.length > 0 ? (
-        <div className="gs-sec-h" role="status">
-          Results are incomplete. {[...new Set(problems)].join(' ')}
+        <div className="gs-sec-h">
+          <span role="status">Results are incomplete. {[...new Set(problems)].join(' ')}</span>
+          <button type="button" className="btn sm" onClick={retry}>Retry</button>
         </div>
       ) : null}
       <div

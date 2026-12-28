@@ -19,6 +19,17 @@ Jobs whose trigger condition is false are skipped on that run.
 It also builds and checks the wheel, on a pull request only when the wheel changes.
 
 `python3 tools/ci/check_local.py --list` prints the browser tests that your branch will run.
+When the plan includes navigation or the full suite, shard 1 also runs the narrow Global Search test in WebKit.
+Both browsers check complete and incomplete results at 320, 375 and 390 pixels. The other tests run in Chromium.
+
+To repeat the narrow check after building the frontend, run these commands from the repository root.
+
+```sh
+uv run --group test playwright install --with-deps chromium webkit
+uv run --group test pytest -c pyproject.toml -p no:asyncio -p no:aiohttp \
+  -o "pythonpath=. tests/web/beta" --browser chromium --browser webkit \
+  tests/web/beta/test_beta_navigation.py::test_global_search_keeps_controls_inside_narrow_dialog
+```
 
 ## Checks on a pull request
 

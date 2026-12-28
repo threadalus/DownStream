@@ -427,6 +427,7 @@ class JobCoordinator:
         # Named background loop supervisor.
         self.loops = LoopSupervisor()
         self.managed_refresh = asyncio.Event()
+        self.availability_probes: dict[tuple, asyncio.Task[dict]] = {}
         self.series_availability: Callable[[str], dict | None] | None = None
         self.discover_due: Callable[[dict, dict], None] | None = None
         self.rechecks = {library: recheck.Runner(self, library) for library in recheck.LIBRARIES}
