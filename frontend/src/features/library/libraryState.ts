@@ -324,12 +324,7 @@ export function readLibraryState(
     const rec = raw as Record<string, unknown>;
     const q = typeof rec['q'] === 'string' ? rec['q'] : '';
     const service = typeof rec['service'] === 'string' ? rec['service'] : '';
-    const rawStatus =
-      typeof rec['status'] === 'string'
-        ? rec['status']
-        : typeof rec['filter'] === 'string'
-          ? rec['filter']
-          : '';
+    const rawStatus = typeof rec['status'] === 'string' ? rec['status'] : '';
     const status = validStatuses.includes(rawStatus) ? rawStatus : '';
     const rawDate = typeof rec['dateBucket'] === 'string' ? rec['dateBucket'] : '';
     const dateBucket: ReleaseDateBucket = VALID_DATE_BUCKETS.has(rawDate)

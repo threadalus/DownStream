@@ -195,7 +195,6 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     consumeReturnAnchor,
   } = useNavigation();
 
-  const sideRef = useRef<HTMLElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const didMountRef = useRef(false);
 
@@ -310,10 +309,8 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   useEffect(() => {
     clearSyncError();
     void askCounts();
-    if (!routeMeta.skipCheckSync) {
-      void checkSync();
-    }
-  }, [pathname, routeMeta.skipCheckSync, askCounts, checkSync, clearSyncError]);
+    void checkSync();
+  }, [pathname, askCounts, checkSync, clearSyncError]);
 
   // Restore Back anchor or focus h1.
   useEffect(() => {
@@ -500,7 +497,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
       >
         <Icon name={item.icon} />
         <span>{item.label}</span>
-        {need > 0 ? <Badge count={need} variant="dot" /> : null}
+        {need > 0 ? <Badge count={need} /> : null}
       </a>
     );
   };
@@ -522,7 +519,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
 
   return (
     <ConfirmProvider routeKey={pathname}>
-      <nav ref={sideRef} className="side" aria-label="DownStream">
+      <nav className="side" aria-label="DownStream">
         {navItems.map(renderNavLink)}
       </nav>
 

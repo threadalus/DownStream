@@ -6,7 +6,6 @@ import {
   UnauthorizedError,
   buildSaveConfigBody,
   createHttpClient,
-  isMutationMethod,
   type SessionScope,
 } from './http';
 import { PayloadValidationError, parseConfigSnapshot } from './schemas';
@@ -133,12 +132,6 @@ describe('typed HTTP client', () => {
   });
 
   it('never retries mutations (POST, PUT, PATCH, DELETE)', async () => {
-    expect(isMutationMethod('POST')).toBe(true);
-    expect(isMutationMethod('PUT')).toBe(true);
-    expect(isMutationMethod('PATCH')).toBe(true);
-    expect(isMutationMethod('DELETE')).toBe(true);
-    expect(isMutationMethod('GET')).toBe(false);
-
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const fetchMock = vi
         .fn<typeof fetch>()

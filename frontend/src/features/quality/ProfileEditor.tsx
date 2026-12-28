@@ -2,7 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { codecId, codecName, codecRuleName } from '../../ui/codecs';
-import { episodesPath, isManaged } from '../series/seriesHelpers';
+import { code, episodesPath, isManaged } from '../series/seriesHelpers';
 import type { ConfigSnapshot } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
 import { isConfigConflictError, moviesQueryOptions, type ConfigSaveExtra } from '../../query/index';
@@ -93,9 +93,6 @@ function parseRuleValue({ field, value: raw, original }: EditableRule): string |
   return raw.trim();
 }
 
-function formatEpisodeCode(ep: { seasonNumber: number; episodeNumber: number }): string {
-  return `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}`;
-}
 
 interface EditableStep {
   codec: string;
@@ -756,7 +753,7 @@ export function ProfileEditor({
                     >
                       {episodes.map((ep) => (
                         <option key={ep.id} value={String(ep.id)}>
-                          {formatEpisodeCode(ep)}
+                          {code(ep)}
                         </option>
                       ))}
                     </select>

@@ -34,10 +34,10 @@ import {
 import type { SeriesEpisode, SeriesItem } from '../series/types';
 import { useLiveMergedRuns } from '../series/useLiveMergedRuns';
 import { useReleaseClock } from '../series/useReleaseClock';
+import { getScrollContainer } from '../library/index';
+import { localDayKey } from '../schedule/scheduleHelpers';
 import {
   collectHomeServices,
-  localDayKeyFromMs,
-  localTodayIso,
   pickHomeFeature,
   signInKeyForSeries,
   summarizeCdms,
@@ -70,12 +70,6 @@ interface UpcomingPreviewItem {
   readonly to: string;
 }
 
-function getScrollContainer(root: HTMLElement | null): HTMLElement | null {
-  return (
-    root?.closest<HTMLElement>('.scroll') ??
-    (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.scroll') : null)
-  );
-}
 
 export function HomeScreen() {
   const router = useRouter();
@@ -89,7 +83,7 @@ export function HomeScreen() {
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const today = new Date(nowMs);
-  const todayKey = localTodayIso(today);
+  const todayKey = localDayKey(today.getTime());
   const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   const endDateMs = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3).getTime();
 
@@ -261,7 +255,7 @@ export function HomeScreen() {
           continue;
         }
       }
-      const itemDay = localDayKeyFromMs(atMs);
+      const itemDay = localDayKey(atMs);
       const isToday = itemDay === todayKey;
       const timeText = time(atMs);
       const label = isToday
@@ -302,7 +296,7 @@ export function HomeScreen() {
         if (!Number.isFinite(relMs) || relMs < todayStartMs || relMs >= endDateMs) {
           continue;
         }
-        const itemDay = localDayKeyFromMs(relMs);
+        const itemDay = localDayKey(relMs);
         const isToday = itemDay === todayKey;
         out.push({
           key: `movie-${String(movie.tmdbId)}`,

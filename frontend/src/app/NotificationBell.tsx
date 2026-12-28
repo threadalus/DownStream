@@ -1,3 +1,4 @@
+import { closeNativeDialog, openNativeDialog } from '../features/library/libraryState';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import {
@@ -122,27 +123,6 @@ function asTypedInbox(raw: InboxPayload | undefined): TypedInboxPayload | null {
   };
 }
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 export function NotificationBell() {
   const router = useRouter();
@@ -213,7 +193,7 @@ export function NotificationBell() {
     if (!dialog) {
       return;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     closeBtnRef.current?.focus({ preventScroll: true });
 
     const onCancel = (event: Event) => {
@@ -225,7 +205,7 @@ export function NotificationBell() {
       dialog.removeEventListener('cancel', onCancel);
       userPickedTabRef.current = false;
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
     };
   }, [isOpen, closeBell]);
 
