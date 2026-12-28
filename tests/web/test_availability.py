@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import importlib
 import json
 import secrets
@@ -1371,6 +1372,61 @@ async def test_cancelling_one_availability_caller_keeps_the_shared_probe_running
     result = await second
     assert [(row["status"], row["url"]) for row in result["services"]] == [("found", show["title"])]
     assert [args for op, args, _ in fake.calls if op == "catalogue.list_titles"] == [("STAN", show["title"])]
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+async def test_failed_shared_availability_probe_is_observed_and_retryable(tmp_path, monkeypatch, abandoned):
+    show = {"service": "STAN", "title": "https://www.stan.com.au/watch/fbi"}
+    web, _, _, _ = _setup_delta_app(tmp_path, monkeypatch, show_cfg=show)
+    context = await web._tv_services(web.COORDINATOR, web.read_config())
+    serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
+    started, release = threading.Event(), threading.Event()
+    finished = asyncio.Event()
+
+    def fail_merge(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        raise OSError("cache unavailable")
+
+    def refresh():
+        return web._refresh_series(
+            web.COORDINATOR, serie, show, context, time.time_ns(), requested_services=["STAN"], cache={}
+        )
+
+    loop = asyncio.get_running_loop()
+    errors = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _, error: errors.append(error["message"]))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(web, "_merge_availability_cache", fail_merge)
+            first = asyncio.create_task(refresh())
+            second = asyncio.create_task(refresh())
+            assert await asyncio.to_thread(started.wait, 5)
+            (shared,) = web.COORDINATOR.availability_probes.values()
+            shared.add_done_callback(lambda _: finished.set())
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            if abandoned:
+                second.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await second
+            release.set()
+            if not abandoned:
+                with pytest.raises(OSError, match="cache unavailable"):
+                    await second
+            await asyncio.wait_for(finished.wait(), 5)
+            assert not web.COORDINATOR.availability_probes
+            del first, second, shared
+            gc.collect()
+            assert errors == []
+    finally:
+        release.set()
+        loop.set_exception_handler(previous_handler)
+
+    result = await refresh()
+    assert [(row["status"], row["url"]) for row in result["services"]] == [("found", show["title"])]
 
 
 async def test_corrected_match_does_not_wait_for_the_previous_listing(tmp_path, monkeypatch):
