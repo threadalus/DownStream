@@ -314,9 +314,6 @@ class Hybrid:
                 if os.path.isfile(config.directories.temp / "RPU_UNT.bin"):
                     self.rpu_file = "RPU_UNT.bin"
                     # Mode 3 conversion already done during extraction when not untouched
-                elif os.path.isfile(config.directories.temp / "RPU.bin"):
-                    # RPU already extracted with mode 3
-                    pass
             elif not self.hdr10plus_to_dv:
                 self.measure_dv(area[0] if area else None)
 

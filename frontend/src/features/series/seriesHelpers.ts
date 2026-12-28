@@ -7,7 +7,6 @@ import {
   displayServiceTag,
   fullFile,
   plural,
-  qualityName,
   safeExternalUrl,
   time,
   upgradeDescription,
@@ -143,10 +142,6 @@ export function aired(e: { airDateUtc?: string | null }): boolean {
   return Boolean(e.airDateUtc && new Date(e.airDateUtc) <= new Date());
 }
 
-export function hm(d: Date | string | number): string {
-  return time(d);
-}
-
 export function thisYear(d: Date): boolean {
   return d.getFullYear() === new Date().getFullYear();
 }
@@ -168,7 +163,7 @@ export function release(atMs: number): ReleaseInfo | null {
   const at = new Date(atMs);
   return {
     date: new Date(at.getFullYear(), at.getMonth(), at.getDate()),
-    time: hm(at),
+    time: time(at),
     at,
   };
 }
@@ -320,18 +315,6 @@ export function listed(titles: readonly ProbeTitleEntry[] | undefined): string {
   return [seasons, plural(list.length, 'episode', 'episodes')].filter(Boolean).join(' · ');
 }
 
-export function effectiveOrder<T extends { service: string }>(
-  state: AppStateData | undefined,
-  list: readonly T[],
-  prio?: readonly string[],
-): T[] {
-  const order = prio ?? state?.config.settings?.service_priority ?? [];
-  const rank = (tag: string) => {
-    const idx = order.indexOf(tag);
-    return idx >= 0 ? idx : order.length;
-  };
-  return [...list].sort((a, b) => rank(a.service) - rank(b.service));
-}
 
 export function numbering(u: SeriesConfigEntry, svc: ServiceNameResolver): string {
   const name = displayServiceName(u, svc);
@@ -500,29 +483,6 @@ export function seasonRange(nums: readonly (string | number)[]): string {
     : '';
 }
 
-export function bestVideo(
-  seasons:
-    | Record<
-        string,
-        | {
-            quality?: {
-              video?: string | null;
-              height?: number | null;
-              step?: number | null;
-            } | null;
-          }
-        | undefined
-      >
-    | undefined,
-): string {
-  const qs = Object.values(seasons ?? {})
-    .map((x) => x?.quality)
-    .filter((q): q is { video: string; height?: number | null; step?: number | null } =>
-      Boolean(q?.video),
-    );
-  qs.sort((a, b) => (a.step ?? 999) - (b.step ?? 999) || (b.height ?? 0) - (a.height ?? 0));
-  return qualityName(qs[0]?.video);
-}
 
 const SRC_OWN = [
   'service',

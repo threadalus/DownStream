@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterator
@@ -32,7 +30,6 @@ from downstream.downloader.core.api import session_handlers, session_store
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.session_store import SessionEntry
 from downstream.downloader.core.config import config
-from downstream.downloader.core.engine._auth import EmbeddedAuth
 from downstream.downloader.core.remote_channel import ServerMessages, WebSocketChannel
 from downstream.downloader.core.remote_lifetime import Presses, RemoteSessionLifetime
 from downstream.downloader.core.remote_protocol import (
@@ -48,28 +45,6 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).parents[3]
 DEADLINE = 20.0
-posix_signals = pytest.mark.skipif(sys.platform == "win32", reason="a test cannot send SIGINT to one process")
-
-CLIENT = """
-import sys, time
-from pathlib import Path
-import click
-from downstream.downloader.core.config import config
-config.directories.cache = Path(sys.argv[2])
-config.directories.cookies = Path(sys.argv[2]) / "cookies"
-config.credentials = {}
-from tests.downloader.remote.unit.test_remote_loopback import make_client
-service = make_client(sys.argv[1])
-@click.command()
-def run():
-    service.authenticate()
-    print("authenticated", flush=True)
-    if sys.argv[3:]:
-        service.close()
-        print("closed", flush=True)
-    time.sleep(120)
-run(args=[])
-"""
 
 
 def sessions() -> list[SessionEntry]:
@@ -143,67 +118,6 @@ def in_thread(call: Callable[[], Any]) -> Callable[[], Any]:
 
 def error_code(response: requests.Response) -> str:
     return response.json()["error_code"]
-
-
-def answered(server: SimpleNamespace, status: int) -> bool:  # noqa: F811
-    return ("POST", SESSION_CREATE_ROUTE, status) in server.seen
-
-
-@pytest.fixture
-def client(tmp_path: Path) -> Iterator[Callable[..., subprocess.Popen[str]]]:
-    """Start a client process that logs in and then waits; its returned cache goes to ``client-cache``."""
-    started: list[subprocess.Popen[str]] = []
-
-    def start(url: str, *then: str) -> subprocess.Popen[str]:
-        process = subprocess.Popen(
-            [sys.executable, "-c", CLIENT, url, str(tmp_path / "client-cache"), *then],
-            cwd=ROOT,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-        )
-        started.append(process)
-        return process
-
-    yield start
-    for process in started:
-        process.kill()
-        process.communicate()
-
-
-def wait_authenticated(process: subprocess.Popen[str]) -> None:
-    assert process.stdout is not None
-    for line in process.stdout:
-        if "authenticated" in line:
-            return
-    pytest.fail("the client did not log in")
-
-
-class HeldDelete:
-    """The DELETE route of the server, which waits for ``release`` before it does its work."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.started, self.release = Event(), Event()
-        handler = EmbeddedAuth.close_session
-
-        async def held(auth_self: Any, session_id: str, **kwargs: Any) -> Any:
-            self.started.set()
-            while not self.release.is_set():
-                await asyncio.sleep(0.01)
-            return await handler(auth_self, session_id, **kwargs)
-
-        monkeypatch.setattr(EmbeddedAuth, "close_session", held)
-
-
-@pytest.fixture
-def held_delete(monkeypatch: pytest.MonkeyPatch) -> Iterator[HeldDelete]:
-    held = HeldDelete(monkeypatch)
-    yield held
-    held.release.set()
 
 
 def test_a_delete_of_the_owner_ends_a_create_in_progress(build: SimpleNamespace) -> None:

@@ -29,15 +29,6 @@ def request() -> requests.PreparedRequest:
     return requests.Request("GET", URL).prepare()
 
 
-def html(status: int = 200) -> requests.Response:
-    r = requests.Response()
-    r.status_code = status
-    r.headers["Content-Type"] = "text/html"
-    r._content = b"<html><body>parked</body></html>"
-    r.request = request()
-    return r
-
-
 def test_brief_keeps_the_host_and_reason_and_drops_the_url() -> None:
     text = brief(requests.ConnectionError(REFUSED, request=request()))
     assert "vault.example:8080" in text

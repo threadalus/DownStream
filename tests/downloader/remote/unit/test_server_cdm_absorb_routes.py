@@ -6,7 +6,6 @@ the first PSSH alone and so handed one track another track's narrower key set, a
 with no readable PSSH told the client nothing.
 """
 
-import base64
 import json
 from types import SimpleNamespace
 from uuid import UUID
@@ -17,37 +16,13 @@ import downstream.downloader.core.cdm as cdm_mod
 import downstream.downloader.core.cdm.detect as detect_mod
 import downstream.downloader.core.drm as drm_mod
 from tests.downloader.remote.sessions import session_entry
+from tests.downloader.remote.unit.test_server_cdm_manifest_kid import KID_A, KID_B, PSSH, _FakePlayReady
 from downstream.downloader.core.api import server_keys, session_handlers, session_licensing
 from downstream.downloader.core.config import config
 
 pytestmark = pytest.mark.unit
 
-KID_A = UUID("161219ec3df64e0eadbb3827c0ccc46d")
-KID_B = UUID("43de497c6d1945f49acc2951696ec628")
 KID_C = UUID("75982fac2cd8412a990a59c0ef2d4bb1")
-
-
-class _FakePlayReady:
-    def __init__(self, pssh=None, pssh_b64=None, kid=None, **kwargs):
-        self.kids = [kid] if kid else [KID_A]
-        self.content_keys: dict = {}
-        self.pssh_b64 = pssh_b64
-        self.data = {"pssh_b64": pssh_b64} if pssh_b64 else {}
-
-    @classmethod
-    def from_pssh_b64(cls, pssh_b64, kid=None):
-        return cls(pssh_b64=pssh_b64, kid=kid)
-
-    def absorb(self, *others):
-        for other in others:
-            if other is self:
-                continue
-            for kid in other.kids:
-                if kid not in self.kids:
-                    self.kids.append(kid)
-
-    def get_content_keys(self, cdm, certificate, licence):
-        self.content_keys = {kid: f"key_{kid.hex[:4]}" for kid in self.kids}
 
 
 @pytest.fixture
@@ -64,17 +39,14 @@ def env(monkeypatch):
     monkeypatch.setattr(config, "serve", {"users": {}}, raising=False)
 
 
-_FakePlayReady.__name__ = "PlayReady"  # the single-track route matches on class name, not type
-
-PSSH = base64.b64encode(b"A").decode()
-
-
-async def test_single_track_path_keeps_siblings(env, monkeypatch):
+@pytest.mark.parametrize(
+    ("manifest_kid", "kids"), [(False, (KID_A, KID_B)), (True, (KID_B, KID_C))], ids=["header-only", "manifest-kid"]
+)
+async def test_single_track_path_keeps_siblings(env, monkeypatch, manifest_kid, kids):
     """`proxy_license` always sends `pssh`, so this route must not discard the other headers."""
-    track = SimpleNamespace(
-        id="vid",
-        drm=[_FakePlayReady(pssh_b64=PSSH, kid=KID_A), _FakePlayReady(pssh_b64=PSSH, kid=KID_B)],
-    )
+    if not manifest_kid:
+        monkeypatch.delattr(_FakePlayReady, "kid")
+    track = SimpleNamespace(id="vid", drm=[_FakePlayReady(pssh_b64=PSSH, kid=kid) for kid in kids])
     session = session_entry(service_tag="EX", tracks={"vid": track})
 
     async def fake_get_session(sid, req):
@@ -88,7 +60,7 @@ async def test_single_track_path_keeps_siblings(env, monkeypatch):
         None,
     )
     keys = json.loads(resp.body)["keys"]
-    assert set(keys) == {KID_A.hex, KID_B.hex}, f"lost sibling headers: {sorted(keys)}"
+    assert set(keys) == {kid.hex for kid in kids}, f"lost sibling headers: {sorted(keys)}"
 
 
 async def test_batch_cache_does_not_starve_second_track(env, monkeypatch):

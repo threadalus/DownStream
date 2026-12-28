@@ -16,6 +16,7 @@ import {
   Field,
   Glyph,
   Icon,
+  initialsOf,
   ProgressBar,
   Skeleton,
   say,
@@ -114,14 +115,6 @@ const UPKEEP = [
 ] as const;
 type UpkeepAction = (typeof UPKEEP)[number][0] | { tag: string };
 
-function initialsOf(label: string): string {
-  return label
-    .split(/\s+/)
-    .map((w) => w[0] ?? '')
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
-}
 
 function parseJobTitle(title: string): readonly [string, string] {
   const match = /^(.*?)\s+(S\d+E\d+)$/.exec(title);

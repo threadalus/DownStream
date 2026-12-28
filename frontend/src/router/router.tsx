@@ -96,7 +96,6 @@ function readStringRecord(value: unknown, key: string): string | undefined {
   return typeof entry === 'string' && entry.length > 0 ? entry : undefined;
 }
 
-// Slice A feature barrels
 const HomeScreen = lazyScreen(() =>
   import('../features/home/index').then((m) => m.HomeScreen),
 );
@@ -119,7 +118,6 @@ const ScheduleScreen = lazyScreen(() =>
   import('../features/schedule/index').then((m) => m.ScheduleScreen),
 );
 
-// Slice B feature barrels
 const DownloadsScreen = lazyScreen<DownloadsScreenProps>(() =>
   import('../features/downloads/index').then((m) => m.DownloadsScreen),
 );
@@ -142,7 +140,6 @@ const DevicesScreen = lazyScreen(() =>
   import('../features/devices/index').then((m) => m.DevicesScreen),
 );
 
-// Slice C feature barrels
 const SettingsScreen = lazyScreen<SettingsScreenProps>(() =>
   import('../features/settings/index').then((m) => m.SettingsScreen),
 );

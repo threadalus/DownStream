@@ -303,13 +303,6 @@ def parse_codec_private_data_vui(
         return None, None
 
 
-def parse_codec_private_data_colour(fourcc: str, codec_private_data: bytes) -> tuple[int, int, int] | None:
-    """SPS VUI colour triple from HEVC CodecPrivateData. Gives None for a codec
-    this parser does not read, for data with no colour description, and for
-    malformed data."""
-    return parse_codec_private_data_vui(fourcc, codec_private_data)[0]
-
-
 def iter_boxes(data: bytes, start: int, end: int) -> Iterator[tuple[bytes, bytes | None, int, int]]:
     """Yield (type, uuid_usertype, payload_start, box_end) for each child box.
 

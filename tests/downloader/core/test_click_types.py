@@ -201,3 +201,35 @@ def test_exclusion_only_selection_takes_everything_else():
     assert wanted_selects(keys, 1, 1) is True
     assert wanted_selects(keys, 3, 1) is False
     assert wanted_selects((), 1, 1) is False
+
+
+def test_subtitle_choice_order_and_case_insensitive_spellings():
+    assert tuple(choice.choices) == (
+        "subrip",
+        "srt",
+        "substationalpha",
+        "ssa",
+        "substationalphav4",
+        "ass",
+        "timedtextmarkuplang",
+        "ttml",
+        "webvtt",
+        "vtt",
+        "sami",
+        "smi",
+        "microdvd",
+        "sub",
+        "mpl2",
+        "tmp",
+        "scc",
+        "fttml",
+        "stpp",
+        "fvtt",
+        "wvtt",
+        "original",
+    )
+    for codec in Subtitle.Codec:
+        assert choice.convert(codec.name.upper()) is codec
+        assert choice.convert(codec.value.lower()) is codec
+    with pytest.raises(click.BadParameter):
+        choice.convert("unknown")

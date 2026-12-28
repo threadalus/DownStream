@@ -13,38 +13,7 @@ CustomRemoteCDMExceptions = HttpCdmExceptions
 
 
 class CustomRemoteCDM(HttpCdm):
-    """
-    Highly Configurable Custom Remote CDM implementation.
-
-    This class provides a maximally flexible CDM interface that can adapt to
-    ANY CDM API format through YAML configuration alone. It can hold both current
-    and future CDM providers without code changes.
-
-    Main Features:
-    - Fully configuration-driven behaviour (all logic controlled through YAML)
-    - Pluggable authentication strategies (header, body, bearer, basic, custom)
-    - Flexible endpoint configuration (custom paths, methods, timeouts)
-    - Advanced parameter mapping (rename, add static, conditional, nested)
-    - Response parsing (deep field access, type detection, transforms)
-    - Transform engine (base64, hex, JSON, custom content key formats)
-    - Condition evaluation (response type detection, success validation)
-    - Compatible with both Widevine and PlayReady DRM schemes
-
-    Configuration Philosophy:
-    - 90% of new CDM providers: YAML config only
-    - 9% of cases: Add new transform type (minimal code)
-    - 1% of cases: Add new auth strategy (minimal code)
-    - 0% need to modify core request/response logic
-
-    The class adapts to these diverse API patterns:
-    - Different authentication mechanisms (headers vs body vs tokens)
-    - Custom endpoint paths and HTTP methods
-    - Parameter name variations (scheme vs device, init_data vs pssh)
-    - Nested JSON structures in requests/responses
-    - Various content key formats (JSON objects, colon-separated strings, and other forms)
-    - Different response success indicators and error messages
-    - Conditional parameters based on device type or other factors
-    """
+    """Remote CDM with configurable endpoints and request and response mappings."""
 
     chain_suffix = "Custom_Remote"
 
@@ -72,7 +41,7 @@ class CustomRemoteCDM(HttpCdm):
             endpoints: Endpoint configuration (paths, methods, timeouts)
             request_mapping: Request transformation rules (param names, static params, transforms)
             response_mapping: Response parsing rules (field locations, type detection, success conditions)
-            legacy: Legacy mode configuration
+            legacy: Ignored. Retains the positional slot before timeout.
             timeout: Default request timeout in seconds
             **kwargs: Additional configuration options for future extensibility
         """

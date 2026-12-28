@@ -10,12 +10,6 @@ export const UNREADABLE_ANSWER_MESSAGE =
 
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
-const MUTATION_METHODS = new Set<string>(['POST', 'PUT', 'PATCH', 'DELETE']);
-
-export function isMutationMethod(method: string): boolean {
-  return MUTATION_METHODS.has(method.toUpperCase());
-}
-
 export class HttpError extends Error {
   readonly status: number;
 
@@ -111,11 +105,11 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-function createAbortError(): Error {
+export function createAbortError(message = 'The operation was aborted.'): Error {
   if (typeof DOMException !== 'undefined') {
-    return new DOMException('The operation was aborted.', 'AbortError');
+    return new DOMException(message, 'AbortError');
   }
-  const error = new Error('The operation was aborted.');
+  const error = new Error(message);
   error.name = 'AbortError';
   return error;
 }

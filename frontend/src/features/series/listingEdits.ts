@@ -20,17 +20,13 @@ export function savedListings(config: SeriesConfigEntry | undefined): SeriesSour
   return entries;
 }
 
-function listingCatalog(row: AvailabilityServiceRow) {
-  return catalogOf(row);
-}
-
 export function sameListing(item: SeriesSourceEntry, row: AvailabilityServiceRow) {
   return item.service === row.service && item.title === row.url &&
-    catalogOf(item) === (row.saved_catalog ?? listingCatalog(row));
+    catalogOf(item) === (row.saved_catalog ?? catalogOf(row));
 }
 
 export function listingRowKey(row: AvailabilityServiceRow, identity?: string) {
-  const base = [row.service, listingCatalog(row), row.url];
+  const base = [row.service, catalogOf(row), row.url];
   return JSON.stringify(identity === undefined ? base : [...base, identity]);
 }
 
@@ -43,10 +39,6 @@ export function listingIdentity(
   if (savedIndex >= 0 && occurrence === 0) return 'saved:' + String(savedIndex);
   if (row.listing_id) return 'listing:' + row.listing_id + ':occurrence:' + String(occurrence);
   return 'occurrence:' + String(occurrence);
-}
-
-export function listingLabel(row: AvailabilityServiceRow) {
-  return row.label ?? '';
 }
 
 export function listingEdits(

@@ -15,9 +15,11 @@ import pytest
 from aiohttp import web
 
 from downstream.downloader.core.api import cdm_devices, http, routes, service_catalogue
+from downstream.downloader.core.api.auth_policy import api_key_authentication
 from downstream.downloader.core.api.compression import compression_middleware
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.routes import api_handler, cors_middleware, setup_routes
+from downstream.downloader.core.api.stats import stats
 from downstream.downloader.core.config import config
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.downloader.core.services import Services
@@ -34,7 +36,7 @@ def make_app():
     def factory(remote_only: bool = False, with_auth_middleware: bool = False):
         middlewares = [cors_middleware, compression_middleware]
         if with_auth_middleware:
-            middlewares.insert(1, no_key_required_auth())
+            middlewares.insert(1, api_key_authentication)
         app = web.Application(middlewares=middlewares)
         app["config"] = {"users": {}}
         app["debug_api"] = False
@@ -42,21 +44,6 @@ def make_app():
         return app
 
     return factory
-
-
-def no_key_required_auth():
-    """Mirror serve.py's api_key_authentication middleware: a required X-Secret-Key on every endpoint."""
-
-    @web.middleware
-    async def mw(request, handler):
-        secret = request.headers.get("X-Secret-Key")
-        if not secret:
-            return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-        if secret not in request.app["config"]["users"]:
-            return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
-        return await handler(request)
-
-    return mw
 
 
 def collect_paths(app: web.Application) -> list[tuple[str, str]]:
@@ -346,7 +333,8 @@ async def test_cdm_device_test_checks_authentication_and_scope_over_http(
     make_app, aiohttp_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key_name = "scoped-client"
-    users = {key_name: {"server_cdm": True, "devices": ["allowed"]}}
+    users = {key_name: {"server_cdm": True, "devices": ["allowed"], "rate_limit": 1}}
+    monkeypatch.setattr(stats, "keys", {})
     monkeypatch.setattr(config, "serve", {"users": users})
     app = make_app(with_auth_middleware=True)
     app["config"]["users"] = users
@@ -364,6 +352,9 @@ async def test_cdm_device_test_checks_authentication_and_scope_over_http(
     assert unauthenticated.status == 401
     assert denied.status == 403
     assert (await denied.json())["error_code"] == APIErrorCode.FORBIDDEN.value
+    limited = await client.post(endpoint, json=payload, headers={"X-Secret-Key": key_name})
+    assert limited.status == 429
+    assert (await client.get("/api/health", headers={"X-Secret-Key": key_name})).status == 200
 
 
 def test_setup_routes_cdm_only_keeps_health_and_dashboard_only() -> None:
@@ -437,7 +428,6 @@ async def test_title_free_provider_access(aiohttp_client, make_app, tmp_path, mo
     from downstream.downloader.core import login
     from downstream.downloader.core.api import auth_policy, key_policy, service_launch
     from downstream.downloader.core.api.session_store import get_session_store
-    from downstream.downloader.core.api.stats import stats
     from downstream.downloader.core.service import AUTH_ONLY_TITLE, Service
 
     entered = threading.Event()

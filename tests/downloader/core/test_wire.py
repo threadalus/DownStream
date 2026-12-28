@@ -664,12 +664,6 @@ PLAYREADY_FIELDS = {
     "content_keys": {},
     "pssh": PLAYREADY_PSSH,
 }
-CLEARKEY_FIELDS = {
-    "class": "ClearKeyCENC",
-    "kids": [VIDEO_KID.hex],
-    "content_keys": {},
-    "laurl": "https://licence.example/ck",
-}
 
 EPISODE_FIELDS = {
     "class": "Episode",

@@ -11,7 +11,7 @@ import {
   say,
 } from '../../ui/index';
 import { SeriesMatchPanel } from './SeriesMatchPanel';
-import { listingIdentity, listingLabel, listingRowKey, savedListings, sameListing } from './listingEdits';
+import { listingIdentity, listingRowKey, savedListings, sameListing } from './listingEdits';
 import { useSaveSeriesConfigMutation } from './queries';
 import { held, isManaged, numbering, orderName, seasonRange } from './seriesHelpers';
 import type { AppStateData, AvailabilityServiceRow, SeriesConfigEntry, SeriesItem } from './types';
@@ -336,7 +336,7 @@ export function AvailableServices({
               </div>
               {serviceRows.map((row, rowIndex) => {
                 const item = saved.find((s) => sameListing(s, row));
-                const label = listingLabel(row);
+                const label = row.label ?? '';
                 const summary = item && numbering(item, svc);
                 const occurrence = serviceRows
                   .slice(0, rowIndex)

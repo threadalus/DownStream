@@ -110,6 +110,29 @@ export function needing(name: string, n: number): string {
   return `${name}, ${String(n)} need${n === 1 ? 's' : ''} you`;
 }
 
+export function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) {
+    return record;
+  }
+  const next: Record<string, T> = {};
+  for (const [name, value] of Object.entries(record)) {
+    if (name !== key) {
+      next[name] = value;
+    }
+  }
+  return next;
+}
+
+export function initialsOf(label: string): string {
+  return label
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => word[0]?.toUpperCase() ?? '')
+    .join('');
+}
+
 export function posterHue(id: string | number | null | undefined): number {
   return Math.abs((Number(id) || 0) * 47) % 18;
 }

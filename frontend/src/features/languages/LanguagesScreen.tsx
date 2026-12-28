@@ -4,6 +4,7 @@ import { isRecord } from '../../api/schemas/primitives';
 import { HttpError, isSeriesSummary, type LiveRunCard } from '../../api/index';
 import { useAppRuntime, useAppState, useCounts } from '../../app/index';
 import { inboxQueryOptions, queryKeys, uiConfigQueryOptions, type InboxPayload, type UiConfigPayload } from '../../query/index';
+import { useProfileReview } from '../downloads/useProfileReview';
 import {
   EmptyState,
   FailedScreen,
@@ -18,7 +19,6 @@ import {
   useConfirm,
   when,
   type DownloadPreviewBody,
-  type ProfileReport,
 } from '../../ui/index';
 
 interface LanguageItem {
@@ -71,11 +71,6 @@ interface AskedState {
   leaving?: boolean;
 }
 
-interface ProfileReviewPending {
-  body: DownloadPreviewBody;
-  reports: ProfileReport[];
-  resolve: (groups: DownloadPreviewBody[]) => void;
-}
 
 const pause = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
@@ -128,6 +123,7 @@ function removeAudioQuestionFromInbox(inbox: InboxPayload | undefined, episode: 
 
 export function LanguagesScreen() {
   const runtime = useAppRuntime();
+  const { reviewDownload, reviewPending, confirmReview, cancelReview } = useProfileReview(runtime);
   const confirm = useConfirm();
   const { state: appState, svc } = useAppState();
   const { askCounts } = useCounts();
@@ -144,7 +140,6 @@ export function LanguagesScreen() {
     null,
   );
   const [busyBtn, setBusyBtn] = useState<string | null>(null);
-  const [reviewPending, setReviewPending] = useState<ProfileReviewPending | null>(null);
   const [pendingFocus, setPendingFocus] = useState<{ sel: string; seq: number } | null>(null);
 
   const busyRef = useRef(false);
@@ -322,7 +317,6 @@ export function LanguagesScreen() {
   const checkMutation = useMutation({ mutationFn: () => runtime.http.request('/api/languages/check', { method: 'POST', body: {} }) });
   const stopMutation = useMutation({ mutationFn: () => runtime.http.request('/api/languages/stop', { method: 'POST', body: {} }) });
   const waitMutation = useMutation<unknown, Error, { episodeIds: number[] }>({ mutationFn: (body) => runtime.http.request('/api/languages/wait', { method: 'POST', body }) });
-  const previewMutation = useMutation<ProfileReport[], Error, DownloadPreviewBody>({ mutationFn: (body) => runtime.http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body }) });
   const downloadMutation = useMutation<unknown, Error, DownloadPreviewBody>({ mutationFn: (body) => runtime.http.request('/api/ui/download', { method: 'POST', body }) });
   const audioUpgradeMutation = useMutation<unknown, Error, { episode: number; choice: 'add' | 'whole' }>({ mutationFn: ({ episode, choice }) => runtime.http.request(`/api/audio-upgrade/${String(episode)}`, { method: 'POST', body: { choice } }) });
 
@@ -367,19 +361,6 @@ export function LanguagesScreen() {
   const hasProfileLadder = useMemo(() => {
     return appState?.config?.quality_ladders?.some((ladder) => Boolean(ladder.profile)) ?? false;
   }, [appState?.config?.quality_ladders]);
-
-  const reviewDownload = useCallback(
-    async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await previewMutation.mutateAsync(body);
-      if (!Array.isArray(reports) || reports.length === 0) {
-        return [body];
-      }
-      return new Promise<DownloadPreviewBody[]>((resolve) => {
-        setReviewPending({ body, reports, resolve });
-      });
-    },
-    [previewMutation],
-  );
 
   const handleCheck = useCallback(async () => {
     if (!begin('check')) {
@@ -1133,16 +1114,8 @@ export function LanguagesScreen() {
         body={reviewPending?.body ?? null}
         reports={reviewPending?.reports ?? []}
         resolveServiceName={svc}
-        onConfirm={(groups) => {
-          const pending = reviewPending;
-          setReviewPending(null);
-          pending?.resolve(groups);
-        }}
-        onClose={() => {
-          const pending = reviewPending;
-          setReviewPending(null);
-          pending?.resolve([]);
-        }}
+        onConfirm={confirmReview}
+        onClose={cancelReview}
       />
     </>
   );
