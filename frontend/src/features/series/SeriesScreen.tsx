@@ -384,13 +384,16 @@ export function SeriesScreen() {
   }, [runtime, cards]);
 
   const handleDownloadSeriesMissing = useCallback(
-    async (s: SeriesItem) => {
+    async (s: SeriesItem, closePicker: () => boolean) => {
       if (!state || dlBusyTvdb !== null) {
         return;
       }
       setDlBusyTvdb(s.tvdbId);
+      let pickerClosed = false;
       try {
         const ids = await missingIds(s, state.config.series?.[String(s.tvdbId)]);
+        if (!closePicker()) return;
+        pickerClosed = true;
         if (!ids.length) {
           say('Nothing missing');
           return;
@@ -400,7 +403,11 @@ export function SeriesScreen() {
           say(answer.words);
         }
       } catch (caught: unknown) {
-        say(caught instanceof Error ? caught.message : String(caught));
+        if (pickerClosed) {
+          say(caught instanceof Error ? caught.message : String(caught));
+        } else {
+          throw caught;
+        }
       } finally {
         setDlBusyTvdb(null);
       }
@@ -800,6 +807,7 @@ export function SeriesScreen() {
       />
 
       <QuickPickerDialog
+        key={pickerTvdb}
         target={pickerTarget}
         onClose={() => {
           setPickerTvdb(null);
