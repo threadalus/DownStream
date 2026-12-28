@@ -218,7 +218,7 @@ def test_a_displayed_argument_keeps_a_harmless_query():
 
 
 def test_a_remote_cdm_address_keeps_a_harmless_query():
-    from downstream.web.files import mask_credentials, no_credentials
+    from downstream.web.files import mask_credentials
 
     host = lambda address: remote_view({"name": "remote", "type": "widevine", "host": address})["host"]
     assert host("https://cdm.example/api?language=en") == "https://cdm.example/api?language=en"
@@ -258,8 +258,7 @@ def test_cookie_files_are_read_saved_and_kept_in_their_folder(tmp_path):
         "name": "a",
         "expires": 4102444800,
     }
-    d = tmp_path
-    folder = Path(d)
+    folder = tmp_path
     save(folder, "MLT", "default", netscape)
     assert (folder / "MLT" / "default.txt").stat().st_mode & 0o077 == 0  # not for other users, nor its group here
     assert list_all(folder)["MLT"][0]["count"] == 2 and not list_all(folder)["MLT"][0]["expired"]
@@ -294,8 +293,7 @@ def test_cookie_files_are_read_saved_and_kept_in_their_folder(tmp_path):
 
 def test_atomic_writes_are_whole_and_keep_permissions(tmp_path):
     # whole files, their permissions, writers at once
-    d = tmp_path
-    folder = Path(d)
+    folder = tmp_path
     f = folder / "a.json"
     write_atomic(f, "{}")
     assert f.read_text() == "{}" and stat.S_IMODE(f.stat().st_mode) == PRIVATE  # new: its owner only
@@ -405,8 +403,7 @@ def _real_prd(security_level: int = 3000) -> bytes:
 
 def test_cdm_devices_and_downloader_yaml_are_edited_safely(tmp_path):
     # devices, downstream.yaml rewritten with its comments, no path
-    d = tmp_path
-    base = Path(d)
+    base = tmp_path
     conf = base / "downstream.yaml"
     conf.write_text(
         "# my settings\ndirectories:\n  wvds: /config/downloader/WVDs  # theirs\n  prds: /config/downloader/PRDs\n"
@@ -611,7 +608,7 @@ def test_a_one_line_cdm_mapping_is_never_cut_down_to_one_service(tmp_path):
     assert read(conf)["cdm"] == {"default": "l3", "AMZN": "l3", "NF": "l3"}
 
 
-def test_odd_cookie_exports_are_refused_in_words(tmp_path):
+def test_odd_cookie_exports_are_refused_in_words():
     for cookie in (
         {"expirationDate": "abc"},
         {"expirationDate": "inf"},

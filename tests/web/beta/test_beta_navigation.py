@@ -16,6 +16,7 @@ from beta_harness import (
     FILM,
     PASSWORD,
     SETTLED,
+    _until_route as until,
     airing,
     ask_audio,
     assert_accessible,
@@ -75,15 +76,6 @@ def place(page: Page, name: str):
 
 def go(page: Page, hash: str) -> None:
     page.evaluate("hash => { location.hash = hash; }", hash)
-
-
-def until(page: Page, check) -> None:
-    """Waits for check, letting the page's requests and routes go on meanwhile."""
-    for _ in range(100):
-        if check():
-            return
-        page.wait_for_timeout(50)
-    raise AssertionError("still not true after 5 s")
 
 
 def test_the_navigation_lists_every_place_and_marks_where_you_are(downstream, tmp_path, screen):
@@ -491,21 +483,6 @@ def arrive(page: Page, move, name: str) -> None:
     page.evaluate(FRAMES)  # what the screen asks on opening is asked
 
 
-def reads(page: Page) -> list[str]:
-    """The reads of the counts, the queue and the history since the last move."""
-    return sorted(url for url in page.evaluate("() => asked") if re.match(r"/api/(counts|runs)\b", url))
-
-
-def to(hash: str):
-    return lambda page: go(page, hash)
-
-
-def tab(name: str):
-    return lambda page: (
-        page.get_by_role("group", name="Library section").get_by_role("button", name=name, exact=True).click()
-    )
-
-
 @pytest.mark.parametrize(
     ("hash", "name", "before", "after", "answer"),
     [
@@ -521,7 +498,7 @@ def test_a_job_that_starts_or_ends_during_a_read_is_read_again(
     held = wired(downstream, tmp_path, page, "#/settings", before)
     queue: list[Route] = []
     page.route(re.compile(r"/api/runs\?live=1$"), lambda route: queue.append(route))
-    arrive(page, to(hash), name)
+    arrive(page, lambda p: go(p, hash), name)
     until(page, lambda: held and queue)
     out = len(queue)
     page.evaluate(SAY, after)

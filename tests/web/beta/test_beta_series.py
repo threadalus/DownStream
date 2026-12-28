@@ -21,7 +21,9 @@ from beta_harness import (
     PASTED_TITLE,
     SEEDED,
     SERIES,
+    SETTLED,
     SIGN_IN_PROMPT,
+    _until_route as until,
     activate,
     assert_accessible,
     configured,
@@ -32,6 +34,8 @@ from beta_harness import (
     on_screen,
     rich,
     save_config,
+    sse,
+    stream,
     tab_key,
     wait_until,
 )
@@ -119,31 +123,6 @@ def settle_stale_read(page: Page, route: Route) -> None:
         assert "abort" in failure.lower() or "cancel" in failure.lower(), failure
 
 
-def stream(page: Page) -> list[Route]:
-    """The live stream held silent: the test sends what it carries with sse()."""
-    routes: list[Route] = []
-    page.route(re.compile(r"/api/runs/live$"), lambda route: routes.append(route))
-    return routes
-
-
-def sse(*sends: list) -> dict:
-    """The stream's answer, a message for each send, then quiet: the page asks again only after ten minutes."""
-    return {
-        "status": 200,
-        "content_type": "text/event-stream",
-        "body": "retry: 600000\n\n" + "".join(f"data: {json.dumps(send)}\n\n" for send in sends),
-    }
-
-
-def until(page: Page, check) -> None:
-    """For what the page's own routes see: Playwright hands a request to its route only while the test waits on the page."""
-    for _ in range(100):
-        if check():
-            return
-        page.wait_for_timeout(50)
-    raise AssertionError("still not true after 5 s")
-
-
 def card(episode: int = 1003, **more) -> dict:
     """A download of Harbor Lights going on, as the live stream carries it."""
     code = f"S01E{episode % 1000:02}"
@@ -210,9 +189,6 @@ def ep(season: int, number: int, airs: str, has_file: bool = False, **more) -> d
         "file": {"height": 1080, "size": 2e9} if has_file else None,
         **more,
     }
-
-
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 
 
 def start_and_edit(page: Page, server):
@@ -890,16 +866,6 @@ def test_a_download_answered_after_its_series_was_left_says_nothing(
     page.wait_for_timeout(300)
     assert page.locator("#live").text_content() == said
     assert page.locator("main").inner_html() == shown
-
-
-# say()'s 50 ms timers held until release() runs them, so the screen can change between a say and its words being read
-HOLD_SAY = """() => {
-  const held = window.held = new Map(), set = window.setTimeout, clear = window.clearTimeout;
-  let n = 0;
-  window.setTimeout = (fn, ms, ...args) => ms === 50 ? (held.set(--n, () => fn(...args)), n) : set(fn, ms, ...args);
-  window.clearTimeout = id => held.delete(id) || clear(id);
-  window.release = () => { held.forEach(fn => fn()); held.clear(); };
-}"""
 
 
 def test_search_and_check_take_turns(downstream, tmp_path, page):

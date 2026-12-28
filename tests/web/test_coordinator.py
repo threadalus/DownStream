@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import importlib
 import json
 import os
 import threading
@@ -20,18 +19,10 @@ from downstream.downloader.core.engine import FakeEngine
 from downstream.web import jobs
 from downstream.web.config_store import ConfigStore
 from downstream.web.coordinator import JobCoordinator, LoopSupervisor, SlotCancelledError
+from tests.web.web_helpers import _reload_web
 
 
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
-
-
-# ---- ConfigStore tests (Audit Must-fix #7) ----
+# ---- ConfigStore tests ----
 
 
 def test_config_store_revision_tokens_are_unique_per_instance(tmp_path: Path):
@@ -114,6 +105,18 @@ def test_config_store_external_reload_fires_once_and_ignores_own_writes(tmp_path
 
 
 # ---- Isolated JobCoordinator tests ----
+
+
+def test_web_and_sync_follow_each_reloaded_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    for country in ("AU", "NZ"):
+        data = tmp_path / country
+        data.mkdir()
+        (data / "config.yaml").write_text(f"settings:\n  country: {country}\n")
+
+        web = _reload_web(data, monkeypatch)
+        assert web.COORDINATOR is web.sonarr_sync.current_coordinator()
+        assert web.read_config()["settings"]["country"] == country
+        assert web.sonarr_sync.read_file()["settings"]["country"] == country
 
 
 def test_isolated_job_coordinators_do_not_share_state(tmp_path: Path):
@@ -303,7 +306,7 @@ def test_loop_supervisor_isolates_concurrent_runs_and_cleans_up():
     assert len(cancelled) == 4
 
 
-# ---- Event-loop stall tests (Audit Must-fix #6) ----
+# ---- Event-loop stall tests ----
 
 
 def test_scrypt_and_config_writes_run_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -426,9 +429,6 @@ def test_scrypt_and_config_writes_run_off_the_event_loop(tmp_path: Path, monkeyp
     assert len(write_threads) == 10
     assert all(tid != loop_tid for tid, _ in write_threads), "write_config ran on the aiohttp event loop!"
     assert all(locked for _, locked in write_threads), "write_config ran without CONFIG_LOCK held!"
-
-
-# ---- Dead code deletion & lazy web.app tests (Should-fix #12 & Nice-to-have #15) ----
 
 
 def test_build_app_accepts_isolated_coordinator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -2639,7 +2639,6 @@ def test_thread_constructor_failure_and_audio_handoff_handle_rollback(tmp_path: 
 def test_clean_leftovers_acquires_episode_lock_and_uses_coordinator_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    import os
     import yaml
 
     from downstream.web import sync
@@ -3751,8 +3750,6 @@ def test_download_slot_releases_slots_lock_during_limit_provider_and_on_wait(tmp
 def test_reconcile_startup_still_prunes_when_reconciliation_makes_no_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from datetime import datetime, timedelta, timezone
-
     monkeypatch.setattr(jobs, "DEFAULT_MAX_TERMINAL_JOBS", 2)
     (tmp_path / "config.yaml").write_text("settings:\n  history_keep: 2\n", encoding="utf-8")
     coord = JobCoordinator(data_dir=tmp_path)

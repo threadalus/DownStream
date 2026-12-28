@@ -15,7 +15,6 @@ Every GET route in `downstream.web.web.UI_ROUTES` must be classified below:
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import threading
 from datetime import datetime, timedelta, timezone
@@ -29,6 +28,7 @@ from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.downloader.core.engine import FakeEngine
+from tests.web.web_helpers import _reload_web
 
 # Every library / browsing / dashboard GET route in UI_ROUTES -> concrete request path to exercise.
 LOCAL_CATALOGUE_READ_ROUTES: dict[str, str] = {
@@ -104,15 +104,6 @@ class _PoisonedSonarr:
             )
 
         return _fail
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
 
 
 def _ui_get_route_paths(web_mod) -> set[str]:

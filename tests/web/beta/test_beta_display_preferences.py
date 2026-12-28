@@ -3,11 +3,10 @@
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import airing_this_week, checked, configured, devised, is_webkit, upgradable
+from beta_harness import SETTLED, airing_this_week, checked, configured, devised, is_webkit, upgradable
 from test_beta_bulk_episodes import ATVP_URL, open_episodes
 from test_beta_catchup_stats import both_managed
 
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 SCHEMES = ("light", "dark")
 
 
@@ -153,14 +152,6 @@ def test_increased_contrast_on_selected_season_warning(downstream, tmp_path, pag
     for scheme in SCHEMES:
         display(page, scheme, more=True)
         assert contrast(paint(selected.locator(".trk-dot"))["bg"], paint(selected)["bg"]) >= 3
-
-
-def assert_artwork_badge(badge, *, reduce, more):
-    assert_material(badge, opaque=reduce)
-    assert (badge["width"] >= 1) == more
-    if more:
-        # White artwork gives the light edge its least contrast against the dark translucent fill.
-        assert contrast(badge["outline"], over(badge["bg"], [255, 255, 255, 255])) >= 3
 
 
 def test_navigation_artwork_controls_and_badges(downstream, tmp_path, page: Page):

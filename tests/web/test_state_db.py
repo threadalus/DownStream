@@ -1204,8 +1204,6 @@ def test_pool_checkout_retries_on_concurrent_close_and_protects_active_reads(tmp
 
 
 def test_runs_state_db_binds_custom_runs_dir_in_migrator(tmp_path: Path):
-    from downstream.web.coordinator import JobCoordinator
-
     data_dir = tmp_path / "data"
     custom_runs = tmp_path / "custom_cards"
     custom_runs.mkdir(parents=True)
@@ -1808,7 +1806,6 @@ def test_query_runs_paginated_filters_virtual_outcomes_progress_and_failures(tmp
 
 
 def test_api_runs_paginated_batch_and_bare_endpoints(tmp_path: Path, monkeypatch) -> None:
-    import asyncio
     import importlib
 
     from aiohttp.test_utils import TestClient, TestServer
@@ -1817,7 +1814,7 @@ def test_api_runs_paginated_batch_and_bare_endpoints(tmp_path: Path, monkeypatch
     import downstream.web.web as web_mod
 
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    sync = importlib.reload(sync_mod)
+    importlib.reload(sync_mod)
     web = importlib.reload(web_mod)
     coord = web.COORDINATOR
     db, _ = coord.runs_state_db()
@@ -1908,4 +1905,3 @@ def test_api_runs_paginated_batch_and_bare_endpoints(tmp_path: Path, monkeypatch
 
     asyncio.run(scenario())
     coord.close_state_db()
-    del sync

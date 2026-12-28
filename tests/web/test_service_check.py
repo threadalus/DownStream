@@ -864,7 +864,7 @@ def test_a_bare_401_ends_the_tries_too(check, tmp_path):
         ("catalogue.list_tracks", {"video": [None], "audio": []}, "tracks"),
     ],
 )
-def test_a_malformed_reply_fails_its_stage_and_the_other_services_are_still_checked(check, tmp_path, op, reply, stage):
+def test_a_malformed_reply_fails_its_stage_and_the_other_services_are_still_checked(check, op, reply, stage):
     check.serve.replies[op] = reply
 
     done = check.run_check(NOW)
