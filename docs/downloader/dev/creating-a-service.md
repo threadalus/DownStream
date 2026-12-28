@@ -12,11 +12,10 @@ else (track selection, downloading, decryption, muxing, naming).
     operate the CLI. The code of a service is deliberately separate from the
     core, so it can live in its own private repository.
 
-downstream ships two reference services. **EXAMPLE**, at
+downstream ships one reference service. **EXAMPLE**, at
 `downstream/services/EXAMPLE/`, is a non-runnable showcase of every framework
 feature in a single file. Read it alongside this page. Most snippets below come
-from it. **MUSIC_EXAMPLE**, at `downstream/services/MUSIC_EXAMPLE/`, is the same
-kind of showcase for a music service. If your platform has songs, read that one too.
+from it.
 
 ---
 
@@ -403,7 +402,6 @@ Common constructor fields:
     for the song. The framework then selects one with its usual audio options.
     A `Song` skips the muxer: the framework reads the codec from the downloaded file
     and gives the file its container, so a service does not rename the track path.
-    The **MUSIC_EXAMPLE** service shows the full music surface.
 
 !!! note "The ID must be unique and stable"
     `id_` must be truthy and, if it has a length, at least 4 characters, to
@@ -813,5 +811,4 @@ downstream-dl dl MYSVC https://myservice.com/watch/abc123
 - [ ] Multi-file services import their own modules relatively (`from .helpers import x`), so they work when loaded from a repo.
 
 Read `downstream/services/EXAMPLE/` end to end. It annotates every feature
-touched above in one place. For a music service, read
-`downstream/services/MUSIC_EXAMPLE/` too.
+touched above in one place.

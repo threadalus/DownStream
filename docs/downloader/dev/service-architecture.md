@@ -231,9 +231,6 @@ Each subclass adds its own required fields on top of `id_` and `service`:
     service does not rename the track path. Read
     [Music output files](../guide/output-and-naming.md#music-output-files).
 
-    The **MUSIC_EXAMPLE** reference service, at `downstream/services/MUSIC_EXAMPLE/`, shows
-    the full music surface.
-
 ### Title remapping
 
 After the service fetches the titles (and after any cache), the framework applies

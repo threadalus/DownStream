@@ -19,17 +19,9 @@ from downstream.downloader.core.utils.xml import load_xml
 CORPUS = Path(__file__).resolve().parent.parent / "fixtures" / "manifests"
 INDEX: list[dict[str, Any]] = json.loads((CORPUS / "index.json").read_text(encoding="utf-8"))
 
-# file -> reason; strict, so a fix that makes one parse fails here until its entry is removed
-KNOWN_FAILURES: dict[str, str] = {}
-
 
 def cases(entries: list[dict[str, Any]]) -> list[Any]:
-    return [
-        pytest.param(e, id=e["file"], marks=pytest.mark.xfail(reason=KNOWN_FAILURES[e["file"]], strict=True))
-        if e["file"] in KNOWN_FAILURES
-        else pytest.param(e, id=e["file"])
-        for e in entries
-    ]
+    return [pytest.param(e, id=e["file"]) for e in entries]
 
 
 def parse(entry: dict[str, Any]) -> Tracks:
@@ -79,13 +71,7 @@ def test_manifest_parses_to_tracks(entry: dict[str, Any], caplog: pytest.LogCapt
 
 @pytest.mark.parametrize(
     "entry",
-    [
-        e
-        for e in INDEX
-        if e["kind"] == "dash"
-        and e["file"] not in KNOWN_FAILURES
-        and b'type="dynamic"' not in (CORPUS / e["file"]).read_bytes()
-    ],
+    [e for e in INDEX if e["kind"] == "dash" and b'type="dynamic"' not in (CORPUS / e["file"]).read_bytes()],
     ids=lambda e: e["file"],
 )
 def test_dash_segments_and_drm_resolve_offline(entry: dict[str, Any]) -> None:

@@ -11,12 +11,10 @@ from typing import Any
 
 import pytest
 
-from tests.downloader.remote.unit.test_remote_loopback import KEY
 from tests.downloader.remote.unit.test_session_lifetime import ROOT
 from downstream.downloader.core.config import config
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-BOUND = 8.0
 
 
 @pytest.fixture
@@ -49,18 +47,6 @@ def wait_line(process: subprocess.Popen[str], text: str) -> str:
         if text in line:
             return line
     pytest.fail(f"the client did not print {text!r}")
-
-
-def settings(url: str, path: Path) -> dict[str, Any]:
-    """The config of a client process that reaches the test server and nothing else."""
-    folders = ("cache", "cookies", "downloads", "temp", "logs", "services", "wvds", "prds")
-    return {
-        "remote_services": {"test": {"url": url, "api_key": KEY}},
-        "directories": {name: str(path / name) for name in folders},
-        "update_checks": False,
-        "title_cache_enabled": False,
-        "output_template": {"movies": "{title}", "series": "{title}", "songs": "{title}"},
-    }
 
 
 @pytest.fixture(autouse=True)
