@@ -1555,6 +1555,27 @@ def test_library_download_missing_waits_for_release_dates(downstream, tmp_path, 
     assert_accessible(page)
 
 
+def test_library_download_missing_with_nothing_due(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    server.warm_catalogue()
+    release = iso(NOW + timedelta(days=1))
+    episodes = [
+        {**episode, **({"release": release} if not episode["hasFile"] else {})} for episode in server.sonarr.episodes(1)
+    ]
+    page.route(
+        "**/api/series/1/episodes",
+        lambda route: route.fulfill(json=episodes),
+        times=1,
+    )
+    downloads = held(page, "ui/download")
+    page.goto(f"{server.url}/#/series")
+    page.get_by_role("button", name="Choose download options for Harbor Lights").click()
+    page.get_by_role("button", name="Download 2 missing episodes").click()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("#live")).to_have_text("Nothing missing")
+    assert not downloads
+
+
 def test_closing_the_picker_discards_its_pending_episode_check(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     server.warm_catalogue()
