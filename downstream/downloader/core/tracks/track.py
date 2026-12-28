@@ -311,10 +311,6 @@ def _inspect_moof(moof: bytes) -> tuple[bool, tuple[str, int, str] | None]:
     return encrypted, first_error
 
 
-def moof_still_encrypted(moof: bytes) -> bool:
-    return _inspect_moof(moof)[0]
-
-
 class DecryptionCheck(Enum):
     """Result of checking decrypted MP4 fragments for surviving ``senc`` boxes."""
 

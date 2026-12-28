@@ -19,7 +19,7 @@ from downstream.downloader.core.drm.verify import has_second_view
 from downstream.downloader.core.tracks import cea708
 from downstream.downloader.core.tracks.subtitle import Subtitle
 from downstream.downloader.core.tracks.track import Track
-from downstream.downloader.core.utilities import FPS, get_boxes, log_event
+from downstream.downloader.core.utilities import FPS, log_event
 from downstream.downloader.core.utils.subprocess import ToolFailed, log_tool_run, run_tool
 
 
@@ -399,52 +399,6 @@ class Video(Track):
             )
         )
 
-    def change_color_range(self, range_: int) -> None:
-        """Change the Video's Colour Range to Limited (0) or Full (1)."""
-        if not self.path or not self.path.exists():
-            raise ValueError("Cannot change the color range flag on a Video that has not been downloaded.")
-        if not self.codec:
-            raise ValueError("Cannot change the color range flag on a Video that has no codec specified.")
-        if self.codec not in (Video.Codec.AVC, Video.Codec.HEVC):
-            raise NotImplementedError(
-                "Cannot change the color range flag on this Video as "
-                f"it's codec, {self.codec.value}, is not yet supported."
-            )
-
-        if not binaries.FFMPEG:
-            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
-
-        filter_key = {Video.Codec.AVC: "h264_metadata", Video.Codec.HEVC: "hevc_metadata"}[self.codec]
-
-        original_path = self.path
-        output_path = original_path.with_stem(f"{original_path.stem}_{['limited', 'full'][range_]}_range")
-
-        run_tool(
-            "FFmpeg",
-            [
-                binaries.FFMPEG,
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                original_path,
-                "-codec",
-                "copy",
-                "-strict",
-                "unofficial",
-                "-bsf:v",
-                f"{filter_key}=video_full_range_flag={range_}",
-                str(output_path),
-            ],
-            "ffmpeg change range",
-            codec=str(self.codec),
-            full_range=bool(range_),
-        )
-
-        self.path = output_path
-        original_path.unlink()
-
     def download(self, *args: Any, **kwargs: Any) -> None:
         """Download the track and mark it 3D when the file holds a second view; a 3D track is never repacked."""
         super().download(*args, **kwargs)
@@ -719,46 +673,6 @@ class Video(Track):
 
         return None
 
-    def extract_c608(self) -> list[Subtitle]:
-        """
-        Extract Apple-Style c608 box (CEA-608) subtitle using CCExtractor.
-
-        This is not much more than a wrapper to the track.ccextractor function.
-        All this does is examine if a c608 box exists, and only then
-        does it call CCExtractor.
-
-        Even though there is a possibility of more than one c608 box, downstream
-        can extract only one. It is also very possible this
-        needs to be done before any decryption as the decryption may destroy
-        some of the metadata.
-
-        TODO: Need a test file with more than one c608 box, before downstream can
-              extract more than one CEA-608 track.
-        """
-        if not self.path:
-            raise ValueError("You must download the track first.")
-        with self.path.open("rb") as f:
-            # assuming 20KB is enough to contain the c608 box.
-            # ffprobe will fail, so a c608 box check must be done.
-            c608_count = len(list(get_boxes(f.read(20000), b"c608")))
-        if c608_count > 0:
-            # TODO: Figure out the real language, it might be different
-            #       CEA-608 boxes doesnt seem to carry language information :(
-            # TODO: Figure out if the CC language is original lang or not.
-            #       Will need to figure out above first to do so.
-            track_id = f"ccextractor-{self.id}"
-            cc_lang = self.language
-            cc_track = self.ccextractor(
-                track_id=track_id,
-                out_path=config.directories.temp / config.filenames.subtitle.format(id=track_id, language=cc_lang),
-                language=cc_lang,
-                original=False,
-            )
-            if not cc_track:
-                return []
-            return [cc_track]
-        return []
-
     def extract_cea708(self) -> list[Subtitle]:
         """Decode each CEA-708 service the manifest declares (``SERVICE1`` to ``SERVICE63``) into a SubRip CC track.
 
@@ -802,68 +716,6 @@ class Video(Track):
             track.path.write_text(cea708.to_srt(cues[n]), encoding="utf8")
             tracks.append(track)
         return tracks
-
-    def remove_eia_cc(self) -> bool:
-        """
-        Remove EIA-CC data from Bitstream while keeping SEI data.
-
-        This works by removing all NAL Unit's with the Type of 6 from the bistream
-        and then re-adding SEI data (effectively a new NAL Unit with only the SEI data).
-        downstream can do this only for bitstreams with x264 encoding information, because of
-        the obscurity on the MDAT mp4 box structure. Therefore, we need to use hacky regex.
-        """
-        if not self.path or not self.path.exists():
-            raise ValueError("Cannot clean a Track that has not been downloaded.")
-
-        if not binaries.FFMPEG:
-            raise OSError('FFmpeg executable "ffmpeg" was not found but is required for this call.')
-
-        log = logging.getLogger("x264-clean")
-        log.info("Removing EIA-CC from Video Track with FFMPEG")
-
-        with open(self.path, "rb") as f:
-            file = f.read(60000)
-
-        x264 = re.search(rb"(.{16})(x264)", file)
-        if not x264:
-            log.info(" - No x264 encode settings were found, unsupported...")
-            return False
-
-        uuid = x264.group(1).hex()
-        i = file.index(b"x264")
-        encoding_settings = file[i : i + file[i:].index(b"\x00")].replace(b":", rb"\\:").replace(b",", rb"\,").decode()
-
-        original_path = self.path
-        cleaned_path = original_path.with_suffix(f".cleaned{original_path.suffix}")
-        run_tool(
-            "FFmpeg",
-            [
-                binaries.FFMPEG,
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                original_path,
-                "-map_metadata",
-                "-1",
-                "-fflags",
-                "+bitexact",
-                "-bsf:v",
-                f"filter_units=remove_types=6,h264_metadata=sei_user_data={uuid}+{encoding_settings}",
-                "-codec",
-                "copy",
-                str(cleaned_path),
-            ],
-            "ffmpeg remove EIA-CC",
-        )
-
-        log.info(" + Removed")
-
-        self.path = cleaned_path
-        original_path.unlink()
-
-        return True
 
 
 def same_frame_rate(a: float | None, b: float | None) -> bool:

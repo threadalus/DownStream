@@ -196,10 +196,6 @@ class Subtitle(Track):
         self.ass_style: pysubs2.SSAStyle | None = None
         self.ass_video_size: tuple[int, int] | None = None
 
-        # TODO: Migrate to new event observer system
-        # Called after Track has been converted to another format
-        self.OnConverted: Callable[[Subtitle.Codec], None] | None = None
-
     @property
     def mux_language(self) -> Language:
         """The language tag written to the output file, with the script its region implies."""
@@ -1223,31 +1219,6 @@ class Subtitle(Track):
                     raise
             if styled_codec and self.codec != styled_codec and self.path.read_text("utf-8", errors="replace").strip():
                 self.convert(styled_codec)
-
-    def reverse_rtl(self) -> None:
-        """
-        Reverse RTL (Right to Left) Start/End on Captions.
-        Use this to fix the positioning of sentence-ending characters.
-        """
-        if not self.path or not self.path.exists():
-            raise ValueError("You must download the subtitle track first.")
-
-        if not binaries.SubtitleEdit:
-            raise OSError("SubtitleEdit executable not found...")
-
-        from downstream.downloader.core.tracks.subtitle_convert import SUBTITLE_EDIT_FORMATS, subtitleedit_args
-
-        assert self.codec is not None
-        output_format = SUBTITLE_EDIT_FORMATS.get(self.codec, self.codec.name.lower())
-
-        run_tool(
-            "SubtitleEdit",
-            subtitleedit_args(
-                binaries.SubtitleEdit, self.path, output_format, output_folder=self.path.parent, reverse_rtl=True
-            ),
-            "SubtitleEdit reverse RTL",
-            format=output_format,
-        )
 
 
 __all__ = ("Subtitle",)

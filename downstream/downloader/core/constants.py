@@ -34,7 +34,6 @@ class DownloadCancelled(Exception):
     """
 
 
-DRM_SORT_MAP = ["ClearKey", "Widevine"]
 LANGUAGE_MAX_DISTANCE = 5  # this is max to be considered "same", e.g., en, en-US, en-AU
 LANGUAGE_EXACT_DISTANCE = 0  # exact match only, no variants
 VIDEO_CODEC_MAP = {"AVC": "H.264", "HEVC": "H.265", "VVC": "H.266"}
@@ -70,7 +69,6 @@ TrackT = TypeVar("TrackT", bound="Track")
 
 # For general use in lists that can contain mixed types of tracks.
 # list[Track] won't work because list is invariant.
-# TODO: Add Chapter?
 AnyTrack = Union["Video", "Audio", "Subtitle"]
 
 LOCAL_STORAGE_DOMAIN = ".localstorage"
