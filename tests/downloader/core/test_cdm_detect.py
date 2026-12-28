@@ -17,27 +17,6 @@ from downstream.downloader.core.config import config
 
 pytestmark = pytest.mark.unit
 
-ENTRIES = [
-    ({"type": "decrypt_labs", "secret": "s", "device_name": "SL2"}, "playready"),
-    ({"type": "decrypt_labs", "secret": "s", "device_name": "ChromeCDM", "device_type": "PLAYREADY"}, "playready"),
-    ({"type": "decrypt_labs", "secret": "s", "device_name": "L1"}, "widevine"),
-    ({"type": "custom_api", "host": "http://h.invalid", "device": {"type": "PLAYREADY", "name": "pr"}}, "playready"),
-    ({"type": "custom_api", "host": "http://h.invalid", "device": {"name": "SL3000"}}, "playready"),
-    ({"type": "custom_api", "host": "http://h.invalid", "device": {"name": "ChromeCDM"}}, "widevine"),
-    ({"Device Type": "PLAYREADY", "host": "http://h.invalid", "secret": "s", "device_name": "d"}, "playready"),
-    (
-        {
-            "device_type": "ANDROID",
-            "system_id": 1,
-            "security_level": 3,
-            "host": "http://h.invalid",
-            "secret": "s",
-            "device_name": "SLOT",
-        },
-        "widevine",
-    ),
-]
-
 
 def app_config(tmp_path, entries=(), cdm=None):
     """A config view with ``entries`` as its remote_cdm and ``tmp_path`` as both device folders."""

@@ -18,7 +18,7 @@ import {
   useSession,
   type ThemePreference,
 } from '../../app/index';
-import { serviceStatusQueryOptions, sessionQueryOptions, uiConfigQueryOptions } from '../../query/index';
+import { serviceStatusQueryOptions, sessionQueryOptions, uiConfigQueryOptions, useSensitiveMutation } from '../../query/index';
 import {
   FailedScreen,
   Field,
@@ -42,7 +42,6 @@ import {
   RestoreBackupSheet,
   WhatsNewSheet,
   WorkerSheet,
-  useSensitiveMutation,
   type ChangelogData,
 } from './SettingsDialogs';
 import { advanceDraft, combineDrafts, onlyOurChanges, sameVersion } from './saveBase';
@@ -52,6 +51,7 @@ import {
   mergeDraftOver,
   type SettingsStore,
 } from './settingsStore';
+import { UpgradeScheduleDisplay, type UpgradeScheduleView } from './upgradeScheduleDisplay';
 import {
   BOOL_FIELDS,
   KEY_FIELDS,
@@ -64,7 +64,6 @@ import {
   TESTED_FIELDS,
   TEST_URLS,
   asSettingsUiConfig,
-  computeWorkerRoutes,
   normField,
   prioOf,
   toSettingsHealth,
@@ -113,31 +112,39 @@ function intervalSummary(value: number | undefined, unit = 'Day'): string {
   return value ? `Every ${String(value)} ${unit}${value === 1 ? '' : 's'}` : 'Off';
 }
 
-interface UpgradeSchedule {
-  checked: string | null;
-  next: string | null;
-  due: boolean;
+interface UpgradeSchedule extends UpgradeScheduleView {
   running: boolean;
   stopping: boolean;
   timezone: string;
 }
 
-function UpgradeStatus({ version }: { version: string | undefined }) {
+function UpgradeStatus({
+  version,
+  fallbackTimezone,
+}: {
+  version: string | undefined;
+  fallbackTimezone: string | undefined;
+}) {
   const { http } = useAppRuntime();
   const { data, error } = useQuery({
     queryKey: ['upgrades', 'schedule', version],
     queryFn: ({ signal }) => http.request<UpgradeSchedule>('/api/upgrades?schedule=1', { signal }),
     refetchInterval: (q) => q.state.data?.running ? 3000 : 15000,
   });
-  const stamp = (at: string) => day(at, {
-    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: data?.timezone,
-  });
+  const schedule: UpgradeScheduleView | undefined = data && {
+    checked: data.checked,
+    next: data.next,
+    due: data.due,
+    timezone: data.timezone,
+  };
+  const timezoneLabel = schedule?.timezone ?? fallbackTimezone;
   return (
     <>
-      {error ? <div className="cell bad" role="alert">{error.message}</div> : data && (
+      <div className="cell">Time Zone<span className="trail">{timezoneLabel ?? '—'}</span></div>
+      {error ? <div className="cell bad" role="alert">{error.message}</div> : schedule && (
         <>
-          <div className="cell">Last Full Check<span className="trail">{data.checked ? stamp(data.checked) : 'Never'}</span></div>
-          <div className="cell">Next Full Check<span className="trail">{data.due ? 'Due now' : data.next ? stamp(data.next) : 'Off'}</span></div>
+          <div className="cell">Last Full Check<span className="trail">{UpgradeScheduleDisplay.lastCheck(schedule)}</span></div>
+          <div className="cell">Next Full Check<span className="trail">{UpgradeScheduleDisplay.nextCheck(schedule)}</span></div>
         </>
       )}
       <GoRow to="/downloads/upgrades" label="Upgrades"
@@ -426,7 +433,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     const usableWarm = isWarmCacheUsable(warm, kept, needsSession, needsHealth, part)
       ? warm
       : null;
-    const checkingDraft = part !== undefined && store.getSectionSave() !== null && !store.completedSave()
+    const checkingDraft = part !== undefined && store.getSectionSave(part) !== null && !store.completedSave(part)
       && isDraftHeld(splitDraftForPart(kept, part, true));
     return { kept, warm: usableWarm, checkingDraft };
   });
@@ -707,7 +714,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       const here = splitDraftForPart(retained, part, true);
       retainedDraftRef.current = here;
       setRetainedDraft(here);
-      const movedErrors = computeMovedErrors(here, cfg, store.getSectionSave(), completed);
+      const movedErrors = computeMovedErrors(here, cfg, store.getSectionSave(part), completed);
       store.sectionLoaded(part, cfg, here, completed);
       const rest = splitDraftForPart(retained, part, false);
       const nextFields = readPartFieldsFromSettings(part, cfg.settings, here?.fields);
@@ -827,19 +834,30 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       }
 
       const askedFields = { ...formFieldsRef.current };
-      const askedRoutes = { ...formRoutesRef.current };
+      const askedRoutes = formRoutesRef.current;
       const local = formDraft(
         activePart,
         askedFields,
         askedRoutes,
         currentConfig,
-        store.getSectionSave(),
+        store.getSectionSave(activePart),
         retainedDraftRef.current,
       );
-      const previous = store.completedSave();
+      const previous = store.completedSave(activePart);
+      const keyOrigins: Record<string, SettingsConfig> = {};
+      for (const name of Object.keys(local.fields)) {
+        const origin = local.observed?.[name];
+        if (KEY_FIELDS.has(name) && origin) {
+          keyOrigins[name] = origin;
+        }
+      }
       const edits = leaving
         ? combineDrafts(restDraftRef.current, local)
-        : { ...local, baseConfig: currentConfig, observed: undefined };
+        : {
+            ...local,
+            baseConfig: currentConfig,
+            observed: Object.keys(keyOrigins).length ? keyOrigins : undefined,
+          };
       const draft = advanceDraft(edits, previous);
       const mineEra = store.getEra();
       let requestBase: SettingsConfig | undefined;
@@ -850,6 +868,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       try {
         answer = await result;
       } catch (caught: unknown) {
+        if (mineEra !== store.getEra()) return;
         const err = caught instanceof Error ? caught : new Error(String(caught));
         const status = caught instanceof HttpError ? caught.status : 0;
         const names = Object.keys(draft.fields);
@@ -859,6 +878,8 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         };
         if (!mountedRef.current) {
           store.takeFailedSave(failedDraft, mineEra, requestBase);
+        } else if (!(status === 403 && extra['password'])) {
+          applyRefusals([...failedDraft.fieldErrors, ...computeMovedErrors(retainedDraftRef.current, currentConfig)]);
         }
         throw err;
       } finally {
@@ -874,47 +895,40 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setConfig(saved);
       configRef.current = saved;
       const rest = restDraftRef.current;
-      const kept = !leaving && rest ? advanceDraft(rest, previous, answer) : null;
-      retainedDraftRef.current = null;
-      setRetainedDraft(null);
+      const kept = !leaving && rest ? advanceDraft(rest, store.completedSave(), answer) : null;
       setRestDraft(kept);
       restDraftRef.current = kept;
 
-      setFormFields((prev) => {
-        const next: FormFieldMap = { ...prev };
-        for (const name of PART_FIELDS[activePart]) {
-          if (sameFormValue(prev[name], askedFields[name])) {
-            if (BOOL_FIELDS.has(name)) {
-              next[name] = Boolean(saved.settings[name]);
-            } else if (LIST_FIELDS.has(name)) {
-              next[name] = prioOf(saved.settings[name]);
-            } else if (KEY_FIELDS.has(name)) {
-              next[name] = '';
-            } else {
-              next[name] = toStr(saved.settings[name]);
-            }
-          }
-        }
-        formFieldsRef.current = next;
-        return next;
-      });
+      const fields = formFieldsRef.current;
+      const routes = formRoutesRef.current;
+      const during = formDraft(activePart, fields, routes, currentConfig, draft);
+      const observed: Record<string, SettingsConfig> = {};
+      for (const name of Object.keys(during.fields)) {
+        observed[name] = name in draft.fields ? saved : currentConfig;
+      }
+      for (const tag of Object.keys(during.routes)) {
+        observed[`worker:${tag}`] = tag in draft.routes ? saved : currentConfig;
+      }
+      const retained = isDraftHeld(during) ? { ...during, observed } : null;
+      retainedDraftRef.current = retained;
+      setRetainedDraft(retained);
+      applyRefusals(computeMovedErrors(retained, saved));
 
+      const nextFields = readPartFieldsFromSettings(activePart, saved.settings);
+      for (const name of PART_FIELDS[activePart]) {
+        if (!sameFormValue(fields[name], askedFields[name])) nextFields[name] = fields[name] ?? '';
+      }
+      formFieldsRef.current = nextFields;
+      setFormFields(nextFields);
       if (activePart === 'connections') {
-        setFormRoutes((prev) => {
-          const next: Record<string, string> = { ...prev };
-          for (const tag of servicesRef.current) {
-            if (prev[tag] === askedRoutes[tag]) {
-              next[tag] = saved.service_defaults?.[tag]?.worker ?? '';
-            }
-          }
-          formRoutesRef.current = next;
-          return next;
-        });
+        const nextRoutes = readRoutesFromConfig(saved, servicesRef.current, during.routes);
+        formRoutesRef.current = nextRoutes;
+        setFormRoutes(nextRoutes);
       }
 
       say('Saved');
     },
-    [mutateSaveDraft, store],
+    [applyRefusals, mutateSaveDraft, store],
   );
 
   // Build current draft snapshot (matching settings.js read())
@@ -931,21 +945,24 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       formFieldsRef.current,
       formRoutesRef.current,
       currentConfig,
-      saving?.sent ?? store.getSectionSave(),
+      saving?.sent ?? store.getSectionSave(activePart),
       saving ? undefined : retainedDraftRef.current,
     );
     for (const [k, msg] of Object.entries(fieldErrorsRef.current)) {
       local.fieldErrors.push([k, msg]);
     }
     if (formErrorRef.current) {
-      local.fieldErrors.push(['', formErrorRef.current]);
+      local.fieldErrors.unshift(['', formErrorRef.current]);
     }
 
     const draft = combineDrafts(restDraftRef.current, local);
     return {
-      ...(saving ? advanceDraft(draft, store.completedSave()) : draft),
+      ...(saving ? advanceDraft(draft, store.completedSave(activePart)) : draft),
       save: async (extra?: Record<string, unknown>) => {
-        await inFlightSaveRef.current?.result.catch(() => undefined);
+        await saving?.result.catch((error: unknown) => {
+          if (error instanceof HttpError && error.status === 400 &&
+            !Object.keys(saving.sent.fields).some((key) => key in draft.fields)) throw error;
+        });
         await commitSave(extra, true);
       },
     };
@@ -969,9 +986,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         restDraftRef.current = null;
       },
       refuse: (message: string, targetField: string) => {
-        if (part) {
-          applyRefusals([[targetField, message]]);
-        } else if (hubDraftRef.current) {
+        if (hubDraftRef.current) {
           const updated: SettingsDraft = {
             ...hubDraftRef.current,
             fieldErrors: [[targetField, message]],
@@ -995,14 +1010,20 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
         const here = splitDraftForPart(failed, activePart, true);
         const rest = splitDraftForPart(failed, activePart, false);
-        const typed = computePartEdits(activePart, formFieldsRef.current, currentConfig.settings);
-        const routed = computeWorkerRoutes(formRoutesRef.current, currentConfig);
 
         if (here) {
+          const local = formDraft(
+            activePart, formFieldsRef.current, formRoutesRef.current, currentConfig, null, retainedDraftRef.current,
+          );
+          const retained = mergeDraftOver(here, local, requestBase);
+          if (isDraftHeld(here)) {
+            retainedDraftRef.current = retained;
+            setRetainedDraft(retained);
+          }
           setFormFields((prev) => {
             const next = { ...prev };
             for (const [name, val] of Object.entries(here.fields)) {
-              if (!(name in typed)) {
+              if (!(name in local.fields)) {
                 if (BOOL_FIELDS.has(name)) {
                   next[name] = Boolean(val);
                 } else if (LIST_FIELDS.has(name)) {
@@ -1019,7 +1040,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
             setFormRoutes((prev) => {
               const next = { ...prev };
               for (const [tag, worker] of Object.entries(here.routes)) {
-                if (!(tag in routed)) {
+                if (!(tag in local.routes)) {
                   next[tag] = worker;
                 }
               }
@@ -1027,7 +1048,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
               return next;
             });
           }
-          const movedErrors = computeMovedErrors(here, currentConfig);
+          const movedErrors = computeMovedErrors(retained, currentConfig);
           applyRefusals([...movedErrors, ...here.fieldErrors]);
         }
 
@@ -1077,7 +1098,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   // Derived edited state for current part
   const { fields: currentEdits, routes: currentRouted } = part && config
-    ? formDraft(part, formFields, formRoutes, config, store.getSectionSave(), retainedDraft)
+    ? formDraft(part, formFields, formRoutes, config, store.getSectionSave(part), retainedDraft)
     : { fields: {}, routes: {} };
 
   const isDirty =
@@ -1085,7 +1106,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
 
   useEffect(() => {
     store.notify();
-  }, [store, isDirty, restDraft, hubDraft, savingBtn]);
+  }, [store, isDirty, restDraft, hubDraft, savingBtn, fieldErrors, formError]);
 
   const sectionEdited = useCallback(
     (names: readonly string[], includesRoutes = false) => {
@@ -1190,16 +1211,11 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     setSavingBtn(true);
     try {
       await commitSave();
-      clearRefusals();
     } catch (caught: unknown) {
       if (!mountedRef.current) {
         return;
       }
       const err = caught instanceof Error ? caught : new Error(String(caught));
-      const status = caught instanceof HttpError ? caught.status : 0;
-      const names = Object.keys(currentEdits);
-      const target = status === 400 && names.length === 1 ? (names[0] ?? '') : '';
-      applyRefusals([[target, err.message]]);
       say(err.message);
     } finally {
       if (mountedRef.current) {
@@ -1220,7 +1236,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       if (!currentConfig) {
         return;
       }
-      const previous = store.completedSave();
+      const previous = store.completedSave('connections');
       const answer = await mutateSaveDraft({ draft: { ...changes, baseConfig: currentConfig, fieldErrors: [] } });
       if (!answer || !mountedRef.current) {
         return;
@@ -2393,8 +2409,7 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         <div className="group">
           {renderField('upgrade_check_days', 'Check Every (days, 0 for off)', { type: 'number', min: 0, max: 365 })}
           {renderField('upgrade_check_time', 'Start Time (optional)', { type: 'time' })}
-          <div className="cell">Time Zone<span className="trail">{settings.timezone}</span></div>
-          <UpgradeStatus version={config.versions['settings']} />
+          <UpgradeStatus version={config.versions['settings']} fallbackTimezone={settings.timezone} />
         </div>
       </section>
     );
@@ -2717,7 +2732,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         }
         onConfirm={async (pw) => {
           await commitSave({ password: pw });
-          clearRefusals();
         }}
         onClose={() => {
           setProxyConfirmOpen(false);

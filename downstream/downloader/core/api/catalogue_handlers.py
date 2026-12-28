@@ -198,6 +198,17 @@ async def list_cdm_devices(request: web.Request) -> web.Response:
     return web.json_response({"devices": devices})
 
 
+async def _device_body(request: web.Request) -> dict:
+    """Read a device request without exposing parser exception details."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise APIError(APIErrorCode.INVALID_INPUT, "Invalid JSON body") from None
+    if not isinstance(body, dict):
+        raise APIError(APIErrorCode.INVALID_INPUT, "Expected a JSON object body")
+    return body
+
+
 async def test_cdm_device(request: web.Request) -> web.Response:
     """
     Test a CDM device against its DRM vendor's test server.
@@ -237,12 +248,7 @@ async def test_cdm_device(request: web.Request) -> web.Response:
     policy = auth_policy.request_policy(request)
     if not policy.allows("server_cdm"):
         raise APIError(APIErrorCode.FORBIDDEN, "This API key may not test the server's CDM devices")
-    try:
-        body = await request.json()
-    except Exception:
-        raise APIError(APIErrorCode.INVALID_INPUT, "Invalid JSON body") from None
-    if not isinstance(body, dict):
-        raise APIError(APIErrorCode.INVALID_INPUT, "Expected a JSON object body")
+    body = await _device_body(request)
     kind, name = str(body.get("kind") or "").lower(), str(body.get("name") or "")
     verdict = await request_engine(request).cdm.test_device(kind, name, policy=policy)
     return web.json_response(verdict.to_dict())
@@ -283,12 +289,7 @@ async def reprovision_cdm_device(request: web.Request) -> web.Response:
     """
     policy = auth_policy.request_policy(request)
     auth_policy.require_admin(policy)
-    try:
-        body = await request.json()
-    except Exception:
-        raise APIError(APIErrorCode.INVALID_INPUT, "Invalid JSON body") from None
-    if not isinstance(body, dict):
-        raise APIError(APIErrorCode.INVALID_INPUT, "Expected a JSON object body")
+    body = await _device_body(request)
     name = str(body.get("name") or "")
     res = await request_engine(request).cdm.reprovision_playready(name, policy=policy)
     return web.json_response(res.to_dict())

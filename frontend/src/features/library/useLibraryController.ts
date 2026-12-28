@@ -82,7 +82,7 @@ export interface LibraryController {
   readonly clearAllFiltersAndQuery: () => void;
 }
 
-function getScrollContainer(root: HTMLElement | null): HTMLElement | null {
+export function getScrollContainer(root: HTMLElement | null): HTMLElement | null {
   return (
     root?.closest<HTMLElement>('.scroll') ??
     (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.scroll') : null)

@@ -11,7 +11,7 @@ from Cryptodome.Hash import HMAC, SHA256
 from Cryptodome.PublicKey import RSA
 from Cryptodome.Util.Padding import pad, unpad
 
-from downstream.services.NF.msl import MslClient, MslError
+from downstream.services.NF.msl import MslClient, MslError, decode_objects
 
 
 ENCRYPTION_KEY = b"0123456789ABCDEF"
@@ -20,17 +20,6 @@ SIGNING_KEY = b"0123456789ABCDEF0123456789ABCDEF"
 
 def json_bytes(value: object) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode()
-
-
-def decode_objects(value: str) -> list[dict[str, object]]:
-    decoder = json.JSONDecoder()
-    objects: list[dict[str, object]] = []
-    offset = 0
-    while offset < len(value):
-        item, offset = decoder.raw_decode(value, offset)
-        assert isinstance(item, dict)
-        objects.append(item)
-    return objects
 
 
 @pytest.mark.parametrize("response_code", [4, 7, 10])
@@ -241,7 +230,7 @@ def test_msl_rejects_tampered_payload_signature() -> None:
     tampered = json.dumps({"payload": base64.b64encode(payload_envelope.encode()).decode(), "signature": "invalid"})
 
     try:
-        client.parse_response_with_header(signed_header() + tampered)
+        client._parse_response_parts(signed_header() + tampered)
     except ValueError as error:
         assert str(error) == "Netflix MSL payload signature is invalid"
     else:
@@ -273,7 +262,7 @@ def test_msl_joins_payload_bytes_before_decoding_utf8() -> None:
             )
         )
 
-    assert client.parse_response_with_header(signed_header() + "".join(payloads))[1] == {"title": "Café"}
+    assert client._parse_response_parts(signed_header() + "".join(payloads))[2] == {"title": "Café"}
 
 
 def test_msl_header_with_only_an_empty_final_payload_returns_no_data() -> None:
@@ -287,7 +276,8 @@ def test_msl_header_with_only_an_empty_final_payload_returns_no_data() -> None:
         {"payload": base64.b64encode(payload_envelope.encode()).decode(), "signature": signature(payload_envelope)}
     )
 
-    assert client.parse_response_with_header(signed_header() + payload) == (json.loads(signed_header()), {})
+    header, _, result = client._parse_response_parts(signed_header() + payload)
+    assert (header, result) == (json.loads(signed_header()), {})
 
 
 def flip_first_byte(value: str) -> str:
@@ -303,7 +293,7 @@ def test_msl_rejects_header_with_tampered_headerdata() -> None:
     }
 
     with pytest.raises(ValueError, match="Netflix MSL header signature is invalid"):
-        client.parse_response_with_header(json.dumps(header))
+        client._parse_response_parts(json.dumps(header))
 
 
 @pytest.mark.parametrize("bad_signature", [None, "", "not base64!", "AAAA"])
@@ -315,7 +305,7 @@ def test_msl_rejects_header_with_missing_or_wrong_signature(bad_signature: str |
         header["signature"] = bad_signature
 
     with pytest.raises(ValueError, match="Netflix MSL header signature is invalid"):
-        client.parse_response_with_header(json.dumps(header))
+        client._parse_response_parts(json.dumps(header))
 
 
 def test_msl_error_response_is_raised_before_the_header_signature_check() -> None:
@@ -323,14 +313,14 @@ def test_msl_error_response_is_raised_before_the_header_signature_check() -> Non
     error_data = base64.b64encode(json_bytes({"errorcode": 4, "errormsg": "rejected"})).decode()
 
     with pytest.raises(MslError, match="rejected"):
-        client.parse_response_with_header(json.dumps({"errordata": error_data, "signature": "unchecked"}))
+        client._parse_response_parts(json.dumps({"errordata": error_data, "signature": "unchecked"}))
 
 
 def test_msl_client_concurrent_requests_have_consistent_unique_message_ids() -> None:
     import threading
     import time
 
-    from downstream.services.NF.msl import decode_objects, decrypt_envelope
+    from downstream.services.NF.msl import decrypt_envelope
 
     seen_pairs: list[tuple[int, int]] = []
     pair_lock = threading.Lock()
@@ -444,7 +434,7 @@ def test_msl_title_out_of_window_raises_not_entitled_without_playback_context_id
     )
 
     with pytest.raises(ValueError, match="This title is not available to watch instantly") as raised:
-        client.parse_response_with_header(signed_header() + payload)
+        client._parse_response_parts(signed_header() + payload)
 
     assert "playbackContextId" not in str(raised.value)
     assert "E3-abc-drm-dns-xyz" not in str(raised.value)

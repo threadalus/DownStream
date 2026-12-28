@@ -49,6 +49,7 @@ export {
   type SeriesStatusFilter,
 } from './libraryState';
 export {
+  getScrollContainer,
   useLibraryController,
   type LibraryController,
   type UseLibraryControllerOptions,

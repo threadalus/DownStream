@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import time
 
 import pytest
 
-from tests.downloader.remote.e2e.channel import open_session
+from tests.downloader.remote.e2e.channel import open_session, wait_for_titles
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
@@ -20,34 +19,6 @@ def create_session(http_session, server_url: str, service: str, conf: dict) -> s
     sid = body.get("session_id")
     assert sid, f"no session_id in body: {body}"
     return sid
-
-
-def wait_for_titles(http_session, server_url: str, sid: str, timeout: float = 120.0):
-    """Poll /titles until auth completes. Returns (status_code, response_json).
-
-    Server returns 400 + auth_status=authenticating while auth is in-flight,
-    200 when authenticated, and other 4xx/5xx on real failure.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        r = http_session.get(f"{server_url}/api/session/{sid}/titles", timeout=30)
-        if r.status_code == 200:
-            return r.status_code, r.json()
-        if r.status_code == 400:
-            try:
-                body = r.json()
-            except Exception:
-                body = {}
-            auth_status = (body.get("details") or {}).get("auth_status")
-            if auth_status == "authenticating":
-                time.sleep(2.0)
-                continue
-        return r.status_code, r.json() if r.text else {}
-    return 408, {"message": "timeout waiting for auth"}
-
-
-def delete_session(http_session, server_url: str, sid: str) -> None:
-    http_session.delete(f"{server_url}/api/session/{sid}", timeout=30)
 
 
 def test_session_titles_returns_list(http_session, server_url: str, service_case) -> None:
@@ -64,7 +35,7 @@ def test_session_titles_returns_list(http_session, server_url: str, service_case
         assert "id" in first
         assert "type" in first
     finally:
-        delete_session(http_session, server_url, sid)
+        http_session.delete(f"{server_url}/api/session/{sid}", timeout=30)
 
 
 def test_session_tracks_for_first_title(http_session, server_url: str, service_case) -> None:
@@ -90,4 +61,4 @@ def test_session_tracks_for_first_title(http_session, server_url: str, service_c
         assert "video" in body or "audio" in body, body
         assert body.get("video") or body.get("audio"), body
     finally:
-        delete_session(http_session, server_url, sid)
+        http_session.delete(f"{server_url}/api/session/{sid}", timeout=30)

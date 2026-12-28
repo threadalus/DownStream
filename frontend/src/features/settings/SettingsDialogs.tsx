@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { useAppRuntime } from '../../app/index';
+import { useSensitiveMutation } from '../../query/index';
 import {
   Field,
   Glyph,
@@ -18,33 +19,6 @@ import {
   type SettingsConfig,
   type WorkerEntry,
 } from './types';
-
-/* ---------- Ephemeral Sensitive Mutation Hook ---------- */
-
-export function useSensitiveMutation<TData, TVariables>(
-  mutationFn: (variables: TVariables) => Promise<TData>,
-): { mutateAsync: (variables: TVariables) => Promise<TData> } {
-  const queryClient = useQueryClient();
-  const id = useId();
-  const mutationKey = useMemo(() => ['settings', 'sensitive', id] as const, [id]);
-  const purge = useCallback(() => {
-    const cache = queryClient.getMutationCache();
-    for (const entry of cache.findAll({ mutationKey })) {
-      if (entry.state.status !== 'pending') cache.remove(entry);
-    }
-  }, [mutationKey, queryClient]);
-  const { mutateAsync: run, reset } = useMutation<TData, Error, TVariables>({ mutationKey, mutationFn, gcTime: 0 });
-  useEffect(() => () => { reset(); purge(); }, [purge, reset]);
-  const mutateAsync = useCallback(async (variables: TVariables) => {
-    try {
-      return await run(variables);
-    } finally {
-      reset();
-      purge();
-    }
-  }, [purge, reset, run]);
-  return { mutateAsync };
-}
 
 /* ---------- Worker Sheet ---------- */
 

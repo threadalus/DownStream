@@ -1,5 +1,6 @@
 import {
   HttpError,
+  createAbortError,
   UnauthorizedError,
   createHttpClient,
   type HttpClient,
@@ -87,15 +88,6 @@ async function defaultGetPushSubscription(): Promise<PushSubscriptionLike | null
   }
 }
 
-function createSessionAbortReason(message: string): Error {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException(message, 'AbortError');
-  }
-  const error = new Error(message);
-  error.name = 'AbortError';
-  return error;
-}
-
 export function createSessionController(
   options: SessionControllerOptions = {},
 ): SessionController {
@@ -136,7 +128,7 @@ export function createSessionController(
     };
     if (!previousController.signal.aborted) {
       previousController.abort(
-        abortReason ?? createSessionAbortReason('Session changed'),
+        abortReason ?? createAbortError('Session changed'),
       );
     }
     notify();
@@ -349,7 +341,7 @@ export function createSessionController(
       expired: false,
       configError: false,
       session: null,
-      reason: createSessionAbortReason('Signed out'),
+      reason: createAbortError('Signed out'),
     });
     return { ok: true, note, stale: false };
   }
@@ -357,7 +349,7 @@ export function createSessionController(
   function dispose(): void {
     generation += 1;
     if (!controller.signal.aborted) {
-      controller.abort(createSessionAbortReason('Session disposed'));
+      controller.abort(createAbortError('Session disposed'));
     }
     listeners.clear();
   }

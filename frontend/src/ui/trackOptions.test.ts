@@ -1,21 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildTrackOptions as downloadsIndexBuildTrackOptions,
-  formatEpisodeSpans as downloadsIndexFormatEpisodeSpans,
-  parseRangeExpr as downloadsIndexParseRangeExpr,
-} from '../features/downloads/index';
-import {
-  buildTrackOptions as downloadsSheetBuildTrackOptions,
-  formatEpisodeSpans as downloadsSheetFormatEpisodeSpans,
-  parseRangeExpr as downloadsSheetParseRangeExpr,
-  type SeasonTrackData as DlSeasonTrackData,
-  type SelectableEpisode,
-  type TrackAudioItem as DlAudio,
-  type TrackSelection as DlTrackSelection,
-  type TrackSubtitleItem as DlSub,
-  type TrackVideoItem as DlVideo,
-} from '../features/downloads/TrackPickerSheet';
-import {
   buildTrackOptions as seriesBuildTrackOptions,
   cmpPos as seriesCmpPos,
   formatEpisodeSpans as seriesFormatEpisodeSpans,
@@ -23,6 +7,19 @@ import {
   type TrackSelection as SeriesTrackSelection,
 } from '../features/series/seriesHelpers';
 import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
+import type { TrackAudioOptionItem, TrackOptionsData, TrackSubtitleOptionItem, TrackVideoOptionItem } from './trackOptions';
+
+type DlVideo = TrackVideoOptionItem & { codec_display?: string | null; range_badges?: readonly string[] | null; estimated_bytes?: number | null };
+type DlAudio = TrackAudioOptionItem & { codec_display?: string | null; estimated_bytes?: number | null };
+type DlSub = TrackSubtitleOptionItem & { codec?: string | null; kind?: string | null };
+type DlSeasonTrackData = Omit<TrackOptionsData, 'video' | 'audio' | 'subtitles' | 'defaults'> & {
+  video?: readonly DlVideo[] | null;
+  audio?: readonly DlAudio[] | null;
+  subtitles?: readonly DlSub[] | null;
+  defaults?: (NonNullable<TrackOptionsData['defaults']> & { audio?: readonly string[] | null; subtitles?: readonly string[] | null; chapters?: boolean | null }) | null;
+};
+type SelectableEpisode = Pick<SeriesEpisode, 'id' | 'seasonNumber' | 'episodeNumber'>;
+type DlTrackSelection = TrackSelection;
 import { applyAudioTrackOptions, applyVideoTrackOptions, audioGroupKey, audioHaystack, buildTrackOptions, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, hasUsableTrackId, isSafeTrackId, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack, type TrackSelection } from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
@@ -197,7 +194,7 @@ describe('trackOptions episode range helpers', () => {
     expect(formatEpisodeSpans(many)).toBe('S01E01, S01E03, S01E05, S01E07 … +2 more');
   });
 
-  it('accepts SeriesEpisode and SelectableEpisode without casts and matches series and downloads re-exports', () => {
+  it('accepts SeriesEpisode and SelectableEpisode without casts and matches shared series helpers', () => {
     const seriesEps: SeriesEpisode[] = [
       { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored: true },
       { id: 2, seasonNumber: 1, episodeNumber: 2, title: 'Next', hasFile: false, monitored: true },
@@ -209,10 +206,6 @@ describe('trackOptions episode range helpers', () => {
     expect(seriesCmpPos).toBe(cmpPos);
     expect(seriesParseRangeExpr).toBe(parseRangeExpr);
     expect(seriesFormatEpisodeSpans).toBe(formatEpisodeSpans);
-    expect(downloadsSheetParseRangeExpr).toBe(parseRangeExpr);
-    expect(downloadsSheetFormatEpisodeSpans).toBe(formatEpisodeSpans);
-    expect(downloadsIndexParseRangeExpr).toBe(parseRangeExpr);
-    expect(downloadsIndexFormatEpisodeSpans).toBe(formatEpisodeSpans);
   });
 });
 
@@ -291,8 +284,6 @@ describe('trackOptions buildTrackOptions', () => {
     expect(buildTrackOptions(sel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
     expect(buildTrackOptions(dlSel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
     expect(seriesBuildTrackOptions).toBe(buildTrackOptions);
-    expect(downloadsSheetBuildTrackOptions).toBe(buildTrackOptions);
-    expect(downloadsIndexBuildTrackOptions).toBe(buildTrackOptions);
   });
 
   it('builds subtitle IDs, forced-only, mixed forced, SDH/CC modes, and chapter flags', () => {

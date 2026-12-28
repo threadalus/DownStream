@@ -13,6 +13,7 @@ import {
   Sheet,
   Skeleton,
   day,
+  omitKey,
   say,
   useConfirm,
   when,
@@ -152,18 +153,6 @@ function findRoute(
   return key ? routes[key] : undefined;
 }
 
-function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
-  if (!(key in record)) {
-    return record;
-  }
-  const next: Record<string, T> = {};
-  for (const [k, v] of Object.entries(record)) {
-    if (k !== key) {
-      next[k] = v;
-    }
-  }
-  return next;
-}
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {

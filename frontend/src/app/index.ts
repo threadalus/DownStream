@@ -29,7 +29,6 @@ export {
   type BellTab,
   type CloseOverlayOptions,
   type CommandAction,
-  type CommandTargetItem,
   type GlobalSearchReturnState,
   type LibraryTab,
   type NavigationContextValue,

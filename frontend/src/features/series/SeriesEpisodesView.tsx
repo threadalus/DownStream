@@ -40,6 +40,7 @@ import { useLiveMergedRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
+import { runDownloadBatches } from './downloadBatches';
 
 type EpKind = 'busy' | 'up' | 'disk' | 'unaired' | 'miss';
 type SelectableKind = 'miss' | 'disk' | 'up';
@@ -486,19 +487,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const executeDownloadBatches = async (asks: Array<[number[], AskDownloadOptions]>) => {
     setDownloading(true);
     setDownloadError('');
-    const queued: number[] = [];
-    let refusal = '';
-    for (const [ids, opts] of asks) {
-      if (!ids.length) {
-        continue;
-      }
-      const res = await ask(ids, opts);
-      queued.push(...res.queued);
-      refusal = res.refusal;
-      if (refusal) {
-        break;
-      }
-    }
+    const { queued, refusal } = await runDownloadBatches(asks, ask);
     if (!mountedRef.current) {
       return;
     }

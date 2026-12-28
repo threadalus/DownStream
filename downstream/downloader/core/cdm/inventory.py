@@ -72,11 +72,6 @@ def device_suffix(kind: str) -> str:
     return ".prd" if normalize_kind(kind) == "playready" else ".wvd"
 
 
-def system_label(kind: str) -> str:
-    """Display label for *kind* (``Widevine`` or ``PlayReady``)."""
-    return SYSTEM_LABELS[normalize_kind(kind)]
-
-
 def device_search_folders(kind: str, wvds: Path, prds: Path) -> tuple[Path, ...]:
     """Canonical folder search order for *kind*: ``PRDs`` then ``WVDs`` for PlayReady; ``WVDs`` for Widevine."""
     if normalize_kind(kind) == "playready":
@@ -182,13 +177,6 @@ def describe_playready(path: Path) -> dict[str, Any]:
     except Exception as e:
         found |= {"unreadable": True, "error": str(e)}
     return found
-
-
-def describe_device(path: Path, kind: str) -> dict[str, Any]:
-    """Inspect a local Widevine or PlayReady device file using its real DRM library."""
-    if normalize_kind(kind) == "playready":
-        return describe_playready(path)
-    return describe_widevine(path)
 
 
 def list_devices(

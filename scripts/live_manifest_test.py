@@ -124,7 +124,7 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
     session = Session()
     try:
         tracks = parser.from_url(url=url, session=session).to_tracks(language="en")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return f"{label:5} {cdn:8} PARSE ERROR {type(e).__name__}: {e}"
     track = pick_track(tracks, which)
     if track is None:
@@ -133,10 +133,6 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
     work = Path(mkdtemp(prefix="live_"))
     save_path = work / "out.mp4"
     counter = Counter()
-    # adaptive_workers only exists on the downloader-speed branch; skip on older checkouts
-    extra = (
-        {"adaptive_workers": True} if "adaptive_workers" in getattr(DownloadContext, "__dataclass_fields__", {}) else {}
-    )
     ctx = DownloadContext(
         save_path=save_path,
         save_dir=work / "segs",
@@ -144,7 +140,7 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
         session=session,
         proxy=None,
         max_workers=workers,
-        **extra,
+        adaptive_workers=True,
     )
 
     track.drm = None  # download-speed only: time raw segment download, no license/decrypt
@@ -152,7 +148,7 @@ def run_one(label: str, parser: Any, cdn: str, url: str, workers: int, which: st
     err = ""
     try:
         parser.download_track(track=track, ctx=ctx)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         err = f"  ERROR {type(e).__name__}: {e}"
     dt = time.time() - t0
     size = save_path.stat().st_size if save_path.exists() else 0

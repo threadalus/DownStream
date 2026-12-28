@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
@@ -34,10 +34,10 @@ import {
 import type { SeriesEpisode, SeriesItem } from '../series/types';
 import { useLiveMergedRuns } from '../series/useLiveMergedRuns';
 import { useReleaseClock } from '../series/useReleaseClock';
+import { getScrollContainer } from '../library/index';
+import { localDayKey } from '../schedule/scheduleHelpers';
 import {
   collectHomeServices,
-  localDayKeyFromMs,
-  localTodayIso,
   pickHomeFeature,
   signInKeyForSeries,
   summarizeCdms,
@@ -70,16 +70,11 @@ interface UpcomingPreviewItem {
   readonly to: string;
 }
 
-function getScrollContainer(root: HTMLElement | null): HTMLElement | null {
-  return (
-    root?.closest<HTMLElement>('.scroll') ??
-    (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.scroll') : null)
-  );
-}
 
 export function HomeScreen() {
   const router = useRouter();
   const runtime = useAppRuntime();
+  const queryClient = useQueryClient();
   const { state: rawState, svc, hasRadarr } = useAppState();
   const { saveReturnAnchor, peekReturnAnchor, consumeReturnAnchor } = useNavigation();
   const nowMs = useReleaseClock();
@@ -88,7 +83,7 @@ export function HomeScreen() {
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const today = new Date(nowMs);
-  const todayKey = localTodayIso(today);
+  const todayKey = localDayKey(today.getTime());
   const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   const endDateMs = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 3).getTime();
 
@@ -164,12 +159,33 @@ export function HomeScreen() {
     retry: false,
   });
 
+  const missingIncomplete = missingQuery.isPending || missingQuery.data?.incomplete === true;
+
   const calendarQuery = useQuery<CalendarEpisode[]>({
     queryKey: ['home', 'calendar', todayKey],
     queryFn: () => runtime.http.request<CalendarEpisode[]>(releaseCalendarPath(todayKey, 3)),
     staleTime: 30_000,
     retry: false,
+    refetchInterval: ({ state: query }) => {
+      const missingEntry = queryClient
+        .getQueriesData<MissingPayload>({ queryKey: ['home', 'missing'] })
+        .at(-1)?.[1];
+      const catalogueLoading = missingEntry === undefined || missingEntry.incomplete === true;
+      const empty = !query.data || query.data.length === 0;
+      if (!catalogueLoading || !empty) {
+        return false;
+      }
+      return query.dataUpdateCount === 1 ? 1_000 : 30_000;
+    },
   });
+
+  const prevMissingIncomplete = useRef(missingIncomplete);
+  useEffect(() => {
+    if (prevMissingIncomplete.current && !missingIncomplete) {
+      void calendarQuery.refetch();
+    }
+    prevMissingIncomplete.current = missingIncomplete;
+  }, [calendarQuery, missingIncomplete]);
 
   const moviesQuery = useQuery<MoviesPayload>({
     queryKey: queryKeys.movies,
@@ -217,7 +233,6 @@ export function HomeScreen() {
     retry: false,
   });
 
-  const missingIncomplete = missingQuery.isPending || missingQuery.data?.incomplete === true;
   const found = missingQuery.data?.items?.length;
   const missingCount = missingIncomplete ? found || '—' : found ?? catalogueMissingCount;
   const upgradesCount = upgradesQuery.data?.items?.length ?? 0;
@@ -240,7 +255,7 @@ export function HomeScreen() {
           continue;
         }
       }
-      const itemDay = localDayKeyFromMs(atMs);
+      const itemDay = localDayKey(atMs);
       const isToday = itemDay === todayKey;
       const timeText = time(atMs);
       const label = isToday
@@ -281,7 +296,7 @@ export function HomeScreen() {
         if (!Number.isFinite(relMs) || relMs < todayStartMs || relMs >= endDateMs) {
           continue;
         }
-        const itemDay = localDayKeyFromMs(relMs);
+        const itemDay = localDayKey(relMs);
         const isToday = itemDay === todayKey;
         out.push({
           key: `movie-${String(movie.tmdbId)}`,
@@ -613,7 +628,7 @@ export function HomeScreen() {
             </div>
           ) : (
             <div className="home-upcoming-empty">
-              {calendarQuery.isLoading
+              {calendarQuery.isPending || missingIncomplete
                 ? 'Checking upcoming releases…'
                 : 'No upcoming releases in the next 3 days.'}
             </div>

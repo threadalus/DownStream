@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,17 +13,17 @@ import { useRouter } from '@tanstack/react-router';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
+  Field,
   Icon,
   attachSheetDrag,
   displayServiceName,
+  omitKey,
   say,
   seat,
   unseatFrom,
-  type FieldProps,
 } from '../../ui/index';
+import { ExplicitEmptyControls } from '../options/ExplicitEmptyControls';
 import {
-  CLEAR_META,
-  eeLabel,
   eeStateFromOptions,
   explicitEmptySpecs,
   fmtOpts,
@@ -56,113 +55,6 @@ const DAY_NAMES = [
   'saturday',
   'sunday',
 ] as const;
-
-// Local Field wrapper matching Field.tsx with role="alert" on validation errors so screen readers and tests announce them.
-function Field({
-  name,
-  label,
-  id,
-  type = 'text',
-  value,
-  defaultValue,
-  onChange,
-  error,
-  note,
-  trail,
-  placeholder,
-  autoComplete,
-  readOnly,
-  disabled,
-  required,
-  rows,
-  min,
-  max,
-  step,
-  inputMode,
-  spellCheck,
-  className,
-  inputRef,
-  textareaRef,
-  inputProps,
-  textareaProps,
-}: FieldProps) {
-  const generatedId = useId();
-  const fieldId = id ?? generatedId;
-  const noteId = `${fieldId}-n`;
-  const hasNote = Boolean(error || note);
-  const inputClass = className ? `field ${className}` : 'field';
-
-  const control =
-    type === 'textarea' ? (
-      <textarea
-        ref={textareaRef}
-        id={fieldId}
-        name={name}
-        className={inputClass}
-        value={value}
-        defaultValue={defaultValue}
-        onChange={onChange}
-        placeholder={placeholder}
-        autoComplete={autoComplete}
-        readOnly={readOnly}
-        disabled={disabled}
-        required={required}
-        rows={rows}
-        spellCheck={spellCheck ?? false}
-        aria-invalid={error ? 'true' : undefined}
-        aria-describedby={hasNote ? noteId : undefined}
-        {...textareaProps}
-      />
-    ) : (
-      <input
-        ref={inputRef}
-        id={fieldId}
-        name={name}
-        type={type}
-        className={inputClass}
-        value={value}
-        defaultValue={defaultValue}
-        onChange={onChange}
-        placeholder={placeholder}
-        autoComplete={autoComplete}
-        readOnly={readOnly}
-        disabled={disabled}
-        required={required}
-        min={min}
-        max={max}
-        step={step}
-        inputMode={inputMode}
-        spellCheck={spellCheck}
-        aria-invalid={error ? 'true' : undefined}
-        aria-describedby={hasNote ? noteId : undefined}
-        {...inputProps}
-      />
-    );
-
-  return (
-    <div className="fcell">
-      <label htmlFor={fieldId}>{label}</label>
-      {trail ? (
-        <div className="frow">
-          {control}
-          {trail}
-        </div>
-      ) : (
-        control
-      )}
-      {error ? (
-        <p className="fnote bad" id={noteId} role="alert">
-          <Icon name="alert" />
-          {error}
-        </p>
-      ) : note ? (
-        <p className="fnote" id={noteId}>
-          {note}
-        </p>
-      ) : null}
-    </div>
-  );
-}
 
 interface SettingsFormState {
   hide_schedule: boolean;
@@ -1532,104 +1424,30 @@ function SeriesSettingsSheetContent({
                 setField('options', event.target.value);
               }}
             />
-            {eeSpecs.map((spec) => {
-              const key = spec.flag.slice(2);
-              const id = `ee-ser-${key}`;
-              const label = eeLabel(spec.flag);
-              const ph = CLEAR_META[spec.flag]?.[1] ?? '';
-              const cur = formState.ee[spec.flag] ?? { mode: 'inherit', val: '' };
-              const custom = cur.mode === 'custom';
-              const valName = `ser_v_${key}`;
-              const err = fieldErrors[valName];
-              return (
-                <div className="fcell" data-ee={spec.flag} key={spec.flag}>
-                  <label htmlFor={`${id}-m`}>{label}</label>
-                  <select
-                    className="field"
-                    id={`${id}-m`}
-                    name={`ser_m_${key}`}
-                    data-ee-mode={spec.flag}
-                    value={cur.mode}
-                    onChange={(event) => {
-                      const nextMode = event.target.value as ExplicitEmptyEntry['mode'];
-                      setFormState((prev) => ({
-                        ...prev,
-                        ee: {
-                          ...prev.ee,
-                          [spec.flag]: { mode: nextMode, val: prev.ee[spec.flag]?.val ?? '' },
-                        },
-                      }));
-                      if (nextMode !== 'custom') {
-                        setFieldErrors((prev) => {
-                          if (!(valName in prev)) {
-                            return prev;
-                          }
-                          const next: Record<string, string> = {};
-                          for (const [k, v] of Object.entries(prev)) {
-                            if (k !== valName) {
-                              next[k] = v;
-                            }
-                          }
-                          return next;
-                        });
-                      } else {
-                        window.setTimeout(() => {
-                          document.getElementById(`${id}-v`)?.focus();
-                        }, 0);
-                      }
-                    }}
-                  >
-                    <option value="inherit">Inherit default</option>
-                    <option value="clear">Clear (empty)</option>
-                    <option value="custom">Custom</option>
-                  </select>
-                  <input
-                    className="field"
-                    id={`${id}-v`}
-                    name={valName}
-                    data-ee-val={spec.flag}
-                    aria-label={`${label} value`}
-                    value={cur.val}
-                    placeholder={ph}
-                    hidden={!custom}
-                    disabled={!custom}
-                    aria-invalid={err ? 'true' : undefined}
-                    aria-describedby={err ? `${id}-v-error` : undefined}
-                    onChange={(event) => {
-                      const nextVal = event.target.value;
-                      setFormState((prev) => ({
-                        ...prev,
-                        ee: {
-                          ...prev.ee,
-                          [spec.flag]: {
-                            mode: prev.ee[spec.flag]?.mode ?? 'custom',
-                            val: nextVal,
-                          },
-                        },
-                      }));
-                      setFieldErrors((prev) => {
-                        if (!(valName in prev)) {
-                          return prev;
-                        }
-                        const next: Record<string, string> = {};
-                        for (const [k, v] of Object.entries(prev)) {
-                          if (k !== valName) {
-                            next[k] = v;
-                          }
-                        }
-                        return next;
-                      });
-                    }}
-                  />
-                  {err ? (
-                    <p className="fnote bad" role="alert" id={`${id}-v-error`}>
-                      <Icon name="alert" />
-                      {err}
-                    </p>
-                  ) : null}
-                </div>
-              );
-            })}
+            <ExplicitEmptyControls
+              prefix="ser"
+              values={formState.ee}
+              specs={eeSpecs}
+              errors={fieldErrors}
+              onClearError={(name) => {
+                setFieldErrors((prev) => {
+                  if (!(name in prev)) return prev;
+                  return omitKey(prev, name);
+                });
+              }}
+              onChangeMode={(flag, mode) => {
+                setFormState((prev) => ({
+                  ...prev,
+                  ee: { ...prev.ee, [flag]: { mode, val: prev.ee[flag]?.val ?? '' } },
+                }));
+              }}
+              onChangeValue={(flag, value) => {
+                setFormState((prev) => ({
+                  ...prev,
+                  ee: { ...prev.ee, [flag]: { mode: prev.ee[flag]?.mode ?? 'custom', val: value } },
+                }));
+              }}
+            />
           </details>
 
           {overrideListings(u).map((entry, index) => {

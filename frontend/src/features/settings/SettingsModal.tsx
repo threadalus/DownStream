@@ -125,10 +125,11 @@ export function SettingsModal({ pathname, scrollRef, onClose, children }: Settin
     dialog.showModal();
     seat();
     return () => {
+      store.setReader(null);
       unseatFrom(dialog);
       dialog.close();
     };
-  }, []);
+  }, [store]);
 
   useLayoutEffect(() => {
     const rail = railRef.current;

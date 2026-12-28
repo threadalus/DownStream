@@ -213,10 +213,10 @@ def test_duplicate_sidecars_keep_both_files(tmp_path: Path) -> None:
 
     downloader = dl.__new__(dl)
     downloader.log = logging.getLogger("test")
-    saved = downloader.output_subtitle_sidecars([s1, s2], [(None, str(title), out)], "srt")
+    saved = downloader.output_target_sidecars([s1, s2], str(title), out, "srt")
 
     expected = [out / f"{title}.en.srt", out / f"{title}.en.2.srt"]
-    assert saved == {None: expected}
+    assert saved == expected
     assert [p.read_text() for p in expected] == ["s1", "s2"]
 
 

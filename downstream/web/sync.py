@@ -128,6 +128,7 @@ from downstream.web.config_store import (
     SETTINGS_FROM_ENV as SETTINGS_FROM_ENV,
 )
 from downstream.web.config_store import (
+    ConfigCorruptError,
     ConfigStore,
     SettingsSnapshot,
     series_by_id,
@@ -141,6 +142,7 @@ from downstream.web.files import (
     read_json,
     write_atomic,
 )
+from downstream.web.sign_in import LOGIN
 from downstream.web.sonarr import (
     IDS_PER_REQUEST as SONARR_IDS_PER_REQUEST,
 )
@@ -4586,12 +4588,6 @@ UNREACHABLE = "downloader serve is unreachable"  # Downloader.call's words when 
 SIGN_IN_HINT = 120  # seconds with no track before a download says the service may wait for a sign-in
 POLL_MISSES = 12  # job statuses missed in a row (5 s apart at least) before the job counts as lost
 BUSY_GIVE_UP = 2 * 3600  # seconds of nothing but "busy" (429) from serve before a download is given up
-# The service turned Downloader away: cookies or credentials out of date, most of the time.
-LOGIN = re.compile(
-    r"\b40[13]\b|unauthori[sz]ed|forbidden|not logged|\blog ?in(?![a-z])|\bsign ?in(?![a-z])|cookie|expired|session|"
-    r"invalid token|access token|credential|authenticat",
-    re.IGNORECASE,
-)
 # the files themselves refused (the login went through): the downloads leave from a country the service blocks
 FILES_REFUSED = re.compile(r"download worker failed.*\b40[13]\b", re.IGNORECASE | re.DOTALL)
 
@@ -9124,9 +9120,11 @@ def learn_release(ep: dict, show: dict, settings: dict) -> None:
     )
     if not found or found["episodes"] < LEARN_AFTER:
         return
-    if not on_release_learned(
-        tvdb, found["time"], found["day"], str(show.get("release_zone") or "")
-    ):  # `show` was read when the run started: a time (or another zone) may be stored since
+    try:
+        if not on_release_learned(tvdb, found["time"], found["day"], str(show.get("release_zone") or "")):
+            return
+    except ConfigCorruptError as error:
+        print(f"Could not save the learned release time. {error}", flush=True)
         return
     when = {0: "the day it airs", 1: "the day after"}.get(found["day"], f"{-found['day']} days before")
     notify_series(
@@ -11755,7 +11753,7 @@ def _run_episodes_in_context(
         except Kept as e:
             # Deliberate: the library keeps its better (or equal) file; ours waits in the downloads folder.
             run.say(f"{label}: not imported, the library keeps its file: {e}")
-            changed = isinstance(e, FileChanged)  # each reason a whole text, for tools/i18n/extract.py to find
+            changed = isinstance(e, FileChanged)
             if changed:  # Upgrades would take this download's answer for the file Sonarr imported meanwhile
                 for member in ep.get("_covered") or [ep]:
                     if member.get("id"):

@@ -1002,9 +1002,7 @@ class ServerRuntime:
         self._playready_config: dict[str, Any] = prepared.playready_config
         self._remote_only: bool = prepared.remote_only
         self._startup_refresh_interval: int = prepared.refresh_interval
-        self._startup_max_concurrent_downloads: int = configured_max_concurrent_downloads(
-            self._raw_serve, core_config_module.config
-        )
+        self._startup_max_concurrent_downloads: int = configured_max_concurrent_downloads(self._raw_serve)
         self._widevine_enabled: bool = (
             False
             if self._remote_only
@@ -1241,7 +1239,7 @@ class ServerRuntime:
         if (
             not self._options.cdm_only
             and not self._remote_only
-            and configured_max_concurrent_downloads(fresh_raw, cfg_obj) != self._startup_max_concurrent_downloads
+            and configured_max_concurrent_downloads(fresh_raw) != self._startup_max_concurrent_downloads
         ):
             blocking.append("serve.max_concurrent_downloads")
         if (
@@ -1291,16 +1289,6 @@ class ServerRuntime:
                 elif self._options.restart_on_last_playready_removed and not cand_prds and self._playready_mounted:
                     blocking.append("playready_devices (last PRD device removed)")
         return blocking, deferred
-
-    def check_reload_topology(
-        self,
-        candidate_config: Any | None = None,
-        *,
-        prepared: PreparedServeConfig | None = None,
-    ) -> list[str]:
-        """Return startup-only mount/task changes that require a process restart."""
-        blocking, deferred = self._classify_reload_topology(candidate_config, prepared=prepared)
-        return [*blocking, *deferred]
 
     def _swap_runtime_state(self, prepared: PreparedServeConfig) -> tuple[set[str], set[str], set[str], set[str]]:
         old_users = set(self._serve_config.get("users") or {})
@@ -1468,7 +1456,7 @@ class ServerRuntime:
                 record_cache_move(new_cache_root)
 
             old_runtime_users, new_runtime_users, _raw_old_devices, new_devices = self._swap_runtime_state(prepared)
-            sync_download_manager_retention(prepared.serve, core_config_module.config)
+            sync_download_manager_retention(prepared.serve)
             if self._options.headless:
                 old_users = old_live_users
                 new_users = _configured_user_keys(prepared.serve, no_key=self._options.no_key)

@@ -31,6 +31,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 | `downstream/web/radarr.py` | The one Radarr instance client used by the web app | `downstream/web/radarr.py::RadarrProtocolError` |
 | `downstream/web/recheck.py` | Coordinator-scoped movie and TV availability schedules | `downstream/web/recheck.py::Runner` |
 | `downstream/web/servicecheck.py` | The daily per-service check through the downloader HTTP API | `downstream/web/servicecheck.py::BadReply` |
+| `downstream/web/sign_in.py` | Shared sign-in error matching for the scheduler and adapter tests | `downstream/web/sign_in.py::LOGIN` |
 | `downstream/web/sonarr.py` | The Sonarr v5 client and its unified library cache | `downstream/web/sonarr.py::sonarr_status` |
 | `downstream/web/sonarr_events.py` | Durable Sonarr change signals for the web app | `downstream/web/sonarr_events.py::EventQueue` |
 | `downstream/web/sources.py` | Multi-service sources and service priority ranking | `downstream/web/sources.py::normalize_priority_list` |
@@ -93,7 +94,7 @@ Hold a lock only to read or change the state that lock guards. Do blocking I/O, 
 | --- | --- |
 | `downstream/web/web.py::CONFIG_LOCK` | Config writes through the config store |
 | `downstream/web/web.py::_json_cache_lock` | `downstream/web/web.py::_json_cache` |
-| `downstream/web/web.py::UNIT_SEEN_LOCK` | `downstream/web/web.py::UNIT_SEEN` |
+| `downstream/web/web.py::UNIT_SEEN_LOCK` | `downstream/web/web.py::UNIT_SEEN` and `downstream/web/web.py::SECRET_SEEN` |
 | `downstream/web/web.py::burst_runs_lock` | `downstream/web/web.py::burst_runs` |
 | `downstream/web/web.py::cdm_tests_lock` | CDM test records |
 | `downstream/web/web.py::_quality_stamp_lock` | Quality stamp keys |

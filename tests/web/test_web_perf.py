@@ -1827,7 +1827,7 @@ def test_public_config_cache_is_scoped_masked_and_tracks_environment(tmp_path, m
     monkeypatch.delenv("DOWNSTREAM_DOWNLOADS", raising=False)
     monkeypatch.setenv(legacy_downloads_env, "/first")
     first = web._public_config_cached(coord)
-    assert first == web.public_config(web.read_config(coord))
+    assert first == web.public_config(web.read_config(coord), coord)
     assert "private-" not in json.dumps(first)
     assert first["settings"]["downloader_downloads"] == "/first"
     assert web._public_config_cached(coord) is first

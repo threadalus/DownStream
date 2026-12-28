@@ -33,6 +33,7 @@ import {
   activation,
   attachSheetDrag,
   day,
+  omitKey,
   epLine,
   needing,
   safeExternalUrl,
@@ -107,18 +108,6 @@ function collectLoadedRuns(
   ];
 }
 
-function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
-  if (!(key in record)) {
-    return record;
-  }
-  const next: Record<string, T> = {};
-  for (const [k, v] of Object.entries(record)) {
-    if (k !== key) {
-      next[k] = v;
-    }
-  }
-  return next;
-}
 
 interface BusyButtonProps {
   busyLabel?: string | undefined;
@@ -168,7 +157,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const confirm = useConfirm();
   const { state: appState, svc } = useAppState();
   const { runs: liveCards } = useLiveRuns();
-  const { syncing, error: syncErr, checkSync } = useSync();
+  const { syncing, checkSync } = useSync();
 
   const liveRuns = useMemo<DownloadRun[]>(
     () => (liveCards ? liveCards.map((card) => isDownloadRun(card) ? card : {
@@ -187,7 +176,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const [pausedAll, setPausedAll] = useState(false);
   const [openRun, setOpenRun] = useState<string | null>(run ?? null);
   const [lastRunProp, setLastRunProp] = useState<string | undefined>(run);
-  const [localSyncRequested, setLocalSyncRequested] = useState(false);
   const [offlineBrowser, setOfflineBrowser] = useState(() => !navigator.onLine);
   const [errMap, setErrMap] = useState<Record<string, string>>({});
   const [busyMap, setBusyMap] = useState<Record<string, string>>({});
@@ -257,19 +245,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       link?.focus({ preventScroll: true });
     });
   }, [downloadsStore]);
-
-  useEffect(() => {
-    const onDocClick = (event: Event) => {
-      const target = event.target;
-      if (target instanceof Element && target.closest('[data-sync]')) {
-        setLocalSyncRequested(true);
-      }
-    };
-    document.addEventListener('click', onDocClick, true);
-    return () => {
-      document.removeEventListener('click', onDocClick, true);
-    };
-  }, []);
 
   useEffect(() => {
     const pending = pendingRowFocusRef.current;
@@ -1186,12 +1161,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           Downloads
         </h1>
       </div>
-      {localSyncRequested && syncErr ? (
-        <p className="fnote bad">
-          <Icon name="alert" />
-          {syncErr}
-        </p>
-      ) : null}
       {hasData && (offlineBrowser || loadError) && (
         <div className="board-note" role="alert">
           Offline · Showing the last queue update. {loadError}
@@ -1611,12 +1580,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                         onClick={() => { changeFilter(f.key); }}
                       >
                         {f.label}
-                        {f.key === 'all' ? null : (
-                          <>
-                            {' '}
-                            <span className="num">{count}</span>
-                          </>
-                        )}
+                        {' '}
+                        <span className="num">{count}</span>
                       </button>
                     );
                   })}

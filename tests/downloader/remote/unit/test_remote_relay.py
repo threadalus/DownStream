@@ -79,14 +79,10 @@ async def test_only_options_that_reach_the_remote_split_the_pool(pool):
     assert a.service is c.service
 
 
-def keyed(key):
-    return KeyPolicy.of(key)
-
-
 async def test_each_api_key_gets_its_own_pooled_session(pool):
-    a = await lease(DATA, keyed("a"), proxy="us")
-    again = await lease(DATA, keyed("a"), proxy="us")
-    b = await lease(DATA, keyed("b"), proxy="us")
+    a = await lease(DATA, KeyPolicy.of("a"), proxy="us")
+    again = await lease(DATA, KeyPolicy.of("a"), proxy="us")
+    b = await lease(DATA, KeyPolicy.of("b"), proxy="us")
     assert a.service is again.service
     assert b.service is not a.service
     assert pool == ["show", "show"]

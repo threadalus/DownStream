@@ -9,6 +9,8 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
+from downstream.web import sync
+from downstream.web.sign_in import LOGIN
 from service_helpers import SCHEDULER_SIGN_IN_WORDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +46,14 @@ REPO_DOCS = (
     REPO_ROOT / "docs/reference/stan-androidtv-contract.md",
 )
 RUNTIME_FILENAMES = frozenset({"downstream.yaml"})
+# Living docs must name the current GitHub owner, not the pre-rename account.
+FORBIDDEN_REPO_OWNERS = ("Artic0din/DownStream",)
+AGENTS_DIR = REPO_ROOT / ".agents"
+assert AGENTS_DIR.is_dir(), f"missing agent docs directory: {AGENTS_DIR}"
+OWNER_DOCS = REPO_DOCS + (
+    REPO_ROOT / "eval/inventory.md",
+    *sorted(AGENTS_DIR.rglob("*.md")),
+)
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 # Nested paths under known roots, plus bare root filenames with a repo-file extension.
 BACKTICK_PATH_RE = re.compile(
@@ -53,10 +63,6 @@ BACKTICK_PATH_RE = re.compile(
     r"[A-Za-z0-9_-]+\.(?:md|toml|py|json|txt|lock|yml|yaml|cfg|ini|rst)"
     r")`"
 )
-
-
-def is_runtime_filename(rel: str) -> bool:
-    return rel in RUNTIME_FILENAMES
 
 
 def local_doc_path(target: str) -> str | None:
@@ -231,18 +237,16 @@ def test_readme_auth_and_cdm_table_matches_adapters() -> None:
     assert drift == [], "README Authentication and CDM table drifted from adapter code"
 
 
+def test_scheduler_sign_in_words_is_shared_login_pattern() -> None:
+    assert SCHEDULER_SIGN_IN_WORDS is LOGIN
+    assert sync.LOGIN is LOGIN
+
+
 def test_backtick_path_re_matches_root_filenames() -> None:
     assert BACKTICK_PATH_RE.findall("`AGENTS.md` and `pyproject.toml`") == ["AGENTS.md", "pyproject.toml"]
     assert BACKTICK_PATH_RE.findall("`docs/netflix-4k.md`") == ["docs/netflix-4k.md"]
     assert BACKTICK_PATH_RE.findall("`idp.hayu.com` `disneyplus.com` `glt_...`") == []
     assert BACKTICK_PATH_RE.findall("`downstream/web/web.py::build_app`") == []
-
-
-def test_runtime_filenames_are_not_repo_paths() -> None:
-    assert is_runtime_filename("downstream.yaml")
-    assert not is_runtime_filename("docs/downstream.yaml")
-    assert not is_runtime_filename("README.md")
-    assert not is_runtime_filename("docs/web/module-map.md")
 
 
 def test_local_doc_path_strips_query_and_fragment() -> None:
@@ -262,11 +266,20 @@ def test_repo_docs_reference_existing_paths(doc: Path) -> None:
         if rel and not (doc.parent / rel).exists():
             missing.append(rel)
     for rel in BACKTICK_PATH_RE.findall(text):
-        if is_runtime_filename(rel):
+        if rel in RUNTIME_FILENAMES:
             continue
         if not (REPO_ROOT / rel.rstrip("/")).exists():
             missing.append(rel)
     assert missing == [], f"{doc.relative_to(REPO_ROOT)} references missing repository paths: {missing}"
+
+
+@pytest.mark.parametrize("doc", OWNER_DOCS, ids=lambda path: str(path.relative_to(REPO_ROOT)))
+def test_living_docs_use_current_github_owner(doc: Path) -> None:
+    text = doc.read_text(encoding="utf-8")
+    hits = [owner for owner in FORBIDDEN_REPO_OWNERS if owner in text]
+    assert hits == [], (
+        f"{doc.relative_to(REPO_ROOT)} still names the pre-rename owner {hits}; use threadalus/DownStream"
+    )
 
 
 @pytest.mark.parametrize("tag", TAGS)

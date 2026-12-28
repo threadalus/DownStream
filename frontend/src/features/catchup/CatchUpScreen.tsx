@@ -1,7 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { isSeriesSummary, parseRunsListPayload, type SeriesSummary } from '../../api/index';
 import { queryKeys } from '../../query/index';
-import { invalidateMissing, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
+import { invalidateMissing, useDownloadMutation } from '../downloads/downloadMutations';
+import { useProfileReview } from '../downloads/useProfileReview';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,7 +19,6 @@ import {
   plural,
   say,
   type DownloadPreviewBody,
-  type ProfileReport,
 } from '../../ui/index';
 import type { MergedRunCard } from '../series/types';
 import { useLiveRunCards } from '../series/useLiveMergedRuns';
@@ -47,11 +47,6 @@ interface RunCardLike {
   outcome?: string | null;
 }
 
-interface ProfileReviewPending {
-  body: DownloadPreviewBody;
-  reports: ProfileReport[];
-  resolve: (groups: DownloadPreviewBody[]) => void;
-}
 
 const DAYS: readonly (readonly [string, string])[] = [
   ['', 'All Time'],
@@ -62,6 +57,7 @@ const DAYS: readonly (readonly [string, string])[] = [
 
 export function CatchUpScreen() {
   const runtime = useAppRuntime();
+  const { reviewDownload, reviewPending, confirmReview, cancelReview } = useProfileReview(runtime);
   const { state: appState, svc } = useAppState();
 
   const [days, setDays] = useState('');
@@ -73,7 +69,6 @@ export function CatchUpScreen() {
   const [downloading, setDownloading] = useState(false);
   const [review, setReview] = useState<MissingEpisode[] | null>(null);
   const [result, setResult] = useState('');
-  const [reviewPending, setReviewPending] = useState<ProfileReviewPending | null>(null);
 
   const mountedRef = useRef(true);
   const isMounted = () => mountedRef.current;
@@ -124,7 +119,6 @@ export function CatchUpScreen() {
     }),
     onSuccess: () => { invalidateMissing(runtime); },
   });
-  const { mutateAsync: preview } = useProfilePreviewMutation(runtime);
   const { mutateAsync: download } = useDownloadMutation(runtime);
   const loadError = !isFetching && error?.message;
   const incomplete = data?.incomplete === true;
@@ -267,19 +261,6 @@ export function CatchUpScreen() {
   const hasProfileLadder = useMemo(() => {
     return appState?.config?.quality_ladders?.some((ladder) => Boolean(ladder.profile)) ?? false;
   }, [appState?.config?.quality_ladders]);
-
-  const reviewDownload = useCallback(
-    async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await preview(body);
-      if (!Array.isArray(reports) || reports.length === 0) {
-        return [body];
-      }
-      return new Promise<DownloadPreviewBody[]>((resolve) => {
-        setReviewPending({ body, reports, resolve });
-      });
-    },
-    [preview],
-  );
 
   const handleDownload = async (approved: MissingEpisode[]) => {
     if (downloading || !approved.length) {
@@ -682,16 +663,8 @@ export function CatchUpScreen() {
         body={reviewPending?.body ?? null}
         reports={reviewPending?.reports ?? []}
         resolveServiceName={svc}
-        onConfirm={(groups) => {
-          const pending = reviewPending;
-          setReviewPending(null);
-          pending?.resolve(groups);
-        }}
-        onClose={() => {
-          const pending = reviewPending;
-          setReviewPending(null);
-          pending?.resolve([]);
-        }}
+        onConfirm={confirmReview}
+        onClose={cancelReview}
       />
     </div>
   );
