@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { ExplicitEmptyControls } from './ExplicitEmptyControls';
 import {
   useCallback,
   useEffect,
@@ -20,16 +21,12 @@ import {
   say,
 } from '../../ui/index';
 import {
-  CLEAR_META,
-  eeLabel,
   eeStateFromOptions,
   explicitEmptySpecs,
   fmtOpts,
   mergeOpts,
   parseOpts,
   type ExplicitEmptyMap,
-  type ExplicitEmptyMode,
-  type OptionSpec,
 } from './explicitEmpty';
 
 interface GlobalDraft {
@@ -50,84 +47,6 @@ const fetchServiceOptions = (http: HttpClient, tag: string, signal?: AbortSignal
   http.request<Array<{ flag: string; [key: string]: unknown }>>(`/api/services/${encodeURIComponent(tag)}`, signal ? { signal } : undefined);
 const fetchServiceProfiles = (http: HttpClient, tag: string, signal?: AbortSignal) =>
   http.request<{ profiles?: string[] }>(`/api/profiles/${encodeURIComponent(tag)}`, signal ? { signal } : undefined);
-
-interface ExplicitEmptyFieldsProps {
-  prefix: 'def' | 'svc';
-  values: ExplicitEmptyMap;
-  specs: readonly OptionSpec[];
-  onChangeMode: (flag: string, mode: ExplicitEmptyMode) => void;
-  onChangeValue: (flag: string, val: string) => void;
-}
-
-function ExplicitEmptyControls({
-  prefix,
-  values,
-  specs,
-  onChangeMode,
-  onChangeValue,
-}: ExplicitEmptyFieldsProps) {
-  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-
-  if (specs.length === 0) {
-    return null;
-  }
-
-  return (
-    <>
-      {specs.map((spec) => {
-        const key = spec.flag.slice(2);
-        const id = `ee-${prefix}-${key}`;
-        const label = eeLabel(spec.flag);
-        const placeholder = CLEAR_META[spec.flag]?.[1] ?? '';
-        const cur = values[spec.flag] ?? { mode: 'inherit', val: '' };
-        const isCustom = cur.mode === 'custom';
-
-        return (
-          <div className="fcell" data-ee={spec.flag} key={spec.flag}>
-            <label htmlFor={`${id}-m`}>{label}</label>
-            <select
-              className="field"
-              id={`${id}-m`}
-              name={`${prefix}_m_${key}`}
-              data-ee-mode={spec.flag}
-              value={cur.mode}
-              onChange={(e) => {
-                const nextMode = e.target.value as ExplicitEmptyMode;
-                onChangeMode(spec.flag, nextMode);
-                if (nextMode === 'custom') {
-                  queueMicrotask(() => {
-                    inputRefs.current[spec.flag]?.focus();
-                  });
-                }
-              }}
-            >
-              <option value="inherit">Inherit default</option>
-              <option value="clear">Clear (empty)</option>
-              <option value="custom">Custom</option>
-            </select>
-            <input
-              ref={(el) => {
-                inputRefs.current[spec.flag] = el;
-              }}
-              className="field"
-              id={`${id}-v`}
-              name={`${prefix}_v_${key}`}
-              data-ee-val={spec.flag}
-              aria-label={`${label} value`}
-              value={cur.val}
-              placeholder={placeholder}
-              hidden={!isCustom}
-              disabled={!isCustom}
-              onChange={(e) => {
-                onChangeValue(spec.flag, e.target.value);
-              }}
-            />
-          </div>
-        );
-      })}
-    </>
-  );
-}
 
 export function OptionsScreen() {
   const runtime = useAppRuntime();

@@ -33,6 +33,7 @@ import {
   activation,
   attachSheetDrag,
   day,
+  omitKey,
   epLine,
   needing,
   safeExternalUrl,
@@ -107,18 +108,6 @@ function collectLoadedRuns(
   ];
 }
 
-function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
-  if (!(key in record)) {
-    return record;
-  }
-  const next: Record<string, T> = {};
-  for (const [k, v] of Object.entries(record)) {
-    if (k !== key) {
-      next[k] = v;
-    }
-  }
-  return next;
-}
 
 interface BusyButtonProps {
   busyLabel?: string | undefined;
@@ -1591,12 +1580,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                         onClick={() => { changeFilter(f.key); }}
                       >
                         {f.label}
-                        {f.key === 'all' ? null : (
-                          <>
-                            {' '}
-                            <span className="num">{count}</span>
-                          </>
-                        )}
+                        {' '}
+                        <span className="num">{count}</span>
                       </button>
                     );
                   })}

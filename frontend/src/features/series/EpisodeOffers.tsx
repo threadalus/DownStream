@@ -5,7 +5,6 @@ import { useAppRuntime, useAppState } from '../../app/index';
 import {
   ServiceOfferList,
   buildServiceOfferItems,
-  offerDisplayService,
   qualityName,
   upgradeOffer,
   type ServiceOfferActionKind,
@@ -111,7 +110,7 @@ export function EpisodeOffers({
   const target = episode.hasFile && upgradeOffer(upgrade, offers);
   const episodeOffers: ServiceOfferInput[] = offers.map((offer) => {
     const tag = offer.service;
-    const displayTag = offerDisplayService(offer);
+    const displayTag = displayServiceTag(offer);
     const listingId = offer.listing_id;
     const isUpgrade = target === offer;
     const actionBusy = Boolean(

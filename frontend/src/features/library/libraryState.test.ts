@@ -233,7 +233,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
     ]);
   });
 
-  it('round-trips persisted library state and migrates legacy filter field safely', () => {
+  it('round-trips persisted library state and ignores the retired filter field', () => {
     const key = 'ds:test:state';
     const validStatuses = SERIES_STATUS_OPTIONS.map((o) => o.value);
     writeLibraryState(key, {
@@ -273,7 +273,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
     expect(readLibraryState(key, validStatuses)).toEqual({
       q: 'bear',
       service: '',
-      status: 'on',
+      status: '',
       dateBucket: '',
       sort: DEFAULT_LIBRARY_SORT,
       view: 'grid',

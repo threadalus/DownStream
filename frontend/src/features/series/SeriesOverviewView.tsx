@@ -68,6 +68,7 @@ import { useReleaseClock } from './useReleaseClock';
 import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
+import { runDownloadBatches } from './downloadBatches';
 
 export interface SeriesOverviewViewProps {
   state: AppStateData;
@@ -688,19 +689,7 @@ export function SeriesOverviewView({
   ) => {
     setBusyAction(busyKey);
     setInlineError('');
-    const queued: number[] = [];
-    let refusal = '';
-    for (const [ids, opts] of asks) {
-      if (!ids.length) {
-        continue;
-      }
-      const res = await ask(ids, opts);
-      queued.push(...res.queued);
-      refusal = res.refusal;
-      if (refusal) {
-        break;
-      }
-    }
+    const { queued, refusal } = await runDownloadBatches(asks, ask);
     if (!mountedRef.current) {
       return;
     }

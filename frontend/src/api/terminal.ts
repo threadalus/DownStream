@@ -1,4 +1,4 @@
-import type { DocumentVisibilityLike } from './live';
+import { defaultGetDocument, type DocumentVisibilityLike } from './live';
 import type { SessionController } from './session';
 
 export interface TerminalCloseInfo {
@@ -49,9 +49,6 @@ function defaultCreateWebSocket(url: string): TerminalSocketLike {
   return new WebSocket(url);
 }
 
-function defaultGetDocument(): DocumentVisibilityLike | null {
-  return typeof document === 'undefined' ? null : document;
-}
 
 export function createTerminalController(
   options: TerminalControllerOptions = {},

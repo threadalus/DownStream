@@ -1,7 +1,6 @@
 export interface RouteMeta {
   readonly label: string;
   readonly screen: string;
-  readonly skipCheckSync?: boolean;
 }
 
 const ROUTE_RULES: ReadonlyArray<readonly [RegExp, RouteMeta]> = [

@@ -37,16 +37,7 @@ export interface CdmDeviceLike {
   } | null;
 }
 
-export function localTodayIso(now: Date = new Date()): string {
-  const year = String(now.getFullYear());
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const dayNum = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${dayNum}`;
-}
 
-export function localDayKeyFromMs(ms: number): string {
-  return localTodayIso(new Date(ms));
-}
 
 export function signInKeyForSeries(state: AppStateData, series: SeriesItem): string {
   const config = state.config.series?.[String(series.tvdbId)];

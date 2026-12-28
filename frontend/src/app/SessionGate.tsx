@@ -33,13 +33,6 @@ export function SessionGate({ createRouter }: SessionGateProps) {
     const onPointerDown = () => {
       appEl.classList.remove('kbd');
     };
-    const onTouchTile = (event: PointerEvent) => {
-      if (event.pointerType !== 'touch' || !event.isPrimary) {
-        return;
-      }
-      const target = event.target instanceof Element ? event.target : null;
-      target?.closest('.tile')?.classList.toggle('pressed', event.type === 'pointerdown');
-    };
     const onDisabledClick = (event: MouseEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       const control = target?.closest('button, a');
@@ -55,17 +48,11 @@ export function SessionGate({ createRouter }: SessionGateProps) {
 
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('pointerdown', onPointerDown, true);
-    appEl.addEventListener('pointerdown', onTouchTile);
-    appEl.addEventListener('pointerup', onTouchTile);
-    appEl.addEventListener('pointercancel', onTouchTile);
     appEl.addEventListener('click', onDisabledClick, true);
 
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
-      appEl.removeEventListener('pointerdown', onTouchTile);
-      appEl.removeEventListener('pointerup', onTouchTile);
-      appEl.removeEventListener('pointercancel', onTouchTile);
       appEl.removeEventListener('click', onDisabledClick, true);
     };
   }, []);
