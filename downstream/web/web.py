@@ -14831,7 +14831,7 @@ def missing_of_managed(snapshot, cache, target, days: int | None, now: datetime 
                 or sonarr_sync.episode_folder({**ep, "series": series}).exists()
             ):
                 continue
-            service = sonarr_sync.season_page(primary, ep["seasonNumber"]).get("service")
+            service = display_services.display_tag(sonarr_sync.season_page(primary, ep["seasonNumber"]))
             out.append(
                 {
                     "episodeId": ep["id"],
