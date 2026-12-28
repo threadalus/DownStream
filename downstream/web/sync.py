@@ -3138,11 +3138,17 @@ def prune_runs(coordinator: JobCoordinator | None = None) -> None:
         if (index < keep and stem[:8] >= too_old) or stem in active_runs:
             continue
         pruned_ids.append(stem)
-    if pruned_ids:
-        delete_run_cards(pruned_ids, coordinator=active, remove_sidecars=False)
-        for stem in pruned_ids:
-            for name in files.get(stem, ()):
-                (runs_dir / name).unlink(missing_ok=True)
+    if not pruned_ids:
+        return
+    try:
+        pending = _pending_publish_runs(runs_dir)
+    except OSError:
+        return  # Retry retention when the runs folder can identify every publish owner.
+    pruned_ids = [stem for stem in pruned_ids if stem not in pending and stem not in active.active_runs]
+    delete_run_cards(pruned_ids, coordinator=active, remove_sidecars=False)
+    for stem in pruned_ids:
+        for name in files.get(stem, ()):
+            (runs_dir / name).unlink(missing_ok=True)
 
 
 class JobFailed(Exception):
@@ -4292,7 +4298,9 @@ def follow_job(
                 time.sleep(min(e.retry_after, 120))
                 continue
             misses += 1
-            if misses >= POLL_MISSES or not (e.retryable or TRANSIENT.search(str(e)) or e.status == 500):
+            if misses >= POLL_MISSES or not (
+                e.retryable or server_draining(str(e), e.error_code) or TRANSIENT.search(str(e)) or e.status == 500
+            ):
                 give_up()
                 raise
             time.sleep(max(poll, 5))
@@ -4562,7 +4570,7 @@ def follow_job(
 # Worth another try in a moment: the network or the service stumbled, nothing is wrong with the request.
 TRANSIENT = re.compile(
     r"timed? ?out|timeout|connection (reset|refused|aborted|error)|remote end closed|temporarily|"
-    r"NETWORK_ERROR|SERVICE_UNAVAILABLE|SERVER_DRAINING|\b424\b|"
+    r"NETWORK_ERROR|SERVICE_UNAVAILABLE|\b424\b|"
     r"max retries|\b50[234]\b|service unavailable|bad gateway|name resolution|network is unreachable",
     re.IGNORECASE,
 )
@@ -4599,11 +4607,13 @@ REMOTE_SESSION = re.compile(
 )
 
 
-SERVER_DRAINING = re.compile(r"\bSERVER_DRAINING\b", re.IGNORECASE)
+SERVER_DRAINING = re.compile(r"\[SERVER_DRAINING\]", re.IGNORECASE)
 
 
 def server_draining(cause: str, error_code: str = "") -> bool:
-    return error_code.upper() == APIErrorCode.SERVER_DRAINING.value or bool(SERVER_DRAINING.search(cause))
+    if code := error_code.strip():
+        return code.upper() == APIErrorCode.SERVER_DRAINING.value
+    return bool(SERVER_DRAINING.search(cause))
 
 
 def login_failure(cause: str, error_code: str = "") -> bool:
@@ -4882,18 +4892,18 @@ def retrying(
                 continue
             transient_engine_error = isinstance(e, EngineError) and (
                 e.retryable
-                or e.code
-                in (
-                    APIErrorCode.NETWORK_ERROR,
-                    APIErrorCode.SERVICE_UNAVAILABLE,
-                    APIErrorCode.SERVER_DRAINING,
-                )
+                or e.code in (APIErrorCode.NETWORK_ERROR, APIErrorCode.SERVICE_UNAVAILABLE)
                 or e.http_status in (424, 502, 503, 504)
             )
             if (
                 wait is None
                 or getattr(e, "status", "failed") == "cancelled"
-                or not (transient_engine_error or getattr(e, "status", "") == "stalled" or TRANSIENT.search(cause))
+                or not (
+                    transient_engine_error
+                    or server_draining(cause, e.error_code)
+                    or getattr(e, "status", "") == "stalled"
+                    or TRANSIENT.search(cause)
+                )
             ):
                 raise
             if run:
@@ -10218,7 +10228,7 @@ def _delivered(coord: JobCoordinator, child: jobs.JobChild) -> None:
         _unpublished_marker(coord, child).unlink(missing_ok=True)
 
 
-def _keep_both_stem(dst: Path, tails: list[str], claimed: Container[Path]) -> str:
+def _keep_both_stem(dst: Path, tails: list[str], claimed: Container[Path], candidates: set[Path]) -> str:
     """First ``<stem> (n)`` free for ``dst`` and for each companion ``<stem> (n)<tail>``, cut to fit the longest name."""
     ends = [dst.suffix, *tails]
     longest = max(ends, key=lambda end: len(end.encode()))
@@ -10226,7 +10236,9 @@ def _keep_both_stem(dst: Path, tails: list[str], claimed: Container[Path]) -> st
     while len((tail := f" ({n}){longest}").encode()) < 255:
         fitted = fit_utf8_name(dst.stem, tail)
         stem = fitted[: len(fitted) - len(longest)]
-        if not any((p := dst.with_name(stem + end)).exists() or p.is_symlink() or p in claimed for end in ends):
+        group = [dst.with_name(stem + end) for end in ends]
+        candidates.update(group)
+        if not any(p.exists() or p.is_symlink() or p in claimed for p in group):
             return stem
         n += 1
     raise JobFailed(f"Destination file already exists: {dst.name}")
@@ -10592,6 +10604,7 @@ def _settle_publish_journal(
             if action == "discard":
                 if not done:
                     _flush_publish(_journal_paths(raw))
+                _reconcile_published_activity(journal, raw, coord)
                 _drop_journal(journal, raw)
                 for *_, backups in entries:
                     for backup in backups:
@@ -10666,18 +10679,77 @@ def _discard_staging(staging: Path, coord: JobCoordinator) -> bool:
     return True
 
 
-def _publish_owner(journal: Path, coord: JobCoordinator, entries: list[dict]) -> dict | None:
+def _recorded_publish_owner(journal: Path, entries: list[dict]) -> dict | None:
     owner = entries[0].get("owner") if entries and isinstance(entries[0], dict) else None
     if not owner:
-        return read_run_card(journal.stem, coordinator=coord, strict=True)
+        return None
     if not isinstance(owner, dict) or not isinstance(owner.get("id"), str) or Path(owner["id"]).name != owner["id"]:
         raise _InvalidPublishJournal(f"Invalid publish owner in {journal.name}")
     return owner
 
 
+def _pending_publish_runs(runs_dir: Path) -> set[str]:
+    """The staging run identifies older journals. A later run can publish from the same folder."""
+    pending: set[str] = set()
+    try:
+        journals = list((runs_dir / "publish-journals").iterdir())
+    except FileNotFoundError:
+        return pending
+    for journal in journals:
+        if journal.suffix != ".json":
+            continue
+        pending.add(journal.stem)
+        try:
+            entries = read_json(journal, [], strict=True, invalid_raises=True)
+            if owner := _recorded_publish_owner(journal, entries):
+                pending.add(owner["id"])
+        except (FileNotFoundError, IsADirectoryError, _InvalidPublishJournal, ValueError, RecursionError):
+            continue
+        except OSError as exc:
+            # read_json reports malformed JSON and wrong top-level types without an errno.
+            if exc.errno is not None:
+                raise
+    return pending
+
+
+def _publish_owner(journal: Path, coord: JobCoordinator, entries: list[dict]) -> dict | None:
+    return _recorded_publish_owner(journal, entries) or read_run_card(journal.stem, coordinator=coord, strict=True)
+
+
 def _publish_card(owner: dict, coord: JobCoordinator) -> dict:
     card = read_run_card(owner["id"], coordinator=coord, strict=True)
     return {**(card or {}), **owner}
+
+
+def _reconcile_published_activity(journal: Path, entries: list[dict], coord: JobCoordinator) -> None:
+    """Retire interrupted cards only once this attempt's downloaded card is on disk."""
+    owner = _publish_owner(journal, coord, entries)
+    if not owner or not owner.get("job_id") or not owner.get("childId") or not owner.get("batch"):
+        return
+    cards = [
+        card
+        for card in runs_for_batches([owner["batch"]], coordinator=coord)
+        if card.get("childId") == owner["childId"]
+    ]
+    attempt = owner["job_id"]
+    if not any(card.get("job_id") == attempt and card.get("outcome") == "downloaded" for card in cards):
+        return
+
+    def interrupted(card: dict) -> bool:
+        # A kill between starting the worker and saving its ID leaves only the staging folder as evidence.
+        return (
+            card.get("outcome") in (None, "interrupted")
+            and card["id"] not in coord.active_runs
+            and (card.get("job_id") == attempt or (not card.get("job_id") and card["id"] == journal.stem))
+        )
+
+    candidates = {card["id"] for card in cards if interrupted(card)}
+    interrupted_ids = [
+        card["id"]
+        for card in runs_for_batches([owner["batch"]], coordinator=coord)
+        if card.get("childId") == owner["childId"] and card["id"] in candidates and interrupted(card)
+    ]
+    delete_run_cards(interrupted_ids, coordinator=coord)
 
 
 def completed_publish(
@@ -10811,10 +10883,11 @@ def settle_publish_journals(records: Iterable[jobs.DownstreamJob], coordinator: 
 
 def _publish_claims(
     coord: JobCoordinator, destinations: set[Path]
-) -> tuple[set[Path], list[_InactivePublish], set[Path]]:
+) -> tuple[set[Path], list[_InactivePublish], set[Path], set[Path]]:
     reserved: set[Path] = set()
     pending: list[_InactivePublish] = []
     required: set[Path] = set()
+    deferred: set[Path] = set()
     folders = {dst.parent for dst in destinations}
     root = coord.downloads_dir().resolve()
     staging_root = _staging_root(coord)
@@ -10849,11 +10922,15 @@ def _publish_claims(
         elif any(dst in destinations or dst.with_name(src.name) in destinations for dst, src in claimed.items()):
             pending.append(inactive)
             required.update(dst.parent for dst in claimed)
-    return reserved, pending, required
+        else:
+            deferred.update(claimed)
+    return reserved, pending, required, deferred
 
 
 @contextlib.contextmanager
-def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: set[Path]) -> Iterator[set[Path]]:
+def _reserved_publish_destinations(
+    run: EpisodeRun, target: Path, destinations: set[Path], *, unsettled: set[Path] | None = None
+) -> Iterator[set[Path]]:
     coord = run.coordinator
     folders = {target, *(dst.parent for dst in destinations)}
     while True:
@@ -10862,7 +10939,7 @@ def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: 
                 stack.enter_context(_publish_lock(folder))
             run.verify_ownership()
             try:
-                reserved, pending, required = _publish_claims(coord, destinations)
+                reserved, pending, required, deferred = _publish_claims(coord, destinations)
             except (OSError, ValueError) as exc:
                 raise JobFailed(
                     "DownStream could not read the earlier download. Check the runs folder and try again."
@@ -10884,6 +10961,8 @@ def _reserved_publish_destinations(run: EpisodeRun, target: Path, destinations: 
                             f"DownStream could not recover {no_credentials(blocked)} from an earlier download. "
                             "Check the download folder and free space, then try again."
                         ) from exc
+            if unsettled is not None:
+                unsettled.update(deferred)
             yield reserved
             return
 
@@ -10975,12 +11054,12 @@ def _publish_staged_direct_outputs(
     target_dir.mkdir(parents=True, exist_ok=True)
     target_resolved = target_dir.resolve()
     destinations = {target_resolved / rel for rel in seen_rel}
-    with _reserved_publish_destinations(run, target_resolved, destinations) as reserved:
+
+    def plan(reserved: set[Path], candidates: set[Path]) -> list[tuple[Path, Path, Path]]:
         target_dir = jobs.direct_output_path(str(out), downloads_root)
         planned: list[tuple[Path, Path, Path]] = []
         # Destination -> the staged file that will be written there.
         claimed_dsts: dict[Path, Path | None] = dict.fromkeys(reserved)
-        skipped_count = 0
         # A sidecar or standalone track named after a video (movie.en.srt) goes with the number keep_both gives it.
         videos = [rel for rel, _, is_video in staged_entries if is_video]
         owner_of: dict[Path, Path] = {}
@@ -11016,7 +11095,6 @@ def _publish_staged_direct_outputs(
                 )
             if any(p.exists() or p.is_symlink() or claimed_dsts.get(p, rel_path) != rel_path for p in group):
                 if effective_policy == "skip":
-                    skipped_count += 1
                     skipped_list = run.card.get("skipped_files")
                     if not isinstance(skipped_list, list):
                         skipped_list = []
@@ -11025,7 +11103,7 @@ def _publish_staged_direct_outputs(
                         skipped_list.append(str(dst))
                     continue
                 if effective_policy == "keep_both":
-                    numbered_stems[rel_path] = _keep_both_stem(dst, tails, claimed_dsts)
+                    numbered_stems[rel_path] = _keep_both_stem(dst, tails, claimed_dsts, candidates)
                     dst = dst.with_name(numbered_stems[rel_path] + dst.suffix)
                 elif effective_policy != "replace":
                     raise JobFailed(f"Destination file already exists: {dst.name}")
@@ -11036,8 +11114,22 @@ def _publish_staged_direct_outputs(
                     if video == rel_path:
                         claimed_dsts[dst.with_name(dst.stem + rel.name[len(rel_path.stem) :])] = rel
             planned.append((rel_path, src, dst))
+        return planned
 
-        if not planned and skipped_count:
+    with contextlib.ExitStack() as locks:
+        while True:
+            unsettled: set[Path] = set()
+            reserved = locks.enter_context(
+                _reserved_publish_destinations(run, target_resolved, destinations, unsettled=unsettled)
+            )
+            candidates: set[Path] = set()
+            planned = plan(reserved, candidates)
+            if not (conflicts := candidates & unsettled):
+                break
+            # Recovery may need other folders. Reacquire all locks in order and plan with the originals restored.
+            locks.close()
+            destinations.update(conflicts)
+        if not planned:
             return "kept", []
 
         moved: list[tuple[Path, Path]] = []

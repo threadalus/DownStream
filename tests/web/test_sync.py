@@ -1318,6 +1318,21 @@ def test_a_draining_remote_server_is_not_a_login_failure(cause):
     assert not login_failure(cause)
 
 
+@pytest.mark.parametrize("marker", ["SERVER_DRAINING", "[SERVER_DRAINING]"])
+def test_drain_text_cannot_override_an_authentication_failure(tmp_path, monkeypatch, marker):
+    sync = load(tmp_path, monkeypatch)
+    cause = f"Authentication failed during {marker}"
+    assert sync.login_failure(cause, "AUTH_FAILED")
+    assert not sync.server_draining("SERVER_DRAINING")
+
+    def refused(*args):
+        raise sync.JobFailed(cause, error_code="AUTH_FAILED")
+
+    monkeypatch.setattr(sync, "run_job", refused)
+    with pytest.raises(sync.JobFailed):
+        sync.retrying({}, None, lambda _: pytest.fail("Authentication should go straight to the fallback profile"))
+
+
 def test_a_run_keeps_every_track_it_saw_and_its_parts(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     ep, show = episode(111, 2, 5), {"service": "RTLP"}
@@ -2142,6 +2157,10 @@ def test_a_login_failure_points_to_the_cookies(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("make_error", "expected_cause"),
     [
+        (
+            lambda sync: sync.JobFailed("Restarting the server", error_code="SERVER_DRAINING"),
+            "Restarting the server",
+        ),
         (
             lambda sync: sync.JobFailed(
                 "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
@@ -5250,7 +5269,9 @@ def test_a_fallback_profile_with_missing_language_clears_the_authentication_fail
         return {"audio": {"en"}, "subtitles": set()} if request.get("profile") == "alt" else None
 
     def download(payload, run=None):
-        raise sync.JobFailed("authentication failed", cause="401 Unauthorized", error_code="AUTH_FAILED")
+        raise sync.JobFailed(
+            "authentication failed", cause="401 Unauthorized [SERVER_DRAINING]", error_code="AUTH_FAILED"
+        )
 
     monkeypatch.setattr(sync, "tracks_on_service", tracks)
     monkeypatch.setattr(sync, "run_job_retrying", download)
@@ -10993,6 +11014,32 @@ def test_download_wire_response_controls_attempt_persistence(tmp_path, monkeypat
         assert str(refusal.value).strip()
         assert store.get_job(batch).children[0].attempt_job_id is None
         run.finish("failed", str(refusal.value))
+
+
+def test_follow_job_retries_non_retryable_server_draining_poll(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+    polls = iter(
+        [
+            EngineError(
+                APIErrorCode.SERVER_DRAINING,
+                "server is draining",
+                retryable=False,
+            ),
+            {"status": "completed", "output_files": ["ok.mkv"]},
+        ]
+    )
+
+    def get_job(*_args, **_kwargs):
+        result = next(polls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    fake.on_call("jobs.get", get_job)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    assert sync.follow_job(fake.sync(), {}, None, poll=0, job_id="old") == ["ok.mkv"]
 
 
 @pytest.mark.parametrize(

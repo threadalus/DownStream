@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hmac
 import logging
 import os
 import re
@@ -47,6 +46,7 @@ from downstream.downloader.core.api.events import (
 )
 from downstream.downloader.core.api.auth_policy import (
     add_rate_limit_headers,
+    admit_api_key,
     dashboard_key,
     rate_limit_response,
     validate_server_accounts,
@@ -69,6 +69,7 @@ from downstream.downloader.core.api.key_policy import (
 from downstream.downloader.core.api.session_channel import close_channels
 from downstream.downloader.core.api.session_store import CacheRoots, get_session_store, record_cache_move
 from downstream.downloader.core.api.stats import cdm_log_middleware, key_id, ring, stats, stats_middleware
+from downstream.downloader.core.cacher import IdentityCacheWrites
 from downstream.downloader.core.cdm.choice import quality_key
 from downstream.downloader.core.downloaders import parse_speed_limit
 from downstream.downloader.core.proxies.proxy import CATALOGUES
@@ -290,6 +291,7 @@ def _configured_user_keys(serve: Mapping[str, Any] | None, *, no_key: bool = Fal
 
 _identity_evict_lock = threading.Lock()
 _CONFIG_RELOAD_LOCK = threading.RLock()
+_ADMISSION_LOCK = threading.Lock()
 
 
 def _service_dir_entries(cfg_obj: Any) -> tuple[str, ...]:
@@ -316,10 +318,18 @@ def _evict_identity_cache_off_loop(
     *,
     cache_roots: Iterable[Path] = (),
     is_revoked: Callable[[str], bool] | None = None,
+    revoked_writes: Iterable[IdentityCacheWrites] | None = None,
 ) -> None:
     removed = frozenset(removed_keys)
     if not removed:
         return
+    # Stop new writes before another reload can move the cache. Wait for
+    # disk writes already in progress only on the eviction thread.
+    revoked = (
+        list(revoked_writes)
+        if revoked_writes is not None
+        else [writes for key in removed if (writes := IdentityCacheWrites.revoke(key)) is not None]
+    )
     roots: list[Path] = []
     seen: set[Path] = set()
     for root in cache_roots:
@@ -330,6 +340,8 @@ def _evict_identity_cache_off_loop(
 
     def _evict() -> None:
         with _identity_evict_lock:
+            for writes in revoked:
+                writes.wait_for_writes()
             for root in roots or (None,):
                 # A generator checks each key just before its files go, as a reload can add it back meanwhile.
                 drop_identity_cache((k for k in removed if is_revoked is None or is_revoked(k)), cache_root=root)
@@ -411,7 +423,7 @@ def _user_policy_error(user_key: str, serve: dict[str, Any], cfg: Any) -> str | 
     entry = users_table(serve).get(user_key)
     if not isinstance(entry, dict):
         return f"serve.users.{key_id(user_key)} must be a mapping"
-    policy = KeyPolicy.of(user_key, serve)
+    policy = KeyPolicy.for_config(user_key, serve)
     username = policy.username or user_key[:8] + "..."
     tier = entry.get("tier")
     if tier is not None and not isinstance(tier, str):
@@ -521,7 +533,7 @@ def prepare_serve_config(
         for user_key in api_keys(serve):
             if problem := _user_policy_error(user_key, serve, cfg):
                 raise ValueError(problem)
-            policy = KeyPolicy.of(user_key, serve)
+            policy = KeyPolicy.for_config(user_key, serve)
             username = policy.username or user_key[:8] + "..."
             for dev_field in ("devices", "playready_devices"):  # unvalidated, a bad grant reads as no devices
                 dev_grants = (policy.entry or {}).get(dev_field)
@@ -598,11 +610,6 @@ def prepare_serve_config(
     )
 
 
-def _is_known_key(request: web.Request, secret_key: str) -> bool:
-    users = (request.app.get("config") or {}).get("users") or {}
-    return any(hmac.compare_digest(secret_key, str(k)) for k in users)
-
-
 def _request_serve_map(request: web.Request) -> dict[str, Any] | None:
     runtime = request.app.get("server_runtime")
     raw = getattr(runtime, "raw_serve", None) if runtime is not None else None
@@ -633,7 +640,7 @@ def make_api_auth_middleware(*, no_key: bool = False, skip_dashboard_prefix: boo
         secret_key = request_secret_key(request)
         if not secret_key:
             return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-        if not _is_known_key(request, secret_key):
+        if not admit_api_key(request, secret_key):
             return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
         serve_map = _request_serve_map(request)
         if request.path != HEALTH_ROUTE:
@@ -679,7 +686,7 @@ def make_cdm_auth_middleware(*, no_key: bool = False, is_playready: bool = False
             secret_key = request_secret_key(request)
             if not secret_key:
                 return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-            if not _is_known_key(request, secret_key):
+            if not admit_api_key(request, secret_key):
                 return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
             serve_map = _request_serve_map(request)
             limited = rate_limit_response(secret_key, serve=serve_map)
@@ -709,7 +716,7 @@ def make_integrated_auth_middleware(*, serve_playready: bool = False) -> Any:
         if request.path.startswith(DASHBOARD_PREFIX):
             return await handler(request)
         secret_key = request_secret_key(request)
-        known = _is_known_key(request, secret_key) if secret_key else False
+        known = admit_api_key(request, secret_key) if secret_key else False
         serve_map = _request_serve_map(request)
         if request.path != HEALTH_ROUTE and secret_key and known:
             limited = rate_limit_response(secret_key, serve=serve_map)
@@ -925,6 +932,7 @@ class ServerRuntime:
     """Deep shared runtime coordinator owning config prep, hot-reload, CDM state, and lifecycle."""
 
     reload_lock: threading.RLock = _CONFIG_RELOAD_LOCK
+    admission_lock: threading.Lock = _ADMISSION_LOCK
 
     def __init__(
         self,
@@ -1438,36 +1446,43 @@ class ServerRuntime:
                     active_log.error("Config reload rejected, keeping the running config: %s", err)
                     return ConfigReloadOutcome(applied=False, error=err)
 
-            old_cache_root = Path(core_config_module.config.directories.cache)
-            old_devices = _device_stems(core_config_module.config.serve)
-            old_live_users = _configured_user_keys(core_config_module.config.serve, no_key=self._options.no_key)
-            vars(core_config_module.config).update(vars(candidate_config))
-            if self._explicit_serve:
-                core_config_module.config.serve = dict(prepared.serve)
-            if config_path is not None:
-                core_config_module.config_path = config_path
-            core_config_module.config_load_error = None
-            if resolve_candidate_services:
-                self._services_reload_pending = False
-            elif services_dirs_changed:
-                self._services_reload_pending = True
-            new_cache_root = Path(core_config_module.config.directories.cache)
-            if new_cache_root != old_cache_root:
-                record_cache_move(new_cache_root)
+            with self.admission_lock:
+                old_cache_root = Path(core_config_module.config.directories.cache)
+                old_devices = _device_stems(core_config_module.config.serve)
+                old_live_users = _configured_user_keys(core_config_module.config.serve, no_key=self._options.no_key)
+                vars(core_config_module.config).update(vars(candidate_config))
+                if self._explicit_serve:
+                    core_config_module.config.serve = dict(prepared.serve)
+                if config_path is not None:
+                    core_config_module.config_path = config_path
+                core_config_module.config_load_error = None
+                if resolve_candidate_services:
+                    self._services_reload_pending = False
+                elif services_dirs_changed:
+                    self._services_reload_pending = True
+                new_cache_root = Path(core_config_module.config.directories.cache)
+                if new_cache_root != old_cache_root:
+                    record_cache_move(new_cache_root)
 
-            old_runtime_users, new_runtime_users, _raw_old_devices, new_devices = self._swap_runtime_state(prepared)
+                old_runtime_users, new_runtime_users, _raw_old_devices, new_devices = self._swap_runtime_state(prepared)
+                if self._options.headless:
+                    old_users = old_live_users
+                    new_users = _configured_user_keys(prepared.serve, no_key=self._options.no_key)
+                else:
+                    old_users = old_runtime_users
+                    new_users = new_runtime_users
+                revoked_writes = [
+                    writes for key in old_users - new_users if (writes := IdentityCacheWrites.revoke(key)) is not None
+                ]
+
             sync_download_manager_retention(prepared.serve)
             if self._options.headless:
-                old_users = old_live_users
-                new_users = _configured_user_keys(prepared.serve, no_key=self._options.no_key)
 
                 def _is_revoked(key: str) -> bool:
                     return key not in _configured_user_keys(
                         core_config_module.config.serve, no_key=self._options.no_key
                     )
             else:
-                old_users = old_runtime_users
-                new_users = new_runtime_users
 
                 def _is_revoked(key: str) -> bool:
                     return key not in set(self._serve_config.get("users") or {})
@@ -1480,6 +1495,7 @@ class ServerRuntime:
                 old_users - new_users,
                 cache_roots=(*self._cache_roots, old_cache_root),
                 is_revoked=_is_revoked,
+                revoked_writes=revoked_writes,
             )
 
             keys_added = tuple(sorted(key_id(k) for k in new_users - old_users))
@@ -1574,13 +1590,17 @@ class ServerRuntime:
                     all_reasons = (*blocking, *deferred)
                     active_log.warning("Config reload skipped, restart to apply: %s", ", ".join(all_reasons))
                     return ConfigReloadOutcome(applied=False, restart_required=all_reasons)
-            if not self._explicit_serve and isinstance(core_config_module.config.serve, dict):
-                _sync_serve_policy_fields(
-                    core_config_module.config.serve,
-                    wvd_devices=prepared.wvd_devices,
-                    prd_devices=prepared.prd_devices,
-                )
-            old_users, new_users, old_devices, new_devices = self._swap_runtime_state(prepared)
+            with self.admission_lock:
+                if not self._explicit_serve and isinstance(core_config_module.config.serve, dict):
+                    _sync_serve_policy_fields(
+                        core_config_module.config.serve,
+                        wvd_devices=prepared.wvd_devices,
+                        prd_devices=prepared.prd_devices,
+                    )
+                old_users, new_users, old_devices, new_devices = self._swap_runtime_state(prepared)
+                revoked_writes = [
+                    writes for key in old_users - new_users if (writes := IdentityCacheWrites.revoke(key)) is not None
+                ]
             if clear_caches:
                 CATALOGUES.clear()
                 with suppress(Exception):
@@ -1590,6 +1610,7 @@ class ServerRuntime:
                 old_users - new_users,
                 cache_roots=self._cache_roots,
                 is_revoked=lambda k: k not in set(self._serve_config.get("users") or {}),
+                revoked_writes=revoked_writes,
             )
             return ConfigReloadOutcome(
                 applied=True,

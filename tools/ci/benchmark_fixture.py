@@ -14,10 +14,11 @@ import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
@@ -235,10 +236,10 @@ def _upstreams(beta, data: Path, scale: int):
                     "hasFile": present,
                     "episodeFileId": eid + 500 if present else 0,
                     "airDateUtc": aired.isoformat(),
-                    "airDate": aired.astimezone(ZONE).date().isoformat(),
                 }
             )
         for ep in rows:
+            ep["airDate"] = datetime.fromisoformat(ep["airDateUtc"]).astimezone(ZONE).date().isoformat()
             if ep["hasFile"]:
                 ep["episodeFile"] = {"id": ep["episodeFileId"], "mediaInfo": beta.FILE_MEDIA}
         episodes[sid] = rows
@@ -348,7 +349,10 @@ def _seed_library(web, data: Path, now: datetime) -> None:
     coord = web.COORDINATOR
     db = coord.state_db()
     target = coord.sonarr_target()
-    tv = web._tv_catalogue(coord)
+    # Build the schedule at the fixture's clock, even when replaying an old seed.
+    with patch.object(web, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = now
+        tv = web._tv_catalogue(coord)
     movies = web._movie_catalogue(coord)
     sources = {"tv": target.connection_key, "movies": web.movies.radarr_setup(coord)}
     for name, snapshot in (("tv", tv), ("movies", movies)):
@@ -486,15 +490,25 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
     def age(value):
         return (datetime.fromisoformat(value) - origin).total_seconds()
 
+    # A release follows its own local airing date. Later episodes can cross
+    # a DST boundary even if the first episode doesn't.
+    airings = {
+        ep["id"]: datetime.fromisoformat(ep["airDateUtc"]).astimezone(ZONE).date()
+        for rows in episodes.values()
+        for ep in rows
+    }
+
+    def release(value, air_date):
+        at = datetime.fromisoformat(value).astimezone(ZONE)
+        return (at.date() - air_date).days, at.time().isoformat()
+
     for row in [*shows, *shelves["tv"]["data"]["schedule"].values()]:
         if row.get("nextRelease"):
             aired = datetime.fromisoformat(row["nextAiring"]).astimezone(ZONE)
-            released = datetime.fromisoformat(row["nextRelease"]).astimezone(ZONE)
             row["nextAiring"] = age(row["nextAiring"])
-            row["nextRelease"] = ((released.date() - aired.date()).days, released.time().isoformat())
+            row["nextRelease"] = release(row["nextRelease"], aired.date())
             for entry in row["upcomingReleases"]:
-                at = datetime.fromisoformat(entry["at"]).astimezone(ZONE)
-                entry["at"] = (at - released).total_seconds()
+                entry["at"] = release(entry["at"], airings[entry["episodeId"]])
     for run, row in runs.items():
         if row["id"] != run or not run.startswith(datetime.fromisoformat(row["started"]).strftime("%Y%m%d-%H%M%S")):
             raise ValueError("Run identifiers do not match their history")
@@ -505,6 +519,7 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
     for key, rows in episodes.items():
         versions[key][1] -= origin.timestamp()
         for row in rows:
+            row["airDate"] = (date.fromisoformat(row["airDate"]) - airings[row["id"]]).days
             row["airDateUtc"] = age(row["airDateUtc"])
     for network in networks.values():
         network["checked"] = age(network["checked"])
@@ -611,7 +626,7 @@ def _serve(scale: int, seeded: str, profile: bool) -> None:
     expected = _snapshot(data, beta.FAILED_RUN, scale)
     if profile:
         benchmark_backend.install(web.app, beta, downloader.engine)
-    url, stop = beta_server.serve(web.app)
+    url, _loop, stop = beta_server.serve(web.app)
     try:
         ready = {
             "url": url,

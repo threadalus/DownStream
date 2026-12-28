@@ -24,27 +24,88 @@ from downstream.downloader.core.api.api_proxy import server_region
 from downstream.downloader.core.api.compression import safe_inflate
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.http import DASHBOARD_PREFIX
-from downstream.downloader.core.api.key_policy import KeyPolicy
+from downstream.downloader.core.api.key_policy import KeyPolicy, users_table
 from downstream.downloader.core.remote_protocol import HEALTH_ROUTE, APIErrorCode
 from downstream.downloader.core.services import CandidateServiceMetadata, Services
 
 _account_counters: dict[str, int] = {}
+_REQUEST_POLICY = web.RequestKey("key_policy", KeyPolicy)
 log = logging.getLogger("api")
+
+
+def _same_api_key(provided: str, expected: str) -> bool:
+    return provided.isascii() and expected.isascii() and hmac.compare_digest(provided, expected)
 
 
 def request_policy(request: web.Request | None) -> KeyPolicy:
     """Resolve the calling API key's policy once at the HTTP edge."""
     if request is None:
         return KeyPolicy.of(None)
+    if isinstance(request, Mapping) and (pinned := request.get(_REQUEST_POLICY)) is not None:
+        return pinned
+    secret_key = http.request_secret_key(request)
+    if not secret_key:
+        return _resolve_request_policy(request, None)
+    from downstream.downloader.core.server_runtime import ServerRuntime
+
+    with ServerRuntime.admission_lock:
+        app = getattr(request, "app", None)
+        app_config = app.get("config") if isinstance(app, Mapping) else None
+        serve = _request_permission_config(request)
+        if isinstance(app_config, Mapping):
+            users = app_config.get("users")
+        elif isinstance(app, Mapping) and app.get("server_runtime") is not None:
+            return _resolve_request_policy(request, secret_key, rejected=True, serve=serve)
+        else:
+            users = serve.get("users")
+            api_secret = serve.get("api_secret")
+            if not isinstance(users, Mapping) or (api_secret and _same_api_key(secret_key, str(api_secret))):
+                return _resolve_request_policy(request, secret_key, serve=serve)
+        admitted = isinstance(users, Mapping) and any(_same_api_key(secret_key, str(key)) for key in users)
+        if isinstance(app_config, Mapping) and app_config.get("no_key") is True:
+            configured = secret_key in users_table(serve)
+            if not admitted and not configured:
+                return _resolve_request_policy(request, None, serve=serve)
+            admitted = admitted and configured
+        return _resolve_request_policy(request, secret_key, rejected=not admitted, serve=serve)
+
+
+def _request_permission_config(request: web.Request) -> dict[str, Any]:
+    app = getattr(request, "app", None)
+    if isinstance(app, Mapping):
+        runtime = app.get("server_runtime")
+        raw_serve = getattr(runtime, "raw_serve", None) if runtime is not None else None
+        if isinstance(raw_serve, Mapping):
+            return dict(raw_serve)
+        config = app.get("config")
+        if isinstance(config, Mapping):
+            return dict(config)
+    return dict(config_module.config.serve) if isinstance(config_module.config.serve, Mapping) else {}
+
+
+def _resolve_request_policy(
+    request: web.Request,
+    secret_key: str | None,
+    *,
+    rejected: bool = False,
+    serve: dict[str, Any] | None = None,
+) -> KeyPolicy:
     headers = getattr(request, "headers", None)
     client_id = (headers.get("X-Client-Id", "")[:64] or None) if headers is not None else None
     app = getattr(request, "app", None)
     debug_api = bool(app.get("debug_api", False)) if isinstance(app, Mapping) else False
-    runtime = app.get("server_runtime") if isinstance(app, Mapping) else None
-    effective_serve = getattr(runtime, "raw_serve", None) if runtime is not None else None
+    effective_serve = _request_permission_config(request) if serve is None else serve
+    if rejected:
+        return KeyPolicy.rejected(
+            secret_key,
+            serve=effective_serve,
+            remote_addr=getattr(request, "remote", None),
+            client_id=client_id,
+            debug_api=debug_api,
+        )
     return KeyPolicy.of(
-        http.request_secret_key(request),
-        serve=effective_serve if isinstance(effective_serve, dict) else None,
+        secret_key,
+        serve=effective_serve,
         remote_addr=getattr(request, "remote", None),
         client_id=client_id,
         debug_api=debug_api,
@@ -204,6 +265,18 @@ def add_rate_limit_headers(
     return response
 
 
+def admit_api_key(request: web.Request, secret_key: str) -> bool:
+    """Validate the key and pin its policy and cache writes before a reload can revoke it."""
+    from downstream.downloader.core.server_runtime import ServerRuntime
+
+    with ServerRuntime.admission_lock:
+        users = (request.app.get("config") or {}).get("users") or {}
+        if not any(_same_api_key(secret_key, str(key)) for key in users):
+            return False
+        request[_REQUEST_POLICY] = _resolve_request_policy(request, secret_key)
+        return True
+
+
 @web.middleware
 async def api_key_authentication(request: web.Request, handler: Any) -> web.StreamResponse:
     """Gate every non-dashboard route behind an API key in ``app["config"]["users"]``, then rate limit it."""
@@ -212,7 +285,7 @@ async def api_key_authentication(request: web.Request, handler: Any) -> web.Stre
     secret_key = http.request_secret_key(request)
     if not secret_key:
         return web.json_response({"status": 401, "message": "Secret Key is Empty."}, status=401)
-    if not any(hmac.compare_digest(secret_key, k) for k in request.app["config"]["users"]):
+    if not admit_api_key(request, secret_key):
         return web.json_response({"status": 401, "message": "Secret Key is Invalid."}, status=401)
     if request.path == HEALTH_ROUTE:
         return await handler(request)
@@ -229,7 +302,7 @@ def owns_job(job: Any, policy: KeyPolicy | None = None) -> bool:
     owner = getattr(job, "owner_key", None)
     if owner is None:
         return True
-    return hmac.compare_digest(owner, caller_key(policy))
+    return _same_api_key(caller_key(policy), owner)
 
 
 def validate_service(service_tag: str, policy: KeyPolicy | None = None) -> str | None:
@@ -450,6 +523,7 @@ def resolve_handler_proxy(
 
 __all__ = (
     "add_rate_limit_headers",
+    "admit_api_key",
     "api_key_authentication",
     "caller_key",
     "dashboard_authentication",
