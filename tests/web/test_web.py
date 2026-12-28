@@ -7873,6 +7873,20 @@ def test_missing_episodes_use_the_ranked_source_and_its_season_page(tmp_path, mo
     assert [(item["episodeId"], item["service"]) for item in result["items"]] == [(1, "STAN"), (2, "BINGE")]
 
 
+@pytest.mark.parametrize(("catalog", "badge"), [("itunes", "ITUNES"), ("subscription", "ATVP")])
+def test_missing_episode_badge_uses_the_saved_apple_catalogue(tmp_path, monkeypatch, catalog, badge):
+    web = reloaded_web(tmp_path, monkeypatch)
+    source = {"service": "ATVP", "title": "saved", "service_options": {"--catalog": catalog}}
+    web.write_config({"series": {1: {"sources": [source]}}})
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "rev"}}
+    episode = {"id": 3, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-01-01T00:00:00Z"}
+    cache = Mock()
+    cache.cached.return_value = {"7": ([episode], True)}
+    now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
+    result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+    assert [item["service"] for item in result["items"]] == [badge]
+
+
 @pytest.mark.parametrize("key", ["abc", " 1 "])
 async def test_only_numbered_series_reach_release_groups_and_managed_refresh(tmp_path, monkeypatch, key):
     web = reloaded_web(tmp_path, monkeypatch)
