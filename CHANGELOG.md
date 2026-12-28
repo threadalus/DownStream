@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.15] - 2026-12-28
+
+### Fixed
+
+- Fixed an issue where reopening an error in Downloads could show an outdated log. (#1112)
+
 ## [2.6.14] - 2026-12-28
 
 ### Fixed
