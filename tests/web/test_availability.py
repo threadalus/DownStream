@@ -19,7 +19,7 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.engine import FakeEngine
 from downstream.downloader.core.engine.types import EnginePaths
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import availability, quality
+from downstream.web import availability, quality, sources
 from downstream.web.coordinator import JobCoordinator
 from tests.web.cache_helpers import seed_availability
 
@@ -1547,6 +1547,86 @@ def test_itunes_split_discovery_keeps_earlier_seasons_returned_last(season_count
         title_key_fn=_simple_title_key,
     )
     assert sorted(s for row in rows for s in row["seasons"]) == ["1", "2", "3"]
+
+
+@pytest.mark.parametrize(
+    ("saved_title", "original_seasons", "visible"),
+    [
+        ("Secret City: Under the Eagle", {1: 6}, True),
+        ("Secret City: Under the Eagle", {1: 6, 2: 6}, False),
+        ("Secret City", {1: 6}, False),  # a different listing chosen for the same title
+        ("Another Show: Under the Eagle", {1: 6}, False),
+    ],
+)
+def test_itunes_original_after_saving_only_the_later_listing(saved_title, original_seasons, visible):
+    first, second = "umc.cmc.first", "umc.cmc.second"
+    offers = [
+        {"title": "Secret City", "id": first, "catalog": "itunes", "year": 2016},
+        {"title": saved_title, "id": second, "catalog": "itunes", "year": 2019},
+        {"title": "Secret City Abroad", "id": "umc.cmc.other", "catalog": "itunes"},
+    ]
+    show = {"managed": True}
+    params = dict(
+        discover=True,
+        search_fn=lambda *_: offers,
+        list_titles_fn=lambda source: _episode_list({first: original_seasons, second: {2: 6}}[source["title"]]),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    service, series = [{"tag": "ATVP"}], {"title": "Secret City", "year": 2016, "seasonCount": 2}
+    initial = availability.probe_series_availability(service, series, show=show, **params)["services"]
+    if visible:
+        assert {row["url"] for row in initial} == {first, second}
+    show["sources"] = [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}]
+    view = availability.probe_series_availability(
+        service, series, show=show, cached_rows={"ATVP": initial}, force_tracks=True, **params
+    )
+    rows = {row["url"]: row for row in view["services"]}
+    assert set(rows) == ({first, second} if visible else {second})
+    assert rows[second]["configured"] and rows[second]["match"] == "confident"
+    if visible:
+        assert not rows[first]["configured"] and rows[first]["match"] == "needs_confirmation"
+        assert rows[first]["seasons"]["1"]["episodes"] == 6
+        assert rows[first]["eligibility"] == "needs_confirmation"
+        assert "1" not in view["winners"] and "1" not in view["configured_winners"]
+    assert [src["title"] for src in sources.selection_show(show, view["services"])["sources"]] == [second]
+
+
+def test_itunes_original_after_saving_only_the_later_listing_without_discovery():
+    first, second = "umc.cmc.first", "umc.cmc.second"
+    offers = [
+        {"title": "Secret City", "id": first, "catalog": "itunes", "year": 2016},
+        {"title": "Secret City: Under the Eagle", "id": second, "catalog": "itunes", "year": 2019},
+    ]
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+    params = dict(
+        discover=False,
+        list_titles_fn=lambda source: _episode_list({first: {1: 6}, second: {2: 6}}[source["title"]]),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    service, series = [{"tag": "ATVP"}], {"title": "Secret City", "year": 2016, "seasonCount": 2}
+    initial = availability.probe_series_availability(
+        service, series, show=show, search_fn=lambda *_: [offers[1]], **params
+    )["services"]
+
+    view = availability.probe_series_availability(
+        service,
+        series,
+        show=show,
+        cached_rows={"ATVP": initial},
+        force_tracks=True,
+        search_fn=lambda *_: offers,
+        **params,
+    )
+
+    rows = {row["url"]: row for row in view["services"]}
+    assert set(rows) == {first, second}
+    assert rows[first]["match"] == "needs_confirmation"
+    assert not rows[first]["configured"]
 
 
 def test_itunes_split_discovery_shares_failed_search_with_subscription():

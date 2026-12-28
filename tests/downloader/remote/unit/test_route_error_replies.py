@@ -408,7 +408,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> web.Application:
             compression_middleware,
         ]
     )
-    app["config"] = {"users": {KEY: {}, OTHER_KEY: {}}}
+    app["config"] = config.serve
     app["debug_api"] = False
     setup_routes(app, dashboard=True)
     return app
