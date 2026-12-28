@@ -15,7 +15,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from downstream.downloader.core.engine import FakeEngine
 from downstream.web import sonarr
 from downstream.web.coordinator import JobCoordinator
-from downstream.web.sonarr import FakeSonarr, HttpSonarrClient, SonarrSeriesCache, SonarrTarget
+from downstream.web.sonarr import HttpSonarrClient, SonarrSeriesCache, SonarrTarget
+from tests.web.fake_sonarr import FakeSonarr
 from tests.web.web_helpers import _reload_web
 
 URL = "http://sonarr:8989"

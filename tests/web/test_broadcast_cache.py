@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from downstream.web.sonarr import FakeSonarr
+from tests.web.fake_sonarr import FakeSonarr
 
 A, B = "http://sonarr-a.invalid", "http://sonarr-b.invalid"
 # Both Sonarrs have a series 12, not the same one: the first show is 12 on A and 34 on B, the second 34 on A and 12 on B

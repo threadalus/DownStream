@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import aiohttp
 import pytest
 
+from tests.web.fake_sonarr import FakeSonarr
 from tests.web.web_helpers import _reload_web
 
 
@@ -540,7 +541,7 @@ def test_unwritable_scan_started_before_clear_cannot_repopulate_cache(tmp_path, 
 
 
 def test_sonarr_series_caches_briefly_and_invalidates(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     clock = [1000.0]
@@ -580,7 +581,7 @@ def test_sonarr_series_caches_briefly_and_invalidates(tmp_path, monkeypatch):
 
 
 def test_hand_edited_config_invalidates_sonarr_library_and_inflight_fetch(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     web.write_config({"settings": {"sonarr_url": "http://sonarr.test", "sonarr_api_key": "old-key"}})
@@ -624,7 +625,7 @@ def test_hand_edited_config_invalidates_sonarr_library_and_inflight_fetch(tmp_pa
 
 @pytest.mark.parametrize("save_settings", [False, True], ids=["clear", "settings-save"])
 def test_sonarr_series_inflight_fetch_cannot_repopulate_caches(tmp_path, monkeypatch, save_settings):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     old_url, new_url = "http://old-sonarr.test", "http://new-sonarr.test"
@@ -680,7 +681,7 @@ def test_sonarr_series_inflight_fetch_cannot_repopulate_caches(tmp_path, monkeyp
 
 
 def test_sync_sonarr_series_inflight_fetch_cannot_restore_old_library(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
@@ -717,7 +718,7 @@ def test_sync_sonarr_series_inflight_fetch_cannot_restore_old_library(tmp_path, 
 @asynccontextmanager
 async def _catchup_library(web, tmp_path, monkeypatch, series, episodes):
     web.write_config({"series": {1: {"managed": True}}})
-    fake = web.sonarr.FakeSonarr(series=[series], episodes=episodes)
+    fake = FakeSonarr(series=[series], episodes=episodes)
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     target = web.sonarr.SonarrTarget("https://first", "fake")
@@ -746,7 +747,7 @@ async def test_catchup_checks_only_selected_ids_before_preview(tmp_path, monkeyp
     web = _reload_web(tmp_path, monkeypatch)
     web.write_config({"series": {1: {"managed": True}}})
     series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
-    fake = web.sonarr.FakeSonarr(
+    fake = FakeSonarr(
         series=[series], episodes=[_catchup_episode(1, hasFile=True), _catchup_episode(2), _catchup_episode(3)]
     )
     web.sonarr_sync.set_sonarr(fake)
@@ -761,7 +762,7 @@ async def test_catchup_checks_only_selected_ids_at_admission(tmp_path, monkeypat
     web.write_config({"series": {1: {"managed": True}}})
     series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": changed != "series disabled"}
     episode = _catchup_episode(2, hasFile=changed == "imported", monitored=changed != "unmonitored")
-    fake = web.sonarr.FakeSonarr(series=[series], episodes=[] if changed == "removed" else [episode])
+    fake = FakeSonarr(series=[series], episodes=[] if changed == "removed" else [episode])
     web.sonarr_sync.set_sonarr(fake)
     launch = Mock()
     monkeypatch.setattr(web, "run_sync", launch)
@@ -876,7 +877,7 @@ async def test_upgraded_tv_catalogue_fills_managed_gaps_first(tmp_path, monkeypa
     web.write_config({"series": {12: {"managed": True}}})
     coord = web.COORDINATOR
     target = web.sonarr.SonarrTarget("https://first", "fake")
-    fake = web.sonarr.FakeSonarr()
+    fake = FakeSonarr()
     web.sonarr_sync.set_sonarr(fake)
     monkeypatch.setattr(coord, "sonarr_target", lambda: target)
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -900,7 +901,7 @@ async def test_missing_rechecks_reenabled_series_before_next_catalogue_sync(tmp_
     web.write_config({"series": {1: {"managed": True}}})
     series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": False, "statistics": statistics}
     episode = {"id": 101, "seriesId": 10, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2025-10-01T09:00:00Z"}
-    fake = web.sonarr.FakeSonarr(series=[series], episodes=[episode])
+    fake = FakeSonarr(series=[series], episodes=[episode])
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     target = web.sonarr.SonarrTarget("https://first", "fake")
@@ -951,7 +952,7 @@ async def test_missing_reads_saved_catalogue_after_restart_without_sonarr_calls(
     web.write_config({"settings": {"sonarr_url": "https://first"}, "series": {1: {"managed": True}}})
     series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
     episode = {"id": 101, "seriesId": 10, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-10-01T09:00:00Z"}
-    fake = web.sonarr.FakeSonarr(series=[series], episodes=[episode])
+    fake = FakeSonarr(series=[series], episodes=[episode])
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     db = coord.state_db()
@@ -973,7 +974,7 @@ async def test_missing_reads_saved_catalogue_after_restart_without_sonarr_calls(
 
 
 def test_missing_of_managed_skips_complete_timed_series_even_with_a_cold_cache(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     now = web.datetime(2026, 10, 7, tzinfo=web.timezone.utc)
@@ -1042,7 +1043,7 @@ def test_missing_of_managed_skips_complete_timed_series_even_with_a_cold_cache(t
 
 
 async def test_missing_of_managed_observes_an_external_import_on_catalogue_refresh(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     web.write_config({**web.read_config(), "series": {1: {"managed": True, "release_time": "20:00"}}})
@@ -1091,7 +1092,7 @@ async def test_missing_of_managed_observes_an_external_import_on_catalogue_refre
 
 
 def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_complete(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path, monkeypatch)
     now = web.datetime(2026, 10, 7, tzinfo=web.timezone.utc)
@@ -2065,7 +2066,7 @@ async def test_missing_reads_concurrently_offline_as_series_are_added_filled_and
         {"settings": {"sonarr_url": "https://first"}, "series": {1: {"managed": True}, 2: {"managed": True}}}
     )
     target = web.COORDINATOR.sonarr_target()
-    fake = web.sonarr.FakeSonarr()
+    fake = FakeSonarr()
     web.sonarr_sync.set_sonarr(fake)
     cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), fake.episodes)
     shelf = SimpleNamespace(read=AsyncMock(return_value=None))
@@ -2101,7 +2102,7 @@ async def test_missing_returns_complete_empty_list_when_sonarr_is_unconfigured(t
     web = _reload_web(tmp_path, monkeypatch)
     series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
     episode = _catchup_episode(1)
-    fake = web.sonarr.FakeSonarr(series=[series], episodes=[episode])
+    fake = FakeSonarr(series=[series], episodes=[episode])
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -2323,7 +2324,7 @@ async def test_schedule_and_calendar_serve_from_local_catalogue_without_upstream
             },
         }
     )
-    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake = FakeSonarr(series=series, episodes=episodes)
 
     fake.on_call("calendar", _window_calendar(web, fake))
     web.sonarr_sync.set_sonarr(fake)
@@ -2461,7 +2462,7 @@ async def test_schedule_and_calendar_reflect_background_updates_survive_outage_a
             },
         }
     )
-    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake = FakeSonarr(series=series, episodes=episodes)
 
     fake.on_call("calendar", _window_calendar(web, fake))
     web.sonarr_sync.set_sonarr(fake)
@@ -2669,7 +2670,7 @@ async def test_release_gap_plan_overlays_fresher_calendar_snapshot_without_upstr
             },
         }
     )
-    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake = FakeSonarr(series=series, episodes=episodes)
 
     fake.on_call("calendar", _window_calendar(web, fake))
     web.sonarr_sync.set_sonarr(fake)
@@ -2772,7 +2773,7 @@ async def test_upgrades_reads_local_episode_snapshot_without_upstream_calls(tmp_
             "monitored": True,
         },
     ]
-    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake = FakeSonarr(series=series, episodes=episodes)
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -2903,7 +2904,7 @@ async def test_upgrades_syncs_replacement_and_deletion_while_live_replace_refuse
             "monitored": True,
         },
     ]
-    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake = FakeSonarr(series=series, episodes=episodes)
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -3065,7 +3066,7 @@ async def test_upgrades_missing_stale_partial_errors_outage_concurrency_and_conn
             "monitored": True,
         },
     ]
-    fake = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake = FakeSonarr(series=series, episodes=episodes)
     web.sonarr_sync.set_sonarr(fake)
     coord = web.COORDINATOR
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())

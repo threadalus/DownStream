@@ -17,6 +17,7 @@ import yaml
 from downstream.downloader.core.engine import EngineConfig, EngineError, FakeEngine, JobStarted, TrackList
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import jobs
+from tests.web.fake_sonarr import FakeSonarr
 
 URL = "http://radarr:7878"
 KEY = "radarr-key-for-the-unit-tests-0001"
@@ -3535,7 +3536,7 @@ def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page
     radarr_list([matrix_on_disk(), THING])
     s1 = {"id": 1, "tvdbId": 900001, "title": "Harbor Lights", "images": []}
     s2 = {"id": 2, "tvdbId": 900002, "title": "Unmanaged", "images": []}
-    fake_sonarr = web.sonarr.FakeSonarr(series=[s1, s2])
+    fake_sonarr = FakeSonarr(series=[s1, s2])
     sync.set_sonarr(fake_sonarr)
 
     async def steps(web, browser, _script):
@@ -3911,7 +3912,7 @@ def test_movie_profile_metadata_reaches_the_worker_without_becoming_a_download_f
     request = movies.movie_request({}, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
     flags = request.runtime_options()["options"]
     assert flags["--a-lang"] == ["fr-CA"]
-    assert set(flags) <= {options.flag_of(name) for name, *_ in options.DL_OPTIONS}
+    assert set(flags) <= {spec["flag"] for spec in options.dl_specs()}
 
     fake.on_call("jobs.get", lambda *a, **kw: {"status": "failed", "error_message": "stopped"})
     movies.dispatch(request, sync.COORDINATOR)

@@ -486,7 +486,7 @@ def test_automatic_sync_takes_new_episodes_only(tmp_path, monkeypatch):
 def test_release_slot_uses_the_explicit_coordinator_for_the_whole_plan(tmp_path, monkeypatch, settings, expected):
     from zoneinfo import ZoneInfo
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     utc = sync.JobCoordinator(data_dir=tmp_path / "utc", timezone_provider=lambda: ZoneInfo("UTC"))
@@ -7178,7 +7178,7 @@ def test_the_import_catch_all_follows_the_series_notification_setting(tmp_path, 
 def test_an_import_sonarr_does_not_answer_is_asked_again(tmp_path, monkeypatch):
     # Sonarr busy moving another big file: the import's answer times out. Asked again, a minute apart (here none);
     # an import it did all the same is not asked twice; one it never answers fails after IMPORT_ASKS
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
@@ -7337,7 +7337,7 @@ def test_import_follows_its_original_connection_when_settings_change(tmp_path, m
 def test_one_import_at_a_time(tmp_path, monkeypatch):
     # Three downloads ending together: their imports go one after the other, never several big files at once
     import threading, time
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     out = tmp_path / "downloader-111-S02E05"
@@ -8671,7 +8671,7 @@ def test_a_full_library_folder_stops_its_series_downloads(tmp_path, monkeypatch)
 def test_an_import_sonarr_said_it_did_but_moved_nothing_is_asked_once_more(tmp_path, monkeypatch):
     # By mj23au (#10): Sonarr's database locked mid-import: its command ends "completed", the file is still in the
     # folder, the episode keeps its old file. Asked once more; not when the file has gone; never a third time
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
