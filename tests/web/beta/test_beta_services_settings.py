@@ -3024,7 +3024,11 @@ def answered_with(server, authentication: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    "failure, message", [("authentication_rejected", "Authentication rejected"), ("network", "Network")]
+    "failure, message",
+    [
+        ("authentication_rejected", "Authentication rejected"),
+        ("network", "DownStream couldn’t reach Apple TV+ to sign you in. Check your connection, then try again."),
+    ],
 )
 def test_a_sign_in_that_fails_says_why(downstream, tmp_path, page: Page, failure, message):
     server = visit(downstream, tmp_path, page, "services")

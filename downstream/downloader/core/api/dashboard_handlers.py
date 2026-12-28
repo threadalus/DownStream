@@ -163,7 +163,7 @@ async def dashboard_keys(request: web.Request) -> web.Response:
 
     def row(secret_key: str, role: str) -> dict[str, Any]:
         entry = stats.keys.get(key_id(secret_key))
-        policy = KeyPolicy.of(secret_key)
+        policy = KeyPolicy.for_config(secret_key)
         api_access = role != "dashboard" or policy.configured
         return {
             "id": key_id(secret_key),
