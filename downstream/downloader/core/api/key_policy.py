@@ -275,7 +275,9 @@ class KeyPolicy:
         return licence_cap.cap_for(self.max_height_setting, Services.get_tag(service) if service else None)
 
     def devices(self, kind: Literal["devices", "playready_devices"]) -> list[str]:
-        """The API key's device names of ``kind``; every device the server loaded for an API key with no entry."""
+        """Return no devices for rejected keys and all loaded devices for admitted callers without an entry."""
+        if self.denied:
+            return []
         if self.configured:
             return list(self._entry.get(kind) or [])
         return [d.stem if hasattr(d, "stem") else str(d) for d in (self.serve.get(kind) or [])]
@@ -303,11 +305,13 @@ class KeyPolicy:
         return own if isinstance(own, dict) else {}
 
     def cdm_config(self) -> Any:
-        """The config the CDM lookups read: ``config`` itself unless the API key maps a device or ``quality`` is set.
+        """Return the config for CDM lookups, with an empty device map for rejected keys.
 
         Each service entry of the key's own ``cdm`` replaces the server's whole entry for that service. With
         ``quality``, the value of the quality key that covers it replaces the entry, so every lookup agrees.
         """
+        if self.denied:
+            return KeyCdmConfig({})
         own = self._own_cdm
         if not own and not self.quality:
             return config_module.config

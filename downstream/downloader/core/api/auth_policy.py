@@ -24,7 +24,7 @@ from downstream.downloader.core.api.api_proxy import server_region
 from downstream.downloader.core.api.compression import safe_inflate
 from downstream.downloader.core.api.errors import APIError
 from downstream.downloader.core.api.http import DASHBOARD_PREFIX
-from downstream.downloader.core.api.key_policy import KeyPolicy
+from downstream.downloader.core.api.key_policy import KeyPolicy, users_table
 from downstream.downloader.core.remote_protocol import HEALTH_ROUTE, APIErrorCode
 from downstream.downloader.core.services import CandidateServiceMetadata, Services
 
@@ -58,9 +58,15 @@ def request_policy(request: web.Request | None) -> KeyPolicy:
             return _resolve_request_policy(request, secret_key, rejected=True, serve=serve)
         else:
             users = serve.get("users")
-            if not isinstance(users, Mapping):
+            api_secret = serve.get("api_secret")
+            if not isinstance(users, Mapping) or (api_secret and _same_api_key(secret_key, str(api_secret))):
                 return _resolve_request_policy(request, secret_key, serve=serve)
         admitted = isinstance(users, Mapping) and any(_same_api_key(secret_key, str(key)) for key in users)
+        if isinstance(app_config, Mapping) and app_config.get("no_key") is True:
+            configured = secret_key in users_table(serve)
+            if not admitted and not configured:
+                return _resolve_request_policy(request, None, serve=serve)
+            admitted = admitted and configured
         return _resolve_request_policy(request, secret_key, rejected=not admitted, serve=serve)
 
 
