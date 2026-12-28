@@ -1,23 +1,19 @@
 """One fact, one answer: what the bell, Settings, Activity, the series drawer and the setup say about the same thing agree."""
 
 import asyncio
-import importlib
 import zoneinfo
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from tests.web.web_helpers import _reload_web
+
 
 def fresh_web(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     for name in ("SONARR_URL", "SONARR_API_KEY", "DOWNSTREAM_DL_URL", "DOWNSTREAM_DL_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
+    return _reload_web(tmp_path, monkeypatch)
 
 
 # ---- the bell ----

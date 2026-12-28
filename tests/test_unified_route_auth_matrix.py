@@ -12,7 +12,6 @@ Verifies every Phase 4 architectural contract:
 
 from __future__ import annotations
 
-import importlib
 import re
 import secrets
 from pathlib import Path
@@ -25,6 +24,7 @@ from aiohttp.web_urldispatcher import MatchInfoError, PrefixedSubAppResource
 
 from downstream.downloader.core.api import cors_middleware, no_5xx_middleware
 from downstream.server import create_app, shared_compress
+from tests.web.web_helpers import _reload_web
 
 _PARAM_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]+))?\}")
 
@@ -92,15 +92,6 @@ def _iter_all_routes(app: web.Application, prefix: str = "") -> list[dict[str, A
                 }
             )
     return found
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
 
 
 def _build_unified_app(

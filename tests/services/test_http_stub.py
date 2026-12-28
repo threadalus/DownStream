@@ -1,4 +1,4 @@
-"""Unit tests for the shared BaseAdapter HTTP test seam in conftest.py."""
+"""Unit tests for the shared BaseAdapter HTTP test seam in service_helpers.py."""
 
 from __future__ import annotations
 

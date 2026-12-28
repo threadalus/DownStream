@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,18 +16,14 @@ from downstream.downloader.core.engine import FakeEngine
 from downstream.downloader.core.engine.types import EngineConfig
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import quality
+from tests.web.web_helpers import _reload_web
 
 
 def _reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    sync_mod = importlib.reload(sync_mod)
-    web_mod = importlib.reload(web_mod)
+    web_mod = _reload_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web_mod, "SERVICE_LIST_PAUSE", 0)
     monkeypatch.setattr(web_mod, "UPGRADE_PAUSE", 0)
-    return sync_mod, web_mod
+    return web_mod.sonarr_sync, web_mod
 
 
 def _fbi_show(*, ladder: str = "4K, then 1080p", extra_show: dict | None = None) -> dict:

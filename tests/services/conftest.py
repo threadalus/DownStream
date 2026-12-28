@@ -15,14 +15,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 import urllib3.util.connection
-from service_helpers import (
-    SCHEDULER_SIGN_IN_WORDS,
-    RecordedRequest,
-    StubHTTPAdapter,
-    _OfflineGuardBlockedError,
-    make_response,
-    offline_provider,
-)
+from service_helpers import SCHEDULER_SIGN_IN_WORDS, _OfflineGuardBlockedError, offline_provider
 from requests import PreparedRequest
 from requests.adapters import HTTPAdapter
 
@@ -32,14 +25,6 @@ from downstream.downloader.core.service import Service
 
 # Isolate user-local service repos before any test module imports downstream.downloader.core.services
 config.directories.services = [config.directories.builtin_services]
-
-__all__ = [
-    "SCHEDULER_SIGN_IN_WORDS",
-    "RecordedRequest",
-    "StubHTTPAdapter",
-    "make_response",
-    "offline_provider",
-]
 
 
 @pytest.hookimpl(hookwrapper=True)
