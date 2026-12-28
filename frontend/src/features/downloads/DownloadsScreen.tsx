@@ -201,7 +201,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const rawDlOpts = Array.isArray(existingDlOpts) ? existingDlOpts : uiConfigQuery.data?.dl_options;
   const jobOptsError = !jobOpts ? null : needsJobOptsFetch && jobOptionsQuery.isError ? errMsg(jobOptionsQuery.error) : needsUiConfigFetch && !uiConfigQuery.isFetching && !Array.isArray(rawDlOpts) ? 'Can’t load download option definitions. Try again.' : null;
   const jobOptsReady = Boolean(jobOpts && !jobOptsError && Array.isArray(rawDlOpts) && (!needsJobOptsFetch || (!jobOptionsQuery.isFetching && jobOptionsQuery.isSuccess)));
-  const refLogQuery = useDownloaderLogQuery(runtime.http, activeRef?.ref ?? '', Boolean(activeRef?.open && activeRef.ref));
+  const refLogCode = activeRef?.open ? activeRef.ref : '';
+  const refLogQuery = useDownloaderLogQuery(runtime.http, refLogCode, Boolean(refLogCode));
   const { refetch: refetchRefLog } = refLogQuery, mut = useDownloadsMutations(runtime);
 
   const mountedRef = useRef(true);
