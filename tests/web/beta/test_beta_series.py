@@ -1531,15 +1531,47 @@ def test_library_download_missing_queues_only_released_episodes(downstream, tmp_
 def test_library_download_missing_waits_for_release_dates(downstream, tmp_path, page):
     server = signed_in(downstream, tmp_path, page)
     server.warm_catalogue()
+
     page.route(
         "**/api/series/1/episodes",
         lambda route: route.fulfill(json=server.sonarr.episodes(1), headers={"X-DownStream-Incomplete": "1"}),
+        times=1,
     )
     downloads = held(page, "ui/download")
     page.goto(f"{server.url}/#/series")
     page.get_by_role("button", name="Choose download options for Harbor Lights").click()
     page.get_by_role("button", name="Download 2 missing episodes").click()
-    expect(page.locator("#live")).to_have_text("DownStream is loading episodes. Try again in a moment.")
+    alert = page.get_by_role("dialog").get_by_role("alert")
+    expect(alert).to_be_visible()
+    expect(alert).to_have_text("DownStream is loading episodes. Try again in a moment.")
+    expect(page.locator("#live")).not_to_have_text("DownStream is loading episodes. Try again in a moment.")
+    assert not downloads
+    assert_accessible(page)
+
+    with page.expect_request("**/api/ui/download") as queued:
+        page.get_by_role("button", name="Download 2 missing episodes").click()
+    assert queued.value.post_data_json["episodeIds"] == [1003, 1004]
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert_accessible(page)
+
+
+def test_closing_the_picker_discards_its_pending_episode_check(downstream, tmp_path, page):
+    server = signed_in(downstream, tmp_path, page)
+    server.warm_catalogue()
+    episodes = held(page, "series/1/episodes")
+    downloads = held(page, "ui/download")
+    page.goto(f"{server.url}/#/series")
+    picker = page.get_by_role("button", name="Choose download options for Harbor Lights")
+    download = page.get_by_role("button", name="Download 2 missing episodes")
+    picker.click()
+    download.click()
+    until(page, lambda: episodes)
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+    picker.click()
+    episodes[0].fulfill(json=server.sonarr.episodes(1))
+    expect(download).to_be_enabled()
     assert not downloads
 
 
