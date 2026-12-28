@@ -4254,7 +4254,13 @@ async def _refresh_series(
         if task is None:
             task = asyncio.create_task(probe_and_save())
             pending[key] = task
-            task.add_done_callback(lambda _: pending.pop(key, None))
+
+            def retire_probe(done: asyncio.Task[dict]) -> None:
+                pending.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(retire_probe)
         hit = await asyncio.shield(task)
     elif plan.removed_tags:
         is_cache_hit = True
