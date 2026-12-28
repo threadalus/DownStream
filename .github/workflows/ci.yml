@@ -349,6 +349,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        id: setup
       - name: Read Playwright version
         id: pw-version
         run: |
@@ -362,6 +363,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-v1-ubuntu24-${{ steps.pw-version.outputs.version }}
       - name: Build frontend and ensure Chromium headless shell + tzdata
+        id: frontend-build
         run: |
           set -euo pipefail
           pnpm --dir frontend run build &
@@ -406,7 +408,12 @@ jobs:
             -o "pythonpath=. tests/web/beta" \
             -k "$LATE_ROUTES" tests/web/beta/test_beta_late_answers.py -q
       - name: Narrow Global Search in WebKit
-        if: ${{ !cancelled() && matrix.shard == 1 && needs.changes.outputs.webkit_test != '' }}
+        if: >-
+          ${{ !cancelled() &&
+              steps.setup.outcome == 'success' &&
+              steps.frontend-build.outcome == 'success' &&
+              matrix.shard == 1 &&
+              needs.changes.outputs.webkit_test != '' }}
         env:
           TZ: Australia/Melbourne
           WEBKIT_TEST: ${{ needs.changes.outputs.webkit_test }}
