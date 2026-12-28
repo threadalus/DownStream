@@ -6,6 +6,15 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.17] - 2026-12-28
+
+### Fixed
+
+- Kept the search text and episode badges when retrying incomplete results in Search everything. (#1098)
+- Avoided duplicate service checks when saving a match. (#1098)
+- Used saved sources for episode checks and showed the ranked service’s quality in Season Plan. (#1098)
+- Kept invalid series entries from interrupting upgrade and language scans. (#1098)
+
 ## [2.6.16] - 2026-12-28
 
 ### Fixed
