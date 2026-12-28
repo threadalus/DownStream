@@ -359,6 +359,8 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
       isRecord(prev) ? { ...prev, config: saved } : prev,
     );
     void queryClient.cancelQueries({ queryKey: queryKeys.config, exact: true });
+    void queryClient.invalidateQueries({ queryKey: ['home', 'calendar'], refetchType: 'none' });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.calendar, refetchType: 'none' });
     return saved;
   }
 
