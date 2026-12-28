@@ -1223,6 +1223,21 @@ def test_request_policy_prefers_app_users_without_runtime() -> None:
     assert policy.services is None
 
 
+@pytest.mark.parametrize(
+    ("key", "admin", "denied"), [("master", True, False), ("named", False, False), ("Master", False, True)]
+)
+def test_bare_app_request_policy_uses_global_secret_and_users(
+    monkeypatch: pytest.MonkeyPatch, key: str, admin: bool, denied: bool
+) -> None:
+    monkeypatch.setattr(config, "serve", {"api_secret": "master", "users": {"named": {}}})
+
+    policy = request_policy(SimpleNamespace(headers={"X-Secret-Key": key}, app={}))
+
+    assert policy.owner_key == key
+    assert policy.admin is admin
+    assert policy.denied is denied
+
+
 def test_request_policy_uses_raw_serve_permissions_for_the_api_secret() -> None:
     request = SimpleNamespace(
         headers={"X-Secret-Key": "master"},
@@ -1287,6 +1302,38 @@ def test_no_key_request_policy_keeps_a_supplied_key() -> None:
 
     assert policy.owner_key == key
     assert policy.configured
+
+
+@pytest.mark.parametrize("key", ["disabled-master", "unlisted"])
+def test_no_key_request_policy_ignores_unlisted_keys(key: str) -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": key},
+        app={
+            "config": {"no_key": True, "users": {}},
+            "server_runtime": SimpleNamespace(raw_serve={"api_secret": "disabled-master"}),
+        },
+    )
+
+    policy = request_policy(request)
+
+    assert policy.owner_key == "anonymous"
+    assert policy.admin
+    assert IdentityCacheWrites.revoke(key) is None
+
+
+def test_no_key_request_policy_rejects_a_user_missing_from_raw_permissions() -> None:
+    request = SimpleNamespace(
+        headers={"X-Secret-Key": "old"},
+        app={
+            "config": {"no_key": True, "users": {"old": {}}},
+            "server_runtime": SimpleNamespace(raw_serve={"users": {"kept": {}}}),
+        },
+    )
+
+    policy = request_policy(request)
+
+    assert policy.denied
+    assert not policy.admin
 
 
 def test_no_key_request_policy_rejects_a_removed_key() -> None:

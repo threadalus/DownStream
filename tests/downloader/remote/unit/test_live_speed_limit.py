@@ -89,6 +89,28 @@ async def test_any_key_reads_the_global_limit_and_its_share(client) -> None:
 
 
 @pytest.mark.parametrize(
+    ("headers", "expected"),
+    [({}, 200), (ADMIN, 200), ({"X-Secret-Key": "unknown"}, 200), (USER, 403)],
+    ids=["absent", "master", "unknown", "named"],
+)
+async def test_no_key_speed_limit_keeps_named_user_restrictions(
+    aiohttp_client, manager, monkeypatch, tmp_path, headers, expected
+) -> None:
+    monkeypatch.setattr(config.directories, "wvds", tmp_path)
+    monkeypatch.setattr(config.directories, "prds", tmp_path)
+    app = web.Application()
+    runtime = ServerRuntime.for_existing_app(app, no_key=True, serve_widevine=False, serve_playready=False)
+    app["config"] = runtime.serve_config
+    setup_routes(app)
+    client = await aiohttp_client(app)
+
+    resp = await client.post("/api/speed-limit", json={"speed_limit": "20M"}, headers=headers)
+
+    assert resp.status == expected
+    assert manager.worker_speed_limit() == (5_000_000.0 if expected == 200 else 2_000_000.0)
+
+
+@pytest.mark.parametrize(
     ("path", "body"),
     [("/api/speed-limit", {"speed_limit": "1M"}), ("/api/download/jobs/j1/speed-limit", {"speed_limit": "1M"})],
 )

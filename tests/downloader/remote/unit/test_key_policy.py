@@ -6,6 +6,7 @@ import pytest
 
 from downstream.downloader.core.api.key_policy import KeyPolicy, api_keys, named_services
 from downstream.downloader.core.cacher import IdentityCacheWrites
+from downstream.downloader.core.config import config
 from downstream.downloader.core.services import Services
 
 pytestmark = pytest.mark.unit
@@ -73,12 +74,21 @@ def test_authorized_keys_write_identity_cache_entries(tmp_path: Path, serve: dic
 
 
 def test_rejected_policy_has_no_device_scope() -> None:
-    policy = KeyPolicy.rejected("bad", {"users": {"good": {}}})
+    serve = {"users": {"good": {}}, "devices": [Path("/x/device.wvd")], "playready_devices": [Path("/x/device.prd")]}
+    policy = KeyPolicy.rejected("bad", serve)
 
     assert policy.device_scope("widevine") == frozenset()
     assert policy.device_scope("playready") == frozenset()
     assert not policy.allows_device("widevine", "device")
     assert not policy.allows_device("playready", "device")
+    assert policy.devices("devices") == []
+    assert policy.devices("playready_devices") == []
+
+
+def test_rejected_policy_has_no_server_cdm_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "cdm", {"EXAMPLE": "device"})
+
+    assert KeyPolicy.rejected("bad").cdm_config().cdm == {}
 
 
 @pytest.mark.parametrize("value", ["true", 1, "yes"])
