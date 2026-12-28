@@ -8,7 +8,7 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HttpError } from '../../api/index';
 import {
   AppRuntimeProvider,
@@ -915,6 +915,32 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     });
     return { runtime, request, upgrades };
   }
+
+  it('retries incomplete episodes immediately only when a state refresh finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    let reads = 0;
+    const { runtime } = seriesFixture((url) => {
+      if (url !== '/api/series/12/episodes') return;
+      reads += 1;
+      return null;
+    });
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+    expect(reads).toBe(1);
+
+    let finish!: () => void;
+    const refresh = runtime.queryClient.query({
+      queryKey: queryKeys.state,
+      queryFn: () => new Promise((resolve) => { finish = () => { resolve(makeState()); }; }),
+    });
+    await flushQuery();
+    expect(reads).toBe(1);
+    finish();
+    await refresh;
+    await flushQuery();
+    expect(reads).toBe(2);
+  });
 
   it('reloads episodes, upgrades and health only when a run of this series ends', async () => {
     const state = makeState({ health: { '900001': { failing: 3 } } });

@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { codecId, codecName, codecRuleName } from '../../ui/codecs';
+import { catalogueRetryInterval, completeEpisodes } from '../series/queries';
 import { code, episodesPath, isManaged } from '../series/seriesHelpers';
 import type { ConfigSnapshot } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
@@ -17,11 +18,9 @@ import {
   CODECS,
   RANGES,
   asDownloadProfile,
-  fetchEpisodeOptions,
   previewProfile,
   renamedUnits,
   type DownloadProfileConfig,
-  type EpisodeOption,
   type MovieOption,
   type ProfilePreviewInput,
   type QualityLadder,
@@ -273,8 +272,6 @@ export interface ProfileEditorProps {
   ) => Promise<void>;
 }
 
-const EMPTY_EPISODES: readonly EpisodeOption[] = [];
-
 export function ProfileEditor({
   config,
   index,
@@ -326,10 +323,12 @@ export function ProfileEditor({
   const epPath = selectedSeries ? episodesPath(selectedSeries, config.series?.[String(selectedSeries.tvdbId)]) : null;
   const episodesQuery = useQuery({
     queryKey: ['quality', 'episodes', epPath] as const,
-    queryFn: ({ signal }) => (epPath ? fetchEpisodeOptions(runtime.http, epPath, signal) : Promise.resolve([])),
+    queryFn: ({ signal }) => epPath ? runtime.http.request(epPath, { signal, validate: completeEpisodes }) : [],
+    refetchInterval: ({ state: query }) =>
+      query.data === null && !query.error ? catalogueRetryInterval(query.dataUpdateCount) : false,
     enabled: epPath !== null, retry: false, staleTime: 0, refetchOnWindowFocus: false,
   });
-  const episodes = epPath !== null ? (episodesQuery.data ?? EMPTY_EPISODES) : EMPTY_EPISODES;
+  const episodes = episodesQuery.data ?? [];
   const selectedEpisode = chosenEpisode && episodes.some((ep) => String(ep.id) === chosenEpisode) ? chosenEpisode : episodes[0] ? String(episodes[0].id) : '';
   const previewMutation = useMutation<ProfileReport[], Error, { payload: ProfilePreviewInput; rev: number }>({
     mutationFn: ({ payload }) => previewProfile(runtime.http, payload),

@@ -16,7 +16,6 @@ export type DownloadProfileConfig = ConfigDownloadProfile;
 export type QualityLadder = ConfigQualityLadder;
 export type ScoringRule = ConfigScoringRule;
 export type SeriesConfigEntry = ConfigSeriesEntry;
-export interface EpisodeOption { id: number; seasonNumber: number; episodeNumber: number }
 export interface MovieOption { tmdbId: number; title: string }
 export interface ProfilePreviewInput { readonly episodeIds?: readonly number[]; readonly tmdb?: number; readonly ladder: QualityLadder; readonly scoring_rules: ScoringRule[] }
 
@@ -26,8 +25,6 @@ export const fetchProfileTemplates = (http: HttpClient) =>
   http.request<TemplatesPayload>('/api/profiles/preview', { method: 'POST', body: { templates: true } });
 export const previewProfile = (http: HttpClient, payload: ProfilePreviewInput) =>
   http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body: payload });
-export const fetchEpisodeOptions = (http: HttpClient, path: string, signal?: AbortSignal) =>
-  http.request<EpisodeOption[]>(path, signal ? { signal } : undefined);
 
 export interface SeriesItem extends SeriesSummary { id: number }
 

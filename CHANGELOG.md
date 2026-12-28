@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.16] - 2026-12-28
+
+### Fixed
+
+- Kept upcoming episodes out of Download missing while release times loaded after a restart. (#1097)
+- Fixed episode release times when two libraries used different time zones. (#1097)
+
 ## [2.6.15] - 2026-12-28
 
 ### Fixed

@@ -305,7 +305,7 @@ class Episodes:
         """Return local (rows, complete) pairs by series ID, omitting unknown lists."""
         return {sid: (rows, complete) for sid, (rows, complete, _) in self.cached_with_saved(target, revisions).items()}
 
-    async def _saved_rows(self, key):
+    async def _saved_rows(self, key, *, cached_only=False):
         def snapshot():
             with self.db.read() as conn:
                 return self.db.get_cache_entry_in(conn, ROWS, key), self.db.get_cache_entry_in(conn, INDEX, key)
@@ -317,14 +317,21 @@ class Episodes:
             target, series_id, revision = self.library[key]
             previous = index[0] if _valid_index(index) else None
             if ":" in (revision or "") and not _same_show(previous, revision):
+                if cached_only:
+                    return None
                 self.queue_refresh(target, [series_id])
                 return []
         return rows
 
-    async def read(self, target, series_id, *, refresh=False):
+    async def read(self, target, series_id, *, refresh=False, cached_only=False):
         key = self.key(target, series_id)
-        if not refresh and (saved := await self._saved_rows(key)) is not None:
-            return saved
+        if not refresh:
+            saved = await self._saved_rows(key, cached_only=cached_only)
+            if saved is not None:
+                return saved
+            if cached_only:
+                self.queue_refresh(target, [series_id])
+                return None
         async with self.locks.setdefault(key, asyncio.Lock()):
             if not refresh and (saved := await self._saved_rows(key)) is not None:
                 return saved

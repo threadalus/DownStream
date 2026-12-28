@@ -78,7 +78,7 @@ export interface RequestOptions<T = unknown> {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   abortWithSession?: boolean;
-  validate?: (payload: unknown) => T;
+  validate?: (payload: unknown, response: Response) => T;
 }
 
 export interface HttpClientOptions {
@@ -255,7 +255,7 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
     }
 
     if (requestOptions?.validate) {
-      return requestOptions.validate(parsed);
+      return requestOptions.validate(parsed, response);
     }
     return parsed as T;
   }

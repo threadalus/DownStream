@@ -9995,17 +9995,22 @@ def _episode_rows(client, target, series_id):
     ]
 
 
+def _catalogue_list(items, *, incomplete=False):
+    # Keep the list response for clients that can display partial results.
+    return web.json_response(items, headers={"X-DownStream-Incomplete": "1"} if incomplete else None)
+
+
 async def _episode_tvdb(shelf, cache, client, target, series_id, timed):
     def mapped(rows):
         return next((s.get("tvdbId") for s in rows if str(s.get("id")) == series_id), None)
 
-    if not shelf or not shelf.source():
+    if not shelf:
         try:
             return mapped((await asyncio.to_thread(client.series_by_tvdb, target, set(timed))).values())
         except sonarr.SONARR_ERRORS:
             return None
 
-    snapshot = await shelf.read(cached_only=True)
+    snapshot = await shelf.read_cached()
     library = (snapshot or {}).get("series", [])
     if tvdb := mapped(library):
         return tvdb
@@ -10027,9 +10032,16 @@ async def episodes(request):
         raise web.HTTPBadRequest(text="Invalid TVDB ID")
     target = sonarr_sync.sonarr_target(coordinator=coord)
     client = sonarr_sync._sonarr_client(coord)
+    app = getattr(request, "app", {})
+    shelf = app.get(catalogue.SHELVES, {}).get("tv")
+    if shelf and not shelf.source():
+        shelf = None
     try:  # each episode with its file in one answer, not the files asked apart
-        if cache := getattr(request, "app", {}).get(episode_cache.CACHE):
-            eps = await cache.read(target, series_id, refresh=request.query.get("refresh") == "1")
+        if cache := app.get(episode_cache.CACHE):
+            refresh = request.query.get("refresh") == "1"
+            eps = await cache.read(target, series_id, refresh=refresh, cached_only=shelf is not None and not refresh)
+            if eps is None:
+                return _catalogue_list([], incomplete=True)
         else:
             eps = await asyncio.to_thread(_episode_rows, client, target, series_id)
     except sonarr.SONARR_ERRORS as e:
@@ -10038,9 +10050,10 @@ async def episodes(request):
     combined = {}
     config = series_by_id(await asyncio.to_thread(read_config, coord))
     timed = {t: s for t, s in (config.get("series") or {}).items() if _has_release(s)}
+    incomplete = False
     if timed:
-        shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
-        tvdb_id = await _episode_tvdb(shelves["tv"] if shelves else None, cache, client, target, series_id, timed)
+        tvdb_id = await _episode_tvdb(shelf, cache, client, target, series_id, timed)
+        incomplete = tvdb_id is None and shelf is not None
         if tvdb_id in timed:
             eps = await asyncio.to_thread(on_coordinator, coord, _episode_releases, timed[tvdb_id], eps) or eps
     if tvdb:
@@ -10053,7 +10066,10 @@ async def episodes(request):
                 combined[e["id"]] = sonarr_sync.multi_sxxeyy(
                     [{"seasonNumber": season, "episodeNumber": n} for n in numbers]
                 )
-    return web.json_response([{**e, "combined": combined[e["id"]]} if e["id"] in combined else e for e in eps])
+    return _catalogue_list(
+        [{**e, "combined": combined[e["id"]]} if e["id"] in combined else e for e in eps],
+        incomplete=incomplete,
+    )
 
 
 # ---- Test a series: what the service lists, set against Sonarr, before a release night ----
