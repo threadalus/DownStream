@@ -292,7 +292,13 @@ def test_workflow_runs_narrow_search_in_webkit_once():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     steps = workflow["jobs"]["test-playwright"]["steps"]
     webkit = next(step for step in steps if "--browser=webkit" in step.get("run", ""))
-    assert "matrix.shard == 1" in webkit["if"] and "needs.changes.outputs.webkit_test != ''" in webkit["if"]
+    setup = next(step for step in steps if step.get("uses") == "./.github/actions/setup")
+    build = next(step for step in steps if "pnpm --dir frontend run build" in step.get("run", ""))
+    condition = webkit["if"]
+    assert "!cancelled()" in condition and "success()" not in condition
+    for prerequisite in (setup, build):
+        assert f"steps.{prerequisite['id']}.outcome == 'success'" in condition
+    assert "matrix.shard == 1" in condition and "needs.changes.outputs.webkit_test != ''" in condition
     assert "playwright install --with-deps webkit" in webkit["run"]
     assert webkit["env"]["WEBKIT_TEST"] == "${{ needs.changes.outputs.webkit_test }}"
     assert '"$WEBKIT_TEST"' in webkit["run"]
