@@ -6,6 +6,20 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.13] - 2026-12-28
+
+### Security
+
+- Prevented requests and sign-ins from restoring cached identity files after an API key was revoked. (#1100)
+
+### Fixed
+
+- Rejected non-ASCII API keys without returning a server error. (#1100)
+- Retried downloads while the server was draining and respected other explicit error codes. (#1100)
+- Made sign-in network errors name the service and explain how to retry. (#1100)
+- Fixed playback of Binge movies saved with an older catalogue ID. (#1100)
+- Restored earlier iTunes seasons for confirmation when only a later season was saved. (#1100)
+
 ## [2.6.12] - 2026-12-28
 
 ### Changed
