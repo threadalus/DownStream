@@ -62,6 +62,10 @@ uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tool
         name: 'Unit tests',
         run: `${path}uv run pytest -c pyproject.toml -n auto --dist worksteal tests/web --ignore=tests/web/beta -m "not live and not slow and not process" -q`,
       },
+      {
+        name: 'Route authorization, unified server and backup secret redaction tests',
+        run: `${path}uv run pytest -c pyproject.toml -q tests/test_unified_route_auth_matrix.py tests/test_unified_in_process_runtime.py tests/test_backup_secret_redaction.py`,
+      },
     ],
   })
   .job('test-python', {
@@ -86,6 +90,11 @@ chmod +x "$HOME/.local/bin/tini"`,
         name: 'Unit tests',
         // The container's first process doesn't reap orphans, so Tini does. Some tests wait for a killed tool to go.
         run: `${path}tini -s -- uv run pytest -c pyproject.toml -n auto --dist loadfile tests/downloader tests/services -m "not live and not slow and not process" -q`,
+      },
+      {
+        name: 'Container packaging and offline process tests',
+        run: `${path}uv run pytest -c pyproject.toml -q tests/test_container_packaging.py
+tini -s -- uv run pytest -c pyproject.toml tests/downloader -m "process and not slow" -q`,
       },
     ],
   })
