@@ -866,7 +866,7 @@ async def test_series_tracks_quality_ladder_and_season_pages(tmp_path: Path, mon
     }
     web_mod.write_config(cfg)
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     now = datetime.now(timezone.utc)
     past = (now - timedelta(days=3)).isoformat().replace("+00:00", "Z")

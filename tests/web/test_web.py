@@ -10942,7 +10942,7 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
 
 @pytest.mark.parametrize("shelf_state", ["cold", "locked", "partial", "missing tvdb"])
 async def test_episode_page_uses_only_the_requested_series_release(tmp_path, monkeypatch, shelf_state):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -10983,7 +10983,7 @@ async def test_episode_page_uses_only_the_requested_series_release(tmp_path, mon
 
 
 async def test_episode_page_uses_live_sonarr_mapping_when_the_tv_shelf_has_no_source(tmp_path, monkeypatch):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -11011,7 +11011,7 @@ async def test_episode_page_uses_live_sonarr_mapping_when_the_tv_shelf_has_no_so
 
 @pytest.mark.parametrize("index", ["absent", "legacy", "unversioned", "no episodes"])
 async def test_direct_episode_read_distinguishes_a_pending_release_from_no_schedule(tmp_path, monkeypatch, index):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -11057,7 +11057,7 @@ async def test_direct_episode_read_distinguishes_a_pending_release_from_no_sched
 
 @pytest.mark.parametrize("mapping", ["shelf", "sonarr", "unknown"])
 async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeypatch, mapping):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -11087,7 +11087,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
 
 @pytest.mark.parametrize("episode_only", [True, False])
 async def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -12417,7 +12417,7 @@ def test_an_upgrade_find_is_left_out_once_sonarr_has_another_file_for_its_episod
     items = [found, changed, deleted, legacy]
     web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": "2026-10-08T00:55:36+00:00", "items": items}))
     web.write_config({"settings": {"sonarr_url": "https://first"}})
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     fake_sonarr = FakeSonarr()
     sync.set_sonarr(fake_sonarr)
@@ -13362,7 +13362,7 @@ def test_replace_from_an_upgrade_find_is_refused_once_sonarr_has_another_file(tm
     )
     files_now = {1: 11, 2: 20}
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     fake_sonarr = FakeSonarr()
 
@@ -14300,7 +14300,7 @@ def test_languages_judges_a_season_on_another_service_by_that_services_audio(tmp
 def test_a_series_titles_are_asked_of_sonarr_in_your_language(monkeypatch):
     # Sonarr 5: the series' metadata language set to the one where you watch (French for France); Sonarr refreshes it
     from downstream.web import web
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = web.sonarr_sync
     monkeypatch.setitem(sync.SETTINGS, "country", "FR")
@@ -14337,7 +14337,7 @@ def test_one_series_is_asked_again_with_its_new_title(monkeypatch):
     # After its titles were asked in French, the page asks the series again: its title in French too
     import asyncio, json
     from downstream.web import web
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = web.sonarr_sync
     old = {
@@ -21387,7 +21387,7 @@ def test_cdm_route_response_uses_the_written_snapshot_even_if_yaml_changes_again
 
     def keep_history(_):
         assert cdm.ROUTE_LOCK._is_owned()
-        cdm.set_route(*paths, "NF", widevine="beta")
+        cdm.save_route_state(*paths, "NF", widevine="beta")[0]
 
     monkeypatch.setattr(web, "keep_downloader_yaml", keep_history)
 
@@ -21396,7 +21396,19 @@ def test_cdm_route_response_uses_the_written_snapshot_even_if_yaml_changes_again
 
     response = asyncio.run(web.cdm_action(SimpleNamespace(match_info={"action": "route"}, json=body, app={})))
     result = json.loads(response.text)
-    assert cdm.get_route(*paths, "NF").widevine == "beta"
+    assert (
+        next(
+            (
+                route
+                for name, route in cdm.state_from_snapshot(cdm.snapshot_config(paths[0]), *paths[1:])[0][
+                    "routes"
+                ].items()
+                if name.lower() == "NF".lower()
+            ),
+            cdm.CdmRoute("NF").to_dict(),
+        )["widevine"]
+        == "beta"
+    )
     assert result["route"] == result["routes"]["NF"]
     assert result["route"]["widevine"] == result["map"]["NF"] == "alpha"
     assert result["routes"]["AMZN"]["devices"] == []
@@ -21846,7 +21858,7 @@ def test_cdm_route_and_remote_metadata_only_expose_drm_levels(tmp_path, monkeypa
         "valid": "L3",
         "out_of_range": "",
     }
-    remote = {d["name"]: d for d in cdm.state(*paths)["remote"]}
+    remote = {d["name"]: d for d in cdm.state_from_snapshot(cdm.snapshot_config(paths[0]), *paths[1:])[0]["remote"]}
     for name in ("alias", "boolean"):
         assert "system_id" not in remote[name] and "security_level" not in remote[name]
     assert remote["numeric"]["system_id"] == 26830
@@ -23600,7 +23612,7 @@ def test_post_probe_qualities_probes_missing_refreshes_persists_and_isolates_coo
         elsewhere={"3": {"service": "DSNP", "url": "u", "count": 4}},
     )
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     alt_coord = web.JobCoordinator(
         data_dir=tmp_path / "alt-coord",
@@ -24000,7 +24012,7 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
     from datetime import datetime, timezone
 
     from aiohttp.test_utils import TestClient, TestServer
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync

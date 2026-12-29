@@ -19,6 +19,7 @@ from downstream.downloader.core.engine import (
     RelayServices,
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
+from downstream.web import cdm as _cdm
 from downstream.web.cdm import (
     CdmError,
     NO_CDM,
@@ -30,7 +31,6 @@ from downstream.web.cdm import (
     remote_delete,
     remote_save,
     remote_view,
-    state,
 )
 from downstream.web.cookies import CookieError, from_json, list_all, normalise, parse, save
 from downstream.web.files import (
@@ -41,6 +41,24 @@ from downstream.web.files import (
     write_atomic,
 )
 import time
+
+
+def _bind_cdm_test_api() -> None:
+    live = lambda y, w, p, **kw: _cdm.state_from_snapshot(_cdm.snapshot_config(y), w, p, **kw)
+    _cdm.state = lambda y, w, p, **kw: live(y, w, p, **kw)[0]
+    _cdm.state_with_secrets = live
+    _cdm.save_route = lambda *a, **kw: _cdm.save_route_state(*a, **kw)[:2]
+    _cdm.set_route = lambda *a, **kw: _cdm.save_route(*a, **kw)[0]
+
+    def get_route(y, w, p, service):
+        hit = next((r for n, r in _cdm.state(y, w, p)["routes"].items() if n.lower() == service.lower()), None)
+        return _cdm.CdmRoute(service) if hit is None else _cdm.CdmRoute(**{**hit, "devices": tuple(hit["devices"])})
+
+    _cdm.get_route = get_route
+
+
+_bind_cdm_test_api()
+state = _cdm.state
 
 
 def test_engine_error_carries_structured_code_status_redaction_and_retry_after():
@@ -735,9 +753,9 @@ def test_web_options_derived_from_core_dl_options_with_zero_drift():
         if opt.ui is not None:
             assert opt.ui.help.strip(), f"core dl_options.{name} ui.help must be non-empty"
 
-    # Web DL_OPTIONS matches (core API options - explicit exclusions) | explicit request-envelope options.
-    web_names = [name for name, *_ in options.DL_OPTIONS]
-    assert len(web_names) == len(set(web_names)), "Duplicate option names in web.options.DL_OPTIONS"
+    # Web UI options match (core API options - explicit exclusions) | explicit request-envelope options.
+    web_names = [name for name, _spec in options._UI_OPTIONS]
+    assert len(web_names) == len(set(web_names)), "Duplicate option names in web.options._UI_OPTIONS"
     expected = (DEFAULT_DOWNLOAD_PARAMS.keys() - UI_EXCLUDED_DL_OPTIONS.keys()) | options.WEB_ENVELOPE_OPTIONS.keys()
     assert set(web_names) == expected
     assert UI_EXCLUDED_DL_OPTIONS.keys() <= DEFAULT_DOWNLOAD_PARAMS.keys()

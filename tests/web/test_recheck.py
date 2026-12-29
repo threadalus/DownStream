@@ -10,6 +10,7 @@ from aiohttp import web
 from downstream.web import recheck, sonarr
 from downstream.web.coordinator import JobCoordinator
 from downstream.web.web import check_settings, checked_config
+from tests.web.fake_sonarr import FakeSonarr
 from tests.web.web_helpers import _reload_web
 
 
@@ -191,7 +192,7 @@ async def test_authenticated_tv_rechecks_reuse_cache(tmp_path, monkeypatch):
     engine = _seed_fbi_fake_engine(tmp_path)
     show = {"id": 1, "tvdbId": 349422, "title": "FBI", "year": 2018, "monitored": True}
     extra = {**show, "id": 2, "tvdbId": 202, "title": "Other Show"}
-    sonarr_client = sonarr.FakeSonarr(series=[show, extra])
+    sonarr_client = FakeSonarr(series=[show, extra])
     coord = JobCoordinator(data_dir=tmp_path, sonarr=sonarr_client, engine=engine)
     settings = {
         "sonarr_url": "http://main",

@@ -1121,7 +1121,7 @@ def test_a_full_run_makes_only_the_documented_engine_calls(tmp_path, monkeypatch
 
 def _programmes(check, tmp_path, monkeypatch, config: str, kept: dict, episodes=None):
     """A config with programmes series, Sonarr's episodes of each (series id = TVDB id) and the kept programmes."""
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     (tmp_path / "config.yaml").write_text(config + "notifications: {urls: []}\n")
     write_atomic(check.sync.PROGRAMMES_FILE, json.dumps(kept))

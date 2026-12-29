@@ -9,6 +9,7 @@ import pytest
 
 from downstream.web import availability, sources
 from tests.web.cache_helpers import seed_availability
+from tests.web.fake_sonarr import FakeSonarr
 from tests.web.web_helpers import _reload_web
 
 SERIE = {"tvdbId": 911, "title": "9-1-1", "year": 2018}
@@ -386,7 +387,6 @@ def test_no_ladder_upgrade_requires_evidence_beyond_bitrate(
 
 
 async def test_managed_daily_refresh_and_due_discovery_use_separate_clocks(tmp_path, monkeypatch):
-    from downstream.web import sonarr
     from downstream.web.coordinator import JobCoordinator
     from tests.web.test_availability import _seed_fbi_fake_engine
 
@@ -394,7 +394,7 @@ async def test_managed_daily_refresh_and_due_discovery_use_separate_clocks(tmp_p
     engine = _seed_fbi_fake_engine(tmp_path)
     serie = {"id": 1, "tvdbId": 349422, "title": "FBI", "year": 2018, "monitored": True}
     other = {**serie, "id": 2, "tvdbId": 202, "title": "Other Show"}
-    library = sonarr.FakeSonarr(series=[serie, other])
+    library = FakeSonarr(series=[serie, other])
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
     coord = JobCoordinator(data_dir=tmp_path, sonarr=library, engine=engine, clock=lambda: now)
     show = {"managed": True}
@@ -439,12 +439,11 @@ async def test_the_daily_refresh_after_a_restart_checks_a_managed_series_with_no
 ):
     """#548: opening its pages no longer checks it, so this refresh has to."""
     from downstream.downloader.core.api.errors import APIErrorCode, EngineError
-    from downstream.web import sonarr
     from downstream.web.coordinator import JobCoordinator
     from tests.web.test_availability import _seed_fbi_fake_engine
 
     ui = _reload_web(tmp_path, monkeypatch)
-    library = sonarr.FakeSonarr(series=[{"id": 1, "tvdbId": 349422, "title": "FBI", "year": 2018, "monitored": True}])
+    library = FakeSonarr(series=[{"id": 1, "tvdbId": 349422, "title": "FBI", "year": 2018, "monitored": True}])
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
     def started():

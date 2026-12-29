@@ -475,11 +475,6 @@ def _unsafe_route_nodes(section: _RouteSection, key: yaml.Node, node: yaml.Node)
     return False
 
 
-def state(yaml_file: Path, wvds: Path, prds: Path, *, local_devices: Sequence[dict] | None = None) -> dict:
-    """Return devices, a normalized compatibility map, and structured routes."""
-    return state_with_secrets(yaml_file, wvds, prds, local_devices=local_devices)[0]
-
-
 def _redact_local_device(device: dict, secrets: set[str]) -> dict:
     """Return *device* with top-level level/type and nested info fields redacted against *secrets*."""
     return {
@@ -548,17 +543,6 @@ def state_from_snapshot(
         local_devices=local_devices,
     )
     return payload, snapshot.secrets
-
-
-def state_with_secrets(
-    yaml_file: Path,
-    wvds: Path,
-    prds: Path,
-    *,
-    local_devices: Sequence[dict] | None = None,
-) -> tuple[dict, set[str]]:
-    """Read the public state and its metadata redaction rules from one config snapshot."""
-    return state_from_snapshot(snapshot_config(yaml_file), wvds, prds, local_devices=local_devices)
 
 
 def _rule_resolves(item: object, *, allow_quality: bool = True, allow_scalar_default: bool = False) -> bool:
@@ -660,65 +644,6 @@ def _state_from(
         "routes": {name: route.to_dict() for name, route in routes.items()},
         "read_only": section.header is None if section is not None else not _can_create_section(text, config),
     }, routes
-
-
-def get_route(yaml_file: Path, wvds: Path, prds: Path, service: str) -> CdmRoute:
-    text = regular(yaml_file).read_bytes().decode("utf8") if yaml_file.exists() else ""
-    config, section = _route_document(text)
-    secrets = config_secrets(config)
-    _, _, _, kinds, _ = _route_inventory(config, wvds, prds, secrets=secrets)
-    routes = _configured_routes(config, section, kinds, secrets=secrets)
-    return next(
-        (route for name, route in routes.items() if name.lower() == service.lower()),
-        CdmRoute(service),
-    )
-
-
-def set_route(
-    yaml_file: Path,
-    wvds: Path,
-    prds: Path,
-    service: str,
-    *,
-    widevine: str | None | object = UNSET,
-    playready: str | None | object = UNSET,
-    preferred: str | None = None,
-    no_cdm: bool = False,
-) -> CdmRoute:
-    return save_route(
-        yaml_file,
-        wvds,
-        prds,
-        service,
-        widevine=widevine,
-        playready=playready,
-        preferred=preferred,
-        no_cdm=no_cdm,
-    )[0]
-
-
-def save_route(
-    yaml_file: Path,
-    wvds: Path,
-    prds: Path,
-    service: str,
-    *,
-    widevine: str | None | object = UNSET,
-    playready: str | None | object = UNSET,
-    preferred: str | None = None,
-    no_cdm: bool = False,
-) -> tuple[CdmRoute, str | None]:
-    saved, before, _ = save_route_state(
-        yaml_file,
-        wvds,
-        prds,
-        service,
-        widevine=widevine,
-        playready=playready,
-        preferred=preferred,
-        no_cdm=no_cdm,
-    )
-    return saved, before
 
 
 def _local_magic_ok(wvds: Path, prds: Path, kind: str, name: str) -> bool:
@@ -1556,7 +1481,7 @@ def add(yaml_file: Path, wvds: Path, prds: Path, filename: str, content: bytes) 
         text = regular(yaml_file).read_bytes().decode("utf8") if yaml_file.exists() else ""
         try:
             remote = _route_document(text)[0].get("remote_cdm")
-        except _MultipleDocuments:  # read-only, and no remote CDMs, as state_with_secrets shows it
+        except _MultipleDocuments:  # read-only, and no remote CDMs, as state_from_snapshot shows it
             remote = None
         taken = {str(e.get("name")) for e in remote if isinstance(e, dict)} if isinstance(remote, list) else set()
         if path.stem in taken | {

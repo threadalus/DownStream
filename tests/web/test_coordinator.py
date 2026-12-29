@@ -1006,7 +1006,7 @@ def test_two_isolated_apps_admit_execute_pause_resume_stop_and_delete_independen
         eng.on_call("jobs.cancel", cancel_job)
         return eng
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     engine_a = make_engine("ATVP", on_start=gate_a_started, release=gate_a_release)
     engine_b = make_engine("NF", on_start=gate_b_started, on_cancel=gate_b_cancelled)
@@ -1219,7 +1219,7 @@ def test_two_isolated_apps_v1_downloads_grouped_audio_and_start_sync(tmp_path: P
         title_id="show-v1-a",
         engine=FakeEngine(services=[{"tag": "ATVP"}]),
     )
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sonarr_b = FakeSonarr(
         episodes=[
@@ -1547,7 +1547,7 @@ def test_isolated_audio_add_adopts_retained_attempt_without_resubmitting(
 
     engine_a.on_call("jobs.get", get_job_a)
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     coord_a.set_sonarr(FakeSonarr(episodes=[ep], episode_files=[ep_file]))
 
@@ -1628,7 +1628,7 @@ def test_isolated_inbox_webhook_terminal_and_null_card_resilience(tmp_path: Path
         hook_done.set()
         return SimpleNamespace(status_code=200, raise_for_status=lambda: None)
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     coord_a.set_sonarr(
         FakeSonarr(
@@ -3463,7 +3463,7 @@ def test_provider_backed_setters_context_rebind_and_create_app_subapp_propagatio
     from aiohttp.test_utils import TestClient, TestServer
 
     from downstream.server import create_app
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = _reload_web(tmp_path / "default", monkeypatch)
     sync = web.sonarr_sync

@@ -8,13 +8,11 @@ drift out of sync with the core API table. A Service's own options come from its
 
 from collections.abc import Collection, Mapping, Sequence
 import shlex
-from types import MappingProxyType
 from urllib.parse import urlparse
 
 from downstream.downloader.core.dl_options import (
     DL_OPTIONS as CORE_DL_OPTIONS,
     EMPTY_IS_A_VALUE,
-    UI_EXCLUDED_DL_OPTIONS,
     UiOption,
 )
 from downstream.downloader.core.tracks.priority import PRIORITY_CONFIG
@@ -53,11 +51,6 @@ _UI_OPTIONS: list[tuple[str, UiOption]] = [
     *((name, spec) for name, spec in WEB_ENVELOPE_OPTIONS.items() if name not in ("remote", "server")),
 ]
 
-# Derived (name, kind, help, choices) table kept for callers that inspect DL_OPTIONS directly.
-DL_OPTIONS: list[tuple[str, str, str, list[str]]] = [
-    (name, spec.kind, spec.help, list(spec.choices)) for name, spec in _UI_OPTIONS
-]
-
 SERVICE_TYPES = {
     "boolean": "flag",
     "integer": "int",
@@ -82,11 +75,9 @@ def name_of(flag: str) -> str:
 API_ONLY: set[str] = {name for name, spec in _UI_OPTIONS if spec.api_only}
 # Taken by Downloader 6.0 and later only: an older serve ignores them without a word, so their help says so
 SINCE_6: set[str] = {name for name, spec in _UI_OPTIONS if spec.since_6}
-EXCLUDED_DL_OPTIONS: dict[str, str] = dict(UI_EXCLUDED_DL_OPTIONS)
 EXPLICIT_EMPTY_OPTIONS: frozenset[str] = frozenset(EMPTY_IS_A_VALUE | PRIORITY_CONFIG.keys())
 EXPLICIT_EMPTY_FLAGS: frozenset[str] = frozenset(flag_of(n) for n in EXPLICIT_EMPTY_OPTIONS)
 EXPLICIT_EMPTY_LIST_FLAGS: frozenset[str] = frozenset(flag_of(n) for n in PRIORITY_CONFIG)
-EXPLICIT_EMPTY: Mapping[str, bool] = MappingProxyType({"clear": True})
 
 
 def is_explicit_empty(value: object) -> bool:
@@ -227,7 +218,7 @@ def resolve_dl_params(
 ) -> dict[str, object]:
     """Resolve YAML ``dl:`` defaults and ordered web flag layers into typed Engine parameters."""
     active_specs = dl_specs() if specs is None else specs
-    kinds = {name: kind for name, kind, _, _ in DL_OPTIONS}
+    kinds = {name: spec.kind for name, spec in _UI_OPTIONS}
     by_flag = {s["flag"]: s.get("name") or name_of(s["flag"]) for s in active_specs} | {
         s["short"]: s.get("name") or name_of(s["flag"]) for s in active_specs if s.get("short")
     }
@@ -330,13 +321,13 @@ def _build_dl_specs() -> list[dict]:
         {
             "flag": flag_of(n),
             "short": "",
-            "help": f"{h} Downloader 6.0 or later." if n in SINCE_6 else h,
-            "is_flag": k == "flag",
-            "choices": c,
-            "kind": k,
+            "help": f"{spec.help} Downloader 6.0 or later." if n in SINCE_6 else spec.help,
+            "is_flag": spec.kind == "flag",
+            "choices": list(spec.choices),
+            "kind": spec.kind,
             "explicit_empty": n in EXPLICIT_EMPTY_OPTIONS,
         }
-        for n, k, h, c in DL_OPTIONS
+        for n, spec in _UI_OPTIONS
     ]
 
 
@@ -395,7 +386,7 @@ def from_dl_config(dl: dict, service: str) -> dict:
     """The `dl:` section of downstream.yaml as `downloader dl` applies it on the command line
     (its values, then those under the service's tag), which serve's API does not: typed as
     the API wants them. Keys the API does not take (e.g. `best`) are left out."""
-    kinds = {name: kind for name, kind, _, _ in DL_OPTIONS}
+    kinds = {name: spec.kind for name, spec in _UI_OPTIONS}
     merged = {
         **{k: v for k, v in dl.items() if not isinstance(v, dict)},
         **(dl.get(service) or {}),
@@ -460,7 +451,7 @@ HIDDEN = CREDENTIALS
 def command_line(request: dict) -> str:
     """A download as `downloader dl` runs it by hand: dl's options, the service and its own, the title, the
     episode. A proxy's credentials are masked: the line is shown, and copied from the page."""
-    dl_names = {name for name, *_ in DL_OPTIONS}
+    dl_names = {name for name, _spec in _UI_OPTIONS}
 
     def args(name: str, value) -> list[str]:
         if value is None or name in API_ONLY:
