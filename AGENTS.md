@@ -12,6 +12,8 @@ Any text a failure shows: follow `docs/error-messages.md`.
 
 Opening a pull request: follow `CONTRIBUTING.md`. The release writes `CHANGELOG.md` and the version from the pull request's title and `## Release Notes`, so leave both alone. Before changing `.github/workflows/release.yml` or `tools/ci/release.py`, read `docs/releasing.md`.
 
+Merging a pull request: once every CI job is green, wait at most 10 minutes for `Kody Code Review`, then merge without it if no review thread is open. If Kody reports a real bug after the merge, fix it in a new pull request.
+
 ## Local checks
 
 Use this hook only in trusted clones. It runs code from the checkout with your local file permissions. Review unfamiliar changes in an isolated environment before pushing them.
