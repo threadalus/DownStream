@@ -31,7 +31,7 @@ When downstream recovers new keys from a licence, it pushes them to **all** conf
 - downstream skips keys that already exist in a vault, and never overwrites them. Only a failed decode check removes a pair (see below).
 - A vault marked `no_push: true` receives lookups, but downstream never writes to it. This is useful for read-only or shared upstream vaults you do not own.
 
-downstream pushes keys from every source, not only a local CDM. A run against a remote server that licenses with its own CDM (`--remote`) writes the keys the server returns, and `downstream import` writes the keys it reads from an export file.
+downstream pushes keys from every source, not only a local CDM. A run against a remote server that licenses with its own CDM (`--remote`) writes the keys the server returns, and `downstream-dl import` writes the keys it reads from an export file.
 
 ### Wrong keys from a poisoned vault
 

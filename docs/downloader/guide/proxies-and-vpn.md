@@ -293,11 +293,11 @@ cannot reach it.
 
 #### Test it first
 
-`downstream tunnel-test` checks the route before a real run. Add `--server <name>` to test a
+`downstream-dl tunnel-test` checks the route before a real run. Add `--server <name>` to test a
 server other than the default one, and `--proxy <value>` to test the route through a proxy:
 
 ```shell
-downstream tunnel-test
+downstream-dl tunnel-test
 ```
 
 It does three steps, and it stops at the first one that fails:
@@ -406,7 +406,7 @@ Keep both locations in one country. Some CDNs also check the country of the down
 and refuse a `--proxy-download` exit in another country with a 403. This applies to every
 proxy provider.
 
-`downstream search --proxy controld:ca` works the same way as `dl`.
+`downstream-dl search --proxy controld:ca` works the same way as `dl`.
 
 ### What you need
 

@@ -16,8 +16,8 @@ built-in HTTP server.
 
 ## What it does
 
-downstream does everything except talk to the streaming platform. You write that part
-as a service module ([Creating a Service](dev/creating-a-service.md)). Point downstream
+DownStream ships 14 service adapters under `downstream/services`. You can also
+write a service module ([Creating a Service](dev/creating-a-service.md)). Point downstream
 at a title and it will:
 
 - Fetch the title metadata (movies, full series, seasons, episodes, albums, tracks).
@@ -42,7 +42,7 @@ at a title and it will:
 | Subtitles | SRT, WebVTT, ASS/SSA, TTML and more, with optional SDH stripping and format conversion |
 | Key vaults | SQLite, MySQL, and HTTP/API vaults to store and share content keys |
 | Proxies | Basic proxies plus Control D, NordVPN, ProtonVPN, Surfshark, Windscribe, ExpressVPN, Gluetun, and Hola providers |
-| Services | A plugin API for the service modules you write. downstream includes none |
+| Services | 14 built-in adapters under `downstream/services`, plus a plugin API for extra modules |
 | Automation | A REST API with a job queue, live progress, history, and [remote sessions](guide/remote-sessions.md) |
 
 ## Installation at a glance
@@ -55,7 +55,7 @@ A git clone with `uv` is the recommended way to install downstream.
     git clone https://github.com/threadalus/DownStream.git
     cd DownStream
     uv sync --locked --python 3.13 --group dev --group test
-    uv run downstream setup
+    uv run downstream-dl setup
     uv run downstream-dl env check
     ```
 
@@ -63,20 +63,20 @@ A git clone with `uv` is the recommended way to install downstream.
 
     ```shell
     uv tool install git+https://github.com/threadalus/DownStream.git
-    downstream setup
+    downstream-dl setup
     ```
 
     This installs downstream into the tool folder of `uv`, not a folder that you
-    choose. `downstream setup` then puts the tools, config, and data in your user
+    choose. `downstream-dl setup` then puts the tools, config, and data in your user
     data and config directories.
 
-In a clone, run every command as `uv run downstream ...`. The examples on this site use
-the bare `downstream` command.
+In a clone, run every command as `uv run downstream-dl ...`. The examples on this site use
+the bare `downstream-dl` command.
 
 !!! note "External tools"
     downstream shells out to FFmpeg, MKVToolNix, shaka-packager, Bento4, and
     `dovi_tool` for decryption, repacking, muxing, and Dolby Vision work.
-    `downstream setup` downloads them when a portable build exists for your system. See
+    `downstream-dl setup` downloads them when a portable build exists for your system. See
     [Installation](getting-started/installation.md) for the full list and recommended versions.
 
 ## A first download
@@ -102,5 +102,5 @@ to go from a fresh install to your first file.
 - **[Server Overview](dev/rest-api/index.md)**. Operate the `serve` HTTP server and drive downloads programmatically.
 
 !!! tip "Getting help"
-    Operate `downstream --help` or `downstream-dl dl --help` at any time. The community
+    Operate `downstream-dl --help` or `downstream-dl dl --help` at any time. The community
     [Discord](https://discord.gg/mHYyPaCbFK) is the fastest place to ask questions.

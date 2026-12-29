@@ -8,30 +8,29 @@ command, and learn where the finished file lands.
 !!! note "Before you start"
     This guide assumes that you installed downstream as
     [Installation](installation.md) describes. The examples use the bare
-    `downstream` command. From a git clone, the recommended install, run each
-    one as `uv run downstream ...`, for example `uv run downstream-dl env check`.
+    `downstream-dl` command. From a git clone, the recommended install, run each
+    one as `uv run downstream-dl ...`, for example `uv run downstream-dl env check`.
 
-!!! warning "downstream includes no services"
-    downstream handles manifests, DRM, downloading, and muxing. It does not include a
-    module for any streaming platform, so you write that part yourself
-    ([step 3](#3-write-a-service)). `EXAMPLE` in this guide stands in for the tag you
-    give yours.
+!!! note "Services"
+    DownStream ships 14 adapters under `downstream/services`. `EXAMPLE` in this
+    guide stands in for a service tag. To add another platform, write a service
+    module ([step 3](#3-write-a-service)).
 
 ## 1. Run setup
 
 downstream drives several external tools (FFmpeg, MKVToolNix, shaka-packager, and
 others) to decrypt, repack, and mux media, and it needs a config file. The
-`downstream setup` command prepares both. Run it after `uv sync`, and you can
+`downstream-dl setup` command prepares both. Run it after `uv sync`, and you can
 run it again at any time:
 
 ```shell
-downstream setup
+downstream-dl setup
 ```
 
 Setup downloads the missing required tools and, if you agree, groups of optional
 tools. If no `downstream.yaml` exists, it writes a minimal one with your downloads
 folder. It also makes the data folders and lets you import `.wvd` and `.prd`
-devices, one file or a whole folder at a time. [Installation](installation.md#what-downstream-setup-does) tells you what
+devices, one file or a whole folder at a time. [Installation](installation.md#what-downstream-dl-setup-does) tells you what
 each step does and where the files go.
 
 Then make sure that downstream finds the tools:
@@ -84,8 +83,8 @@ variables, including `resolution`, `video`, `audio`, `hdr`, `edition`, `tag`, an
 ## 3. Write a service
 
 The service tag you pass to `dl` (like `EXAMPLE`) maps to a **service module**, the
-plugin that talks to one streaming platform. downstream includes none, so you write
-the one you need. [Creating a Service](../dev/creating-a-service.md) covers how.
+plugin that talks to one streaming platform. DownStream ships 14 adapters; you
+can also write the one you need. [Creating a Service](../dev/creating-a-service.md) covers how.
 
 Put the finished module in your `directories.services` folder (`downstream-dl env info`
 shows the path). The tag then works with `dl`, `search`, and the other service
@@ -95,12 +94,12 @@ commands.
 
 Most streaming services encrypt their titles. To fetch content keys, downstream
 needs a **CDM**, a Widevine device (`.wvd`) or a PlayReady device (`.prd`). If you
-imported devices during `downstream setup`, they are already in place. If setup also
+imported devices during `downstream-dl setup`, they are already in place. If setup also
 wrote your config, it set `cdm.default` to the device that you chose. Otherwise, add a
 Widevine device you already have with:
 
 ```shell
-downstream wvd add /path/to/device.wvd
+downstream-dl wvd add /path/to/device.wvd
 ```
 
 This validates the file and moves it into your WVDs directory. Then point services
@@ -117,7 +116,7 @@ PlayReady works the same way with `.prd` files created and managed by the
 [`prd`](../guide/cli-reference.md#prd) command. If a title is DRM-free, downstream needs no CDM.
 
 !!! tip
-    Operate `downstream wvd parse my_device` to inspect a device's security level
+    Operate `downstream-dl wvd parse my_device` to inspect a device's security level
     and contents, and `downstream-dl env info` to show where downstream stores WVDs and PRDs.
 
 ## 5. Supply authentication
@@ -155,7 +154,7 @@ If you have a URL or ID already, skip this. Otherwise, find a title on the servi
 and note the `id` it prints, because that is what you feed to `dl`:
 
 ```shell
-downstream search EXAMPLE "My Show"
+downstream-dl search EXAMPLE "My Show"
 ```
 
 You can also show what a service gives for a given title without downloading:
@@ -215,7 +214,7 @@ See the [CLI reference](../guide/cli-reference.md#dl) for every flag, and
 ## 8. Where the output lands
 
 By default, downstream writes finished files to the `downloads` directory.
-`downstream-dl env info` shows its exact path. A config from `downstream setup` uses the
+`downstream-dl env info` shows its exact path. A config from `downstream-dl setup` uses the
 folder that you gave at its prompt. Without that setting, the default is a `downloads`
 folder one level above the installed `downstream` package. Override it for one
 command with `-o`:
@@ -248,6 +247,6 @@ directories:
   over HTTP.
 
 !!! tip "You are never far from help"
-    `downstream --help`, `downstream-dl dl --help`, and `downstream <command> --help`
+    `downstream-dl --help`, `downstream-dl dl --help`, and `downstream-dl <command> --help`
     show every option. When in doubt, add `--list` to a `dl`
     command to preview what it would do before it downloads anything.

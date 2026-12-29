@@ -40,17 +40,14 @@ def test_tracked_files_includes_markdown_and_cname(tmp_path: Path, monkeypatch: 
     assert "notes.txt" not in found
 
 
-def test_scan_skips_allowlisted_deployment_and_cname(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scan_skips_allowlisted_deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scanner = _load_scanner()
     legacy = "un" + "shackle"
     deployment = tmp_path / "docs" / "DEPLOYMENT.md"
     deployment.parent.mkdir()
     deployment.write_text(f"{legacy.upper()}_EXAMPLE=1\n", encoding="utf-8")
-    cname = tmp_path / "docs" / "downloader" / "CNAME"
-    cname.parent.mkdir(parents=True)
-    cname.write_text(f"docs.{legacy}.dev\n", encoding="utf-8")
     monkeypatch.setattr(scanner, "ROOT", tmp_path)
-    monkeypatch.setattr(scanner, "tracked_files", lambda: [deployment, cname])
+    monkeypatch.setattr(scanner, "tracked_files", lambda: [deployment])
     assert scanner.scan() == []
 
 

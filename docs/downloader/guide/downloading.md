@@ -20,7 +20,7 @@ title argument.
 downstream-dl dl [OPTIONS] SERVICE [SERVICE ARGUMENTS]
 ```
 
-- `downstream`: the root command.
+- `downstream-dl`: the root command.
 - `dl`: the download command. **downstream parses all of the options on this page here**,
   so they go *before* the service tag.
 - `SERVICE`: a service tag such as `EXAMPLE1`, `EXAMPLE2`, `EXAMPLE3`. Service tags are
@@ -873,7 +873,7 @@ downstream-dl dl --skip-dl EXAMPLE 81234567
 [`--export`](cli-reference.md#drm-keys-decryption) writes an export into the configured exports
 directory. It holds the manifest, the DRM init data, the content keys, the KIDs of each track
 and the title metadata for each title. For a DASH or ISM title, it also holds the manifest
-snapshot: the manifest as the service left it, with the filtered periods that the download skips. `downstream import` reads it to reconstruct
+snapshot: the manifest as the service left it, with the filtered periods that the download skips. `downstream-dl import` reads it to reconstruct
 a download later, and gives each track only the content keys for its KIDs. The import uses the
 saved manifest, so it skips the same periods and does not fetch the manifest again. The importer also reads the
 older downstream `version: 2` files and unidl's own export files.

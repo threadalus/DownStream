@@ -19,10 +19,10 @@ There are two independent ways to enable debug logging, and they do slightly dif
     The root-level flag turns on verbose logging for a single invocation:
 
     ```console
-    downstream -d dl SERVICE TITLE_ID
+    downstream-dl -d dl SERVICE TITLE_ID
     ```
 
-    It must come **before** the subcommand, because it is an option on the root `downstream` command, not on `dl`.
+    It must come **before** the subcommand, because it is an option on the root `downstream-dl` command, not on `dl`.
 
     `-d` does three things:
 
@@ -159,7 +159,7 @@ downstream-dl cfg debug_requests true
 With `debug_requests: true`, downstream leaves those libraries at `DEBUG` level when you operate it with `-d`, so their request/response chatter appears in the console.
 
 !!! note "The console logs need `-d`"
-    Without `-d` (verbose console logging), downstream shows no HTTP library logs. Combine them: `downstream -d dl ...` with `debug_requests: true` in config.
+    Without `-d` (verbose console logging), downstream shows no HTTP library logs. Combine them: `downstream-dl -d dl ...` with `debug_requests: true` in config.
 
 ### Request records in the JSON debug log
 
@@ -301,7 +301,7 @@ Each command reports how many files it removed and how much space it freed, then
 !!! example "A required tool is missing"
     **Symptom:** decryption, muxing, or analysis fails early, sometimes with a "binary not found" style error.
 
-    **Inspect:** use `downstream-dl env check` and look for a red `✗` on a **required** row. Run `downstream setup` to install it, or install it by hand, and re-run.
+    **Inspect:** use `downstream-dl env check` and look for a red `✗` on a **required** row. Run `downstream-dl setup` to install it, or install it by hand, and re-run.
 
 !!! example "Decryption produces garbage or fails"
     **Symptom:** the download completes but the file will not play, or the decrypt step errors.

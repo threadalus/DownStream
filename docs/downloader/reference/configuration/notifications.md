@@ -59,7 +59,7 @@ Add only the channels you use. Every configured channel gets every wanted event.
 ## Test your channels
 
 ```shell
-downstream util notify-test
+downstream-dl util notify-test
 ```
 
 It sends a test alert to every configured channel and exits 1 if one fails.

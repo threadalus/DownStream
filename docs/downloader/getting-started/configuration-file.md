@@ -9,7 +9,7 @@ A single configuration file named `downstream.yaml` controls almost everything a
 
 The main configuration file is always named `downstream.yaml`. It uses plain YAML. You can open and edit it in any text editor, or manage individual values with the [`downstream-dl cfg`](#editing-the-config-with-downstream-cfg) command.
 
-The file only needs to contain the keys you want to change from their defaults, with one exception: `dl` needs an [`output_template`](../reference/configuration/output.md#output_template) to name its files, and stops with an error without one. [`downstream setup`](installation.md#what-downstream-setup-does) writes a first config that has one.
+The file only needs to contain the keys you want to change from their defaults, with one exception: `dl` needs an [`output_template`](../reference/configuration/output.md#output_template) to name its files, and stops with an error without one. [`downstream-dl setup`](installation.md#what-downstream-dl-setup-does) writes a first config that has one.
 
 ## Where the config file lives
 
@@ -23,8 +23,8 @@ When downstream starts, it searches a fixed list of locations and uses the **fir
 
 Where the file belongs depends on how you installed downstream:
 
-- **Git clone (recommended).** Keep the file at `downstream/downstream.yaml` inside the clone, which is location 1. [`downstream setup`](installation.md#what-downstream-setup-does) writes a new config there, and it stays with the clone when you update it.
-- **`uv` tool install.** Use location 3, your per-user config directory. A `uv` tool upgrade replaces the package folder, so a file at location 1 or 2 is lost. `downstream setup` writes a new config there.
+- **Git clone (recommended).** Keep the file at `downstream/downstream.yaml` inside the clone, which is location 1. [`downstream-dl setup`](installation.md#what-downstream-dl-setup-does) writes a new config there, and it stays with the clone when you update it.
+- **`uv` tool install.** Use location 3, your per-user config directory. A `uv` tool upgrade replaces the package folder, so a file at location 1 or 2 is lost. `downstream-dl setup` writes a new config there.
 
 The path of the per-user config directory depends on your operating system:
 
@@ -156,7 +156,7 @@ $ downstream-dl cfg --list
 When it writes, `downstream-dl cfg` targets the config file that downstream loaded. If none exists yet, it makes `downstream.yaml` in the `downstream` package folder (location 1 above):
 
 - **Git clone.** That is `downstream/downstream.yaml` in the clone, which is the correct place.
-- **`uv` tool install.** A tool upgrade replaces the package folder and deletes that file. Run `downstream setup` first, which writes the config to your user config directory, or make the file there yourself. Then `downstream-dl cfg` writes to it.
+- **`uv` tool install.** A tool upgrade replaces the package folder and deletes that file. Run `downstream-dl setup` first, which writes the config to your user config directory, or make the file there yourself. Then `downstream-dl cfg` writes to it.
 
 !!! warning "Editing with `cfg` strips comments"
     Because `downstream-dl cfg` rewrites the whole file when it saves, a write removes any comments in `downstream.yaml`. If you keep important notes as comments, edit the file by hand instead, or keep those notes elsewhere.

@@ -3,7 +3,7 @@
 downstream is a modular archival tool for movies, TV, and music. It ships as a
 single Python package named `downstream` that installs two console commands:
 `downstream` (web UI) and `downstream-dl` (download engine). This page covers
-`uv sync`, the `downstream setup` command, the Python version downstream needs,
+`uv sync`, the `downstream-dl setup` command, the Python version downstream needs,
 and the external command-line tools it expects to find.
 
 !!! note "What you get"
@@ -18,7 +18,7 @@ A clone keeps downstream, its external tools, its config, its data folders, and
 your services together in one folder that you can see.
 
 Install [uv](https://docs.astral.sh/uv/), then sync the locked environment and run
-[`downstream setup`](#what-downstream-setup-does):
+[`downstream-dl setup`](#what-downstream-dl-setup-does):
 
 === "Linux"
 
@@ -26,31 +26,31 @@ Install [uv](https://docs.astral.sh/uv/), then sync the locked environment and r
     git clone https://github.com/threadalus/DownStream.git
     cd DownStream
     uv sync --locked --python 3.13 --group dev --group test
-    uv run downstream setup
+    uv run downstream-dl setup
     ```
 
 The last lines of setup tell you to check your tools with
 `uv run downstream-dl env check`. Run downstream from the clone with
-`uv run downstream ...`.
+`uv run downstream-dl ...`.
 
 To install without a clone, see
 [Advanced: install as a uv tool](#advanced-install-as-a-uv-tool).
 
-## What `downstream setup` does
+## What `downstream-dl setup` does
 
-`downstream setup` prepares a new installation. Run it after `uv sync`, and you
+`downstream-dl setup` prepares a new installation. Run it after `uv sync`, and you
 can run it again at any time:
 
 === "From a clone"
 
     ```shell
-    uv run downstream setup
+    uv run downstream-dl setup
     ```
 
 === "Installed as a uv tool"
 
     ```shell
-    downstream setup
+    downstream-dl setup
     ```
 
 The command does these steps:
@@ -152,7 +152,7 @@ virtual environment, make sure that it is on a supported version.
 
 ## Installing by hand
 
-Install downstream with `uv` and then run `downstream setup`, or install the
+Install downstream with `uv` and then run `downstream-dl setup`, or install the
 [external tools](#external-tools-on-your-path) yourself.
 
 ### Running from a clone
@@ -167,7 +167,7 @@ cd DownStream
 uv sync --locked --python 3.13 --group dev --group test
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend build
-uv run downstream setup
+uv run downstream-dl setup
 ```
 
 `uv sync` installs Python dependencies without requiring Node or pnpm, while running the web UI from a source checkout requires building the frontend assets once with `pnpm --dir frontend build` (re-run after frontend edits). Installing from a source URL with `uv tool install git+...` runs the Hatchling build hook, which also requires Node 26 and pnpm 12.29 on `PATH` to build the wheel. Prebuilt wheels, source distributions (sdists), and the Docker image ship the built web UI with no Node or pnpm runtime required.
@@ -186,18 +186,18 @@ their `PATH` without a clone.
 
 !!! note "Where a uv tool install keeps files"
     `uv tool install` puts downstream into the tool folder of `uv`, not into a
-    folder that you choose. `downstream setup` therefore puts the external
+    folder that you choose. `downstream-dl setup` therefore puts the external
     tools, the config, and the data folders in your user data and config
     directories (see [Where setup puts files](#where-setup-puts-files)). A git
     clone is the easier setup: its tools, config, data, and services stay in
     one folder that you can see. On the first run from a `uv` tool install,
-    `downstream setup` tells you this and asks if you want to continue.
+    `downstream-dl setup` tells you this and asks if you want to continue.
 
 Install the tool and run setup:
 
 ```shell title="Install as a uv tool"
 uv tool install git+https://github.com/threadalus/DownStream.git
-downstream setup
+downstream-dl setup
 ```
 
 When it finishes, open a new terminal if the `PATH` change has not applied yet,
@@ -220,11 +220,11 @@ then run `downstream-dl env check` there.
 downstream shells out to a number of external command-line programs for media
 processing and DRM work. It looks for each one first in the `binaries/` folder
 inside the installed package, then in the `binaries` folder of your user data
-directory, and then on your system `PATH`. `downstream setup` installs tools into
+directory, and then on your system `PATH`. `downstream-dl setup` installs tools into
 the first folder in a clone and into the second for a `uv` tool install. Installing a tool system-wide or putting it into one of those folders
 both work.
 
-`downstream setup` installs the required tools and some optional ones for you.
+`downstream-dl setup` installs the required tools and some optional ones for you.
 Use the tables below when you install a tool by hand.
 
 ### Required tools
@@ -311,7 +311,7 @@ tool reports, or `-` when it reports none. It ends with a summary line such as
 `All required tools installed ✓` or `Missing required: <names>`.
 
 If a required tool shows as missing, `env check` tells you to run
-`downstream setup`. You can also install the tool by hand and put it on your
+`downstream-dl setup`. You can also install the tool by hand and put it on your
 `PATH` (or in one of the `binaries` folders), then re-run the check.
 
 !!! tip "`downstream` is not found after a uv tool install"
@@ -334,5 +334,5 @@ searches for one, so you know where to make it. See the
 ## Next steps
 
 - Set up your [configuration](configuration-file.md) file (`downstream.yaml`), or
-  let `downstream setup` write a first one.
+  let `downstream-dl setup` write a first one.
 - Start [downloading](../guide/downloading.md) titles when `env check` finds every required tool.
