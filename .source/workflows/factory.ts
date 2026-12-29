@@ -79,7 +79,7 @@ uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tool
   .job('test-python', {
     user: 'nonroot',
     timeoutMinutes: 20,
-    egress: [...python],
+    egress: python,
     env,
     steps: [
       uv,
