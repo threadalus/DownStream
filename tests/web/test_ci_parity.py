@@ -278,17 +278,6 @@ def test_browser_worker_count_ignores_missing_cgroup_files(tmp_path, monkeypatch
     assert check_local.browser_worker_count(env={}) == 1
 
 
-def test_narrow_search_runs_on_both_browsers_when_navigation_is_selected(monkeypatch):
-    calls = []
-    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
-    changes = {"frontend/src/app/GlobalSearchModal.tsx"}
-    check_local.run_browser_tests(check_local.select_tests(changes), changes)
-    install, chromium, webkit = calls
-    assert install[-3:] == ("--with-deps", "chromium", "webkit")
-    assert "--browser=chromium" in chromium and BETA + "test_beta_navigation.py" in chromium
-    assert webkit[-2:] == ("--browser=webkit", NARROW_SEARCH)
-
-
 def test_workflow_runs_narrow_search_in_webkit_once():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     steps = workflow["jobs"]["test-playwright"]["steps"]
@@ -304,17 +293,6 @@ def test_workflow_runs_narrow_search_in_webkit_once():
     assert webkit["env"]["WEBKIT_TEST"] == "${{ needs.changes.outputs.webkit_test }}"
     assert '"$WEBKIT_TEST"' in webkit["run"]
     assert any("--browser=chromium" in step.get("run", "") for step in steps)
-
-
-def test_run_browser_tests_uses_browser_worker_count(monkeypatch):
-    calls = []
-    monkeypatch.setattr(check_local, "browser_worker_count", lambda: 1)
-    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
-    check_local.run_browser_tests({BETA + "test_beta_movies.py"}, set())
-    _, browser = calls
-    assert "webkit" not in calls[0]
-    idx = browser.index("-n")
-    assert browser[idx + 1] == "1"
 
 
 def test_ensure_frontend_dist_auto_build_guards(request, tmp_path, monkeypatch):

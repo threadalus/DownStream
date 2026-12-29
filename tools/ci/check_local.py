@@ -1,4 +1,4 @@
-"""Lint changed files before a push, or pick and run the browser tests a PR changes. CI runs every suite on release tags."""
+"""Lint changed files before a push, or pick the browser tests a PR changes. CI runs every suite on release tags."""
 
 from __future__ import annotations
 
@@ -321,24 +321,6 @@ def browser_worker_count(mem_bytes: int | None = None, env: Mapping[str, str] | 
     if total_mem is not None and total_mem < LOW_RAM_BYTES:
         return 1
     return 2
-
-
-def run_browser_tests(tests: set[str], changes: set[str]) -> None:
-    if not tests:
-        return
-    pytest = ("uv", "run", "--group", "test", "pytest", "-c", "pyproject.toml", "-q")
-    browser = ("-p", "no:asyncio", "-p", "no:aiohttp", "-o", "pythonpath=. tests/web/beta")
-    engines = ("chromium", "webkit") if NAVIGATION in tests else ("chromium",)
-    run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", *engines)
-    run(
-        *pytest, *browser, "--browser=chromium", "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests)
-    )
-    if NAVIGATION in tests:
-        run(*pytest, *browser, "--browser=webkit", NARROW_SEARCH)
-    late_answers = BETA + "test_beta_late_answers.py"
-    routes = leaf_route_filters(changes)
-    if routes and late_answers not in tests:
-        run(*pytest, *browser, "-k", " or ".join(routes), late_answers)
 
 
 def installed_pre_push_path() -> Path | None:

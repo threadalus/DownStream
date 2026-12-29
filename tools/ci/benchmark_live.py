@@ -28,28 +28,3 @@ def refusal(evidence):
         if type(evidence.get(name)) is not kind or evidence[name] is False
     ]
     return "unavailable, because there was no read-only evidence that " + ", that ".join(missing) if missing else None
-
-
-def check(evidence, activity, sample):
-    """Run `sample` once on a server shown to be idle. Answer "measure", or "unavailable, because ..." to discard it.
-
-    `evidence` must not change the server. `activity` reads /api/busy, and is not called until the evidence is complete.
-    """
-    before = dict(evidence())
-    if reason := refusal(before):
-        return reason
-
-    def problem():
-        reply = activity()
-        if {key: type(value) for key, value in reply.items()} != {key: type(value) for key, value in IDLE.items()}:
-            return "unavailable, because the activity reply is incomplete"
-        if reply != IDLE:
-            return "unavailable, because work is running or waiting"
-        if evidence() != before:
-            return "unavailable, because the server changed during the check"
-        return None
-
-    if reason := problem():
-        return reason
-    sample()
-    return problem() or "measure"

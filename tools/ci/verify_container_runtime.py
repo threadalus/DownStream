@@ -263,7 +263,6 @@ def verify_container(image: str, *, uid_gid: str = "1026:100") -> None:
     info = inspect_image_metadata(image)
     print(f"OK: image metadata verified (linux/amd64, USER={info['Config']['User']}, id={info['Id'][:19]})")
 
-    # 1. Layer / filesystem secret & manifest audit.
     audit_res = _run_docker(
         [
             "run",
@@ -284,7 +283,6 @@ def verify_container(image: str, *, uid_gid: str = "1026:100") -> None:
     audit_data = json.loads(audit_res.stdout.strip().splitlines()[-1])
     print(f"OK: image layer/filesystem audit clean ({len(audit_data['services'])} services, 0 leaks)")
 
-    # 2. Media tools + pymediainfo/libmediainfo0v5 + tzdata under non-root --user 1026:100.
     tools_res = _run_docker(
         [
             "run",
@@ -307,7 +305,6 @@ def verify_container(image: str, *, uid_gid: str = "1026:100") -> None:
     tools_data = json.loads(tools_res.stdout.strip().splitlines()[-1])
     print(f"OK: all media tools and bindings verified under --user {uid_gid}: {sorted(tools_data)}")
 
-    # 3. Live container smoke test under --user 1026:100 + --read-only rootfs.
     tmp_root = Path(tempfile.mkdtemp(prefix="downstream-container-smoke-"))
     cid = ""
     try:
