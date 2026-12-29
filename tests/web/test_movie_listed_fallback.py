@@ -199,9 +199,6 @@ def film(env: Any, monkeypatch: pytest.MonkeyPatch) -> Film:  # noqa: F811
     return Film(env, monkeypatch)
 
 
-# ---- The two steps ----
-
-
 @pytest.mark.parametrize("answer", [REFUSED, NO_TRACK, failed("TRACK_NOT_FOUND", "No video")])
 def test_the_listed_step_is_downloaded_when_the_service_cant_supply_the_unlisted_one(film: Film, answer: dict) -> None:
     film.ladder([{**HEVC, "range": "HDR10"}, {**AVC, "min": 720, "max": 720}])
@@ -286,9 +283,6 @@ def test_a_first_step_that_wrote_a_video_is_not_followed_by_another(film: Film) 
     film.admit()
     assert film.run() == "failed"
     assert film.engine.asked == ["HEVC"]
-
-
-# ---- On a worker ----
 
 
 @pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
@@ -388,9 +382,6 @@ def test_a_restart_follows_a_remote_workers_first_step_to_the_listed_one(film: F
         worker.close()
 
 
-# ---- Stopped ----
-
-
 def test_a_stop_during_the_first_step_ends_the_download(film: Film) -> None:
     film.engine.answers["HEVC"] = {}  # still downloading
     film.admit()
@@ -446,9 +437,6 @@ def test_a_job_paused_during_the_first_step_holds_the_second(film: Film, stop: b
     assert film.job.children[0].state == ("stopped" if stop else "completed")
 
 
-# ---- An unknown result ----
-
-
 def test_the_listed_step_waits_for_a_first_step_whose_result_is_unknown(
     film: Film, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -492,9 +480,6 @@ def test_the_listed_step_is_never_started_beside_a_job_not_known_to_have_ended(
     film.admit()
     film.run()
     assert asked == ["HEVC"] and film.job.state == "paused"
-
-
-# ---- Restarts ----
 
 
 def killed(codec: str) -> Callable[[dict], None]:
@@ -618,9 +603,6 @@ def test_a_restart_tells_why_another_failure_ended_the_first_step(film: Film) ->
     assert film.card["cause"] == "Widevine licence refused"
 
 
-# ---- What is stored ----
-
-
 def test_a_job_saved_without_a_listed_step_runs_as_it_did(film: Film) -> None:
     request = film.request()
     older = {k: v for k, v in request.runtime_options().items() if k != "listed_fallback"}
@@ -642,9 +624,6 @@ def test_a_job_saved_without_a_listed_step_runs_as_it_did(film: Film) -> None:
 def test_a_ladder_that_tries_nothing_unlisted_stores_no_listed_step(film: Film) -> None:
     film.ladder([AVC, SMALL])
     assert "listed_fallback" not in film.request().effective_options
-
-
-# ---- A movie already on disk ----
 
 
 def on_disk(codec: str, resolution: str, **info: str) -> dict[str, Any]:

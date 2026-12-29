@@ -1,4 +1,4 @@
-"""Step 0 verification harness for Shelf UI 100% parity, desktop layout, Zero-YAML, and #127 live reload.
+"""Verification harness for Shelf UI 100% parity, desktop layout, Zero-YAML, and #127 live reload.
 
 Enforces:
 1. Parity gate: every internal /api/* route and public config/series setting in downstream/web/web.py

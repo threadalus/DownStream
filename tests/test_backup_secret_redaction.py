@@ -1,4 +1,4 @@
-"""Canary Backup/Restore & Secret Redaction tests for Phase 4 (#57).
+"""Canary Backup/Restore & Secret Redaction tests (#57).
 
 Plants unique synthetic sentinel values across every credential surface (CDM files, cookies,
 UI auth/API keys, current and obsolete Sonarr keys, Radarr key, TMDB key, offsite S3/WebDAV creds & passphrase,

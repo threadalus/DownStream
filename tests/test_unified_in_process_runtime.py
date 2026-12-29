@@ -1,6 +1,6 @@
 """Unified single-process runtime, WorkerProcess killpg, remote CLI, and loop responsiveness tests (#57).
 
-Covers Phase 4 DoD criteria:
+Covers:
 1. Single-process verification (zero `serve` daemon subprocesses in process tree) and zero self-HTTP
    loopback sockets while UI/sync exercises `/api/downloader/test`, `engine.system.services()`,
    `engine.system.health()`, `engine.system.config()`, and `engine.jobs.list()`.
