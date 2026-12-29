@@ -10,11 +10,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { RETURN_TITLE_STORAGE_KEY } from '../api/session';
 import { say, type IconName } from '../ui/index';
 import { useAppRuntime, useAppState } from './AppRuntimeContext';
 
 export const LIBRARY_TAB_STORAGE_KEY = 'ds:library:tab';
-export const RETURN_TITLE_STORAGE_KEY = 'ds:return:title';
+export { RETURN_TITLE_STORAGE_KEY };
 
 const DEFAULT_STALE_UPDATE_MESSAGE =
   'Save changes before reloading.';

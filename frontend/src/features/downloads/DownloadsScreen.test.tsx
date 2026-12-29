@@ -13,6 +13,11 @@ const res = (b: unknown, status = 200) => new Response(typeof b === 'string' ? b
 const json = (b: unknown, s = 200) => Promise.resolve(res(b, s));
 const urlOf = (i: Parameters<typeof fetch>[0]) => (typeof i === 'string' ? i : i instanceof URL ? `${i.pathname}${i.search}` : i.url);
 const jsonBody = (init?: RequestInit) => (typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined);
+const runsPage = (rows: DownloadRun[], selected: DownloadRun | null = null): PaginatedRunsResponse => {
+  const queued = rows.filter((r) => r.waiting);
+  const items = rows.filter((r) => !r.waiting && r.outcome !== 'running');
+  return { items, total: items.length, queued, counts: { all: items.length, failed: items.filter((r) => r.outcome === 'failed').length }, selected };
+};
 const BASE: DownloadRun = { id: 'run-fail-1', series: 'Harbor Lights', tvdbId: 900001, sxxeyy: 'S01E03', title: 'Low Tide', service: 'ATVP', outcome: 'failed', episodeId: 1003, batch: 'job-1', cause: 'Service timed out (ref 123abc)', started: '2026-12-05T09:00:00+00:00', ended: '2026-12-05T09:01:00+00:00' };
 const ASK: DownloadRun = { id: 'run-live-1', series: 'Harbor Lights', tvdbId: 900001, sxxeyy: 'S01E04', title: 'High Tide', service: 'ATVP', outcome: 'running', step: 'downloading', batch: 'job-1', prompt: { id: 'p1', service: 'ATVP', text: 'Enter 6-digit code', run: 'run-live-1' } };
 const STATE: StatePayload = { service_names: { ATVP: 'Apple TV+' }, series: [{ tvdbId: 900001, title: 'Harbor Lights' }], dl_options: [{ flag: '--acodec-priority', clearable: true }] };
@@ -50,7 +55,7 @@ function mountDownloads(fetchImpl: typeof fetch, initialNode: ReactNode) {
 describe('DownloadsScreen queries, mutations, prompt state, and retry origins', () => {
   it('rejects malformed history rows before rendering or paging them', () => {
     for (const invalid of [
-      [null], { items: {}, total: 1 }, { items: [BASE], total: '1' },
+      [null], [BASE], { items: {}, total: 1 }, { items: [BASE], total: '1' },
       { items: [], total: 0, queued: [null] }, { items: [], total: 0, selected: { id: 1 } },
     ]) expect(() => parseRunsPage(invalid)).toThrow();
   });
@@ -88,7 +93,7 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     let failInput = true;
     const { container, runtime, remount } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
       const url = urlOf(input); calls.push({ method: init?.method ?? 'GET', url, body: jsonBody(init) });
-      if (url.startsWith('/api/runs?')) return json([ASK, BASE]);
+      if (url.startsWith('/api/runs?')) return json(runsPage([ASK, BASE]));
       if (url === '/api/leftovers') return json({ items: [], days: 7 });
       if (url === '/api/busy') return json({ running: 1, queued: 0, approvals: [] });
       if (url === '/api/runs/run-live-1/input' && failInput) { failInput = false; return json('Try again', 500); }
@@ -131,7 +136,7 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     let resolveRetry: ((r: Response) => void) | null = null;
     const { container, runtime, remount } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
       const url = urlOf(input), method = init?.method ?? 'GET'; calls.push({ method, url, body: jsonBody(init) });
-      if (url.startsWith('/api/runs?')) return json(rows);
+      if (url.startsWith('/api/runs?')) return json(runsPage(rows, BASE));
       if (url === '/api/leftovers') return json({ items: [{ folder: 'ep-1', series: 'Harbor Lights', sxxeyy: 'S01E02', size: 1e9, since: 1700000000 }], days: 7 });
       if (url === '/api/busy') return json({ running: 0, queued: 3, approvals: [] });
       if (url === '/api/ui/download' && method === 'POST') return new Promise<Response>((r) => { resolveRetry = r; });
@@ -157,7 +162,7 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     const ask2: DownloadRun = { ...ASK, id: 'run-live-2', sxxeyy: 'S01E05', prompt: { id: 'p1', service: 'ATVP', text: 'Enter 6-digit code', run: 'run-live-2' } };
     const { container, runtime, remount } = mountDownloads(vi.fn<typeof fetch>((input) => {
       const url = urlOf(input);
-      if (url.startsWith('/api/runs?')) return json([ASK, ask2]);
+      if (url.startsWith('/api/runs?')) return json(runsPage([ASK, ask2]));
       if (url === '/api/leftovers') return json({ items: [], days: 7 });
       if (url === '/api/busy') return json({ running: 1, queued: 0, approvals: [] });
       return json(url === '/api/log' ? { running: false, updated: null } : url === '/api/state' ? STATE : {});
@@ -186,7 +191,7 @@ describe('DownloadsScreen queries, mutations, prompt state, and retry origins', 
     const refresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
     const { container } = mountDownloads(vi.fn<typeof fetch>((input, init) => {
       const url = urlOf(input), method = init?.method ?? 'GET'; calls.push({ method, url, body: jsonBody(init) });
-      if (url.startsWith('/api/runs?')) return json([BASE, unavailable, queued]);
+      if (url.startsWith('/api/runs?')) return json(runsPage([BASE, unavailable, queued], BASE));
       if (url === '/api/leftovers') return json({ items: [{ folder: 'ep-del', series: 'Harbor Lights', sxxeyy: 'S01E02', size: 1e9, since: 1700000000 }], days: 7 });
       if (url === '/api/busy') return json({ running: 1, queued: 1, approvals: [] });
       if (url === '/api/jobs/job-1/options' && method === 'GET') {

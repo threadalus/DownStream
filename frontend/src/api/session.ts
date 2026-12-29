@@ -63,7 +63,7 @@ export interface SessionController extends SessionScope {
   dispose(): void;
 }
 
-const RETURN_TITLE_STORAGE_KEY = 'ds:return:title';
+export const RETURN_TITLE_STORAGE_KEY = 'ds:return:title';
 
 function clearReturnTitle(): void {
   try {

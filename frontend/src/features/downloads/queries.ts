@@ -7,7 +7,6 @@ import { leftoversQueryOptions, queryKeys, useSensitiveMutation } from '../../qu
 import { PAGE_SIZE, isDownloadRun, type DownloadRun, type LeftoverItem, type PaginatedRunsResponse } from './downloadsModel';
 import type { RetryPayload } from './JobOptionsSheet';
 
-export type RunsPagePayload = { readonly kind: 'raw'; readonly runs: DownloadRun[] } | { readonly kind: 'paginated'; readonly page: PaginatedRunsResponse };
 export interface JobOptionsPayload { readonly options: Record<string, unknown>; readonly service_options: Record<string, unknown> }
 export interface DownloaderLogPayload { readonly log?: string }
 export interface RetryOriginEntry { readonly origin: string; readonly pending: boolean }
@@ -80,38 +79,35 @@ function isRunsPage(value: unknown): value is PaginatedRunsResponse {
     && (value['selected'] == null || isDownloadRun(value['selected']));
 }
 
-export function parseRunsPage(raw: unknown): RunsPagePayload {
-  if (isRunList(raw)) return { kind: 'raw', runs: raw };
-  if (isRunsPage(raw)) return { kind: 'paginated', page: raw };
+export function parseRunsPage(raw: unknown): PaginatedRunsResponse {
+  if (isRunsPage(raw)) return raw;
   throw new PayloadValidationError(UNREADABLE_ANSWER_MESSAGE);
 }
 
-export function mergeRunsPages(pages: readonly RunsPagePayload[] | undefined): { paginatedRuns: PaginatedRunsResponse | null; rawRuns: DownloadRun[] | null } {
+export function mergeRunsPages(pages: readonly PaginatedRunsResponse[] | undefined): PaginatedRunsResponse | null {
   const first = pages?.[0];
-  if (!pages || !first) return { paginatedRuns: null, rawRuns: null };
-  if (first.kind === 'raw') return { paginatedRuns: null, rawRuns: first.runs };
+  if (!pages || !first) return null;
   const seen = new Set<string>(), items: DownloadRun[] = [];
-  let batchImports: Record<string, number> = {}, batchFailures: Record<string, number[]> = {}, latest = first.page;
-  for (const entry of pages) {
-    if (entry.kind !== 'paginated') continue;
-    latest = entry.page;
-    for (const row of entry.page.items) if (!seen.has(row.id)) { seen.add(row.id); items.push(row); }
-    if (entry.page.batch_imports) batchImports = { ...batchImports, ...entry.page.batch_imports };
-    if (entry.page.batch_failures) batchFailures = { ...batchFailures, ...entry.page.batch_failures };
+  let batchImports: Record<string, number> = {}, batchFailures: Record<string, number[]> = {}, latest = first;
+  for (const page of pages) {
+    latest = page;
+    for (const row of page.items) if (!seen.has(row.id)) { seen.add(row.id); items.push(row); }
+    if (page.batch_imports) batchImports = { ...batchImports, ...page.batch_imports };
+    if (page.batch_failures) batchFailures = { ...batchFailures, ...page.batch_failures };
   }
-  return { rawRuns: null, paginatedRuns: { ...latest, items, batch_imports: batchImports, batch_failures: batchFailures } };
+  return { ...latest, items, batch_imports: batchImports, batch_failures: batchFailures };
 }
-const collectInfinite = (data: InfiniteData<RunsPagePayload, number>): DownloadRun[] => {
-  const { paginatedRuns, rawRuns } = mergeRunsPages(data.pages);
-  return rawRuns ?? (paginatedRuns ? [...(paginatedRuns.queued ?? []), ...paginatedRuns.items, ...(paginatedRuns.selected ? [paginatedRuns.selected] : [])] : []);
+const collectInfinite = (data: InfiniteData<PaginatedRunsResponse, number>): DownloadRun[] => {
+  const paginatedRuns = mergeRunsPages(data.pages);
+  return paginatedRuns ? [...(paginatedRuns.queued ?? []), ...paginatedRuns.items, ...(paginatedRuns.selected ? [paginatedRuns.selected] : [])] : [];
 };
 
 export const useDownloadsRunsQuery = (runtime: AppRuntime, outcome: string, runId: string | null) =>
-  useInfiniteQuery<RunsPagePayload, Error, InfiniteData<RunsPagePayload, number>, ReturnType<typeof downloadsQueryKeys.runs>, number>({
+  useInfiniteQuery<PaginatedRunsResponse, Error, InfiniteData<PaginatedRunsResponse, number>, ReturnType<typeof downloadsQueryKeys.runs>, number>({
     queryKey: downloadsQueryKeys.runs(outcome, runId), initialPageParam: 0, initialDataUpdatedAt: 0, ...Q_OPTS,
     queryFn: ({ pageParam, signal }) => runtime.http.request(buildRunsUrl(PAGE_SIZE, pageParam, outcome, runId), { signal, validate: parseRunsPage }),
-    getNextPageParam: (last, all) => (last.kind !== 'paginated' || !last.page.items.length ? undefined : ((n) => (n < last.page.total ? n : undefined))(mergeRunsPages(all).paginatedRuns?.items.length ?? 0)),
-    initialData: () => runtime.queryClient.getQueriesData<InfiniteData<RunsPagePayload, number>>({ queryKey: ['runs', 'paginated', outcome] }).map(([, c]) => c).find((c) => c && (!runId || collectInfinite(c).some((r) => r.id === runId))),
+    getNextPageParam: (last, all) => (!last.items.length ? undefined : ((n) => (n < last.total ? n : undefined))(mergeRunsPages(all)?.items.length ?? 0)),
+    initialData: () => runtime.queryClient.getQueriesData<InfiniteData<PaginatedRunsResponse, number>>({ queryKey: ['runs', 'paginated', outcome] }).map(([, c]) => c).find((c) => c && (!runId || collectInfinite(c).some((r) => r.id === runId))),
     placeholderData: (prev) => (!prev || (runId && !collectInfinite(prev).some((r) => r.id === runId)) ? undefined : prev),
   });
 export const useDownloadsLeftoversQuery = (http: HttpClient) => useQuery({ ...leftoversQueryOptions(http), select: (data) => data.items.filter(isLeftover), ...Q_OPTS });
