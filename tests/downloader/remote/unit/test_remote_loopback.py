@@ -261,7 +261,7 @@ def count(server: SimpleNamespace, method: str, route: str, session_id: str | No
 
 
 def polled(server: SimpleNamespace) -> list[tuple[str, str, int]]:
-    """The requests to a prompt or logs route, which the server no longer has and the client never sends."""
+    """The requests to a prompt or logs route, which the client never sends."""
     return [s for s in server.seen if s[1].endswith(("/prompt", "/logs"))]
 
 

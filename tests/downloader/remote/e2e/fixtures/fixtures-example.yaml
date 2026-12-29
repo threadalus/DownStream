@@ -1,4 +1,4 @@
-# tests/remote/e2e/fixtures/fixtures-example.yaml
+# tests/downloader/remote/e2e/fixtures/fixtures-example.yaml
 #
 # Copy this file to `fixtures.yaml` in the same directory and fill in
 # service-specific scenarios for the services you have access to.

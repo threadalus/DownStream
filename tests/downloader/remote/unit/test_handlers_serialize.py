@@ -1,4 +1,4 @@
-"""Unit tests for core/api serializers + validators."""
+"""Unit tests for downstream.downloader.core.api serializers + validators."""
 
 from __future__ import annotations
 
@@ -205,8 +205,6 @@ def test_validate_download_params_accepts_valid_bitrate_ranges(vrange: str) -> N
 
 
 async def test_search_missing_service_raises_invalid_input() -> None:
-    # MISSING_SERVICE was never an APIErrorCode member, so this raised AttributeError
-    # and routes.py surfaced a 500 instead of the intended 400.
     with pytest.raises(APIError) as exc:
         await EmbeddedEngine().catalogue.search("", "dune")
     assert exc.value.error_code == APIErrorCode.INVALID_INPUT
@@ -214,8 +212,6 @@ async def test_search_missing_service_raises_invalid_input() -> None:
 
 
 async def test_search_unknown_service_raises_invalid_service() -> None:
-    # get_tag echoes unknown tags back, so the old `not normalized_service` guard
-    # never fired and Services.get_path leaked a KeyError as a 500.
     with pytest.raises(APIError) as exc:
         await EmbeddedEngine().catalogue.search("NOPE_THIS_IS_NOT_REAL_", "x")
     assert exc.value.error_code == APIErrorCode.INVALID_SERVICE

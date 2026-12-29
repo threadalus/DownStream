@@ -12,8 +12,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from downstream.downloader.core.utils.post_scripts import build_context, season_context
 
 
@@ -127,7 +125,3 @@ def test_a_failed_track_gets_a_track_scoped_failure_context():
     assert context["error"] == "HTTPError: 403"
     assert context["filepath"] == ""
     assert context["season"] == ""
-
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))

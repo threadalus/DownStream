@@ -2,12 +2,12 @@
 
 Covers the correctness guards on the whole-segment AES-128-CBC path:
 - ``ClearKey.decrypt`` passing mislabeled-clear / non-block-aligned segments through
-  untouched instead of crashing or corrupting (WS1 / F1+F3)
-- ``ClearKey.from_m3u_key`` ``data:`` URI parsing and 16-byte key validation (WS5 / F4)
+  untouched instead of crashing or corrupting
+- ``ClearKey.from_m3u_key`` ``data:`` URI parsing and 16-byte key validation
 - ``ClearKey.decrypt`` warning once when the PKCS7 unpad fails, and keeping the output
 - ``ClearKey.from_m3u_key`` rejecting a key URI body that is not exactly 16 bytes
 - the RFC 8216 §5.2 sequence-number IV deriving from a segment's absolute media
-  sequence number rather than the post-filter download index (WS2 / F2)
+  sequence number rather than the post-filter download index
 """
 
 from __future__ import annotations

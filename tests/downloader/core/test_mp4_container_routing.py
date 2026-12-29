@@ -62,12 +62,10 @@ def build_tracks(tmp_path: Path, audio_entry: bytes) -> Tracks:
 class FakePopen:
     """Stands in for MP4Box, recording the command it was given."""
 
-    stdout_text = ""
-
     def __init__(self, args, **kwargs):
         self.args = args
         self.kwargs = kwargs
-        self.stdout = io.StringIO(FakePopen.stdout_text or "ISO File Writing: |==  | (50/100)\n")
+        self.stdout = io.StringIO("ISO File Writing: |==  | (50/100)\n")
 
     def wait(self) -> int:
         return 0

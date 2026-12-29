@@ -1,4 +1,4 @@
-"""The banner prints once above top-level help and once above a subcommand's help."""
+"""The banner prints on a legacy code page stream."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Shared fixtures + CLI flags for tests/remote/."""
+"""Shared fixtures + CLI flags for tests/downloader/remote/."""
 
 from __future__ import annotations
 

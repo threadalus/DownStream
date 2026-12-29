@@ -4,8 +4,6 @@ tfhd.sample_description_index ceiling bug), which the moov-scoped has_encrypted_
 structurally cannot see. A leftover PIFF uuid survives a good decrypt too, because content
 shipping both boxes keeps it: a decrypter detaches only the atom it consumed.
 The guard never reads mdat, so stray byte runs there leave it unmoved.
-
-Run: uv run pytest tests/tracks/test_fragment_decrypted.py
 """
 
 from __future__ import annotations

@@ -82,9 +82,6 @@ KEYS = {"k1": bytes(range(16)), "k2": bytes(range(32, 48))}
 EXPLICIT_IV = bytes(range(100, 116))
 
 
-# --- The encryptor of these tests: Apple's "MPEG-2 Stream Encryption Format for HTTP Live Streaming" ---
-
-
 def cbc_encrypt_blocks(data: bytearray, offsets: list[int], key: bytes, iv: bytes) -> None:
     if offsets:
         chain = AES.new(key, AES.MODE_CBC, iv).encrypt(b"".join(data[at : at + 16] for at in offsets))
@@ -194,9 +191,6 @@ def without_id3(data: bytes) -> bytes:
 
 def iv_of(i: int, explicit: bool) -> bytes:
     return EXPLICIT_IV if explicit else (SEQUENCE + i).to_bytes(16, "big")
-
-
-# --- Unit tests on known vectors ---
 
 
 def test_an_h264_slice_decrypts_one_block_in_ten_as_one_cbc_chain() -> None:
@@ -419,8 +413,6 @@ def test_an_import_takes_no_exported_key_for_an_identity_sample_aes_playlist() -
     assert hls_playlist_kids(track, SimpleNamespace(get=get)) is None
     assert requested == ["https://example.test/media.m3u8"]
 
-
-# --- Real FFmpeg media, downloaded through HLS.download_track ---
 
 needs_ffmpeg = pytest.mark.skipif(not (binaries.FFMPEG and binaries.FFProbe), reason="requires ffmpeg and ffprobe")
 

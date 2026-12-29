@@ -450,7 +450,6 @@ async def test_job_control_and_history_methods_across_engine_adapters(monkeypatc
     from downstream.downloader.core.engine import FakeEngine
     from downstream.downloader.core.engine.sync_adapter import LoopBridge, SyncEngine
 
-    # 1. FakeEngine contract (speed parsing, persistence, terminal-job conflict, history, prioritize).
     fake = FakeEngine(
         jobs={
             "q1": {"job_id": "q1", "service": "EXAMPLE", "status": "queued"},
@@ -478,7 +477,6 @@ async def test_job_control_and_history_methods_across_engine_adapters(monkeypatc
         await fake.jobs.delete_history("h1")
     assert exc_missing.value.error_code == APIErrorCode.NOT_FOUND
 
-    # 2. SyncEngine forwards all six methods to the underlying Engine.
     bridge = LoopBridge()
     try:
         sync = SyncEngine(fake, bridge=bridge)
@@ -496,7 +494,6 @@ async def test_job_control_and_history_methods_across_engine_adapters(monkeypatc
     finally:
         bridge.close_fallback()
 
-    # 3. RemoteWorkerEngine <-> HTTP routes <-> EmbeddedEngine round-trip.
     monkeypatch.setattr(dl_config, "serve", {})
     manager = dm_mod.DownloadQueueManager(max_concurrent_downloads=1)
     queued_job = manager.create_job("EXAMPLE", "t1", owner_key="anonymous")

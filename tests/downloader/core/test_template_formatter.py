@@ -73,14 +73,12 @@ def test_sanitize_filename_strips_unsafe_edges(raw, spacer, expected):
 @pytest.mark.parametrize(
     ("template", "context", "expected"),
     [
-        # Space-separated style.
         ("{title} ({year})", {"title": "Some Movie", "year": "2024"}, "Some Movie (2024)"),
         (
             "{title} {year} {quality} {source}",
             {"title": "Some Movie", "year": "2024", "quality": "1080p", "source": "WEB-DL"},
             "Some Movie 2024 1080p WEB-DL",
         ),
-        # Dot-separated style.
         (
             "{title}.{year}.{quality}.{source}",
             {"title": "Some Movie", "year": "2024", "quality": "1080p", "source": "WEB-DL"},
@@ -170,22 +168,6 @@ def make_song(**overrides):
     return Song(**kwargs)
 
 
-def make_album_song(**overrides):
-    kwargs = dict(
-        id_="track-0001",
-        service=DummyService,
-        name="Some Track",
-        artist="Some Artist",
-        album="Some Album",
-        track=1,
-        disc=1,
-        year=2025,
-        album_artist="Some Artist",
-    )
-    kwargs.update(overrides)
-    return Song(**kwargs)
-
-
 def assert_safe_path(result: str):
     """No segment may start or end with a space or dot, or Windows loses the directory."""
     segments = result.split("/")
@@ -199,7 +181,12 @@ def assert_safe_path(result: str):
         ("movies", make_movie, "Movies/{title} ({year?})", "Movies/Some Movie"),
         ("series", make_episode, "Shows/{title} ({year?})/Season {season}", "Shows/Some Show/Season S01"),
         ("songs", make_song, "Music/{artist}/{album} ({year?})", "Music/Some Artist/Some Album (2025)"),
-        ("albums", make_album_song, "Music/{album_artist}/{album} ({year?})", "Music/Some Artist/Some Album (2025)"),
+        (
+            "albums",
+            lambda: make_song(album_artist="Some Artist"),
+            "Music/{album_artist}/{album} ({year?})",
+            "Music/Some Artist/Some Album (2025)",
+        ),
     ],
 )
 def test_folder_templates_keep_path_separators(folder_config, kind, make_title, template, expected):
@@ -244,6 +231,8 @@ def test_series_folder_derived_from_output_template(folder_config, series_templa
     assert_safe_path(result)
 
 
-@pytest.mark.parametrize("make_title", [make_movie, make_episode, make_song, make_album_song])
+@pytest.mark.parametrize(
+    "make_title", [make_movie, make_episode, make_song, lambda: make_song(album_artist="Some Artist")]
+)
 def test_folder_fallbacks_need_no_template(folder_config, make_title):
     assert_safe_path(make_title().get_filename(StubMediaInfo(), folder=True))

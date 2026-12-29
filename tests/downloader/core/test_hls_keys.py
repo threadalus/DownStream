@@ -1069,7 +1069,7 @@ def test_a_licence_only_uri_lead_under_all_drm_licenses_matching_session_alterna
     assert "/gone" not in server.requests
 
 
-def _serve_with_403(server: Any, monkeypatch: pytest.MonkeyPatch, forbidden: set[str]) -> None:
+def _serve_with_403(monkeypatch: pytest.MonkeyPatch, forbidden: set[str]) -> None:
     """Make the localhost test server answer HTTP 403 for paths in `forbidden`."""
     original_do_get = _Handler.do_GET
 
@@ -1106,7 +1106,7 @@ def test_license_first_refuses_later_uri_key_403_before_any_segment(
     """With --license-first, a 403 on a later span's URI key fails in the prepass before any media segment downloads."""
     from downstream.downloader.commands.dl import license_before_download
 
-    _serve_with_403(server, monkeypatch, {refused_path})
+    _serve_with_403(monkeypatch, {refused_path})
     server.routes |= {
         "/media.m3u8": playlist(tags).encode(),
         "/k1": KEYS["k1"],
@@ -1218,7 +1218,7 @@ def test_skip_dl_still_skips_uri_keys_even_when_later_span_is_403(
     server: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Plain --skip-dl (DOWNLOAD_LICENCE_ONLY without --license-first) still skips all URI key fetches."""
-    _serve_with_403(server, monkeypatch, {"/k1", "/k2"})
+    _serve_with_403(monkeypatch, {"/k1", "/k2"})
     DOWNLOAD_LICENCE_ONLY.set()
     download(server, tmp_path, monkeypatch, {0: [K1], 3: [K2]}, cdm=cdm_type_stub("widevine"))
 
@@ -1233,7 +1233,7 @@ def test_license_first_ignores_refused_uri_key_on_filtered_span(
     """A 403 key URL on a span dropped by OnSegmentFilter must not fail --license-first."""
     from downstream.downloader.commands.dl import license_before_download
 
-    _serve_with_403(server, monkeypatch, {"/k2"})
+    _serve_with_403(monkeypatch, {"/k2"})
     server.routes |= {
         "/media.m3u8": playlist({0: [K1], 3: [K2]}).encode(),
         "/k1": KEYS["k1"],

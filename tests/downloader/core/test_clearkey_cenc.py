@@ -18,7 +18,6 @@ from uuid import UUID
 
 import pytest
 
-# lxml.etree: XML parser used to build ContentProtection fixtures for DASH.get_drm
 from lxml import etree
 from pymp4.parser import Box
 from pywidevine.cdm import Cdm as WidevineCdm

@@ -130,7 +130,7 @@ def no_dead_session_tasks() -> None:
 
 @pytest.fixture
 def example_plugins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Load the EXAMPLE and OTHER test DRM plugins (tests/drm_plugins.py) as the only plugins."""
+    """Load the EXAMPLE and OTHER test DRM plugins (tests/downloader/drm_plugins.py) as the only plugins."""
     from tests.downloader.drm_plugins import EXAMPLE, FINISHED, OTHER
 
     FINISHED.clear()

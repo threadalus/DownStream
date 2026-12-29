@@ -1,8 +1,4 @@
-"""Unit tests for DownloadJob + DownloadQueueManager state machine.
-
-These tests focus on the queue manager's data layer (create/get/list/cancel/
-cleanup/serialize); they do not exercise the actual subprocess download path.
-"""
+"""Unit tests for DownloadJob + DownloadQueueManager state machine."""
 
 from __future__ import annotations
 
@@ -26,7 +22,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def manager() -> DownloadQueueManager:
-    """Fresh manager. We never call start_workers() so no async tasks are created."""
+    """No start_workers(), so no async tasks are created."""
     return DownloadQueueManager(max_concurrent_downloads=2, job_retention_hours=24)
 
 
