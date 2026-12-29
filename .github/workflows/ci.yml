@@ -222,9 +222,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Check whether the downloader could be affected
+        id: affected
+        if: github.event_name == 'pull_request' && matrix.suite == 'downloader'
+        # HEAD^1 is the base only on GitHub's merge commit. Without one, run every test.
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            python3 tools/ci/check_local.py --github-plan --base HEAD^1
+          fi
       - name: Start installing FFmpeg in background
-        if: matrix.ffmpeg == 'true'
+        if: matrix.ffmpeg == 'true' && steps.affected.outputs.downloader != 'false'
         run: |
           (
             set +e
@@ -239,13 +248,14 @@ jobs:
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
       - uses: ./.github/actions/setup
+        if: steps.affected.outputs.downloader != 'false'
         with:
           node: ${{ matrix.node }}
       - name: Build frontend
         if: matrix.node == 'true'
         run: pnpm --dir frontend run build
       - name: Finish installing FFmpeg and verify tzdata
-        if: matrix.ffmpeg == 'true'
+        if: matrix.ffmpeg == 'true' && steps.affected.outputs.downloader != 'false'
         timeout-minutes: 5
         run: |
           for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
@@ -270,6 +280,7 @@ jobs:
             uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
           )
       - name: Unit tests (${{ matrix.name }})
+        if: steps.affected.outputs.downloader != 'false'
         env:
           TZ: Australia/Melbourne
           SUITE: ${{ matrix.suite }}
@@ -309,7 +320,7 @@ jobs:
         run: |
           uv run pytest -c pyproject.toml -q tests/test_container_packaging.py
       - name: Offline process tests
-        if: matrix.extra == 'process'
+        if: matrix.extra == 'process' && steps.affected.outputs.downloader != 'false'
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/downloader -m "process and not slow" -q
