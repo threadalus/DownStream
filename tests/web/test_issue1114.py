@@ -8,7 +8,13 @@ from tests.web.test_web import reloaded_web
 
 def test_post_probe_uses_primary_source_when_top_level_listing_is_absent(tmp_path, monkeypatch):
     web = reloaded_web(tmp_path, monkeypatch)
-    show = {"sources": [{"service": "ATVP", "title": "listing-ATVP"}]}
+    show = {
+        "service_priority": ["ATVP", "STAN"],
+        "sources": [
+            {"service": "STAN", "title": "listing-STAN"},
+            {"service": "ATVP", "title": "listing-ATVP", "service_options": {"region": "au"}},
+        ],
+    }
     web.write_config(
         {
             **web.read_config(),
@@ -42,3 +48,4 @@ def test_post_probe_uses_primary_source_when_top_level_listing_is_absent(tmp_pat
     probe.assert_called_once()
     checked = probe.call_args.args[0]
     assert (checked["service"], checked["title"]) == ("ATVP", "listing-ATVP")
+    assert checked["service_options"] == {"region": "au"}
