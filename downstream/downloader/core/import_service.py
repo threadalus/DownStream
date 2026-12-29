@@ -796,11 +796,6 @@ class ImportService(TitleSource):
             )
         return KeyBatch(entries)
 
-    @classmethod
-    def track_is_encrypted(cls, track: Any, session: requests.Session | None = None) -> bool:
-        """True if the track carries DRM, its manifest declares protection, or its init segment does."""
-        return cls.track_kids(track, session) is not None
-
     @staticmethod
     def track_kids(track: Any, session: requests.Session | None = None) -> set[UUID] | None:
         """Return the KIDs an encrypted track declares, or None when the track is not encrypted.

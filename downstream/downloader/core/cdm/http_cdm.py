@@ -90,23 +90,8 @@ class HttpCdmExceptions:
     class InvalidSession(Exception):
         """Raised when session ID is invalid."""
 
-    class TooManySessions(Exception):
-        """Raised when the CDM sessions reach the limit."""
-
-    class InvalidInitData(Exception):
-        """Raised when PSSH/init data is invalid."""
-
-    class InvalidLicenseType(Exception):
-        """Raised when license type is invalid."""
-
     class InvalidLicenseMessage(Exception):
         """Raised when license message is invalid."""
-
-    class InvalidContext(Exception):
-        """Raised when the CDM session has no context data."""
-
-    class SignatureMismatch(Exception):
-        """Raised when signature verification fails."""
 
 
 class HttpCdm(ABC):
