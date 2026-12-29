@@ -7,7 +7,8 @@ GitHub Actions runs every test and publishes every image from [`.github/workflow
 | Job | Pull request | `main` | `v*` tag |
 | --- | --- | --- | --- |
 | `changes` | Plans affected browser, wheel, and image jobs | Marks push outputs | Schedules all 6 Playwright shards |
-| `lint-and-security` | Yes (frontend, Ruff, mypy, Bandit, Gitleaks in parallel) | Yes, with the route and backup secret tests | Yes, with the route and backup secret tests |
+| `lint-and-security` | Yes (Ruff, mypy, Bandit, Gitleaks in parallel) | Yes, with the route and backup secret tests | Yes, with the route and backup secret tests |
+| `frontend` | Yes (ESLint, types, tests and build) | Yes | Yes |
 | `test-unit` (7 parallel shards) | Yes | No | Yes |
 | `test-playwright` (1–6 parallel shards) | Changed screens, sharded across 1–4 runners | No | Full suite across 6 runners |
 | `docker-build-and-smoke` | In parallel when the image changes | No | No |
@@ -15,7 +16,7 @@ GitHub Actions runs every test and publishes every image from [`.github/workflow
 
 Jobs whose trigger condition is false are skipped on that run.
 
-`lint-and-security` runs the frontend checks, Ruff, mypy, Bandit, Gitleaks and a search for names DownStream no longer uses.
+`lint-and-security` runs Ruff, mypy, Bandit, Gitleaks and a search for names DownStream no longer uses.
 It also builds and checks the wheel, on a pull request only when the wheel changes.
 
 `python3 tools/ci/check_local.py --list` prints the browser tests that your branch will run.
@@ -35,7 +36,7 @@ uv run --group test pytest -c pyproject.toml -p no:asyncio -p no:aiohttp \
 
 | Check | From |
 | --- | --- |
-| `lint-and-security`, `test-unit`, `test-playwright`, `docker-build-and-smoke`, `docker-publish` | Jobs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
+| `lint-and-security`, `frontend`, `test-unit`, `test-playwright`, `docker-build-and-smoke`, `docker-publish` | Jobs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | `Kody Code Review` | A GitHub App that reviews the change |
 | `Sourcery review` | A GitHub App that reviews the change, with [SOURCERY.md](../SOURCERY.md) |
 
