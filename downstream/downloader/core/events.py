@@ -55,7 +55,7 @@ class Events:
         if event_type not in self.__subscriptions:
             raise ValueError(f'Event type "{event_type}" is invalid')
 
-        for callback in self.__subscriptions[event_type]:
+        for callback in list(self.__subscriptions[event_type]):
             callback(*args, **kwargs)
 
 
