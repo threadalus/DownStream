@@ -137,7 +137,7 @@
   }
 }
 
-/* Shared ServiceOfferList / ServiceOfferRow (details24 A) */
+/* Shared ServiceOfferList / ServiceOfferRow */
 .panel24 {
   display: grid;
 }
@@ -537,7 +537,7 @@ label.checkrow {
   background: var(--control-2);
 }
 
-/* Listing correction panel (match31 B) */
+/* Listing correction panel */
 dialog.match-panel {
   margin: 0 0 0 auto;
   height: 100dvh;

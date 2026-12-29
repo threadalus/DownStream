@@ -654,7 +654,7 @@
   font: 600 var(--t-foot)/1 var(--font);
 }
 
-/* ---------- Poster Grid (grid14 A — Below the poster) ---------- */
+/* ---------- Poster Grid ---------- */
 
 .lib-grid {
   display: grid;
@@ -875,7 +875,7 @@
   opacity: 0.7;
 }
 
-/* ---------- Compact List View (compact12) ---------- */
+/* ---------- Compact List View ---------- */
 
 .lib-list {
   background: var(--surface);

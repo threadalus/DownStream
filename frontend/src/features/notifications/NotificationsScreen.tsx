@@ -199,8 +199,6 @@ async function turnPushOff(http: HttpClient, existingSub?: PushSubscription): Pr
   await sub.unsubscribe();
 }
 
-/* ---------- Destination Sheet ---------- */
-
 interface DestinationSheetProps {
   open: boolean;
   index: number;
@@ -325,8 +323,6 @@ function DestinationSheet({ open, ...rest }: DestinationSheetProps) {
   }
   return <DestinationSheetContent {...rest} />;
 }
-
-/* ---------- Notifications Screen ---------- */
 
 interface MessagesFormState {
   levels: Record<LevelKey, boolean>;

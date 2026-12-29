@@ -226,7 +226,6 @@ const indexRoute = createRoute({
   component: HomeScreen.Component,
 });
 
-// 1. Series & Series Detail
 const seriesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/series',
@@ -299,7 +298,6 @@ const seriesSetupRoute = createRoute({
   },
 });
 
-// 2. Movies
 const moviesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/movies',
@@ -325,7 +323,6 @@ const movieDetailRoute = createRoute({
   },
 });
 
-// 3. Schedule
 const scheduleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/schedule',
@@ -333,7 +330,6 @@ const scheduleRoute = createRoute({
   component: ScheduleScreen.Component,
 });
 
-// 4. Downloads & sub-screens
 const downloadsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads',
@@ -396,7 +392,6 @@ const languagesRoute = createRoute({
   component: LanguagesScreen.Component,
 });
 
-// 5. Services & Devices
 const servicesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/services',
@@ -433,7 +428,6 @@ const devicesRoute = createRoute({
   component: DevicesScreen.Component,
 });
 
-// 6. Settings & sections
 function createSettingsSectionRoute(part: SettingsPart) {
   return createRoute({
     getParentRoute: () => rootRoute,
@@ -463,7 +457,6 @@ const settingsMaintenanceRoute = createSettingsSectionRoute('maintenance');
 const settingsAccountRoute = createSettingsSectionRoute('account');
 const settingsDisplayRoute = createSettingsSectionRoute('display');
 
-// 7. Quality & Download Profiles
 const qualityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings/quality',
@@ -534,7 +527,6 @@ const profilesNewPresetRoute = createRoute({
   },
 });
 
-// 8. Audio, Options, Downloader, Backups, Notifications
 const audioRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings/audio',
@@ -570,7 +562,7 @@ const notificationsRoute = createRoute({
   component: NotificationsScreen.Component,
 });
 
-// 9. Legacy /inbox route opens the Notification Bell overlay over Home.
+// Legacy /inbox route opens the Notification Bell overlay over Home.
 const inboxRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/inbox',

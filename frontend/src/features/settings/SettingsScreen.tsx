@@ -426,7 +426,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const needsHealth = !part || part === 'connections';
   const needsSession = !part || part === 'account';
 
-  // Read warm cache + kept draft once on mount via state initializer (pure render)
   const [initialBoot] = useState(() => {
     const kept = store.peekDraft();
     const warm = store.getWarmCache();
@@ -496,7 +495,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     downloader: { status: 'idle' },
   });
 
-  // Modals / sheets
   const [workerIdx, setWorkerIdx] = useState<number | null>(null);
   const [instantUpdatesOpen, setInstantUpdatesOpen] = useState(false);
   const [changePwOpen, setChangePwOpen] = useState(false);
@@ -506,15 +504,12 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
   const [whatsNewData, setWhatsNewData] = useState<ChangelogData | null>(null);
   const [proxyConfirmOpen, setProxyConfirmOpen] = useState(false);
 
-  // Account action busy states
   const [deletingKey, setDeletingKey] = useState(false);
   const [signingOutOthers, setSigningOutOthers] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
-  // Priority add dropdown value
   const [prioPick, setPrioPick] = useState('');
 
-  // Refs for async safety and draft synchronization
   const mountedRef = useRef(true);
   const touchedRef = useRef(false);
   const discardedRef = useRef(false);
@@ -616,7 +611,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [serviceNames],
   );
 
-  // Clear field errors + form error
   const clearRefusals = useCallback(() => {
     setFieldErrors({});
     setFormError(null);
@@ -638,7 +632,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     setFormError(nextFormError);
   }, []);
 
-  // Present fresh data into state (merging any kept draft)
   const present = useCallback(
     (data: SettingsWarmCache, keptDraft: SettingsDraft | null, completed?: SettingsSaveResult | null) => {
       const retained = keptDraft && completed ? advanceDraft(keptDraft, completed) : keptDraft;
@@ -658,7 +651,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       setLoading(false);
       setLoadError(null);
 
-      // Sync initial connection health badges
       setTestStates({
         sonarr: data.health?.sonarr?.ok
           ? {
@@ -735,7 +727,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [applyRefusals, part, store],
   );
 
-  // Load settings data via TanStack Query refetch
   const loadData = useCallback(
     async (cancelRefetch = true, keptOverride?: SettingsDraft | null) => {
       const mine = ++loadSeqRef.current;
@@ -821,7 +812,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
   }, [initialBoot.checkingDraft, loadData, needsHealth, needsSession, part, present, rechecksQuery.data, reqError, reqFetching, sessionQuery.data, statusQuery.data, store, uiConfigQuery.data]);
 
-  // Commit changes to server
   const commitSave = useCallback(
     async (
       extra: Record<string, unknown> = {},
@@ -931,7 +921,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [applyRefusals, mutateSaveDraft, store],
   );
 
-  // Build current draft snapshot (matching settings.js read())
   const readCurrentDraft = useCallback(() => {
     const activePart = partRef.current;
     const currentConfig = configRef.current;
@@ -1096,7 +1085,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     };
   }, [applyRefusals, loadData, part, present, readCurrentDraft, store]);
 
-  // Derived edited state for current part
   const { fields: currentEdits, routes: currentRouted } = part && config
     ? formDraft(part, formFields, formRoutes, config, store.getSectionSave(part), retainedDraft)
     : { fields: {}, routes: {} };
@@ -1121,7 +1109,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [currentEdits, currentRouted],
   );
 
-  // Field change handler
   const updateField = useCallback(
     (name: string, value: string | boolean | string[]) => {
       touchedRef.current = true;
@@ -1132,7 +1119,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       });
       clearRefusals();
 
-      // Clear test result if a tested field changed
       for (const what of ['sonarr', 'radarr', 'downloader'] as const) {
         if (TESTED_FIELDS[what].includes(name)) {
           testSeqRef.current[what] += 1;
@@ -1146,7 +1132,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [clearRefusals],
   );
 
-  // Connection test handler
   const handleTestConnection = useCallback(
     async (what: TestedService) => {
       if (testStates[what].status === 'testing') {
@@ -1163,7 +1148,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
         if (!mountedRef.current || seq !== testSeqRef.current[what]) {
           return;
         }
-        // Check if edited meanwhile
         if (
           TESTED_FIELDS[what].some(
             (key) => String(formFieldsRef.current[key] ?? '') !== payload[key],
@@ -1198,7 +1182,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     [mutateTestConn, testStates],
   );
 
-  // Form submit handler
   const handleSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!config || !part || savingBtn || !isDirty) {
@@ -1419,7 +1402,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     }
   };
 
-  // Focus helper for service priority buttons
   const focusPrioSelector = (selector: string) => {
     queueMicrotask(() => {
       const box = prioBoxRef.current;
@@ -1433,7 +1415,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     });
   };
 
-  // Priority list state & available services
   const prioList = useMemo(
     () => prioOf(formFields['service_priority']),
     [formFields],
@@ -1446,7 +1427,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     ? prioPick
     : (availPrioServices[0] ?? '');
 
-  // Helper to render text/number/url/password field bound to formFields
   const renderField = (
     name: string,
     label: string,
@@ -1811,7 +1791,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
     );
   }
 
-  // Part columns
   let leftCol: ReactNode;
   let rightCol: ReactNode;
 
@@ -2513,7 +2492,6 @@ export function SettingsScreen({ part }: SettingsScreenProps) {
       </>
     );
   } else {
-    // part === 'account'
     const apiKey = activeSession?.api_key ?? { set: false, created: null };
     leftCol = (
       <section aria-labelledby="set-acct">
