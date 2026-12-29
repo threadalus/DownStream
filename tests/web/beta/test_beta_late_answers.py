@@ -204,6 +204,7 @@ def test_an_answer_after_the_screen_was_left_draws_and_says_nothing(downstream, 
             page.goto("about:blank")
         page.goto(f"{server.url}/{elsewhere}")
         settled(page)
+        page.wait_for_function(IDLE)
 
         held, holding = [], [True]
 
