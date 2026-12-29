@@ -9,7 +9,7 @@ GitHub Actions runs every test and publishes every image from [`.github/workflow
 | `changes` | Plans affected browser, wheel, and image jobs | Marks push outputs | Schedules all 6 Playwright shards |
 | `lint-and-security` | Yes (Ruff, mypy, Bandit, Gitleaks in parallel) | Yes, with the route and backup secret tests | Yes, with the route and backup secret tests |
 | `frontend` | Yes (ESLint, types, tests and build) | Yes | Yes |
-| `test-unit` (7 parallel shards) | Yes | No | Yes |
+| `test-unit` (7 parallel shards) | Yes. The 3 downloader shards stop early when only `frontend/` and `tests/web/` change | No | Yes |
 | `test-playwright` (1–6 parallel shards) | Changed screens, sharded across 1–4 runners | No | Full suite across 6 runners |
 | `docker-build-and-smoke` | In parallel when the image changes | No | No |
 | `docker-publish` | No | Publishes `sha-<commit>`, and `latest` unless it is already at a newer commit | Publishes the version and `sha-<commit>` |
