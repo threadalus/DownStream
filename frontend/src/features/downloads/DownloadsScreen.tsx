@@ -51,6 +51,7 @@ import {
   FINISHING,
   HISTORY_FILTERS,
   isDownloadRun,
+  PAGE_SIZE,
   batchKey,
   episodeKey,
   extractErrorRef,
@@ -90,7 +91,13 @@ interface RefSheetState {
 const EMPTY_LEFTOVERS: readonly LeftoverItem[] = [];
 const errMsg = (caught: unknown): string => (caught instanceof Error ? caught.message : String(caught));
 
-function collectLoadedRuns(paginated: PaginatedRunsResponse | null): DownloadRun[] {
+function collectLoadedRuns(
+  paginated: PaginatedRunsResponse | null,
+  rawList: DownloadRun[] | null,
+): DownloadRun[] {
+  if (rawList) {
+    return rawList;
+  }
   if (!paginated) {
     return [];
   }
@@ -165,6 +172,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const { counts: activity } = useCounts();
   const questions = activity?.audio_questions ?? 0;
   const [filter, setFilter] = useState(downloadsStore.initialHistoryFilter);
+  const [limit, setLimit] = useState<number>(PAGE_SIZE);
   const [pausedAll, setPausedAll] = useState(false);
   const [openRun, setOpenRun] = useState<string | null>(run ?? null);
   const [lastRunProp, setLastRunProp] = useState<string | undefined>(run);
@@ -182,7 +190,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const queryRunId = openRun && run === openRun ? run : null;
   const runsQuery = useDownloadsRunsQuery(runtime, filter, queryRunId), leftoversQuery = useDownloadsLeftoversQuery(runtime.http), busyQuery = useDownloadsBusyQuery(runtime);
   const { refetch: refetchRuns, fetchNextPage } = runsQuery, { refetch: refetchLeftovers } = leftoversQuery, { refetch: refetchBusy } = busyQuery;
-  const paginatedRuns = useMemo(() => mergeRunsPages(runsQuery.data?.pages), [runsQuery.data?.pages]);
+  const { paginatedRuns, rawRuns } = useMemo(() => mergeRunsPages(runsQuery.data?.pages), [runsQuery.data?.pages]);
   const leftovers = leftoversQuery.data ?? EMPTY_LEFTOVERS;
   const approvals = useMemo(() => (busyQuery.data?.approvals ?? []).filter((a) => Boolean(a.run)), [busyQuery.data]);
   const existingDlOpts = appState?.['dl_options'];
@@ -329,12 +337,12 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     return map;
   }, [appState?.series]);
 
-  const hasData = Boolean(paginatedRuns && leftoversQuery.data !== undefined);
+  const hasData = Boolean((paginatedRuns || rawRuns) && leftoversQuery.data !== undefined);
   const loadError = runsQuery.error ? errMsg(runsQuery.error) : leftoversQuery.error ? errMsg(leftoversQuery.error) : busyQuery.error ? errMsg(busyQuery.error) : null;
 
   const loadedRuns = useMemo(
-    () => collectLoadedRuns(paginatedRuns),
-    [paginatedRuns],
+    () => collectLoadedRuns(paginatedRuns, rawRuns),
+    [paginatedRuns, rawRuns],
   );
 
   const findRun = useCallback(
@@ -348,12 +356,14 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     for (const c of liveRuns) {
       set.add(episodeKey(c));
     }
-    const queuedNow = paginatedRuns?.queued ?? [];
+    const queuedNow = rawRuns
+      ? rawRuns.filter((c) => Boolean(c.waiting))
+      : (paginatedRuns?.queued ?? []);
     for (const c of queuedNow) {
       set.add(episodeKey(c));
     }
     return set;
-  }, [liveRuns, paginatedRuns]);
+  }, [liveRuns, paginatedRuns, rawRuns]);
 
   const retried = useMemo(() => {
     const ids = new Set<number>();
@@ -365,12 +375,48 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     return ids;
   }, [loadedRuns, retryOrigins]);
 
+  const outcomesByBatch = useMemo(() => {
+    const map = new Map<string, { failedIds: number[]; imported: number }>();
+    if (!rawRuns) {
+      return map;
+    }
+    const byKey = new Map<string, DownloadRun[]>();
+    for (const c of rawRuns) {
+      if (!c.batch) {
+        continue;
+      }
+      const key = batchKey(c);
+      const list = byKey.get(key) ?? [];
+      list.push(c);
+      byKey.set(key, list);
+    }
+    for (const [key, items] of byKey.entries()) {
+      const seenEp = new Set<number>();
+      const failedIds: number[] = [];
+      let imported = 0;
+      for (const item of items) {
+        if (item.episodeId == null || seenEp.has(item.episodeId)) {
+          continue;
+        }
+        seenEp.add(item.episodeId);
+        if (item.outcome === 'downloaded') imported++;
+        if (item.outcome === 'failed' && !activeEpKeys.has(episodeKey(item))) {
+          failedIds.push(item.episodeId);
+        }
+      }
+      map.set(key, { failedIds, imported });
+    }
+    return map;
+  }, [rawRuns, activeEpKeys]);
+
   const failedItemsForRun = useCallback(
     (h: DownloadRun): number[] => {
-      const ids = h.batch ? paginatedRuns?.batch_failures?.[h.batch] : [];
+      const ids = rawRuns
+        ? outcomesByBatch.get(batchKey(h))?.failedIds
+        : h.batch ? paginatedRuns?.batch_failures?.[h.batch] : [];
       return (ids ?? []).filter((id) => !retried.has(id) && !liveRuns.some((c) => c.episodeId === id));
     },
-    [liveRuns, paginatedRuns, retried],
+    [outcomesByBatch, liveRuns, paginatedRuns, rawRuns, retried],
   );
 
   const isFree = useCallback(
@@ -1229,7 +1275,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 }
                 let doneCount = 0;
                 let totalCount = cs.length;
-                if (paginatedRuns?.batch_progress?.[batch]) {
+                if (rawRuns) {
+                  const allInBatch = rawRuns.filter((c) => c.batch === batch);
+                  doneCount = allInBatch.filter((c) => c.outcome === 'downloaded').length;
+                  totalCount = allInBatch.length;
+                } else if (paginatedRuns?.batch_progress?.[batch]) {
                   doneCount = paginatedRuns.batch_progress[batch].done;
                   totalCount = paginatedRuns.batch_progress[batch].total;
                 }
@@ -1299,6 +1349,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const selected = HISTORY_FILTERS.find((item) => item.key === key);
     if (!selected || key === filter) return;
     setFilter(key);
+    setLimit(PAGE_SIZE);
     const item = findRun(openRun);
     const nextOpen = item && selected.match(item) ? openRun : null;
     if (openRun && !nextOpen) {
@@ -1347,7 +1398,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     }
 
     const asking = liveRuns.filter((c) => Boolean(c.prompt));
-    const waiting = paginatedRuns?.queued ?? [];
+    const waiting = rawRuns
+      ? rawRuns.filter((c) => Boolean(c.waiting))
+      : (paginatedRuns?.queued ?? []);
     const approvalPairs = approvals
       .map((a) => {
         const match = liveRuns.find((c) => c.id === a.run && !c.prompt);
@@ -1356,12 +1409,28 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       .filter((pair): pair is readonly [ApprovalItem, DownloadRun] => pair !== null);
     const approvalRunSet = new Set(approvalPairs.map(([, c]) => c));
     const now = liveRuns.filter((c) => !c.prompt && !approvalRunSet.has(c));
+    const fdef = HISTORY_FILTERS.find((f) => f.key === filter) ?? HISTORY_FILTERS[0];
+
     let counts: Record<string, number>;
     let shownPage: DownloadRun[];
     let rest: number;
     let hasAnyHistory: boolean;
 
-    if (paginatedRuns) {
+    if (rawRuns) {
+      const history = rawRuns.filter((c) => !c.waiting && c.outcome !== 'running');
+      hasAnyHistory = history.length > 0;
+      counts = Object.fromEntries(
+        HISTORY_FILTERS.map((f) => [
+          f.key,
+          f.key === 'all' ? history.length : history.filter(f.match).length,
+        ]),
+      );
+      const filtered = fdef ? history.filter(fdef.match) : history;
+      const openIdx = selectedRunId ? filtered.findIndex((h) => h.id === selectedRunId) : -1;
+      const page = filtered.slice(0, Math.max(limit, openIdx + 1));
+      shownPage = page;
+      rest = filtered.length - page.length;
+    } else if (paginatedRuns) {
       counts = paginatedRuns.counts ?? { all: 0 };
       const page = paginatedRuns.items;
       hasAnyHistory = (counts['all'] ?? 0) > 0 || page.length > 0;
@@ -1405,7 +1474,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const partials = new Map<string, { row: DownloadRun; ids: number[]; imported: number }>();
     for (const row of loadedRuns) {
       if (!row.batch || row.outcome !== 'failed' || partials.has(row.batch)) continue;
-      const imported = paginatedRuns?.batch_imports?.[row.batch];
+      const imported = rawRuns
+        ? outcomesByBatch.get(batchKey(row))?.imported
+        : paginatedRuns?.batch_imports?.[row.batch];
       if (!imported) continue;
       const ids = failedItemsForRun(row);
       if (ids.length) partials.set(row.batch, { row, ids, imported });
@@ -1587,7 +1658,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                       type="button"
                       data-more=""
                       onClick={() => {
-                        void fetchNextPage();
+                        if (rawRuns) {
+                          setLimit((n) => n + PAGE_SIZE);
+                        } else {
+                          void fetchNextPage();
+                        }
                       }}
                     >
                       <span>Show more ({rest})</span>

@@ -55,7 +55,7 @@ function mountDownloads(fetchImpl: typeof fetch, initialNode: ReactNode) {
 describe('DownloadsScreen queries, mutations, prompt state, and retry origins', () => {
   it('rejects malformed history rows before rendering or paging them', () => {
     for (const invalid of [
-      [null], [BASE], { items: {}, total: 1 }, { items: [BASE], total: '1' },
+      [null], { items: {}, total: 1 }, { items: [BASE], total: '1' },
       { items: [], total: 0, queued: [null] }, { items: [], total: 0, selected: { id: 1 } },
     ]) expect(() => parseRunsPage(invalid)).toThrow();
   });
