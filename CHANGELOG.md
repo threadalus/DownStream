@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.18] - 2026-12-30
+
+### Fixed
+
+- Fixed listing checks through the API for shows whose service was saved only in the list of sources. (#1120)
+
 ## [2.6.17] - 2026-12-28
 
 ### Fixed
