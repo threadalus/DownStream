@@ -173,7 +173,7 @@ def leaf_route_filters(changes: set[str]) -> list[str]:
 
 
 def select_tests(changes: set[str]) -> set[str]:
-    """Browser tests for the screens a change reaches. CI runs every Python unit test on each PR."""
+    """Browser tests for the screens a change reaches. The unit tests have their own rule in write_github_plan."""
     selected: set[str] = set()
     for path in changes:
         file = Path(path)
@@ -442,6 +442,8 @@ def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool 
     """Write affected job outputs for GitHub Actions without running browser tests inline."""
     image = is_image_affected(changes)
     wheel = image or bool(changes & WHEEL_CHECKS)
+    # No downloader test reads the frontend or the web tests. An empty diff proves nothing, so it runs them.
+    downloader = not changes or any(not p.startswith(("frontend/", "tests/web/")) for p in changes)
     if all_browser:
         browser_targets = [BETA.rstrip("/")]
         late_routes = ""
@@ -459,6 +461,7 @@ def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool 
     with open(output_path, "a", encoding="utf-8") as output:
         _write_github_output(output, "image", str(image).lower())
         _write_github_output(output, "wheel", str(wheel).lower())
+        _write_github_output(output, "downloader", str(downloader).lower())
         _write_github_output(output, "browser_tests", " ".join(browser_targets))
         _write_github_output(
             output, "webkit_test", NARROW_SEARCH if all_browser or NAVIGATION in browser_targets else ""

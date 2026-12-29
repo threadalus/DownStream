@@ -60,6 +60,49 @@ def test_browser_test_selection(changed, expected):
     assert all((ROOT / path).is_file() for path in selected)
 
 
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"frontend/src/App.tsx"}, "false"),
+        ({BETA + "test_beta_movies.py"}, "false"),
+        ({"frontend/src/App.tsx", BETA + "test_beta_movies.py"}, "false"),
+        ({"frontend/src/App.tsx", "downstream/web/web.py"}, "true"),
+        ({"docs/downloader/hooks/download_fields.py"}, "true"),
+        ({"conftest.py"}, "true"),
+        ({".github/workflows/ci.yml"}, "true"),
+        (set(), "true"),
+    ],
+)
+def test_only_frontend_and_web_test_changes_skip_the_downloader_tests(changes, expected, tmp_path):
+    output = tmp_path / "output"
+    check_local.write_github_plan(changes, str(output))
+    assert f"downloader={expected}\n" in output.read_text()
+
+
+def test_every_downloader_shard_step_after_the_plan_obeys_it():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["test-unit"]["steps"]
+    plan = next(i for i, step in enumerate(steps) if step.get("id") == "affected")
+    assert "github.event_name == 'pull_request'" in steps[plan]["if"]
+    assert "matrix.suite == 'downloader'" in steps[plan]["if"]
+    assert steps[plan]["run"].splitlines() == [
+        "if git rev-parse --verify --quiet HEAD^2 >/dev/null; then",
+        "  python3 tools/ci/check_local.py --github-plan --base HEAD^1",
+        "fi",
+    ]
+    never_on_a_downloader_shard = (
+        "node == 'true'",
+        "ffmpeg != 'true'",
+        "extra == 'auth'",
+        "'web-runtime'",
+        "'packaging'",
+    )
+    for step in steps[plan + 1 :]:
+        condition = step.get("if", "")
+        if not any(text in condition for text in never_on_a_downloader_shard):
+            assert "steps.affected.outputs.downloader != 'false'" in condition, step.get("name")
+
+
 def test_series_screen_selects_mobile_library():
     assert BETA + "test_beta_mobile_library.py" in check_local.select_tests(
         {"frontend/src/features/series/SeriesScreen.tsx"}
@@ -433,6 +476,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed == {
         "image": "false",
         "wheel": "false",
+        "downloader": "true",
         "browser_tests": "",
         "webkit_test": "",
         "late_routes": "",

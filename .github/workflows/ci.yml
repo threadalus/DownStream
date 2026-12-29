@@ -118,51 +118,21 @@ jobs:
           key: mypy-v1-py313-${{ hashFiles('pyproject.toml', 'uv.lock') }}
           restore-keys: |
             mypy-v1-py313-
-      - name: Frontend, lint, typecheck, and security checks (parallel)
-        run: |
-          set -uo pipefail
-          mkdir -p "$RUNNER_TEMP/lint"
-
-          (
-            pnpm --dir frontend run check
-          ) > "$RUNNER_TEMP/lint/frontend.log" 2>&1 &
-          pid_frontend=$!
-
-          (
-            set -euo pipefail
-            uv run ruff check conftest.py hatch_build.py downstream tests tools
-            uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
-            uv run python tools/ci/check_zero_residue.py
-            uv run mypy downstream/downloader downstream/web downstream/services
-          ) > "$RUNNER_TEMP/lint/python.log" 2>&1 &
-          pid_python=$!
-
-          (
-            set -euo pipefail
-            uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium
-            curl -fsSLo "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-            echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
-            tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-            "$RUNNER_TEMP/gitleaks" detect --source . --log-opts="HEAD" --redact --no-banner
-          ) > "$RUNNER_TEMP/lint/security.log" 2>&1 &
-          pid_security=$!
-
-          rc=0
-          for entry in "frontend:$pid_frontend" "python:$pid_python" "security:$pid_security"; do
-            name="${entry%%:*}"
-            pid="${entry##*:}"
-            if wait "$pid"; then
-              echo "::group::${name} (ok)"
-              cat "$RUNNER_TEMP/lint/${name}.log"
-              echo "::endgroup::"
-            else
-              status_code=$?
-              echo "::error::${name} check failed (exit ${status_code})"
-              cat "$RUNNER_TEMP/lint/${name}.log"
-              rc=1
-            fi
-          done
-          exit "$rc"
+      - parallel:
+          - name: Ruff, retired names and mypy
+            run: |
+              uv run ruff check conftest.py hatch_build.py downstream tests tools
+              uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
+              uv run python tools/ci/check_zero_residue.py
+              uv run mypy downstream/downloader downstream/web downstream/services
+          - name: Bandit
+            run: uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium
+          - name: Gitleaks
+            run: |
+              curl -fsSLo "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+              echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+              tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+              "$RUNNER_TEMP/gitleaks" detect --source . --log-opts="HEAD" --redact --no-banner
       - name: Check whether wheel changed
         id: affected
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
@@ -172,6 +142,7 @@ jobs:
       - name: Build wheel and verify manifest + read-only runtime
         if: github.event_name == 'push' || steps.affected.outputs.wheel == 'true'
         run: |
+          pnpm --dir frontend run build
           rm -rf dist
           uv build --wheel
           uv run python tools/ci/check_wheel_manifest.py
@@ -181,6 +152,18 @@ jobs:
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/test_unified_route_auth_matrix.py tests/test_backup_secret_redaction.py -q
+
+  frontend:
+    # ESLint needs most of a runner, so it doesn't share one with mypy, Bandit and Gitleaks.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: ESLint, types, tests and build
+        run: pnpm --dir frontend run check
 
   test-unit:
     # Runs alongside lint on PRs; main pushes skip it because the PR already ran it.
@@ -239,9 +222,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: Check whether the downloader could be affected
+        id: affected
+        if: github.event_name == 'pull_request' && matrix.suite == 'downloader'
+        # HEAD^1 is the base only on GitHub's merge commit. Without one, run every test.
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            python3 tools/ci/check_local.py --github-plan --base HEAD^1
+          fi
       - name: Start installing FFmpeg in background
-        if: matrix.ffmpeg == 'true'
+        if: matrix.ffmpeg == 'true' && steps.affected.outputs.downloader != 'false'
         run: |
           (
             set +e
@@ -256,13 +248,14 @@ jobs:
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
       - uses: ./.github/actions/setup
+        if: steps.affected.outputs.downloader != 'false'
         with:
           node: ${{ matrix.node }}
       - name: Build frontend
         if: matrix.node == 'true'
         run: pnpm --dir frontend run build
       - name: Finish installing FFmpeg and verify tzdata
-        if: matrix.ffmpeg == 'true'
+        if: matrix.ffmpeg == 'true' && steps.affected.outputs.downloader != 'false'
         timeout-minutes: 5
         run: |
           for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
@@ -287,6 +280,7 @@ jobs:
             uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
           )
       - name: Unit tests (${{ matrix.name }})
+        if: steps.affected.outputs.downloader != 'false'
         env:
           TZ: Australia/Melbourne
           SUITE: ${{ matrix.suite }}
@@ -326,7 +320,7 @@ jobs:
         run: |
           uv run pytest -c pyproject.toml -q tests/test_container_packaging.py
       - name: Offline process tests
-        if: matrix.extra == 'process'
+        if: matrix.extra == 'process' && steps.affected.outputs.downloader != 'false'
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/downloader -m "process and not slow" -q
@@ -455,7 +449,7 @@ jobs:
         run: python3 tools/ci/verify_container_runtime.py downstream-ci:smoke --user 1026:100
 
   docker-publish:
-    needs: [lint-and-security, test-unit, test-playwright]
+    needs: [lint-and-security, frontend, test-unit, test-playwright]
     # Main pushes skip the test jobs (the PR ran them), so publish on skipped but never on failed or cancelled needs.
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-24.04
