@@ -846,7 +846,11 @@ def test_movie_replacement_requires_the_reviewed_file(downstream, tmp_path, page
     expect(pick).to_be_enabled()
     server.sonarr.radarr[0]["movieFile"] = {"id": 6}
     pick.click()
-    with page.expect_response("**/download") as result:
+    # Check Again compares the file with the movies read again after the refusal, so that read ends first.
+    with (
+        page.expect_event("requestfinished", lambda r: r.url.endswith("/api/movies?refresh=1")),
+        page.expect_response("**/download") as result,
+    ):
         page.get_by_role("button", name="Review", exact=True).click()
         page.locator("[data-confirm-download]").click()
     assert result.value.status == 409 and not server.downloader.jobs

@@ -182,7 +182,8 @@ def test_a_catch_up_download_answered_after_it_was_left_says_nothing(downstream,
     opened(downstream, tmp_path, page, "#/downloads/catchup")
     tick(page, "^Harbor Lights Episode 3").check()
     page.locator("[data-get]").click()
-    page.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 1").click()
+    with page.expect_request(re.compile(r"/api/ui/download$")):  # the app checks the episodes again before it asks
+        page.get_by_role("dialog", name="Review selection").get_by_role("button", name="Queue 1").click()
     page.evaluate("location.hash = '#/series'")  # left before the server answers
     page.wait_for_function("() => document.title.startsWith('Series')")
     assert held, "the download was not asked"
