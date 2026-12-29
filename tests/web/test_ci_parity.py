@@ -63,6 +63,8 @@ def test_browser_test_selection(changed, expected):
 @pytest.mark.parametrize(
     ("changes", "expected"),
     [
+        ({"frontend/src/App.tsx"}, "false"),
+        ({BETA + "test_beta_movies.py"}, "false"),
         ({"frontend/src/App.tsx", BETA + "test_beta_movies.py"}, "false"),
         ({"frontend/src/App.tsx", "downstream/web/web.py"}, "true"),
         ({"docs/downloader/hooks/download_fields.py"}, "true"),
@@ -83,6 +85,11 @@ def test_every_downloader_shard_step_after_the_plan_obeys_it():
     plan = next(i for i, step in enumerate(steps) if step.get("id") == "affected")
     assert "github.event_name == 'pull_request'" in steps[plan]["if"]
     assert "matrix.suite == 'downloader'" in steps[plan]["if"]
+    assert steps[plan]["run"].splitlines() == [
+        "if git rev-parse --verify --quiet HEAD^2 >/dev/null; then",
+        "  python3 tools/ci/check_local.py --github-plan --base HEAD^1",
+        "fi",
+    ]
     never_on_a_downloader_shard = (
         "node == 'true'",
         "ffmpeg != 'true'",

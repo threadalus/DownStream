@@ -227,7 +227,11 @@ jobs:
       - name: Check whether the downloader could be affected
         id: affected
         if: github.event_name == 'pull_request' && matrix.suite == 'downloader'
-        run: python3 tools/ci/check_local.py --github-plan --base HEAD^1
+        # HEAD^1 is the base only on GitHub's merge commit. Without one, run every test.
+        run: |
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            python3 tools/ci/check_local.py --github-plan --base HEAD^1
+          fi
       - name: Start installing FFmpeg in background
         if: matrix.ffmpeg == 'true' && steps.affected.outputs.downloader != 'false'
         run: |
