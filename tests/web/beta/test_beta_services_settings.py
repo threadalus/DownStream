@@ -3663,12 +3663,14 @@ def test_movies_follows_a_restored_backup_without_a_reload(downstream, tmp_path,
 def test_a_state_answer_from_before_a_restore_does_not_undo_it(downstream, tmp_path, page: Page, backed_up, asked):
     """The late answer says the opposite of the backup. A save between the two says the same as the backup."""
     server, library = visit_movies(downstream, tmp_path, page, radarr=backed_up != (asked == "before-the-save"))
+    held = hold_first_state(page) if asked == "before-the-restore" else None
     if asked == "before-the-restore":
         save_radarr(page, radarr=not backed_up)
         expect(library).to_have_attribute("href", LIBRARY_LINK[not backed_up])
         page.evaluate("location.hash = '#/schedule'")
         expect(page.get_by_role("heading", name="Schedule", level=1)).to_be_visible()
-    held = hold_first_state(page)
+    if held is None:
+        held = hold_first_state(page)
     settings_place(page, "Maintenance")
     for _ in range(250):
         if held:
