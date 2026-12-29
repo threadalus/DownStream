@@ -508,8 +508,6 @@ class SonarrClient(Protocol):
         payload: Mapping[str, Any],
     ) -> dict[str, Any]: ...
 
-    def delete_connection(self, target: SonarrTarget, connection_id: int) -> None: ...
-
     def get(
         self,
         target: SonarrTarget,
@@ -799,16 +797,6 @@ class HttpSonarrClient:
             f"connection/{int(connection_id)}",
             json_body=dict(payload),
             timeout=CONNECTION_TIMEOUT,
-            on_response=self._on_response,
-        )
-
-    def delete_connection(self, target: SonarrTarget, connection_id: int) -> None:
-        _call(
-            "DELETE",
-            target,
-            f"connection/{int(connection_id)}",
-            timeout=CONNECTION_TIMEOUT,
-            expect_json=False,
             on_response=self._on_response,
         )
 

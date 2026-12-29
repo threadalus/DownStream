@@ -2365,7 +2365,7 @@ def test_sqlite_anti_resurrection_on_corrupt_state_db_quarantine(
         assert fresh_store.migrate_legacy_queue(queue_path) == ()
 
     assert fresh_store.exists()
-    assert fresh_store.is_paused_all() is True
+    assert fresh_store.pause_state()[0] is True
     assert fresh_store._load_document().legacy_migrated is True
     assert list(tmp_path.glob("state.db.corrupt-*"))
     assert any("paused_all=1" in rec.message and "legacy_migrated=1" in rec.message for rec in caplog.records)
@@ -2385,7 +2385,7 @@ def test_sqlite_anti_resurrection_on_missing_state_db_with_marker(
         assert store.migrate_legacy_queue(queue_path) == ()
 
     assert store.exists()
-    assert store.is_paused_all() is True
+    assert store.pause_state()[0] is True
     assert store._load_document().legacy_migrated is True
     assert store.load() == ()
     assert any("paused_all=1" in rec.message and "legacy_migrated=1" in rec.message for rec in caplog.records)

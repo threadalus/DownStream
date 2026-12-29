@@ -169,8 +169,9 @@ class Groups:
     def assert_over(self, *, releases=1):
         """The slot came back once: one other batch gets in, a third doesn't."""
         coord = self.coord
-        snapshot = coord.queue_snapshot()
-        assert BATCH not in snapshot.running_batches | snapshot.reserved_batches | snapshot.audio_pass_batches
+        assert BATCH not in coord.running_jobs
+        assert BATCH not in coord.reserved_starts
+        assert BATCH not in coord.audio_passes
         assert BATCH not in coord.batch_jobs
         assert BATCH not in coord.slot_jobs.get("", [])
         assert self.releases == (releases if self.held_slot else 0)

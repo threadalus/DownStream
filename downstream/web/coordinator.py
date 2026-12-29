@@ -172,19 +172,6 @@ class AudioPass:
         self.thread = threading.Thread(target=work, daemon=True)
 
 
-@dataclass(frozen=True)
-class QueueSnapshot:
-    """Point-in-time read-only view of coordinator queue & execution state."""
-
-    running_batches: frozenset[str]
-    reserved_batches: frozenset[str]
-    paused_batches: frozenset[str]
-    pause_all_active: bool
-    waiting_count: int
-    audio_pass_batches: frozenset[str]
-    active_slot_batches: frozenset[str]
-
-
 class LoopRun:
     """Handle for one started set of supervised background loop tasks."""
 
@@ -431,8 +418,6 @@ class JobCoordinator:
         self.series_availability: Callable[[str], dict | None] | None = None
         self.discover_due: Callable[[dict, dict], None] | None = None
         self.rechecks = {library: recheck.Runner(self, library) for library in recheck.LIBRARIES}
-
-    # ---- Paths, clock, config, and Engine seams ----
 
     def data_dir(self) -> Path:
         return self._data_dir() if callable(self._data_dir) else self._data_dir
@@ -909,8 +894,6 @@ class JobCoordinator:
         if self._pause_all_hook is not None:
             self._pause_all_hook[1](flag)
 
-    # ---- Durable JobStore operations ----
-
     def _terminal_job_limit(self) -> int:
         raw_keep = self.settings_snapshot().values.get("history_keep")
         try:
@@ -999,8 +982,6 @@ class JobCoordinator:
                 if job.state in jobs.ACTIVE_JOB_STATES:
                     self.controls.setdefault(job.id, BatchControl(job.batch_generation, pending=job.stop_pending))
         return records
-
-    # ---- Capacity & start reservations ----
 
     def _matches_reservation_locked(self, batch: str, reservation: StartReservation) -> bool:
         """Whether ``reservation`` still owns ``batch`` (caller holds ``capacity_lock``)."""
@@ -1185,8 +1166,6 @@ class JobCoordinator:
                 self.release_slot(batch)
             elif updated.state == "paused":
                 self.paused_jobs.add(batch)
-
-    # ---- Worker lifecycle & execution tracking ----
 
     def _advance_worker_generation(self, batch: str) -> int:
         control = self.controls[batch]
@@ -1486,8 +1465,6 @@ class JobCoordinator:
         """Return active in-memory authentication lifecycle notices for runs owned by this coordinator."""
         with self._authentication_lock:
             return [{**item, "observation": dict(item["observation"])} for item in self._authentications.values()]
-
-    # ---- Pause / resume / options / queue commands ----
 
     def is_paused(self, batch: str | None = None) -> bool:
         if self.pause_all_active:
@@ -1819,8 +1796,6 @@ class JobCoordinator:
             index += 1
             yield ep
 
-    # ---- Per-server download slot fairness ----
-
     def number_job(self, job: str, *, retry: bool = False) -> None:
         """Assign a stable queue order number to ``job`` (retries sort ahead of regular picks)."""
         with self.slots:
@@ -2030,21 +2005,6 @@ class JobCoordinator:
             )
             stopped = run_id in self.stop_waiting or run_id in self.unconfirmed_stops
         return not stopped and check_child_active()
-
-    # ---- Queries & aiohttp integration ----
-
-    def queue_snapshot(self) -> QueueSnapshot:
-        """Return a thread-safe snapshot of current queue, reservation, and pause state."""
-        with self.jobs_lock, self.capacity_lock, self.slots:
-            return QueueSnapshot(
-                running_batches=frozenset(self.running_jobs),
-                reserved_batches=frozenset(self.reserved_starts),
-                paused_batches=frozenset(self.paused_jobs),
-                pause_all_active=self.pause_all_active,
-                waiting_count=len(self.waiting),
-                audio_pass_batches=frozenset(self.audio_passes),
-                active_slot_batches=frozenset(self.slot_active),
-            )
 
     def background_lifecycle(self, *, stop_timeout: float = 2.0):
         """Return ``(on_startup, cleanup_ctx)`` so loops start after ``restore_queue`` and stop first."""

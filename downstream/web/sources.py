@@ -14,6 +14,7 @@ from .display_services import (
     catalog_of as catalog_of,
     catalog_service_options as catalog_service_options,
 )
+from .profiles import rank
 
 
 SERVICE_TAG_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -519,29 +520,6 @@ def upgrade_by_service_priority_enabled(
     return True
 
 
-def candidate_rank_key(
-    service: str,
-    *,
-    ladder_step: int | None,
-    ladder: Mapping[str, Any] | None,
-    track: Mapping[str, Any] | None,
-    show: Mapping[str, Any] | None,
-    config: Mapping[str, Any] | None,
-    fallback_order: Sequence[str] = (),
-) -> tuple[int | str, ...]:
-    """Quality-first, then service-priority sort key (smaller tuple is better).
-
-    ``ladder_step`` is 1-indexed (``1..len(steps)``), or ``None`` when no step matched.
-    """
-    prio = priority_rank(service, show, config, fallback_order=fallback_order)
-    return quality.candidate_rank_key(
-        ladder_step=ladder_step,
-        ladder=ladder,
-        track=track,
-        priority=prio,
-    )
-
-
 def rank_candidates(
     candidates: Sequence[Mapping[str, Any]],
     *,
@@ -560,8 +538,6 @@ def rank_candidates(
         priority_fn=lambda svc: priority_rank(svc, show, config),
     )
     if scored:
-        from .profiles import rank
-
         ranked.sort(key=lambda c: rank(c.get("decision")))
     return ranked
 
