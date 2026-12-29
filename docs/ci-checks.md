@@ -39,12 +39,22 @@ uv run --group test pytest -c pyproject.toml -p no:asyncio -p no:aiohttp \
 | `Kody Code Review` | A GitHub App that reviews the change |
 | `Sourcery review` | A GitHub App that reviews the change, with [SOURCERY.md](../SOURCERY.md) |
 
+## Factory branches on TanStack Source
+
+The [TanStack Source](https://source.tanstack.com/@threadalus/DownStream) factory opens its fixes from `factory/issue-*` branches, which GitHub Actions doesn't see.
+[`.source/workflows/factory.ts`](../.source/workflows/factory.ts) runs the frontend checks, Ruff, mypy, Bandit and the unit tests on each push to one.
+Browser tests, the wheel and the image run on GitHub once the pull request opens there with `src github-sync open <number>`.
+
+To start it by hand, run `src workflow run factory --ref factory/issue-<number>`.
+A branch made before the workflow reached `main` needs `src pr update-branch <number>` first.
+
 ## Settings outside Git
 
 - **GitHub Packages (GHCR):** `docker-publish` signs in with the workflow's built-in `GITHUB_TOKEN`, and only `docker-publish` grants `packages: write`.
 - **GitHub ruleset `main`:** changes need a pull request with every review thread resolved, and nobody can delete or force-push `main`.
   It doesn't require any check to pass before a merge.
   Deploy keys bypass it. Otherwise it would block the release commit.
+- **Source branch rule `main`:** asks for the same pull request and resolved threads as the GitHub ruleset.
 - **GitHub environment `release`:** holds `RELEASE_DEPLOY_KEY`, and only `main` can use it.
 
 ## Rename a job
