@@ -166,3 +166,5 @@ describe('terminal WebSocket lifecycle controller', () => {
     terminal.dispose();
   });
 });
+
+// Timing probe. Not for merge.
