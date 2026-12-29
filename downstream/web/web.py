@@ -12722,8 +12722,6 @@ async def probe(request):
     coord = _coordinator(request)
     body = await json_object(request)
     show = body.get("show") or {}
-    if not show.get("service") or not show.get("title"):
-        raise web.HTTPBadRequest(text="Pick a service and its URL first")
 
     # Set Up uses savedTvdbId to restore proxy credentials. A tvdbId also saves the listing and searches other services.
     def _opt_tvdb(raw: object, label: str) -> int | None:
@@ -12744,6 +12742,11 @@ async def probe(request):
     with sonarr_sync.on_coordinator(coord):
         config = series_by_id(read_config())
     real_series(show, config["series"].get(saved_tvdb_id) if saved_tvdb_id is not None else None)
+    if show.get("sources") and (ordered := sources.ordered_sources(show, config)):
+        primary = ordered[0]
+        show.update(service=primary["service"], title=primary["title"], service_options=primary["service_options"])
+    if not show.get("service") or not show.get("title"):
+        raise web.HTTPBadRequest(text="Pick a service and its URL first")
 
     def _int_season_map(raw_map: object) -> dict[int, int]:
         if not isinstance(raw_map, Mapping):
