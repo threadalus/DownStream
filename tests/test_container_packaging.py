@@ -284,6 +284,7 @@ def test_ci_only_the_publish_job_has_packages_write() -> None:
         "cancel-in-progress": False,
     }
     assert publish_job["needs"] == ["lint-and-security", "frontend", "test-unit", "test-playwright"]
+    assert "pnpm --dir frontend run check" in json.dumps(jobs["frontend"]["steps"])
     assert "github.event_name == 'push'" in publish_job["if"]
     assert "github.ref == 'refs/heads/main'" in publish_job["if"]
     assert "startsWith(github.ref, 'refs/tags/v')" in publish_job["if"]
