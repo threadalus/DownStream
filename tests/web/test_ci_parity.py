@@ -209,6 +209,22 @@ def test_changed_files_falls_back_when_merge_base_is_missing(tmp_path, monkeypat
     assert "other-file" in check_local.changed_files(["unrelated"])
 
 
+def test_previous_remote_tip_sha_keeps_the_two_tip_comparison_after_a_rewind(tmp_path, monkeypatch):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    ancestor = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").write_text("pushed\n")
+    git("add", ".")
+    git("commit", "-m", "branch")
+    previous = git("rev-parse", "HEAD")
+    git("reset", "--hard", ancestor)
+
+    assert check_local.changed_files([previous]) == {"branch-file"}
+
+
 def test_github_plan_writes_outputs_without_running_browser_tests(monkeypatch, tmp_path):
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
