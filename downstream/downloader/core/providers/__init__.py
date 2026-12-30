@@ -76,7 +76,7 @@ def provider_order(
 
 def get_available_providers() -> list[MetadataProvider]:
     """Return instantiated metadata providers that have valid credentials."""
-    return [cls() for cls in provider_order() if cls().is_available()]
+    return [provider for cls in provider_order() if (provider := cls()).is_available()]
 
 
 def get_provider(name: str) -> MetadataProvider | None:

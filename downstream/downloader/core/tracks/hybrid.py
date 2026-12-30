@@ -223,12 +223,6 @@ class Hybrid:
     def __init__(self, videos: list["Video"], source: str, output_name: str | None = None) -> None:
         self.log = logging.getLogger("hybrid")
 
-        """
-            Takes the Dolby Vision and HDR10(+) or PQ HDR Vivid streams out of the VideoTracks.
-            It will then attempt to inject the Dolby Vision metadata layer to the base stream.
-            If no DV track is available, it makes the DV from the HDR10+ metadata, or from the
-            decoded video when there is no HDR10+ or no hdr10plus_tool.
-            """
         from downstream.downloader.core.tracks.video import HYBRID_BASE_RANGES, Video
 
         self.videos = videos

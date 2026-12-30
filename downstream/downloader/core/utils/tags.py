@@ -12,7 +12,6 @@ from downstream.downloader.core.config import config
 from downstream.downloader.core.music.tagger import build_tag_values, write_music_metadata
 from downstream.downloader.core.providers import (
     ExternalIds,
-    fuzzy_match,
     get_available_providers,
     resolve_by_ids,
 )
@@ -169,6 +168,5 @@ def tag_file(
 
 __all__ = [
     "apply_tags",
-    "fuzzy_match",
     "tag_file",
 ]

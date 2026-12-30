@@ -12,6 +12,12 @@ from downstream.downloader.core.cdm.http_cdm import HttpCdm, HttpCdmExceptions, 
 CustomRemoteCDMExceptions = HttpCdmExceptions
 
 
+def _parse_endpoint(spec: Any, default_path: str, timeout: int) -> dict[str, Any]:
+    if isinstance(spec, dict):
+        return {"path": spec.get("path", default_path), "timeout": spec.get("timeout", timeout)}
+    return {"path": default_path if spec is None else spec, "timeout": timeout}
+
+
 class CustomRemoteCDM(HttpCdm):
     """Remote CDM with configurable endpoints and request and response mappings."""
 
@@ -38,7 +44,7 @@ class CustomRemoteCDM(HttpCdm):
             service_name: Service tag that each challenge request sends to the API
             device: Device configuration (name, type, system_id, security_level)
             auth: Authentication configuration (type, credentials, headers)
-            endpoints: Endpoint configuration (paths, methods, timeouts)
+            endpoints: Endpoint configuration (paths, timeouts)
             request_mapping: Request transformation rules (param names, static params, transforms)
             response_mapping: Response parsing rules (field locations, type detection, success conditions)
             legacy: Ignored. Retains the positional slot before timeout.
@@ -61,36 +67,8 @@ class CustomRemoteCDM(HttpCdm):
 
         endpoints = endpoints or {}
         self.endpoints = {
-            "get_request": {
-                "path": endpoints.get("get_request", {}).get("path", "/get-challenge")
-                if isinstance(endpoints.get("get_request"), dict)
-                else endpoints.get("get_request", "/get-challenge"),
-                "method": (
-                    endpoints.get("get_request", {}).get("method", "POST")
-                    if isinstance(endpoints.get("get_request"), dict)
-                    else "POST"
-                ),
-                "timeout": (
-                    endpoints.get("get_request", {}).get("timeout", self.timeout)
-                    if isinstance(endpoints.get("get_request"), dict)
-                    else self.timeout
-                ),
-            },
-            "decrypt_response": {
-                "path": endpoints.get("decrypt_response", {}).get("path", "/get-keys")
-                if isinstance(endpoints.get("decrypt_response"), dict)
-                else endpoints.get("decrypt_response", "/get-keys"),
-                "method": (
-                    endpoints.get("decrypt_response", {}).get("method", "POST")
-                    if isinstance(endpoints.get("decrypt_response"), dict)
-                    else "POST"
-                ),
-                "timeout": (
-                    endpoints.get("decrypt_response", {}).get("timeout", self.timeout)
-                    if isinstance(endpoints.get("decrypt_response"), dict)
-                    else self.timeout
-                ),
-            },
+            "get_request": _parse_endpoint(endpoints.get("get_request"), "/get-challenge", self.timeout),
+            "decrypt_response": _parse_endpoint(endpoints.get("decrypt_response"), "/get-keys", self.timeout),
         }
 
         self.request_mapping = request_mapping or {}

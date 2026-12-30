@@ -1,10 +1,3 @@
-"""
-API Error Handling System
-
-Provides structured error responses with error codes, categorization,
-and optional debug information for the downstream REST API.
-"""
-
 from __future__ import annotations
 
 import secrets

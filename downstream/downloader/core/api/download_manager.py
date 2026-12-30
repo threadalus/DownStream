@@ -1167,7 +1167,6 @@ class DownloadQueueManager:
                 if job.status in TERMINAL_STATUSES:
                     continue
 
-                # Start processing the job
                 job.status = JobStatus.DOWNLOADING
                 job.started_time = datetime.now()
                 if not job.own_speed_limit:  # the downloading event shows the limit its worker starts with
@@ -1176,7 +1175,6 @@ class DownloadQueueManager:
 
                 log.info(f"Worker {worker_name} starting job {job.job_id}")
 
-                # Create download task
                 download_task = asyncio.create_task(self.execute_download(job))
                 finalize_done = asyncio.Event()
                 self._active_downloads[job.job_id] = download_task
