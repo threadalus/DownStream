@@ -195,7 +195,6 @@
 }
 
 .opt24-facts,
-.opt24-secondary,
 .opt24-error {
   display: block;
   font-size: 0.8125rem;
@@ -228,12 +227,6 @@
   min-height: 36px;
   padding: 0 16px;
   font-size: 0.875rem;
-}
-
-.opt24-empty {
-  color: var(--label-2);
-  font-size: var(--t-sub);
-  padding: 12px 0;
 }
 
 /* Series numbering hold */
