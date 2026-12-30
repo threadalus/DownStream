@@ -368,8 +368,6 @@ def test_extract_cea708_does_nothing_without_declared_services(tmp_path: Path, m
     assert video(tmp_path, [{"language": "en", "instream_id": "CC1"}]).extract_cea708() == []
 
 
-# --- real FFmpeg: an encoder's bitstream with GA94 SEI injected, muxed to MP4, then extracted end to end ---
-
 FFMPEG = shutil.which("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(not FFMPEG or not shutil.which("ffprobe"), reason="needs ffmpeg and ffprobe")
 

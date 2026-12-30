@@ -1786,7 +1786,6 @@ class dl:
         if self.daily and not self.enrich:
             self.log.warning("--daily takes TVDB air dates only with --enrich")
 
-        # Initialize debug logger with service name if debug logging is enabled
         if config.debug or logging.root.level == logging.DEBUG:
             from collections import defaultdict
             from datetime import datetime
@@ -1922,7 +1921,6 @@ class dl:
                     self.log.warning(f"Failed to load {len(failed_vaults)} vault(s): {', '.join(failed_vaults)}")
                 self.log.info(f"Loaded {loaded_count}/{total_vaults} Vaults")
 
-                # Debug: Show detailed vault status
                 if loaded_count > 0:
                     vault_names = [vault.name for vault in self.vaults]
                     self.log.debug(f"Active vaults: {', '.join(vault_names)}")
@@ -2489,7 +2487,6 @@ class dl:
                 if idx in original_indices:
                     selected_idx.append(original_indices[idx])
 
-            # Ensure indices are unique and ordered
             selected_idx = sorted(set(selected_idx))
             keep = set(selected_idx)
 

@@ -1,4 +1,4 @@
-// Shelf v5 sample data. Same payload shapes as data-v4.js (each block names its route); series, titles, art and
+// Shelf v5 sample data. Each block names its route; series, titles, art and
 // metadata are real (skyhook, via meta-gen.js), state values (missing counts, downloads, history) are made up.
 // PASS-THROUGH marks a field Sonarr already has that DownStream would add to its payload; everything else is sent today.
 // "Now" for the mock is 2026-12-05 15:00 Melbourne time.

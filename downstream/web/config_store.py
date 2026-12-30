@@ -1,9 +1,4 @@
-"""Single locked, immutable-snapshot configuration store for DownStream's web & scheduler subsystem.
-
-Replaces the duplicate YAML caches that previously lived in ``sync.py`` (``_READ``) and
-``web.py`` (``config_read``) with one lock-protected cache whose snapshots are swapped
-atomically, eliminating torn stamp/payload reads under concurrent access.
-"""
+"""Single locked, immutable-snapshot configuration store for DownStream's web & scheduler subsystem."""
 
 from __future__ import annotations
 

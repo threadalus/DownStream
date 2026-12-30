@@ -94,7 +94,6 @@ interface SettingsModalProps {
   children: ReactNode;
 }
 
-// BoardUI SettingsModal, with the routed screen supplying the page and its actions.
 export function SettingsModal({ pathname, scrollRef, onClose, children }: SettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const railRef = useRef<HTMLElement>(null);

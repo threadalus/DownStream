@@ -21,7 +21,6 @@ export interface SessionGateProps {
 export function SessionGate({ createRouter }: SessionGateProps) {
   const { snapshot, bootError, retryBoot, enterApp } = useSession();
 
-  // Global interaction listeners on #app: keyboard vs pointer, touch tile press, disabled click guard.
   useEffect(() => {
     const appEl = document.getElementById('app');
     if (!appEl) {
@@ -57,7 +56,6 @@ export function SessionGate({ createRouter }: SessionGateProps) {
     };
   }, []);
 
-  // Register service worker whenever we enter the authenticated app.
   useEffect(() => {
     if (snapshot.status !== 'app') {
       return;

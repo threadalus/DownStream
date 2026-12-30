@@ -36,8 +36,6 @@ function toStr(value: unknown, fallback = ''): string {
   return fallback;
 }
 
-/* ---------- Types ---------- */
-
 interface DownloaderJob {
   id: string;
   title: string;
@@ -123,8 +121,6 @@ function parseJobTitle(title: string): readonly [string, string] {
   }
   return [title, ''];
 }
-
-/* ---------- Downloader Settings Sub-form ---------- */
 
 interface DownloaderSettingsFormProps {
   ds: DownloaderSettingsPayload;
@@ -553,8 +549,6 @@ function DownloaderSettingsForm({ ds, note, onSaved, onError }: DownloaderSettin
     </section>
   );
 }
-
-/* ---------- Tools View ---------- */
 
 export function DownloaderScreen() {
   const runtime = useAppRuntime();

@@ -1308,7 +1308,6 @@ export function SeriesOverviewView({
         </section>
       </div>
 
-      {/* Batch All-Seasons / Review Dialog */}
       <dialog
         ref={batchDialogRef}
         className="detail-dialog"
@@ -1503,7 +1502,6 @@ export function SeriesOverviewView({
         ) : null}
       </dialog>
 
-      {/* Episode Quick Picker Dialog (reuses ServiceOfferList variant="list") */}
       <dialog
         ref={pickerDialogRef}
         className="detail-dialog"

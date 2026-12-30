@@ -105,7 +105,6 @@ export function OptionsScreen() {
     );
   }, [appState, config?.service_defaults, data?.services, svc]);
 
-  // Derived current displayed values (reading from draft if edited, otherwise from saved config)
   const draftDef = draft?.def ?? null;
   const currentDefText = draftDef ? draftDef.text : fmtOpts(config?.defaults, skipFlags);
   const currentDefEe = useMemo(

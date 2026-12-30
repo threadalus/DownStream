@@ -302,8 +302,6 @@ export const HISTORY_FILTERS: readonly HistoryFilterDef[] = [
   { key: 'unavailable', label: 'Unavailable', match: (h) => h.outcome === 'unavailable' },
 ];
 
-// ---------- Terminal ANSI/CR parsing ----------
-
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 // eslint-disable-next-line no-control-regex

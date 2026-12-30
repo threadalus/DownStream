@@ -1,4 +1,4 @@
-"""The CDM call log of `downstream serve` and its `/api/dashboard/cdm-logs` route."""
+"""The CDM call log of `downstream-dl serve` and its `/api/dashboard/cdm-logs` route."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ class PlayReadyCdm(Cdm):
 
 @pytest.fixture
 def serve_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> web.Application:
-    """The app a keyed, full-mode `downstream serve` builds, with both CDM libraries stubbed."""
+    """The app a keyed, full-mode `downstream-dl serve` builds, with both CDM libraries stubbed."""
     from pyplayready.remote import serve as pyplayready_serve
     from pywidevine import serve as pywidevine_serve
 
