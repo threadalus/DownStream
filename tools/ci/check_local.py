@@ -20,6 +20,7 @@ except ModuleNotFoundError:
     from constants import CI_PYTHON  # type: ignore[import-not-found,no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
+OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 PRE_PUSH_COPY_MARKERS = (
     "Push blocked.",
     "tools/ci/check_local.py",
@@ -121,12 +122,24 @@ def branch_base(new_branch: bool) -> str:
     return git("merge-base", "HEAD", *bases).strip()
 
 
+def explicit_base_start(base: str) -> str:
+    # pre-push passes the previous remote tip as a full object ID; keep that two-tip comparison.
+    if OBJECT_ID.fullmatch(base):
+        return base
+    try:
+        return git("merge-base", "--end-of-options", base, "HEAD").strip() or base
+    except subprocess.CalledProcessError:
+        # Shallow clones can lack a common ancestor; keep the two-tip comparison.
+        return base
+
+
 def changed_files(bases: list[str], *, new_branch: bool = False) -> set[str]:
     paths = set()
+    starts = [explicit_base_start(base) for base in bases]
     if new_branch or not bases:
-        bases = [*bases, branch_base(new_branch)]
-    for base in bases:
-        diff = git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", base, "HEAD", "--")
+        starts.append(branch_base(new_branch))
+    for start in starts:
+        diff = git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", start, "HEAD", "--")
         paths.update(filter(None, diff.split("\0")))
     return paths
 
