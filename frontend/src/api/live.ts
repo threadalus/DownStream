@@ -63,7 +63,6 @@ export interface LiveController {
   askBusy(signal?: AbortSignal): Promise<BusyPayload>;
   reconnectNow(): void;
   getRuns(): LiveRunCard[] | null;
-  getQueueMarker(): string;
   getCounts(): CountsPayload | null;
   getConnectionState(): LiveConnectionState;
   isConnected(): boolean;
@@ -518,9 +517,6 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     reconnectNow,
     getRuns(): LiveRunCard[] | null {
       return runs;
-    },
-    getQueueMarker(): string {
-      return queue;
     },
     getCounts(): CountsPayload | null {
       return counts;

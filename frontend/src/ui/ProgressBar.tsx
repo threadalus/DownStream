@@ -1,9 +1,8 @@
-export type ProgressVariant = 'bar' | 'line';
+export type ProgressVariant = 'bar';
 
 export interface ProgressBarProps {
   value?: number;
   max?: number;
-  variant?: ProgressVariant;
   busy?: boolean;
   label?: string;
   className?: string;
@@ -12,7 +11,6 @@ export interface ProgressBarProps {
 export function ProgressBar({
   value = 0,
   max = 100,
-  variant = 'bar',
   busy = false,
   label,
   className,
@@ -29,7 +27,7 @@ export function ProgressBar({
   const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
   const numericValue = Number.isFinite(value) ? value : 0;
   const clamped = Math.min(safeMax, Math.max(0, numericValue));
-  const classes = className ? `${variant} ${className}` : variant;
+  const classes = className ? `bar ${className}` : 'bar';
 
   return (
     <progress

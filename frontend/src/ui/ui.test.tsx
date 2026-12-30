@@ -192,7 +192,7 @@ describe('SafeImage and ProgressBar', () => {
     mount(
       <>
         <ProgressBar value={145} max={100} label="Download" />
-        <ProgressBar value={-10} max={50} variant="line" label="Line" />
+        <ProgressBar value={-10} max={50} label="Line" />
         <ProgressBar busy label="Working" />
       </>,
     );
@@ -201,7 +201,7 @@ describe('SafeImage and ProgressBar', () => {
     expect(progresses[0]?.getAttribute('aria-valuenow')).toBe('100');
     expect(progresses[0]?.getAttribute('aria-valuemax')).toBe('100');
     expect(progresses[1]?.getAttribute('aria-valuenow')).toBe('0');
-    expect(progresses[1]?.className).toBe('line');
+    expect(progresses[1]?.className).toBe('bar');
     expect(appEl.querySelector('.bar.busy[role="progressbar"]')).not.toBeNull();
   });
 });

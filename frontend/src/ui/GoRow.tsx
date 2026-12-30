@@ -6,8 +6,7 @@ export interface GoRowProps {
   label: string;
   subtitle?: ReactNode;
   trail?: ReactNode;
-  to?: string;
-  href?: string;
+  to: string;
   onClick?: MouseEventHandler<HTMLElement>;
   className?: string;
   ariaLabel?: string;
@@ -18,7 +17,6 @@ export function GoRow({
   subtitle,
   trail,
   to,
-  href,
   onClick,
   className,
   ariaLabel,
@@ -41,40 +39,14 @@ export function GoRow({
     </>
   );
 
-  if (to !== undefined) {
-    return (
-      <Link
-        className={classes}
-        to={to}
-        onClick={onClick}
-        aria-label={ariaLabel}
-      >
-        {content}
-      </Link>
-    );
-  }
-
-  if (href !== undefined) {
-    return (
-      <a
-        className={classes}
-        href={href}
-        onClick={onClick}
-        aria-label={ariaLabel}
-      >
-        {content}
-      </a>
-    );
-  }
-
   return (
-    <button
-      type="button"
+    <Link
       className={classes}
+      to={to}
       onClick={onClick}
       aria-label={ariaLabel}
     >
       {content}
-    </button>
+    </Link>
   );
 }

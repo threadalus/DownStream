@@ -188,7 +188,6 @@ describe('ServiceOfferList and formatDiskPills', () => {
         key: 'atvp',
         tag: 'ATVP',
         facts: ['4K Dolby Vision', 'Dolby Atmos'],
-        secondaryLine: 'Audio: English',
         actionKind: 'upgrade',
         onAction: onUpgrade,
       },

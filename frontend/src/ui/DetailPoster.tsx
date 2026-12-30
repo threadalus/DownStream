@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { posterHue, safeImageUrl } from './format';
+import { initialsOf, posterHue, safeImageUrl } from './format';
 import { SafeImage } from './SafeImage';
 
 interface DetailPosterProps {
@@ -24,12 +24,7 @@ export function DetailPoster({ src, title, titleId }: DetailPosterProps) {
         />
       ) : (
         <div className="detail-poster-faux" data-hue={posterHue(titleId)} aria-hidden="true">
-          {title
-            .trim()
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((word) => word[0]?.toUpperCase())
-            .join('')}
+          {initialsOf(title)}
         </div>
       )}
     </div>
