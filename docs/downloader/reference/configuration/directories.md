@@ -2,9 +2,10 @@
 
 The `directories` config key is a **dict** mapping directory names to filesystem paths.
 downstream honours only the names listed below. A handful are **protected** and you cannot
-move them, and downstream silently ignores an override of one. downstream computes all
-defaults relative to the installed package, and passes every user-settable path through
-`Path(...).expanduser()`, so `~` works.
+move them, and downstream silently ignores an override of one. `<data>` is the user data
+directory and `<config>` is the user config directory. Package defaults sit under
+`downstream/downloader`. Every user-settable path goes through `Path(...).expanduser()`,
+so `~` works.
 
 ```yaml title="downstream.yaml"
 directories:
@@ -16,24 +17,24 @@ directories:
 
 | Key | Type | Default | Overridable | Purpose |
 |-----|------|---------|:-----------:|---------|
-| `downloads` | path | `<repo>/downloads` | Yes | Default output directory for finished files. |
-| `temp` | path | `<repo>/temp` | Yes | Temporary working files during download/decrypt/mux. |
+| `downloads` | path | `<data>/downloads` | Yes | Default output directory for finished files. `DOWNSTREAM_DOWNLOADS` wins when set. |
+| `temp` | path | `<data>/temp` | Yes | Temporary working files during download/decrypt/mux. `DOWNSTREAM_TEMP_DIR` wins when set. |
 | `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, and the update-check store. |
-| `cookies` | path | `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
+| `cookies` | path | `<config>/Cookies` if that folder exists, else `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
 | `logs` | path | `<data>/logs` | Yes | Log files. |
 | `exports` | path | `<data>/exports` | Yes | Export JSON files. |
-| `wvds` | path | `<data>/WVDs` | Yes | WVD files (Widevine devices, `.wvd`). |
-| `prds` | path | `<data>/PRDs` | Yes | PRD files (PlayReady devices, `.prd`). |
-| `plugins` | path | `downstream/plugins` | Yes | DRM plugins: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
+| `wvds` | path | `<config>/WVDs` if that folder exists, else `<data>/WVDs` | Yes | WVD files (Widevine devices, `.wvd`). |
+| `prds` | path | `<config>/PRDs` if that folder exists, else `<data>/PRDs` | Yes | PRD files (PlayReady devices, `.prd`). |
+| `plugins` | path | `<data>/plugins` | Yes | DRM plugins: zip files or folders (see [DRM plugins](../../guide/drm-and-cdm.md#drm-plugins)). |
 | `dcsl` | path | `<data>/DCSL` | Yes | DCSL data. |
 | `commands` | path | `downstream/downloader/commands` | Yes | CLI command modules. |
 | `services` | list \| path | `[downstream/services]` | Yes | Service search paths and/or remote repo specs (see below). |
-| `vaults` | path | `downstream/vaults` | Yes | Vault backend modules. |
-| `fonts` | path | `downstream/fonts` | Yes | Bundled fonts. |
-| `user_configs` | path | `downstream/` | No protected | Where `downstream.yaml` lives. |
-| `data` | path | `downstream/` | No protected | Base for the data subdirectories above. |
+| `vaults` | path | `downstream/downloader/vaults` | Yes | Vault backend modules. |
+| `fonts` | path | downloader package `fonts` folder | Yes | Font folders used when muxing. |
+| `user_configs` | path | user config directory | No protected | User config directory. |
+| `data` | path | user data directory | No protected | Base for the data subdirectories above. |
 | `core_dir` | path | `downstream/downloader/core` | No protected | Package core. |
-| `namespace_dir` | path | `downstream/` | No protected | Package root. |
+| `namespace_dir` | path | `downstream/downloader` | No protected | Downloader package root. |
 | `app_dirs` | - | - | No protected | Reserved former directory setting; overrides are ignored. |
 
 !!! note "The `services` directory is special"
