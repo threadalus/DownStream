@@ -126,7 +126,12 @@ def changed_files(bases: list[str], *, new_branch: bool = False) -> set[str]:
     if new_branch or not bases:
         bases = [*bases, branch_base(new_branch)]
     for base in bases:
-        diff = git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", base, "HEAD", "--")
+        try:
+            start = git("merge-base", "--end-of-options", base, "HEAD").strip() or base
+        except subprocess.CalledProcessError:
+            # Shallow clones can lack a common ancestor; keep the two-tip comparison.
+            start = base
+        diff = git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", start, "HEAD", "--")
         paths.update(filter(None, diff.split("\0")))
     return paths
 

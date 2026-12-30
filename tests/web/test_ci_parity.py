@@ -143,6 +143,72 @@ def test_changed_files_cover_the_whole_branch_and_both_sides_of_renames(tmp_path
     assert check_local.changed_files(["HEAD"]) == set()
 
 
+def _isolated_git_repo(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args], cwd=tmp_path, text=True
+        ).strip()
+
+    git("init", "--template=", "-b", "main")
+    monkeypatch.setattr(check_local, "ROOT", tmp_path)
+    return git
+
+
+def test_explicit_base_ignores_files_changed_only_on_the_diverged_ref(tmp_path, monkeypatch, capsys):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").touch()
+    git("add", ".")
+    git("commit", "-m", "branch")
+    git("switch", "main")
+    frontend = tmp_path / "frontend" / "src"
+    frontend.mkdir(parents=True)
+    (frontend / "App.tsx").write_text("export {}\n")
+    git("add", ".")
+    git("commit", "-m", "main only")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("switch", "topic")
+
+    assert check_local.changed_files(["origin/main"]) == {"branch-file"}
+    assert check_local.changed_files([]) == {"branch-file"}
+    assert check_local.changed_files([], new_branch=True) == {"branch-file"}
+
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--list", "--base", "origin/main"])
+    check_local.main()
+    listed = capsys.readouterr().out
+    assert BETA + "test_beta_shared.py" not in listed
+    assert listed.strip() == ""
+
+
+def test_changed_files_falls_back_when_merge_base_is_missing(tmp_path, monkeypatch):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").touch()
+    git("add", ".")
+    git("commit", "-m", "branch")
+    git("switch", "--orphan", "unrelated")
+    (tmp_path / "other-file").touch()
+    git("add", "other-file")
+    git("commit", "-m", "unrelated")
+    git("switch", "topic")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        check_local.git("merge-base", "--end-of-options", "unrelated", "HEAD")
+    assert "other-file" in check_local.changed_files(["unrelated"])
+
+
 def test_github_plan_writes_outputs_without_running_browser_tests(monkeypatch, tmp_path):
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
