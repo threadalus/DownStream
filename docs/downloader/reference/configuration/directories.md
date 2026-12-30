@@ -17,8 +17,8 @@ directories:
 
 | Key | Type | Default | Overridable | Purpose |
 |-----|------|---------|:-----------:|---------|
-| `downloads` | path | `<data>/downloads` | Yes | Default output directory for finished files. `DOWNSTREAM_DOWNLOADS` wins when set. |
-| `temp` | path | `<data>/temp` | Yes | Temporary working files during download/decrypt/mux. `DOWNSTREAM_TEMP_DIR` wins when set. |
+| `downloads` | path | `<data>/downloads` | Yes | Default output directory for finished files. |
+| `temp` | path | `<data>/temp` | Yes | Temporary working files during download/decrypt/mux. |
 | `cache` | path | `<data>/cache` | Yes | Generic cache, title cache, and the update-check store. |
 | `cookies` | path | `<config>/Cookies` if that folder exists, else `<data>/cookies` | Yes | Per-service cookie files (and VPN cookie files). |
 | `logs` | path | `<data>/logs` | Yes | Log files. |
