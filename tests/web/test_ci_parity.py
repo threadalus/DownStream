@@ -225,6 +225,22 @@ def test_previous_remote_tip_sha_keeps_the_two_tip_comparison_after_a_rewind(tmp
     assert check_local.changed_files([previous]) == {"branch-file"}
 
 
+def test_auto_upstream_tip_keeps_the_two_tip_comparison_after_a_rewind(tmp_path, monkeypatch):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    ancestor = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").write_text("pushed\n")
+    git("add", ".")
+    git("commit", "-m", "branch")
+    git("update-ref", "refs/remotes/origin/topic", "HEAD")
+    git("reset", "--hard", ancestor)
+
+    assert check_local.changed_files([]) == {"branch-file"}
+
+
 def test_github_plan_writes_outputs_without_running_browser_tests(monkeypatch, tmp_path):
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
