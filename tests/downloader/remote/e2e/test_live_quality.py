@@ -4,8 +4,8 @@ Sends a session_create with the full track-selection knob set (range_,
 vcodec, best_available) so the server returns every available track.
 Picks S01E01 for series, first title for movies, then asserts that the
 discovered video tracks meet the expected_quality limits declared in
-fixtures.yaml. If no expected block is present, the test prints what was
-discovered and skips so you can copy values back into the fixture.
+fixtures.yaml. If no expected block is present, the test skips with the
+discovered summary so you can copy values back into the fixture.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def resolve_title_id(conf: dict) -> str | None:
     return conf.get("series_url") or conf.get("title_url")
 
 
-def test_track_quality_meets_expected(http_session, server_url: str, service_case, capsys) -> None:
+def test_track_quality_meets_expected(http_session, server_url: str, service_case) -> None:
     service, conf = service_case
     title_input = resolve_title_id(conf)
     if not title_input:
@@ -73,8 +73,6 @@ def test_track_quality_meets_expected(http_session, server_url: str, service_cas
         if not target:
             pytest.skip(f"{service}: no titles returned")
 
-        # Movies appear with type=='movie'; episodes with type=='episode'.
-        kind = target.get("type")
         title_id = target.get("id")
         if not title_id:
             pytest.skip(f"{service}: target title has no id")
@@ -90,9 +88,6 @@ def test_track_quality_meets_expected(http_session, server_url: str, service_cas
         tracks = r.json()
         video = tracks.get("video") or []
         summary = summarize(video)
-        # Print summary even when the test passes, as a discovery aid.
-        with capsys.disabled():
-            print(f"\n[{service}] target={kind} '{target.get('name')}' -> {summary}")
 
         expected = conf.get("expected_quality") or {}
         if not expected:

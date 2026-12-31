@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
 Benchmark the unified downloader (``downstream.downloader.core.downloaders.requests.requests``)
-throughput against worker count, to baseline the current downloader and later
-validate an adaptive worker controller.
+throughput against worker count, to baseline the current downloader.
 
 Default (synthetic) mode spins up a loopback HTTP server serving deterministic
 segments, feeds them through the real download code path, and reports
