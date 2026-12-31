@@ -673,7 +673,6 @@ def test_a_linked_downloader_yaml_or_a_folder_outside_it_is_refused(tmp_path):
         pass
 
 
-# From #5, by Artic0din: serve's load_errors (Downloader after 5.4.0)
 def test_a_service_that_failed_to_load_is_refused_before_the_job_others_go_on(monkeypatch):
     import asyncio
     from downstream.downloader.core import services as services_mod

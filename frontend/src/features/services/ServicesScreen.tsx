@@ -1203,7 +1203,6 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
             }
           }}
           onSubmit={() => {
-            // Closing via Done button.
           }}
         >
           <p className="fnote bad" role="alert">

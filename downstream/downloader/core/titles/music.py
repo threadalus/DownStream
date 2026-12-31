@@ -393,7 +393,7 @@ class Music(SortedKeyList, ABC):
 
 
 class Album(Music):
-    """Backward-compatible collection name for album-style music releases."""
+    """Album-style music release."""
 
 
 __all__ = ("Song", "Music", "Album", "release_song")

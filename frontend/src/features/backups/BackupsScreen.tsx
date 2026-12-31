@@ -298,7 +298,6 @@ export function BackupsScreen() {
       return;
     }
 
-    // Offsite save / send
     try {
       const answer = await offsiteMutation.mutateAsync({ password, settings: pwPrompt.settings });
       runtime.queryClient.setQueryData<UiConfigPayload | undefined>(queryKeys.config, (prev) =>

@@ -640,7 +640,7 @@ class BINGE(Service):
 
     def search(self) -> Generator[SearchResult, None, None]:
         # Generic DAZN search ignores brand and returns sports, so Binge must query SearchV2.bingev1.
-        # DownStream's "Find it on Binge" button — the one that started all this. Binge's
+        # DownStream's "Find it on Binge" button. Binge's
         # catalogue search is the binge-specific index the web app uses (the startup
         # ServiceDictionary's SearchV2.bingev1 path), and it answers without any login, so
         # search runs anonymously. One page only: the index returns its full ranked list in

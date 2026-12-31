@@ -778,7 +778,6 @@ export function DevicesScreen() {
     );
   }
 
-  // Dual-DRM routing pools.
   const routable = [...data.devices, ...data.remote].filter(
     (d) => d.routable !== false && NAME_RE.test(d.name) && d.name !== 'none',
   );
