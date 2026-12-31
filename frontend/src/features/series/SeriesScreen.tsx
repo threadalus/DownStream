@@ -9,6 +9,7 @@ import {
   ServiceLogos,
   Skeleton,
   displayServiceName,
+  initialsOf,
   plural,
   posterHue,
   say,
@@ -623,12 +624,7 @@ export function SeriesScreen() {
                         <LibraryPoster src={rec.series.poster} />
                       ) : (
                         <span className="lib-poster-initials">
-                          {rec.title
-                            .split(/\s+/)
-                            .slice(0, 2)
-                            .map((w) => w[0] ?? '')
-                            .join('')
-                            .toUpperCase()}
+                          {initialsOf(rec.title)}
                         </span>
                       )}
                     </span>
