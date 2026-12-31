@@ -1,11 +1,12 @@
-import { useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   ProfileReviewSheet,
   plural,
   type DownloadPreviewBody,
+  type ProfileReport,
 } from '../../ui/index';
-import { useProfileReview } from '../downloads/useProfileReview';
+import { useProfilePreviewMutation } from '../downloads/downloadMutations';
 import { useSeriesDownloadMutation } from './queries';
 import { asAppState } from './seriesHelpers';
 
@@ -27,12 +28,45 @@ export interface AskDownloadResult {
   words: string;
 }
 
+interface PendingReview {
+  body: DownloadPreviewBody;
+  reports: ProfileReport[];
+  resolve: (groups: DownloadPreviewBody[]) => void;
+}
+
 export function useDownloadAsk() {
   const runtime = useAppRuntime();
-  const { reviewDownload, reviewPending, confirmReview, cancelReview } = useProfileReview(runtime);
+  const { mutateAsync: preview } = useProfilePreviewMutation(runtime);
   const { mutateAsync: download } = useSeriesDownloadMutation(runtime);
   const { state: rawState, svc } = useAppState();
   const state = asAppState(rawState);
+  const [review, setReview] = useState<PendingReview | null>(null);
+  const reviewRef = useRef<PendingReview | null>(null);
+
+  const settleReview = useCallback((groups: DownloadPreviewBody[]) => {
+    const current = reviewRef.current;
+    if (!current) {
+      return;
+    }
+    reviewRef.current = null;
+    setReview(null);
+    current.resolve(groups);
+  }, []);
+
+  const reviewDownload = useCallback(
+    async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
+      const reports = await preview(body);
+      if (!reports.length) {
+        return [body];
+      }
+      return new Promise<DownloadPreviewBody[]>((resolve) => {
+        const next: PendingReview = { body, reports, resolve };
+        reviewRef.current = next;
+        setReview(next);
+      });
+    },
+    [preview],
+  );
 
   const ask = useCallback(
     async (
@@ -107,12 +141,16 @@ export function useDownloadAsk() {
 
   const reviewSheet = (
     <ProfileReviewSheet
-      open={reviewPending !== null}
-      body={reviewPending?.body ?? null}
-      reports={reviewPending?.reports ?? []}
+      open={review !== null}
+      body={review?.body ?? null}
+      reports={review?.reports ?? []}
       resolveServiceName={svc}
-      onConfirm={confirmReview}
-      onClose={cancelReview}
+      onConfirm={(groups) => {
+        settleReview(groups);
+      }}
+      onClose={() => {
+        settleReview([]);
+      }}
     />
   );
 
