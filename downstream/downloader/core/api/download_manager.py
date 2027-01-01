@@ -631,7 +631,7 @@ def perform_download(
     except click.BadParameter as exc:
         raise APIError(APIErrorCode.INVALID_PARAMETERS, exc.format_message()) from exc
 
-    except Exception as exc:  # noqa: BLE001 - propagate to caller
+    except Exception as exc:
         log.error(f"Download execution failed: {exc}")
         log.debug("Stdout: %s", stdout_capture.getvalue())
         log.debug("Stderr: %s", stderr_capture.getvalue())

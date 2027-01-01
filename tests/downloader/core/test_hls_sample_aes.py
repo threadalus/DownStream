@@ -22,7 +22,7 @@ import pytest
 import requests
 from Cryptodome.Cipher import AES
 
-from tests.downloader.core.test_resume_hls_integration import server as server  # noqa: F401
+from tests.downloader.core.test_resume_hls_integration import server as server
 from downstream.downloader.core import binaries
 from downstream.downloader.core.constants import DOWNLOAD_CANCELLED
 from downstream.downloader.core.drm import ClearKey, SampleAES

@@ -176,8 +176,6 @@ select = ["E4", "E7", "E9", "F", "W", "UP", "B", "RUF100"]
 ignore = ["UP042"]
 
 [tool.ruff.lint.per-file-ignores]
-"downstream/downloader/**" = ["RUF100"]
-"tests/downloader/**" = ["RUF100"]
 "downstream/downloader/core/binaries.py" = ["F822"]
 "downstream/downloader/core/title_source.py" = ["B027"]
 "downstream/downloader/core/vault.py" = ["B027"]

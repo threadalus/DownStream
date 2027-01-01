@@ -127,7 +127,7 @@ def fetch_artwork(url: str, max_bytes: int = ARTWORK_MAX_BYTES) -> tuple[bytes, 
     def run() -> None:
         try:
             outcome.append(get_artwork(url, max_bytes))
-        except BaseException as error:  # noqa: BLE001 - raised again in the caller
+        except BaseException as error:  # raised again in the caller
             outcome.append(error)
 
     worker = threading.Thread(target=run, name="artwork", daemon=True)
@@ -233,7 +233,7 @@ def write_sidecars(
                 log.info(f"Skipped {made[1].name}: it already exists")
         except ArtworkError as error:
             log.warning(f"Skipped {label} for {video.name}: {error}")
-        except Exception as error:  # noqa: BLE001 - a sidecar never fails a finished download
+        except Exception as error:  # a sidecar never fails a finished download
             # the type only: the text of a network error can hold the artwork URL
             log.warning(f"Skipped {label} for {video.name}: {type(error).__name__}")
 

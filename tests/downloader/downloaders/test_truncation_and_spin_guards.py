@@ -138,7 +138,7 @@ def run(srv, save_path, **kwargs):
     def go() -> None:
         try:
             events.extend(dl.download(url=url, save_path=save_path, session=Session(), **kwargs))
-        except BaseException as exc:  # noqa: BLE001 - the deadline assert reports it
+        except BaseException as exc:
             errors.append(exc)
 
     worker = threading.Thread(target=go, daemon=True)

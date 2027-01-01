@@ -64,6 +64,6 @@ def settings(url: str, path: Path) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def lasting_sessions(server: SimpleNamespace) -> None:  # noqa: F811
+def lasting_sessions(server: SimpleNamespace) -> None:
     """A session must not expire on the server while a test holds the DELETE back."""
     config.serve["session_ttl"] = 300
