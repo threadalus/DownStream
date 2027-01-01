@@ -143,7 +143,7 @@ def test_source_workflow_lint_and_unit_commands_match_github_ci() -> None:
         assert target in ci_text, f"Expected {target} in .github/workflows/ci.yml"
         assert target in factory_run_scripts, f".source/workflows/factory.ts is missing CI test target: {target}"
     offline_marker = '-m "not live and not slow and not process"'
-    assert offline_marker in ci_text
+    assert ci_text.count(offline_marker) == 3
     assert factory_run_scripts.count(offline_marker) == 2
 
 
