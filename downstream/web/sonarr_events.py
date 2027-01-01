@@ -6,7 +6,7 @@ import hmac
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from downstream.web.files import write_atomic
@@ -48,7 +48,7 @@ class EventQueue:
         write_atomic(self.path, json.dumps({"": entry}), sync_dir=True)
 
     @contextlib.contextmanager
-    def install(self, address: str, token: str):
+    def install(self, address: str, token: str) -> Iterator[None]:
         # Sonarr must be able to send its Test while saving. Only promote the new
         # credential after success, so a failed reconnect leaves the old hook usable.
         with _INSTALL:
