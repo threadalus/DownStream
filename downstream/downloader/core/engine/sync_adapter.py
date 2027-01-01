@@ -92,7 +92,7 @@ class LoopBridge:
             loop = self._ensure_loop()
             if running is loop:
                 if hasattr(coro, "close"):
-                    coro.close()  # type: ignore[attr-defined]
+                    coro.close()
                 raise RuntimeError(
                     "SyncEngine called synchronously from the server event loop; await the async Engine directly"
                 )
@@ -103,7 +103,7 @@ class LoopBridge:
                 if loop.is_closed():
                     continue
                 if hasattr(coro, "close"):
-                    coro.close()  # type: ignore[attr-defined]
+                    coro.close()
                 raise EngineError(
                     APIErrorCode.NETWORK_ERROR,
                     f"Engine event loop unavailable: {exc}",
@@ -112,7 +112,7 @@ class LoopBridge:
                 ) from exc
         if future is None:
             if hasattr(coro, "close"):
-                coro.close()  # type: ignore[attr-defined]
+                coro.close()
             raise EngineError(
                 APIErrorCode.NETWORK_ERROR,
                 "Engine event loop closed before operation could start",
