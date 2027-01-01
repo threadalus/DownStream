@@ -637,7 +637,9 @@ describe('saving Settings against concurrent changes', () => {
     Object.assign(dialog, { showModal: vi.fn(), close: vi.fn() });
     onTestFinished(() => {
       if (showModalDesc) Object.defineProperty(dialog, 'showModal', showModalDesc);
+      else Reflect.deleteProperty(dialog, 'showModal');
       if (closeDesc) Object.defineProperty(dialog, 'close', closeDesc);
+      else Reflect.deleteProperty(dialog, 'close');
     });
     vi.stubGlobal('ResizeObserver', class {
       observe = vi.fn();
