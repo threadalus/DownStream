@@ -26,10 +26,11 @@ PYTHON_LINT_PREFIXES = (
 )
 
 
-def _extract_single(pattern: str, text: str, label: str) -> str:
-    matches = set(re.findall(pattern, text))
-    assert len(matches) == 1, f"Expected one {label}, found {sorted(matches)}"
-    return next(iter(matches))
+def _extract_single(pattern: str, text: str, label: str, *, expected_count: int = 1) -> str:
+    matches = re.findall(pattern, text)
+    assert len(matches) == expected_count, f"Expected {expected_count} {label} pin(s), found {matches}"
+    assert len(set(matches)) == 1, f"Expected one {label} value, found {sorted(set(matches))}"
+    return matches[0]
 
 
 def _extract_lint_commands(text: str) -> list[str]:
@@ -61,7 +62,9 @@ def _factory_toolchain_versions(factory_text: str) -> dict[str, str]:
             r"uv[\"']?\s+sync\s+--locked\s+--python\s+(\d+\.\d+)", factory_text, "factory python"
         ),
         "uv": _extract_single(r"uv-(\d+\.\d+\.\d+)-py3-none-manylinux", factory_text, "factory uv"),
-        "node": _extract_single(r"setup\.node\(\{\s*version:\s*'(\d+\.\d+\.\d+)'", factory_text, "factory node"),
+        "node": _extract_single(
+            r"setup\.node\(\{\s*version:\s*'(\d+\.\d+\.\d+)'", factory_text, "factory node", expected_count=2
+        ),
         "pnpm": _extract_single(r"pnpm@(\d+\.\d+\.\d+)", factory_text, "factory pnpm"),
     }
 
@@ -82,7 +85,9 @@ def _setup_action_toolchain_versions(setup_text: str) -> dict[str, str]:
 
 def _dockerfile_toolchain_versions(dockerfile_text: str) -> dict[str, str]:
     return {
-        "python": _extract_single(r"FROM\s+python:(\d+\.\d+)-slim", dockerfile_text, "Dockerfile python"),
+        "python": _extract_single(
+            r"FROM\s+python:(\d+\.\d+)-slim", dockerfile_text, "Dockerfile python", expected_count=3
+        ),
         "uv": _extract_single(r"ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)@", dockerfile_text, "Dockerfile uv"),
         "node": _extract_single(r"FROM\s+node:(\d+\.\d+\.\d+)-", dockerfile_text, "Dockerfile node"),
         "pnpm": _extract_single(r"pnpm@(\d+\.\d+\.\d+)", dockerfile_text, "Dockerfile pnpm"),
@@ -112,7 +117,8 @@ def test_source_workflow_lint_and_unit_commands_match_github_ci() -> None:
     factory_text = SOURCE_WORKFLOW.read_text(encoding="utf-8")
 
     ci_lint = _ci_python_lint_commands(ci_text)
-    factory_lint = _extract_lint_commands(_factory_run_scripts(factory_text))
+    factory_run_scripts = _factory_run_scripts(factory_text)
+    factory_lint = _extract_lint_commands(factory_run_scripts)
     assert len(ci_lint) == len(PYTHON_LINT_PREFIXES)
     assert factory_lint == ci_lint, (
         f".source/workflows/factory.ts Python lint commands drifted from .github/workflows/ci.yml:\n"
@@ -120,7 +126,7 @@ def test_source_workflow_lint_and_unit_commands_match_github_ci() -> None:
         f"  ci:      {ci_lint}"
     )
 
-    assert "pnpm --dir frontend run check" in factory_text
+    assert "pnpm --dir frontend run check" in factory_run_scripts
     assert "pnpm --dir frontend run check" in ci_text
 
     required_test_targets = (
@@ -135,7 +141,10 @@ def test_source_workflow_lint_and_unit_commands_match_github_ci() -> None:
     )
     for target in required_test_targets:
         assert target in ci_text, f"Expected {target} in .github/workflows/ci.yml"
-        assert target in factory_text, f".source/workflows/factory.ts is missing CI test target: {target}"
+        assert target in factory_run_scripts, f".source/workflows/factory.ts is missing CI test target: {target}"
+    offline_marker = '-m "not live and not slow and not process"'
+    assert offline_marker in ci_text
+    assert factory_run_scripts.count(offline_marker) == 2
 
 
 def test_parity_extractors_catch_version_and_lint_command_drift() -> None:
@@ -144,6 +153,14 @@ def test_parity_extractors_catch_version_and_lint_command_drift() -> None:
 
     drifted_node = factory_text.replace(f"version: '{setup_versions['node']}'", "version: '24.0.0'")
     assert _factory_toolchain_versions(drifted_node) != setup_versions
+
+    dropped_node_pin = factory_text.replace(f"setup.node({{ version: '{setup_versions['node']}' }}),", "", 1)
+    try:
+        _factory_toolchain_versions(dropped_node_pin)
+    except AssertionError as exc:
+        assert "Expected 2 factory node pin(s)" in str(exc)
+    else:
+        raise AssertionError("Dropping one duplicated factory node pin should fail parity check")
 
     drifted_lint = factory_text.replace("uv run mypy downstream/downloader downstream/web downstream/services", "")
     assert _extract_lint_commands(_factory_run_scripts(drifted_lint)) != _ci_python_lint_commands(
