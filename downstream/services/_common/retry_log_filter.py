@@ -29,5 +29,5 @@ class QueryStripFilter(logging.Filter):
 
 for _logger_name in TRANSPORT_LOGGER_NAMES:
     _transport_log = logging.getLogger(_logger_name)
-    if not any(filter_.name == FILTER_NAME for filter_ in _transport_log.filters):
+    if not any(getattr(filter_, "name", None) == FILTER_NAME for filter_ in _transport_log.filters):
         _transport_log.addFilter(QueryStripFilter(FILTER_NAME))

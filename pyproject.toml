@@ -199,7 +199,6 @@ no_implicit_optional = true
 
 [[tool.mypy.overrides]]
 module = [
-    "downstream.web._arr_http",
     "downstream.web.artwork",
     "downstream.web.availability",
     "downstream.web.catalogue",
@@ -215,9 +214,7 @@ module = [
     "downstream.web.options",
     "downstream.web.push",
     "downstream.web.radarr",
-    "downstream.web.recheck",
     "downstream.web.servicecheck",
-    "downstream.web.sonarr_events",
     "downstream.web.sync",
     "downstream.web.web",
 ]
@@ -231,7 +228,6 @@ module = [
     "downstream.services.DSNP",
     "downstream.services.DSNP.bootstrap",
     "downstream.services.HAYU",
-    "downstream.services.HAYU.pairing",
     "downstream.services.HMAX",
     "downstream.services.NF",
     "downstream.services.NF.android",
@@ -249,7 +245,6 @@ module = [
     "downstream.services.TEN",
     "downstream.services._common.payloads",
     "downstream.services._common.provider_http",
-    "downstream.services._common.retry_log_filter",
     "downstream.services._common.windows_files",
 ]
 ignore_errors = true

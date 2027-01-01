@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from downstream.services._common import retry_log_filter  # noqa: F401  # importing installs the filter under test
+from downstream.services._common import retry_log_filter  # importing installs the filter under test
 
 FILTER_NAME = "retry-log-query"
 SIGNED_MANIFEST = "https://cdn.example.test/vod/stream.mpd?sig=fake-signature&Expires=1&Key-Pair-Id=fake-key"
@@ -77,3 +77,18 @@ def test_only_the_shared_filter_is_installed_on_each_transport_logger() -> None:
 
     for logger_name in ("urllib3.connectionpool", "urllib3.util.retry"):
         assert [item.name for item in logging.getLogger(logger_name).filters] == [FILTER_NAME]
+
+
+def test_reload_tolerates_callable_filters_without_name_attribute() -> None:
+    logger = logging.getLogger("urllib3.connectionpool")
+
+    def allow_all(_record: logging.LogRecord) -> bool:
+        return True
+
+    logger.addFilter(allow_all)
+    try:
+        importlib.reload(retry_log_filter)
+    finally:
+        logger.removeFilter(allow_all)
+
+    assert any(getattr(item, "name", None) == FILTER_NAME for item in logger.filters)
