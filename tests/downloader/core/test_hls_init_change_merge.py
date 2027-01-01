@@ -18,7 +18,7 @@ import requests
 
 from tests.downloader.core.test_clearkey import encrypt as aes_cbc
 from tests.downloader.core.test_hls_licence_only_key_rotation import key_tag
-from tests.downloader.core.test_resume_hls_integration import server as server  # noqa: F401
+from tests.downloader.core.test_resume_hls_integration import server as server
 from downstream.downloader.core import binaries
 from downstream.downloader.core.cdm.detect import cdm_type_stub
 from downstream.downloader.core.config import config

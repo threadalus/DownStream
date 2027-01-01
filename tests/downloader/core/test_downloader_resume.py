@@ -45,7 +45,7 @@ class _FaultServer:
             def log_message(self, *_a: object) -> None:  # silence
                 pass
 
-            def do_GET(self) -> None:  # noqa: N802 (stdlib name)
+            def do_GET(self) -> None:
                 with server._lock:
                     server.attempts += 1
                     attempt = server.attempts
@@ -162,7 +162,7 @@ def test_byte_range_slice_segments_never_probed_or_boosted(tmp_path: Path, monke
         def log_message(self, *_a: object) -> None:
             pass
 
-        def do_GET(self) -> None:  # noqa: N802 (stdlib name)
+        def do_GET(self) -> None:
             rng = self.headers.get("Range") or ""
             with barrier_lock:
                 barrier_count[0] += 1

@@ -383,7 +383,7 @@ def remux_music_tracks(title: Any, log: logging.Logger, sample: tuple[int, int] 
         window = (max(sample[0] - track.sample_start, 0), sample[1] - sample[0]) if sample else (0.0, None)
         try:
             track.to_music_container(*window, chapters=title.tracks.chapters)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             log.warning(f"Could not remux audio track {track.id} for music: {e}")
 
 
@@ -3003,7 +3003,7 @@ class dl:
                 if self.export:
                     self.export.log_summary()
                 return self.outcome()
-            except Exception as e:  # noqa
+            except Exception as e:
                 # Reported and swallowed (no re-raise): cli_result exits 1 on it, and the API
                 # worker reads it from the outcome rather than completing with no output.
                 self.download_error = e
@@ -3246,7 +3246,7 @@ class dl:
                             continue
                         try:
                             track.normalize_vui()
-                        except Exception as e:  # noqa: BLE001
+                        except Exception as e:
                             self.log.warning(f"VUI normalization skipped for {track.id}: {e}")
 
                 remux_music_tracks(title, self.log, sample)
