@@ -45,6 +45,7 @@ import requests
 import yaml
 from aiohttp import web
 
+from downstream.server import create_app as _create_unified_app
 from downstream.web import (
     __version__,
     artwork,
@@ -19395,8 +19396,6 @@ async def configure_executor(_app):
         if shutdown_executor is not None:
             shutdown_executor.shutdown(wait=False)
 
-
-from downstream.server import create_app as _create_unified_app
 
 UI_ROUTES = [
     web.get("/", index),
