@@ -720,3 +720,19 @@ def test_playwright_version_step_fails_before_writing_an_empty_version(tmp_path,
     result, written = _run_playwright_version_step(tmp_path, path=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     assert result.returncode != 0
     assert written == ""
+
+
+def test_ci_workflows_lint_and_format_scripts():
+    ci_workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    lint_steps = ci_workflow["jobs"]["lint-and-security"]["steps"]
+    parallel_steps = next(step["parallel"] for step in lint_steps if "parallel" in step)
+    ruff_run = next(step["run"] for step in parallel_steps if "ruff check" in step.get("run", ""))
+    factory_text = (ROOT / ".source/workflows/factory.ts").read_text(encoding="utf-8")
+
+    expected_check = "uv run ruff check conftest.py hatch_build.py downstream scripts tests tools"
+    expected_format = (
+        'uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream scripts tests tools'
+    )
+    for source_name, text in ((".github/workflows/ci.yml", ruff_run), (".source/workflows/factory.ts", factory_text)):
+        assert expected_check in text, f"{source_name} must include `scripts` in ruff check"
+        assert expected_format in text, f"{source_name} must include `scripts` in ruff format --check"
