@@ -85,10 +85,10 @@ def test_reload_tolerates_callable_filters_without_name_attribute() -> None:
     def allow_all(_record: logging.LogRecord) -> bool:
         return True
 
-    logger.addFilter(allow_all)
+    logger.filters.insert(0, allow_all)
     try:
         importlib.reload(retry_log_filter)
     finally:
         logger.removeFilter(allow_all)
 
-    assert any(getattr(item, "name", None) == FILTER_NAME for item in logger.filters)
+    assert sum(getattr(item, "name", None) == FILTER_NAME for item in logger.filters) == 1
