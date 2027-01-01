@@ -198,7 +198,7 @@ test('CLI entrypoint executes all four scripts and propagates failure exit code'
 });
 
 const FRONTEND_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
-const BLOCK_ESLINT_DISABLE_RE = /\/\*\s*eslint-disable(?![-\w])/;
+const BLOCK_ESLINT_DISABLE_RE = /(?:\/\*\s*|\/\/[ \t]*)eslint-disable(?![-\w])/;
 
 function collectSourceFiles(dir) {
   const files = [];
@@ -213,22 +213,25 @@ function collectSourceFiles(dir) {
   return files;
 }
 
-test('frontend/src forbids block-level eslint-disable directives', () => {
+test('frontend/src forbids broad eslint-disable directives', () => {
   assert.match('/* eslint-disable @typescript-eslint/require-await */', BLOCK_ESLINT_DISABLE_RE);
+  assert.match('/*\n  eslint-disable @typescript-eslint/require-await */', BLOCK_ESLINT_DISABLE_RE);
+  assert.match('// eslint-disable @typescript-eslint/require-await', BLOCK_ESLINT_DISABLE_RE);
   assert.doesNotMatch('// eslint-disable-next-line no-control-regex', BLOCK_ESLINT_DISABLE_RE);
+  assert.doesNotMatch('/* eslint-disable-next-line no-control-regex */', BLOCK_ESLINT_DISABLE_RE);
+  assert.doesNotMatch('/* normal comment */\n// eslint-disable-next-line no-control-regex', BLOCK_ESLINT_DISABLE_RE);
 
   const hits = [];
   for (const file of collectSourceFiles(FRONTEND_SRC)) {
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      if (BLOCK_ESLINT_DISABLE_RE.test(lines[i])) {
-        hits.push(`${path.relative(FRONTEND_SRC, file)}:${i + 1}`);
-      }
+    const content = fs.readFileSync(file, 'utf8');
+    for (const match of content.matchAll(new RegExp(BLOCK_ESLINT_DISABLE_RE, 'g'))) {
+      const line = content.slice(0, match.index).split('\n').length;
+      hits.push(`${path.relative(FRONTEND_SRC, file)}:${line}`);
     }
   }
   assert.deepEqual(
     hits,
     [],
-    `Remove block-level /* eslint-disable */ directives (fix the code or use targeted eslint-disable-next-line): ${hits.join(', ')}`,
+    `Remove broad eslint-disable directives (fix the code or use targeted eslint-disable-next-line): ${hits.join(', ')}`,
   );
 });
