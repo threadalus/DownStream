@@ -7,11 +7,7 @@ import re
 
 from downstream.downloader.core.tracks import Chapter, Chapters
 
-__all__ = [
-    "BRIGHTCOVE_CHAPTER_NAMES",
-    "MAX_CHAPTER_TIMESTAMP_MS",
-    "parse_brightcove_cue_points",
-]
+__all__ = ["parse_brightcove_cue_points"]
 
 BRIGHTCOVE_CHAPTER_NAMES: dict[str, str] = {
     "intro": "Intro",
