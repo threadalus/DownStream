@@ -6,6 +6,9 @@ import tseslint from 'typescript-eslint';
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**'] },
   {
+    linterOptions: {
+      reportUnusedDisableDirectives: 'error',
+    },
     extends: [js.configs.recommended, ...tseslint.configs.strictTypeChecked],
     files: ['src/**/*.{ts,tsx}', 'vite.config.ts'],
     languageOptions: {

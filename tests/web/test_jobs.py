@@ -272,8 +272,7 @@ def test_stage_failure_is_atomic(
             raise state_db.StateDBError("interrupted before commit")
         pytest.fail("Save published an unverified payload")
 
-    if failure in ("crash", "io", "corrupt", "naive timestamp", "mismatch", "corrupt target"):
-        monkeypatch.setattr(jobs.JobStore, "_update_locked", interrupted_update)
+    monkeypatch.setattr(jobs.JobStore, "_update_locked", interrupted_update)
 
     with pytest.raises(error):
         when = CONVERTED.replace(tzinfo=None) if failure == "naive timestamp" else None
@@ -1077,6 +1076,25 @@ def test_durable_admission_outcomes(store: jobs.JobStore) -> None:
     assert isinstance(refusal, jobs.Refused) and refusal.code == "partial_overlap"
     store.complete_child(BATCH, ITEM.id)
     assert store.admit(overlap).outcome == "added"
+
+
+def test_an_admission_check_answers_while_another_save_holds_the_store(store: jobs.JobStore) -> None:
+    store.admit(REQUEST, job_id=BATCH, now=CREATED)
+    db = state_db.StateDB.for_path(store.path.parent / "state.db")
+    with ThreadPoolExecutor(max_workers=1) as pool, db.write():
+        prior = pool.submit(store.check_admission, REQUEST).result(timeout=5)
+    assert prior == jobs.AlreadyQueued(BATCH)
+
+
+def test_reconciling_a_timed_out_admission_waits_for_the_save_that_was_under_way(store: jobs.JobStore) -> None:
+    db = state_db.StateDB.for_path(store.path.parent / "state.db")
+    store.load()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.write():
+            answer = pool.submit(store.reconcile_admission, REQUEST, job_id=BATCH)
+            with pytest.raises(TimeoutError):
+                answer.result(timeout=0.2)
+        assert answer.result(timeout=5) == jobs.ADMISSION_TIMEOUT_REFUSAL
 
 
 def test_live_migration_ignores_legacy_after_cutover(source: Path, store: jobs.JobStore) -> None:

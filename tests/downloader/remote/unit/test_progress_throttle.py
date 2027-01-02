@@ -99,7 +99,7 @@ def test_concurrent_writers_do_not_clobber_each_other(tmp_path: Path):
         try:
             for tick in range(40):
                 write_json(target, {"writer": index, "tick": tick})
-        except BaseException as exc:  # noqa: BLE001 - reported to the test thread
+        except BaseException as exc:
             errors.append(exc)
 
     threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]

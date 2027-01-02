@@ -1,35 +1,32 @@
 import { useRouter, useRouterState } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   EmptyState,
   FailedScreen,
-  Icon,
-  ServiceLogos,
   Skeleton,
   displayServiceName,
   plural,
-  posterHue,
   say,
 } from '../../ui/index';
 import {
   BatchReviewDialog,
   LibraryContextMenu,
   LibraryHeader,
-  LibraryPoster,
+  LibraryItem,
   LibraryToolbar,
   QuickPickerDialog,
   SERIES_STATUS_OPTIONS,
   SERIES_STORAGE_KEY,
   SortFilterDialog,
   buildActiveFilterChips,
-  filterAndSortLibrary,
   parseReleaseTimestamp,
   parseReleaseYear,
   sortServiceTagsAlphabetically,
   useLibraryController,
   type BatchReviewItem,
+  type LibraryItemProps,
   type LibrarySortableItem,
   type QuickPickerTarget,
   type SeriesStatusFilter,
@@ -58,7 +55,7 @@ import type {
 } from './types';
 import { seriesEpisodesQueryOptions } from './queries';
 import { useDownloadAsk } from './useDownloadAsk';
-import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useLiveMergedRunsValue, useReadLiveRuns, useSeriesRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 
 const VALID_SERIES_STATUSES: readonly string[] = SERIES_STATUS_OPTIONS.map((o) => o.value);
@@ -169,6 +166,66 @@ interface SeriesLibraryRecord extends LibrarySortableItem {
   readonly quality: string;
 }
 
+const NO_RUNS: readonly MergedRunCard[] = [];
+
+/** Which series are downloading and how far along the queue each is, without progress: what can move a title on the shelf. */
+function shelfShape(cards: readonly MergedRunCard[]): string {
+  return cards
+    .filter((card) => card.tvdbId != null)
+    .map((card) => [card.tvdbId, Boolean(card.prompt), running(card), queued(card), Boolean(card.paused)].join(':'))
+    .join(',');
+}
+
+function groupRuns(cards: readonly MergedRunCard[]): Map<number, MergedRunCard[]> {
+  const map = new Map<number, MergedRunCard[]>();
+  for (const card of cards) {
+    if (card.tvdbId == null) continue;
+    const mine = map.get(card.tvdbId);
+    if (mine) mine.push(card);
+    else map.set(card.tvdbId, [card]);
+  }
+  return map;
+}
+
+interface SeriesShelfItemProps
+  extends Pick<
+    LibraryItemProps,
+    'view' | 'eager' | 'selected' | 'showSelection' | 'svc' | 'observe' | 'onOpen' | 'onChoose' | 'onToggleSelected' | 'onMenu'
+  > {
+  readonly rec: SeriesLibraryRecord;
+  readonly describe: (rec: SeriesLibraryRecord, runs: readonly MergedRunCard[]) => SeriesStatusBadge;
+}
+
+/** Follows its own series' downloads, so progress draws this title and no other. */
+const SeriesShelfItem = memo(function SeriesShelfItem({ rec, describe, ...shared }: SeriesShelfItemProps) {
+  const badge = describe(rec, useSeriesRuns(rec.series.tvdbId));
+  const { firstAired } = rec.series;
+  const note = badge.sub !== badge.label ? badge.sub : '';
+  return (
+    <LibraryItem
+      {...shared}
+      kind="series"
+      itemKey={rec.key}
+      title={rec.title}
+      poster={rec.series.poster}
+      dateLabel={rec.dateLabel}
+      tileLine={[
+        rec.dateLabel !== '—' ? rec.dateLabel : '',
+        firstAired ? '' : note,
+        badge.showQuality ? '' : rec.quality,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      tileNote={firstAired ? note : ''}
+      rowLine={badge.sub}
+      tone={badge.tone}
+      tileStatus={rec.quality && badge.showQuality ? rec.quality : badge.label}
+      rowStatus={badge.label}
+      services={rec.services.join(',')}
+    />
+  );
+});
+
 export function SeriesScreen() {
   const router = useRouter();
   const runtime = useAppRuntime();
@@ -180,7 +237,8 @@ export function SeriesScreen() {
   const isError = rawIsError && !isLeaving;
   const now = useReleaseClock();
   const state = useMemo(() => asAppState(rawState, now), [rawState, now]);
-  const cards = useLiveMergedRuns();
+  const shape = useLiveMergedRunsValue(shelfShape);
+  const readLiveRuns = useReadLiveRuns();
   const { ask, reviewSheet } = useDownloadAsk();
 
   const [pickerTvdb, setPickerTvdb] = useState<number | null>(null);
@@ -189,44 +247,23 @@ export function SeriesScreen() {
   const listRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const cardsByTvdb = useMemo(() => {
-    const map = new Map<number, MergedRunCard[]>();
-    for (const card of cards) {
-      if (card.tvdbId == null) {
-        continue;
-      }
-      const list = map.get(card.tvdbId);
-      if (list) {
-        list.push(card);
-      } else {
-        map.set(card.tvdbId, [card]);
-      }
-    }
-    return map;
-  }, [cards]);
-
-  const promptedSet = useMemo(
-    () =>
-      new Set<number>(
-        cards
-          .filter((c) => Boolean(c.prompt) && c.tvdbId != null)
-          .map((c) => c.tvdbId as number),
-      ),
-    [cards],
-  );
-
   const resolveDisplayName = useCallback((tag: string) => displayServiceName(tag, svc), [svc]);
 
-  const records = useMemo<SeriesLibraryRecord[]>(() => {
+  const describe = useCallback(
+    (rec: SeriesLibraryRecord, runs: readonly MergedRunCard[]): SeriesStatusBadge =>
+      state && runs.length > 0 ? seriesStatusSummary(state, rec.series, rec.config, runs, svc, now) : rec.badge,
+    [state, svc, now],
+  );
+
+  const idleRecords = useMemo<SeriesLibraryRecord[]>(() => {
     if (!state) {
       return [];
     }
     return state.series.map((s, idx) => {
       const entry = state.config.series?.[String(s.tvdbId)];
       const cfg = isManaged(entry) ? entry : undefined;
-      const mine = cardsByTvdb.get(s.tvdbId) ?? [];
       const serviceTags = sortServiceTagsAlphabetically(displayUses(cfg), resolveDisplayName);
-      const badge = seriesStatusSummary(state, s, cfg, mine, svc, now);
+      const badge = seriesStatusSummary(state, s, cfg, NO_RUNS, svc, now);
       const releaseYear = parseReleaseYear(s.year);
       const releaseTimestamp = parseReleaseTimestamp([s.firstAired, s.year, s.nextAiring]);
       const premiere = s.firstAired ? Date.parse(s.firstAired.slice(0, 10) + 'T12:00:00') : NaN;
@@ -268,8 +305,7 @@ export function SeriesScreen() {
             Boolean(cfg) &&
             (Boolean(signInForSeries(state, s)) ||
               Boolean(state.health[String(s.tvdbId)]) ||
-              held(state, s) ||
-              promptedSet.has(s.tvdbId))
+              held(state, s))
           );
         },
         series: s,
@@ -279,7 +315,24 @@ export function SeriesScreen() {
         quality,
       };
     });
-  }, [state, cardsByTvdb, promptedSet, svc, resolveDisplayName, now]);
+  }, [state, svc, resolveDisplayName, now]);
+
+  // The sort and the filters follow downloads too. Titles with none keep the records they had.
+  const records = useMemo(() => {
+    if (!shape) return idleRecords;
+    const runs = groupRuns(readLiveRuns());
+    return idleRecords.map((rec) => {
+      const mine = runs.get(rec.series.tvdbId);
+      if (!mine) return rec;
+      const asks = Boolean(rec.config) && mine.some((card) => Boolean(card.prompt));
+      return {
+        ...rec,
+        statusRank: describe(rec, mine).rank,
+        matchesStatus: (statusKey: string) =>
+          rec.matchesStatus(statusKey) || (asks && !['on', 'off', 'miss'].includes(statusKey)),
+      };
+    });
+  }, [idleRecords, shape, readLiveRuns, describe]);
 
   const recordByKey = useMemo(
     () => new Map<string, SeriesLibraryRecord>(records.map((r) => [r.key, r])),
@@ -319,7 +372,8 @@ export function SeriesScreen() {
     storageKey: SERIES_STORAGE_KEY,
     validStatuses: VALID_SERIES_STATUSES,
     ready: Boolean(state),
-    itemCount: records.length,
+    records,
+    serviceOptions,
     rootRef,
     listRef,
     searchInputRef,
@@ -328,32 +382,7 @@ export function SeriesScreen() {
     onOpenQuickPicker: openPickerByKey,
   });
 
-  const effectiveService = useMemo(
-    () =>
-      controller.service && serviceOptions.some((o) => o.value === controller.service)
-        ? controller.service
-        : '',
-    [controller.service, serviceOptions],
-  );
-
-  const criteria = useMemo(
-    () => ({
-      q: controller.query,
-      service: effectiveService,
-      status: controller.status,
-      dateBucket: controller.dateBucket,
-      sort: controller.sort,
-    }),
-    [controller.query, effectiveService, controller.status, controller.dateBucket, controller.sort],
-  );
-
-  const visibleRecords = useMemo(
-    () => filterAndSortLibrary(records, criteria),
-    [records, criteria],
-  );
-
-  const renderedRecords = visibleRecords.slice(0, controller.renderLimit);
-  const lastKey = renderedRecords.length < visibleRecords.length ? renderedRecords.at(-1)?.key : null;
+  const { criteria, visibleRecords } = controller;
 
   const activeChips = useMemo(
     () =>
@@ -374,27 +403,26 @@ export function SeriesScreen() {
     }
   }, [hasSeries, visibleRecords.length, noneTitle]);
 
+  const missingIds = useCallback(async (series: SeriesItem, config?: SeriesConfigEntry) => {
+    const eps = await runtime.queryClient.query(seriesEpisodesQueryOptions(runtime.http, series, config));
+    if (!eps) throw new Error('DownStream is loading episodes. Try again in a moment.');
+    const active = new Set(readLiveRuns().map((c) => c.episodeId));
+    return eps
+      .filter((ep) => ep.seasonNumber > 0 && ep.monitored && !ep.hasFile && due(ep) && !active.has(ep.id))
+      .map((ep) => ep.id);
+  }, [runtime, readLiveRuns]);
+
   const handleDownloadSeriesMissing = useCallback(
-    async (s: SeriesItem) => {
+    async (s: SeriesItem, closePicker: () => boolean) => {
       if (!state || dlBusyTvdb !== null) {
         return;
       }
       setDlBusyTvdb(s.tvdbId);
+      let pickerClosed = false;
       try {
-        const eps = await runtime.queryClient.query(
-          seriesEpisodesQueryOptions(runtime.http, s, state.config.series?.[String(s.tvdbId)]),
-        );
-        const active = new Set(cards.map((c) => c.episodeId));
-        const ids = eps
-          .filter(
-            (x) =>
-              x.seasonNumber > 0 &&
-              x.monitored &&
-              !x.hasFile &&
-              due(x) &&
-              !active.has(x.id),
-          )
-          .map((x) => x.id);
+        const ids = await missingIds(s, state.config.series?.[String(s.tvdbId)]);
+        if (!closePicker()) return;
+        pickerClosed = true;
         if (!ids.length) {
           say('Nothing missing');
           return;
@@ -404,16 +432,22 @@ export function SeriesScreen() {
           say(answer.words);
         }
       } catch (caught: unknown) {
-        say(caught instanceof Error ? caught.message : String(caught));
+        if (pickerClosed) {
+          say(caught instanceof Error ? caught.message : String(caught));
+        } else {
+          throw caught;
+        }
       } finally {
         setDlBusyTvdb(null);
       }
     },
-    [state, dlBusyTvdb, runtime, cards, ask],
+    [state, dlBusyTvdb, missingIds, ask],
   );
 
+  const reviewRuns = useLiveMergedRunsValue((cards) => (controller.batchReviewOpen ? cards : NO_RUNS));
   const batchItems = useMemo<BatchReviewItem[]>(() => {
     const out: BatchReviewItem[] = [];
+    const runs = groupRuns(reviewRuns);
     for (const key of controller.selectedIds) {
       const rec = recordByKey.get(key);
       if (!rec) {
@@ -425,7 +459,7 @@ export function SeriesScreen() {
       out.push({
         key: rec.key,
         title: rec.title,
-        currentStatus: rec.badge.label,
+        currentStatus: describe(rec, runs.get(rec.series.tvdbId) ?? NO_RUNS).label,
         targetSummary: actionable
           ? `Download ${plural(missingCount, 'missing episode', 'missing episodes')}`
           : rec.config
@@ -435,7 +469,7 @@ export function SeriesScreen() {
       });
     }
     return out;
-  }, [controller.selectedIds, recordByKey]);
+  }, [controller.selectedIds, recordByKey, reviewRuns, describe]);
 
   const handleQueueBatch = useCallback(
     async (items: readonly BatchReviewItem[]) => {
@@ -448,18 +482,7 @@ export function SeriesScreen() {
         if (!rec || !rec.config) {
           continue;
         }
-        const eps = await runtime.queryClient.query(seriesEpisodesQueryOptions(runtime.http, rec.series, rec.config));
-        const active = new Set(cards.map((c) => c.episodeId));
-        const ids = eps
-          .filter(
-            (x) =>
-              x.seasonNumber > 0 &&
-              x.monitored &&
-              !x.hasFile &&
-              due(x) &&
-              !active.has(x.id),
-          )
-          .map((x) => x.id);
+        const ids = await missingIds(rec.series, rec.config);
         if (ids.length > 0) {
           const res = await ask(ids);
           if (res.refusal) {
@@ -475,9 +498,10 @@ export function SeriesScreen() {
           : 'No missing episodes queued',
       );
     },
-    [state, recordByKey, runtime, cards, ask, controller],
+    [state, recordByKey, missingIds, ask, controller],
   );
 
+  const pickerRuns = useSeriesRuns(pickerTvdb);
   const pickerTarget = useMemo<QuickPickerTarget | null>(() => {
     if (pickerTvdb === null) {
       return null;
@@ -486,17 +510,26 @@ export function SeriesScreen() {
     if (!rec) {
       return null;
     }
+    const badge = describe(rec, pickerRuns);
     return {
       kind: 'series',
       series: rec.series,
       config: rec.config,
-      statusSummary: [rec.badge.label, rec.badge.sub !== rec.badge.label ? rec.badge.sub : '']
+      statusSummary: [badge.label, badge.sub !== badge.label ? badge.sub : '']
         .filter(Boolean)
         .join(' · '),
     };
-  }, [pickerTvdb, recordByKey]);
+  }, [pickerTvdb, recordByKey, pickerRuns, describe]);
 
   const showSelectionControls = controller.selecting || controller.selectedIds.size > 0;
+  const { handleOpenTitleAnchor } = controller;
+  const openFromShelf = useCallback(
+    (key: string) => {
+      handleOpenTitleAnchor(key);
+      openDetailsByKey(key);
+    },
+    [handleOpenTitleAnchor, openDetailsByKey],
+  );
 
   if (!state && isError) {
     const status = error instanceof HttpError ? error.status : 0;
@@ -512,6 +545,24 @@ export function SeriesScreen() {
       />
     );
   }
+
+  const items = controller.drawnRecords.map((rec, index, all) => (
+    <SeriesShelfItem
+      key={rec.key}
+      rec={rec}
+      describe={describe}
+      view={controller.view}
+      eager={controller.isEager(index)}
+      selected={controller.selectedIds.has(rec.key)}
+      showSelection={showSelectionControls}
+      svc={svc}
+      observe={index === all.length - 1 ? controller.observeLastItem : undefined}
+      onOpen={openFromShelf}
+      onChoose={openPickerByKey}
+      onToggleSelected={controller.toggleSelected}
+      onMenu={controller.handleItemContextMenu}
+    />
+  ));
 
   return (
     <div className="lib-root" ref={rootRef}>
@@ -550,8 +601,7 @@ export function SeriesScreen() {
         }}
         onResetFilters={controller.resetFilters}
         totalCount={visibleRecords.length}
-        topVisibleIndex={controller.topVisibleIndex}
-        showBackToTop={controller.showBackToTop}
+        position={controller.position}
         onBackToTop={controller.scrollToTop}
       />
 
@@ -580,113 +630,7 @@ export function SeriesScreen() {
             }
           />
         ) : controller.view === 'grid' ? (
-          <div className="lib-grid">
-            {renderedRecords.map((rec) => {
-              const selected = controller.selectedIds.has(rec.key);
-              const href = `#/series/${rec.key}`;
-              const to = `/series/${rec.key}`;
-              const subLine = [
-                rec.dateLabel !== '—' ? rec.dateLabel : '',
-                !rec.series.firstAired && rec.badge.sub !== rec.badge.label ? rec.badge.sub : '',
-                !rec.badge.showQuality ? rec.quality : '',
-              ]
-                .filter(Boolean)
-                .join(' · ');
-
-              return (
-                <article
-                  key={rec.key}
-                  ref={rec.key === lastKey ? controller.observeLastItem : undefined}
-                  data-item-key={rec.key}
-                  className={selected ? 'lib-tile selected' : 'lib-tile'}
-                  onContextMenu={(event) => {
-                    controller.handleItemContextMenu(event, rec.key, rec.title);
-                  }}
-                >
-                  <a
-                    className="lib-open"
-                    href={href}
-                    onClick={(event) => {
-                      if (
-                        event.defaultPrevented ||
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      controller.handleOpenTitleAnchor(rec.key);
-                      void router.navigate({ to, viewTransition: true });
-                    }}
-                  >
-                    <span
-                      className={rec.series.poster ? 'lib-poster' : 'lib-poster faux'}
-                      data-hue={rec.series.poster ? undefined : posterHue(rec.series.tvdbId)}
-                      aria-hidden="true"
-                    >
-                      {rec.series.poster ? (
-                        <LibraryPoster src={rec.series.poster} />
-                      ) : (
-                        <span className="lib-poster-initials">
-                          {rec.title
-                            .split(/\s+/)
-                            .slice(0, 2)
-                            .map((w) => w[0] ?? '')
-                            .join('')
-                            .toUpperCase()}
-                        </span>
-                      )}
-                    </span>
-                    <b className="lib-tile-title" title={rec.title}>{rec.title}</b>
-                    {subLine ? <small className="lib-tile-sub">{subLine}</small> : null}
-                    {rec.series.firstAired && rec.badge.sub && rec.badge.sub !== rec.badge.label ? (
-                      <small className="lib-tile-sub">{rec.badge.sub}</small>
-                    ) : null}
-                  </a>
-
-                  <div className="lib-meta">
-                    <span className={`lib-status-pill ${rec.badge.tone}`}>
-                      {rec.badge.tone === 'ok' ? <Icon name="check" /> : null}
-                      <span>{rec.quality && rec.badge.showQuality ? rec.quality : rec.badge.label}</span>
-                    </span>
-                    {rec.services.length > 0 ? (
-                      <ServiceLogos tags={rec.services} resolveServiceName={svc} />
-                    ) : null}
-                  </div>
-
-                  <footer className="lib-tile-foot">
-                    {showSelectionControls ? (
-                      <button
-                        type="button"
-                        className={selected ? 'lib-pick active' : 'lib-pick'}
-                        aria-pressed={selected}
-                        aria-label={`${selected ? 'Deselect' : 'Select'} ${rec.title}`}
-                        onClick={() => {
-                          controller.toggleSelected(rec.key);
-                        }}
-                      >
-                        {selected ? <Icon name="check" /> : <span className="lib-pick-ring" />}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="lib-choose-btn"
-                      aria-label={`Choose download options for ${rec.title}`}
-                      onClick={() => {
-                        setPickerTvdb(rec.series.tvdbId);
-                      }}
-                    >
-                      <Icon name="down" />
-                      <span>Choose</span>
-                    </button>
-                  </footer>
-                </article>
-              );
-            })}
-          </div>
+          <div className="lib-grid">{items}</div>
         ) : (
           <div className="lib-list">
             <div className="lib-row head" aria-hidden="true">
@@ -696,100 +640,7 @@ export function SeriesScreen() {
               <span>Services</span>
               <span>Actions</span>
             </div>
-            {renderedRecords.map((rec) => {
-              const selected = controller.selectedIds.has(rec.key);
-              const href = `#/series/${rec.key}`;
-              const to = `/series/${rec.key}`;
-
-              return (
-                <div
-                  key={rec.key}
-                  ref={rec.key === lastKey ? controller.observeLastItem : undefined}
-                  data-item-key={rec.key}
-                  className={selected ? 'lib-row selected' : 'lib-row'}
-                  onContextMenu={(event) => {
-                    controller.handleItemContextMenu(event, rec.key, rec.title);
-                  }}
-                >
-                  <a
-                    className="lib-open lib-row-info"
-                    href={href}
-                    onClick={(event) => {
-                      if (
-                        event.defaultPrevented ||
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      controller.handleOpenTitleAnchor(rec.key);
-                      void router.navigate({ to, viewTransition: true });
-                    }}
-                  >
-                    <span
-                      className={rec.series.poster ? 'lib-row-poster' : 'lib-row-poster faux'}
-                      data-hue={rec.series.poster ? undefined : posterHue(rec.series.tvdbId)}
-                      aria-hidden="true"
-                    >
-                      {rec.series.poster ? (
-                        <LibraryPoster src={rec.series.poster} />
-                      ) : (
-                        <span>{rec.title.slice(0, 2).toUpperCase()}</span>
-                      )}
-                    </span>
-                    <span className="lib-row-copy">
-                      <span className="lib-row-title">{rec.title}</span>
-                      {rec.badge.sub ? <small className="lib-row-sub">{rec.badge.sub}</small> : null}
-                    </span>
-                  </a>
-
-                  <span className="lib-row-date num">{rec.dateLabel}</span>
-
-                  <span className="lib-row-qual">
-                    <span className={`lib-status-pill ${rec.badge.tone}`}>{rec.badge.label}</span>
-                  </span>
-
-                  <span className="lib-row-logos">
-                    {rec.services.length > 0 ? (
-                      <ServiceLogos tags={rec.services} resolveServiceName={svc} />
-                    ) : (
-                      <small className="lib-muted">—</small>
-                    )}
-                  </span>
-
-                  <div className="lib-row-actions">
-                    {showSelectionControls ? (
-                      <button
-                        type="button"
-                        className={selected ? 'lib-pick active' : 'lib-pick'}
-                        aria-pressed={selected}
-                        aria-label={`${selected ? 'Deselect' : 'Select'} ${rec.title}`}
-                        onClick={() => {
-                          controller.toggleSelected(rec.key);
-                        }}
-                      >
-                        {selected ? <Icon name="check" /> : <span className="lib-pick-ring" />}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="lib-row-dl"
-                      aria-label={`Download options for ${rec.title}`}
-                      title={`Download options for ${rec.title}`}
-                      onClick={() => {
-                        setPickerTvdb(rec.series.tvdbId);
-                      }}
-                    >
-                      <Icon name="down" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {items}
           </div>
         )}
       </div>
@@ -799,7 +650,7 @@ export function SeriesScreen() {
         onClose={() => {
           controller.setSortFilterOpen(false);
         }}
-        service={effectiveService}
+        service={criteria.service}
         onServiceChange={controller.setService}
         serviceOptions={serviceOptions}
         status={controller.status}
@@ -815,6 +666,7 @@ export function SeriesScreen() {
       />
 
       <QuickPickerDialog
+        key={pickerTvdb}
         target={pickerTarget}
         onClose={() => {
           setPickerTvdb(null);

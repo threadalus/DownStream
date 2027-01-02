@@ -54,7 +54,6 @@ class _CacheService:
 
 @pytest.fixture
 def seen(tmp_path, monkeypatch):
-    import types
 
     _CacheService.seen = {}
     _CacheService.fail_titles = False

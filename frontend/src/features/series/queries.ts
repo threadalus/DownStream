@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQuery } from '@tanstack/react-query';
+import { queryOptions, useIsFetching, useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import type { ConfigSnapshot, HttpClient } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
@@ -81,11 +81,20 @@ export const seriesQueryKeys = {
   services: (service: string) => ['series', 'services', service] as const,
 } as const;
 
+export function completeEpisodes(payload: unknown, response: Response): SeriesEpisode[] | null {
+  return response.headers.has('X-DownStream-Incomplete') ? null : payload as SeriesEpisode[];
+}
+
+export function catalogueRetryInterval(reads: number) {
+  return reads <= 3 ? 1_000 : 30_000;
+}
+
 export function seriesEpisodesQueryOptions(http: HttpClient, series: SeriesItem, config?: SeriesConfigEntry, refresh = false) {
   const request = episodeRequest(series, config, refresh);
-  return queryOptions<SeriesEpisode[]>({
+  return queryOptions<SeriesEpisode[] | null>({
     queryKey: seriesQueryKeys.episodes(series.id, request),
-    queryFn: ({ signal }) => http.request<SeriesEpisode[]>(request.path, { signal }),
+    queryFn: ({ signal }) => http.request(request.path, { signal, validate: completeEpisodes }),
+    refetchInterval: ({ state }) => state.data === null && !state.error ? catalogueRetryInterval(state.dataUpdateCount) : false,
     staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
 }
@@ -97,6 +106,13 @@ export function useSeriesEpisodes(runtime: AppRuntime, series: SeriesItem, confi
   const refresh = seriesEpisodesQueryOptions(http, series, config, true);
   const recovery = useQuery({ ...refresh, enabled: false });
   const { refetch } = episodes;
+  const loadingState = useIsFetching({ queryKey: queryKeys.state, exact: true });
+  const previousLoadingState = useRef(loadingState);
+  const incomplete = episodes.data === null;
+  useEffect(() => {
+    if (incomplete && previousLoadingState.current > 0 && loadingState === 0) void refetch();
+    previousLoadingState.current = loadingState;
+  }, [incomplete, loadingState, refetch]);
   const reload = useCallback(() => {
     // A refetch alone would join a still-pending first read from before the run ended.
     void queryClient.cancelQueries({ queryKey: seriesQueryKeys.episodesAll(series.id) });
@@ -109,7 +125,7 @@ export function useSeriesEpisodes(runtime: AppRuntime, series: SeriesItem, confi
     void queryClient.resetQueries({ queryKey: refresh.queryKey, exact: true });
     void recovery.refetch({ throwOnError: true }).then(({ data }) => {
       queryClient.setQueryData(normal.queryKey, data);
-      onFresh?.();
+      if (data) onFresh?.();
     }, () => {});
   }
 

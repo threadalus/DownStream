@@ -3,7 +3,6 @@ import {
   parseBusyPayload,
   parseCountsPayload,
   parseSessionPayload,
-  parseSyncLogPayload,
   parseUiConfigPayload,
   parseInboxPayload, parseLeftoversPayload, parseMoviesPayload, parseRunsListPayload, parseRunsLivePayload,
   parseServiceChecksPayload, parseServiceCookiesPayload, parseServiceStatusPayload, parseStatePayload,
@@ -12,7 +11,6 @@ import {
   type HttpClient,
   type LiveRunCard,
   type SessionPayload,
-  type SyncLogPayload,
   type UiConfigPayload,
 } from '../api/index';
 
@@ -26,7 +24,6 @@ export interface RunHistoryRow {
   id: string;
   [key: string]: unknown;
 }
-
 export interface LeftoversPayload {
   items: unknown[];
   [key: string]: unknown;
@@ -46,6 +43,17 @@ export interface InboxPayload {
   unread?: number;
   items: Array<Record<string, unknown>>;
   [key: string]: unknown;
+}
+
+export interface UpgradeGroup {
+  group: string;
+  where?: string;
+  series: number[];
+}
+
+export interface UpgradeGroupsPayload {
+  groups: UpgradeGroup[];
+  none: number[];
 }
 
 export interface ServiceStatusPayload {
@@ -68,6 +76,7 @@ export const queryKeys = {
   session: ['session'] as const,
   state: ['state'] as const,
   upgrades: ['upgrades', 'list'] as const,
+  upgradeGroups: ['upgrades', 'groups'] as const,
   missing: ['missing'] as const,
   calendar: ['calendar'] as const,
   counts: ['counts'] as const,
@@ -169,6 +178,30 @@ export function moviesQueryOptions(http: HttpClient) {
   });
 }
 
+export function upgradesQueryOptions(http: HttpClient) {
+  return queryOptions({
+    queryKey: queryKeys.upgrades,
+    queryFn: ({ signal }) => http.request('/api/upgrades', { signal }),
+    staleTime: 0,
+  });
+}
+
+export function missingQueryOptions(http: HttpClient) {
+  return queryOptions({
+    queryKey: [...queryKeys.missing, ''],
+    queryFn: ({ signal }) => http.request('/api/missing', { signal }),
+    staleTime: 0,
+  });
+}
+
+export function upgradeGroupsQueryOptions(http: HttpClient) {
+  return queryOptions<UpgradeGroupsPayload>({
+    queryKey: queryKeys.upgradeGroups,
+    queryFn: ({ signal }) => http.request<UpgradeGroupsPayload>('/api/upgrades/groups', { signal }),
+    staleTime: 0,
+  });
+}
+
 export function inboxQueryOptions(http: HttpClient) {
   return queryOptions<InboxPayload>({
     queryKey: queryKeys.inbox,
@@ -184,22 +217,12 @@ export function uiConfigQueryOptions(http: HttpClient) {
       http.request('/api/ui/config', {
         signal,
         validate: parseUiConfigPayload,
+        reuseUnchanged: true,
       }),
     staleTime: 0,
   });
 }
 
-export function syncLogQueryOptions(http: HttpClient) {
-  return queryOptions<SyncLogPayload>({
-    queryKey: queryKeys.syncLog,
-    queryFn: ({ signal }) =>
-      http.request('/api/log', {
-        signal,
-        validate: parseSyncLogPayload,
-      }),
-    staleTime: 0,
-  });
-}
 
 export function serviceStatusPath(mode: ServiceStatusMode = 'default'): string {
   if (mode === 'auth') {
@@ -234,4 +257,3 @@ export function serviceChecksQueryOptions(http: HttpClient) {
     staleTime: 0,
   });
 }
-

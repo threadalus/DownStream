@@ -22,6 +22,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 | `downstream/web/files.py` | Whole-file atomic writes and web redaction re-exports | `downstream/web/files.py::read_json` |
 | `downstream/web/i18n.py` | Server-side page translations and plural choice | `downstream/web/i18n.py::catalog` |
 | `downstream/web/jobs.py` | The durable job store and queue admission records | `downstream/web/jobs.py::JobError` |
+| `downstream/web/live.py` | One repeated reading shared by every open live stream | `downstream/web/live.py::Feed` |
 | `downstream/web/movies.py` | Radarr movie search, download choice and import | `downstream/web/movies.py::NotNow` |
 | `downstream/web/offsite.py` | Encrypted offsite backup transfer to WebDAV and S3 buckets | `downstream/web/offsite.py::encrypt` |
 | `downstream/web/options.py` | Downloader options derived for the web page | `downstream/web/options.py::flag_of` |
@@ -54,7 +55,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 
 ### Live updates over SSE
 
-`downstream/web/web.py::runs_live` is the server-sent events stream for running downloads. `downstream/web/web.py::live_cards` builds the payload that stream pushes. `downstream/web/web.py::state` returns the page snapshot that clients poll for the rest of the queue. Every state change behind `state` or `runs_live` must invalidate the cache that feeds it in the same change.
+`downstream/web/web.py::runs_live` is the server-sent events stream for running downloads. `downstream/web/web.py::live_cards` builds the payload that stream pushes. `downstream/web/live.py::Feed` reads it once for all open pages. `downstream/web/web.py::state` returns the page snapshot that clients poll for the rest of the queue. Every state change behind `state` or `runs_live` must invalidate the cache that feeds it in the same change.
 
 ### API route groups
 

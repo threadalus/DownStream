@@ -1,30 +1,15 @@
 import { useRouter } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../ui/index';
+import { closeNativeDialog, openNativeDialog } from '../features/library/libraryState';
 import { useAppState, useSync } from './AppRuntimeContext';
-import { useNavigation, type CommandAction } from './NavigationContext';
+import {
+  useCommandProviderVersion,
+  useNavigation,
+  useNavigationState,
+  type CommandAction,
+} from './NavigationContext';
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 function CommandPaletteDialog() {
   const router = useRouter();
@@ -35,8 +20,8 @@ function CommandPaletteDialog() {
     openBell,
     openGlobalSearch,
     getCommandItems,
-    commandProviderVersion,
   } = useNavigation();
+  const commandProviderVersion = useCommandProviderVersion();
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -48,7 +33,7 @@ function CommandPaletteDialog() {
     if (!dialog) {
       return;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     inputRef.current?.focus({ preventScroll: true });
 
     const onCancel = (event: Event) => {
@@ -58,7 +43,7 @@ function CommandPaletteDialog() {
     dialog.addEventListener('cancel', onCancel);
     return () => {
       dialog.removeEventListener('cancel', onCancel);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
     };
   }, [closeCommandPalette]);
 
@@ -196,13 +181,6 @@ function CommandPaletteDialog() {
   const clampedIndex =
     filtered.length === 0 ? 0 : Math.min(activeIndex, filtered.length - 1);
 
-  const runSelected = (cmd: CommandAction | undefined) => {
-    if (!cmd) {
-      return;
-    }
-    cmd.run();
-  };
-
   return (
     <dialog
       ref={dialogRef}
@@ -241,7 +219,7 @@ function CommandPaletteDialog() {
               }
             } else if (event.key === 'Enter') {
               event.preventDefault();
-              runSelected(filtered[clampedIndex]);
+              filtered[clampedIndex]?.run();
             }
           }}
         />
@@ -262,7 +240,7 @@ function CommandPaletteDialog() {
                 setActiveIndex(idx);
               }}
               onClick={() => {
-                runSelected(cmd);
+                cmd.run();
               }}
             >
               {cmd.icon ? <Icon name={cmd.icon} /> : null}
@@ -279,7 +257,8 @@ function CommandPaletteDialog() {
 }
 
 export function CommandPalette() {
-  const { overlay, openCommandPalette, closeCommandPalette } = useNavigation();
+  const { overlay } = useNavigationState();
+  const { openCommandPalette, closeCommandPalette } = useNavigation();
   const isOpen = overlay.kind === 'command-palette';
 
   // Global Cmd+K / Ctrl+K shortcut (ignored during IME composition or when another dialog is open).

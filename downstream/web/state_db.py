@@ -42,7 +42,7 @@ from downstream.web.files import FSYNC_UNSUPPORTED_ERRNOS, PRIVATE, fsync_direct
 
 log = logging.getLogger("downstream.web.state_db")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 DEFAULT_BUSY_TIMEOUT_MS = 10_000
 WAL_AUTOCHECKPOINT_PAGES = 1000
 AVAILABILITY_STORE = "availability_cache"
@@ -52,8 +52,19 @@ TMDB_NETWORKS_STORE = "tmdb_networks"
 MOVIES_STORE = "movies"
 INBOX_STORE = "inbox"
 JOBS_STORE = "jobs"
-RUN_OUTCOME_FILTERS = frozenset({"all", "attention", "downloaded", "failed", "stopped", "kept", "unavailable"})
 _CACHE_KEY_CHUNK = 500
+# What a run ended as, or "open" while it has no end. A query must repeat this text for SQLite to use idx_runs_settled.
+_RUN_SETTLED = "CASE WHEN ended IS NOT NULL AND ended != '' THEN COALESCE(outcome, '') ELSE 'open' END"
+_RUN_FILTER_SQL = {
+    "all": "1",
+    "attention": f"({_RUN_SETTLED} < 'downloaded' OR {_RUN_SETTLED} > 'downloaded')",
+    "downloaded": f"{_RUN_SETTLED} = 'downloaded'",
+    "failed": f"{_RUN_SETTLED} = 'failed'",
+    "stopped": f"{_RUN_SETTLED} IN ('stopped', 'cancelled', 'interrupted', 'open')",
+    "kept": f"{_RUN_SETTLED} IN ('kept', 'import')",
+    "unavailable": f"{_RUN_SETTLED} = 'unavailable'",
+}
+RUN_OUTCOME_FILTERS = frozenset(_RUN_FILTER_SQL)
 _MAX_SQLITE_INT = (1 << 63) - 1
 _MIN_SQLITE_INT = -(1 << 63)
 
@@ -758,6 +769,58 @@ class StateDB:
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_seq ON jobs(seq ASC)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state, seq ASC)")
+            if current_ver < 7:
+                conn.execute(f"CREATE INDEX IF NOT EXISTS idx_runs_settled ON runs({_RUN_SETTLED}, id DESC)")
+                # One row per cached episode, so a page reads only the episodes it shows, not every saved list.
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS episode_rows (
+                        store TEXT NOT NULL,
+                        key TEXT NOT NULL,
+                        gap INTEGER NOT NULL,
+                        aired REAL NOT NULL,
+                        pos INTEGER NOT NULL,
+                        id INTEGER NOT NULL,
+                        series_id INTEGER,
+                        season INTEGER NOT NULL,
+                        number INTEGER NOT NULL,
+                        title,
+                        air_date TEXT,
+                        air_date_utc TEXT,
+                        has_file INTEGER,
+                        file_id INTEGER,
+                        monitored INTEGER,
+                        runtime,
+                        finale TEXT,
+                        PRIMARY KEY (store, key, gap, aired, pos)
+                    ) WITHOUT ROWID
+                    """
+                )
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS episode_lists (key TEXT PRIMARY KEY NOT NULL, valid INTEGER NOT NULL) "
+                    "WITHOUT ROWID"
+                )
+                # Any writer that changes a list, an older version included, drops its rows in the same transaction.
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_episode_list_changed AFTER UPDATE ON cache_entries
+                    WHEN OLD.store = 'episodes.v2'
+                    BEGIN
+                        DELETE FROM episode_rows WHERE store = OLD.store AND key = OLD.key;
+                        DELETE FROM episode_lists WHERE key = OLD.key;
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS trg_episode_list_deleted AFTER DELETE ON cache_entries
+                    WHEN OLD.store IN ('episodes.v2', 'calendar.v1')
+                    BEGIN
+                        DELETE FROM episode_rows WHERE store = OLD.store AND key = OLD.key;
+                        DELETE FROM episode_lists WHERE OLD.store = 'episodes.v2' AND key = OLD.key;
+                    END
+                    """
+                )
             if current_ver < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.execute("COMMIT")
@@ -1013,12 +1076,20 @@ class StateDB:
             )
 
     def delete_cache_entry(self, store: str, key: str) -> bool:
+        return self.delete_cache_entries({store: [key]}) > 0
+
+    def delete_cache_entries(self, keys: Mapping[str, Collection[str]]) -> int:
+        """Delete entries of one or more stores in one transaction."""
+        deleted = 0
         with self.write() as conn:
-            cur = conn.execute("DELETE FROM cache_entries WHERE store = ? AND key = ?", (store, str(key)))
-            if cur.rowcount:
-                self.bump_revision(conn, store)
-                return True
-            return False
+            for store, store_keys in keys.items():
+                cur = conn.executemany(
+                    "DELETE FROM cache_entries WHERE store = ? AND key = ?", [(store, str(key)) for key in store_keys]
+                )
+                if cur.rowcount > 0:
+                    self.bump_revision(conn, store)
+                    deleted += cur.rowcount
+        return deleted
 
     def clear_cache_store(self, store: str) -> int:
         with self.write() as conn:
@@ -1723,55 +1794,44 @@ class StateDB:
             return {**parsed, "outcome": "running" if rid in active_set else "interrupted"}
 
         with self.read() as conn:
-            if active_list:
-                active_ph = ",".join("?" for _ in active_list)
-                v_expr = (
-                    f"CASE WHEN (ended IS NOT NULL AND ended != '') THEN COALESCE(outcome, '') "
-                    f"WHEN id IN ({active_ph}) THEN 'running' ELSE 'interrupted' END"
-                )
-                v_params: tuple[Any, ...] = tuple(active_list)
-            else:
-                v_expr = (
-                    "CASE WHEN (ended IS NOT NULL AND ended != '') THEN COALESCE(outcome, '') ELSE 'interrupted' END"
-                )
-                v_params = ()
-
-            count_row = conn.execute(
-                f"""
-                SELECT
-                    COUNT(*),
-                    COALESCE(SUM(CASE WHEN v = 'downloaded' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN v = 'failed' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN v IN ('stopped', 'cancelled', 'interrupted') THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN v IN ('kept', 'import') THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN v = 'unavailable' THEN 1 ELSE 0 END), 0)
-                FROM (SELECT {v_expr} AS v FROM runs)
-                WHERE v != 'running'
-                """,
-                v_params,
-            ).fetchone()
+            running: list[str] = []
+            for start in range(0, len(active_list), _CACHE_KEY_CHUNK):
+                chunk = active_list[start : start + _CACHE_KEY_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                running += [
+                    str(row[0])
+                    for row in conn.execute(
+                        f"SELECT id FROM runs WHERE id IN ({placeholders}) AND {_RUN_SETTLED} = 'open'", chunk
+                    )
+                ]
+            settled: dict[str, int] = dict(
+                conn.execute(f"SELECT {_RUN_SETTLED}, COUNT(*) FROM runs GROUP BY {_RUN_SETTLED}").fetchall()
+            )
+            settled["open"] = settled.get("open", 0) - len(running)
+            if settled.pop("running", 0):  # ended, yet saved as running: in no filter
+                running += [row[0] for row in conn.execute(f"SELECT id FROM runs WHERE {_RUN_SETTLED} = 'running'")]
             counts = {
-                "all": int(count_row[0]) if count_row else 0,
-                "downloaded": int(count_row[1]) if count_row else 0,
-                "failed": int(count_row[2]) if count_row else 0,
-                "stopped": int(count_row[3]) if count_row else 0,
-                "kept": int(count_row[4]) if count_row else 0,
-                "unavailable": int(count_row[5]) if count_row else 0,
+                "all": sum(settled.values()),
+                "downloaded": settled.get("downloaded", 0),
+                "failed": settled.get("failed", 0),
+                "stopped": sum(settled.get(v, 0) for v in ("stopped", "cancelled", "interrupted", "open")),
+                "kept": settled.get("kept", 0) + settled.get("import", 0),
+                "unavailable": settled.get("unavailable", 0),
             }
             total = counts["all"] - counts["downloaded"] if outcome == "attention" else counts[outcome]
 
-            where_sql = {
-                "all": f"({v_expr}) != 'running'",
-                "attention": f"({v_expr}) NOT IN ('running', 'downloaded')",
-                "downloaded": f"({v_expr}) = 'downloaded'",
-                "failed": f"({v_expr}) = 'failed'",
-                "stopped": f"({v_expr}) IN ('stopped', 'cancelled', 'interrupted')",
-                "kept": f"({v_expr}) IN ('kept', 'import')",
-                "unavailable": f"({v_expr}) = 'unavailable'",
-            }[outcome]
+            # An index picks the page's runs. Only those are then read: a card holds several KB. Unpinned, SQLite walks
+            # every card in id order when few match.
+            source = "runs" if outcome == "all" else "runs INDEXED BY idx_runs_settled"
             page_rows = conn.execute(
-                f"SELECT id, ended, payload_json FROM runs WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
-                (*v_params, int(limit), int(offset)),
+                f"""
+                SELECT id, ended, payload_json FROM runs WHERE id IN (
+                    SELECT id FROM {source}
+                    WHERE {_RUN_FILTER_SQL[outcome]} AND id NOT IN (SELECT value FROM json_each(?))
+                    ORDER BY id DESC LIMIT ? OFFSET ?
+                ) ORDER BY id DESC
+                """,
+                (json.dumps(running), int(limit), int(offset)),
             ).fetchall()
             items: list[dict[str, Any]] = []
             for rid, ended_val, raw in page_rows:
@@ -1814,12 +1874,12 @@ class StateDB:
                         SELECT
                             batch,
                             COUNT(*),
-                            COALESCE(SUM(CASE WHEN ({v_expr}) = 'downloaded' THEN 1 ELSE 0 END), 0)
+                            COALESCE(SUM(CASE WHEN {_RUN_SETTLED} = 'downloaded' THEN 1 ELSE 0 END), 0)
                         FROM runs
                         WHERE batch IN ({placeholders})
                         GROUP BY batch
                         """,
-                        (*v_params, *chunk),
+                        chunk,
                     ).fetchall()
                     for b_val, b_total, b_done in rows:
                         db_counts[str(b_val)] = (int(b_done), int(b_total))
@@ -1964,6 +2024,31 @@ class StateDB:
                     if parsed is not None:
                         latest[ep_int] = (rid, parsed)
         return {ep_id: pair[1] for ep_id, pair in latest.items()}
+
+    def latest_run_ids(self, tvdb_ids: Collection[int]) -> dict[tuple[int, str], str]:
+        """The newest run of each episode of these series."""
+        return self._per_episode("MAX(id)", "1", tvdb_ids)
+
+    def last_downloads(self, tvdb_ids: Collection[int]) -> dict[tuple[int, str], str]:
+        """When each episode of these series last finished downloading."""
+        return self._per_episode("MAX(ended)", "outcome = 'downloaded' AND ended != '' AND instance = ''", tvdb_ids)
+
+    def _per_episode(self, value: str, where: str, tvdb_ids: Collection[int]) -> dict[tuple[int, str], str]:
+        bounded = [v for tvdb in tvdb_ids if (v := _opt_sqlite_int(tvdb)) is not None]
+        found: dict[tuple[int, str], str] = {}
+        if not bounded:
+            return found
+        with self.read() as conn:
+            for start in range(0, len(bounded), _CACHE_KEY_CHUNK):
+                chunk = bounded[start : start + _CACHE_KEY_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                for tvdb_id, sxxeyy, newest in conn.execute(
+                    f"SELECT tvdb_id, sxxeyy, {value} FROM runs WHERE tvdb_id IN ({placeholders}) AND {where} "
+                    "GROUP BY tvdb_id, sxxeyy",
+                    chunk,
+                ):
+                    found[tvdb_id, sxxeyy] = newest
+        return found
 
     def find_run_backend_by_job_id(self, job_id: str) -> str | None:
         if not job_id:

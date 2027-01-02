@@ -730,7 +730,6 @@ class RemoteWorkerEngine:
         self._sessions_lock = threading.Lock()
         self._sessions: dict[asyncio.AbstractEventLoop, aiohttp.ClientSession] = {}
         self._session: aiohttp.ClientSession | None = None
-        self._session_loop: asyncio.AbstractEventLoop | None = None
         self._catalogue = _RemoteCatalogue(self)
         self._jobs = _RemoteJobs(self)
         self._auth = _RemoteAuth(self)
@@ -776,7 +775,6 @@ class RemoteWorkerEngine:
                 )
                 self._sessions[loop] = session
             self._session = session
-            self._session_loop = loop
         for old_session in stale:
             connector = getattr(old_session, "_connector", None)
             if connector is not None and not connector.closed:
@@ -923,7 +921,6 @@ class RemoteWorkerEngine:
             sessions = list(self._sessions.items())
             self._sessions.clear()
             self._session = None
-            self._session_loop = None
         for loop, session in sessions:
             if session.closed:
                 continue

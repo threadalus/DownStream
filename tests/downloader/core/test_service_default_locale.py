@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import click
@@ -17,8 +16,6 @@ from downstream.downloader.core.config import Config, restore_bool_languages
 from downstream.downloader.core.dl_options import cast_dl_params
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.utils.click_types import SERVICE_COUNTRY, SERVICE_LANGUAGE, ContextData
-
-log = logging.getLogger("test_service_default_locale")
 
 
 class LocaleService(Service):

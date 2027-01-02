@@ -54,6 +54,7 @@ async function review() {
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await click('Select eligible');
   await click('Review 2');
+  return root;
 }
 
 it('skips an import before profile review and queues just the remaining episode', async () => {
@@ -167,4 +168,26 @@ it.each(['job/1', undefined])('retries queued history every two seconds until jo
   expect(document.body.textContent).toContain('Winter');
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(reads).toBe(2);
+});
+
+it.each(['/api/missing', '/api/missing/check', '/api/profiles/preview'])('queues the download when the page is left before %s answers', async (slow) => {
+  const answers: Record<string, unknown> = {
+    '/api/missing': { items }, '/api/missing/check': { episodeIds: [101, 102] }, '/api/profiles/preview': [],
+  };
+  let hold = false;
+  let finish!: () => void;
+  const left = new Promise<void>((resolve) => { finish = resolve; });
+  request.mockImplementation((path) => {
+    const answer = Promise.resolve(answers[path] ?? {});
+    return hold && path === slow ? left.then(() => answer) : answer;
+  });
+  const root = await review();
+  hold = true;
+  await click('Queue 2');
+  act(() => { root.unmount(); });
+  const sent = ['/api/ui/download', { method: 'POST', body: { episodeIds: [101, 102], catchup: true } }];
+  expect(request).not.toHaveBeenCalledWith(...sent);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledWith(...sent);
 });

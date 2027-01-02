@@ -4,10 +4,12 @@ import {
   PayloadValidationError, createHttpClient,
 } from '../api/index';
 import {
-  ROUTER_PRELOAD_STALE_TIME_MS,
+  askAhead,
+  beginVisit,
   createAppQueryClient,
   createSignInLock,
   invalidateQueriesSafely,
+  unlessAskedAhead,
 } from './client';
 import {
   queryKeys, uiConfigQueryOptions,
@@ -23,45 +25,61 @@ describe('query client, keys, and active sign-in lock', () => {
     expect(defaults.queries?.refetchOnMount).toBe('always');
     expect(defaults.queries?.retry).toBe(false);
     expect(defaults.mutations?.retry).toBe(false);
-    expect(ROUTER_PRELOAD_STALE_TIME_MS).toBeGreaterThan(0);
   });
 
-  it('blocks speculative reads on sign-in exclusive paths while active sign-in lock is held', () => {
+  it('reads once on a first visit when the route asked ahead, and again on the next', async () => {
+    const client = createAppQueryClient();
+    let reads = 0;
+    const options = { queryKey: ['ahead'], queryFn: () => Promise.resolve(++reads) };
+    const visit = async (wait: boolean) => {
+      beginVisit(client);
+      askAhead(client, options);
+      if (wait) await vi.waitFor(() => { expect(client.getQueryData(options.queryKey)).toBeDefined(); });
+      const leave = new QueryObserver(client, { ...options, refetchOnMount: unlessAskedAhead(client) }).subscribe(() => {});
+      await vi.waitFor(() => { expect(client.isFetching()).toBe(0); });
+      leave();
+    };
+
+    await visit(true); // the answer came before the screen
+    expect(reads).toBe(1);
+    await visit(true);
+    expect(reads).toBe(2);
+
+    client.clear();
+    await visit(false); // the screen came first and joins the request
+    expect(reads).toBe(3);
+  });
+
+  it('asks again as the screen mounts when the request sent ahead failed', async () => {
+    const client = createAppQueryClient();
+    let reads = 0;
+    const options = {
+      queryKey: ['ahead'],
+      queryFn: () => (++reads === 1 ? Promise.reject(new Error('down')) : Promise.resolve(reads)),
+    };
+    beginVisit(client);
+    askAhead(client, options);
+    await vi.waitFor(() => { expect(client.getQueryState(options.queryKey)?.status).toBe('error'); });
+    const leave = new QueryObserver(client, { ...options, refetchOnMount: unlessAskedAhead(client) }).subscribe(() => {});
+    await vi.waitFor(() => { expect(client.getQueryData(options.queryKey)).toBe(2); });
+    leave();
+    expect(reads).toBe(2);
+  });
+
+  it('tracks nested sign-in lock ownership and idempotent release', () => {
     const lock = createSignInLock();
-
     expect(lock.isActive()).toBe(false);
-    expect(lock.canSpeculativelyRead('/api/busy')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/status?auth=1')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/status?full=1')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/status?foo=bar&auth=1')).toBe(true);
-    expect(lock.canSpeculativelyRead('http://localhost:8788/api/status?full=1')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/status')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/status?auth=0')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/counts')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/state')).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/runs')).toBe(true);
-
     const releaseFirst = lock.begin('ATVP');
     const releaseSecond = lock.begin('DSNP');
     expect(lock.isActive()).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/busy')).toBe(false);
-    expect(lock.canSpeculativelyRead('/api/status?auth=1')).toBe(false);
-    expect(lock.canSpeculativelyRead('/api/status?full=1')).toBe(false);
-    expect(lock.canSpeculativelyRead('/api/counts')).toBe(true);
-
     releaseFirst();
     releaseFirst();
     expect(lock.isActive()).toBe(true);
-    expect(lock.canSpeculativelyRead('/api/busy')).toBe(false);
-
     releaseSecond();
     expect(lock.isActive()).toBe(false);
-    expect(lock.canSpeculativelyRead('/api/busy')).toBe(true);
-
     lock.begin('ATVP');
     lock.end('ATVP');
     expect(lock.isActive()).toBe(false);
-
     lock.begin('ATVP');
     lock.begin('STAN');
     lock.reset();

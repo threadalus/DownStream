@@ -11,6 +11,7 @@ import shutil
 import stat
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -287,7 +288,8 @@ def test_startup_does_not_repeat_a_success_saved_by_another_run_of_the_attempt(e
 
     sync.settle_publish_journals(store.load(), coord)
 
-    assert [card["id"] for card in sync.list_run_cards() if card["outcome"] == "downloaded"] == [resumed.id]
+    assert sync.list_run_cards() == [resumed.card]
+    assert resumed.card["outcome"] == "downloaded"
     assert not sync._publish_journal_path(stage, coord).exists()
 
 
@@ -312,6 +314,235 @@ def adopted(env, monkeypatch):
     monkeypatch.setattr(coord.engine.system, "config", lambda: SimpleNamespace(dl={}))
     monkeypatch.setattr(sync, "_resolve_direct_existing_file_policy", lambda *_: "replace")
     return sync, job, stage, out, marker
+
+
+@pytest.mark.parametrize("saved_attempt", [True, False])
+def test_adopted_attempt_has_one_download_in_activity(adopted, saved_attempt):
+    import downstream.web.web as web
+
+    sync, job, stage, out, _ = adopted
+    child = job.children[0]
+    original = sync.read_run_card(stage.name)
+    original["staging_dir"] = str(stage)
+    if saved_attempt:
+        original["job_id"] = child.attempt_job_id
+    sync.write_run_card(stage.name, original)
+
+    sync.run_direct_child(job, child)
+
+    page = web._paginated_runs(sync.COORDINATOR, limit=1, offset=0, outcome="all", run_id=None)
+    assert page["total"] == page["counts"]["downloaded"] == 1
+    assert page["counts"]["stopped"] == 0 and not page["has_more"]
+    (download,) = sync.list_run_cards()
+    assert page["items"] == [download]
+    assert download["outcome"] == "downloaded" and download["job_id"] == child.attempt_job_id
+    assert set(download["output_files"]) == {str(out / name) for name in FILES}
+
+
+def test_separate_retry_keeps_the_previous_attempt_in_activity(adopted):
+    sync, job, stage, _, _ = adopted
+    store, child = sync.job_store(), job.children[0]
+    previous = sync.read_run_card(stage.name)
+    previous["job_id"] = child.attempt_job_id
+    sync.write_run_card(stage.name, previous)
+    store.fail_child(job.id, child.id, jobs.classify_failure())
+    store.retry_item(job.id, child.id)
+    retry = store.start_child_attempt(job.id, child.id, "new-worker-job")
+
+    sync.run_direct_child(retry, retry.children[0])
+
+    assert sync.read_run_card(stage.name) == previous
+    assert [(c["job_id"], c["outcome"]) for c in sync.list_run_cards()] == [
+        ("new-worker-job", "downloaded"),
+        ("worker-job", None),
+    ]
+
+
+@pytest.mark.parametrize("limit", ["count", "age"])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_prune_preserves_pending_publish_across_restart(env, adopted, monkeypatch, limit, legacy):
+    sync, job, stage, out, _ = adopted
+    _, run, _, _ = env
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, 2)
+        if legacy:
+            _publish(sync, run, stage, out)
+        else:
+            sync.run_direct_child(job, job.children[0])
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    entry = json.loads(journal.read_text())[0]
+    owner = stage.name if legacy else entry["owner"]["id"]
+    assert (owner == stage.name) == legacy
+    sync.job_store().fail_child(job.id, job.children[0].id, jobs.classify_failure())
+    away = out.rename(out.with_name("disconnected"))
+
+    coord = sync.JobCoordinator(data_dir=sync.DATA, settings_provider=run.coordinator.settings_snapshot)
+    sync.settle_publish_journals(coord.job_store().load(), coord)
+    assert journal.is_file()
+    log = coord.runs_dir() / f"{owner}.log"
+    sync.write_run_card("99991231-new", {"id": "99991231-new"}, coordinator=coord)
+    sync.write_run_card("20000101-old", {"id": "20000101-old"}, coordinator=coord)
+    if limit == "count":
+        monkeypatch.setattr(sync, "RUNS_KEEP", 1)
+    else:
+        later = coord.now() + timedelta(days=sync.RUNS_MAX_DAYS + 1)
+        monkeypatch.setattr(sync, "datetime", SimpleNamespace(now=lambda tz: later))
+    sync.prune_runs(coord)
+    assert sync.run_card_exists(stage.name, coordinator=coord)
+    assert sync.run_card_exists(owner, coordinator=coord) and log.is_file()
+    assert not sync.run_card_exists("20000101-old", coordinator=coord)
+
+    away.rename(out)
+    sync.settle_publish_journals(coord.job_store().load(), coord)
+    assert not journal.exists()
+    assert _contents(out) == {name: f"old {name}" for name in FILES[:2]}
+    sync.prune_runs(coord)
+    assert sync.list_run_cards(coordinator=coord) == [{"id": "99991231-new"}]
+    assert not log.exists()
+
+
+@pytest.fixture
+def journal_for_pruning(env, monkeypatch):
+    sync, run, stage, _ = env
+    run.coordinator.active_runs.discard(run.id)
+    journal = sync._publish_journal_path(stage, run.coordinator)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sync, "RUNS_KEEP", 1)
+    for run_id in ("99991231-new", "99991230-old"):
+        sync.write_run_card(run_id, {"id": run_id})
+    return sync, journal
+
+
+@pytest.mark.parametrize("content", ["[", "{}", '{"owner":{"id":"../escape"}}', '[{"owner":{"id":"../escape"}}]'])
+def test_corrupt_journal_protects_only_its_staging_run(journal_for_pruning, content):
+    sync, journal = journal_for_pruning
+    journal.write_text(content)
+
+    sync.prune_runs()
+
+    assert {card["id"] for card in sync.list_run_cards()} == {"99991231-new", journal.stem}
+    assert journal.read_text() == content
+
+
+def test_journal_read_error_stops_pruning(journal_for_pruning, monkeypatch):
+    sync, journal = journal_for_pruning
+    journal.write_text("[]")
+    before = sync.list_run_cards()
+    read = Path.read_text
+
+    def storage_error(path, *args, **kwargs):
+        if path == journal:
+            raise OSError(errno.EIO, "Input/output error")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", storage_error)
+    sync.prune_runs()
+
+    assert sync.list_run_cards() == before
+
+
+def test_prune_rechecks_active_runs_after_pending_scan(journal_for_pruning, monkeypatch):
+    sync, _journal = journal_for_pruning
+    coord = sync.COORDINATOR
+
+    def pending(_runs_dir):
+        coord.active_runs.add("99991230-old")
+        return set()
+
+    monkeypatch.setattr(sync, "_pending_publish_runs", pending)
+    sync.prune_runs(coord)
+
+    assert sync.run_card_exists("99991230-old", coordinator=coord)
+
+
+def test_count_pruning_preserves_completed_publish_details_on_recovery(adopted, monkeypatch):
+    sync, job, stage, _, _ = adopted
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    sync.COORDINATOR.active_runs.clear()
+    sync.COORDINATOR.active_run_cards.clear()
+    store = sync.job_store()
+    store.complete_child(job.id, job.children[0].id)
+    monkeypatch.setattr(sync, "RUNS_KEEP", 1)
+    sync.write_run_card("99991231-new", {"id": "99991231-new"})
+    sync.write_run_card("99991230-old", {"id": "99991230-old"})
+
+    sync.prune_runs()
+    assert not sync.run_card_exists("99991230-old")
+    assert sync.run_card_exists(stage.name)
+    sync.settle_publish_journals(store.load())
+
+    (download,) = sync.runs_for_batches([job.id])
+    assert download["outcome"] == "downloaded"
+    assert (download["service"], download["kind"]) == ("RTLP", "direct")
+
+
+def test_discard_without_downloaded_card_keeps_interrupted_activity(adopted, monkeypatch):
+    sync, job, stage, _out, _marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    before = {card["id"] for card in sync.list_run_cards()}
+    assert before
+
+    assert sync._discard_staging(stage, coord)
+
+    assert {card["id"] for card in sync.list_run_cards()} == before
+    assert not sync._publish_journal_path(stage, coord).exists()
+
+
+def test_reconcile_keeps_an_active_interrupted_card(adopted, monkeypatch):
+    sync, job, stage, _out, _marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    cards = sync.list_run_cards()
+    publisher = next(card for card in cards if card.get("job_id") == "worker-job")
+    interrupted = next(card for card in cards if card["id"] != publisher["id"])
+    publisher.update(outcome="downloaded", ended=coord.now().isoformat())
+    sync.write_run_card(publisher["id"], publisher)
+    coord.active_runs.add(interrupted["id"])
+
+    assert sync._discard_staging(stage, coord)
+
+    assert sync.read_run_card(publisher["id"])["outcome"] == "downloaded"
+    assert sync.read_run_card(interrupted["id"])["outcome"] is None
+
+
+def test_reconcile_rechecks_cards_before_delete(adopted, monkeypatch):
+    sync, job, stage, _out, _marker = adopted
+    coord = sync.COORDINATOR
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        _kill_on_move(sync, patch, len(FILES), after=True)
+        sync.run_direct_child(job, job.children[0])
+    coord.active_runs.clear()
+    cards = sync.list_run_cards()
+    publisher = next(card for card in cards if card.get("job_id") == "worker-job")
+    interrupted = next(card for card in cards if card["id"] != publisher["id"])
+    publisher.update(outcome="downloaded", ended=coord.now().isoformat())
+    sync.write_run_card(publisher["id"], publisher)
+
+    real_runs_for_batches = sync.runs_for_batches
+    calls = 0
+
+    def runs_for_batches(batch_ids, *, coordinator=None):
+        nonlocal calls
+        result = real_runs_for_batches(batch_ids, coordinator=coordinator)
+        calls += 1
+        if calls == 1:
+            coord.active_runs.add(interrupted["id"])
+        return result
+
+    monkeypatch.setattr(sync, "runs_for_batches", runs_for_batches)
+    assert sync._discard_staging(stage, coord)
+
+    assert calls >= 2
+    assert sync.read_run_card(interrupted["id"])["outcome"] is None
 
 
 @pytest.mark.parametrize("fault", ["read_journal", "stat_destination", "unreadable_journal"])
@@ -1074,7 +1305,8 @@ def test_waiting_publisher_sees_the_journal_created_under_the_lock(env, monkeypa
             other.finish("failed")
 
 
-def test_restarted_live_attempt_reserves_its_absent_numbered_destination(env, monkeypatch):
+@pytest.mark.parametrize("state", ["live", "inactive", "blocked"])
+def test_keep_both_protects_an_interrupted_numbered_replacement(env, monkeypatch, state):
     sync, run, stage, out = env
     numbered = "movie (1).mkv"
     (out / numbered).write_text("original")
@@ -1089,15 +1321,28 @@ def test_restarted_live_attempt_reserves_its_absent_numbered_destination(env, mo
                 run, stage, out, [numbered], str(stage), require_video=True, policy="replace"
             )
     run.coordinator.active_runs.discard(run.id)
+    if state != "live":
+        run.finish("failed")
     assert not (out / numbered).exists()
     other = sync.EpisodeRun({}, {"service": "RTLP"}, "direct", batch="other", direct_child=run.durable_child())
     fresh = stage.with_name(other.id)
     fresh.mkdir()
     (fresh / FILES[0]).write_text("other")
     try:
+        journal = sync._publish_journal_path(stage, run.coordinator)
+        if state == "blocked":
+            (out / numbered).write_text("conflict")
+            with pytest.raises(sync.JobFailed, match=r"movie \(1\)\.mkv.*try again"):
+                _publish(sync, other, fresh, out, "keep_both")
+            assert (out / numbered).read_text() == "conflict"
+            assert Path(json.loads(journal.read_text())[0]["backups"][0]).read_text() == "original"
+            assert (fresh / FILES[0]).read_text() == "other"
+            return
         assert _publish(sync, other, fresh, out, "keep_both") == ("downloaded", [str(out / "movie (2).mkv")])
-        assert not (out / numbered).exists()
-        assert sync._discard_staging(stage, run.coordinator)
+        if state == "live":
+            assert not (out / numbered).exists()
+            assert sync._discard_staging(stage, run.coordinator)
+        assert not journal.exists()
         assert (out / numbered).read_text() == "original"
     finally:
         other.finish("failed")

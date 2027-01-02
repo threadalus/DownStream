@@ -251,7 +251,6 @@ def test_history_scoped_by_owner(tmp_path, monkeypatch):
 
 def test_log_capture_ignores_other_threads():
     import logging
-    import threading
 
     from downstream.downloader.core.api.session_log import SessionLogBuffer, capture_service_logs
 
@@ -673,7 +672,6 @@ def test_auth_only_cookie_persistence(monkeypatch, tmp_path, mode, profile, exis
 def test_a_sign_in_deleted_while_it_runs_saves_no_cookies(monkeypatch, tmp_path):
     """A DELETE confirmed while the sign-in still runs leaves the profile's cookie file alone."""
     import asyncio
-    import threading
 
     from downstream.downloader.core.api.session_store import get_session_store
     from downstream.downloader.core.api.stats import stats

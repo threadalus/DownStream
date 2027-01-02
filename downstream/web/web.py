@@ -7,6 +7,7 @@ for by a login page.
 
 import asyncio
 import base64
+import bisect
 import collections
 import contextvars
 import copy
@@ -45,6 +46,7 @@ import requests
 import yaml
 from aiohttp import web
 
+from downstream.server import create_app as _create_unified_app
 from downstream.web import (
     __version__,
     artwork,
@@ -58,6 +60,7 @@ from downstream.web import (
     files,
     i18n,
     jobs,
+    live,
     movies,
     offsite,
     options,
@@ -658,8 +661,7 @@ UNIT_SEEN_MIN_CAPACITY = 10_000
 UNIT_SEEN_LOCK = threading.Lock()
 
 
-def _unit_digest(value: object) -> str:
-    text = json.dumps(value, sort_keys=True, default=str)
+def _unit_digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -687,7 +689,7 @@ def unit_versions(public: dict, private: Mapping[str, object] | None = None, sto
     secrets = _setting_secrets(private.get("settings"))
     for unit, value in public_units.items():
         text = json.dumps(value, sort_keys=True, default=str)
-        digest = _unit_digest(value)
+        digest = _unit_digest(text)
         versions[unit] = f"{revisions[unit]}.{digest}"
         entries.append((versions[unit], json.loads(text), digest))
     with UNIT_SEEN_LOCK:
@@ -772,7 +774,8 @@ def merge_page_changes(body: dict, current: dict) -> set[int]:
         token, _, digest = sent.rpartition(".")
         exact = sent == now_version
         current_revision = exact or (
-            token.partition(":")[0] != now_version.partition(":")[0] and digest == _unit_digest(now.get(unit))
+            token.partition(":")[0] != now_version.partition(":")[0]
+            and digest == _unit_digest(json.dumps(now.get(unit), sort_keys=True, default=str))
         )
         if unit == "settings" and secret_edits:
             with UNIT_SEEN_LOCK:
@@ -1539,14 +1542,12 @@ def _catalogue_context(coord):
 
 def _poster_qualities(snapshot, target, cache):
     versions = snapshot.get("versions", {})
-
-    def enrich(row):
-        sid = row.get("id")
-        if sid is None or str(sid) not in versions:
-            return row
-        return {**row, "diskHeights": cache.heights(target, sid, versions[str(sid)])}
-
-    return [enrich(row) for row in snapshot["series"]]
+    return [
+        {**row, "diskHeights": cache.heights(target, sid, versions[sid])}
+        if (sid := str(row.get("id"))) in versions
+        else row
+        for row in snapshot["series"]
+    ]
 
 
 async def state(request):
@@ -1585,19 +1586,19 @@ async def state(request):
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
 
-    def _load_state_files() -> tuple[dict | None, dict, dict]:
+    def read_page() -> tuple:
         with sonarr_sync.on_coordinator(coord):
-            return update_info(), read_json(NEWS_FILE, {}), backups_info()
+            summary = _run_summary(coord, authentication_entries, service_entries)
+            public = _public_config_cached(coord, _read_config_readonly(coord))
+            return summary, public, dl_options(), update_info(), read_json(NEWS_FILE, {}), backups_info()
 
     authentication_entries = list(service_entries)
-    summary = await asyncio.to_thread(_run_summary, coord, authentication_entries, service_entries)
-    config = await asyncio.to_thread(_read_config_readonly, coord)
-    public = await asyncio.to_thread(_public_config_cached, coord, config)
+    summary, public, offered, update, news, backups = await asyncio.to_thread(read_page)
     series = snapshot["series"]
     if cache := getattr(request, "app", {}).get(episode_cache.CACHE):
         series = _poster_qualities(snapshot, coord.sonarr_target(), cache)
     installed = set(services)
-    update, news, backups = await asyncio.to_thread(_load_state_files)
+    tags = {network: service_for_network(network, installed) for network in {s.get("network") for s in series}}
     return web.json_response(
         {
             "series": series,
@@ -1612,16 +1613,14 @@ async def state(request):
             "version": __version__,
             "build": BUILD,
             "update": update,
-            "dl_options": await asyncio.to_thread(dl_options),
+            "dl_options": offered,
             "cdm": {str(k): v for k, v in cdm.items()},
             "service_domains": domains,
             "builtin_ladders": quality.BUILTIN_LADDERS,
             "news": news,
             "metadata_language": metadata_language(),
             "backups": backups,
-            "network_services": {
-                str(s["tvdbId"]): tag for s in series if (tag := service_for_network(s.get("network"), installed))
-            },
+            "network_services": {str(s["tvdbId"]): tag for s in series if (tag := tags[s.get("network")])},
         }
     )
 
@@ -4221,18 +4220,9 @@ async def _refresh_series(
         probe_show = src if src is not None else {"service": service_tag}
         return sonarr_sync.generate_dv_of(probe_show, config)
 
-    if cached_only:
-        is_cache_hit = True
-        attached = {sources.listing_key(src) for src in attached_sources}
-        compatible_rows = [
-            row
-            for tag, group in (plan.kept_rows | plan.cached_rows_for_delta).items()
-            for row in group
-            if not plan.force_tracks_by_service.get(tag) or sources.listing_key(row) in attached
-        ]
-        hit = {**(cached_entry or {}), "services": compatible_rows}
-    elif plan.to_probe:
-        is_cache_hit = False
+    discover = bool(show.get("managed") or (sources.managed(show) and (policy or force_refresh)))
+
+    async def probe_and_save():
         probe_started = snapshot_started
 
         def _search_service(tag: str, query: str) -> list[dict]:
@@ -4275,7 +4265,7 @@ async def _refresh_series(
             cached_checked=str(cached_entry.get("checked") or "") if cached_entry is not None else None,
             force_tracks=False,
             force_tracks_by_service=plan.force_tracks_by_service,
-            discover=bool(show.get("managed") or (sources.managed(show) and (policy or force_refresh))),
+            discover=discover,
             quality_ttl=policy.ttl if policy else timedelta(days=AVAILABILITY_QUALITY_TTL_DAYS),
             now=plan_now,
         )
@@ -4315,6 +4305,38 @@ async def _refresh_series(
                     for row in (hit.get("services") or ())
                 ],
             }
+        return hit
+
+    if cached_only:
+        is_cache_hit = True
+        attached = {sources.listing_key(src) for src in attached_sources}
+        compatible_rows = [
+            row
+            for tag, group in (plan.kept_rows | plan.cached_rows_for_delta).items()
+            for row in group
+            if not plan.force_tracks_by_service.get(tag) or sources.listing_key(row) in attached
+        ]
+        hit = {**(cached_entry or {}), "services": compatible_rows}
+    elif plan.to_probe:
+        if policy:
+            return await probe_and_save()
+        is_cache_hit = False
+        # Share the probe through the cache write. Each caller still ranks the rows with its own priority.
+        work = tuple(sorted(plan.force_tracks_by_service.items()))
+        key = (asyncio.get_running_loop(), tvdb, full_probe_signature, work, discover)
+        pending = coord.availability_probes
+        task = pending.get(key)
+        if task is None:
+            task = asyncio.create_task(probe_and_save())
+            pending[key] = task
+
+            def retire_probe(done: asyncio.Task[dict]) -> None:
+                pending.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(retire_probe)
+        hit = await asyncio.shield(task)
     elif plan.removed_tags:
         is_cache_hit = True
         existing_checked = str(cached_entry.get("checked") or "") if cached_entry is not None else ""
@@ -4515,7 +4537,7 @@ async def _refresh_managed(coord: JobCoordinator):
     """Refresh managed series independently of optional whole-library checks."""
     with sonarr_sync.on_coordinator(coord):
         config = series_by_id(await asyncio.to_thread(_read_config_readonly))
-        managed = {int(k): v for k, v in config["series"].items() if sources.managed(v)}
+        managed = {k: v for k, v in config["series"].items() if type(k) is int and sources.managed(v)}
         if not managed or not _library_connected("tv", await asyncio.to_thread(coord.settings)):
             return
         entries = await asyncio.to_thread(_tv_library, coord)
@@ -4958,7 +4980,10 @@ def first_try(
     *,
     plan: sonarr_sync.ReleasePlan | None = None,
 ) -> str | None:
-    slot = sonarr_sync.release_slot(show, ep, plan=plan)
+    return _first_try(sonarr_sync.release_slot(show, ep, plan=plan), aired, now)
+
+
+def _first_try(slot: datetime | None, aired: datetime | None, now: datetime) -> str | None:
     if slot:
         return slot.isoformat() if slot > now else None
     return next_sync(aired).isoformat() if aired and aired > now else None
@@ -5008,7 +5033,7 @@ def calendar_episodes(
 
 def due_releases(now: datetime) -> list[int]:
     """Episodes that reached their release time and are still missing in Sonarr."""
-    config = series_by_id(read_config())
+    config = series_by_id(_read_config_readonly())
     timed = [s for s in config["series"].values() if sonarr_sync.release_time(s)]
     if not timed:
         return []  # no series has a release time: no need to ask Sonarr every 30 s
@@ -5036,10 +5061,13 @@ def due_releases(now: datetime) -> list[int]:
         minutes=max((_stagger(s, False) for s in timed if s.get("broadcast")), default=0),
     )
     due = []
+    plan_of = sonarr_sync.release_plans()
     for ep in calendar_episodes(config, now - back, now + ahead, RELEASE_CHECK_TIMEOUT):
         show = config["series"].get(ep["series"]["tvdbId"])
         slot = (
-            sources.managed(show) and sonarr_sync.release_time(show) and sonarr_sync.release_slot(show, ep)
+            sources.managed(show)
+            and sonarr_sync.release_time(show)
+            and sonarr_sync.release_slot(show, ep, plan=plan_of(show, ep))
         )  # no time: no burst
         burst_for = timedelta(minutes=float(sonarr_sync.SETTINGS["burst_minutes"]))
         if (
@@ -5077,7 +5105,7 @@ def precheck(now: datetime) -> list[str]:
     """A few hours before an episode's first try (its release time, else the sync after it airs), its series is
     listed on its service, nothing downloaded: a login refused, no CDM, a series the service no longer lists
     are told then, while there is time to fix them, once per episode. The titles of what was told."""
-    config = series_by_id(read_config())
+    config = series_by_id(_read_config_readonly())
     if not (config["notifications"].get("events") or {}).get("precheck", True):
         return []
     series = config["series"]
@@ -5089,6 +5117,7 @@ def precheck(now: datetime) -> list[str]:
     coming: dict[
         tuple[int, int], list[dict]
     ] = {}  # per series and season: a season on a page of its own is checked there
+    plan_of = sonarr_sync.release_plans()
     for ep in calendar_episodes(config, now - timedelta(days=1), now + PRECHECK_AHEAD):
         show = series.get(ep["series"]["tvdbId"])
         if (
@@ -5104,10 +5133,14 @@ def precheck(now: datetime) -> list[str]:
             ep,
             sonarr_sync.parse_time(ep["airDateUtc"]) if ep.get("airDateUtc") else None,
             now,
+            plan=plan_of(show, ep),
         )
         if at and datetime.fromisoformat(at) <= now + PRECHECK_AHEAD:
             coming.setdefault((ep["series"]["tvdbId"], ep["seasonNumber"]), []).append(ep | {"first_try": at})
     told = []
+    if coming:
+        config = series_by_id(read_config())
+        series = config["series"]
     try:
         for (tvdb, season), eps in coming.items():
             show = sonarr_sync.season_page(series[tvdb], season)
@@ -6267,7 +6300,7 @@ def _check_embedded_yaml(conf: Path) -> None:
     if not conf.exists():
         return
     try:
-        list(yaml.safe_load_all(cdm.regular(conf).read_text(encoding="utf8")))
+        cdm.documents(cdm.regular(conf).read_text(encoding="utf8"))
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark else ""
@@ -8868,13 +8901,12 @@ async def clear_runs(request):
     return web.json_response({"deleted": deleted})
 
 
-def latest_runs() -> dict[tuple[int, str], str]:
-    """Each episode's latest download attempt, (tvdbId, "S01E02") -> its id: the Schedule's way to it in Activity."""
-    latest: dict[tuple[int, str], str] = {}
-    for card in run_cards():  # newest first
-        if not card.get("waiting") and card.get("tvdbId") is not None:
-            latest.setdefault((card["tvdbId"], card["sxxeyy"]), card["id"])
-    return latest
+def latest_runs(episodes: Iterable[dict], config: Mapping) -> dict[tuple[int, str], str]:
+    """These episodes' latest download attempts, (tvdbId, "S01E02") -> its id: the Schedule's way to it in Activity."""
+    shows = config["series"]
+    return sonarr_sync.latest_run_ids(
+        {tvdb for ep in episodes if sources.managed(shows.get(tvdb := ep["series"]["tvdbId"]))}
+    )
 
 
 def describe_episode(
@@ -8885,6 +8917,7 @@ def describe_episode(
     runs: dict | None = None,
     *,
     plan: sonarr_sync.ReleasePlan | None = None,
+    waiting: Callable[[dict], bool] | None = None,
 ) -> dict | None:
     """An episode as the Schedule shows it; for Downloader's series, with the command it will run."""
     show = config["series"].get(ep["series"]["tvdbId"])
@@ -8905,15 +8938,15 @@ def describe_episode(
     service_sxxeyy = sonarr_sync.service_episode(show, ep["seasonNumber"], ep["episodeNumber"])
     folder = sonarr_sync.episode_folder(ep)
     aired = sonarr_sync.parse_time(ep["airDateUtc"]) if ep.get("airDateUtc") else None
+    slot = sonarr_sync.release_slot(show, ep, plan=plan)
     return {
         **base,
         "managed": True,
         "service": show.get("service") or "",
         "serviceEpisode": service_sxxeyy,
-        "waitingImport": folder.exists(),
-        "firstTry": first_try(show, ep, aired, now, plan=plan),
-        "release": (slot := sonarr_sync.release_slot(show, ep, plan=plan))
-        and slot.isoformat(),  # past or not: the Schedule's order
+        "waitingImport": waiting(ep) if waiting else folder.exists(),
+        "firstTry": _first_try(slot, aired, now),
+        "release": slot and slot.isoformat(),  # past or not: the Schedule's order
         "command": sonarr_sync.downloader_command(show, config, service_sxxeyy, folder)
         if service_sxxeyy and show.get("service")
         else None,
@@ -8941,42 +8974,32 @@ def _local_episode_source(
     win_end_utc: datetime,
 ) -> tuple[dict[str, list[dict]], dict[str, list[dict]], set[str]]:
     versions = snapshot["versions"]
-    needed_sids = candidate_sids | plan_sids
-    cached = cache.cached_with_saved(target, {sid: versions.get(sid) for sid in needed_sids})
-    missing_sids = needed_sids - cached.keys()
-    cal = cache.calendar_snapshot(target)
-    cal_covers = False
-    cal_by_sid: dict[str, list[dict]] = {}
-    if cal is not None:
-        for ep in cal["episodes"]:
-            cal_by_sid.setdefault(str(ep["seriesId"]), []).append(ep)
-        cal_start = episode_cache._iso_ts(cal["start"])
-        cal_end = episode_cache._iso_ts(cal["end"])
-        cal_covers = (
-            cal_start is not None
-            and cal_end is not None
-            and cal_start <= win_start_utc.timestamp()
-            and win_end_utc.timestamp() <= cal_end
-        )
-    if cal_covers and cal is not None:
-        cal_saved = cal["saved"]
-        plan_rows = {
-            sid: (
-                cached[sid][0]
-                if cached[sid][2] >= cal_saved
-                else _overlay_calendar_rows(cached[sid][0], cal_by_sid.get(sid, []))
-            )
-            for sid in plan_sids
-            if sid in cached
-        }
-        candidate_rows = {
-            sid: (cached[sid][0] if sid in cached and cached[sid][2] >= cal_saved else cal_by_sid.get(sid, []))
-            for sid in candidate_sids
-        }
-    else:
-        plan_rows = {sid: cached[sid][0] for sid in plan_sids if sid in cached}
-        candidate_rows = {sid: (cached[sid][0] if sid in cached else cal_by_sid.get(sid, [])) for sid in candidate_sids}
-    return candidate_rows, plan_rows, missing_sids
+    window = episode_cache.Airing(win_start_utc.timestamp(), win_end_utc.timestamp())
+    calendar_rows = cache.calendar_rows(target, candidate_sids, window)
+    covered = calendar_rows is not None and calendar_rows.covers
+    cal_rows = calendar_rows.by_series if calendar_rows else {}
+    if covered:
+        window = window._replace(newer_than=calendar_rows.saved)
+    listed = cache.cached_with_saved(target, {sid: versions.get(sid) for sid in candidate_sids}, window)
+    candidate_rows = {
+        sid: listed[sid][0] if sid in listed and listed[sid][2] >= window.newer_than else cal_rows.get(sid, [])
+        for sid in candidate_sids
+    }
+    if not plan_sids:
+        return candidate_rows, {}, candidate_sids - listed.keys()
+
+    # An evening's order counts episodes outside the window too.
+    planned = cache.cached_with_saved(target, {sid: versions.get(sid) for sid in plan_sids}, episode_cache.ANY_TIME)
+    plan_calendar = cache.calendar_rows(target, plan_sids, episode_cache.ANY_TIME)
+    plan_cal_rows = plan_calendar.by_series if plan_calendar else {}
+    plan_rows = {
+        sid: rows
+        if not covered or saved >= window.newer_than
+        else _overlay_calendar_rows(rows, plan_cal_rows.get(sid, []))
+        for sid, (rows, _, saved) in planned.items()
+    }
+    candidate_rows.update({sid: plan_cal_rows.get(sid, []) for sid in candidate_sids & plan_sids - planned.keys()})
+    return candidate_rows, plan_rows, (candidate_sids - listed.keys()) | (plan_sids - planned.keys())
 
 
 def _local_plans_for_shows(
@@ -9000,9 +9023,22 @@ def _local_plans_for_shows(
             sid = str(serie["id"])
             eps = plan_rows[sid] if sid in plan_rows else (candidate_rows or {}).get(sid, [])
             release_plans[tvdb] = sonarr_sync.ReleasePlan(show, eps, coordinator=coord)
-        else:
-            release_plans[tvdb] = sonarr_sync.ReleasePlan(show, [], coordinator=coord)
     return plans, release_plans
+
+
+def _plan_lookup(
+    config: dict, release_plans: dict[int, sonarr_sync.ReleasePlan], coord: JobCoordinator
+) -> Callable[[dict], sonarr_sync.ReleasePlan | None]:
+    """Each episode's release plan, made only for the series a page shows. None: its series has no release time."""
+    shows = config.get("series") or {}
+
+    def plan_of(ep: dict) -> sonarr_sync.ReleasePlan | None:
+        tvdb = ep["series"]["tvdbId"]
+        if tvdb not in release_plans and (show := shows.get(tvdb)) and _has_release(show):
+            release_plans[tvdb] = sonarr_sync.ReleasePlan(show, [], coordinator=coord)
+        return release_plans.get(tvdb)
+
+    return plan_of
 
 
 def _local_schedule_items(
@@ -9011,7 +9047,6 @@ def _local_schedule_items(
     target: sonarr.SonarrTarget,
     config: dict,
     now: datetime,
-    runs: dict,
     coord: JobCoordinator,
 ) -> tuple[list[dict], set[str]]:
     window_start = now - timedelta(days=coord.auto_days() + 1)
@@ -9064,16 +9099,17 @@ def _local_schedule_items(
         for ep in sonarr_sync.broadcast_episodes(config, window_start, now, plans)
         if not ep.get("hasFile") and ep.get("monitored", True) and ep["series"].get("monitored", True)
     ]
-    out = []
-    for ep in non_broadcast + broadcast_eps:
-        tvdb = ep["series"]["tvdbId"]
-        show = shows.get(tvdb) or {}
-        plan = release_plans.get(tvdb)
-        if sonarr_sync.wanted_automatically(show, ep, now, coordinator=coord, plan=plan) and (
-            d := describe_episode(ep, config, now, runs=runs, plan=plan)
-        ):
-            out.append(d)
-    return out, missing_sids
+    plan_of = _plan_lookup(config, release_plans, coord)
+    wanted = [
+        ep
+        for ep in non_broadcast + broadcast_eps
+        if sonarr_sync.wanted_automatically(
+            shows.get(ep["series"]["tvdbId"]) or {}, ep, now, coordinator=coord, plan=plan_of(ep)
+        )
+    ]
+    runs, waiting = latest_runs(wanted, config), sonarr_sync.waiting_import()
+    described = (describe_episode(ep, config, now, runs=runs, plan=plan_of(ep), waiting=waiting) for ep in wanted)
+    return [d for d in described if d], missing_sids
 
 
 def _local_calendar_items(
@@ -9084,7 +9120,6 @@ def _local_calendar_items(
     start: datetime,
     end: datetime,
     now: datetime,
-    runs: dict,
     coord: JobCoordinator,
 ) -> tuple[list[dict], set[str]]:
     shows = config.get("series") or {}
@@ -9134,12 +9169,21 @@ def _local_calendar_items(
         {**ep, "seriesId": ep.get("seriesId") or ep["series"]["id"]}
         for ep in sonarr_sync.broadcast_episodes(config, start, end, plans)
     )
-    out = []
-    for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or ""):
-        tvdb = ep["series"]["tvdbId"]
-        if d := describe_episode(ep, config, now, all_series=True, runs=runs, plan=release_plans.get(tvdb)):
-            out.append(d)
-    return out, missing_sids
+    plan_of = _plan_lookup(config, release_plans, coord)
+    runs, waiting = latest_runs(episodes, config), sonarr_sync.waiting_import()
+    described = (
+        describe_episode(
+            ep,
+            config,
+            now,
+            all_series=True,
+            runs=runs,
+            plan=plan_of(ep),
+            waiting=waiting,
+        )
+        for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or "")
+    )
+    return [d for d in described if d], missing_sids
 
 
 async def schedule(request):
@@ -9147,7 +9191,6 @@ async def schedule(request):
     coord = _coordinator(request)
     config = series_by_id(await asyncio.to_thread(on_coordinator, coord, _read_config_readonly))
     now = datetime.now(timezone.utc)
-    runs = await asyncio.to_thread(latest_runs)
     app = getattr(request, "app", None)
     shelves = app.get(catalogue.SHELVES) if isinstance(app, Mapping) else None
     cache = app.get(episode_cache.CACHE) if isinstance(app, Mapping) else None
@@ -9156,7 +9199,7 @@ async def schedule(request):
         snapshot = await shelf.read(cached_only=True)
         if target.url and snapshot and "versions" in snapshot:
             local_missing, missing_sids = await asyncio.to_thread(
-                on_coordinator, coord, _local_schedule_items, snapshot, cache, target, config, now, runs, coord
+                on_coordinator, coord, _local_schedule_items, snapshot, cache, target, config, now, coord
             )
             if coord.sonarr_target().connection_key != target.connection_key:
                 raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
@@ -9173,6 +9216,17 @@ async def schedule(request):
             if not ep.get("hasFile") and ep.get("monitored", True) and ep["series"].get("monitored", True)
         ]
 
+    def described():
+        plan_of = sonarr_sync.release_plans()
+        runs, waiting = latest_runs(missing, config), sonarr_sync.waiting_import()
+        out = []
+        for ep in missing:
+            show = config["series"].get(ep["series"]["tvdbId"]) or {}
+            plan = plan_of(show, ep)
+            if sonarr_sync.wanted_automatically(show, ep, now, plan=plan):
+                out.append(describe_episode(ep, config, now, runs=runs, plan=plan, waiting=waiting))
+        return [d for d in out if d]
+
     try:
         missing = await asyncio.to_thread(on_coordinator, coord, wanted)
     except sonarr.SONARR_ERRORS as e:
@@ -9180,16 +9234,7 @@ async def schedule(request):
     return web.json_response(
         {
             "nextSync": next_sync(now).isoformat(),
-            "missing": await asyncio.to_thread(
-                on_coordinator,
-                coord,
-                lambda: [  # each looks for its folder on the downloads mount
-                    d
-                    for ep in missing
-                    if sonarr_sync.wanted_automatically(config["series"].get(ep["series"]["tvdbId"]) or {}, ep, now)
-                    and (d := describe_episode(ep, config, now, runs=runs))
-                ],
-            ),
+            "missing": await asyncio.to_thread(on_coordinator, coord, described),
         }
     )
 
@@ -9207,7 +9252,6 @@ async def calendar(request):
     end = datetime.combine(first + timedelta(days=days), datetime.min.time(), local_tz)
     config = series_by_id(await asyncio.to_thread(on_coordinator, coord, _read_config_readonly))
     now = datetime.now(timezone.utc)
-    runs = await asyncio.to_thread(latest_runs)
     app = getattr(request, "app", None)
     shelves = app.get(catalogue.SHELVES) if isinstance(app, Mapping) else None
     cache = app.get(episode_cache.CACHE) if isinstance(app, Mapping) else None
@@ -9226,7 +9270,6 @@ async def calendar(request):
                 start,
                 end,
                 now,
-                runs,
                 coord,
             )
             if coord.sonarr_target().connection_key != target.connection_key:
@@ -9264,17 +9307,17 @@ async def calendar(request):
         )
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
-    return web.json_response(
-        await asyncio.to_thread(
-            on_coordinator,
-            coord,
-            lambda: [  # each looks for its folder on the downloads mount
-                d
-                for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or "")
-                if (d := describe_episode(ep, config, now, all_series=True, runs=runs))
-            ],
-        )
-    )
+
+    def described():
+        plan_of = sonarr_sync.release_plans()
+        runs, waiting = latest_runs(episodes, config), sonarr_sync.waiting_import()
+        out = []
+        for ep in sorted(episodes, key=lambda e: e.get("airDateUtc") or ""):
+            plan = plan_of(config["series"].get(ep["series"]["tvdbId"]) or {}, ep)
+            out.append(describe_episode(ep, config, now, all_series=True, runs=runs, plan=plan, waiting=waiting))
+        return [d for d in out if d]
+
+    return web.json_response(await asyncio.to_thread(on_coordinator, coord, described))
 
 
 NETWORKS_DAYS = 7
@@ -9972,17 +10015,22 @@ def _episode_rows(client, target, series_id):
     ]
 
 
+def _catalogue_list(items, *, incomplete=False):
+    # Keep the list response for clients that can display partial results.
+    return web.json_response(items, headers={"X-DownStream-Incomplete": "1"} if incomplete else None)
+
+
 async def _episode_tvdb(shelf, cache, client, target, series_id, timed):
     def mapped(rows):
         return next((s.get("tvdbId") for s in rows if str(s.get("id")) == series_id), None)
 
-    if not shelf or not shelf.source():
+    if not shelf:
         try:
             return mapped((await asyncio.to_thread(client.series_by_tvdb, target, set(timed))).values())
         except sonarr.SONARR_ERRORS:
             return None
 
-    snapshot = await shelf.read(cached_only=True)
+    snapshot = await shelf.read_cached()
     library = (snapshot or {}).get("series", [])
     if tvdb := mapped(library):
         return tvdb
@@ -10004,20 +10052,28 @@ async def episodes(request):
         raise web.HTTPBadRequest(text="Invalid TVDB ID")
     target = sonarr_sync.sonarr_target(coordinator=coord)
     client = sonarr_sync._sonarr_client(coord)
+    app = getattr(request, "app", {})
+    shelf = app.get(catalogue.SHELVES, {}).get("tv")
+    if shelf and not shelf.source():
+        shelf = None
     try:  # each episode with its file in one answer, not the files asked apart
-        if cache := getattr(request, "app", {}).get(episode_cache.CACHE):
-            eps = await cache.read(target, series_id, refresh=request.query.get("refresh") == "1")
+        if cache := app.get(episode_cache.CACHE):
+            refresh = request.query.get("refresh") == "1"
+            eps = await cache.read(target, series_id, refresh=refresh, cached_only=shelf is not None and not refresh)
+            if eps is None:
+                return _catalogue_list([], incomplete=True)
         else:
             eps = await asyncio.to_thread(_episode_rows, client, target, series_id)
     except sonarr.SONARR_ERRORS as e:
         raise web.HTTPBadGateway(text=sonarr_failure(e))
     eps = sorted(eps, key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
     combined = {}
-    config = series_by_id(await asyncio.to_thread(read_config, coord))
+    config = series_by_id(await asyncio.to_thread(_read_config_readonly, coord))
     timed = {t: s for t, s in (config.get("series") or {}).items() if _has_release(s)}
+    incomplete = False
     if timed:
-        shelves = getattr(request, "app", {}).get(catalogue.SHELVES)
-        tvdb_id = await _episode_tvdb(shelves["tv"] if shelves else None, cache, client, target, series_id, timed)
+        tvdb_id = await _episode_tvdb(shelf, cache, client, target, series_id, timed)
+        incomplete = tvdb_id is None and shelf is not None
         if tvdb_id in timed:
             eps = await asyncio.to_thread(on_coordinator, coord, _episode_releases, timed[tvdb_id], eps) or eps
     if tvdb:
@@ -10030,7 +10086,10 @@ async def episodes(request):
                 combined[e["id"]] = sonarr_sync.multi_sxxeyy(
                     [{"seasonNumber": season, "episodeNumber": n} for n in numbers]
                 )
-    return web.json_response([{**e, "combined": combined[e["id"]]} if e["id"] in combined else e for e in eps])
+    return _catalogue_list(
+        [{**e, "combined": combined[e["id"]]} if e["id"] in combined else e for e in eps],
+        incomplete=incomplete,
+    )
 
 
 # ---- Test a series: what the service lists, set against Sonarr, before a release night ----
@@ -12683,8 +12742,6 @@ async def probe(request):
     coord = _coordinator(request)
     body = await json_object(request)
     show = body.get("show") or {}
-    if not show.get("service") or not show.get("title"):
-        raise web.HTTPBadRequest(text="Pick a service and its URL first")
 
     # Set Up uses savedTvdbId to restore proxy credentials. A tvdbId also saves the listing and searches other services.
     def _opt_tvdb(raw: object, label: str) -> int | None:
@@ -12705,6 +12762,11 @@ async def probe(request):
     with sonarr_sync.on_coordinator(coord):
         config = series_by_id(read_config())
     real_series(show, config["series"].get(saved_tvdb_id) if saved_tvdb_id is not None else None)
+    if show.get("sources") and (ordered := sources.ordered_sources(show, config)):
+        primary = ordered[0]
+        show.update(service=primary["service"], title=primary["title"], service_options=primary["service_options"])
+    if not show.get("service") or not show.get("title"):
+        raise web.HTTPBadRequest(text="Pick a service and its URL first")
 
     def _int_season_map(raw_map: object) -> dict[int, int]:
         if not isinstance(raw_map, Mapping):
@@ -12808,6 +12870,9 @@ async def probe_qualities(request):
         show = dict(config["series"].get(tvdb) or {})
     else:
         show = {}
+    if show.get("sources") and (ordered := sources.ordered_sources(show, config)):
+        primary = ordered[0]
+        show.update(service=primary["service"], title=primary["title"], service_options=primary["service_options"])
     if not show.get("service") or not show.get("title"):
         raise web.HTTPBadRequest(text="Pick a service and its URL first")
     raw_smap = show.get("season_map") or {}
@@ -14758,42 +14823,60 @@ def _has_no_missing_episodes(series: dict) -> bool:
     return True
 
 
+def _needs_whole_list(show: Mapping) -> bool:
+    return bool(_has_release(show) and (show.get("broadcast") or _show_release_gap(show)))
+
+
 def missing_of_managed(snapshot, cache, target, days: int | None, now: datetime | None = None) -> dict:
     """List released episodes DownStream can catch up on, oldest first."""
     now = now or datetime.now(timezone.utc)
-    shows = series_by_id(_read_config_readonly()).get("series") or {}
+    config = series_by_id(_read_config_readonly())
+    shows = config.get("series") or {}
     eligible = _missing_candidates(snapshot, shows)
-    cached = cache.cached(target, {sid: snapshot["versions"].get(sid) for sid in eligible})
+    versions = snapshot["versions"]
+    # A schedule of its own dates a series' episodes from all of them. The others only need what they lack.
+    dated = {sid for sid, series in eligible.items() if _needs_whole_list(shows[series["tvdbId"]])}
+    oldest = now - timedelta(days=days) if days else None
+    lacking = episode_cache.Airing(
+        oldest.timestamp() if oldest else -math.inf,
+        (now + timedelta(days=sonarr_sync.EARLY_DAYS_MAX + 1)).timestamp(),
+        gaps=True,
+    )
+    cached = cache.cached_with_saved(
+        target, {sid: versions.get(sid) for sid in eligible if sid not in dated}, lacking
+    ) | cache.cached_with_saved(target, {sid: versions.get(sid) for sid in dated}, episode_cache.ANY_TIME)
     incomplete = len(cached) != len(eligible)
+    waiting = sonarr_sync.waiting_import()
     out = []
-    for sid, (eps, current) in cached.items():
+    for sid, (eps, current, _) in cached.items():
         incomplete |= not current
         series = eligible[sid]
         tvdb = series["tvdbId"]
         show = shows[tvdb]
+        ordered = sources.ordered_sources(show, config) if show.get("sources") else []
+        primary = ordered[0] if ordered else show
+        tags: dict[int, str | None] = {}
         if _has_release(show):
             eps = _episode_releases(show, eps) or eps
         for ep in eps:
-            aired = ep.get("airDateUtc") and sonarr_sync.parse_time(ep["airDateUtc"])
-            released = sonarr_sync.parse_time(ep["release"]) if ep.get("release") else aired
-            if (
-                ep.get("monitored") is False
-                or ep.get("hasFile")
-                or ep.get("seasonNumber", 0) < 1
-                or not released
-                or released > now
-                or (days and now - aired > timedelta(days=days))
-                or sonarr_sync.episode_folder({**ep, "series": series}).exists()
-            ):
+            season = ep["seasonNumber"]
+            if ep["monitored"] is False or ep["hasFile"] or season < 1 or not ep["airDateUtc"]:
                 continue
+            aired = sonarr_sync.parse_time(ep["airDateUtc"])
+            released = sonarr_sync.parse_time(ep["release"]) if ep.get("release") else aired
+            if released > now or (oldest and aired < oldest) or waiting({**ep, "series": series}):
+                continue
+            if season not in tags:
+                tags[season] = display_services.display_tag(sonarr_sync.season_page(primary, season))
             out.append(
                 {
                     "episodeId": ep["id"],
                     "tvdbId": tvdb,
                     "series": series["title"],
+                    **({"service": tags[season]} if tags[season] else {}),
                     "aired": ep["airDateUtc"],
-                    "sxxeyy": f"S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}",
-                    "title": ep.get("title"),
+                    "sxxeyy": f"S{season:02}E{ep['episodeNumber']:02}",
+                    "title": ep["title"],
                 }
             )
     out.sort(key=lambda e: (e["aired"], e["series"]))
@@ -14897,7 +14980,7 @@ def upgrade_candidates(
     if not target.url and isinstance(client, sonarr.HttpSonarrClient):
         return []
     other_groups = bool(sonarr_sync.SETTINGS.get("upgrade_other_groups"))
-    shows = {int(k): v for k, v in (config.get("series") or {}).items() if sources.managed(v)}
+    shows = {k: v for k, v in (config.get("series") or {}).items() if type(k) is int and sources.managed(v)}
     work: list[tuple] = []
     for tvdb, serie in client.series_by_tvdb(target, set(shows)).items():
         if only and tvdb not in only:
@@ -15218,7 +15301,7 @@ def _scan_episode_upgrades(only: set | None, config: dict, keep_days: float, now
         ask: dict[tuple, list] = {}
         multi_ask: dict[tuple, list] = {}
         multi_state: dict[int, dict] = {}
-        shows = {int(k): v for k, v in (config.get("series") or {}).items()}
+        shows = {k: v for k, v in (config.get("series") or {}).items() if type(k) is int}
         numbers = {}
         for w in work:
             e = w[3]
@@ -15866,13 +15949,13 @@ async def upgrade_groups(_):
         defaults = sonarr_sync.release_group_defaults()
         out, none = {}, []
         for key, show in (config.get("series") or {}).items():
-            if not show.get("service"):
+            if type(key) is not int or not show.get("service"):
                 continue
             tag, where = sonarr_sync.release_group_of(show, config, defaults=defaults)
             if tag:
-                out.setdefault((tag, where), []).append(int(key))
+                out.setdefault((tag, where), []).append(key)
             else:
-                none.append(int(key))
+                none.append(key)
         return [
             {"group": t, "where": w, "series": ids} for (t, w), ids in sorted(out.items(), key=lambda x: -len(x[1]))
         ], none
@@ -15916,7 +15999,11 @@ def scan_languages() -> None:
     config, found = series_by_id(read_config()), []
     language_scan.update(running=True, done=0, total=0, series="", errors=0)  # stop: cleared by languages_action
     try:
-        shows = {int(k): v for k, v in (config.get("series") or {}).items() if v.get("service") and v.get("title")}
+        shows = {
+            k: v
+            for k, v in (config.get("series") or {}).items()
+            if type(k) is int and v.get("service") and v.get("title")
+        }
         client = sonarr_sync._sonarr_client()
         target = sonarr_sync.sonarr_target()
         series = [(tvdb, s) for tvdb, s in client.series_by_tvdb(target, set(shows)).items() if tvdb in shows]
@@ -16218,8 +16305,11 @@ def _read_local_upgrade_files(
     cache: episode_cache.Episodes,
     target: sonarr.SonarrTarget,
     revisions: dict[str, str | None],
-) -> tuple[dict[str, tuple[list[dict], bool, float]], dict | None]:
-    return cache.cached_with_saved(target, revisions), cache.calendar_snapshot(target)
+) -> tuple[dict[str, tuple[list[dict], bool, float]], episode_cache.CalendarRows | None]:
+    return (
+        cache.cached_with_saved(target, revisions, episode_cache.ANY_TIME),
+        cache.calendar_rows(target, revisions, episode_cache.ANY_TIME),
+    )
 
 
 async def _filter_upgrade_items_local(
@@ -16254,14 +16344,6 @@ async def _filter_upgrade_items_local(
         shelf.wake.set()
         raise web.HTTPServiceUnavailable(text="Library connection changed. Reload the page.")
 
-    cal_by_sid: dict[str, list[dict]] = {}
-    cal_saved = cal["saved"] if cal is not None else 0.0
-    if cal is not None:
-        for ep in cal["episodes"]:
-            sid = str(ep["seriesId"])
-            if sid in needed:
-                cal_by_sid.setdefault(sid, []).append(ep)
-
     files_by_sid: dict[str, tuple[dict[int, tuple[int | None, float]], float]] = {}
     refresh_sids: set[str] = set()
     for sid in needed:
@@ -16272,9 +16354,9 @@ async def _filter_upgrade_items_local(
         if not complete:
             refresh_sids.add(sid)
         ep_files = {ep["id"]: (0 if ep.get("hasFile") is False else ep.get("episodeFileId"), saved) for ep in rows}
-        if cal is not None and cal_saved > saved:
-            for ep in cal_by_sid.get(sid, ()):
-                ep_files[ep["id"]] = (0 if ep.get("hasFile") is False else ep.get("episodeFileId"), cal_saved)
+        if cal is not None and cal.saved > saved:
+            for ep in cal.by_series.get(sid, ()):
+                ep_files[ep["id"]] = (0 if ep.get("hasFile") is False else ep.get("episodeFileId"), cal.saved)
         files_by_sid[sid] = (ep_files, saved)
 
     kept: list[dict] = []
@@ -16361,6 +16443,18 @@ async def _not_checked_items(request: web.Request) -> tuple[list[dict], bool, li
     return sorted(out, key=lambda item: (item["title"].casefold(), item["kind"], item["id"])), incomplete, wakes
 
 
+def _replacements(tvdb_ids: set[int]) -> tuple[dict[tuple[int, str], str], set[tuple[int | None, str | None]]]:
+    """When these series' episodes were last downloaded, and the episodes queued or downloading now."""
+    coord = sonarr_sync.current_coordinator()
+    live = [
+        c for c in (*coord.queued_cards(), *live_cards()) if c.get("outcome") == "running" and not c.get("instance")
+    ]
+    return (
+        sonarr_sync.last_downloads(tvdb_ids) if tvdb_ids else {},
+        {(c.get("tvdbId"), c.get("sxxeyy")) for c in live if not c.get("ended")},
+    )
+
+
 async def upgrades(request):
     """Show the last completed check and the progress of any current check."""
     _reject_sonarr_selector(request.query)
@@ -16379,26 +16473,21 @@ async def upgrades(request):
             }
         )
     scan, errors = dict(upgrade_scan), upgrade_errors
+    coord = _coordinator(request)
     last = await asyncio.to_thread(read_json, UPGRADES_FILE, {})
-    cards = await asyncio.to_thread(run_cards)
+    found = [i for i in last.get("items") or [] if i.get("kind") != "movie"]
     # replaced since the check that found it (its own date when a service failed, else its series' on its own, else the
     # full check's): gone from the list; being replaced now: said so
-    mine = [c for c in cards if not c.get("instance")]
     alone = last.get("series_checked") or {}
     since = lambda i: i.get("checked") or alone.get(str(i["tvdbId"])) or last.get("checked") or ""
-    ended = {
-        (c.get("tvdbId"), c.get("sxxeyy")): c.get("ended") or ""
-        for c in sorted(mine, key=lambda c: c.get("ended") or "")
-        if c.get("outcome") == "downloaded"
-    }  # each episode's last download
-    busy = {(c.get("tvdbId"), c.get("sxxeyy")) for c in mine if c.get("outcome") == "running"}
+    ended, busy = await asyncio.to_thread(on_coordinator, coord, _replacements, {i["tvdbId"] for i in found})
     items = [
         {**i, "running": (i["tvdbId"], i["sxxeyy"]) in busy}
-        for i in last.get("items") or []
-        if i.get("kind") != "movie" and ended.get((i["tvdbId"], i["sxxeyy"]), "") <= since(i)
+        for i in found
+        if ended.get((i["tvdbId"], i["sxxeyy"]), "") <= since(i)
     ]
     if any(i.get("decision") for i in items):
-        config = series_by_id(read_config())
+        config = series_by_id(_read_config_readonly())
         items = [
             i
             for i in items
@@ -17086,74 +17175,77 @@ def authentication_methods(services: list[dict]) -> dict[str, list[str]]:
     }
 
 
+_STATS_KEYS = {"downloaded": "downloaded", "failed": "failed", "kept": "kept", "import": "kept"}
+
+
 def stats_of(cards: list[dict], now: datetime) -> dict:
     """What the history adds up to: the last 30 days, 8 weeks of downloads, and each service."""
-
-    def when(c):
-        return datetime.fromisoformat(c["started"])
-
-    ended = [c for c in cards if c.get("ended") and c.get("outcome") in ("downloaded", "failed", "kept", "import")]
-    recent = [c for c in ended if now - when(c) <= timedelta(days=30)]
-    took = lambda c: (datetime.fromisoformat(c["ended"]) - when(c)).total_seconds()
     local = now.astimezone(sonarr_sync.LOCAL)  # weeks start on Monday where the user is, not in UTC
     week0 = (local - timedelta(days=local.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
-    weeks = []
-    for i in range(7, -1, -1):
-        start = week0 - timedelta(weeks=i)
-        these = [c for c in ended if start <= when(c) < start + timedelta(weeks=1)]
-        weeks.append(
-            {
-                "start": start.date().isoformat(),
-                **{
-                    o: sum(c["outcome"] == o or (o == "kept" and c["outcome"] == "import") for c in these)
-                    for o in ("downloaded", "failed", "kept")
-                },
-            }
-        )
-    services = {}
-    for c in ended:
-        sv = services.setdefault(
-            c["service"],
-            {
-                "service": c["service"],
-                "downloaded": 0,
-                "failed": 0,
-                "kept": 0,
-                "last_success": None,
-                "took": [],
-            },
-        )
-        sv["kept" if c["outcome"] == "import" else c["outcome"]] += 1  # downloaded, not imported: with kept
-        if c["outcome"] == "downloaded":
-            sv["took"].append(took(c))
-            sv["last_success"] = max(sv["last_success"] or "", c["ended"])
-    for sv in services.values():
-        tries = sv["downloaded"] + sv["failed"]
-        sv["success"] = round(100 * sv["downloaded"] / tries) if tries else None
-        sv["average"] = round(sum(sv["took"]) / len(sv["took"])) if sv["took"] else None
-        del sv["took"]
-    done = [c for c in recent if c["outcome"] == "downloaded"]
-    tries = sum(c["outcome"] in ("downloaded", "failed") for c in recent)
+    starts = [week0 - timedelta(weeks=i) for i in range(7, -2, -1)]
+    edges = [start.astimezone(timezone.utc) for start in starts]
+    month_ago = now.astimezone(timezone.utc) - timedelta(days=30)
+    weeks = [{"start": start.date().isoformat(), "downloaded": 0, "failed": 0, "kept": 0} for start in starts[:-1]]
+    month = {"downloaded": 0, "failed": 0, "kept": 0}
+    month_took = 0.0
+    services: dict[str, dict] = {}
+    since = None
+    for c in cards:
+        ended, outcome = c.get("ended"), _STATS_KEYS.get(c.get("outcome"))  # downloaded, not imported: with kept
+        if not ended or outcome is None:
+            continue
+        began = c["started"]
+        if since is None or began < since:
+            since = began
+        started = datetime.fromisoformat(began)
+        week = bisect.bisect_right(edges, started) - 1
+        if 0 <= week < 8:
+            weeks[week][outcome] += 1
+        recent = started >= month_ago
+        if recent:
+            month[outcome] += 1
+        tag = c["service"]
+        if (sv := services.get(tag)) is None:
+            sv = services[tag] = {"service": tag, "downloaded": 0, "failed": 0, "kept": 0, "last": "", "took": 0.0}
+        sv[outcome] += 1
+        if outcome == "downloaded":
+            took = (datetime.fromisoformat(ended) - started).total_seconds()
+            sv["took"] += took
+            if recent:
+                month_took += took
+            if ended > sv["last"]:
+                sv["last"] = ended
+
+    def rates(n: dict, took: float) -> dict:
+        done, tries = n["downloaded"], n["downloaded"] + n["failed"]
+        return {
+            "success": round(100 * done / tries) if tries else None,
+            "average": round(took / done) if done else None,
+        }
+
     return {
-        "month": {
-            "downloaded": len(done),
-            "failed": sum(c["outcome"] == "failed" for c in recent),
-            "kept": sum(c["outcome"] in ("kept", "import") for c in recent),
-            "success": round(100 * len(done) / tries) if tries else None,
-            "average": round(sum(map(took, done)) / len(done)) if done else None,
-        },
+        "month": {**month, **rates(month, month_took)},
         "weeks": weeks,
-        "services": sorted(
-            services.values(),
-            key=lambda v: -(v["downloaded"] + v["failed"] + v["kept"]),
-        ),
-        "since": min((c["started"] for c in ended), default=None),
+        "services": [
+            {
+                "service": sv["service"],
+                "downloaded": sv["downloaded"],
+                "failed": sv["failed"],
+                "kept": sv["kept"],
+                "last_success": sv["last"] or None,
+                **rates(sv, sv["took"]),
+            }
+            for sv in sorted(services.values(), key=lambda v: -(v["downloaded"] + v["failed"] + v["kept"]))
+        ],
+        "since": since,
     }
 
 
 async def stats(_):
-    cards = await asyncio.to_thread(run_cards)
-    return web.json_response(stats_of(cards, datetime.now(timezone.utc)))
+    def read() -> dict:
+        return stats_of(run_cards(), datetime.now(timezone.utc))
+
+    return web.json_response(await asyncio.to_thread(read))
 
 
 def audio_questions(coordinator: JobCoordinator | None = None) -> int:
@@ -17524,47 +17616,83 @@ async def runs_live(request):
         }
     )  # a reverse proxy must not hold it back
     await response.prepare(request)
-    last, quiet, unchecked = None, 0.0, 0.0
-    idle_key = None
+    last = None
     queue = request.headers.get(
         "Last-Event-ID", ""
     )  # the queue's mark the browser has, which it sends back on reconnecting
     by_proxy = proxy_user(request)  # whom the proxy vouched for as it let the stream in: "" for none
+    feed = _live_feed(coord, getattr(request, "app", {}).get(catalogue.SHELVES))
     try:
-        with sonarr_sync.on_coordinator(coord):
+        with sonarr_sync.on_coordinator(coord), feed.listen() as wait:
+            await feed.read()  # a page that opens or comes back shows what goes on now
+            check_at, quiet_at = feed.ticks + LIVE_RECHECK, feed.ticks + LIVE_QUIET
             while True:
-                if (
-                    unchecked >= 5
-                ):  # signed out, expired or a new password since it opened: the stream ends with the sign-in
-                    if not await _stream_signed_in(request, coord, by_proxy):
-                        break
-                    unchecked = 0.0
-                running = bool(coord.active_runs)
-                live = await asyncio.to_thread(live_cards) if running else []
-                waiting_ids = frozenset(coord.waiting)
-                ended = await _movie_import_marker(request)
-                if not running and idle_key == (waiting_ids, ended):
-                    data, mark = last, queue
-                else:
-                    idle_key = None if running else (waiting_ids, ended)
-                    data = json.dumps(live)
-                    # The browser reconnects with this id and refreshes the queue and movie imports when it changes.
-                    ids = ",".join(sorted(waiting_ids))
-                    mark = hashlib.sha256(ids.encode()).hexdigest()[:16] if ids else ""
-                    mark += f"~{ended}" if ended else ""
+                data, mark = feed.latest
                 if data != last or mark != queue:
                     head = f"id: {mark}\n" if mark != queue else ""
                     await response.write(f"{head}data: {data}\n\n".encode())
-                    last, queue, quiet = data, mark, 0.0
-                elif quiet >= 15:
+                    last, queue, quiet_at = data, mark, feed.ticks + LIVE_QUIET
+                elif feed.ticks >= quiet_at:
                     await response.write(b": still here\n\n")  # keeps proxies from closing an idle stream
-                    quiet = 0.0
-                await asyncio.sleep(0.5)
-                quiet += 0.5
-                unchecked += 0.5
+                    quiet_at = feed.ticks + LIVE_QUIET
+                await wait(min(check_at, quiet_at))
+                if feed.ticks >= check_at:
+                    # signed out, expired or a new password since it opened: the stream ends with the sign-in
+                    if not await _stream_signed_in(request, coord, by_proxy):
+                        break
+                    check_at = feed.ticks + LIVE_RECHECK
     except (ConnectionResetError, asyncio.CancelledError):
         pass
     return response
+
+
+LIVE_TICK = 0.5  # seconds
+LIVE_RECHECK = 10  # ticks: 5 s
+LIVE_QUIET = 30  # ticks: 15 s
+
+
+def _live_feed(coord: JobCoordinator, shelves: Mapping[str, catalogue.Shelf] | None) -> live.Feed[tuple[str, str]]:
+    """The coordinator's one reading of its downloads, whatever the number of pages open."""
+    shelf = shelves["movies"] if shelves else None
+    kept = coord._live_feed
+    if kept is not None and kept[0] is shelf and kept[1].loop is asyncio.get_running_loop():
+        return kept[1]
+    feed = live.Feed(_live_reader(coord, shelf), LIVE_TICK)
+    coord._live_feed = shelf, feed
+    return feed
+
+
+def _live_reader(coord: JobCoordinator, shelf: catalogue.Shelf | None) -> Callable[[], Awaitable[tuple[str, str]]]:
+    """Reads (running cards as JSON, the mark of the queue and of the movie imports that ended)."""
+    idle: tuple[tuple, tuple[str, str]] | None = None
+    connection: tuple[int, float, str] | None = None
+
+    async def imports_ended() -> int:
+        nonlocal connection
+        if shelf is None:
+            return movies.imports_ended
+        # The settings file is read again after a save, or after 5 s for an edit made by hand, not at every tick.
+        generation, now = coord.config_store.generation, time.monotonic()
+        if connection is None or connection[0] != generation or now >= connection[1]:
+            source = await asyncio.to_thread(shelf.source)
+            connection = coord.config_store.generation, now + LIVE_TICK * LIVE_RECHECK, source
+        return await shelf.import_marker(connection[2])
+
+    async def read() -> tuple[str, str]:
+        nonlocal idle
+        running = bool(coord.active_runs)
+        data = await asyncio.to_thread(lambda: json.dumps(live_cards())) if running else "[]"
+        key = frozenset(coord.waiting), await imports_ended()
+        if not running and idle is not None and idle[0] == key:
+            return idle[1]
+        # The browser reconnects with this id and refreshes the queue and movie imports when it changes.
+        ids = ",".join(sorted(key[0]))
+        mark = hashlib.sha256(ids.encode()).hexdigest()[:16] if ids else ""
+        mark += f"~{key[1]}" if key[1] else ""
+        idle = None if running else (key, (data, mark))
+        return data, mark
+
+    return read
 
 
 def live_cards(*, coordinator: JobCoordinator | None = None) -> list[dict]:
@@ -19341,8 +19469,6 @@ async def configure_executor(_app):
         if shutdown_executor is not None:
             shutdown_executor.shutdown(wait=False)
 
-
-from downstream.server import create_app as _create_unified_app
 
 UI_ROUTES = [
     web.get("/", index),

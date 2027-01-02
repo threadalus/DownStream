@@ -30,6 +30,7 @@ jobs:
       image: ${{ steps.plan.outputs.image }}
       wheel: ${{ steps.plan.outputs.wheel }}
       browser_tests: ${{ steps.plan.outputs.browser_tests }}
+      webkit_test: ${{ steps.plan.outputs.webkit_test }}
       late_routes: ${{ steps.plan.outputs.late_routes }}
       run_browser: ${{ steps.plan.outputs.run_browser }}
       browser_shards: ${{ steps.plan.outputs.browser_shards }}
@@ -75,6 +76,7 @@ jobs:
               echo "image=false"
               echo "wheel=true"
               echo "browser_tests="
+              echo "webkit_test="
               echo "late_routes="
               echo "run_browser=false"
               echo "browser_shards=[1]"
@@ -116,51 +118,21 @@ jobs:
           key: mypy-v1-py313-${{ hashFiles('pyproject.toml', 'uv.lock') }}
           restore-keys: |
             mypy-v1-py313-
-      - name: Frontend, lint, typecheck, and security checks (parallel)
-        run: |
-          set -uo pipefail
-          mkdir -p "$RUNNER_TEMP/lint"
-
-          (
-            pnpm --dir frontend run check
-          ) > "$RUNNER_TEMP/lint/frontend.log" 2>&1 &
-          pid_frontend=$!
-
-          (
-            set -euo pipefail
-            uv run ruff check conftest.py hatch_build.py downstream tests tools
-            uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
-            uv run python tools/ci/check_zero_residue.py
-            uv run mypy downstream/downloader downstream/web downstream/services
-          ) > "$RUNNER_TEMP/lint/python.log" 2>&1 &
-          pid_python=$!
-
-          (
-            set -euo pipefail
-            uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium
-            curl -fsSLo "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-            echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
-            tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-            "$RUNNER_TEMP/gitleaks" detect --source . --log-opts="HEAD" --redact --no-banner
-          ) > "$RUNNER_TEMP/lint/security.log" 2>&1 &
-          pid_security=$!
-
-          rc=0
-          for entry in "frontend:$pid_frontend" "python:$pid_python" "security:$pid_security"; do
-            name="${entry%%:*}"
-            pid="${entry##*:}"
-            if wait "$pid"; then
-              echo "::group::${name} (ok)"
-              cat "$RUNNER_TEMP/lint/${name}.log"
-              echo "::endgroup::"
-            else
-              status_code=$?
-              echo "::error::${name} check failed (exit ${status_code})"
-              cat "$RUNNER_TEMP/lint/${name}.log"
-              rc=1
-            fi
-          done
-          exit "$rc"
+      - parallel:
+          - name: Ruff, retired names and mypy
+            run: |
+              uv run ruff check conftest.py hatch_build.py downstream scripts tests tools
+              uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream scripts tests tools
+              uv run python tools/ci/check_zero_residue.py
+              uv run mypy downstream/downloader downstream/web downstream/services
+          - name: Bandit
+            run: uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium
+          - name: Gitleaks
+            run: |
+              curl -fsSLo "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+              echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+              tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+              "$RUNNER_TEMP/gitleaks" detect --source . --log-opts="HEAD" --redact --no-banner
       - name: Check whether wheel changed
         id: affected
         if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
@@ -170,6 +142,7 @@ jobs:
       - name: Build wheel and verify manifest + read-only runtime
         if: github.event_name == 'push' || steps.affected.outputs.wheel == 'true'
         run: |
+          pnpm --dir frontend run build
           rm -rf dist
           uv build --wheel
           uv run python tools/ci/check_wheel_manifest.py
@@ -179,6 +152,18 @@ jobs:
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/test_unified_route_auth_matrix.py tests/test_backup_secret_redaction.py -q
+
+  frontend:
+    # ESLint needs most of a runner, so it doesn't share one with mypy, Bandit and Gitleaks.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: ESLint, types, tests and build
+        run: pnpm --dir frontend run check
 
   test-unit:
     # Runs alongside lint on PRs; main pushes skip it because the PR already ran it.
@@ -237,47 +222,37 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - name: Start installing FFmpeg in background
-        if: matrix.ffmpeg == 'true'
+      - name: Check whether the downloader could be affected
+        id: affected
+        if: github.event_name == 'pull_request' && matrix.suite == 'downloader'
+        # HEAD^1 is the base only on GitHub's merge commit. Without one, run every test.
         run: |
-          (
-            set +e
-            update() {
-              sudo apt-get update -qq \
-                -o Acquire::Languages=none \
-                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
-                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
-            }
-            { update || { sleep 5 && update; }; } &&
-              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg tzdata
-            echo "$?" > "$RUNNER_TEMP/apt-status"
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            python3 tools/ci/check_local.py --github-plan --base HEAD^1
+          fi
+      - name: Install FFmpeg
+        id: ffmpeg
+        background: true
+        if: matrix.ffmpeg == 'true' && steps.affected.outputs.downloader != 'false'
+        # Ubuntu's package mirror can take minutes. Keep this build the same as in .source/workflows/factory.ts.
+        run: |
+          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/ffmpeg.tar.xz" https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz
+          echo "3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da  $RUNNER_TEMP/ffmpeg.tar.xz" | sha256sum -c -
+          sudo tar xJf "$RUNNER_TEMP/ffmpeg.tar.xz" -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+          ffprobe -version
       - uses: ./.github/actions/setup
+        if: steps.affected.outputs.downloader != 'false'
         with:
           node: ${{ matrix.node }}
       - name: Build frontend
         if: matrix.node == 'true'
         run: pnpm --dir frontend run build
-      - name: Finish installing FFmpeg and verify tzdata
-        if: matrix.ffmpeg == 'true'
-        timeout-minutes: 5
-        run: |
-          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
-          if ! test -s "$RUNNER_TEMP/apt-status"; then
-            cat "$RUNNER_TEMP/apt.log"
-            echo "::error::apt did not finish in 280s"
-            exit 1
-          fi
-          apt_rc="$(cat "$RUNNER_TEMP/apt-status")"
-          if [[ "$apt_rc" != "0" ]]; then
-            cat "$RUNNER_TEMP/apt.log"
-            exit "$apt_rc"
-          fi
-          ffprobe -version | head -1
-          uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
+      - name: Wait for FFmpeg
+        wait: ffmpeg
       - name: Verify tzdata
-        if: matrix.ffmpeg != 'true'
+        if: steps.affected.outputs.downloader != 'false'
         run: |
           uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")' || (
             sudo apt-get update -qq -o Acquire::Languages=none &&
@@ -285,6 +260,7 @@ jobs:
             uv run python -c 'from zoneinfo import ZoneInfo; ZoneInfo("Australia/Melbourne")'
           )
       - name: Unit tests (${{ matrix.name }})
+        if: steps.affected.outputs.downloader != 'false'
         env:
           TZ: Australia/Melbourne
           SUITE: ${{ matrix.suite }}
@@ -324,7 +300,7 @@ jobs:
         run: |
           uv run pytest -c pyproject.toml -q tests/test_container_packaging.py
       - name: Offline process tests
-        if: matrix.extra == 'process'
+        if: matrix.extra == 'process' && steps.affected.outputs.downloader != 'false'
         env:
           TZ: Australia/Melbourne
         run: uv run pytest -c pyproject.toml tests/downloader -m "process and not slow" -q
@@ -347,6 +323,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        id: setup
       - name: Read Playwright version
         id: pw-version
         run: |
@@ -360,6 +337,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-v1-ubuntu24-${{ steps.pw-version.outputs.version }}
       - name: Build frontend and ensure Chromium headless shell + tzdata
+        id: frontend-build
         run: |
           set -euo pipefail
           pnpm --dir frontend run build &
@@ -378,7 +356,7 @@ jobs:
             uv run --group test playwright install-deps chromium
           fi
           wait "$pid_build"
-      - name: Beta UI Playwright tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+      - name: Beta UI Chromium tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         env:
           TZ: Australia/Melbourne
           BROWSER_TESTS: ${{ needs.changes.outputs.browser_tests }}
@@ -391,7 +369,7 @@ jobs:
             -p no:asyncio -p no:aiohttp \
             -n 4 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
-            "${test_targets[@]}" -q
+            --browser=chromium "${test_targets[@]}" -q
       - name: Beta UI late-answers route checks
         if: matrix.shard == 1 && needs.changes.outputs.late_routes != ''
         env:
@@ -403,6 +381,21 @@ jobs:
             -n 4 --dist worksteal \
             -o "pythonpath=. tests/web/beta" \
             -k "$LATE_ROUTES" tests/web/beta/test_beta_late_answers.py -q
+      - name: Narrow Global Search in WebKit
+        if: >-
+          ${{ !cancelled() &&
+              steps.setup.outcome == 'success' &&
+              steps.frontend-build.outcome == 'success' &&
+              matrix.shard == 1 &&
+              needs.changes.outputs.webkit_test != '' }}
+        env:
+          TZ: Australia/Melbourne
+          WEBKIT_TEST: ${{ needs.changes.outputs.webkit_test }}
+        run: |
+          uv run --group test playwright install --with-deps webkit
+          uv run --group test pytest -c pyproject.toml \
+            -p no:asyncio -p no:aiohttp -o "pythonpath=. tests/web/beta" \
+            --browser=webkit "$WEBKIT_TEST" -q
 
   docker-build-and-smoke:
     needs: [changes]
@@ -436,7 +429,7 @@ jobs:
         run: python3 tools/ci/verify_container_runtime.py downstream-ci:smoke --user 1026:100
 
   docker-publish:
-    needs: [lint-and-security, test-unit, test-playwright]
+    needs: [lint-and-security, frontend, test-unit, test-playwright]
     # Main pushes skip the test jobs (the PR ran them), so publish on skipped but never on failed or cancelled needs.
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-24.04

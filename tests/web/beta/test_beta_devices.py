@@ -15,6 +15,7 @@ from beta_harness import (
     REVOKED,
     WIDEVINE,
     assert_accessible,
+    closed,
     configured,
     device_file,
     devised,
@@ -47,13 +48,6 @@ def show(page: Page, which: str) -> None:
     switch = page.get_by_role("radio", name=re.compile(rf"^{which}"))
     if switch.is_visible():
         switch.check()
-
-
-def closed(page: Page) -> None:
-    """The sheet or question has gone, not just begun to fade: what is checked next is the page."""
-    expect(page.locator("dialog[open]")).to_have_count(1)
-    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
-    page.wait_for_function("() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)")
 
 
 def confirm(page: Page, action: str) -> None:

@@ -348,6 +348,7 @@ def extract_dash(track: Track, session: Session | RnetSession) -> list[Segment]:
             track=track,
             track_url=track_url,
             session=session,
+            probe_kid=False,
             duration=durations[id(period)],
         )
         raw_segments.extend(period_segments)

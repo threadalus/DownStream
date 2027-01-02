@@ -12,6 +12,8 @@ Any text a failure shows: follow `docs/error-messages.md`.
 
 Opening a pull request: follow `CONTRIBUTING.md`. The release writes `CHANGELOG.md` and the version from the pull request's title and `## Release Notes`, so leave both alone. Before changing `.github/workflows/release.yml` or `tools/ci/release.py`, read `docs/releasing.md`.
 
+Merging a pull request: once every CI job is green, wait at most 10 minutes for `Kody Code Review`, then merge without it if no review thread is open. If Kody reports a real bug after the merge, fix it in a new pull request.
+
 ## Local checks
 
 Use this hook only in trusted clones. It runs code from the checkout with your local file permissions. Review unfamiliar changes in an isolated environment before pushing them.
@@ -45,7 +47,7 @@ Push from a clean checkout with every outgoing branch and tag pointing to `HEAD`
 
 The hook lints the files changed since the previous remote tip. It runs Ruff and Bandit, mypy on the changed packages (`downstream/downloader`, `downstream/web`, `downstream/services`), and the frontend typecheck, lint and Vitest tests. For a new branch, it compares with the common ancestor of the main or integration branch. Python tests run in CI, not before a push.
 
-Each PR runs every Python unit test and the browser tests for the screens it changes. Run `python3 tools/ci/check_local.py --list` to preview those browser tests; `--base <commit>` sets the comparison point. Pushes to main publish the image without re-running tests. GitHub Actions (`.github/workflows/ci.yml`) runs the full Chromium suite on release tags. Keep pre-publish security and image checks enabled. `docs/ci-checks.md` lists every check and the settings kept outside Git.
+Each PR runs the Python unit tests and the browser tests for the screens it changes. The downloader tests are skipped when only `frontend/` and `tests/web/` change. Run `python3 tools/ci/check_local.py --list` to preview those browser tests; `--base <commit>` sets the comparison point. Pushes to main publish the image without re-running tests. GitHub Actions (`.github/workflows/ci.yml`) runs the full Chromium suite on release tags. Keep pre-publish security and image checks enabled. `docs/ci-checks.md` lists every check and the settings kept outside Git.
 
 ## Rules and enforcement
 

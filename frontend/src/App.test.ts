@@ -90,4 +90,23 @@ describe('frontend scaffold', () => {
     expect(runtime.queryClient.getQueryData(queryKeys.syncLog)).toEqual({ running: false, updated: '2026-12-25T00:02:00Z' });
     release();
   });
+
+  it('invalidates calendar views after saving configuration', async () => {
+    stubEventSource();
+    const config = { versions: {}, series: {} };
+    const runtime = createAppRuntime({ fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(jsonRes(config)) });
+    onTestFinished(() => { runtime.dispose(); vi.unstubAllGlobals(); });
+    runtime.session.enterApp();
+    const homeCalendar = ['home', 'calendar', '2026-12-25'] as const;
+    const calendar = [...queryKeys.calendar, '2026-12-25'] as const;
+    runtime.queryClient.setQueryData(homeCalendar, [{ sxxeyy: 'S01E01' }]);
+    runtime.queryClient.setQueryData(calendar, [{ sxxeyy: 'S01E01' }]);
+
+    await runtime.saveConfig(config, 'series:900001', { release_time: '22:00' });
+
+    await vi.waitFor(() => {
+      expect(runtime.queryClient.getQueryState(homeCalendar)?.isInvalidated).toBe(true);
+      expect(runtime.queryClient.getQueryState(calendar)?.isInvalidated).toBe(true);
+    });
+  });
 });

@@ -7,6 +7,7 @@ import gc
 import json
 import logging
 import os
+import random
 import sqlite3
 import stat
 import threading
@@ -1204,8 +1205,6 @@ def test_pool_checkout_retries_on_concurrent_close_and_protects_active_reads(tmp
 
 
 def test_runs_state_db_binds_custom_runs_dir_in_migrator(tmp_path: Path):
-    from downstream.web.coordinator import JobCoordinator
-
     data_dir = tmp_path / "data"
     custom_runs = tmp_path / "custom_cards"
     custom_runs.mkdir(parents=True)
@@ -1538,6 +1537,14 @@ def test_schema_v5_upgrades_to_v6_with_empty_jobs_meta_and_indexes(tmp_path: Pat
             store TEXT PRIMARY KEY NOT NULL,
             rev INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE cache_entries (
+            store TEXT NOT NULL,
+            key TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (store, key)
+        );
+        CREATE TABLE runs (id TEXT PRIMARY KEY NOT NULL, ended TEXT, outcome TEXT, payload_json TEXT NOT NULL);
         CREATE TABLE movies_state (
             tmdb_id TEXT PRIMARY KEY NOT NULL,
             payload_json TEXT NOT NULL,
@@ -1808,7 +1815,6 @@ def test_query_runs_paginated_filters_virtual_outcomes_progress_and_failures(tmp
 
 
 def test_api_runs_paginated_batch_and_bare_endpoints(tmp_path: Path, monkeypatch) -> None:
-    import asyncio
     import importlib
 
     from aiohttp.test_utils import TestClient, TestServer
@@ -1817,7 +1823,7 @@ def test_api_runs_paginated_batch_and_bare_endpoints(tmp_path: Path, monkeypatch
     import downstream.web.web as web_mod
 
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    sync = importlib.reload(sync_mod)
+    importlib.reload(sync_mod)
     web = importlib.reload(web_mod)
     coord = web.COORDINATOR
     db, _ = coord.runs_state_db()
@@ -1908,4 +1914,134 @@ def test_api_runs_paginated_batch_and_bare_endpoints(tmp_path: Path, monkeypatch
 
     asyncio.run(scenario())
     coord.close_state_db()
-    del sync
+
+
+def test_schema_v6_gains_the_run_index_and_keeps_serving_its_history_and_lists(tmp_path: Path) -> None:
+    db = StateDB(tmp_path / "state.db")
+    try:
+        for n, outcome in enumerate(("downloaded", "failed", None)):
+            db.upsert_run(
+                f"run-{n}", {"id": f"run-{n}", "ended": "2026-10-01" if outcome else None, "outcome": outcome}
+            )
+        db.set_cache_entry("episodes.v2", "one", [{"id": 1}])
+        with db.write() as conn:  # the same file as version 6 left it
+            for statement in (
+                "DROP INDEX idx_runs_settled",
+                "DROP TRIGGER trg_episode_list_changed",
+                "DROP TRIGGER trg_episode_list_deleted",
+                "DROP TABLE episode_rows",
+                "DROP TABLE episode_lists",
+                "PRAGMA user_version = 6",
+            ):
+                conn.execute(statement)
+        db.close()
+        page = db.query_runs_paginated(outcome="stopped", active_runs=())
+        assert [card["id"] for card in page["items"]] == ["run-2"]
+        assert page["counts"] == {"all": 3, "downloaded": 1, "failed": 1, "stopped": 1, "kept": 0, "unavailable": 0}
+        assert db.get_cache_entry("episodes.v2", "one") == [{"id": 1}]
+        with db.read() as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == state_db.SCHEMA_VERSION == 7
+            assert conn.execute("SELECT COUNT(*) FROM episode_lists").fetchone()[0] == 0  # indexed in the background
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("outcome", sorted(state_db.RUN_OUTCOME_FILTERS))
+def test_run_pages_match_a_scan_of_the_history_and_use_the_index(tmp_path: Path, outcome: str) -> None:
+    rng = random.Random(outcome)
+    db = StateDB(tmp_path / "state.db")
+    kinds = ["downloaded"] * 6 + [
+        "running",
+        "failed",
+        "stopped",
+        "cancelled",
+        "kept",
+        "import",
+        "unavailable",
+        "interrupted",
+        "",
+        None,
+    ]
+    cards = []
+    for n in range(300):
+        ended = rng.choice(["2026-10-01T00:00:00+00:00"] * 9 + [None, ""])
+        cards.append({"id": f"run-{n:04}", "ended": ended, "outcome": rng.choice(kinds), "batch": f"b{n // 7}"})
+    active = [card["id"] for card in cards if rng.random() < 0.2]
+    settled = {
+        card["id"]: (card["outcome"] or "") if card["ended"] else "running" if card["id"] in active else "interrupted"
+        for card in cards
+    }
+    wanted = {
+        "all": lambda v: True,
+        "attention": lambda v: v != "downloaded",
+        "stopped": lambda v: v in ("stopped", "cancelled", "interrupted"),
+        "kept": lambda v: v in ("kept", "import"),
+    }.get(outcome, lambda v: v == outcome)
+    expected = [rid for rid in sorted(settled, reverse=True) if settled[rid] != "running" and wanted(settled[rid])]
+    try:
+        db.upsert_runs([(card["id"], card) for card in cards])
+        for offset in (0, 5, 40, 1000):
+            page = db.query_runs_paginated(limit=20, offset=offset, outcome=outcome, active_runs=active)
+            assert [card["id"] for card in page["items"]] == expected[offset : offset + 20]
+            assert page["total"] == len(expected)
+            assert page["has_more"] is (offset + 20 < len(expected))
+        statements: list[str] = []
+        with db.read() as conn:
+            conn.set_trace_callback(statements.append)
+        db.query_runs_paginated(outcome=outcome)
+        with db.read() as conn:
+            conn.set_trace_callback(None)
+            plans = [
+                row[3]
+                for sql in statements
+                if sql.lstrip().startswith("SELECT") and "FROM runs" in sql
+                for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")
+            ]
+        assert plans and not [step for step in plans if step.startswith("SCAN runs") and "INDEX" not in step]
+    finally:
+        db.close()
+
+
+def test_the_newest_run_and_download_of_each_episode_come_from_its_series_alone(tmp_path: Path) -> None:
+    db = StateDB(tmp_path / "state.db")
+
+    def card(number: int, tvdb: int, outcome: str, **more) -> tuple[str, dict]:
+        run = {
+            "id": f"run-{number}",
+            "tvdbId": tvdb,
+            "sxxeyy": "S01E01",
+            "outcome": outcome,
+            "ended": f"2026-10-0{number}",
+        }
+        return run["id"], {**run, **more}
+
+    try:
+        db.upsert_runs(
+            [
+                card(1, 7, "downloaded"),
+                card(2, 7, "downloaded", instance="old library"),
+                card(3, 7, "failed"),
+                card(4, 8, "downloaded"),
+                card(5, 9, "failed", ended=None),
+            ]
+        )
+        assert db.latest_run_ids({7, 9}) == {(7, "S01E01"): "run-3", (9, "S01E01"): "run-5"}
+        assert db.last_downloads({7, 9}) == {(7, "S01E01"): "2026-10-01"}
+        assert db.latest_run_ids(set()) == db.last_downloads([2**70]) == {}
+    finally:
+        db.close()
+
+
+def test_deleting_entries_of_two_stores_is_one_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = StateDB(tmp_path / "state.db")
+    try:
+        db.set_cache_entries("one", {str(n): n for n in range(5)})
+        db.set_cache_entries("two", {"0": 0, "1": 1})
+        writes = []
+        write = db.write
+        monkeypatch.setattr(db, "write", lambda **kwargs: writes.append(1) or write(**kwargs))
+        assert db.delete_cache_entries({"one": ["0", "1", "missing"], "two": ["1"]}) == 3
+        assert len(writes) == 1
+        assert (db.get_cache_entries("one"), db.get_cache_entries("two")) == ({"2": 2, "3": 3, "4": 4}, {"0": 0})
+    finally:
+        db.close()

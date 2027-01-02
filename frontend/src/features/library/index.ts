@@ -5,7 +5,7 @@ export {
   type LibraryContextMenuProps,
 } from './LibraryContextMenu';
 export { LibraryHeader, type LibraryHeaderProps } from './LibraryHeader';
-export { LibraryPoster } from './LibraryPoster';
+export { LibraryItem, type LibraryItemProps } from './LibraryItem';
 export { LibraryToolbar, type LibraryToolbarProps } from './LibraryToolbar';
 export {
   QuickPickerDialog,
@@ -49,6 +49,7 @@ export {
   type SeriesStatusFilter,
 } from './libraryState';
 export {
+  getScrollContainer,
   useLibraryController,
   type LibraryController,
   type UseLibraryControllerOptions,

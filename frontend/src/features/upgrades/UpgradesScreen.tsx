@@ -1,7 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { isSeriesSummary, type SeriesSummary } from '../../api/index';
-import { queryKeys } from '../../query/index';
-import { invalidateUpgrades, useDownloadMutation, useProfilePreviewMutation } from '../downloads/downloadMutations';
+import { queryKeys, unlessAskedAhead } from '../../query/index';
+import { invalidateUpgrades, useDownloadMutation } from '../downloads/downloadMutations';
+import { useProfileReview } from '../downloads/useProfileReview';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -25,7 +26,6 @@ import {
   when,
   type DownloadPreviewBody,
   type ProfileDecision,
-  type ProfileReport,
   type UpgradeCandidate,
 } from '../../ui/index';
 
@@ -88,11 +88,6 @@ interface UpgradesPayload {
   scan: UpgradeScanState;
 }
 
-interface ProfileReviewPending {
-  body: DownloadPreviewBody;
-  reports: ProfileReport[];
-  resolve: (groups: DownloadPreviewBody[]) => void;
-}
 
 function fileId(item: UpgradeItem) {
   return item.kind === 'movie' ? item.movieFileId : item.episodeFileId;
@@ -111,6 +106,7 @@ function sameOffer(item: UpgradeItem, current: UpgradeItem): boolean {
 
 export function UpgradesScreen() {
   const runtime = useAppRuntime();
+  const { reviewDownload, reviewPending, confirmReview, cancelReview } = useProfileReview(runtime);
   const { state: appState, svc } = useAppState();
   const { runs: liveCards, queue } = useLiveRuns();
 
@@ -131,6 +127,7 @@ export function UpgradesScreen() {
       return incompleteReads.current <= 3 ? 400 : incompleteReads.current <= 6 ? 1500 : 30_000;
     },
     refetchIntervalInBackground: true,
+    refetchOnMount: unlessAskedAhead(runtime.queryClient),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
@@ -141,7 +138,6 @@ export function UpgradesScreen() {
   const verify = useMutation({
     mutationFn: () => runtime.http.request<UpgradesPayload>('/api/upgrades'),
   });
-  const { mutateAsync: preview } = useProfilePreviewMutation(runtime);
   const { mutateAsync: download } = useDownloadMutation(runtime);
   const loadError = !data && error?.message;
   const [err, setErr] = useState('');
@@ -151,7 +147,6 @@ export function UpgradesScreen() {
   const [busyAction, setBusyAction] = useState<'check' | 'stop' | 'download' | null>(null);
   const [review, setReview] = useState<UpgradeItem[] | null>(null);
   const [result, setResult] = useState('');
-  const [reviewPending, setReviewPending] = useState<ProfileReviewPending | null>(null);
 
   const mountedRef = useRef(true);
   const isMounted = useCallback(() => mountedRef.current, []);
@@ -260,19 +255,6 @@ export function UpgradesScreen() {
   const hasProfileLadder = useMemo(() => {
     return appState?.config?.quality_ladders?.some((ladder) => Boolean(ladder.profile)) ?? false;
   }, [appState?.config?.quality_ladders]);
-
-  const reviewDownload = useCallback(
-    async (body: DownloadPreviewBody): Promise<DownloadPreviewBody[]> => {
-      const reports = await preview(body);
-      if (!Array.isArray(reports) || reports.length === 0) {
-        return [body];
-      }
-      return new Promise<DownloadPreviewBody[]>((resolve) => {
-        setReviewPending({ body, reports, resolve });
-      });
-    },
-    [preview],
-  );
 
   const handleScanAction = useCallback(
     async (what: 'check' | 'stop') => {
@@ -939,16 +921,8 @@ export function UpgradesScreen() {
         body={reviewPending?.body ?? null}
         reports={reviewPending?.reports ?? []}
         resolveServiceName={svc}
-        onConfirm={(groups) => {
-          const pending = reviewPending;
-          setReviewPending(null);
-          pending?.resolve(groups);
-        }}
-        onClose={() => {
-          const pending = reviewPending;
-          setReviewPending(null);
-          pending?.resolve([]);
-        }}
+        onConfirm={confirmReview}
+        onClose={cancelReview}
       />
     </div>
   );

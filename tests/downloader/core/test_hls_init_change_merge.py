@@ -18,7 +18,7 @@ import requests
 
 from tests.downloader.core.test_clearkey import encrypt as aes_cbc
 from tests.downloader.core.test_hls_licence_only_key_rotation import key_tag
-from tests.downloader.core.test_resume_hls_integration import server as server  # noqa: F401
+from tests.downloader.core.test_resume_hls_integration import server as server
 from downstream.downloader.core import binaries
 from downstream.downloader.core.cdm.detect import cdm_type_stub
 from downstream.downloader.core.config import config
@@ -290,7 +290,6 @@ def test_reordered_identical_traks_in_same_discontinuity_stay_one_file(
     server: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reordering unchanged trak boxes must stay in one file so FFmpeg concat cannot swap streams by index."""
-    from downstream.downloader.core.drm.verify import children
 
     init, (first, second) = muxed(tmp_path / "muxed")
     # Rebuild the moov with its two trak boxes swapped while keeping track IDs and all settings identical.
@@ -310,7 +309,7 @@ def test_reordered_identical_traks_in_same_discontinuity_stay_one_file(
             i0, i1 = trak_indices
             inner_boxes[i0], inner_boxes[i1] = inner_boxes[i1], inner_boxes[i0]
             payload = b"".join(raw for _, raw in inner_boxes)
-            rebuilt.extend(len(payload).to_bytes(4, "big") if False else (8 + len(payload)).to_bytes(4, "big"))
+            rebuilt.extend((8 + len(payload)).to_bytes(4, "big"))
             rebuilt.extend(b"moov")
             rebuilt.extend(payload)
         pos = end

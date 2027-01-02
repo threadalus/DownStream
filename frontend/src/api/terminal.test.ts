@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DocumentVisibilityLike } from './live';
 import { createSessionController } from './session';
+import { FakeVisibilityDocument } from './testHelpers';
 import {
   buildTerminalWebSocketUrl,
   createTerminalController,
@@ -35,25 +35,6 @@ class FakeTerminalSocket implements TerminalSocketLike {
   }
 }
 
-class FakeVisibilityDocument implements DocumentVisibilityLike {
-  hidden = false;
-  private readonly listeners = new Set<() => void>();
-
-  addEventListener(_type: 'visibilitychange', listener: () => void): void {
-    this.listeners.add(listener);
-  }
-
-  removeEventListener(_type: 'visibilitychange', listener: () => void): void {
-    this.listeners.delete(listener);
-  }
-
-  setHidden(next: boolean): void {
-    this.hidden = next;
-    for (const listener of [...this.listeners]) {
-      listener();
-    }
-  }
-}
 
 describe('terminal WebSocket lifecycle controller', () => {
   it('builds ws/wss URLs with encoded run ids', () => {

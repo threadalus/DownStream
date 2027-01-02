@@ -106,7 +106,7 @@ def load_full_cdm(
 
     try:
         return load_cdm(cdm_name, service_name=service)
-    except Exception as exc:  # noqa: BLE001 - fall back to stub on load failure
+    except Exception as exc:
         log.warning(
             f"load_cdm({sanitize_log(cdm_name)!r}) failed for {sanitize_log(service)}: {exc}; using lightweight stub"
         )

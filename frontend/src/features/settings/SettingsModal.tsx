@@ -136,9 +136,8 @@ export function SettingsModal({ pathname, scrollRef, onClose, children }: Settin
     if (!rail) return;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     const selected = rail.querySelector<HTMLElement>('[aria-current="page"]');
-    const reveal = () => selected?.scrollIntoView({ block: 'nearest' });
-    reveal();
-    const observer = new ResizeObserver(reveal);
+    // Its first report comes with this frame's layout. Revealing any sooner would force that layout twice.
+    const observer = new ResizeObserver(() => selected?.scrollIntoView({ block: 'nearest' }));
     observer.observe(rail);
     return () => { observer.disconnect(); };
   }, [pathname, scrollRef]);

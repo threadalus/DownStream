@@ -174,37 +174,6 @@ def server_url(request: pytest.FixtureRequest):
 
 
 @pytest.fixture(scope="session")
-def selected_services(request: pytest.FixtureRequest) -> list[str]:
-    raw = str(request.config.getoption("--services")).strip()
-    return [s.strip().upper() for s in raw.split(",") if s.strip()] if raw else []
-
-
-@pytest.fixture(scope="session")
-def fixtures_dir() -> Path:
-    return Path(__file__).parent / "e2e" / "fixtures"
-
-
-@pytest.fixture(scope="session")
-def e2e_scenarios(fixtures_dir: Path, selected_services: list[str]) -> dict:
-    """Load e2e service scenarios from fixtures.yaml.
-
-    See fixtures-example.yaml for the schema. fixtures.yaml is .gitignored
-    so each user keeps their own private scenario set locally.
-    """
-    import yaml
-
-    path = fixtures_dir / "fixtures.yaml"
-    if not path.exists():
-        return {"services": {}}
-    data = yaml.safe_load(path.read_text()) or {}
-    services = data.get("services", {})
-    if selected_services:
-        services = {k: v for k, v in services.items() if k.upper() in selected_services}
-    data["services"] = services
-    return data
-
-
-@pytest.fixture(scope="session")
 def http_session(secret_key: str):
     """Plain requests.Session with X-Secret-Key wired in."""
     import requests

@@ -815,8 +815,7 @@ def test_coordinator_skips_early_user_check_when_no_user_fallback_is_absent(tmp_
 # --- execute_with_auth_retry (#169) ---
 
 
-def test_execute_with_auth_retry_recovers_once_on_401_and_never_loops(tmp_path: Path) -> None:
-    del tmp_path
+def test_execute_with_auth_retry_recovers_once_on_401_and_never_loops() -> None:
     events: list[AuthenticationObservation] = []
     lifecycle = AuthLifecycle(events.append, ("pairing", "cookies"))
     replies = iter([SimpleNamespace(status_code=401), SimpleNamespace(status_code=200)])

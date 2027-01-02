@@ -7,6 +7,7 @@ import {
   ServiceLogo,
   catalogOf,
   displayServiceName,
+  initialsOf,
   displayServiceTag,
   plural,
   posterHue,
@@ -16,6 +17,7 @@ import {
 } from '../../ui/index';
 import { RemoteAskBanner } from './RemoteAskBanner';
 import { listingEdits, sameListing, savedListings } from './listingEdits';
+import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 import {
   useProbeMutation,
   useSaveSeriesConfigMutation,
@@ -59,37 +61,7 @@ function numberingFields(item?: SeriesSourceEntry) {
   };
 }
 
-function titleInitials(title: string): string {
-  return title
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() ?? '')
-    .join('');
-}
 
-function openDialogModal(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialogModal(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 export function SeriesMatchPanel({
   row,
@@ -213,7 +185,7 @@ export function SeriesMatchPanel({
     if (!dialog) {
       return undefined;
     }
-    openDialogModal(dialog);
+    openNativeDialog(dialog);
     seat();
     headingRef.current?.focus({ preventScroll: true });
 
@@ -225,7 +197,7 @@ export function SeriesMatchPanel({
     return () => {
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
-      closeDialogModal(dialog);
+      closeNativeDialog(dialog);
       seat();
     };
   }, [requestClose]);
@@ -538,7 +510,7 @@ export function SeriesMatchPanel({
                 data-hue={posterHue(series.tvdbId)}
                 aria-hidden="true"
               >
-                {titleInitials(series.title)}
+                {initialsOf(series.title)}
               </div>
             )}
           </div>

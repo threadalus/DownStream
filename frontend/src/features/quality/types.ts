@@ -16,31 +16,15 @@ export type DownloadProfileConfig = ConfigDownloadProfile;
 export type QualityLadder = ConfigQualityLadder;
 export type ScoringRule = ConfigScoringRule;
 export type SeriesConfigEntry = ConfigSeriesEntry;
-export interface EpisodeOption { id: number; seasonNumber: number; episodeNumber: number }
 export interface MovieOption { tmdbId: number; title: string }
 export interface ProfilePreviewInput { readonly episodeIds?: readonly number[]; readonly tmdb?: number; readonly ladder: QualityLadder; readonly scoring_rules: ScoringRule[] }
 
-export const fetchUpgradeGroups = (http: HttpClient, signal?: AbortSignal) =>
-  http.request<UpgradeGroupsPayload>('/api/upgrades/groups', signal ? { signal } : undefined);
 export const fetchProfileTemplates = (http: HttpClient) =>
   http.request<TemplatesPayload>('/api/profiles/preview', { method: 'POST', body: { templates: true } });
 export const previewProfile = (http: HttpClient, payload: ProfilePreviewInput) =>
   http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body: payload });
-export const fetchEpisodeOptions = (http: HttpClient, path: string, signal?: AbortSignal) =>
-  http.request<EpisodeOption[]>(path, signal ? { signal } : undefined);
 
 export interface SeriesItem extends SeriesSummary { id: number }
-
-export interface UpgradeGroup {
-  group: string;
-  where?: string;
-  series: number[];
-}
-
-export interface UpgradeGroupsPayload {
-  groups: UpgradeGroup[];
-  none: number[];
-}
 
 export interface TemplatesPayload {
   quality_ladders: QualityLadder[];
@@ -147,40 +131,57 @@ export function ladderOf(config: ConfigSnapshot, entry: ConfigSeriesEntry = {}):
   return name !== 'off' && (config.quality_ladders ?? []).some((l) => l.name === name) ? name : '';
 }
 
+/** Who uses each named ladder, from one pass over the config. */
+export function usedByEach(
+  config: ConfigSnapshot,
+  names: readonly string[],
+  svc: (tag: string) => string,
+): string[][] {
+  const counts = new Map(names.map((name) => [name, { series: 0, movies: 0, seasons: 0 }]));
+  const add = (name: unknown, kind: 'series' | 'movies' | 'seasons') => {
+    const entry = typeof name === 'string' ? counts.get(name) : undefined;
+    if (entry) entry[kind] += 1;
+  };
+  for (const entry of Object.values(config.series ?? {})) {
+    add(entry?.ladder, 'series');
+    for (const name of Object.values(entry?.season_ladders ?? {})) add(name, 'seasons');
+  }
+  for (const movie of Object.values(config.movies ?? {})) {
+    if (isRecord(movie)) add(movie['ladder'], 'movies');
+  }
+  return names.map((name) => {
+    const { series, movies, seasons } = counts.get(name) ?? { series: 0, movies: 0, seasons: 0 };
+    const list: string[] = [];
+    if (config.settings?.quality_ladder === name) {
+      list.push('Default');
+    }
+    if (config.settings?.movie_quality_ladder === name) {
+      list.push('Movies');
+    }
+    if (movies > 0) {
+      list.push(plural(movies, 'Movie', 'Movies'));
+    }
+    if (seasons > 0) {
+      list.push(plural(seasons, 'Season', 'Seasons'));
+    }
+    for (const [tag, def] of Object.entries(config.service_defaults ?? {})) {
+      if (def?.ladder === name) {
+        list.push(svc(tag));
+      }
+    }
+    if (series > 0) {
+      list.push(plural(series, 'Series', 'Series'));
+    }
+    return list;
+  });
+}
+
 export function usedBy(
   config: ConfigSnapshot,
   name: string,
   svc: (tag: string) => string,
 ): string[] {
-  const series = config.series ?? {};
-  const seriesCount = Object.values(series).filter((u) => u?.ladder === name).length;
-  const movieCount = Object.values(config.movies ?? {}).filter((m) => isRecord(m) && m['ladder'] === name).length;
-  const seasonCount = Object.values(series)
-    .flatMap((u) => Object.values(u?.season_ladders ?? {}))
-    .filter((v) => v === name).length;
-
-  const list: string[] = [];
-  if (config.settings?.quality_ladder === name) {
-    list.push('Default');
-  }
-  if (config.settings?.movie_quality_ladder === name) {
-    list.push('Movies');
-  }
-  if (movieCount > 0) {
-    list.push(plural(movieCount, 'Movie', 'Movies'));
-  }
-  if (seasonCount > 0) {
-    list.push(plural(seasonCount, 'Season', 'Seasons'));
-  }
-  for (const [tag, def] of Object.entries(config.service_defaults ?? {})) {
-    if (def?.ladder === name) {
-      list.push(svc(tag));
-    }
-  }
-  if (seriesCount > 0) {
-    list.push(plural(seriesCount, 'Series', 'Series'));
-  }
-  return list;
+  return usedByEach(config, [name], svc)[0] ?? [];
 }
 
 export function renamedUnits(

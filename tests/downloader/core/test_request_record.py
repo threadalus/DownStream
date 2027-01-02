@@ -274,9 +274,6 @@ def test_the_service_session_records_only_with_debug_requests(monkeypatch):
         assert type(instance.session).__name__ == "TimeoutSession"
 
 
-JWT = "eyJhbGciOi.eyJzdWIi.c2ln"
-
-
 def body_of(
     server: Server, debug_log: Path, make_session: Any, path: str, kind: str | None, doc: str | bytes, **kw: Any
 ) -> tuple[str, bytes] | None:

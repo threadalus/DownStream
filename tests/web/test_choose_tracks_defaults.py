@@ -34,7 +34,7 @@ from tests.downloader.lang_selection.test_kind_only_selection import Selected
 from tests.services.ATVP.test_atvp import alternate_mix_tracks
 from tests.web.test_refused_filters import KEY, StandIn, adapter, amazon_refusal, server  # noqa: F401 (fixtures)
 from tests.web.test_stream_profiles import config_for
-from tests.web.test_tracks import _reload_web
+from tests.web.web_helpers import _reload_web
 
 pytestmark = pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
 

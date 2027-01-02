@@ -51,7 +51,6 @@ from downstream.downloader.core.remote_protocol import (
     TITLES_ROUTE,
     TRACKS_ROUTE,
 )
-from downstream.downloader.core.services import Services
 from downstream.downloader.core.tunnel import CHECK_ROUTE as TUNNEL_CHECK_ROUTE
 from downstream.downloader.core.tunnel import ROUTE as TUNNEL_ROUTE
 from downstream.downloader.core.tunnel import close_tunnels
@@ -169,7 +168,6 @@ def setup_routes(
 __all__ = (
     "DASHBOARD_ROUTES",
     "ROUTES",
-    "Services",
     "Handler",
     "api_handler",
     "build_openapi_spec",

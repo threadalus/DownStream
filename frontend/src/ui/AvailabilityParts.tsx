@@ -143,10 +143,8 @@ export interface CachedAvailabilityService {
 
 export interface CachedAvailability {
   services?: CachedAvailabilityService[] | null;
-  configured_winners?: Record<
-    string | number,
-    { service?: string | null; display_service?: string | null } | undefined
-  > | null;
+  winners?: Record<string | number, DisplayServiceRef | undefined> | null;
+  configured_winners?: Record<string | number, DisplayServiceRef | undefined> | null;
 }
 
 export interface SeasonAvailability {
@@ -181,10 +179,6 @@ export interface SeriesAvailabilityResult {
 
 const identityServiceName: ServiceNameResolver = (tag) => tag;
 
-export function offerDisplayService(offer: DisplayServiceRef) {
-  return displayServiceTag(offer);
-}
-
 export function upgradeOffer(
   upgrade: UpgradeCandidate | null,
   offers: readonly CachedAvailabilityService[],
@@ -194,7 +188,7 @@ export function upgradeOffer(
   const listing = upgrade.listing_id || upgrade.decision?.listing_id;
   const service = displayServiceTag(upgrade) || fallbackService;
   const matches = offers.filter((offer) => {
-    const display = offerDisplayService(offer);
+    const display = displayServiceTag(offer);
     if (upgrade.service && upgrade.service !== offer.service && upgrade.service !== display) return false;
     if (listing) return offer.listing_id === listing;
     // Older single-source upgrades can omit the service. Never guess between listings.
@@ -432,6 +426,18 @@ export function seriesAvailability(
     return created;
   };
 
+  let grouped: Map<number, AvailabilityEpisode[]> | undefined;
+  const episodesBySeason = () => {
+    if (!grouped) {
+      grouped = new Map();
+      for (const ep of eps ?? []) {
+        const season = grouped.get(ep.seasonNumber);
+        if (season) season.push(ep);
+        else grouped.set(ep.seasonNumber, [ep]);
+      }
+    }
+    return grouped;
+  };
   const localTitles = new Map<number, Map<string, AvailabilityEpisode | null>>();
   const matchEpisodes = (
     n: number,
@@ -443,10 +449,7 @@ export function seriesAvailability(
     if (!localTitles.has(n)) {
       localTitles.set(
         n,
-        uniqueTitles(
-          (eps ?? []).filter((e) => e.seasonNumber === n),
-          (e) => e.title,
-        ),
+        uniqueTitles(episodesBySeason().get(n) ?? [], (e) => e.title),
       );
     }
     const byKey = localTitles.get(n);
@@ -804,7 +807,7 @@ export function seriesAvailability(
           access.add('needs_confirmation');
           continue;
         }
-        const service = offerDisplayService(row);
+        const service = displayServiceTag(row);
         const video = info.verified?.[code];
         const change = row === target && upgrade && !upgrade.running ? upgradeChange(upgrade) : undefined;
         const key = row.alias_of || row.listing_id || service;
@@ -827,8 +830,8 @@ export function seriesAvailability(
     } else if (upgrade) {
       const legacy = displayServiceTag(upgrade) || pageTag(u, n);
       const uncached = !upgrade.listing_id && !upgrade.decision?.listing_id &&
-        !found.some((row) => row.service === legacy || offerDisplayService(row) === legacy);
-      const tag = target ? offerDisplayService(target) : uncached && legacy;
+        !found.some((row) => row.service === legacy || displayServiceTag(row) === legacy);
+      const tag = target ? displayServiceTag(target) : uncached && legacy;
       if (tag) addOffer(tag, { video: upgrade.better ?? null }, !upgrade.running && upgradeChange(upgrade));
     }
 
@@ -837,20 +840,13 @@ export function seriesAvailability(
   }
 
   for (const [n, entry] of seasons) {
-    const w = cached?.configured_winners?.[n];
-    const cachedWinnerTag = displayServiceTag(w);
-    const probeQuality = probe?.qualities?.[n];
-    const probeTag = qualityDisplayTag(probeQuality);
-    const preferredTag =
-      (probeTag
-        ? probeTag === w?.service && cachedWinnerTag && cachedWinnerTag !== probeTag
-          ? cachedWinnerTag
-          : probeTag === pageAdapter(u, n)
-            ? pageTag(u, n)
-            : probeTag
-        : '') ||
-      cachedWinnerTag ||
-      pageTag(u, n);
+    const ranked = displayServiceTag((cached?.winners ?? cached?.configured_winners)?.[n]);
+    if (ranked && entry.samples.has(ranked)) {
+      entry.winner = ranked;
+      continue;
+    }
+    const probeTag = qualityDisplayTag(probe?.qualities?.[n]);
+    const preferredTag = probeTag && probeTag !== pageAdapter(u, n) ? probeTag : pageTag(u, n);
     const [winner] = preferredTag ? catalogs(preferredTag, n) : [];
     if (winner && entry.samples.has(winner)) {
       entry.winner = winner;

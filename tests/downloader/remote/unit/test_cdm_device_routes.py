@@ -2,14 +2,19 @@ import json
 from pathlib import Path
 from stat import S_IMODE
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 import downstream.downloader.core.config as config_module
 from downstream.downloader.core.api import catalogue_handlers, cdm_devices
 from downstream.downloader.core.api.errors import APIError, APIErrorCode
+
+
+def device_request(method: str, path: str, key: str) -> web.Request:
+    return make_mocked_request(method, path, headers={"X-Secret-Key": key}, app=web.Application())
 
 
 @pytest.fixture
@@ -43,7 +48,7 @@ def device_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.mark.asyncio
 async def test_inventory_lists_only_devices_in_each_kind_scope(device_paths: Path) -> None:
-    request = make_mocked_request("GET", "/api/cdm/devices", headers={"X-Secret-Key": "scoped"})
+    request = device_request("GET", "/api/cdm/devices", "scoped")
     response = await catalogue_handlers.list_cdm_devices(request)
     assert {(row["kind"], row["name"]) for row in json.loads(response.body)["devices"]} == {
         ("widevine", "shared"),
@@ -58,7 +63,7 @@ async def test_inventory_skips_an_allowed_symlink_out_of_the_device_folder(devic
     outside.write_bytes(b"synthetic device")
     allowed.unlink()
     allowed.symlink_to(outside)
-    request = make_mocked_request("GET", "/api/cdm/devices", headers={"X-Secret-Key": "scoped"})
+    request = device_request("GET", "/api/cdm/devices", "scoped")
 
     response = await catalogue_handlers.list_cdm_devices(request)
 
@@ -74,7 +79,7 @@ async def test_inventory_keeps_its_scope_when_config_reloads(
         return function(*args)
 
     monkeypatch.setattr(cdm_devices.asyncio, "to_thread", run_after_reload)
-    request = make_mocked_request("GET", "/api/cdm/devices", headers={"X-Secret-Key": "scoped"})
+    request = device_request("GET", "/api/cdm/devices", "scoped")
 
     response = await catalogue_handlers.list_cdm_devices(request)
 
@@ -86,7 +91,7 @@ async def test_inventory_keeps_its_scope_when_config_reloads(
 
 @pytest.mark.asyncio
 async def test_inventory_requires_server_cdm_grant(device_paths: Path) -> None:
-    request = make_mocked_request("GET", "/api/cdm/devices", headers={"X-Secret-Key": "denied"})
+    request = device_request("GET", "/api/cdm/devices", "denied")
     with pytest.raises(APIError) as error:
         await catalogue_handlers.list_cdm_devices(request)
     assert error.value.error_code == APIErrorCode.FORBIDDEN
@@ -99,7 +104,7 @@ async def test_device_test_accepts_an_allowed_widevine_device(
     async def body() -> dict[str, str]:
         return {"kind": "widevine", "name": "shared"}
 
-    request = make_mocked_request("POST", "/api/cdm/devices/test", headers={"X-Secret-Key": "scoped"})
+    request = device_request("POST", "/api/cdm/devices/test", "scoped")
     monkeypatch.setattr(request, "json", body)
     monkeypatch.setattr(cdm_devices, "test_widevine", lambda path: {"ok": path.name == "shared.wvd"})
 
@@ -116,7 +121,7 @@ async def test_device_test_refuses_devices_outside_the_kind_scope(
     async def body() -> dict[str, str]:
         return {"kind": kind, "name": name}
 
-    request = make_mocked_request("POST", "/api/cdm/devices/test", headers={"X-Secret-Key": "scoped"})
+    request = device_request("POST", "/api/cdm/devices/test", "scoped")
     monkeypatch.setattr(request, "json", body)
     vendor_test = Mock()
     monkeypatch.setattr(cdm_devices, "test_widevine", vendor_test)
@@ -136,7 +141,7 @@ async def test_listed_admin_reprovision_requires_playready_scope(
     async def body() -> dict[str, str]:
         return {"name": "other"}
 
-    request = make_mocked_request("POST", "/api/cdm/devices/reprovision", headers={"X-Secret-Key": "maintenance"})
+    request = device_request("POST", "/api/cdm/devices/reprovision", "maintenance")
     monkeypatch.setattr(request, "json", body)
     monkeypatch.setattr(cdm_devices, "reprovision_playready", lambda _: {"ok": True})
 
@@ -152,7 +157,7 @@ async def test_maintenance_reprovision_keeps_a_private_backup(
     async def body() -> dict[str, str]:
         return {"name": "shared"}
 
-    request = make_mocked_request("POST", "/api/cdm/devices/reprovision", headers={"X-Secret-Key": "maintenance"})
+    request = device_request("POST", "/api/cdm/devices/reprovision", "maintenance")
     monkeypatch.setattr(request, "json", body)
     chain = Mock()
     chain.get.return_value.get_type.return_value = cdm_devices.BCertCertType.DEVICE
@@ -258,8 +263,37 @@ async def test_denied_key_follows_a_config_installed_after_import(
     fresh.serve = {"users": {"denied": {}}}
     monkeypatch.setattr(config_module, "config", fresh)
 
-    request = make_mocked_request("GET", "/api/cdm/devices", headers={"X-Secret-Key": "denied"})
+    request = device_request("GET", "/api/cdm/devices", "denied")
     with pytest.raises(APIError) as error:
         await catalogue_handlers.list_cdm_devices(request)
 
     assert error.value.error_code == APIErrorCode.FORBIDDEN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "denied", "allowed"),
+    [
+        (catalogue_handlers.test_cdm_device, "denied", "scoped"),
+        (catalogue_handlers.reprovision_cdm_device, "scoped", "maintenance"),
+    ],
+)
+async def test_device_routes_authorize_before_parsing_and_keep_parser_details_private(
+    device_paths: Path, monkeypatch: pytest.MonkeyPatch, handler, denied: str, allowed: str
+) -> None:
+    body = AsyncMock(side_effect=ValueError("private input"))
+    request = device_request("POST", "/", denied)
+    monkeypatch.setattr(request, "json", body)
+    with pytest.raises(APIError) as error:
+        await handler(request)
+    assert error.value.error_code == APIErrorCode.FORBIDDEN
+    body.assert_not_awaited()
+
+    request = device_request("POST", "/", allowed)
+    monkeypatch.setattr(request, "json", body)
+    with pytest.raises(APIError) as error:
+        await handler(request)
+    assert error.value.error_code == APIErrorCode.INVALID_INPUT
+    assert error.value.message == "Invalid JSON body"
+    assert error.value.details == {}
+    body.assert_awaited_once()

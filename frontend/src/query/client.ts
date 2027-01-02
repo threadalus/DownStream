@@ -1,7 +1,9 @@
 import {
   QueryClient,
+  hashKey,
   type InvalidateOptions,
   type InvalidateQueryFilters,
+  type QueryExecuteOptions,
   type QueryKey,
 } from '@tanstack/react-query';
 
@@ -22,33 +24,31 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
-/**
- * Endpoints whose backend handlers call authentication_setups() and can consume a
- * one-shot terminal service sign-in result (sync.py / web.py). Speculative reads
- * and router preloads must never touch them while a service sign-in is active.
- */
-function isSignInExclusivePath(path: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(path, 'http://downstream.local');
-  } catch {
-    return false;
-  }
-  const { pathname, searchParams } = url;
-  if (pathname === '/api/busy') {
-    return true;
-  }
-  if (pathname === '/api/status') {
-    return searchParams.get('auth') === '1' || searchParams.get('full') === '1';
-  }
-  return false;
+/** What the current route asked for itself, ahead of its screen. */
+const askedThisVisit = new WeakMap<QueryClient, Set<string>>();
+
+export function beginVisit(client: QueryClient): void {
+  askedThisVisit.set(client, new Set());
 }
+
+/** Asks for data never read before, so that it is on its way while the screen's code loads. */
+export function askAhead<T, K extends QueryKey>(client: QueryClient, options: QueryExecuteOptions<T, Error, T, T, K>): void {
+  if (client.getQueryData(options.queryKey) !== undefined) return;
+  askedThisVisit.get(client)?.add(hashKey(options.queryKey));
+  client.query(options).catch(() => {
+    // The screen asks again as it mounts and shows what went wrong.
+  });
+}
+
+/** For a screen's refetchOnMount: reads on every visit, except when its route has just done so. */
+export const unlessAskedAhead = (client: QueryClient) =>
+  ({ queryHash }: { readonly queryHash: string }): 'always' | false =>
+    askedThisVisit.get(client)?.has(queryHash) ? false : 'always';
 
 export interface SignInLock {
   begin(owner?: string): () => void;
   end(owner?: string): void;
   isActive(): boolean;
-  canSpeculativelyRead(path: string): boolean;
   reset(): void;
 }
 
@@ -126,10 +126,6 @@ export function createSignInLock(): SignInLock {
       return activeTokens.size > 0;
     },
 
-    canSpeculativelyRead(path: string): boolean {
-      return activeTokens.size === 0 || !isSignInExclusivePath(path);
-    },
-
     reset(): void {
       activeTokens.clear();
       ownerTokens.clear();
@@ -137,6 +133,11 @@ export function createSignInLock(): SignInLock {
   };
 }
 
+/**
+ * Endpoints whose backend handlers call authentication_setups() and can consume a
+ * one-shot terminal service sign-in result (sync.py / web.py). Invalidation must
+ * never refetch them while a service sign-in is active.
+ */
 const isSignInExclusiveQueryKey = (queryKey: QueryKey): boolean =>
   queryKey[0] === 'busy' ||
   (queryKey[0] === 'services' && queryKey[1] === 'status' && (queryKey[2] === 'auth' || queryKey[2] === 'full'));
