@@ -100,7 +100,7 @@ from downstream.downloader.core.placement import claim_name
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import (
     sync as sonarr_sync,
-)  # the schedule shows the very downloads the sync will ask for
+)
 from downstream.web.config_store import (
     ConfigCorruptError,
     ConfigStore,
@@ -6026,9 +6026,7 @@ def check_alerts(now: datetime | None = None) -> None:
                         service,
                     )
                 elif left is not None and 0 <= left < 7:
-                    days = max(
-                        1, math.floor(left + 0.5)
-                    )  # as cookieStatus (cookies-cdm.js) counts them: Math.round, a half up
+                    days = max(1, math.floor(left + 0.5))
                     problems[f"cookies:{name}"] = (
                         "warning",
                         f"{name} cookies expire in {days} days" if days > 1 else f"{name} cookies expire in 1 day",

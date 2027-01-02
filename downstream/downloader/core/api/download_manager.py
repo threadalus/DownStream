@@ -1387,7 +1387,6 @@ class DownloadQueueManager:
                 log.error(f"Cleanup worker error: {e}")
 
 
-# Global instance
 download_manager: DownloadQueueManager | None = None
 
 

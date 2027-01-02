@@ -1,6 +1,6 @@
 """Resolution-based Route & Auth Matrix tests for the unified single-process DownStream server.
 
-Verifies every Phase 4 architectural contract:
+Verifies every architectural contract:
 1. Thin root app with zero auth/CORS/CSRF/no_5xx middleware at root.
 2. Exhaustive recursive resolution of every root route and every PrefixedSubAppResource
    (including Widevine /{device}/*, PlayReady /playready/*, /api/v1/*, Downloader REST /api/*,

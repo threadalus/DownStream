@@ -85,9 +85,6 @@ def _parts(
     ]
 
 
-# ---- configured_services ----
-
-
 def test_configured_services_filters_auth_cookies_geofence_search_and_orders_by_priority():
     all_services = [
         {"tag": "STAN", "name": "Stan", "has_search": True, "auth_methods": ["cookies"], "geofence": ["AU"]},
@@ -196,9 +193,6 @@ def test_configured_services_filters_auth_cookies_geofence_search_and_orders_by_
     assert not by_tag["ATVP"].get("_needs_auth")
 
 
-# ---- match_search_results ----
-
-
 def test_match_search_results_strict_title_spinoffs_year_qualifiers_and_entitlement():
     # Spinoffs must never auto-match "FBI".
     spinoffs_only = [
@@ -259,9 +253,6 @@ def test_match_search_results_strict_title_spinoffs_year_qualifiers_and_entitlem
     ]
     picked, _ = availability.match_search_results(ad_and_real, "FBI", 2018, title_key_fn=_simple_title_key)
     assert picked is not None and picked["id"] == "real"
-
-
-# ---- probe_series_availability (parallel + error isolation + qualifier retry) ----
 
 
 def test_probe_series_availability_parallel_error_isolation_and_qualifier_retry():
@@ -485,9 +476,6 @@ def test_probe_series_availability_timeout_slot_contention_and_failure_isolation
     assert "Context failed" in iso["BINGE"]["error"] and "hunter2" not in iso["BINGE"]["error"]
 
 
-# ---- compute_season_winners (Ryan's exact FBI scenario) ----
-
-
 def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
     stan_4k_quality = quality.extract_season_quality(
         _parts(
@@ -618,9 +606,6 @@ def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
     assert no_ladder["1"]["reason"] == "Higher quality (2160p HEVC DV)"
     assert no_ladder["7"]["service"] == "ATVP"
     assert no_ladder["7"]["reason"] == "Higher priority"
-
-
-# ---- HTTP endpoint GET /api/series/{tvdb}/availability ----
 
 
 def _seed_fbi_fake_engine(tmp_path: Path) -> FakeEngine:
@@ -1241,9 +1226,6 @@ def test_availability_signature_and_probe_include_every_attached_listing(
     )
     assert sig_base != sig_second_changed
     assert sig_base != sig_first_changed
-
-
-# ---- Issue #283: Per-service and per-season delta availability refresh ----
 
 
 def _calls_for_service(fake: FakeEngine, tag: str) -> list[tuple[Any, ...]]:

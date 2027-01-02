@@ -36,9 +36,6 @@ def _http_error(status: int, headers: dict | None = None) -> requests.HTTPError:
     return requests.HTTPError(f"{status} Error for url: {resp.url}", response=resp)
 
 
-# ---- HTTP transport & sonarr_status ----
-
-
 @responses.activate
 def test_status_reads_api_v5_with_key_and_rejects_bad_replies():
     responses.get(f"{URL}/api/v5/system/status", json={"version": "5.1.0.100"})
@@ -98,9 +95,6 @@ def test_invalid_api_key_raises_key_error_without_leaking_secret(bad_key):
     assert "sonarr-secret" not in msg
     assert "Copy it again" in msg
     assert sonarr.sonarr_answered(exc_info.value) is False
-
-
-# ---- HttpSonarrClient operations ----
 
 
 @responses.activate
@@ -199,9 +193,6 @@ def test_http_client_manual_import_and_webhook_connections():
     assert client.update_connection(target, 8, {"name": "DownStream"})["id"] == 8
 
 
-# ---- Error classification ----
-
-
 @pytest.mark.parametrize(
     "error, said, answered",
     [
@@ -232,9 +223,6 @@ def test_sonarr_failure_and_answered_classification(error, said, answered):
 def test_sonarr_failure_redacts_password_in_url():
     err = requests.ConnectionError(f"Max retries exceeded with url: {LOGIN_URL}/api/v5/series")
     assert "hunter2" not in sonarr.sonarr_failure(err)
-
-
-# ---- Unified generation-stamped SonarrSeriesCache ----
 
 
 def test_series_cache_shares_ui_and_library_entries_and_throttles_misses():
@@ -311,9 +299,6 @@ def test_series_cache_generation_blocks_inflight_stale_write_and_retries_resolve
 
     assert result[100]["id"] == 2
     assert cache.series_by_tvdb(new_target, fetch, wanted={100})[100]["id"] == 2
-
-
-# ---- FakeSonarr + isolated JobCoordinator integration ----
 
 
 def test_isolated_coordinator_runs_with_fake_sonarr_and_no_monkeypatching(tmp_path, monkeypatch):
@@ -396,9 +381,6 @@ def test_isolated_coordinator_runs_with_fake_sonarr_and_no_monkeypatching(tmp_pa
 
     asyncio.run(exercise())
     assert any(op == "episodes" for op, _, _ in fake_sonarr.calls)
-
-
-# ---- Multi-Sonarr targeting & error-boundary regression tests ----
 
 
 def test_due_release_waits_for_import_when_its_folder_exists(tmp_path, monkeypatch):

@@ -22,9 +22,6 @@ from downstream.web.coordinator import JobCoordinator, LoopSupervisor, SlotCance
 from tests.web.web_helpers import _reload_web
 
 
-# ---- ConfigStore tests ----
-
-
 def test_config_store_revision_tokens_are_unique_per_instance(tmp_path: Path):
     cfg_path = tmp_path / "config.yaml"
     first = ConfigStore(cfg_path)
@@ -102,9 +99,6 @@ def test_config_store_external_reload_fires_once_and_ignores_own_writes(tmp_path
     assert results == ["GB", "GB", "GB", "GB"]
     assert len(reloads) == 1
     assert reloads[0]["settings"]["country"] == "GB"
-
-
-# ---- Isolated JobCoordinator tests ----
 
 
 def test_web_and_sync_follow_each_reloaded_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -262,9 +256,6 @@ def test_resume_queue_uses_current_records_after_unreachable_probe(tmp_path: Pat
     assert sweeps == [jobs.JobStore(store.path).load()]
 
 
-# ---- LoopSupervisor tests ----
-
-
 def test_loop_supervisor_isolates_concurrent_runs_and_cleans_up():
     supervisor = LoopSupervisor()
     started: list[str] = []
@@ -302,9 +293,6 @@ def test_loop_supervisor_isolates_concurrent_runs_and_cleans_up():
     asyncio.run(exercise())
     assert len(started) == 4
     assert len(cancelled) == 4
-
-
-# ---- Event-loop stall tests ----
 
 
 def test_scrypt_and_config_writes_run_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -867,9 +855,6 @@ def test_admit_download_honors_custom_coordinator_capacity_limit(tmp_path: Path,
     assert isinstance(web.admit_download(store, req1, "20260601-100000-000001", coordinator=custom), jobs.Added)
     refused = web.admit_download(store, req2, "20260601-100000-000002", coordinator=custom)
     assert isinstance(refused, jobs.Refused)
-
-
-# ---- Per-coordinator execution isolation tests (Issue #139) ----
 
 
 def _make_isolated_app_env(
@@ -1938,9 +1923,6 @@ def test_isolated_push_approvals_leftovers_audio_fallback_and_proxy_trust(
             assert not leftover_dir_a.exists()
 
     asyncio.run(exercise())
-
-
-# ---- Per-coordinator auth, session revocation and account settings (Issue #160) ----
 
 
 def test_two_isolated_apps_sign_in_revoke_and_change_account_independently(

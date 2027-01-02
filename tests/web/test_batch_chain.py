@@ -530,9 +530,6 @@ def test_a_chain_keeps_the_retry_priority_and_shows_the_group_that_runs(groups):
     groups.assert_over()
 
 
-# ---- A batch with no workers left (#655) ----
-
-
 class Download:
     """Another batch's download in ``server``'s line: ``waiting`` (if it has to) -> ``got_it`` -> ``leave``."""
 

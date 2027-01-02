@@ -2260,9 +2260,6 @@ store.save([jobs.DownstreamJob.from_dict(json.loads(sys.argv[2]))])
     assert store.load()[0].id == "x" * len(JOB.id)
 
 
-# ---- SQLite JobStore migration, anti-resurrection, export, and lock ordering (#460) ----
-
-
 def test_sqlite_jobs_exists_distinguishes_uninitialized_from_empty_after_write(tmp_path: Path) -> None:
     store = jobs.JobStore(tmp_path / "jobs.json")
     assert not store.exists()
