@@ -345,7 +345,7 @@ export function ProfileEditor({
   const testing = previewMutation.isPending;
   const testReports = isCurrentPreview && previewMutation.isSuccess ? previewMutation.data : null;
   const testError = isCurrentPreview && previewMutation.isError ? previewMutation.error.message : null;
-  const auxError = episodesQuery.error ?? moviesQuery.error ?? null;
+  const auxError = episodesQuery.error ?? moviesQuery.error;
   const refusal = saveRefusal ?? (auxError ? { message: auxError.message, isConflict: isConfigConflictError(auxError) } : null);
 
   const markEdited = () => {

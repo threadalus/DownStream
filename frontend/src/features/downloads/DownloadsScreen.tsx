@@ -655,11 +655,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         <a
           className="btn sm primary"
           href={r.href}
-          data-enter-code={r.label === 'Enter Code' ? h.service || '' : undefined}
+          data-enter-code={r.label === 'Enter Code' ? h.service : undefined}
           onClick={
             r.label === 'Enter Code'
               ? (e) => {
-                  handleEnterCodeClick(e, h.service || '');
+                  handleEnterCodeClick(e, h.service);
                 }
               : undefined
           }
@@ -971,9 +971,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 className="btn sm"
                 type="button"
                 data-job-opts={batch}
-                data-job-svc={c.service || ''}
+                data-job-svc={c.service}
                 onClick={() => {
-                  openJobOptions(batch, c.service || '');
+                  openJobOptions(batch, c.service);
                 }}
               >
                 Options

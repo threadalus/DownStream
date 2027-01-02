@@ -90,7 +90,7 @@ export function splitDisabled(
 
 export function parseOpts(text: string): Record<string, unknown> {
   const entries: Array<readonly [string, string | boolean]> = [];
-  for (const rawLine of (text || '').split(/\n/)) {
+  for (const rawLine of text.split(/\n/)) {
     const line = rawLine.trim();
     if (!line) {
       continue;

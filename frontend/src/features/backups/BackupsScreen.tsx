@@ -2,7 +2,6 @@ import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import {
   HttpError,
-  type ConfigBackupsInfo,
   type ConfigOffsiteStatus,
   type ConfigSettings,
   type HttpClient,
@@ -143,7 +142,7 @@ export function BackupsScreen() {
   const settings: ConfigSettings = useMemo(() => config?.settings ?? {}, [config]);
   const backupsData = unit.data?.backups;
   const backupsError = backupsData && 'error' in backupsData ? backupsData.error : null;
-  const backups: ConfigBackupsInfo | null =
+  const backups =
     backupsData && !('error' in backupsData) ? backupsData : null;
 
   const autoBaseline = useMemo(
