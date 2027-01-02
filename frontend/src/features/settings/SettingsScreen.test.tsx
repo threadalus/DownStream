@@ -386,7 +386,6 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
   });
 });
 
-/* eslint-disable @typescript-eslint/restrict-template-expressions, @typescript-eslint/no-base-to-string, @typescript-eslint/no-confusing-void-expression, @typescript-eslint/require-await, @typescript-eslint/unbound-method, @typescript-eslint/use-unknown-in-catch-callback-variable */
 describe('saving Settings against concurrent changes', () => {
   async function scenario(part: SettingsPart) {
     type Fields = Record<string, unknown>;
@@ -399,7 +398,7 @@ describe('saving Settings against concurrent changes', () => {
     const snapshot = () => {
       const { tmdb_api_key, radarr_api_key, ...visible } = fields;
       const settings = { ...visible, tmdb_api_key_set: Boolean(tmdb_api_key), radarr_api_key_set: Boolean(radarr_api_key) };
-      const version = `${boot}:r${revision}.${JSON.stringify(settings)}`;
+      const version = `${String(boot)}:r${String(revision)}.${JSON.stringify(settings)}`;
       history.set(version, fields);
       return uiCfg(settings, version);
     };
@@ -412,25 +411,40 @@ describe('saving Settings against concurrent changes', () => {
     const fetchImpl: typeof fetch = (input, init) => {
       if (urlOf(input) !== '/api/ui/config') return json({});
       if (init?.method !== 'PUT') return json(snapshot());
-      const { base, settings, secret_bases } = JSON.parse(String(init.body)) as {
+      const bodyText = typeof init.body === 'string' ? init.body : '';
+      const { base, settings, secret_bases } = JSON.parse(bodyText) as {
         base: { settings: string }; settings: Fields; secret_bases?: Record<string, string>;
       };
       return new Promise<Response>((resolve) => {
         const answer = (failure?: string) => {
-          if (failure) return resolve(new Response(failure, { status: 400 }));
+          if (failure) {
+            resolve(new Response(failure, { status: 400 }));
+            return;
+          }
           const current = snapshot().config.versions.settings;
           const before = history.get(base.settings) ??
             (current.slice(current.indexOf('.')) === base.settings.slice(base.settings.indexOf('.')) && !settings['tmdb_api_key'] ? fields : undefined);
-          const conflict = () => resolve(new Response('These settings were changed elsewhere', { status: 409 }));
-          if (!before) return conflict();
+          const conflict = () => {
+            resolve(new Response('These settings were changed elsewhere', { status: 409 }));
+          };
+          if (!before) {
+            conflict();
+            return;
+          }
           for (const key of ['tmdb_api_key', 'radarr_api_key']) {
             const keyBase = history.get(secret_bases?.[key] ?? base.settings);
-            if (settings[key] && (!keyBase || keyBase[key] !== fields[key])) return conflict();
+            if (settings[key] && (!keyBase || keyBase[key] !== fields[key])) {
+              conflict();
+              return;
+            }
           }
           const patch: Fields = {};
           for (const [key, typed] of Object.entries(settings)) {
             if (key.endsWith('_set') || typed === before[key]) continue;
-            if (fields[key] !== before[key] && fields[key] !== typed) return conflict();
+            if (fields[key] !== before[key] && fields[key] !== typed) {
+              conflict();
+              return;
+            }
             patch[key] = typed;
           }
           change(patch);
@@ -447,10 +461,14 @@ describe('saving Settings against concurrent changes', () => {
       store,
       container,
       edit(name: string, value: string) {
-        act(() => setInput(must(container.querySelector<HTMLInputElement>(`input[name="${name}"]`)), value));
+        act(() => {
+          setInput(must(container.querySelector<HTMLInputElement>(`input[name="${name}"]`)), value);
+        });
       },
       async save() {
-        act(() => must(container.querySelector<HTMLButtonElement>('button[type="submit"]')).click());
+        act(() => {
+          must(container.querySelector<HTMLButtonElement>('button[type="submit"]')).click();
+        });
         await flush();
       },
       async open(next: SettingsPart | 'backups') {
@@ -461,10 +479,12 @@ describe('saving Settings against concurrent changes', () => {
       async answer(index: number, failure?: string) {
         const respond = held[index];
         if (!respond) throw new Error('No pending save');
-        await act(async () => { respond(failure); });
+        act(() => {
+          respond(failure);
+        });
         await flush();
       },
-      async leave() {
+      leave: async () => {
         hold = false;
         const draft = must(store.getPending());
         if (draft.save) await draft.save();
@@ -569,7 +589,10 @@ describe('saving Settings against concurrent changes', () => {
     await s.save();
     if (conflict) s.edit('sync_every_hours', '7');
     else s.edit('late_warning_hours', '38');
-    const outcome = s.leave().then(() => 'ok', (error: Error) => error.message);
+    const outcome = s.leave().then(
+      () => 'ok',
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
     s.change({ sync_every_hours: 9 });
     await s.answer(0);
     expect(await outcome).toBe(conflict ? 'These settings were changed elsewhere' : 'ok');
@@ -609,9 +632,15 @@ describe('saving Settings against concurrent changes', () => {
 
   it.each([true, false])('forgets a typed key on close from Backups, pending=%s', async (pending) => {
     const dialog = HTMLDialogElement.prototype;
-    const { showModal, close } = dialog;
+    const showModalDesc = Object.getOwnPropertyDescriptor(dialog, 'showModal');
+    const closeDesc = Object.getOwnPropertyDescriptor(dialog, 'close');
     Object.assign(dialog, { showModal: vi.fn(), close: vi.fn() });
-    onTestFinished(() => { Object.assign(dialog, { showModal, close }); });
+    onTestFinished(() => {
+      if (showModalDesc) Object.defineProperty(dialog, 'showModal', showModalDesc);
+      else Reflect.deleteProperty(dialog, 'showModal');
+      if (closeDesc) Object.defineProperty(dialog, 'close', closeDesc);
+      else Reflect.deleteProperty(dialog, 'close');
+    });
     vi.stubGlobal('ResizeObserver', class {
       observe = vi.fn();
       disconnect = vi.fn();
@@ -622,10 +651,11 @@ describe('saving Settings against concurrent changes', () => {
     await s.open('backups');
     if (!pending) await s.answer(0);
     expect(s.store.getSectionSave('downloads')?.fields).toHaveProperty('tmdb_api_key');
-    act(() => must(s.container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')).click());
+    act(() => {
+      must(s.container.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')).click();
+    });
     if (pending) await s.answer(0);
     expect(s.saved()['tmdb_api_key']).toBe('fixture-key');
     expect(s.store.getSectionSave('downloads')).toBeNull();
   });
 });
-/* eslint-enable @typescript-eslint/restrict-template-expressions, @typescript-eslint/no-base-to-string, @typescript-eslint/no-confusing-void-expression, @typescript-eslint/require-await, @typescript-eslint/unbound-method, @typescript-eslint/use-unknown-in-catch-callback-variable */
