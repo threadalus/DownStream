@@ -103,9 +103,6 @@ def temp_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-# config
-
-
 def test_decryption_concurrency_comes_out_of_the_service_map() -> None:
     loaded = Config(decryption={"default": "mp4decrypt", "concurrency": 2, "EXAMPLE": "shaka"})
     assert loaded.decryption_concurrency == 2
@@ -192,9 +189,6 @@ def test_a_worker_reads_the_config_serve_runs_after_a_rejected_reload(
     finally:
         job_channel.remove_files(paths.values())
     assert (worker.returncode, worker.stdout.strip()) == (0, "3"), worker.stderr
-
-
-# the shared slot
 
 
 def test_no_limit_never_waits(temp_root: Path) -> None:
@@ -349,9 +343,6 @@ def test_the_next_claim_removes_the_waiter_file_of_a_killed_job(temp_root: Path,
     assert list(slots.glob("mux-want-*.lock")) == []
 
 
-# decryptions at once
-
-
 class FakeDRM:
     content_keys: dict = {}
     kids: list = []
@@ -420,9 +411,6 @@ def test_whole_file_decryption_honours_decryption_concurrency(
 
     run_threads(workers, decrypt)
     assert gauge.peak == expected
-
-
-# merges at once
 
 
 def test_muxes_of_one_title_honour_muxing_concurrency(temp_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -501,8 +489,6 @@ def test_samples_honour_muxing_concurrency(temp_root: Path, tmp_path: Path, monk
     run_threads(6, sample)
     assert gauge.peak == 2
 
-
-# a cancelled worker
 
 CANCELLED_WORKER = """
 import subprocess
@@ -631,9 +617,6 @@ async def dies(pid: int) -> bool:
             return True
         await asyncio.sleep(0.05)
     return False
-
-
-# download part timeout
 
 
 class Stop(Exception):

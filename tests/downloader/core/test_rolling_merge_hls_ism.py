@@ -232,13 +232,12 @@ class FakeSegmentDecrypter:
     track_keys: list[str] = []
 
     def __init__(self, drm, init_content, workdir, max_workers):
-        self.submitted: list = []
+        pass
 
     def init_bytes(self) -> bytes:
         return DECRYPTED_INIT
 
     def submit(self, segment, output) -> Future:
-        self.submitted.append(segment)
         future: Future = Future()
         future.set_result(segment)
         return future

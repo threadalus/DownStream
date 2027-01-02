@@ -17,7 +17,6 @@ pytestmark = pytest.mark.unit
 def test_resolve_decryption_per_service_and_default():
     c = Config(decryption={"EXAMPLE": "mp4decrypt", "default": "shaka"})
     assert resolve_decryption(c.decryption_map, c.decryption, "EXAMPLE") == "mp4decrypt"
-    # service not mapped -> default
     assert resolve_decryption(c.decryption_map, c.decryption, "DEMO") == "shaka"
     # case-insensitive both ways (lowercase yaml key, mixed-case lookup)
     c2 = Config(decryption={"example": "mp4decrypt", "default": "shaka"})
@@ -34,7 +33,6 @@ def test_resolve_cdm_name_case_insensitive():
     # lowercase yaml key must resolve for an uppercase service tag (the bug being fixed)
     c = Config(cdm={"demo": "dev_a", "default": "dev_b"})
     assert resolve_cdm_name(c.cdm, "DEMO") == "dev_a"
-    # unmapped service -> default
     assert resolve_cdm_name(c.cdm, "EXAMPLE") == "dev_b"
     # uppercase yaml key, lowercase lookup
     c2 = Config(cdm={"DEMO": "dev_a", "default": "dev_b"})

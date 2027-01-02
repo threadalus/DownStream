@@ -1,7 +1,7 @@
 """Unit tests for downstream.downloader.core.api.routes.setup_routes wiring + CORS + auth gating.
 
 We build small aiohttp apps in-test with setup_routes(), mirroring what
-downstream/commands/serve.py does. We avoid hitting the real handlers by
+downstream/downloader/commands/serve.py does. We avoid hitting the real handlers by
 stubbing the route table for selected paths.
 """
 
@@ -96,7 +96,6 @@ def test_setup_routes_remote_only_excludes_list_and_download(make_app) -> None:
     assert ("POST", "/api/list-tracks") not in paths
     assert ("POST", "/api/download") not in paths
     assert ("GET", "/api/download/jobs") not in paths
-    # The full remote subset is still registered after the single-table collapse.
     remote_subset = {
         ("GET", "/api/health"),
         ("GET", "/api/services"),

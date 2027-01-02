@@ -1,6 +1,6 @@
 """Tests for ``--merge-video`` track grouping.
 
-``group_videos_by_variant`` (``downstream/core/mux_step.py``) decides which selected video
+``group_videos_by_variant`` (``downstream/downloader/core/mux_step.py``) decides which selected video
 tracks share one MKV when merge mode is on. The rule: group by ``(resolution, range,
 codec)`` so only language varies within a file; resolutions, ranges and codecs stay
 separate. With ``merge=False`` every track is its own group (one file per track).

@@ -169,10 +169,6 @@ def test_typoed_event_or_mode_warns_instead_of_silently_dropping(monkeypatch, ca
     assert caplog.text.count("unknown event/mode") == 1  # warned once, not per dispatch
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))
-
-
 def test_no_postscript_override_silences_every_event_and_mode(monkeypatch):
     """``dl --no-postscript`` passes NO_POST_SCRIPTS as the override list. Nothing may spawn."""
     monkeypatch.setattr(config, "post_scripts", [{"command": "should_not_run.py", "mode": mode} for mode in MODES])

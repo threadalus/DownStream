@@ -1,6 +1,6 @@
 """A Song must end as a playable, correctly named, correctly tagged music file.
 
-``remux_music_tracks`` (``downstream/commands/dl.py``) is the hook the download loop runs
+``remux_music_tracks`` (``downstream/downloader/commands/dl.py``) is the hook the download loop runs
 on every title after repack and before naming. These tests drive the real hook, then the
 real naming, move, and tagging seams in the order ``dl.result()`` composes them. Only the
 surrounding Click command does not run, because it needs a service, a CDM, and a network.

@@ -184,7 +184,7 @@ async def test_maintenance_reprovision_keeps_a_private_backup(
 async def test_wvds_prd_fallback_is_listed_tested_and_reprovisioned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Audit Must-fix #4: .prd files in WVDs/ work identically across list, test, reprovision, and EmbeddedEngine."""
+    """.prd files in WVDs/ work identically across list, test, reprovision, and EmbeddedEngine."""
     from downstream.downloader.core.cdm.loader import find_device
     from downstream.downloader.core.engine import EmbeddedEngine
 

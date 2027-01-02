@@ -52,7 +52,7 @@ class FakeDRM:
         out.rename(path)
 
 
-def make_resolver(monkeypatch: pytest.MonkeyPatch, vaults: Any, track: Any, calls: list[str]) -> ContentKeyResolver:
+def make_resolver(monkeypatch: pytest.MonkeyPatch, vaults: Any, calls: list[str]) -> ContentKeyResolver:
     """Content-key resolution in server-CDM mode, the mode an import runs in, with a decoder that fails every file."""
     monkeypatch.setattr(key_resolution.binaries, "FFMPEG", "ffmpeg")
     monkeypatch.setattr(key_resolution, "ffmpeg_decodes", lambda path, start=None, seconds=3, video=None: False)
@@ -85,7 +85,7 @@ def test_the_error_names_the_kids_without_a_content_key() -> None:
 def test_the_server_cdm_branch_lets_the_import_error_through(monkeypatch: pytest.MonkeyPatch) -> None:
     drm = FakeDRM({})
     track = SimpleNamespace(id="vid", drm=[drm])
-    keys = make_resolver(monkeypatch, vaults_of(), track, [])
+    keys = make_resolver(monkeypatch, vaults_of(), [])
 
     with pytest.raises(click.ClickException, match=KID.hex):
         keys.licence_for(track, None, key_table())(drm, track_kid=None)
@@ -104,7 +104,7 @@ def test_the_retry_after_a_bad_vault_key_ends_in_the_import_error(
     drm = FakeDRM({KID: BAD, OTHER: OTHER_KEY})
     track = SimpleNamespace(id="vid", drm=[drm])
     calls: list[str] = []
-    keys = make_resolver(monkeypatch, vaults, track, calls)
+    keys = make_resolver(monkeypatch, vaults, calls)
     path = tmp_path / "video.mp4"
     path.write_bytes(b"cipher")
 

@@ -191,14 +191,12 @@ def test_collapse_downloads_parent_whole_in_one_direct_request(server, tmp_path)
 
     DASH.download_track(track, ctx)
 
-    # the whole parent lands at save_path, byte-for-byte
     assert ctx.save_path.read_bytes() == PARENT
     assert track.path == ctx.save_path
     # exactly one Range-less GET (the direct whole-resource download); the only other hit is
     # the ranged init probe done while parsing SegmentList, never a per-segment slice fetch.
     no_range = [path for path, rng in server.requests if rng is None]
     assert no_range == ["/media.mp4"]
-    # collapse skips the segment dir + merge entirely: no dir, no leftover control files
     assert not ctx.save_dir.exists()
     assert not list(tmp_path.glob("*.!dev"))
     assert not list(tmp_path.glob("**/*.!dev"))
@@ -356,12 +354,10 @@ def test_non_collapse_takes_segmented_merge_path(server, tmp_path):
 
     DASH.download_track(track, ctx)
 
-    # merged output is init followed by both segments, in order
     assert ctx.save_path.read_bytes() == INIT2 + PART0 + PART1
     # both distinct segments were fetched -> genuinely the per-segment path, not a collapse
     fetched = {path for path, _ in server.requests}
     assert {"/part0.bin", "/part1.bin"} <= fetched
-    # segment files are consumed and the segment dir is cleaned up after merge
     assert not list(ctx.save_dir.glob("*")) if ctx.save_dir.exists() else True
 
 

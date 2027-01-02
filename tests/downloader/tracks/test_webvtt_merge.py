@@ -1,4 +1,4 @@
-"""Regression tests for segmented-WebVTT merging (``core/utils/webvtt.py``).
+"""Regression tests for segmented-WebVTT merging (``downstream/downloader/core/utils/webvtt.py``).
 
 The merge used to round-trip cues through pycaption's reader/writer (and a pysubs2
 pre-normalization step), both of which silently dropped inline formatting despite

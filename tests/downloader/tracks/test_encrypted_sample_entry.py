@@ -2,8 +2,6 @@
 an encrypted (enc*/drm*) sample entry means the decrypt tool skipped/failed the track (frma was never
 applied), so the detector must flag it before the file reaches the muxer. Detection is
 scoped to moov, so stray 4CC byte runs in mdat must never trip (or mask) it.
-
-Run: uv run pytest tests/tracks/test_encrypted_sample_entry.py
 """
 
 from __future__ import annotations

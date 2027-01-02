@@ -91,9 +91,6 @@ def channel_settings(url: str) -> dict[str, dict[str, Any]]:
     }
 
 
-# --- off by default ---------------------------------------------------------------------------
-
-
 def test_nothing_is_sent_when_unconfigured(receiver: Receiver, monkeypatch: pytest.MonkeyPatch) -> None:
     from downstream.downloader.core.config import config
 
@@ -103,9 +100,6 @@ def test_nothing_is_sent_when_unconfigured(receiver: Receiver, monkeypatch: pyte
     assert notifications.notify_needs_auth("EX", "login input") == []
     assert notifications.notify("failed", "x", settings={"events": ["failed"]}) == []
     assert receiver.requests == []
-
-
-# --- channel payloads -------------------------------------------------------------------------
 
 
 def test_telegram_posts_send_message(receiver: Receiver) -> None:
@@ -181,9 +175,6 @@ def test_every_channel_gets_one_request(receiver: Receiver) -> None:
     ]
 
 
-# --- event filtering --------------------------------------------------------------------------
-
-
 def test_events_filter_drops_unwanted_events(receiver: Receiver) -> None:
     settings = {"events": ["failed"], **channel_settings(receiver.url)}
     send("done", "x", settings)
@@ -198,9 +189,6 @@ def test_all_events_are_sent_when_events_is_unset(receiver: Receiver) -> None:
     for event in notifications.EVENTS:
         send(event, "x", settings)
     assert [r["json"]["event"] for r in receiver.requests] == list(notifications.EVENTS)
-
-
-# --- HTTPS enforcement ------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -288,8 +276,6 @@ def test_a_2xx_answer_counts_without_reading_its_body(receiver: Receiver, monkey
     assert notifications.deliver("webhook", {"url": receiver.url}, "done", "x") is True
 
 
-# --- redaction --------------------------------------------------------------------------------
-
 LEAKY_ERROR = (
     "403 for https://cdn.example.com/v/manifest.mpd?Policy=abc&Signature=sig123&Key-Pair-Id=kp9 "
     "Authorization: Bearer leaked-bearer-token token=raw-token-value proxy http://user:pa55@proxy.example:8080"
@@ -356,9 +342,6 @@ def test_done_lists_file_names_never_folders(monkeypatch: pytest.MonkeyPatch) ->
             "and 2 more",
         )
     ]
-
-
-# --- failures are logged redacted and never raise ---------------------------------------------
 
 
 def test_http_500_logs_a_warning_and_returns_false(receiver: Receiver, caplog: pytest.LogCaptureFixture) -> None:
@@ -440,9 +423,6 @@ def test_notify_does_not_block_on_a_slow_channel(receiver: Receiver) -> None:
     for thread in threads:
         thread.join(15)
     assert len(receiver.requests) == 1
-
-
-# --- hooks ------------------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -574,9 +554,6 @@ def test_needs_auth_text_never_carries_the_code(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(notifications, "notify", lambda event, text, settings=None: sent.append((event, text)) or [])
     notifications.notify_needs_auth("EX", "a login approval")
     assert sent == [("needs_auth", "EX is waiting for a login approval")]
-
-
-# --- CLI test command -------------------------------------------------------------------------
 
 
 def test_util_notify_test_reports_each_channel(receiver: Receiver, monkeypatch: pytest.MonkeyPatch) -> None:

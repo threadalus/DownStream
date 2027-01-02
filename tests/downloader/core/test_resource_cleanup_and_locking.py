@@ -25,6 +25,32 @@ from downstream.downloader.vaults.SQLite import SQLite
 dl_requests = importlib.import_module("downstream.downloader.core.downloaders.requests")
 
 
+class StubRemoteVault(Vault):
+    local = False
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.closed = False
+
+    def get_key(self, kid: UUID | str, service: str) -> str | None:
+        return None
+
+    def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
+        return iter(())
+
+    def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
+        return False
+
+    def add_keys(self, service: str, kid_keys: dict) -> int:
+        return 0
+
+    def get_services(self) -> Iterator[str]:
+        return iter(())
+
+    def close(self) -> None:
+        self.closed = True
+
+
 def test_download_closes_auto_created_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """When download() creates its own Session, it must close it when finished."""
     closed: list[bool] = []
@@ -312,32 +338,7 @@ def test_sqlite_vault_prunes_dead_thread_connections_and_closes(tmp_path: Path) 
 
 
 def test_vaults_close_closes_all_vaults() -> None:
-    class DummyRemoteVault(Vault):
-        local = False
-
-        def __init__(self, name: str) -> None:
-            super().__init__(name)
-            self.closed = False
-
-        def get_key(self, kid: UUID | str, service: str) -> str | None:
-            return None
-
-        def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
-            return iter(())
-
-        def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
-            return False
-
-        def add_keys(self, service: str, kid_keys: dict) -> int:
-            return 0
-
-        def get_services(self) -> Iterator[str]:
-            return iter(())
-
-        def close(self) -> None:
-            self.closed = True
-
-    v1, v2 = DummyRemoteVault("r1"), DummyRemoteVault("r2")
+    v1, v2 = StubRemoteVault("r1"), StubRemoteVault("r2")
     with Vaults("SVC") as vaults:
         vaults.vaults = [v1, v2]
         vaults.get_key("a" * 32)
@@ -349,53 +350,20 @@ def test_vaults_defers_close_until_slow_remote_lookup_finishes(tmp_path: Path) -
     release_slow = threading.Event()
     slow_finished = threading.Event()
 
-    class FastRemote(Vault):
-        local = False
-
+    class FastRemote(StubRemoteVault):
         def __init__(self) -> None:
             super().__init__("fast")
-            self.closed = False
 
         def get_key(self, kid: UUID | str, service: str) -> str | None:
             return "aa" * 16
 
-        def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
-            return iter(())
-
-        def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
-            return False
-
-        def add_keys(self, service: str, kid_keys: dict) -> int:
-            return 0
-
-        def get_services(self) -> Iterator[str]:
-            return iter(())
-
-        def close(self) -> None:
-            self.closed = True
-
-    class SlowRemote(Vault):
-        local = False
-
+    class SlowRemote(StubRemoteVault):
         def __init__(self) -> None:
             super().__init__("slow")
-            self.closed = False
 
         def get_key(self, kid: UUID | str, service: str) -> str | None:
             release_slow.wait(timeout=5.0)
             return "bb" * 16
-
-        def get_keys(self, service: str) -> Iterator[tuple[str, str]]:
-            return iter(())
-
-        def add_key(self, service: str, kid: UUID | str, key: str) -> bool:
-            return False
-
-        def add_keys(self, service: str, kid_keys: dict) -> int:
-            return 0
-
-        def get_services(self) -> Iterator[str]:
-            return iter(())
 
         def close(self) -> None:
             self.closed = True
@@ -550,7 +518,6 @@ def test_dl_with_vault_cleanup_flushes_and_closes_on_success_and_error() -> None
         def close(self) -> None:
             self.calls.append("close")
 
-    # Success path
     inst = dl_cls.__new__(dl_cls)
     fake_ok = FakeVaults()
     inst.vaults = fake_ok  # type: ignore[assignment]
@@ -558,7 +525,6 @@ def test_dl_with_vault_cleanup_flushes_and_closes_on_success_and_error() -> None
     assert ok_fn(inst) == "ok"
     assert fake_ok.calls == ["wait_writes", "close"]
 
-    # Error path
     fake_err = FakeVaults()
     inst.vaults = fake_err  # type: ignore[assignment]
 
@@ -591,7 +557,6 @@ def test_handle_single_server_cdm_closes_only_owned_vaults(monkeypatch: pytest.M
 
     monkeypatch.setattr(server_keys, "_handle_single_server_cdm", fake_inner)
 
-    # When shared is None, wrapper creates and closes owned vaults.
     server_keys.handle_single_server_cdm(
         SimpleNamespace(),
         SimpleNamespace(),
@@ -605,7 +570,6 @@ def test_handle_single_server_cdm_closes_only_owned_vaults(monkeypatch: pytest.M
     )
     assert owned.closed == 1
 
-    # When caller supplies shared, wrapper must not close caller's vaults.
     caller_shared: dict[str, Any] = {"vaults": caller_owned}
     server_keys.handle_single_server_cdm(
         SimpleNamespace(),

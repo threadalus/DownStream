@@ -29,8 +29,6 @@ def _body(resp) -> dict:
 
 
 def test_api_error_default_http_status_per_code() -> None:
-    # Every live APIErrorCode and the status a client observes for it. This is the
-    # status half of the error contract PRD 05 must preserve through the collapse.
     cases = {
         APIErrorCode.INVALID_INPUT: 400,
         APIErrorCode.INVALID_SERVICE: 400,
@@ -173,11 +171,6 @@ def test_a_body_that_ended_early_is_a_retryable_network_error(make: Callable[[],
     assert (resp.status, body["error_code"], body.get("retryable")) == (424, "NETWORK_ERROR", True)
 
 
-# Locks the FULL observable response (http status, error_code, retryable) that
-# a client sees for a generic (non-APIError) exception flowing through the
-# handle_api_exception funnel that every route's `except Exception` path calls.
-# This is the equivalence reference: after the categorize_exception collapse,
-# any tuple that changes here is a client-visible behaviour change, not a refactor.
 @pytest.mark.parametrize(
     "exc, status, code, retryable",
     [

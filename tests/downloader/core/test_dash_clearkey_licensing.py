@@ -91,7 +91,6 @@ def test_download_track_licenses_clearkey_cenc(tmp_path, monkeypatch) -> None:
     drm, track_kid = licence.calls[0]
     assert isinstance(drm, ClearKeyCENC)
     assert track_kid == KID
-    # with content keys populated, decrypt has what it needs
     assert drm.content_keys == {KID: KEY.hex()}
 
 

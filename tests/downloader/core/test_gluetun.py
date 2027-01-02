@@ -168,7 +168,6 @@ def test_cleanup_and_close_unregister_gluetun_instance(monkeypatch: pytest.Monke
     monkeypatch.setattr(provider, "create_container", lambda **_kw: None)
     monkeypatch.setattr(provider, "wait_for_container", lambda *_a, **_kw: True)
 
-    # An idle provider with no containers is not retained in the global registry.
     assert provider not in gluetun_mod.gluetun_instances
 
     uri = provider.get_proxy("nordvpn:us")
@@ -178,7 +177,6 @@ def test_cleanup_and_close_unregister_gluetun_instance(monkeypatch: pytest.Monke
     provider.cleanup()
     assert provider not in gluetun_mod.gluetun_instances
 
-    # Second instance closed via close() is also unregistered.
     provider2 = _make_gluetun(monkeypatch)
     monkeypatch.setattr(provider2, "remove_container", lambda _name: None)
     monkeypatch.setattr(provider2, "remove_stopped_container", lambda _name: False)

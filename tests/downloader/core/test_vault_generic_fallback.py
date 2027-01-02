@@ -11,13 +11,12 @@ from uuid import UUID
 import pytest
 from click.testing import CliRunner
 
-from tests.downloader.core.key_resolver import key_table, resolver
+from tests.downloader.core.key_resolver import key_table, resolver, vaults_of
 from tests.downloader.core.test_licence_turns import prepare, widevine
 from tests.downloader.core.test_vault_bad_keys import FakeDRM, Remote, make_resolver
 from downstream.downloader.commands import kv as kv_module
 from downstream.downloader.core.drm import Widevine
 from downstream.downloader.core.vault import Vault
-from downstream.downloader.core.vaults import Vaults
 from downstream.downloader.vaults.SQLite import SQLite
 
 pytestmark = pytest.mark.unit
@@ -53,12 +52,6 @@ class TagVault(Vault):
         return iter(())
 
 
-def vaults_of(*loaded: Vault, service: str = "SVC") -> Vaults:
-    vaults = Vaults(service)
-    vaults.vaults = list(loaded)
-    return vaults
-
-
 def generic_rows(vault: SQLite) -> list[tuple[str, str]]:
     """The rows of the generic table, flagged ones included."""
     return vault.conn_factory.get().execute("SELECT kid, key_ FROM generic").fetchall()
@@ -92,7 +85,7 @@ def test_the_service_key_wins_over_the_generic_key_in_one_vault(tmp_path: Path) 
     local.add_key("generic", KID, GOOD)
     local.add_key("SVC", KID, OWN)
 
-    assert vaults_of(local).get_key(KID) == (OWN, local)
+    assert vaults_of(local, service="SVC").get_key(KID) == (OWN, local)
 
 
 def test_the_service_key_of_any_vault_wins_over_a_generic_key_of_an_earlier_vault(tmp_path: Path) -> None:
@@ -103,15 +96,15 @@ def test_the_service_key_of_any_vault_wins_over_a_generic_key_of_an_earlier_vaul
     remote = Remote("remote", tmp_path / "remote.db")
     remote.add_key("SVC", KID, OWN)
 
-    assert vaults_of(first, later).get_key(KID) == (OWN, later)
-    assert vaults_of(first, remote).get_key(KID) == (OWN, remote)
+    assert vaults_of(first, later, service="SVC").get_key(KID) == (OWN, later)
+    assert vaults_of(first, remote, service="SVC").get_key(KID) == (OWN, remote)
 
 
 def test_a_miss_asks_the_service_table_of_every_vault_before_any_generic_table() -> None:
     local = TagVault({}, local=True)
     remote = TagVault({"generic": GOOD}, local=False)
 
-    assert vaults_of(local, remote).get_key(KID) == (GOOD, remote)
+    assert vaults_of(local, remote, service="SVC").get_key(KID) == (GOOD, remote)
     assert local.asked == ["SVC", "generic"]
     assert remote.asked == ["SVC", "generic"]
 
@@ -131,13 +124,13 @@ def test_a_flagged_generic_key_is_not_served(tmp_path: Path) -> None:
     remote.add_key("generic", KID, BAD)
     local.flag_bad_key("SVC", KID, BAD, "earlier run")
 
-    assert vaults_of(local, remote).get_key(KID) == (None, None)
+    assert vaults_of(local, remote, service="SVC").get_key(KID) == (None, None)
 
 
 def test_flagging_a_generic_key_flags_the_pair_and_keeps_the_shared_generic_row(tmp_path: Path) -> None:
     local = SQLite("local", tmp_path / "local.db")
     local.add_key("generic", KID, BAD)
-    vaults = vaults_of(local)
+    vaults = vaults_of(local, service="SVC")
     assert vaults.get_key(KID) == (BAD, local)
 
     vaults.flag_bad_key(KID, BAD)
@@ -152,7 +145,7 @@ def test_flagging_a_generic_key_flags_the_pair_and_keeps_the_shared_generic_row(
 def test_a_no_push_vault_keeps_the_flagged_generic_row(tmp_path: Path) -> None:
     local = SQLite("local", tmp_path / "local.db", no_push=True)
     local.add_key("generic", KID, BAD)
-    vaults = vaults_of(local)
+    vaults = vaults_of(local, service="SVC")
     assert vaults.get_key(KID) == (BAD, local)
 
     vaults.flag_bad_key(KID, BAD)
@@ -165,7 +158,7 @@ def test_a_bad_service_key_falls_back_to_a_good_generic_key(tmp_path: Path) -> N
     local = SQLite("local", tmp_path / "local.db")
     local.add_key("SVC", KID, BAD)
     local.add_key("generic", KID, GOOD)
-    vaults = vaults_of(local)
+    vaults = vaults_of(local, service="SVC")
     assert vaults.get_key(KID) == (BAD, local)
 
     vaults.flag_bad_key(KID, BAD)
@@ -182,7 +175,7 @@ def test_a_bad_generic_key_does_not_hide_a_good_service_key(tmp_path: Path) -> N
     remote.add_key("SVC", KID, GOOD)
     local.flag_bad_key("SVC", KID, BAD, "earlier run")
 
-    assert vaults_of(local, remote).get_key(KID) == (GOOD, remote)
+    assert vaults_of(local, remote, service="SVC").get_key(KID) == (GOOD, remote)
 
 
 def test_a_generic_key_that_fails_to_decrypt_is_flagged_and_the_retry_takes_the_good_key(
@@ -190,7 +183,7 @@ def test_a_generic_key_that_fails_to_decrypt_is_flagged_and_the_retry_takes_the_
 ) -> None:
     local = SQLite("local", tmp_path / "local.db")
     local.add_key("generic", KID, BAD)
-    vaults = vaults_of(local)
+    vaults = vaults_of(local, service="SVC")
     assert vaults.get_key(KID) == (BAD, local)
     keys = make_resolver(monkeypatch, vaults)
     path = tmp_path / "video.mp4"
@@ -213,17 +206,17 @@ def test_a_generic_key_that_fails_to_decrypt_is_flagged_and_the_retry_takes_the_
 
 def test_a_server_holds_a_kid_whose_key_is_only_in_generic(tmp_path: Path) -> None:
     local = SQLite("local", tmp_path / "local.db")
-    assert not vaults_of(local).holds(KID)
+    assert not vaults_of(local, service="SVC").holds(KID)
 
     local.add_key("generic", KID, GOOD)
 
-    assert vaults_of(local).holds(KID)
+    assert vaults_of(local, service="SVC").holds(KID)
 
 
 def test_a_remote_generic_answer_kept_for_a_retry_does_not_hide_a_later_service_key(tmp_path: Path) -> None:
     remote = Remote("remote", tmp_path / "remote.db")
     remote.add_key("generic", KID, GOOD)
-    vaults = vaults_of(remote)
+    vaults = vaults_of(remote, service="SVC")
     assert vaults.get_key(KID) == (GOOD, remote)
     deadline = time.monotonic() + 0.5
     while not vaults.candidates and time.monotonic() < deadline:  # a kept answer lands from the pool thread
@@ -237,7 +230,7 @@ def test_a_remote_generic_answer_kept_for_a_retry_does_not_hide_a_later_service_
 def test_a_flag_the_licence_clears_keeps_the_generic_key_for_other_services(tmp_path: Path) -> None:
     local = SQLite("local", tmp_path / "local.db")
     local.add_key("generic", KID, GOOD)
-    vaults = vaults_of(local)
+    vaults = vaults_of(local, service="SVC")
     assert vaults.get_key(KID) == (GOOD, local)
 
     vaults.flag_bad_key(KID, GOOD)  # a false decode verdict
@@ -254,7 +247,7 @@ def test_a_bad_service_key_and_a_bad_generic_key_in_one_vault_leave_a_pass_for_t
     local = SQLite("local", tmp_path / "local.db")
     local.add_key("SVC", KID, BAD)
     local.add_key("generic", KID, OWN)  # wrong too
-    vaults = vaults_of(local)
+    vaults = vaults_of(local, service="SVC")
     assert vaults.get_key(KID) == (BAD, local)
     keys = make_resolver(monkeypatch, vaults)
     path = tmp_path / "video.mp4"
@@ -275,7 +268,7 @@ def test_a_bad_service_key_and_a_bad_generic_key_in_one_vault_leave_a_pass_for_t
 def test_kv_copy_leaves_out_a_flagged_generic_key(tmp_path: Path) -> None:
     source = SQLite("source", tmp_path / "source.db")
     source.add_key("generic", KID, BAD)
-    vaults_of(source).flag_bad_key(KID, BAD)
+    vaults_of(source, service="SVC").flag_bad_key(KID, BAD)
     backup = SQLite("backup", tmp_path / "backup.db")
 
     kv_module.copy_service_data(backup, source, "generic", logging.getLogger("test"))
@@ -286,7 +279,7 @@ def test_kv_copy_leaves_out_a_flagged_generic_key(tmp_path: Path) -> None:
 def test_kv_add_replaces_a_flagged_generic_key(tmp_path: Path) -> None:
     local = SQLite("local", tmp_path / "local.db")
     local.add_key("generic", KID, BAD)
-    vaults_of(local).flag_bad_key(KID, BAD)
+    vaults_of(local, service="SVC").flag_bad_key(KID, BAD)
 
     assert local.add_keys("generic", {KID: GOOD}) == 1
     assert local.get_key(KID, "generic") == GOOD
