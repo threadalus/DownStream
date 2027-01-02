@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { isSeriesSummary, type SeriesSummary } from '../../api/index';
-import { queryKeys } from '../../query/index';
+import { queryKeys, unlessAskedAhead } from '../../query/index';
 import { invalidateUpgrades, useDownloadMutation } from '../downloads/downloadMutations';
 import { useProfileReview } from '../downloads/useProfileReview';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
@@ -127,6 +127,7 @@ export function UpgradesScreen() {
       return incompleteReads.current <= 3 ? 400 : incompleteReads.current <= 6 ? 1500 : 30_000;
     },
     refetchIntervalInBackground: true,
+    refetchOnMount: unlessAskedAhead(runtime.queryClient),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });

@@ -5,6 +5,7 @@ import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import {
   moviesQueryOptions,
   queryKeys,
+  unlessAskedAhead,
   type MoviesPayload,
   type StatePayload,
   type UiConfigPayload,
@@ -162,14 +163,16 @@ export function ScheduleScreen() {
     [seriesByTvdb],
   );
 
-  const calendarQuery = useQuery(calendarWeekQueryOptions(runtime.http, start));
-  const scheduleQuery = useQuery(scheduleQueryOptions(runtime.http));
+  const refetchOnMount = unlessAskedAhead(runtime.queryClient);
+  const calendarQuery = useQuery({ ...calendarWeekQueryOptions(runtime.http, start), refetchOnMount });
+  const scheduleQuery = useQuery({ ...scheduleQueryOptions(runtime.http), refetchOnMount });
 
   const moviesQuery = useQuery<MoviesPayload>({
     ...moviesQueryOptions(runtime.http),
     queryFn: () => runtime.fetchMovies(),
     // Asked before the settings are in, so that a first visit doesn't wait for them.
     enabled: !rawState || hasRadarr,
+    refetchOnMount,
   });
 
   const weekErrorObj = calendarQuery.error ?? scheduleQuery.error;

@@ -4,10 +4,13 @@ import {
   PayloadValidationError, createHttpClient,
 } from '../api/index';
 import {
+  askAhead,
+  beginVisit,
   createAppQueryClient,
   createSignInLock,
   isSignInExclusivePath,
   invalidateQueriesSafely, isSignInExclusiveQueryKey,
+  unlessAskedAhead,
 } from './client';
 import {
   queryKeys, uiConfigQueryOptions,
@@ -23,6 +26,29 @@ describe('query client, keys, and active sign-in lock', () => {
     expect(defaults.queries?.refetchOnMount).toBe('always');
     expect(defaults.queries?.retry).toBe(false);
     expect(defaults.mutations?.retry).toBe(false);
+  });
+
+  it('reads once on a first visit when the route asked ahead, and again on the next', async () => {
+    const client = createAppQueryClient();
+    let reads = 0;
+    const options = { queryKey: ['ahead'], queryFn: () => Promise.resolve(++reads) };
+    const visit = async (wait: boolean) => {
+      beginVisit(client);
+      askAhead(client, options);
+      if (wait) await vi.waitFor(() => { expect(client.getQueryData(options.queryKey)).toBeDefined(); });
+      const leave = new QueryObserver(client, { ...options, refetchOnMount: unlessAskedAhead(client) }).subscribe(() => {});
+      await vi.waitFor(() => { expect(client.isFetching()).toBe(0); });
+      leave();
+    };
+
+    await visit(true); // the answer came before the screen
+    expect(reads).toBe(1);
+    await visit(true);
+    expect(reads).toBe(2);
+
+    client.clear();
+    await visit(false); // the screen came first and joins the request
+    expect(reads).toBe(3);
   });
 
   it('identifies sign-in exclusive endpoints accurately', () => {

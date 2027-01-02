@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { isSeriesSummary, parseRunsListPayload, type SeriesSummary } from '../../api/index';
-import { queryKeys } from '../../query/index';
+import { queryKeys, unlessAskedAhead } from '../../query/index';
 import { invalidateMissing, useDownloadMutation } from '../downloads/downloadMutations';
 import { useProfileReview } from '../downloads/useProfileReview';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
@@ -233,6 +233,7 @@ export function CatchUpScreen() {
       return askedRef.current <= 1 ? 1000 : 30_000;
     },
     refetchIntervalInBackground: true,
+    refetchOnMount: unlessAskedAhead(runtime.queryClient),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });

@@ -19,6 +19,7 @@ import { useAppRuntime, useAppState } from '../../app/index';
 import {
   isConfigConflictError,
   stateQueryOptions,
+  unlessAskedAhead,
   upgradeGroupsQueryOptions,
   useConfigUnit,
   type ConfigSaveExtra,
@@ -862,7 +863,8 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const runtime = useAppRuntime();
   const navigate = useNavigate();
   const { state: appState } = useAppState();
-  const configUnit = useConfigUnit<QualityFormState>(runtime);
+  const refetchOnMount = unlessAskedAhead(runtime.queryClient);
+  const configUnit = useConfigUnit<QualityFormState>(runtime, { refetchOnMount });
   const { save: saveUnit, edit: editDraft, clearSaveError, resetDraft, refetch: refetchConfig } = configUnit;
   const baseId = useId();
 
@@ -894,7 +896,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const backLabel = ladder || preset ? screenTitle : profiles ? 'Settings' : 'Downloads';
 
   const stateQuery = useQuery({ ...stateQueryOptions(runtime.http), queryFn: ({ signal }) => runtime.fetchState(signal), enabled: appState === undefined, retry: false, refetchOnWindowFocus: false });
-  const groupsQuery = useQuery({ ...upgradeGroupsQueryOptions(runtime.http), enabled: needsGroups, retry: false, refetchOnMount: 'always', refetchOnWindowFocus: false });
+  const groupsQuery = useQuery({ ...upgradeGroupsQueryOptions(runtime.http), enabled: needsGroups, retry: false, refetchOnMount, refetchOnWindowFocus: false });
   const templatesMutation = useMutation({ mutationFn: () => fetchProfileTemplates(runtime.http) });
   const { data: templatesData, error: templatesError, isPending: templatesPending, mutate: loadTemplates, mutateAsync: loadTemplatesAsync, reset: resetTemplates } = templatesMutation;
 

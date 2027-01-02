@@ -1,4 +1,3 @@
-import type { QueryExecuteOptions, QueryKey } from '@tanstack/react-query';
 import {
   createHashHistory,
   createRootRouteWithContext,
@@ -23,7 +22,7 @@ import type {
 import type { ServicesScreenProps } from '../features/services/index';
 import type { SettingsPart, SettingsScreenProps } from '../features/settings/index';
 import { calendarWeekQueryOptions, localDayKey, scheduleQueryOptions } from '../features/schedule/scheduleHelpers';
-import { ROUTER_PRELOAD_STALE_TIME_MS } from '../query/client';
+import { ROUTER_PRELOAD_STALE_TIME_MS, askAhead, beginVisit } from '../query/client';
 import { missingQueryOptions, moviesQueryOptions, uiConfigQueryOptions, upgradeGroupsQueryOptions, upgradesQueryOptions } from '../query/keys';
 
 const DIGITS_RE = /^\d+$/;
@@ -230,21 +229,13 @@ interface LoaderInput {
 
 /**
  * Loads the screen's code and, on its first visit, asks for its data at the same time instead of once it has been
- * drawn empty. The screen's own query joins the request. A preload fetches code alone.
+ * drawn empty. A preload fetches code alone.
  */
 function firstVisit(load: () => Promise<void>, ask: (runtime: AppRuntime) => void) {
   return ({ context: { runtime }, cause }: LoaderInput): Promise<void> => {
     if (runtime && cause !== 'preload') ask(runtime);
     return load();
   };
-}
-
-function ask<T, K extends QueryKey>({ queryClient }: AppRuntime, options: QueryExecuteOptions<T, Error, T, T, K>): void {
-  if (queryClient.getQueryData(options.queryKey) === undefined) {
-    queryClient.query(options).catch(() => {
-      // The screen asks again as it mounts and shows what went wrong.
-    });
-  }
 }
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
@@ -336,7 +327,7 @@ const moviesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/movies',
   loader: firstVisit(MoviesScreen.load, (runtime) => {
-    ask(runtime, { ...moviesQueryOptions(runtime.http), queryFn: () => runtime.fetchMovies() });
+    askAhead(runtime.queryClient, { ...moviesQueryOptions(runtime.http), queryFn: () => runtime.fetchMovies() });
   }),
   component: function MoviesRouteComponent() {
     return <MoviesScreen.Component />;
@@ -364,9 +355,9 @@ const scheduleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/schedule',
   loader: firstVisit(ScheduleScreen.load, (runtime) => {
-    ask(runtime, calendarWeekQueryOptions(runtime.http, localDayKey(Date.now())));
-    ask(runtime, scheduleQueryOptions(runtime.http));
-    ask(runtime, { ...moviesQueryOptions(runtime.http), queryFn: () => runtime.fetchMovies() });
+    askAhead(runtime.queryClient, calendarWeekQueryOptions(runtime.http, localDayKey(Date.now())));
+    askAhead(runtime.queryClient, scheduleQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, { ...moviesQueryOptions(runtime.http), queryFn: () => runtime.fetchMovies() });
   }),
   component: ScheduleScreen.Component,
 });
@@ -410,7 +401,7 @@ const catchUpRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads/catchup',
   loader: firstVisit(CatchUpScreen.load, (runtime) => {
-    ask(runtime, missingQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, missingQueryOptions(runtime.http));
   }),
   component: CatchUpScreen.Component,
 });
@@ -419,7 +410,7 @@ const upgradesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads/upgrades',
   loader: firstVisit(UpgradesScreen.load, (runtime) => {
-    ask(runtime, upgradesQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, upgradesQueryOptions(runtime.http));
   }),
   component: UpgradesScreen.Component,
 });
@@ -510,8 +501,8 @@ const qualityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings/quality',
   loader: firstVisit(QualityScreen.load, (runtime) => {
-    ask(runtime, uiConfigQueryOptions(runtime.http));
-    ask(runtime, upgradeGroupsQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, uiConfigQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, upgradeGroupsQueryOptions(runtime.http));
   }),
   component: function QualityRouteComponent() {
     return <QualityScreen.Component />;
@@ -783,6 +774,7 @@ export function createAppRouter(options: CreateAppRouterOptions = {}) {
   // Snapshot keyboard vs pointer intent synchronously when navigation begins, before async loaders run.
   let navAllowTransition = true;
   router.subscribe('onBeforeNavigate', () => {
+    if (options.runtime) beginVisit(options.runtime.queryClient);
     if (suppressNextTransition) {
       suppressNextTransition = false;
       navAllowTransition = false;

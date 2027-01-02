@@ -3,7 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { HttpError } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { moviesQueryOptions, queryKeys } from '../../query/index';
+import { moviesQueryOptions, queryKeys, unlessAskedAhead } from '../../query/index';
 import {
   EmptyState,
   FailedScreen,
@@ -135,6 +135,7 @@ function MoviesShelfView() {
   const moviesQuery = useQuery({
     ...moviesQueryOptions(runtime.http),
     queryFn: () => runtime.fetchMovies(),
+    refetchOnMount: unlessAskedAhead(runtime.queryClient),
   });
   const payload = asMoviesPayload(moviesQuery.data) ?? null;
   const loadError = moviesQuery.error instanceof Error ? moviesQuery.error : null;
