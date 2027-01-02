@@ -275,7 +275,7 @@ class EmbeddedSystem:
                 staging = service_repo.StagedServiceRepos()
 
                 def _cleanup_off_loop() -> None:
-                    with services_module.RELOAD_LOCK:
+                    with staging.hold_for_rollback(), services_module.RELOAD_LOCK:
                         staging.cleanup()
 
                 if drain:
@@ -297,12 +297,14 @@ class EmbeddedSystem:
 
                     config_file = resolved_path if resolved_path and resolved_path.is_file() else None
 
-                    def _reload_services_off_loop() -> tuple[str, ...]:
-                        with services_module.RELOAD_LOCK:
-                            old_paths = {p.parent.stem: p for p in services_module.SERVICES}
-                            old_tags = set(old_paths) | set(services_module.MODULES)
-                            old_commits = dict(services_module.LOADED_COMMITS)
-                            unavailable: dict[str, str] = {}
+                    def _reload_services_locked(
+                        prepared: services_module.ResolvedServiceEntries,
+                    ) -> tuple[str, ...]:
+                        old_paths = {p.parent.stem: p for p in services_module.SERVICES}
+                        old_tags = set(old_paths) | set(services_module.MODULES)
+                        old_commits = dict(services_module.LOADED_COMMITS)
+                        unavailable: dict[str, str] = {}
+                        with services_module.use_resolved_service_entries(prepared):
                             new_paths_list, new_shadowed = services_module.discover_services(unavailable=unavailable)
                             new_paths = {p.parent.stem: p for p in new_paths_list}
                             changed_tags = (
@@ -327,6 +329,20 @@ class EmbeddedSystem:
                             if changed_tags:
                                 services_module.reload_services(changed_tags)
                             return tuple(sorted(changed_tags))
+
+                    def _reload_services_off_loop(
+                        staged_repos: list[service_repo.StagedServiceRepo] | None = None,
+                    ) -> tuple[str, ...]:
+                        if staged_repos is not None:
+                            with services_module.RELOAD_LOCK:
+                                prepared = services_module.resolve_staged_service_entries(staged_repos)
+                                return _reload_services_locked(prepared)
+                        while True:
+                            prepared = services_module.resolve_service_entries()
+                            with services_module.RELOAD_LOCK:
+                                if not services_module.matches_resolved_entries(prepared):
+                                    continue
+                                return _reload_services_locked(prepared)
 
                     outcome: ConfigReloadOutcome
                     if config_file is not None:
@@ -363,8 +379,8 @@ class EmbeddedSystem:
                             with ExitStack() as locks:
 
                                 def _promote() -> None:
-                                    locks.enter_context(services_module.RELOAD_LOCK)
                                     locks.enter_context(staging.hold_for_import())
+                                    locks.enter_context(services_module.RELOAD_LOCK)
                                     staging.promote()
 
                                 applied_outcome = server_runtime.apply_config_reload(
@@ -376,12 +392,13 @@ class EmbeddedSystem:
                                 )
                                 changed_tags: tuple[str, ...] = ()
                                 if applied_outcome.applied:
+                                    staged_repos = list(staging.repos) if reload_services else None
                                     if reload_services:
                                         staging.commit()
                                     self._runtime.invalidate_relay_cache()
                                     self._runtime.proxy_refused = ""
                                     if reload_services:
-                                        changed_tags = _reload_services_off_loop()
+                                        changed_tags = _reload_services_off_loop(staged_repos)
                                 elif reload_services:
                                     staging.rollback()
                                 return applied_outcome, changed_tags

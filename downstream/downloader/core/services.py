@@ -12,8 +12,9 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -27,8 +28,9 @@ from downstream.downloader.core.constants import DEFAULT_SAMPLE
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.service_repo import (
     STAGING_PREFIX,
-    ServiceRefreshState,
     DirtyServiceRepo,
+    ServiceRefreshState,
+    StagedServiceRepo,
     clear_folder_error,
     clone_stat,
     configured_address,
@@ -43,6 +45,7 @@ from downstream.downloader.core.service_repo import (
     refresh_repo,
     repos_base,
     resolve_service_repo,
+    resolve_staged_repo_local,
     service_tags,
     shown_address,
     surviving_untracked_services,
@@ -74,21 +77,143 @@ def shown_path(path: Path) -> str:
     return redact_path(str(path)) if spec is None else f"{shown_address(spec)}/{service.name}/{path.name}"
 
 
+@dataclass(frozen=True)
+class ResolvedServiceEntries:
+    """Service-repo resolution snapshot captured before taking ``RELOAD_LOCK``."""
+
+    raw_entries: tuple[Path | str, ...]
+    normalized: tuple[Path | str, ...]
+    repos_root: Path
+    force: bool
+    resolved: dict[str, Path | None]
+    dirty: frozenset[str]
+    errors: dict[str, OSError]
+
+
+def _configured_service_entries() -> tuple[Path | str, ...]:
+    raw = config.directories.services
+    return tuple(raw if isinstance(raw, (list, tuple)) else [raw])
+
+
+def resolve_service_entries(*, operation: ServiceRefreshState | None = None) -> ResolvedServiceEntries:
+    """Resolve configured repo specs outside ``RELOAD_LOCK`` so clone locks never nest under it."""
+    raw_entries = _configured_service_entries()
+    repos_root = repos_base()
+    force = bool(config.services_repo_force)
+    protected = operation.folder_errors if operation is not None else {}
+    normalized: list[Path | str] = []
+    resolved: dict[str, Path | None] = {}
+    dirty: set[str] = set()
+    errors: dict[str, OSError] = {}
+    for entry in raw_entries:
+        if isinstance(entry, str) and is_repo_spec(entry):
+            normalized.append(entry)
+            if entry in protected or entry in resolved or entry in errors:
+                continue
+            try:
+                resolved[entry] = resolve_service_repo(entry, force=force)
+            except DirtyServiceRepo:
+                resolved[entry] = None
+                dirty.add(entry)
+            except OSError as exc:
+                errors[entry] = exc
+        else:
+            normalized.append(Path(entry))
+    return ResolvedServiceEntries(
+        raw_entries=raw_entries,
+        normalized=tuple(normalized),
+        repos_root=repos_root,
+        force=force,
+        resolved=resolved,
+        dirty=frozenset(dirty),
+        errors=errors,
+    )
+
+
+def resolve_staged_service_entries(staged_repos: Iterable[StagedServiceRepo]) -> ResolvedServiceEntries:
+    """Build a local-only resolution snapshot from already-staged repos without taking clone locks."""
+    raw_entries = _configured_service_entries()
+    repos_root = repos_base()
+    force = bool(config.services_repo_force)
+    staged_by_dest = {repo.dest: repo for repo in staged_repos}
+    normalized: list[Path | str] = []
+    resolved: dict[str, Path | None] = {}
+    dirty: set[str] = set()
+    errors: dict[str, OSError] = {}
+    for entry in raw_entries:
+        if isinstance(entry, str) and is_repo_spec(entry):
+            normalized.append(entry)
+            if entry in resolved or entry in errors:
+                continue
+            dest = repos_root / parse_spec(entry)[2]
+            try:
+                resolved[entry] = resolve_staged_repo_local(entry, dest, staged_by_dest.get(dest))
+            except DirtyServiceRepo:
+                resolved[entry] = None
+                dirty.add(entry)
+            except OSError as exc:
+                errors[entry] = exc
+        else:
+            normalized.append(Path(entry))
+    return ResolvedServiceEntries(
+        raw_entries=raw_entries,
+        normalized=tuple(normalized),
+        repos_root=repos_root,
+        force=force,
+        resolved=resolved,
+        dirty=frozenset(dirty),
+        errors=errors,
+    )
+
+
+_ACTIVE_RESOLVED_ENTRIES = threading.local()
+
+
+@contextmanager
+def use_resolved_service_entries(prepared: ResolvedServiceEntries) -> Iterator[None]:
+    """Bind a pre-resolved service-entry snapshot for the current thread's discovery and reload."""
+    previous = getattr(_ACTIVE_RESOLVED_ENTRIES, "current", None)
+    _ACTIVE_RESOLVED_ENTRIES.current = prepared
+    try:
+        yield
+    finally:
+        _ACTIVE_RESOLVED_ENTRIES.current = previous
+
+
+def matches_resolved_entries(prepared: ResolvedServiceEntries) -> bool:
+    """True when ``prepared`` still matches the active ``config.directories.services`` snapshot."""
+    return (
+        _configured_service_entries() == prepared.raw_entries
+        and repos_base() == prepared.repos_root
+        and bool(config.services_repo_force) == prepared.force
+    )
+
+
 def _service_files(
     entry: Path | str,
     extra: Mapping[Path, list[Path]] | None,
     preserved: Mapping[Path, list[Path]] | None = None,
+    resolved_repos: ResolvedServiceEntries | None = None,
 ) -> list[Path] | None:
     if isinstance(entry, str):
-        folder = repos_base() / parse_spec(entry)[2]
+        folder = (resolved_repos.repos_root if resolved_repos is not None else repos_base()) / parse_spec(entry)[2]
         if preserved and folder in preserved:
             return preserved[folder]
-        try:
-            resolved = resolve_service_repo(entry, force=config.services_repo_force)
-        except DirtyServiceRepo:
-            if (dirty := shown_address(entry)) not in DIRTY_REPOS:
-                DIRTY_REPOS.append(dirty)
-            return None
+        if resolved_repos is not None:
+            if entry in resolved_repos.errors:
+                raise resolved_repos.errors[entry]
+            if entry in resolved_repos.dirty:
+                if (dirty := shown_address(entry)) not in DIRTY_REPOS:
+                    DIRTY_REPOS.append(dirty)
+                return None
+            resolved = resolved_repos.resolved.get(entry)
+        else:
+            try:
+                resolved = resolve_service_repo(entry, force=config.services_repo_force)
+            except DirtyServiceRepo:
+                if (dirty := shown_address(entry)) not in DIRTY_REPOS:
+                    DIRTY_REPOS.append(dirty)
+                return None
         if resolved is None:
             return None
         service_dir = resolved
@@ -117,13 +242,14 @@ def _scan_service_dirs(
     preserved: Mapping[Path, list[Path]] | None = None,
     skipped: set[Path | str] | None = None,
     local_only: bool = False,
+    resolved_repos: ResolvedServiceEntries | None = None,
 ) -> tuple[list[Path], list[str]]:
     seen: dict[str, Path] = {}
     shadowed: list[str] = []
     for entry in service_dirs:
         try:
             source = repos_base() / parse_spec(entry)[2] if local_only and isinstance(entry, str) else entry
-            paths = _service_files(source, extra, preserved)
+            paths = _service_files(source, extra, preserved, resolved_repos)
         except OSError as exc:
             if on_error is None:
                 raise
@@ -762,14 +888,23 @@ def discover_services(
 ) -> tuple[list[Path], list[str]]:
     """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
 
+    resolved_snapshot: ResolvedServiceEntries | None = (
+        None if local_only else getattr(_ACTIVE_RESOLVED_ENTRIES, "current", None)
+    )
     failed_folders: dict[Path, str] = {}
     preserved: dict[Path, list[Path]] = {}
-    raw = config.directories.services
-    entries = list(raw if isinstance(raw, list) else [raw])
+    entries = (
+        list(resolved_snapshot.raw_entries) if resolved_snapshot is not None else list(_configured_service_entries())
+    )
+    repos_root = resolved_snapshot.repos_root if resolved_snapshot is not None else None
     protected_entries = operation.folder_errors if operation is not None else {}
     for entry in entries:
         if entry in protected_entries:
-            folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else Path(entry)
+            folder = (
+                (repos_root if repos_root is not None else repos_base()) / parse_spec(entry)[2]
+                if isinstance(entry, str)
+                else Path(entry)
+            )
             failed_folders[folder] = protected_entries[entry]
             preserved[folder] = [path for path in SERVICES if path.parent.parent == folder]
 
@@ -780,23 +915,37 @@ def discover_services(
             message = operation.record_folder_error(entry, exc)
         else:
             message = log_folder_error_once(entry, exc) if _STARTUP_DISCOVERY else log_folder_error(entry, exc)
-        folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) else entry
+        folder = (
+            (repos_root if repos_root is not None else repos_base()) / parse_spec(entry)[2]
+            if isinstance(entry, str)
+            else entry
+        )
         failed_folders[folder] = message
         if unavailable is None:
             return []
         return [path for path in SERVICES if path.parent.parent == folder]
 
     skipped = skipped_folders if skipped_folders is not None else set()
+    scan_dirs: Iterable[Path | str] = (
+        resolved_snapshot.normalized
+        if resolved_snapshot is not None
+        else (e if is_repo_spec(e) else Path(e) for e in entries)
+    )
     paths, shadowed = _scan_service_dirs(
-        (e if is_repo_spec(e) else Path(e) for e in entries),
+        scan_dirs,
         on_error=on_error,
         preserved=preserved,
         skipped=skipped,
         local_only=local_only,
+        resolved_repos=resolved_snapshot,
     )
     skipped.update(failed_folders)
     for entry in entries:
-        folder = repos_base() / parse_spec(entry)[2] if isinstance(entry, str) and is_repo_spec(entry) else Path(entry)
+        folder = (
+            (repos_root if repos_root is not None else repos_base()) / parse_spec(entry)[2]
+            if isinstance(entry, str) and is_repo_spec(entry)
+            else Path(entry)
+        )
         if entry not in skipped and folder not in skipped:
             clear_folder_error(entry)
     if skipped_folders is None and not skipped and DEFERRED_ACCOUNTS is not None:
@@ -1040,76 +1189,87 @@ def reload_services(
     wanted = {tag for tag in tags if tag and not tag.startswith("_")}
     if not wanted:
         return []
-    with RELOAD_LOCK:
-        import downstream.services as services_pkg
-
-        unavailable: dict[str, str] = {}
-        skipped_folders: set[Path | str] = set()
-        paths, shadowed = discover_services(
-            unavailable=unavailable, operation=operation, skipped_folders=skipped_folders
-        )
-        skipped = wanted & unavailable.keys()
-        if operation is not None:
-            operation.skipped_tags.update(skipped)
-        wanted.difference_update(skipped)
-        for tag in wanted:
-            prefixes = (tag, f"downstream.services.{tag}")
-            for name in [
-                n for n in sys.modules if n in prefixes or any(n.startswith(f"{prefix}.") for prefix in prefixes)
-            ]:
-                del sys.modules[name]
-            if hasattr(services_pkg, tag):
-                delattr(services_pkg, tag)
-            LOAD_ERRORS[:] = [err for err in LOAD_ERRORS if not err.startswith(f"{tag}: ")]
-        importlib.invalidate_caches()
-
-        SERVICES[:] = paths
-        SHADOWED[:] = shadowed
-
-        errors: list[str] = []
-        imported: list[str] = []
-        found = {path.parent.stem: path for path in paths}
-        for tag in wanted:
-            if tag not in found:
-                MODULES.pop(tag, None)
-                ALIASES.pop(tag, None)
+    active_resolved: ResolvedServiceEntries | None = getattr(_ACTIVE_RESOLVED_ENTRIES, "current", None)
+    prepared = active_resolved
+    while True:
+        if prepared is None:
+            prepared = resolve_service_entries(operation=operation)
+        with RELOAD_LOCK:
+            if active_resolved is None and not matches_resolved_entries(prepared):
+                prepared = None
                 continue
-            if found[tag].parent.parent != getattr(config.directories, "builtin_services", None):
-                _drop_bytecode(found[tag])
-            try:
-                MODULES[tag] = load_service(found[tag])
-                ALIASES[tag] = getattr(MODULES[tag], "ALIASES", ())
-                imported.append(tag)
-            except Exception as e:
-                cause = e.__cause__
-                source = found[tag].parent.parent
-                if (
-                    operation is not None
-                    and isinstance(cause, OSError)
-                    and cause.errno in (errno.EACCES, errno.EPERM, errno.EIO)
-                    and cause.filename is not None
-                    and Path(os.path.abspath(os.fsdecode(cause.filename))).is_relative_to(source.absolute())
-                    and (spec := _clone_spec(source))
-                ):
-                    operation.record_folder_error(spec, cause)
-                    operation.skipped_tags.add(tag)
+            import downstream.services as services_pkg
+
+            unavailable: dict[str, str] = {}
+            skipped_folders: set[Path | str] = set()
+            with use_resolved_service_entries(prepared):
+                paths, shadowed = discover_services(
+                    unavailable=unavailable,
+                    operation=operation,
+                    skipped_folders=skipped_folders,
+                )
+            skipped = wanted & unavailable.keys()
+            if operation is not None:
+                operation.skipped_tags.update(skipped)
+            wanted.difference_update(skipped)
+            for tag in wanted:
+                prefixes = (tag, f"downstream.services.{tag}")
+                for name in [
+                    n for n in sys.modules if n in prefixes or any(n.startswith(f"{prefix}.") for prefix in prefixes)
+                ]:
+                    del sys.modules[name]
+                if hasattr(services_pkg, tag):
+                    delattr(services_pkg, tag)
+                LOAD_ERRORS[:] = [err for err in LOAD_ERRORS if not err.startswith(f"{tag}: ")]
+            importlib.invalidate_caches()
+
+            SERVICES[:] = paths
+            SHADOWED[:] = shadowed
+
+            errors: list[str] = []
+            imported: list[str] = []
+            found = {path.parent.stem: path for path in paths}
+            for tag in wanted:
+                if tag not in found:
+                    MODULES.pop(tag, None)
+                    ALIASES.pop(tag, None)
                     continue
-                errors.append(_public_load_error(tag, e))
-        LOAD_ERRORS.extend(errors)
-        register_service_binaries(MODULES)
-        completed = wanted - operation.skipped_tags if operation is not None else wanted
-        FOLDER_ERROR_RETRIES.difference_update({pair for pair in FOLDER_ERROR_RETRIES if pair[1] in completed})
-        PENDING.difference_update(completed)
-        for tag in completed:
-            PENDING_SINCE.pop(tag, None)
-        # Only the tags that imported: a failed re-import keeps the old module running, so
-        # stamping it with the new HEAD would name code that is not running.
-        record_loaded_commits(imported)
-        if not skipped_folders and not (operation and operation.folder_errors):
-            _recheck_deferred_accounts(paths)
-        if operation is None:
-            return [f"{tag}: {unavailable[tag]}" for tag in sorted(skipped)] + errors
-        return errors
+                if found[tag].parent.parent != getattr(config.directories, "builtin_services", None):
+                    _drop_bytecode(found[tag])
+                try:
+                    MODULES[tag] = load_service(found[tag])
+                    ALIASES[tag] = getattr(MODULES[tag], "ALIASES", ())
+                    imported.append(tag)
+                except Exception as e:
+                    cause = e.__cause__
+                    source = found[tag].parent.parent
+                    if (
+                        operation is not None
+                        and isinstance(cause, OSError)
+                        and cause.errno in (errno.EACCES, errno.EPERM, errno.EIO)
+                        and cause.filename is not None
+                        and Path(os.path.abspath(os.fsdecode(cause.filename))).is_relative_to(source.absolute())
+                        and (spec := _clone_spec(source))
+                    ):
+                        operation.record_folder_error(spec, cause)
+                        operation.skipped_tags.add(tag)
+                        continue
+                    errors.append(_public_load_error(tag, e))
+            LOAD_ERRORS.extend(errors)
+            register_service_binaries(MODULES)
+            completed = wanted - operation.skipped_tags if operation is not None else wanted
+            FOLDER_ERROR_RETRIES.difference_update({pair for pair in FOLDER_ERROR_RETRIES if pair[1] in completed})
+            PENDING.difference_update(completed)
+            for tag in completed:
+                PENDING_SINCE.pop(tag, None)
+            # Only the tags that imported: a failed re-import keeps the old module running, so
+            # stamping it with the new HEAD would name code that is not running.
+            record_loaded_commits(imported)
+            if not skipped_folders and not (operation and operation.folder_errors):
+                _recheck_deferred_accounts(paths)
+            if operation is None:
+                return [f"{tag}: {unavailable[tag]}" for tag in sorted(skipped)] + errors
+            return errors
 
 
 def repo_specs() -> list[str]:
