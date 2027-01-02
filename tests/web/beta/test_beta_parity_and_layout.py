@@ -70,7 +70,6 @@ def _frontend_sources() -> dict[str, str]:
 
 
 DROPPED_ROUTES: dict[tuple[str, str], str] = {
-    ("POST", "/api/language"): "i18n",
     ("GET", "/api/notifications/sent"): "notifications_push_inbox",
     # TasteLab schedule27 shows configured service logos instead of TMDB network badges.
     ("GET", "/api/networks"): "tastelab_redesign",
@@ -79,7 +78,6 @@ DROPPED_ROUTES: dict[tuple[str, str], str] = {
 }
 
 DROPPED_SETTINGS: dict[str, str] = {
-    "settings.language": "i18n",
     "settings.spoiler_free": "spoiler_blur",
     "settings.downloader_temp_dir": "server_dropped",
     "series.spoiler_free": "spoiler_blur",

@@ -399,19 +399,15 @@ def test_scrypt_and_config_writes_run_off_the_event_loop(tmp_path: Path, monkeyp
         resp = await web.api_key_action(make_req({"password": "password1"}, action="new"))
         assert resp.status == 200
 
-        # 7. set_language
-        resp = await web.set_language(make_req({"language": "en"}))
-        assert resp.status == 200
-
-        # 8. change_password (scrypt + write_config)
+        # 7. change_password (scrypt + write_config)
         resp = await web.change_password(make_req({"current": "password1", "new": "password2"}))
         assert resp.status == 200
 
-        # 9. logout_others
+        # 8. logout_others
         resp = await web.logout_others(make_req({}))
         assert resp.status == 200
 
-        # 10. setup_restore on fresh unconfigured install (scrypt + write_config)
+        # 9. setup_restore on fresh unconfigured install (scrypt + write_config)
         real_write({"auth": {}, "settings": {}})
         resp = await web.setup_restore(
             make_req({"setup_code": "setup-code-123", "password": "password3", "text": "settings: {}"})
@@ -424,7 +420,7 @@ def test_scrypt_and_config_writes_run_off_the_event_loop(tmp_path: Path, monkeyp
 
     assert len(hash_threads) == 3  # setup, change_password, setup_restore
     assert all(tid != loop_tid for tid in hash_threads), "hash_password ran on the aiohttp event loop!"
-    assert len(write_threads) == 10
+    assert len(write_threads) == 9
     assert all(tid != loop_tid for tid, _ in write_threads), "write_config ran on the aiohttp event loop!"
     assert all(locked for _, locked in write_threads), "write_config ran without CONFIG_LOCK held!"
 
@@ -2081,13 +2077,16 @@ def test_two_isolated_apps_sign_in_revoke_and_change_account_independently(
             assert "api_key" not in coord_b.config_store.read_auth()
             assert coord_a.config_store.read_auth()["api_key"] == hashlib.sha256(key.encode()).hexdigest()
 
-            # 7. POST /api/language saves into B's config only.
+            # 7. POST /api/hidden writes B's config only.
             resp = await client_b.post(
-                "/api/language", json={"language": "en"}, headers=write, cookies={web.SESSION_COOKIE: session_b2}
+                "/api/hidden",
+                json={"tvdbId": 8002, "hidden": True},
+                headers=write,
+                cookies={web.SESSION_COOKIE: session_b2},
             )
             assert resp.status == 200, await resp.text()
-            assert coord_b.config_store.read_copy()["settings"]["language"] == "en"
-            assert "language" not in coord_a.config_store.read_copy()["settings"]
+            assert 8002 in (coord_b.config_store.read_copy().get("hidden_series") or [])
+            assert 8002 not in (coord_a.config_store.read_copy().get("hidden_series") or [])
 
             # 8. A lost revocation list on A restarts A's sessions only.
             coord_a.logged_out_file().write_text("{")
@@ -2111,7 +2110,7 @@ def test_two_isolated_apps_sign_in_revoke_and_change_account_independently(
     # The process-default app saw none of it.
     assert web.read_config()["auth"] == default_before
     assert not web.COORDINATOR.logged_out_file().exists()
-    assert "language" not in (web.read_config().get("settings") or {})
+    assert 8002 not in (web.read_config().get("hidden_series") or [])
 
 
 def test_session_setup_takes_environment_defaults_from_the_request_coordinator(

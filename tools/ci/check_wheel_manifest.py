@@ -26,7 +26,6 @@ REQUIRED_FILES = (
     "downstream/web/static/wordmark.svg",
     "downstream/web/static/sw.js",
     "downstream/web/static/manifest.webmanifest",
-    "downstream/web/static/i18n/en.json",
 )
 
 FORBIDDEN_PARTS = frozenset({"tests", "reference", "__pycache__", "EXAMPLE", "MUSIC_EXAMPLE", "_repos", "node_modules"})

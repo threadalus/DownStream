@@ -58,7 +58,6 @@ from downstream.web import (
     eligibility,
     episode_cache,
     files,
-    i18n,
     jobs,
     live,
     movies,
@@ -3047,8 +3046,6 @@ def check_settings(body: dict, previous: dict) -> dict:
     except (KeyError, ValueError):
         raise web.HTTPBadRequest(text=f"Unknown time zone {zone!r}")
     settings["timezone"] = zone
-    language = str(body.get("language") or previous.get("language") or "en")
-    settings["language"] = language if language in i18n.languages() else "en"
     for key, (low, high) in NUMBER_SETTINGS.items():
         try:
             value = float(body.get(key, sonarr_sync.SETTINGS_DEFAULTS[key]))
@@ -3589,13 +3586,9 @@ async def test_notification(request):
     urls = check_urls([real_url(str(u), saved) for u in (await json_object(request)).get("urls") or []])
     if not urls:
         raise web.HTTPBadRequest(text="Add a notification address first")
-    lang = sonarr_sync.SETTINGS.get("language", "en")
     title, message = (
-        i18n.tr_lines(t, lang)
-        for t in (
-            "Test: notifications work",
-            "A downloaded episode will look like this.",
-        )
+        "Test: notifications work",
+        "A downloaded episode will look like this.",
     )
 
     def one(url):
@@ -19059,24 +19052,6 @@ async def setup(request):
     return with_session(request, web.json_response({"logged_in": True}), auth)
 
 
-async def set_language(request):
-    """The page's language, chosen in a browser, for the notifications too."""
-    lang = str((await json_object(request)).get("language") or "")
-    if lang not in i18n.languages():
-        raise web.HTTPBadRequest(text=f"No translation for {lang!r}")
-    coord = _coordinator(request)
-
-    def _save_language() -> None:
-        with coord.config_store.lock:
-            config = read_config()
-            config.setdefault("settings", {})["language"] = lang
-            write_config(config)
-
-    with sonarr_sync.on_coordinator(coord):
-        await asyncio.to_thread(_save_language)
-    return web.json_response({"ok": True})
-
-
 async def change_password(request):
     body = await json_object(request)
     try:
@@ -19608,7 +19583,6 @@ UI_ROUTES = [
     web.post("/api/runs/clear", clear_runs),
     web.post("/api/password", change_password),
     web.post("/api/logout-others", logout_others),
-    web.post("/api/language", set_language),
     web.post(r"/api/api-key/{action:new|delete}", api_key_action),
 ]
 

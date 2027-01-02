@@ -15788,7 +15788,7 @@ def test_a_masked_notification_address_hides_an_ntfy_topic_and_keeps_known_webho
     assert shown("tgram://BOTTOKEN/42") == "tgram://•••"
 
 
-def test_password_key_language_and_restore_writes_read_and_write_the_config_under_its_lock(tmp_path, monkeypatch):
+def test_password_key_and_restore_writes_read_and_write_the_config_under_its_lock(tmp_path, monkeypatch):
     # a sync thread that read the config just before would otherwise write the old password or key back
     import asyncio
     from types import SimpleNamespace
@@ -15832,7 +15832,6 @@ def test_password_key_language_and_restore_writes_read_and_write_the_config_unde
         )
 
     calls = {
-        "set_language": lambda: web.set_language(request({"language": "en"})),
         "change_password": lambda: web.change_password(request({"current": "password1", "new": "password2"})),
         "logout_others": lambda: web.logout_others(request({})),
         "api_key_action": lambda: web.api_key_action(request({"password": "password2"}, "new")),

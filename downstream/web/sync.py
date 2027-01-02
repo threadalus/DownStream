@@ -119,7 +119,7 @@ from downstream.downloader.core.placement import fit_utf8_name, stage_beside
 from downstream.downloader.core.utilities import every_subtitle, matching_languages, profile_required_audio
 from downstream.downloader.core.wire import reviewed_track_id
 from downstream.migration import legacy_web_config_path, resolve_env
-from downstream.web import display_services, i18n, jobs, options, profiles, quality, sources, state_db
+from downstream.web import display_services, jobs, options, profiles, quality, sources, state_db
 from downstream.web.cdm import NO_CDM
 from downstream.web.config_store import (
     SETTINGS_DEFAULTS as SETTINGS_DEFAULTS,
@@ -566,7 +566,7 @@ def discord_payload(level: str, title: str, message: str, details: dict | None =
     if any(v for _, v in fields):
         embed["fields"] = [
             {
-                "name": i18n.tr(name, SETTINGS.get("language", "en")),
+                "name": name,
                 "value": str(v),
                 "inline": True,
             }
@@ -959,10 +959,6 @@ def notify(
         print(f"Inbox not written: {e}", file=sys.stderr)
     if not settings.get(level, True):
         return False
-    lang = (
-        current_coordinator().settings().get("language", "en")
-    )  # the bell above keeps English: the page translates it itself
-    title, message = i18n.tr_lines(title, lang), i18n.tr_lines(message, lang)
     if in_quiet_hours(settings):  # kept for the end of the quiet hours; a question waiting for you goes at once
         if not action:
             held_path = current_coordinator().data_path(HELD_FILE.name)
@@ -1016,11 +1012,10 @@ def send_held(settings: dict) -> bool:
     more = f"\n…and {len(held) - 30} more" if len(held) > 30 else ""
     title = f"During the quiet hours: {len(held)} message{'s' if len(held) > 1 else ''}"
     device_failed: list = []
-    lang = coord.settings().get("language", "en")
     delivered = deliver(
         settings,
         worst,
-        i18n.tr_lines(title, lang),
+        title,
         "\n".join(lines) + more,
         push=held != state_pushed,
         device_failed=device_failed,
