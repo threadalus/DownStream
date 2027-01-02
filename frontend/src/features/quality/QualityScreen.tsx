@@ -1029,10 +1029,17 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const rowsReady = seriesRows.length > 0;
   useEffect(() => {
     if (!rowsReady) return;
-    const timer = window.setTimeout(() => {
-      startTransition(() => { setAllRows(true); });
-    }, 0);
-    return () => { window.clearTimeout(timer); };
+    // Once the first rows are painted. Any sooner and drawing the rest can hold that frame back.
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        startTransition(() => { setAllRows(true); });
+      }, 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, [rowsReady]);
 
   const qEditsResult = useMemo(() => {
