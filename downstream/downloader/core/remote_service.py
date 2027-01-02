@@ -797,7 +797,7 @@ def resolve_remote_proxy_arg(proxy_arg: str, providers: list | None = None) -> s
 
 def ws_headers(client: RemoteClient) -> dict[str, str]:
     """The headers of a WebSocket to the server, the API key under the header that the server reads among them."""
-    with client._auth_header_lock:
+    with getattr(client, "_auth_header_lock", None) or contextlib.nullcontext():
         return {k: str(v) for k, v in client.session.headers.items() if k.lower() != "connection"}
 
 
