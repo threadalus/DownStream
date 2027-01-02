@@ -40,7 +40,7 @@ from downstream.downloader.core.engine import (
     get_default_engine,
     get_default_loop_bridge,
 )
-from downstream.web import jobs, recheck, state_db
+from downstream.web import jobs, live, recheck, state_db
 from downstream.web.config_store import ConfigStore, SettingsSnapshot
 from downstream.web.files import no_credentials
 from downstream.web.push import Push
@@ -402,6 +402,7 @@ class JobCoordinator:
         self._series_entries: tuple[list[dict], list[dict]] | None = None
         self._used_services: tuple[Mapping, list[str]] | None = None
         self._config_response: tuple[dict, dict, tuple, bytes] | None = None
+        self._live_feed: tuple[Any, live.Feed[tuple[str, str]]] | None = None
         self._runs_response: tuple[list[dict], frozenset, list[dict], dict, bytes] | None = None
         self._cards_lock = threading.Lock()
         self._cards_cache: tuple[state_db.CacheToken | int, list[dict[str, Any]]] = (0, [])

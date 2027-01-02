@@ -701,10 +701,15 @@ def harbor(downstream, tmp_path, page: Page, monkeypatch, *, seasons: int = 1, m
 
 
 def episodes_arrive(page: Page, held: list[Route], shown: str = '[data-ep-link="1001"]') -> None:
+    """Lets the page's requests through until its episodes show: it asks again while the server still reads the list."""
     until(page, lambda: held)
-    while held:
-        held.pop().continue_()
-    expect(page.locator(shown)).to_be_visible()
+
+    def arrived() -> bool:
+        while held:
+            held.pop().continue_()
+        return page.locator(shown).is_visible()
+
+    until(page, arrived)
 
 
 def click_scrolled_to(link: Locator, scroller: str) -> int:

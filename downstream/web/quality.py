@@ -7,6 +7,7 @@ All ladder steps in this module use a single 1-indexed convention:
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -113,13 +114,23 @@ _TOKEN_SPLIT_RE = re.compile(r"[,\s]+")
 
 def norm_codec_name(value: object) -> str:
     """Normalize a video codec string to Downloader's canonical short name."""
-    raw = str(value or "").strip().upper()
+    return _codec_name(str(value or ""))
+
+
+@functools.lru_cache(maxsize=512)
+def _codec_name(value: str) -> str:
+    raw = value.strip().upper()
     return _CODEC_ALIASES.get(raw, raw)
 
 
 def norm_range_name(value: object) -> str:
     """Normalize a dynamic-range string (uppercased, ``HDR10+`` -> ``HDR10P``)."""
-    return str(value or "").strip().upper().replace("HDR10+", "HDR10P")
+    return _range_name(str(value or ""))
+
+
+@functools.lru_cache(maxsize=512)
+def _range_name(value: str) -> str:
+    return value.strip().upper().replace("HDR10+", "HDR10P")
 
 
 def is_hybrid_range(value: object) -> bool:
@@ -164,12 +175,16 @@ def eq_height(track: Mapping[str, Any] | None) -> int:
     """
     if not isinstance(track, Mapping):
         return 0
+    return _resolution_class(int(track.get("height") or 0), int(track.get("width") or 0))
 
+
+@functools.lru_cache(maxsize=1024)
+def _resolution_class(height: int, width: int) -> int:
     def _classed(value: float) -> int:
         return next((h for h in HEIGHTS if abs(value - h) <= h * 0.02), int(value))
 
-    by_height = _classed(int(track.get("height") or 0))
-    by_width = _classed(int(track.get("width") or 0) * 9 / 16)
+    by_height = _classed(height)
+    by_width = _classed(width * 9 / 16)
     return (
         by_height
         if by_height in HEIGHTS and by_width not in HEIGHTS and by_width < by_height * 1.25

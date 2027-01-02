@@ -3544,7 +3544,8 @@ def test_the_schedule_knows_each_episodes_latest_download(tmp_path, monkeypatch)
                 }
             )
         )
-    assert web.latest_runs() == {
+    episodes = [{"series": {"tvdbId": 1}}, {"series": {"tvdbId": 2}}]
+    assert web.latest_runs(episodes, {"series": {1: {"service": "NF"}}}) == {
         (1, "S01E02"): "20260928-100000-1-S01E02",
         (1, "S01E03"): "20260928-110000-1-S01E03",
     }
@@ -4249,9 +4250,14 @@ def test_behind_the_listed_proxy_each_client_has_its_own_tries_and_none_can_lock
     assert owner == 200  # 35 wrong passwords in all, and the owner still signs in
 
 
+def save_runs(web, cards):
+    web.COORDINATOR.state_db().upsert_runs([(f"run-{n}", {"id": f"run-{n}", **card}) for n, card in enumerate(cards)])
+
+
 def live_stream_app(tmp_path, monkeypatch):
     """The app set up, and /api/runs/live's half-second ticks shortened to 5 ms: each one is counted, so a test
-    measures the stream's own clock (re-check every 10 ticks, keep-alive after 30) without waiting for it."""
+    measures the stream's own clock (re-check every 10 ticks, keep-alive after 30) without waiting for it. The clock is
+    shared and runs on while a re-check is made, so a stream that ends at one ends before the next, 20 ticks on."""
     web = reloaded_web(tmp_path, monkeypatch)
     auth = {"password": "synth-hash", "secret": "synth-signing"}
     web.write_config({**web.read_config(), "auth": auth})
@@ -4294,7 +4300,7 @@ def test_the_live_stream_ends_when_its_session_logs_out(tmp_path, monkeypatch):
 
     status, first, logout, ticks_after = asyncio.run(go())
     assert (status, first, logout) == (200, b"data: []\n\n", 200)
-    assert ticks_after <= 10  # within one re-check (5 s): the logged-out cookie gets nothing more
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check (5 s): the logged-out cookie gets nothing more
 
 
 def test_the_live_stream_ends_when_its_session_expires(tmp_path, monkeypatch):
@@ -4320,7 +4326,7 @@ def test_the_live_stream_ends_when_its_session_expires(tmp_path, monkeypatch):
 
     status, first, ticks_after = asyncio.run(go())
     assert (status, first) == (200, b"data: []\n\n")
-    assert ticks_after <= 10  # within one re-check of the session's end
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check of the session's end
 
 
 def test_the_live_stream_ends_when_the_password_is_taken_out_of_the_config(tmp_path, monkeypatch):
@@ -4342,7 +4348,7 @@ def test_the_live_stream_ends_when_the_password_is_taken_out_of_the_config(tmp_p
 
     status, first, ticks_after = asyncio.run(go())
     assert (status, first) == (200, b"data: []\n\n")
-    assert ticks_after <= 10  # within one re-check: the session's signature alone lets nothing in
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check: the session's signature alone lets nothing in
 
 
 def test_a_header_passed_through_before_proxy_sign_in_was_on_does_not_keep_the_live_stream_open(tmp_path, monkeypatch):
@@ -4367,7 +4373,9 @@ def test_a_header_passed_through_before_proxy_sign_in_was_on_does_not_keep_the_l
 
     status, first, logout, ticks_after = asyncio.run(go())
     assert (status, first, logout) == (200, b"data: []\n\n", 200)
-    assert ticks_after <= 10  # the proxy never vouched for that header: the logged-out cookie was all it had
+    assert (
+        ticks_after < 2 * web.LIVE_RECHECK
+    )  # the proxy never vouched for that header: the logged-out cookie was all it had
 
 
 def test_the_live_stream_reads_the_config_off_the_event_loop(tmp_path, monkeypatch):
@@ -7828,14 +7836,15 @@ def test_missing_episodes_use_the_ranked_source_and_its_season_page(tmp_path, mo
         ],
     }
     web.write_config({"series": {1: show}, "settings": {"service_priority": ["STAN", "ATVP"]}})
-    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "rev"}}
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "1:rev"}}
     episodes = [
         {"id": n, "seasonNumber": n, "episodeNumber": 1, "airDateUtc": f"2026-01-0{n}T00:00:00Z"} for n in (1, 2)
     ]
-    cache = Mock()
-    cache.cached.return_value = {"7": (episodes, True)}
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    cache.save(cache.key(target, 7), episodes, "1:rev")
     now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
-    result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+    result = web.missing_of_managed(snapshot, cache, target, None, now)
     assert [(item["episodeId"], item["service"]) for item in result["items"]] == [(1, "STAN"), (2, "BINGE")]
 
 
@@ -7844,12 +7853,13 @@ def test_missing_episode_badge_uses_the_saved_apple_catalogue(tmp_path, monkeypa
     web = reloaded_web(tmp_path, monkeypatch)
     source = {"service": "ATVP", "title": "saved", "service_options": {"--catalog": catalog}}
     web.write_config({"series": {1: {"sources": [source]}}})
-    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "rev"}}
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "1:rev"}}
     episode = {"id": 3, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-01-01T00:00:00Z"}
-    cache = Mock()
-    cache.cached.return_value = {"7": ([episode], True)}
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    cache.save(cache.key(target, 7), [episode], "1:rev")
     now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
-    result = web.missing_of_managed(snapshot, cache, web.COORDINATOR.sonarr_target(), None, now)
+    result = web.missing_of_managed(snapshot, cache, target, None, now)
     assert [item["service"] for item in result["items"]] == [badge]
 
 
@@ -8674,7 +8684,6 @@ def test_a_series_with_its_own_schedule_shows_that_one_only(monkeypatch):
     )
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **p: sonarr)
     monkeypatch.setattr(web.sonarr_sync, "broadcast_episodes", lambda config, start, end, plans: own)
-    monkeypatch.setattr(web, "latest_runs", lambda: {})
     monkeypatch.setattr(web, "describe_episode", lambda ep, *a, **k: {"id": ep["id"]})
 
     class Request:
@@ -13152,8 +13161,7 @@ def test_a_find_is_judged_by_its_own_series_check_and_a_series_check_never_dates
         }
         for t in (1, 2)
     ]
-    sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(web, "run_cards", lambda: cards)
+    save_runs(web, cards)
     listed = lambda: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}))).text)["items"]
 
     web.scan_upgrades({1})  # series 1 checked since: the service has better than the download brought
@@ -13168,6 +13176,7 @@ def test_a_find_is_judged_by_its_own_series_check_and_a_series_check_never_dates
             "ended": (datetime.fromisoformat(after["series_checked"]["1"]) + timedelta(seconds=1)).isoformat(),
         }
     )
+    save_runs(web, cards)
     assert listed() == []  # downloaded after its own series' check: done
 
     web.UPGRADES_FILE.unlink()  # no full check yet
@@ -13319,8 +13328,7 @@ def test_a_series_check_a_service_failed_in_part_still_lists_what_it_found(tmp_p
         }
         for n in (1, 2)
     ]
-    sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(web, "run_cards", lambda: cards)
+    save_runs(web, cards)
     listed = lambda: [
         i["sxxeyy"] for i in json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}))).text)["items"]
     ]
@@ -13572,8 +13580,7 @@ def test_a_full_check_a_service_failed_in_part_still_lists_what_it_found(tmp_pat
         }
         for n in (1, 2)
     ]
-    sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(web, "run_cards", lambda: cards)
+    save_runs(web, cards)
     listed = lambda: [
         i["sxxeyy"] for i in json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}))).text)["items"]
     ]
@@ -13608,6 +13615,7 @@ def test_a_full_check_a_service_failed_in_part_still_lists_what_it_found(tmp_pat
         ),
     )
     cards[0]["ended"] = since.isoformat()
+    save_runs(web, cards)
     assert web.scan_upgrades() is False
     assert listed() == ["S01E02"]  # S01E02's kept find, made after its download in October: listed
 
@@ -22718,7 +22726,7 @@ def test_direct_film_activity_from_disk(tmp_path, monkeypatch):
     )
     run.finish("downloaded")
     request = SimpleNamespace(query={}, method="GET", match_info={"batch": batch})
-    assert web.latest_runs() == {}
+    assert web.sonarr_sync.latest_run_ids([]) == {}
     assert web.series_health(web.cards_on_disk()) == {}
     assert json.loads(asyncio.run(web.runs(request)).body)[0]["id"] == run.id
     assert json.loads(asyncio.run(web.v1_downloads(request)).body)[0]["state"] == "downloaded"

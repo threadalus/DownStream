@@ -10,6 +10,7 @@ holds a private key.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -17,9 +18,10 @@ import shutil
 import stat
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any, TypeVar
 from urllib.parse import unquote, urlsplit
 
 import yaml
@@ -35,12 +37,15 @@ from downstream.downloader.core.cdm.inventory import (
     resolve_route,
     scan_local_devices,
 )
+from downstream.web.config_store import YAML_LOADER
 from downstream.web.files import (
     mask_credentials,
     no_credentials,
     shared_or_private,
     write_atomic,
 )
+
+T = TypeVar("T")
 
 NAME = re.compile(r"[A-Za-z0-9][\w.@ -]{0,150}")  # device names as seen: letters, digits, _ . - @ and spaces
 SERVICE = re.compile(r"[A-Za-z0-9][\w-]{0,39}")
@@ -132,7 +137,7 @@ def directory(yaml_file: Path, key: str, default: str) -> Path:
     Downloader's own filesystem, so only its last part is kept."""
     named = default
     try:
-        docs = list(yaml.safe_load_all(regular(yaml_file).read_text(encoding="utf8"))) if yaml_file.exists() else []
+        docs = documents(regular(yaml_file).read_text(encoding="utf8")) if yaml_file.exists() else ()
         if len(docs) == 1 and isinstance(docs[0], dict) and isinstance(dirs := docs[0].get("directories"), dict):
             named = dirs.get(key) or default
     except yaml.YAMLError as e:
@@ -150,8 +155,34 @@ def folders(yaml_file: Path) -> tuple[Path, Path]:
     return directory(yaml_file, "wvds", "WVDs"), directory(yaml_file, "prds", "PRDs")
 
 
-def read(yaml_file: Path) -> dict:
-    return yaml.safe_load(regular(yaml_file).read_text(encoding="utf8")) or {} if yaml_file.exists() else {}
+def read(yaml_file: Path) -> Mapping:
+    """The configuration, for reading only."""
+    docs = documents(regular(yaml_file).read_text(encoding="utf8")) if yaml_file.exists() else ()
+    if len(docs) > 1:
+        raise yaml.YAMLError("downstream.yaml holds more than one document")
+    return (docs and docs[0]) or {}
+
+
+@functools.lru_cache(maxsize=1)
+def documents(text: str) -> tuple:
+    """The file's documents, for reading only. Kept by content: no edit, however quick, can leave an old one."""
+    return _parsed(lambda loader: tuple(yaml.load_all(text, Loader=loader)))  # nosec B506 - a safe loader
+
+
+def _parsed(parse: Callable[[Any], T]) -> T:
+    """libyaml parses nine times as fast, yet refuses some files Downloader reads: Downloader's own loader decides then."""
+    try:
+        return parse(YAML_LOADER)
+    except yaml.YAMLError:
+        return parse(yaml.SafeLoader)
+
+
+def _root_node(text: str, loader_type: Any) -> yaml.Node | None:
+    loader = loader_type(text)
+    try:
+        return loader.get_node() if loader.check_node() else None
+    finally:
+        loader.dispose()
 
 
 def regular(path: Path) -> Path:
@@ -178,14 +209,10 @@ def sanitize_device_info(info: dict | None, secrets: set[str]) -> dict | None:
 def _route_document(text: str) -> tuple[dict, _RouteSection | None]:
     # SafeLoader's constructor flattens merges in place, erasing the original source positions.
     try:
-        docs = list(yaml.safe_load_all(text))
+        docs = _parsed(lambda loader: list(yaml.load_all(text, Loader=loader)))  # nosec B506 - a safe loader
         if len(docs) > 1:
             raise _MultipleDocuments(UNSAFE_EDIT)
-        loader = yaml.SafeLoader(text)
-        try:
-            root = loader.get_node() if loader.check_node() else None
-        finally:
-            loader.dispose()
+        root = _parsed(functools.partial(_root_node, text))
     except yaml.YAMLError as exc:
         raise BrokenYaml("downstream.yaml has a syntax error: check the file on disk") from exc
     config = docs[0] if docs else None
@@ -296,7 +323,7 @@ def config_secrets(config: dict) -> set[str]:
 
 
 def _text_secrets(text: str) -> set[str]:
-    return set().union(*(config_secrets(doc) for doc in yaml.safe_load_all(text) if isinstance(doc, dict)))
+    return set().union(*(config_secrets(doc) for doc in documents(text) if isinstance(doc, dict)))
 
 
 def file_secrets(yaml_file: Path) -> set[str]:
