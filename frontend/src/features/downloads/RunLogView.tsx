@@ -11,7 +11,6 @@ import {
 
 export interface RunLogViewProps {
   run: string;
-  visible: boolean;
   label: string;
   serviceName: string;
   fallbackText: string;
@@ -30,7 +29,6 @@ function createLineNode(line: string): Node {
 
 export const RunLogView = memo(function RunLogView({
   run,
-  visible,
   label,
   serviceName,
   fallbackText,
@@ -45,10 +43,7 @@ export const RunLogView = memo(function RunLogView({
 
   useEffect(() => {
     const pre = preRef.current;
-    if (!visible || !pre) {
-      if (pre) {
-        pre.textContent = '';
-      }
+    if (!pre) {
       return undefined;
     }
 
@@ -168,7 +163,7 @@ export const RunLogView = memo(function RunLogView({
       controller.dispose();
       pre.textContent = '';
     };
-  }, [run, visible, runtime.session]);
+  }, [run, runtime.session]);
 
   return (
     <pre
@@ -179,7 +174,6 @@ export const RunLogView = memo(function RunLogView({
       id={`log-${run}`}
       data-own=""
       data-key={`log:${run}`}
-      hidden={!visible}
     />
   );
 });

@@ -108,7 +108,7 @@ function hasAnyAudioSetting(config: UiConfigPayload['config']): boolean {
   );
 }
 
-export const languagesQueryKeys = { all: ['languages'] as const, list: ['languages', 'list'] as const } as const;
+export const languagesQueryKeys = { list: ['languages', 'list'] as const } as const;
 
 function removeAudioQuestionFromInbox(inbox: InboxPayload | undefined, episode: number): InboxPayload | undefined {
   if (!inbox) return inbox;

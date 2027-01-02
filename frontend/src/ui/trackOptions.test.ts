@@ -1,11 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildTrackOptions as seriesBuildTrackOptions,
-  cmpPos as seriesCmpPos,
-  formatEpisodeSpans as seriesFormatEpisodeSpans,
-  parseRangeExpr as seriesParseRangeExpr,
-  type TrackSelection as SeriesTrackSelection,
-} from '../features/series/seriesHelpers';
 import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
 import type { TrackAudioOptionItem, TrackOptionsData, TrackSubtitleOptionItem, TrackVideoOptionItem } from './trackOptions';
 
@@ -19,7 +12,6 @@ type DlSeasonTrackData = Omit<TrackOptionsData, 'video' | 'audio' | 'subtitles' 
   defaults?: (NonNullable<TrackOptionsData['defaults']> & { audio?: readonly string[] | null; subtitles?: readonly string[] | null; chapters?: boolean | null }) | null;
 };
 type SelectableEpisode = Pick<SeriesEpisode, 'id' | 'seasonNumber' | 'episodeNumber'>;
-type DlTrackSelection = TrackSelection;
 import { applyAudioTrackOptions, applyVideoTrackOptions, audioGroupKey, audioHaystack, buildTrackOptions, cmpPos, defaultSelection, fmtBitrate, fmtBytes, formatEpisodeSpans, hasMedia, hasUsableTrackId, isSafeTrackId, parseRangeExpr, rangeCls, seasonLabel, subtitleHaystack, videoHaystack, type TrackSelection } from './trackOptions';
 
 describe('trackOptions formatting helpers', () => {
@@ -194,7 +186,7 @@ describe('trackOptions episode range helpers', () => {
     expect(formatEpisodeSpans(many)).toBe('S01E01, S01E03, S01E05, S01E07 … +2 more');
   });
 
-  it('accepts SeriesEpisode and SelectableEpisode without casts and matches shared series helpers', () => {
+  it('accepts SeriesEpisode and SelectableEpisode without casts', () => {
     const seriesEps: SeriesEpisode[] = [
       { id: 1, seasonNumber: 1, episodeNumber: 1, title: 'Pilot', hasFile: false, monitored: true },
       { id: 2, seasonNumber: 1, episodeNumber: 2, title: 'Next', hasFile: false, monitored: true },
@@ -203,9 +195,6 @@ describe('trackOptions episode range helpers', () => {
     expect(formatEpisodeSpans(seriesEps)).toBe('S01E01–E02');
     expect(parseRangeExpr('S1E1', eps)).toEqual(new Set([101]));
     expect(formatEpisodeSpans(eps.slice(0, 1))).toBe('S01E01');
-    expect(seriesCmpPos).toBe(cmpPos);
-    expect(seriesParseRangeExpr).toBe(parseRangeExpr);
-    expect(seriesFormatEpisodeSpans).toBe(formatEpisodeSpans);
   });
 });
 
@@ -278,12 +267,9 @@ describe('trackOptions video and audio option builders', () => {
 describe('trackOptions buildTrackOptions', () => {
   const emptySel: TrackSelection = { video: null, audio: new Set(), subtitles: new Set(), chapters: false };
 
-  it('handles null and undefined track data and re-exports identically from series and downloads', () => {
-    const sel: SeriesTrackSelection = emptySel;
-    const dlSel: DlTrackSelection = emptySel;
-    expect(buildTrackOptions(sel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
-    expect(buildTrackOptions(dlSel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
-    expect(seriesBuildTrackOptions).toBe(buildTrackOptions);
+  it('handles null and undefined track data', () => {
+    expect(buildTrackOptions(emptySel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
+    expect(buildTrackOptions(emptySel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
   });
 
   it('builds subtitle IDs, forced-only, mixed forced, SDH/CC modes, and chapter flags', () => {

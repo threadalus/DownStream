@@ -52,7 +52,6 @@ export function useDownloadsStore(runtime: AppRuntime) {
 }
 
 export const downloadsQueryKeys = {
-  runsAll: queryKeys.runs.all,
   runs: (outcome: string, runId: string | null) => ['runs', 'paginated', outcome, runId] as const,
   leftovers: queryKeys.leftovers,
   busy: queryKeys.busy,

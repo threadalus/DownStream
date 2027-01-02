@@ -3,6 +3,15 @@ import { ToggleButton, ToggleButtonGroup } from 'react-aria-components';
 import pressableStyle from './pressable.css?url';
 import './board.css';
 
+// React Aria skips its inline pressable style when this id is already present; CSP blocks that inline sheet.
+if (typeof document !== 'undefined' && !document.getElementById('react-aria-pressable-style')) {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.id = 'react-aria-pressable-style';
+  link.href = pressableStyle;
+  document.head.append(link);
+}
+
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
 };
@@ -37,26 +46,23 @@ export function SegmentedControl<T extends string>({
   onChange: (key: T) => void;
 }) {
   return (
-    <>
-      <link rel="stylesheet" id="react-aria-pressable-style" href={pressableStyle} />
-      <ToggleButtonGroup
-        aria-label={label}
-        selectionMode="single"
-        disallowEmptySelection
-        className="board-segments"
-        selectedKeys={[value]}
-        onSelectionChange={(keys) => {
-          const selected = options.find((key) => keys.has(key));
-          if (selected) onChange(selected);
-        }}
-      >
-        {options.map((key) => (
-          <ToggleButton key={key} id={key}>
-            {key}
-          </ToggleButton>
-        ))}
-      </ToggleButtonGroup>
-    </>
+    <ToggleButtonGroup
+      aria-label={label}
+      selectionMode="single"
+      disallowEmptySelection
+      className="board-segments"
+      selectedKeys={[value]}
+      onSelectionChange={(keys) => {
+        const selected = options.find((key) => keys.has(key));
+        if (selected) onChange(selected);
+      }}
+    >
+      {options.map((key) => (
+        <ToggleButton key={key} id={key}>
+          {key}
+        </ToggleButton>
+      ))}
+    </ToggleButtonGroup>
   );
 }
 

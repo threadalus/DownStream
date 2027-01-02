@@ -23,7 +23,6 @@ export {
 } from './drafts';
 
 export {
-  busyQueryOptions,
   countsQueryOptions,
   inboxQueryOptions,
   leftoversQueryOptions,

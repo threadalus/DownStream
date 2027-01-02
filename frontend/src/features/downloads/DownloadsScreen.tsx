@@ -4,14 +4,12 @@ import {
   Fragment,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent,
   type SyntheticEvent,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { isSeriesSummary, type ApprovalItem, type LiveRunCard, type SeriesSummary } from '../../api/index';
 import {
   useAppRuntime,
@@ -30,17 +28,15 @@ import {
   GoRow,
   Icon,
   SafeImage,
+  Sheet,
   Skeleton,
   activation,
-  attachSheetDrag,
   day,
   omitKey,
   epLine,
   needing,
   safeExternalUrl,
   say,
-  seat,
-  unseatFrom,
   useConfirm,
   when,
 } from '../../ui/index';
@@ -1097,7 +1093,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const renderLogBox = (h: DownloadRun) => (
     <RunLogView
       run={h.id}
-      visible
       label={runName(h)}
       serviceName={svc(h.service)}
       fallbackText={outcomeOf(h).text(h)}
@@ -1825,104 +1820,22 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
         />
       ) : null}
       {refSheet ? (
-        <ErrorRefDialog
-          refSheet={refSheet}
+        <Sheet
+          open={refSheet.open}
+          title={`Error ref ${refSheet.ref}`}
+          cancel="Close"
+          action=""
           onClose={() => {
             setActiveRef((prev) => (prev ? { ...prev, open: false } : prev));
           }}
-        />
+        >
+          <pre className="log" role="log">
+            {refSheet.text}
+          </pre>
+        </Sheet>
       ) : null}
     </>
   );
-}
-
-function ErrorRefDialog({
-  refSheet,
-  onClose,
-}: {
-  refSheet: RefSheetState;
-  onClose: () => void;
-}) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const grabRef = useRef<HTMLDivElement | null>(null);
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return undefined;
-    }
-    if (refSheet.open) {
-      if (!dialog.open) {
-        if (typeof dialog.showModal === 'function') {
-          dialog.showModal();
-        } else {
-          dialog.setAttribute('open', '');
-        }
-      }
-      seat();
-      const grab = grabRef.current;
-      const detachDrag = grab ? attachSheetDrag(dialog, grab) : null;
-      headingRef.current?.focus({ preventScroll: true });
-
-      const onCancel = (event: Event) => {
-        event.preventDefault();
-        onCloseRef.current();
-      };
-      dialog.addEventListener('cancel', onCancel);
-      return () => {
-        detachDrag?.();
-        dialog.removeEventListener('cancel', onCancel);
-        unseatFrom(dialog);
-        if (dialog.open && typeof dialog.close === 'function') {
-          dialog.close();
-        }
-        seat();
-      };
-    }
-
-    unseatFrom(dialog);
-    if (dialog.open && typeof dialog.close === 'function') {
-      dialog.close();
-    }
-    seat();
-    return undefined;
-  }, [refSheet.open, refSheet.ref]);
-
-  const appPortalTarget =
-    typeof document !== 'undefined' ? document.getElementById('app') : null;
-  const node = (
-    <dialog ref={dialogRef} className="sheet" aria-label={`Error ref ${refSheet.ref}`}>
-      <div ref={grabRef} className="grab" />
-      <form
-        noValidate
-        onSubmit={(e) => {
-          e.preventDefault();
-        }}
-      >
-        <div className="bar-h">
-          <span>
-            <button className="btn sm" type="button" data-close="" onClick={onClose}>
-              Close
-            </button>
-          </span>
-          <h2 ref={headingRef} tabIndex={-1}>
-            Error ref {refSheet.ref}
-          </h2>
-          <span />
-        </div>
-        <pre className="log" role="log">
-          {refSheet.text}
-        </pre>
-      </form>
-    </dialog>
-  );
-  return appPortalTarget ? createPortal(node, appPortalTarget) : node;
 }
 
 export function DownloadsScreen({ view, run }: DownloadsScreenProps) {

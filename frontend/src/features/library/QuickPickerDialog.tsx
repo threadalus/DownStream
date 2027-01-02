@@ -43,7 +43,6 @@ export type QuickPickerTarget =
 export interface QuickPickerDialogProps {
   readonly target: QuickPickerTarget | null;
   readonly onClose: () => void;
-  readonly onMoviesChanged?: (refresh?: boolean) => void;
   readonly onDownloadSeriesMissing?: (series: SeriesItem, closePicker: () => boolean) => Promise<void> | void;
   readonly seriesDownloadBusy?: boolean;
   readonly onNavigateDetail?: (href: string, key: string) => void;
@@ -52,7 +51,6 @@ export interface QuickPickerDialogProps {
 export function QuickPickerDialog({
   target,
   onClose,
-  onMoviesChanged,
   onDownloadSeriesMissing,
   seriesDownloadBusy = false,
   onNavigateDetail,
@@ -70,9 +68,7 @@ export function QuickPickerDialog({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const notifyMoviesChanged = (refresh = false) => {
-    if (onMoviesChanged) {
-      onMoviesChanged(refresh);
-    } else if (refresh) {
+    if (refresh) {
       void runtime.fetchMovies(true).catch(() => {});
     } else {
       void runtime.invalidateQueries({ queryKey: queryKeys.movies, exact: true });

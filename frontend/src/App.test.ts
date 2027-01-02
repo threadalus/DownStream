@@ -87,7 +87,6 @@ describe('frontend scaffold', () => {
     await runtime.sync.checkSync();
     await vi.waitFor(() => { expect(calls).toEqual({ state: 3, missing: 2, calendar: 2, homeMissing: 2, homeCal: 2, searchMissing: 2, searchCal: 2, homeCdm: 1, movies: 2, runs: 2, busy: 1 }); });
     expect(inactive).toBe(1);
-    expect(runtime.queryClient.getQueryData(queryKeys.syncLog)).toEqual({ running: false, updated: '2026-12-25T00:02:00Z' });
     release();
   });
 

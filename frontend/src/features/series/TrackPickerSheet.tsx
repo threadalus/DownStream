@@ -6,6 +6,8 @@ import { Icon, attachSheetDrag, plural, say, seat, unseatFrom } from '../../ui/i
 import {
   audioGroupKey,
   audioHaystack,
+  buildTrackOptions,
+  cmpPos,
   defaultSelection,
   fmtBitrate,
   fmtBytes,
@@ -14,14 +16,10 @@ import {
   seasonLabel,
   subtitleHaystack,
   videoHaystack,
+  type TrackSelection,
 } from '../../ui/trackOptions';
 import { useSeriesTracksMutation } from './queries';
-import {
-  buildTrackOptions,
-  cmpPos,
-  code,
-  type TrackSelection,
-} from './seriesHelpers';
+import { code } from './seriesHelpers';
 import type {
   SeasonTrackData,
   SeriesConfigEntry,

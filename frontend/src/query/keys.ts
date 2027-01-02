@@ -1,12 +1,10 @@
 import { queryOptions } from '@tanstack/react-query';
 import {
-  parseBusyPayload,
   parseCountsPayload,
   parseSessionPayload,
   parseUiConfigPayload,
   parseInboxPayload, parseLeftoversPayload, parseMoviesPayload, parseRunsListPayload, parseRunsLivePayload,
   parseServiceChecksPayload, parseServiceCookiesPayload, parseServiceStatusPayload, parseStatePayload,
-  type BusyPayload,
   type CountsPayload,
   type HttpClient,
   type LiveRunCard,
@@ -92,7 +90,6 @@ export const queryKeys = {
   movies: ['movies'] as const,
   inbox: ['inbox'] as const,
   config: ['ui', 'config'] as const,
-  syncLog: ['sync', 'log'] as const,
   services: {
     all: ['services'] as const,
     status: (mode: ServiceStatusMode = 'default') => ['services', 'status', mode] as const,
@@ -129,18 +126,6 @@ export function countsQueryOptions(http: HttpClient) {
       http.request('/api/counts', {
         signal,
         validate: parseCountsPayload,
-      }),
-    staleTime: 0,
-  });
-}
-
-export function busyQueryOptions(http: HttpClient) {
-  return queryOptions<BusyPayload>({
-    queryKey: queryKeys.busy,
-    queryFn: ({ signal }) =>
-      http.request('/api/busy', {
-        signal,
-        validate: parseBusyPayload,
       }),
     staleTime: 0,
   });

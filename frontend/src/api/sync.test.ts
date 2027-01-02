@@ -63,8 +63,7 @@ describe('sync polling controller', () => {
     sync.dispose();
   });
 
-  it('treats 409 as running, suppresses lost-answer error when /api/log is running, and suppresses stale errors after route turn changes', async () => {
-    let currentTurn = 1;
+  it('treats 409 as running, suppresses lost-answer error when /api/log is running, and suppresses stale errors after clearError', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       // 1. 409 conflict on /api/sync + running: true on /api/log
@@ -77,9 +76,9 @@ describe('sync polling controller', () => {
       .mockResolvedValueOnce(jsonResponse({ running: true, updated: null }))
       // 4. Finish sync
       .mockResolvedValueOnce(jsonResponse({ running: false, updated: null }))
-      // 5. Refused 502 after navigating away (turn changed) -> no error, no Synced
+      // 5. Refused 502 after navigating away (clearError) -> no error, no Synced
       .mockImplementationOnce(() => {
-        currentTurn = 2;
+        sync.clearError();
         return Promise.resolve(textResponse('Sonarr did not answer', 502));
       })
       .mockResolvedValueOnce(jsonResponse({ running: false, updated: null }));
@@ -88,7 +87,6 @@ describe('sync polling controller', () => {
     const announced: string[] = [];
     const sync = createSyncController({
       session,
-      getTurn: () => currentTurn,
       onAnnounce: (msg) => announced.push(msg),
     });
     session.enterApp();
@@ -108,7 +106,7 @@ describe('sync polling controller', () => {
     await sync.checkSync();
     expect(sync.isSyncing()).toBe(false);
 
-    // Refused after turn changed
+    // Refused after clearError
     announced.length = 0;
     await sync.triggerSync();
     expect(sync.isSyncing()).toBe(false);
