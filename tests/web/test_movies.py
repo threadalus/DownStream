@@ -343,7 +343,7 @@ def test_reviewed_movie_previews_the_same_apple_catalog_and_profile(env):
     movies.movie_request(entry, MATRIX, "ATVP", hit.title_id, config, downloads, fake.sync(), catalog=hit.catalog)
     calls = [kw["options"] for _, kw in fake.recorded("catalogue.list_tracks")]
     assert "download_params" in calls[-1]
-    assert [(c["profile"], c["service_params"].get("catalog")) for c in calls] == [("films", "itunes")] * 3
+    assert [(c["profile"], c["service_params"].get("catalog")) for c in calls] == [("films", "itunes")] * 2
 
 
 def test_second_apple_catalog_timeout_preserves_first_judged_match(env):
@@ -4372,7 +4372,7 @@ def test_reviewed_movie_ignores_unselected_tracks(env, mode, preview, change):
     if preview:
         assert job["reviewed_tracks"] == {"0": {"video": ["hd"], "audio": ["english"], "subtitles": ["sub"]}}
         listed["audio"][0]["id"] = "replacement"
-        with pytest.raises(ValueError, match="Review this download again"):
+        with pytest.raises(ValueError, match="Search again"):
             movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
     else:
         assert "reviewed_tracks" not in job
@@ -4424,7 +4424,7 @@ def test_movie_review_checks_the_video_shown_at_search(env, mode, change):
         listed["video"].pop(0)
     else:
         listed["video"][0]["id"] = "replacement"
-    with pytest.raises(ValueError, match="Review this download again"):
+    with pytest.raises(ValueError, match="Search again"):
         movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
 
 
@@ -4451,7 +4451,7 @@ def test_movie_review_checks_the_requested_dub(env, mode, change):
     entry = {"_track_stamp": hit.track_stamp}
     if change == "replace-french":
         listed["audio"][1]["id"] = "replacement"
-        with pytest.raises(ValueError, match="Review this download again"):
+        with pytest.raises(ValueError, match="Search again"):
             movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
     elif change == "override":
         job = movies.movie_request(
@@ -4532,6 +4532,103 @@ def test_movie_review_refuses_a_missing_movie_before_dispatch_in_off_mode(env, m
     assert sent == []
 
 
+@pytest.mark.parametrize("change", ["none", "replace-french", "replace-subtitles", "renew-english"])
+@pytest.mark.parametrize("video_range", ["SDR", "HDR10"])
+def test_movie_review_checks_the_languages_of_a_blind_only_ladder(env, change, video_range):
+    from tests.web.test_off_range_selection import manifest
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, "legacy")
+    steps = [{"codec": "AV1", "range": "HDR10", "min": 2160, "max": 2160, "max_kbps": 9000}]
+    ladder = {**LADDER, "steps": steps, "blind": True, "audio": ["fr"], "subtitles": ["fr"]}
+    config = set_config(sync, quality_ladders=[ladder])
+    listed = manifest({**video(1080, video_range), "id": "hd"})
+    listed["audio"][0]["is_original"] = True
+    listed["audio"].append({**listed["audio"][0], "id": "fr", "language": "fr", "is_original": False})
+    listed["subtitles"] = [{"id": f"sub-{code}", "language": code, "codec": "WebVTT"} for code in ("en", "fr")]
+    preview_movie_tracks(fake, listed)
+
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches[0]
+    assert hit.ladder_fit and hit.step_label.endswith("not listed but tried")
+    assert (hit.height, hit.video_range) == (1080, video_range)
+    previewed = fake.recorded("catalogue.list_tracks")[-1][1]["options"]["download_params"]
+    assert (previewed["a_lang"], previewed["s_lang"]) == (["fr"], ["fr"])
+    assert (previewed["vcodec"], previewed["quality"], previewed["range"]) == (["HEVC"], [1080], [video_range])
+    assert "vbitrate_range" not in previewed
+
+    entry = {"_track_stamp": hit.track_stamp}
+    if change == "replace-french":
+        listed["audio"][1]["id"] = "replacement"
+    elif change == "replace-subtitles":
+        listed["subtitles"][1]["id"] = "replacement"
+    elif change == "renew-english":
+        listed["audio"][0]["id"] = "renewed"
+    if change.startswith("replace"):
+        with pytest.raises(ValueError, match=r"^Selected tracks changed\. Search again\.$"):
+            movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync())
+        return
+    job = movies.movie_request(entry, MATRIX, "AA", hit.title_id, config, downloads, fake.sync()).runtime_options()
+    sent = job["options"]
+    assert (sent["--vcodec"], sent["--quality"], sent["--range"]) == (["AV1"], [2160], ["HDR10"])
+    assert (sent["--a-lang"], sent["--s-lang"]) == (["fr"], ["fr"])
+    assert "reviewed_tracks" not in job
+
+
+NO_MATCH = "No available tracks match your download settings. Change them or choose another source."
+
+
+@responses.activate
+@pytest.mark.parametrize("tracks", [None, {"audio": "en"}])
+def test_movie_review_refuses_a_skipped_preview_before_dispatch_in_off_mode(env, monkeypatch, tracks):
+    from tests.web.test_off_range_selection import LOW, SDR, manifest
+
+    sync, movies, _, fake, _ = env
+    in_mode(sync, fake, "off")
+    set_config(sync, defaults={"--quality": [1080]})
+    radarr_has(None)
+    listed = manifest(SDR, LOW)
+    preview_movie_tracks(fake, listed)
+    hit = movies.search_movie(603, sync.COORDINATOR).matches[0]
+    sent = sent_by(movies, monkeypatch)
+    listed["video"].pop(0)
+    with pytest.raises(ValueError) as refused:
+        movies.download_now(
+            603, sync.COORDINATOR, service="AA", title=hit.title_id, track_stamp=hit.track_stamp, tracks=tracks
+        )
+    assert str(refused.value) == NO_MATCH
+    assert sent == []
+
+
+@pytest.mark.parametrize("mode", ["profile", "legacy"])
+def test_reviewed_movie_keeps_its_filters_when_the_second_preview_fails(env, mode):
+    from tests.web.test_off_range_selection import preview_part
+
+    sync, movies, downloads, fake, _ = env
+    in_mode(sync, fake, mode)
+    listed = fake.catalogue.tracks["AA", "AA-603"]
+    listed["audio"][0].update(language="en", id="english")
+    listed["video"][0].update(id="hd", language="en")
+    failing = []
+
+    def answer(tag, title, *, options, **kwargs):
+        params = options.get("download_params")
+        if failing and params and params.get("quality"):
+            failing.append(params)
+            if mode == "profile" or len(failing) > 2:  # a ladder's own recheck comes first
+                raise EngineError(APIErrorCode.SERVICE_UNAVAILABLE, "Try later")
+        return TrackList(raw=preview_part(listed, "NF", title, params) if params is not None else listed)
+
+    fake.on_call("catalogue.list_tracks", answer)
+    hit = movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).to_public()["matches"][0]
+    entry = {"_profile_stamp": hit["decision"]["stamp"]} if mode == "profile" else {"_track_stamp": hit["track_stamp"]}
+    failing.append("armed")
+    args = (entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
+    job = movies.movie_request(*args, tracks={"subtitles": "off"} if mode == "legacy" else None).runtime_options()
+    assert len(failing) == (2 if mode == "profile" else 3)
+    assert job["options"]["--quality"] == [1080]
+    assert "reviewed_tracks" not in job
+
+
 @pytest.mark.parametrize("mode", ["profile", "legacy", "off"])
 def test_reviewed_movie_keeps_track_ids_through_dispatch(env, mode):
     from tests.web.test_off_range_selection import preview_part
@@ -4552,7 +4649,7 @@ def test_reviewed_movie_keeps_track_ids_through_dispatch(env, mode):
     request = movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
     listed["audio"][0]["id"] = "replacement"
     listed["download_tracks"]["audio"] = ["replacement"]
-    with pytest.raises(ValueError, match="Review this download again"):
+    with pytest.raises(ValueError, match="Search again"):
         movies.movie_request(entry, MATRIX, "AA", "AA-603", config, downloads, fake.sync())
     fake.on_call("jobs.get", lambda *a, **kw: {"status": "failed", "error_message": "stopped"})
     movies.dispatch(request, sync.COORDINATOR)
@@ -4584,12 +4681,18 @@ def test_movie_review_checks_only_previously_selected_tracks(env, mode, change, 
         listed["subtitles"].append({"id": "fr", "language": "fr", "codec": "WebVTT"})
     fake.catalogue.tracks["AA", "AA-603"] = listed if change == "no-preview" else preview_part(listed, "NF", "film", {})
     if change == "ambiguous-audio":
-        with pytest.raises(ValueError, match="Review this download again"):
+        with pytest.raises(ValueError, match="Search again"):
             movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
         return
+    asked = len(fake.recorded("catalogue.list_tracks"))
     job = movies.movie_request(entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
     if change == "no-preview":
         assert "reviewed_tracks" not in job.runtime_options()
+        assert len(fake.recorded("catalogue.list_tracks")) == asked + 1
+        movies.movie_request(
+            entry, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync(), tracks={"audio": "en"}
+        )
+        assert len(fake.recorded("catalogue.list_tracks")) == asked + 2
     else:
         assert job.runtime_options()["reviewed_tracks"] == {
             "0": {"video": ["sdr"], "audio": [reviewed_track_id(listed["audio"][0])], "subtitles": ["fr"]}

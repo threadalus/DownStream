@@ -260,8 +260,16 @@ def test_unscored_preview_must_match_the_reviewed_parts_and_tracks():
     pins = {"video": ["v0"], "audio": ["a0"], "subtitles": ["s0"]}
     preview = {"download_tracks": pins}
     parts = [{**listed, "title": {"part": n}} for n in (1, 2)]
-    with pytest.raises(sync.ReviewError, match="review this download again"):
+    with pytest.raises(sync.ReviewError) as partial:
         sync.pin_preview({}, parts, [{**parts[0], **preview}, parts[1]])
+    assert str(partial.value) == "DownStream could not verify the tracks of every part. Review this download again."
+    for skipped in ([{"download_video_ids": []}], [{**parts[0], **preview}, {**parts[1], "download_video_ids": []}]):
+        with pytest.raises(sync.ReviewError, match="^No available tracks match your download settings"):
+            sync.pin_preview({}, parts, skipped)
+    audio_only = {"download_video_ids": [], "download_tracks": {**pins, "video": []}}
+    request = {}
+    sync.pin_preview(request, [listed], [audio_only])
+    assert request["reviewed_tracks"] == {"0": audio_only["download_tracks"]}
     for bad in ([], [preview, preview], [{"title": {"part": 2}, **preview}]):
         with pytest.raises(sync.ReviewError, match="Selected parts changed"):
             sync.pin_preview({}, [listed], bad)
@@ -474,6 +482,23 @@ def reviewed_episode(tmp_path, monkeypatch, mode, listed):
     assert len(starts) == 1, sync.list_run_cards()
     starts[0].pop("output_dir")
     return starts[0]
+
+
+@pytest.mark.parametrize("previews", [False, True])
+def test_reviewed_ladder_lists_again_only_on_a_worker_with_a_preview(tmp_path, monkeypatch, previews):
+    from tests.web import test_off_range_selection as off
+
+    calls = []
+    preview = off.preview_part
+
+    def answer(listed, *args):
+        calls.append(args)
+        return preview(listed, *args) if previews else listed
+
+    monkeypatch.setattr(off, "preview_part", answer)
+    request = reviewed_episode(tmp_path, monkeypatch, "ladder", ListedService(part(ENGLISH)).listed)
+    assert ("reviewed_tracks" in request) is previews
+    assert len(calls) == (3 if previews else 2)  # the review, the recheck and the job's own picks
 
 
 @pytest.mark.parametrize("mode", ["profile", "ladder", "off"])

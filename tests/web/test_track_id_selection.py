@@ -463,6 +463,7 @@ def test_paused_remote_video_review_waits_for_resume(tmp_path: Path, monkeypatch
             coord.pause_job("batch", False)
         assert started.result(timeout=5)
     assert [kw["options"] for _, kw in remote.recorded("jobs.start")] == [{"reviewed_video_ids": {"0": ["v"]}}]
+    assert not remote.recorded("system.health")
 
 
 def test_submit_job_rechecks_pause_after_remote_health_check(tmp_path: Path) -> None:
