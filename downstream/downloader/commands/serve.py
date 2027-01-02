@@ -22,7 +22,6 @@ from downstream.downloader.core.console import console
 from downstream.downloader.core.constants import HTTP_LOGGERS, context_settings
 from downstream.downloader.core.downloaders import format_speed, parse_speed_limit
 from downstream.downloader.core.server_runtime import (
-    RESTART_KEYS,
     ServerRuntime,
     ServerRuntimeOptions,
     install_access_key_mask,
@@ -35,13 +34,9 @@ from downstream.downloader.core.server_runtime import (
     mount_widevine_routes,
 )
 
-_install_session_store = install_session_store
-
 log = logging.getLogger("serve")
 
 __all__ = (
-    "RESTART_KEYS",
-    "_install_session_store",
     "reload_config",
     "serve",
 )

@@ -1266,21 +1266,6 @@ class DebugLogger:
         except Exception:
             return f"[{type(data).__name__}]"
 
-    def log_service_call(self, method: str, url: str, **kwargs: Any) -> None:
-        """
-        Log a service API call.
-
-        Args:
-            method: HTTP method (for example GET or POST)
-            url: Request URL
-            **kwargs: Additional request details (for example headers or body)
-        """
-        message = kwargs.pop("message", "")
-        level = kwargs.pop("level", "DEBUG")
-        self.log(
-            level=level, operation="service_call", message=message, request={"method": method, "url": url, **kwargs}
-        )
-
     def log_drm_operation(self, drm_type: str, operation: str, **kwargs: Any) -> None:
         """
         Log a DRM operation (PSSH extraction, license request, content key retrieval).

@@ -1964,7 +1964,7 @@ class HLS:
             if not key:
                 continue
             # TODO: Add a way to specify which supported key system to use
-            # TODO: Add support for 'AES-CTR', 'AES-CBC', 'ClearKey'
+            # TODO: Add support for 'AES-CTR', 'AES-CBC'
             elif uri_key(key) and not (fmp4 and key.method == "SAMPLE-AES"):
                 return key
             elif cenc_key(key):
@@ -2118,7 +2118,7 @@ class HLS:
             session = run_proxy.fallback_session()
 
         drm: DRM_T
-        # TODO: Add support for 'AES-CTR', 'AES-CBC', 'ClearKey'
+        # TODO: Add support for 'AES-CTR', 'AES-CBC'
         if key.method == "AES-128":
             drm = ClearKey.from_m3u_key(key, session)
         elif uri_key(key):

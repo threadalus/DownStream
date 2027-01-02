@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
 from enum import Enum
 from typing import Any
 
@@ -17,26 +16,21 @@ class Events:
 
     def __init__(self) -> None:
         self.__subscriptions: dict[Events.Types, list[Callable]] = {}
-        self.__ephemeral: dict[Events.Types, list[Callable]] = {}
         self.reset()
 
     def reset(self) -> None:
         """Reset Event Observer clearing all Subscriptions."""
         self.__subscriptions = {k: [] for k in Events.Types.__members__.values()}
-        self.__ephemeral = deepcopy(self.__subscriptions)
 
-    def subscribe(self, event_type: Events.Types, callback: Callable, ephemeral: bool = False) -> None:
+    def subscribe(self, event_type: Events.Types, callback: Callable) -> None:
         """
         Subscribe to an Event with a Callback.
 
         Parameters:
             event_type: The Events.Type to subscribe to.
             callback: The function or lambda to call when `emit()` sends the event.
-            ephemeral: Unsubscribe the callback from the event at the first `emit()` call.
-                Note that this is not thread-safe, so downstream can call the
-                callback several times at roughly the same time.
         """
-        [self.__subscriptions, self.__ephemeral][ephemeral][event_type].append(callback)
+        self.__subscriptions[event_type].append(callback)
 
     def unsubscribe(self, event_type: Events.Types, callback: Callable) -> None:
         """
@@ -48,8 +42,6 @@ class Events:
         """
         if callback in self.__subscriptions[event_type]:
             self.__subscriptions[event_type].remove(callback)
-        if callback in self.__ephemeral[event_type]:
-            self.__ephemeral[event_type].remove(callback)
 
     def emit(self, event_type: Events.Types, *args: Any, **kwargs: Any) -> None:
         """
@@ -63,10 +55,8 @@ class Events:
         if event_type not in self.__subscriptions:
             raise ValueError(f'Event type "{event_type}" is invalid')
 
-        for callback in self.__subscriptions[event_type] + self.__ephemeral[event_type]:
+        for callback in list(self.__subscriptions[event_type]):
             callback(*args, **kwargs)
-
-        self.__ephemeral[event_type].clear()
 
 
 events = Events()

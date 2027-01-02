@@ -8,18 +8,7 @@ import requests
 
 
 class UpdateChecker:
-    """
-    Examine the GitHub repository for available updates.
-
-    This class examines the GitHub releases API for newer versions of the application.
-    It includes rate limiting, caching, and both synchronous and asynchronous
-    interfaces.
-
-    Attributes:
-        REPO_URL: GitHub API URL for latest release
-        TIMEOUT: Request timeout in seconds
-        DEFAULT_CHECK_INTERVAL: Default time between checks in seconds (24 hours)
-    """
+    """Check GitHub releases for a newer DownStream version, with rate limiting and a cache."""
 
     REPO_URL = "https://api.github.com/repos/threadalus/DownStream/releases/latest"
     TIMEOUT = 5
@@ -34,12 +23,7 @@ class UpdateChecker:
 
     @classmethod
     def load_cache_data(cls) -> dict:
-        """
-        Load cache data from file.
-
-        Returns:
-            Cache data dictionary or empty dict if loading fails
-        """
+        """Load cache data from file, or an empty dict if loading fails."""
         cache_file = cls.get_cache_file()
 
         if not cache_file.exists():
@@ -53,15 +37,7 @@ class UpdateChecker:
 
     @staticmethod
     def is_valid_version(version: str) -> bool:
-        """
-        Validate version string format.
-
-        Args:
-            version: Version string to validate
-
-        Returns:
-            True if version string is valid semantic version, False otherwise
-        """
+        """True if version is a dotted numeric version string."""
         if not version or not isinstance(version, str):
             return False
 
@@ -79,12 +55,7 @@ class UpdateChecker:
 
     @classmethod
     def fetch_latest_version(cls) -> str | None:
-        """
-        Fetch the latest version from GitHub API.
-
-        Returns:
-            Latest version string if successful, None otherwise
-        """
+        """Fetch the latest version from GitHub API, or None on failure."""
         try:
             response = requests.get(cls.REPO_URL, timeout=cls.TIMEOUT)
 
@@ -101,15 +72,7 @@ class UpdateChecker:
 
     @classmethod
     def should_check_for_updates(cls, check_interval: int = DEFAULT_CHECK_INTERVAL) -> bool:
-        """
-        Examine whether enough time has passed since the last update check.
-
-        Args:
-            check_interval: Time in seconds between checks (default: 24 hours)
-
-        Returns:
-            True when it is time to do an update check, False otherwise
-        """
+        """True when enough time has passed since the last update check."""
         cache_data = cls.load_cache_data()
 
         if not cache_data:
@@ -122,13 +85,7 @@ class UpdateChecker:
 
     @classmethod
     def update_cache(cls, latest_version: str | None = None, current_version: str | None = None) -> None:
-        """
-        Update the cache file with the current timestamp and version info.
-
-        Args:
-            latest_version: The latest version found, if any
-            current_version: The current version in use
-        """
+        """Write the current timestamp and version info to the cache file."""
         cache_file = cls.get_cache_file()
 
         try:
@@ -149,16 +106,7 @@ class UpdateChecker:
 
     @staticmethod
     def compare_versions(current: str, latest: str) -> bool:
-        """
-        Simple semantic version comparison.
-
-        Args:
-            current: Current version string (e.g., "1.1.0")
-            latest: Latest version string (e.g., "1.2.0")
-
-        Returns:
-            True if latest > current, False otherwise
-        """
+        """True if latest is a newer dotted version than current."""
         if not UpdateChecker.is_valid_version(current) or not UpdateChecker.is_valid_version(latest):
             return False
 
@@ -182,15 +130,7 @@ class UpdateChecker:
 
     @classmethod
     def get_cached_update_info(cls, current_version: str) -> str | None:
-        """
-        Examine the cache for an update for the current version.
-
-        Args:
-            current_version: The current version string
-
-        Returns:
-            The latest version string if an update is available from cache, None otherwise
-        """
+        """Return a cached newer version for current_version, or None."""
         cache_data = cls.load_cache_data()
 
         if not cache_data:
@@ -207,16 +147,7 @@ class UpdateChecker:
 
     @classmethod
     def check_for_updates_sync(cls, current_version: str, check_interval: int | None = None) -> str | None:
-        """
-        Synchronous version of update check with rate limiting.
-
-        Args:
-            current_version: The current version string (e.g., "1.1.0")
-            check_interval: Time in seconds between checks (default: from config)
-
-        Returns:
-            The latest version string if an update is available, None otherwise
-        """
+        """Return a newer version if one is available, using the cache when the check interval has not elapsed."""
         if not cls.is_valid_version(current_version):
             return None
 
