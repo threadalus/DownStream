@@ -78,7 +78,7 @@ YAML_MERGE = "tag:yaml.org,2002:merge"
 ROUTE_LOCK = threading.RLock()
 UNSET = object()
 # This identifier is interpolated into the existing device-in-use message.
-_REDACTED_RULE = "a-configured-rule".replace("-", " ")
+_REDACTED_RULE = "a configured rule"
 _RouteInventory = tuple[list[dict], list[dict], dict[str, dict], dict[str, str], dict[str, set[str]]]
 _RouteValue = str | dict[str, str | None] | None
 CDM_DEVICE_INFO = {
@@ -1369,7 +1369,6 @@ def remote_save(yaml_file: Path, form: dict, was: str | None) -> str | None:
         if old is not None and (
             not isinstance(field(old, "type"), (str, type(None))) or remote_kind(old) not in REMOTE_KINDS
         ):
-            # The translation catalog records the expressions used in the error template.
             was = "***" if has_secret(str(was), secrets) else was
             old = {"type": remote_view(old, secrets)["type"] or "custom"}
             raise CdmError(f"{was} is a {remote_kind(old)} remote CDM: change it in Downloader’s Advanced Settings")

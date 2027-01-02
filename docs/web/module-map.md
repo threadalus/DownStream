@@ -20,7 +20,7 @@ Read the sibling table first when you plan new code. Put new work in the module 
 | `downstream/web/eligibility.py` | Provider eligibility shared by series probing and movie search | `downstream/web/eligibility.py::display_name` |
 | `downstream/web/episode_cache.py` | Local Sonarr episode lists used for browsing only | `downstream/web/episode_cache.py::Episodes` |
 | `downstream/web/files.py` | Whole-file atomic writes and web redaction re-exports | `downstream/web/files.py::read_json` |
-| `downstream/web/i18n.py` | Server-side page translations and plural choice | `downstream/web/i18n.py::catalog` |
+| `downstream/web/i18n.py` | Notification texts, returned unchanged | `downstream/web/i18n.py::tr` |
 | `downstream/web/jobs.py` | The durable job store and queue admission records | `downstream/web/jobs.py::JobError` |
 | `downstream/web/live.py` | One repeated reading shared by every open live stream | `downstream/web/live.py::Feed` |
 | `downstream/web/movies.py` | Radarr movie search, download choice and import | `downstream/web/movies.py::NotNow` |
