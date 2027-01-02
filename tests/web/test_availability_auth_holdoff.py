@@ -95,9 +95,6 @@ async def make_world(tmp_path, monkeypatch):
         await client.close()
 
 
-# ---- AC #1: 48-hour holdoff on built-in engine and worker ----
-
-
 @pytest.mark.parametrize(("workers", "backend"), [((), BUILT_IN), (("Box",), "Box")])
 async def test_refused_signin_holds_off_for_48_hours_on_linked_series(make_world, workers, backend):
     world = await make_world()
@@ -236,9 +233,6 @@ async def test_two_attached_sources_on_same_service_stop_probing_after_first_ref
     assert await world.refresh_managed() == {}
 
 
-# ---- AC #2: Sign-in, cache clear, and manual refresh ask straight away ----
-
-
 @pytest.mark.parametrize(("workers", "backend"), [((), BUILT_IN), (("Box",), "Box")])
 async def test_signin_asks_again_straight_away_after_refusal(make_world, workers, backend):
     world = await make_world()
@@ -301,9 +295,6 @@ async def test_manual_refresh_asks_again_straight_away_after_refusal(make_world,
     assert stan["status"] == "found" and set(asked) == {backend}
 
 
-# ---- AC #3: Service and worker isolation ----
-
-
 async def test_one_services_refusal_does_not_hold_off_another_service(make_world):
     world = await make_world(services=("STAN", "PMTP"))
     show = {
@@ -359,9 +350,6 @@ async def test_refusal_on_one_worker_does_not_hold_off_signed_in_worker(make_wor
     assert "Box" not in asked
 
 
-# ---- AC #4: Non-auth errors behave as before ----
-
-
 @pytest.mark.parametrize(("workers", "backend"), [((), BUILT_IN), (("Box",), "Box")])
 async def test_network_error_is_still_retried_by_automatic_refresh(make_world, workers, backend):
     world = await make_world()
@@ -377,9 +365,6 @@ async def test_network_error_is_still_retried_by_automatic_refresh(make_world, w
     world.later(hours=1)
     retried = await world.refresh_managed()
     assert retried.get(backend, 0) > 0
-
-
-# ---- AC #5: Known episodes and qualities are kept when a check is refused ----
 
 
 @pytest.mark.parametrize(

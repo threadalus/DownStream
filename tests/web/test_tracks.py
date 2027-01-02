@@ -168,9 +168,6 @@ def _sample_parts() -> list[dict[str, Any]]:
     ]
 
 
-# ---- Track normalization ----
-
-
 def test_build_season_tracks_normalizes_and_sorts_all_track_kinds():
     parts = [
         {
@@ -355,9 +352,6 @@ def test_build_season_tracks_no_runtime_leaves_estimated_bytes_none():
     result = tracks.build_season_tracks(_sample_parts(), runtime_minutes=0)
     assert all(v["estimated_bytes"] is None for v in result["video"])
     assert all(a["estimated_bytes"] is None for a in result["audio"])
-
-
-# ---- compute_default_selection ----
 
 
 def test_compute_default_selection_with_and_without_ladder():
@@ -547,9 +541,6 @@ def test_compute_default_selection_respects_ladder_languages():
     )
     assert res_base["defaults"]["audio"] == ["a-fr-51"]
     assert res_base["defaults"]["subtitles"] == ["s-fr"]
-
-
-# ---- POST /api/series/{tvdb}/tracks endpoint ----
 
 
 def _seed_tracks_engine() -> FakeEngine:
@@ -918,9 +909,6 @@ async def test_series_tracks_quality_ladder_and_season_pages(tmp_path: Path, mon
         assert body["seasons"]["1"]["defaults"]["video"] == "v-1080-avc"
         assert body["seasons"]["2"]["service"] == "STAN"
         assert body["seasons"]["2"]["serviceEpisode"] == "S01E01"
-
-
-# ---- bypass_ladder in with_options & POST /api/ui/download ----
 
 
 def test_with_options_bypass_ladder_disables_ladder_and_accept_without_mutating_show():

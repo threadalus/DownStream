@@ -265,7 +265,6 @@ def test_sync_now_shows_a_sync_running_until_it_ends(downstream, tmp_path, scree
     expect(bell.get_by_text("Library synced.")).to_have_count(0, timeout=10_000)
 
 
-# ---------- What the screen does when an answer is not what it expects ----------
 ASKING = {
     **LIVE[0],
     "prompt": {

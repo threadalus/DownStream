@@ -3,11 +3,11 @@ from unittest.mock import Mock
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from tests.web.test_web import reloaded_web
+from tests.web.web_helpers import _reload_web
 
 
 def test_post_probe_uses_primary_source_when_top_level_listing_is_absent(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
+    web = _reload_web(tmp_path, monkeypatch)
     show = {
         "service_priority": ["ATVP", "STAN"],
         "sources": [

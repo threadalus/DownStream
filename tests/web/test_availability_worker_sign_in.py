@@ -150,9 +150,6 @@ async def world(tmp_path, monkeypatch):
         yield world
 
 
-# ---- plan_availability_refresh ----
-
-
 @pytest.mark.parametrize(
     ("workers", "route", "backend"),
     [
@@ -196,9 +193,6 @@ async def test_a_sign_in_on_another_engine_does_not_ask_the_worker_again(world, 
     assert await world.check() == ("needs_auth", {})
 
 
-# ---- _availability_service_signatures ----
-
-
 async def test_only_the_workers_own_sign_in_state_changes_the_signature(world):
     world.configure("Box", route="box")
     assert (await world.check())[0] == "found"
@@ -238,9 +232,6 @@ async def test_a_moved_service_uses_the_new_workers_sign_in(world):
     assert status == "found" and set(asked) == {"Attic"}
 
 
-# ---- eligible_services ----
-
-
 async def test_a_signed_in_worker_stays_eligible_when_the_built_in_engine_needs_sign_in(world):
     world.configure("Box", route="box")
     world.signed_in(BUILT_IN, state="needs_user_action")
@@ -267,9 +258,6 @@ async def test_the_built_in_engines_own_record_still_decides_without_a_worker(wo
     world.later(minutes=1)
     world.signed_in(BUILT_IN)
     assert "STAN" in await world.services()
-
-
-# ---- Which engine, and how often ----
 
 
 async def test_a_linked_service_whose_worker_needs_sign_in_is_never_asked_over_and_over(world):
@@ -309,8 +297,6 @@ async def test_a_worker_that_is_not_configured_any_more_never_borrows_the_built_
     world.signed_in(BUILT_IN)
     assert "STAN" not in await world.services()
 
-
-# ---- Clearing the cache (#670) ----
 
 ONE, ALL = "cache/STAN/clear", "maintenance/clear-cache"
 both_buttons = pytest.mark.parametrize("button", [ONE, ALL])

@@ -121,9 +121,6 @@ def leftover_session(server):
     server.sign_ins({}, {"a" * 32: SESSION})
 
 
-# ---- What reading the activity does today ----
-
-
 def test_activity_read_moves_an_inbox_still_in_its_old_file(server):
     legacy_inbox(server)
     (original,) = server.saved()[0].values()

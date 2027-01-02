@@ -1,7 +1,5 @@
 """The beta navigation (#488): the tab bar's five, the sidebar's groups, the current place for every route, the counts
 and badges, and a phone's ways to the places inside Downloads, Services and Settings. Each runs at 390px and 1280px.
-
-A place whose screen is not built yet opens the shell's own Can't Load state: the tests that follow it expect that.
 """
 
 import json

@@ -81,9 +81,6 @@ def find(movies, sync, fake, entry, movie):
     return movies.find_film(entry, movie, fake.sync(), {})
 
 
-# ---- Matching ----
-
-
 def test_a_search_takes_the_film_of_radarrs_year_over_a_remake_of_the_same_title(env):
     sync, movies, _, fake, _ = env
     fake.catalogue.search_results[("RTLP", "The Thing")] = [
@@ -205,9 +202,6 @@ def test_a_listing_that_fails_for_the_service_is_a_failure_one_it_refuses_is_a_m
     assert find(movies, sync, fake, {"service": "RTLP"}, MATRIX)["title"] == "https://rtl/matrix"  # back: found at once
 
 
-# ---- The services searched ----
-
-
 def service(tag: str, **told) -> dict:
     return {"tag": tag, "cli_params": [], "needs_auth": True, "auth_methods": ["cookies"], "has_search": True, **told}
 
@@ -285,8 +279,6 @@ def test_credentials_the_downloader_cant_list_leave_the_other_services_searched(
     fake.fail_next("auth.list_profiles", EngineError(APIErrorCode.SERVICE_ERROR, "down"))
     assert movies.configured_services({}, sync.COORDINATOR) == ["RTLP"]
 
-
-# ---- The search ----
 
 LADDER = {
     "name": "4K first",
@@ -801,9 +793,6 @@ def test_the_last_search_is_kept_for_the_page_until_the_movies_ladder_changes(en
     assert movies.listing(URL, KEY, coord, allow_live=True)[0]["search"] is None
 
 
-# ---- The sync and the download ----
-
-
 def radarr_list(movies_listed: list[dict]) -> None:
     responses.get(f"{URL}/api/v3/movie", json=movies_listed)
 
@@ -1036,9 +1025,6 @@ def test_a_movies_own_false_flag_beats_downstream_yamls_true(env):
     request = movies.movie_request(entry, MATRIX, "RTLP", "https://rtl/matrix", config, downloads, fake.sync())
     dl = request.runtime_options()["options"]
     assert "--no-audio" not in dl and dl["--no-subs"] is True
-
-
-# ---- Radarr's import, checked ----
 
 
 def waiting_file(downloads: Path) -> Path:
@@ -1296,9 +1282,6 @@ def test_each_import_that_ends_told_or_failed_is_counted_for_the_movies_screens_
     assert movies.imports_ended == 2
 
 
-# ---- Radarr down, or none set up ----
-
-
 @responses.activate
 def test_radarr_down_stops_the_movie_sync_told_once_without_the_key(env):
     sync, movies, _, _, told = env
@@ -1322,8 +1305,6 @@ def test_without_radarr_nothing_is_asked_and_the_movies_survive_a_save_of_the_pa
     sync.CONFIG_STORE.write(config)
     assert yaml.safe_load(sync.CONFIG_FILE.read_text())["movies"][603]["title"] == "https://rtl/matrix"
 
-
-# ---- The page (#132): the list, a movie's preferences, a search and a download asked for by hand ----
 
 PROXY = "http://user:hunter2@proxy:3128"
 
@@ -3921,8 +3902,6 @@ def test_stopped_scan_retains_unvisited_movies_and_service_change_forces_recheck
     assert web.scan_upgrades()
     assert len(fake.recorded("catalogue.search")) == before + 1
 
-
-# ---- A replacement is approved only for the file its search was made for (#401) ----
 
 UNSEARCHED = "The last search doesn't cover the file Radarr has now. Search again before replacing it."
 

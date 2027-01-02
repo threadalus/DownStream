@@ -1,4 +1,4 @@
-"""Static and unit checks for Phase 5 container packaging artifacts (#58)."""
+"""Static and unit checks for container packaging artifacts (#58)."""
 
 from __future__ import annotations
 
