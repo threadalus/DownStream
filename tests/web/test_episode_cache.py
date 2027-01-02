@@ -585,6 +585,20 @@ def test_an_indexed_list_changed_by_an_older_version_is_read_anew(db):
         assert conn.execute("SELECT COUNT(*) FROM episode_rows").fetchone()[0] == 0
 
 
+def test_one_unreadable_revision_hides_only_its_own_list(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    for sid in (1, 2):
+        cache.save(cache.key(target, sid), [{**EPISODE, "id": sid}], f"{sid}:v1")
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE cache_entries SET payload_json = 'not json' WHERE store = ? AND key = ?",
+            (episode_cache.INDEX, cache.key(target, 1)),
+        )
+    found = cache.cached_with_saved(target, {"1": "1:v1", "2": "2:v1"}, episode_cache.ANY_TIME)
+    assert {sid: [ep["id"] for ep in rows] for sid, (rows, _, _) in found.items()} == {"2": [2]}
+
+
 async def test_lists_saved_by_an_older_version_are_indexed_once_outside_requests(db):
     target = sonarr.SonarrTarget("https://one", "a")
     cache = episode_cache.Episodes(db, Mock())

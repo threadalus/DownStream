@@ -540,6 +540,22 @@ def test_a_library_reads_its_jobs_once_and_works_out_each_ladder_once(env, monke
     assert (len(loads), sorted(stamped, key=str)) == (1, sorted([LADDER["name"], "Own", None], key=str))
 
 
+def test_a_waiting_movie_is_found_by_name_where_downloads_cannot_be_listed(env, monkeypatch):
+    sync, movies, downloads, *_ = env
+    waiting_file(downloads)
+    library = [{**MATRIX, "hasFile": False}, {**THING, "hasFile": False}]
+
+    def refuse(_path):
+        raise PermissionError("no listing")
+
+    monkeypatch.setattr(movies.os, "scandir", refuse)
+    listed = movies.listing(URL, KEY, sync.COORDINATOR, library=library)
+    assert {row["tmdbId"]: (row["waiting"], row["status"]) for row in listed} == {
+        603: (True, "downloading"),
+        THING["tmdbId"]: (False, "missing"),
+    }
+
+
 def test_unset_ladder_priority_change_invalidates_pre_change_cached_report(env):
     sync, movies, _, fake, _ = env
     set_config(sync, settings={"service_priority": ["BB", "AA"]})

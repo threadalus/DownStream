@@ -824,6 +824,19 @@ async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_pat
         assert [op for op, *_ in fake.calls] == ([] if episode_only else ["episodes"])
 
 
+async def test_catchup_leaves_out_an_aired_episode_its_service_has_not_released(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    now = web.datetime.now(web.timezone.utc)
+    aired = [now - web.timedelta(days=5), now - web.timedelta(hours=1)]
+    episodes = [_catchup_episode(n, airDateUtc=web.utc_iso(at)) for n, at in enumerate(aired, 1)]
+    series = {"id": 10, "tvdbId": 1, "title": "Winter"}
+    async with _catchup_library(web, tmp_path, monkeypatch, series, episodes) as (app, fake, cache):
+        web.write_config({"series": {1: {"managed": True, "release_time": "23:59", "release_day": 1}}})
+        await cache.refresh()
+        result = json.loads((await web.missing(SimpleNamespace(app=app, query={}))).text)
+        assert [row["episodeId"] for row in result["items"]] == [101]
+
+
 async def test_catchup_lists_downloads_once_and_still_asks_by_name_where_it_cannot(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     series = {"id": 10, "tvdbId": 1, "title": "Winter"}
