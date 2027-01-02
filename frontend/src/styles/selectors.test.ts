@@ -11,7 +11,7 @@ function selectors(css: string): string[] {
 }
 
 // For `:has(…) > *` and `* + *` the browser can't tell which elements a change affects, so adding one element to any
-// screen restyles the whole app: 30 ms with 1,100 movies drawn. Name the element, or use a selector without :has().
+// screen restyles the whole app: 25 ms with 1,100 movies drawn. Name the element, or use a selector without :has().
 const RESTYLES_EVERYTHING = [/:has\((?:[^()]|\([^()]*\))*\)\s*[>~+ ]\s*\*(?![\w-])/, /\*\s*\+\s*\*/];
 
 describe('stylesheets', () => {
