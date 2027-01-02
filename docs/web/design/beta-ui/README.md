@@ -39,7 +39,7 @@ Never copy a file from it into this repository and never attach one to an issue 
 
 ## Rules of a build
 
-- New and migrated screens live in `frontend/src/` using React 19, strict TypeScript, Vite, TanStack Router, and TanStack Query, with screen-scoped CSS (CSS Modules or route-wrapper scoping). Unmigrated vanilla screens remain under `downstream/web/static/js/<name>.js` (`render(root, params)` returning a cleanup function) and `downstream/web/static/css/<name>.css` until migrated.
+- Screens live in `frontend/src/` using React 19, strict TypeScript, Vite, TanStack Router, and TanStack Query, with screen-scoped CSS (CSS Modules or route-wrapper scoping).
 - Use shared UI primitives and design tokens consistently. Where a shared piece lacks something, extend it in the smallest way without breaking existing callers.
 - Match the design: layout, spacing, type, colour, motion, wording and every state.
   Markup and CSS may be ported from `src/`; its fake data layer is not the app's.
