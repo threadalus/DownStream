@@ -57,12 +57,7 @@ def _engine_error(
 
 
 def test_unreachable_is_notified_once_after_two_checks_then_back(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sent = []
     monkeypatch.setattr(
         web.sonarr_sync,
@@ -87,12 +82,7 @@ def test_unreachable_is_notified_once_after_two_checks_then_back(tmp_path, monke
 
 
 def test_state_and_cdm_details_redact_downloader_errors(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     error = _engine_error("X-Secret-Key: example-sensitive-value")
     monkeypatch.setattr(web.sonarr_sync, "all_services", lambda: (_ for _ in ()).throw(error))
     monkeypatch.setattr(web, "sonarr_series", lambda: [])
@@ -114,12 +104,7 @@ def test_state_and_cdm_details_redact_downloader_errors(tmp_path, monkeypatch):
 
 
 def test_a_local_downloader_that_cannot_start_is_down_and_the_other_states_still_refresh(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     fake = FakeEngine()
     fake.fail_next("system.health", _engine_error("engine unavailable"))
     web.sonarr_sync.set_engine(fake)
@@ -136,13 +121,8 @@ def test_the_downloader_test_needs_the_setup_code_before_the_setup(tmp_path, mon
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.setenv("SETUP_TOKEN", "code")
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     fake = FakeEngine(services=[{"tag": "A"}, {"tag": "B"}, {"tag": "C"}])
     web.sonarr_sync.set_engine(fake)
 
@@ -163,12 +143,7 @@ def test_the_downloader_test_needs_the_setup_code_before_the_setup(tmp_path, mon
 
 
 def test_service_sites_come_from_url_and_help_and_survive_odd_urls(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.sonarr_sync.set_engine(
         FakeEngine(
             services=[
@@ -187,12 +162,7 @@ def test_service_sites_come_from_url_and_help_and_survive_odd_urls(tmp_path, mon
 
 
 def test_a_lost_password_is_replaced_and_sessions_end(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -214,12 +184,7 @@ def test_a_lost_password_is_replaced_and_sessions_end(tmp_path, monkeypatch):
 
 
 def test_an_episode_file_is_summed_up_from_sonarr_media_info(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     f = {
         "size": 4093382561,
         "releaseGroup": "YGG",
@@ -265,12 +230,7 @@ def test_maintenance_only_runs_serve_actions_and_jobs_are_checked(tmp_path, monk
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     fake = FakeEngine(jobs={"0f1e2d3c-aaaa-bbbb": {"job_id": "0f1e2d3c-aaaa-bbbb", "status": "downloading"}})
     web.sonarr_sync.set_engine(fake)
     web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
@@ -751,12 +711,7 @@ def test_authentication_status_refresh_skips_full_diagnostics(tmp_path, monkeypa
 def test_save_cookies_refuses_overwrite_when_adding(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     folder = tmp_path / "Cookies"
     auth = {"password": "synth-hash", "secret": "synth-signing"}
     web.write_config({**web.read_config(), "auth": auth})
@@ -886,12 +841,7 @@ def test_concurrent_create_only_cookie_saves_never_overwrite(tmp_path, monkeypat
 def test_stats_add_up_the_history(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     now = datetime(2026, 9, 24, 12, tzinfo=timezone.utc)
     card = lambda days, service, outcome, secs=60: {
         "started": (now - timedelta(days=days)).isoformat(),
@@ -929,12 +879,7 @@ def test_stats_weeks_start_on_monday_in_the_app_s_time_zone(tmp_path, monkeypatc
     from datetime import datetime, timezone
     from zoneinfo import ZoneInfo
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web.sonarr_sync, "LOCAL", ZoneInfo("Asia/Tokyo"))
     now = datetime(2026, 11, 9, 3, tzinfo=timezone.utc)  # Monday 12:00 in Tokyo
     card = lambda started: {
@@ -952,12 +897,7 @@ def test_stats_weeks_start_on_monday_in_the_app_s_time_zone(tmp_path, monkeypatc
 
 
 def test_season_maps_are_suggested_by_dates_else_by_order(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     ours = [{"season": 34, "air_date": f"2026-09-{d:02}"} for d in (1, 8, 15)] + [
         {"season": 33, "air_date": "2025-09-02"}
     ]
@@ -973,12 +913,7 @@ def test_season_maps_are_suggested_by_dates_else_by_order(tmp_path, monkeypatch)
 
 
 def test_a_series_is_failing_after_three_failures_in_a_row(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     card = lambda tvdb, outcome, n, cause="": {
         "tvdbId": tvdb,
         "outcome": outcome,
@@ -1551,12 +1486,7 @@ def test_a_broken_downloader_yaml_is_left_intact_and_the_alerts_still_go(tmp_pat
     from datetime import datetime, timezone
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path / "data", monkeypatch)
     conf = tmp_path / "downstream.yaml"
     broken = "serve:\n  api_secret: [a\ncdm:\n"
     conf.write_text(broken)
@@ -1611,12 +1541,7 @@ def test_a_broken_downloader_yaml_is_left_intact_and_the_alerts_still_go(tmp_pat
 def test_every_icon_the_page_names_is_served_before_login(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.reset_password("a-password")  # set up: anything not open now needs a session
     html = web._load_dist_bundle()[1]
     icons = set(re.findall(r'<link rel="(?:icon|apple-touch-icon)"[^>]*href="(/[^"]+)"', html))
@@ -1676,12 +1601,7 @@ def test_a_service_list_is_kept_for_the_series_as_it_is(tmp_path, monkeypatch):
     import json
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {"service": "RMCP", "title": "https://rmc/x"}
     monkeypatch.setattr(web, "read_config", lambda: {"series": {84095: show}})
     web.keep_service_list(
@@ -1717,12 +1637,7 @@ def test_a_service_list_is_kept_for_the_series_as_it_is(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("failure", [None, "limited", "invalid"])
 def test_manual_refresh_searches_other_services_and_returns_suggestions(tmp_path, monkeypatch, failure):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {"service": "IV", "title": "https://iview/show"}
     found = {"available": {}, "titles": []}
     suggestion = {"2": {"service": "SBS", "url": "https://sbs/show", "count": 8}}
@@ -1774,12 +1689,7 @@ def test_manual_refresh_searches_other_services_and_returns_suggestions(tmp_path
 
 
 def test_a_manual_search_does_not_overwrite_a_listing_refreshed_while_it_ran(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {"service": "IV", "title": "https://iview/show"}
     monkeypatch.setattr(web, "probe_series", lambda *args: {"available": {}, "titles": []})
     newer = {"available": {"77": {"service": "S02E01"}}, "titles": []}
@@ -1801,12 +1711,7 @@ def test_a_manual_search_does_not_overwrite_a_listing_refreshed_while_it_ran(tmp
 
 
 def test_older_probe_finishing_last_cannot_replace_newer_conflicts(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {"service": "IV", "title": "https://iview/show"}
 
     def probe_one(show, series_id, title, seasons):
@@ -1844,12 +1749,7 @@ def test_service_lists_are_refreshed_weekly_one_series_at_a_time(tmp_path, monke
     import json
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     now = datetime(2026, 11, 12, 9, tzinfo=timezone.utc)
     series = {
         1: {"service": "IV", "title": "https://iview/fresh"},
@@ -1951,12 +1851,7 @@ def test_older_matching_version_refreshes_episode_list_only_and_clears_stale_war
     import json
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     recent = (now - timedelta(days=2)).isoformat()
     series = {
@@ -2099,12 +1994,7 @@ def test_older_matching_version_refreshes_spread_across_weekly_passes(tmp_path, 
     import json
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     recent = (now - timedelta(days=1)).isoformat()
 
@@ -2229,12 +2119,7 @@ def test_older_matching_version_refreshes_spread_across_weekly_passes(tmp_path, 
 def test_a_season_missing_from_its_service_is_found_on_another_and_kept(tmp_path, monkeypatch):
     import pytest
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     show = {
         "service": "BINGE",
@@ -2379,12 +2264,7 @@ def test_a_season_pages_rate_limit_stops_the_listing(monkeypatch):
 
 
 def test_a_seasons_best_quality_is_asked_of_one_episode_and_kept_with_the_listing(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     show = {"service": "IV", "title": "https://iview/x"}
     eps = [
@@ -2496,12 +2376,7 @@ def test_a_services_episodes_are_found_in_sonarr_by_their_title():
 
 
 def test_a_country_title_finds_its_episode_and_a_number_saying_another_finds_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # J'irai dormir chez vous: RMC+ has 17 seasons of its own, TVDB 3 here; the titles are countries
     service = [
         {"type": "episode", "season": 1, "number": 1, "name": "Japon"},
@@ -2550,12 +2425,7 @@ def test_a_country_title_finds_its_episode_and_a_number_saying_another_finds_not
 
 
 def test_an_episode_named_by_the_first_of_its_stories_is_available_by_its_very_title(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # RBT on 9Now lists one episode, two stories, no date
     service = [
         {
@@ -2591,12 +2461,7 @@ def test_an_episode_named_by_the_first_of_its_stories_is_available_by_its_very_t
 
 
 def test_the_same_stories_in_another_order_are_the_episodes_very_title_and_alike_ones_are_not(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # The First 48 on Binge: the same two stories the other way round, and two stories spelt a little differently
     service = [
         {"type": "episode", "season": 12, "number": 17, "name": "Night Shift / Mobbed"},
@@ -2651,12 +2516,7 @@ def test_the_same_stories_in_another_order_are_the_episodes_very_title_and_alike
 
 
 def test_a_title_added_by_its_stories_does_not_change_how_the_other_episodes_are_found(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # two titles meet ours: too few to say a title that differs under the same number is another episode, so the
     # third is found by its number. A fourth found only by its stories must not tip that over
     service = [
@@ -2722,12 +2582,7 @@ def test_a_title_added_by_its_stories_does_not_change_how_the_other_episodes_are
 
 
 def test_a_title_added_by_its_stories_does_not_hand_its_old_number_to_another_episode(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Sonarr's S02E13 is the service's S02E15 by its stories, no longer its S02E13 by number. That number, now free,
     # is not given to Sonarr's S02E01 (the 13th episode), which stays where it was found before
     service = [
@@ -2826,12 +2681,7 @@ def test_a_title_added_by_its_stories_does_not_hand_its_old_number_to_another_ep
 
 
 def test_an_episode_at_its_own_number_is_kept_when_its_title_only_differs_a_little(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Kath & Kim on Netflix: the titles meet Sonarr's, so a title that says another episode refuses its number. An
     # article more, a word less or other spaces do not say another episode; another title does.
     pairs = [
@@ -2895,12 +2745,7 @@ def test_an_episode_at_its_own_number_is_kept_when_its_title_only_differs_a_litt
 
 
 def test_crossover_first_story_matches_part_numbered_sonarr_title_at_same_number(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # FBI: Most Wanted (#328): Paramount+ names S01E09 after both halves; Sonarr calls it "Reveille (2)"
     pairs = [
         ("Dopesick", "Dopesick"),
@@ -2947,12 +2792,7 @@ def test_crossover_first_story_matches_part_numbered_sonarr_title_at_same_number
 
 
 def test_untrusted_listing_refuses_number_and_absolute_matches_but_keeps_title_and_map(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setitem(web.sonarr_sync.SETTINGS, "country", "AU")
     # Another programme in the same language (#324): 6 pairs disagree, 1 special matches by title
     service = [
@@ -3156,12 +2996,7 @@ def test_untrusted_listing_refuses_number_and_absolute_matches_but_keeps_title_a
 
 
 def test_season_page_sync_scopes_untrusted_check_to_its_own_season(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     monkeypatch.setitem(sync.SETTINGS, "country", "AU")
     s1_titles = [
@@ -3307,12 +3142,7 @@ def test_season_page_sync_scopes_untrusted_check_to_its_own_season(tmp_path, mon
 
 
 def test_untrusted_language_check_uses_only_numbered_pairs(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setitem(web.sonarr_sync.SETTINGS, "country", "AU")
     sonarr = [
         {
@@ -3411,12 +3241,7 @@ def test_untrusted_language_check_uses_only_numbered_pairs(tmp_path, monkeypatch
 
 
 def test_five_valid_crossover_pairs_do_not_trip_untrusted_guard(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setitem(web.sonarr_sync.SETTINGS, "country", "AU")
     pairs = [
         ("The Reveille / American Dreams", "The Reveille (2)"),
@@ -3521,12 +3346,7 @@ def test_five_valid_crossover_pairs_do_not_trip_untrusted_guard(tmp_path, monkey
 
 
 def test_the_schedule_knows_each_episodes_latest_download(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.sonarr_sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     for id_ in (
         "20260927-100000-1-S01E02",
@@ -3552,12 +3372,7 @@ def test_the_schedule_knows_each_episodes_latest_download(tmp_path, monkeypatch)
 
 
 def test_a_service_naming_episodes_in_another_language_is_matched_through_tmdb(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Futurama: Disney+ France names it in French and has seasons of its own after S11; Sonarr names it in English
     service = [
         {"type": "episode", "season": 2, "number": n, "name": name}
@@ -3651,12 +3466,7 @@ def test_a_service_naming_episodes_in_another_language_is_matched_through_tmdb(t
 
 
 def test_two_episodes_aired_the_same_day_keep_their_number_and_their_titles(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Futurama S11E01 and E02 came out together; Disney+ France has them as S14E01 and E02, in French
     pairs = [
         (1, "Beef", "Embrouille et barbaque"),
@@ -3708,12 +3518,7 @@ def test_two_episodes_aired_the_same_day_keep_their_number_and_their_titles(tmp_
 def test_the_menu_counts_the_downloads_going_on(tmp_path, monkeypatch):
     import asyncio
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web.sonarr_sync.EpisodeRun, "active", {"a", "b"})
     monkeypatch.setattr(
         web.sonarr_sync.EpisodeRun,
@@ -3831,12 +3636,7 @@ def test_counts_leaves_a_finished_sign_in_to_the_screen_that_follows_it(tmp_path
 
 
 def test_a_broadcast_schedule_is_checked_on_save(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     plan = web.check_broadcast(
         {
             "from": "s01e02",
@@ -3876,12 +3676,7 @@ def test_a_broadcast_schedule_is_checked_on_save(tmp_path, monkeypatch):
 def test_a_tmdb_error_never_shows_its_url(tmp_path, monkeypatch):
     import requests
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     response = requests.Response()
     response.status_code, response.url = (
         404,
@@ -3896,12 +3691,7 @@ def test_a_tmdb_error_never_shows_its_url(tmp_path, monkeypatch):
 
 
 def test_tvdbs_own_titles_in_your_language_match_a_service_that_numbers_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Les Rencontres du Papotin: Molotov numbers nothing, Sonarr's titles are all "TBA", TVDB's website names the guests
     service = [
         {"type": "episode", "season": 0, "number": n, "name": name}
@@ -4005,12 +3795,7 @@ def test_the_api_key_opens_api_v1_only_and_its_answers_keep_their_shape(tmp_path
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -4127,12 +3912,7 @@ def test_the_api_key_opens_api_v1_only_and_its_answers_keep_their_shape(tmp_path
 
 
 def test_an_episode_table_is_kept_as_the_sync_looks_it_up(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     numbering = web.check_numbering({"episode_map": {"s1e6": "S2E5.2"}}, "x")
     assert numbering["episode_map"] == {"S01E06": "S02E05.2"}
     assert web.sonarr_sync.service_episode(numbering, 1, 6) == "S02E05.2"
@@ -4143,12 +3923,7 @@ def test_wrong_passwords_sent_all_at_once_are_all_counted(tmp_path, monkeypatch)
     import time
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -4181,12 +3956,7 @@ def test_wrong_passwords_sent_all_at_once_are_all_counted(tmp_path, monkeypatch)
 
 
 def login_limit_app(tmp_path, monkeypatch, proxy_from):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -4578,12 +4348,7 @@ def test_the_rule_the_live_stream_rechecks_accepts_the_api_key_where_the_middlew
 
 
 def test_the_proxy_addresses_can_be_saved_without_proxy_sign_in(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     assert web.check_proxy_auth("", " 172.18.0.5/16 ") == (
         "",
         "172.18.0.0/16",
@@ -4591,12 +4356,7 @@ def test_the_proxy_addresses_can_be_saved_without_proxy_sign_in(tmp_path, monkey
 
 
 def test_check_targets_keeps_an_empty_level_list_and_defaults_only_a_missing_one(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     saved = ["ntfy://none", "ntfy://old", "ntfy://some"]
     got = web.check_targets(
         {
@@ -4621,12 +4381,7 @@ def test_check_targets_keeps_an_empty_level_list_and_defaults_only_a_missing_one
 def test_notification_tokens_and_proxy_passwords_never_reach_the_browser(tmp_path, monkeypatch):
     import copy
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     hook = "https://discord.com/api/webhooks/123/SECRETTOKEN"
     web.write_config(
         {
@@ -4771,12 +4526,7 @@ def test_a_new_password_or_logging_out_others_forgets_every_push_device(tmp_path
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -4812,12 +4562,7 @@ def test_every_answer_refuses_frames_and_the_api_replaces_only_when_asked(tmp_pa
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -4878,12 +4623,7 @@ def as_page_sends(web, body: dict, versions: dict | None = None) -> dict:
 
 
 def test_a_save_refuses_an_unknown_release_time_zone(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
     show = {"service": "iV", "title": "https://example.com/show", "release_time": "06:00"}
 
@@ -4904,12 +4644,7 @@ def test_a_save_refuses_an_unknown_release_time_zone(tmp_path, monkeypatch):
 
 
 def test_a_learned_release_time_is_asked_for_on_a_zone_typed_but_not_saved(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web.sonarr_sync, "LOCAL", web.sonarr_sync.ZoneInfo("Australia/Melbourne"))
     seen = {  # aired 21:00 Paris, out 06:02 Paris the day after (14:02 in Melbourne)
         "a": {"tvdbId": 7, "aired": "2026-07-13T19:00:00Z", "available": "2026-07-14T04:02:00Z"},
@@ -4928,12 +4663,7 @@ def test_a_learned_release_time_is_asked_for_on_a_zone_typed_but_not_saved(tmp_p
 
 
 def test_a_release_time_learnt_on_a_zone_changed_since_is_not_written(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {"service": "iV", "title": "https://example.com/show", "release_zone": "Europe/Paris"}
     web.write_config({**web.read_config(), "series": {7: dict(show)}})
     assert not web.release_learned(7, "14:00", 1, "")  # learnt on the local clock: Paris was set meanwhile
@@ -4947,12 +4677,7 @@ def test_a_release_burst_in_a_local_hour_repeated_lasts_its_minutes(tmp_path, mo
     time round (16:30Z); its burst ended 02:40 by the wall clock, the first 02:40 (15:40Z): before it began."""
     from datetime import datetime, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web.sonarr_sync, "LOCAL", web.sonarr_sync.ZoneInfo("Australia/Melbourne"))
     show = {"service": "NINE", "release_time": "01:30", "release_zone": "Asia/Tokyo"}
     ep = {"id": 7, "airDateUtc": "2026-04-04T15:00:00Z", "series": {"tvdbId": 1}, "hasFile": False}
@@ -4968,12 +4693,7 @@ def test_a_save_refuses_a_start_date_that_is_not_a_date(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
     show = {"service": "iV", "title": "https://example.com/show"}
 
@@ -5083,12 +4803,7 @@ def test_a_save_keeps_what_the_server_changed_since_the_page_loaded(tmp_path, mo
     import threading
     from types import SimpleNamespace
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     old, new = (
         {"password": "old-hash", "secret": "s1"},
         {"password": "new-hash", "secret": "s2"},
@@ -5237,12 +4952,7 @@ def test_saving_the_config_as_the_page_got_it_changes_nothing_and_leaks_no_secre
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(
         web, "known_services", lambda: None
     )  # Downloader out of reach: only the options' shape is checked
@@ -5371,12 +5081,7 @@ def test_the_api_takes_a_download_s_own_proxy_and_refuses_a_malformed_one(tmp_pa
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -5453,12 +5158,7 @@ def test_the_api_takes_a_download_s_own_codec_and_height_and_refuses_others(tmp_
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -5521,14 +5221,9 @@ def test_the_api_takes_a_download_s_own_codec_and_height_and_refuses_others(tmp_
 def test_paths_must_be_full_an_environment_key_never_follows_a_new_url_and_the_example_key_is_refused(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
     monkeypatch.setenv("SONARR_API_KEY", "envkey")
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     refused = lambda body: _raises(lambda: web.check_settings(body, {}))
     assert refused({"downloads": "downloads/../etc"}) and refused({"cookies_dir": "relative/cookies"})
     assert not refused(
@@ -5553,14 +5248,9 @@ def test_a_fresh_install_shows_its_addresses_and_folders_only_with_the_setup_cod
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.setenv("SETUP_TOKEN", "code")
     monkeypatch.setenv("SONARR_URL", "http://sonarr.lan:8989")
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
 
     async def go():
         async with TestClient(TestServer(web.app)) as client:
@@ -5579,12 +5269,7 @@ def test_a_session_cookie_copied_before_logging_out_is_refused_after(tmp_path, m
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -5963,12 +5648,7 @@ def test_two_sessions_made_in_the_same_second_log_out_separately(tmp_path, monke
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -5997,12 +5677,7 @@ def test_two_sessions_made_in_the_same_second_log_out_separately(tmp_path, monke
 def test_a_session_cookie_made_before_the_nonce_is_still_accepted_until_it_expires(tmp_path, monkeypatch):
     import hmac
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     auth = {"secret": "s1"}
     expires = int(web.time.time()) + 3600
     old = f"{expires}.{hmac.new(b's1', str(expires).encode(), 'sha256').hexdigest()}"
@@ -6017,12 +5692,7 @@ def test_a_session_cookie_made_before_the_nonce_is_still_accepted_until_it_expir
 
 
 def test_a_refused_notification_address_is_not_echoed_whole(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     try:
         web.check_urls(["tgram://NOTAVALIDTOKEN/42"])
         raise AssertionError("accepted")
@@ -6037,12 +5707,7 @@ def test_a_retry_asks_the_service_what_its_attempt_asked(tmp_path, monkeypatch):
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -6101,12 +5766,7 @@ def test_a_retry_with_options_downloads_with_them_this_once(tmp_path, monkeypatc
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -6260,12 +5920,7 @@ def test_retry_with_options_survives_running_job_and_restart_and_keeps_direct_bo
 def test_a_newer_release_is_told_and_github_out_of_reach_keeps_the_last_answer(tmp_path, monkeypatch):
     import requests
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "__version__", "1.9.0")
     assert web.update_info() is None  # nothing asked yet
 
@@ -6312,13 +5967,8 @@ def test_a_newer_release_is_told_and_github_out_of_reach_keeps_the_last_answer(t
 def test_the_backup_and_update_loops_go_on_after_any_error_and_stop_when_cancelled(tmp_path, monkeypatch, capsys):
     import yaml
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.delenv("DOWNSTREAM_NO_UPDATE_CHECK", raising=False)
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     waits = []
 
     async def sleep(seconds):
@@ -6357,12 +6007,7 @@ def test_the_backup_and_update_loops_go_on_after_any_error_and_stop_when_cancell
 
 
 def test_an_anime_numbered_from_its_first_episode_is_found_by_its_absolute_number(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Ranma 1/2 on Netflix: season 2 numbered on from season 1 (S02E13), its titles in French and Sonarr's in English
     service = [
         {"type": "episode", "season": s, "number": n, "name": f"Épisode français {n}"}
@@ -6415,12 +6060,7 @@ def test_an_anime_numbered_from_its_first_episode_is_found_by_its_absolute_numbe
 
 
 def test_a_release_burst_stops_at_a_failure_not_at_not_out_yet(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.sonarr_sync.RUNS_DIR.mkdir(parents=True)
     from datetime import datetime, timezone
 
@@ -6453,12 +6093,7 @@ def test_a_release_burst_stops_at_a_failure_not_at_not_out_yet(tmp_path, monkeyp
 
 def test_a_streaming_site_maps_to_the_code_this_downloader_has_for_it(tmp_path, monkeypatch):
     """HBO Max is MAX in one Downloader, HMAX in another; Apple TV+ ATV or ATVP (cases from PR #3, by Artic0din)."""
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
 
     def installed(*tags, help_site=None):
         services = [{"tag": t, "url": "", "help": ""} for t in tags]
@@ -6486,12 +6121,7 @@ def test_a_streaming_site_maps_to_the_code_this_downloader_has_for_it(tmp_path, 
 
 
 def test_accepted_audio_languages_are_language_codes(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     assert web.check_audio_accept(" FR,en-US  de ", "x") == "fr, en-us, de" and web.check_audio_accept(None, "x") == ""
     for bad in (
         "all",
@@ -6510,12 +6140,7 @@ def test_the_sync_grid_restarts_at_local_midnight_every_day(tmp_path, monkeypatc
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     paris = ZoneInfo("Europe/Paris")
     monkeypatch.setattr(web.sonarr_sync, "LOCAL", paris)
 
@@ -6589,12 +6214,7 @@ def test_a_check_before_release_that_fails_keeps_what_it_told(tmp_path, monkeypa
 def test_a_series_is_checked_hours_before_its_release_and_told_once(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     now = datetime(2026, 10, 5, 18, tzinfo=timezone.utc)
     series = {
         1: {"service": "TF1", "title": "a", "release_time": "21:00"},
@@ -6658,12 +6278,7 @@ def test_a_reverse_proxy_lets_in_only_from_its_own_address(tmp_path, monkeypatch
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     assert web.check_proxy_auth(" Remote-User ", "172.18.0.5/16, 10.0.0.1") == (
         "Remote-User",
         "172.18.0.0/16, 10.0.0.1/32",
@@ -6727,12 +6342,7 @@ def test_a_reverse_proxy_lets_in_only_from_its_own_address(tmp_path, monkeypatch
 def test_the_page_style_and_scripts_are_served_like_the_page(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -6845,12 +6455,7 @@ def test_the_page_style_and_scripts_are_served_like_the_page(tmp_path, monkeypat
     ids=["installed", "not-installed", "no-source"],
 )
 def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypatch, files, advice):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path / "data"))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path / "data", monkeypatch)
     assert (web.FRONTEND / "package.json").is_file()
     monkeypatch.setattr(web, "HERE", tmp_path)
     monkeypatch.setattr(web, "FRONTEND", tmp_path / "frontend")
@@ -6867,12 +6472,7 @@ def test_missing_frontend_dist_fails_fast_with_build_command(tmp_path, monkeypat
 def test_the_service_worker_is_served_before_login(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.reset_password("a-password")  # set up: anything not open now needs a session
 
     async def go():
@@ -6892,12 +6492,7 @@ def test_the_settings_are_backed_up_and_restored_but_never_the_password(tmp_path
     import yaml
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     auth = {"password": web.hash_password("password1"), "secret": "s1"}
     web.write_config(
         {
@@ -6960,12 +6555,7 @@ def test_a_restore_refuses_what_a_save_would_refuse(tmp_path, monkeypatch):
     import yaml
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -7005,12 +6595,7 @@ def test_a_restore_takes_a_null_number_setting_as_its_default(tmp_path, monkeypa
     import yaml
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -7096,12 +6681,7 @@ def test_a_restore_refuses_a_number_setting_a_save_would_refuse(tmp_path, monkey
     import yaml
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -7158,12 +6738,8 @@ def test_an_episode_without_its_preferred_audio_is_got_again_once_it_comes(tmp_p
     import json
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     config = {
         "series": {
             111: {
@@ -7234,12 +6810,8 @@ def test_an_episode_without_its_preferred_audio_is_got_again_once_it_comes(tmp_p
 def test_upgrade_auth_failure_is_recorded_without_stopping_later_checks(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     config = {
         "series": {
             111: {"service": "FIRST", "title": "first"},
@@ -7337,12 +6909,8 @@ def test_an_upgrade_check_that_fails_keeps_what_it_told_and_checked(tmp_path, mo
     # A past its days is told and dropped; B's service then fails: A must not be told again at the next check
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     config = {
         "series": {
             111: {"service": "TF1", "title": "a"},
@@ -7389,12 +6957,8 @@ def test_an_upgrade_check_that_fails_keeps_what_it_told_and_checked(tmp_path, mo
 def test_upgrade_scan_flushes_completed_authentication_evidence_on_later_error(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     config = {
         "series": {
             111: {"service": "SHARED", "title": "first"},
@@ -7477,12 +7041,8 @@ def test_upgrade_scan_flushes_completed_authentication_evidence_on_later_error(t
 def test_upgrade_scan_keeps_bookkeeping_when_authentication_evidence_write_fails(tmp_path, monkeypatch, capsys):
     from datetime import datetime, timedelta, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     show = {"service": "RTLP", "title": "show"}
     config = {"series": {111: show}, "notifications": {}}
     monkeypatch.setattr(web, "read_config", lambda: config)
@@ -7516,12 +7076,7 @@ def test_a_series_is_found_by_name_on_its_service(tmp_path, monkeypatch):
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     asked = []
 
     def serve(service, query, options=None, **_):
@@ -7592,12 +7147,7 @@ def test_searches_and_listings_sign_in_as_downloader_yaml_says(tmp_path, monkeyp
     # #326: serve does not apply downstream.yaml's dl:, so a lookup sent without it used another account, or no proxy
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     asked = []
     fake = FakeEngine(
         services=[],
@@ -7699,12 +7249,7 @@ if hasattr(client_exceptions, "ClientConnectionResetError"):
 @pytest.mark.parametrize("mode", ["run", "batch"])
 @pytest.mark.parametrize("failure", [*RESET_ERRORS, RuntimeError, asyncio.CancelledError, None])
 def test_a_viewer_closing_the_terminal_leaves_the_download_running(tmp_path, monkeypatch, mode, failure):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     run_id = "20261005-000000-123456-1-S01E01"
     batch = "20261005-000000-abcdef"
     web.sonarr_sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -7764,13 +7309,9 @@ def test_a_viewer_closing_the_terminal_leaves_the_download_running(tmp_path, mon
 
 def test_ladder_languages_networks_and_the_catch_up_list(tmp_path, monkeypatch):
     # From #11 and #12, by mj23au
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
     from aiohttp import web as aioweb
 
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     steps = [{"codec": "", "range": "SDR", "min": 1080, "max": 1080}]
     assert web.check_ladders([{"name": "A", "steps": steps, "audio": "en-AU, en", "subtitles": []}])[0] == {
         "name": "A",
@@ -7886,13 +7427,9 @@ async def test_only_numbered_series_reach_release_groups_and_managed_refresh(tmp
 
 
 def test_a_successful_upgrade_check_clears_the_previous_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import requests
-    import downstream.web.sync
-    import downstream.web.web
 
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web.sonarr_sync, "read_file", lambda: {"series": {}})
 
     def unreachable(config, only=None):
@@ -7908,12 +7445,7 @@ def test_a_successful_upgrade_check_clears_the_previous_error(tmp_path, monkeypa
 
 def test_upgrades_find_the_files_a_service_has_on_an_earlier_step(tmp_path, monkeypatch):
     # From #11, by mj23au: judged by the ladder, H.264 to H.265 at the same height included
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     assert web.ladder_track(
         {
@@ -8092,13 +7624,8 @@ def test_automatic_backups_are_kept_listed_and_restore_a_new_install(tmp_path, m
     from datetime import datetime, timedelta, timezone
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.setenv("SETUP_TOKEN", "code")
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     ladders = [
         {
             "name": "Mine",
@@ -8216,12 +7743,7 @@ def test_news_seen_is_kept_for_the_account_and_a_new_install_starts_with_none(tm
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.app._middlewares = type(web.app._middlewares)([web.same_origin_only])  # logged in, for this test
     h = {"X-DownStream": "1"}
 
@@ -8336,12 +7858,7 @@ def test_the_page_files_come_compressed_and_kept_for_good(tmp_path, monkeypatch)
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
 
     async def go():
         async with TestClient(TestServer(web.app)) as client:
@@ -8421,12 +7938,7 @@ def test_health_answers_without_login_and_says_only_yes_or_no(tmp_path, monkeypa
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.health.update(
         sonarr={"ok": False, "error": "http://secret@sonarr:8989 refused"},
         downloader={"ok": True},
@@ -8694,12 +8206,7 @@ def test_a_series_with_its_own_schedule_shows_that_one_only(monkeypatch):
 
 
 def test_a_check_of_chosen_series_leaves_the_others_finds(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     ladder = {
         "name": "HEVC first",
@@ -8781,12 +8288,7 @@ def test_tvdb_titles_keep_only_true_translations(tmp_path, monkeypatch):
     # TheTVDB's titles in French, as Sonarr 5 reads them (SkyHook): an episode not translated yet comes in English
     # (Ted Lasso's new season): kept, it would contradict a French service's own title and the episode would be taken
     # for another one
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.sonarr_sync.SETTINGS["country"] = "FR"
     episode = lambda s, n, title: {
         "seasonNumber": s,
@@ -8827,12 +8329,7 @@ def test_tvdb_titles_keep_only_true_translations(tmp_path, monkeypatch):
 
 
 def test_a_season_on_another_service_is_upgraded_and_refused_by_that_services_settings(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     hevc_first = {
         "name": "HEVC first",
@@ -8885,12 +8382,7 @@ def test_a_season_on_another_service_is_upgraded_and_refused_by_that_services_se
 
 @pytest.mark.parametrize("key", ["abc", " 2 "])
 def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, monkeypatch, key):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     hevc_first = {
         "name": "HEVC first",
@@ -10420,12 +9912,7 @@ def test_a_flat_brand_page_is_matched_by_title_and_offered_no_season_map(tmp_pat
     # with no dates; Sonarr has ten seasons. The two-part titles differ only by their number (0.96 alike), the latest
     # seasons paired in order (9 as 1, 10 as 2) would send S10E01 to a 2014 programme, and the Source checks looked
     # by number only
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     names = {
         1: "Rape on Trial: Episode 1",
         2: "Rape on Trial: Episode 2",
@@ -10501,12 +9988,7 @@ def test_a_flat_brand_page_is_matched_by_title_and_offered_no_season_map(tmp_pat
 
 
 def test_a_check_finds_nothing_at_a_number_another_episode_has(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     service = [{"type": "episode", "season": 2, "number": 1, "name": "Opening Night"}]
     ep = lambda s, n, title: {
         "id": s * 100 + n,
@@ -10557,12 +10039,7 @@ def test_a_check_finds_nothing_at_a_number_another_episode_has(tmp_path, monkeyp
 def test_a_season_on_a_page_of_its_own_is_listed_from_there(tmp_path, monkeypatch):
     # By mj23au: Has Fallen on SBS. Each page is listed for its own season; S02 isn't looked for on Paris's page (nor
     # offered a season map for it), and is found on Apollo's as its S01
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     listing = {
         "https://sbs/paris-has-fallen": [
             {"type": "episode", "season": 1, "number": n, "name": f"Episode {n}"} for n in range(1, 9)
@@ -10646,12 +10123,7 @@ def test_a_season_missing_from_the_page_is_offered_the_show_its_titles_name(tmp_
     # By mj23au: Has Fallen's S02 is titled "Apollo Has Fallen (1)…(8)" in Sonarr and isn't on Paris's page; SBS has
     # "Apollo Has Fallen" as a show of its own, which the Episodes check offers. A season whose titles share no name
     # (each its own) is offered nothing, and the series' own page is never offered back
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     assert web.season_stem([f"Apollo Has Fallen ({n})" for n in range(1, 9)]) == "Apollo Has Fallen"
     assert web.season_stem(["Stalkers: Episode 1", "Stalkers: Episode 2", "Other"]) == "Stalkers"
     assert web.season_stem(["Pilot", "The Ride", "Homecoming"]) == ""  # titles of their own
@@ -10832,12 +10304,7 @@ def test_a_series_brings_its_art_story_and_airing_to_the_page():
 def test_an_episode_brings_its_runtime_and_still(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -11215,12 +10682,7 @@ def test_a_broadcast_schedule_dates_the_series_tile_and_its_episodes(tmp_path, m
 
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     # Sunday evenings at 20:30 Melbourne from 20 December, where Sonarr has Fridays
     plan = {"start": "2026-12-20", "time": "20:30", "every": "weekly", "days": [6]}
     config = {
@@ -11371,12 +10833,7 @@ def test_season_titles_and_finales_reach_the_page():
 def test_words_alike_in_two_languages_do_not_make_a_service_speak_ours(tmp_path, monkeypatch):
     # Shifting Gears on a French Disney+, English titles in Sonarr: Jimmy, Danger, Surprise meet on both sides, yet
     # under the same numbers most titles differ; each episode is then there by its number, not "another episode"
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     fr = [
         "Restauration",
         "Aménagements",
@@ -11603,12 +11060,7 @@ def test_upgrade_worker_runs_timed_checks_between_hourly_pending_rounds(tmp_path
 def test_upgrades_are_checked_by_themselves_their_answers_spread_and_a_new_series_checked_once(tmp_path, monkeypatch):
     # by mj23au: a full check every upgrade_check_days, answers kept up to upgrade_recheck_spread % less, so they come due
     # over several checks; a series set up with files on disk checked once at its Save (upgrade_check_new)
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
 
     monkeypatch.setitem(sync.SETTINGS, "upgrade_recheck_spread", 0)
@@ -11714,12 +11166,7 @@ def test_an_upgrade_number_out_of_range_is_named_as_settings_quality_names_it(tm
 def test_a_download_keeps_the_services_best_as_its_upgrades_answer(tmp_path, monkeypatch):
     # by mj23au: what the ladder just read for a download is the episode's answer; the file Sonarr adds after it
     # takes it, so Upgrades doesn't ask the service again for upgrade_recheck_days; an older file doesn't
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     from datetime import datetime, timedelta
 
@@ -11855,12 +11302,7 @@ def test_a_download_keeps_the_services_best_as_its_upgrades_answer(tmp_path, mon
 
 def test_a_replaced_episode_leaves_upgrades_for_good_and_a_check_asked_while_one_runs_is_refused(tmp_path, monkeypatch):
     # by mj23au: Slow Horses' 4K finds stayed listed after their replace, once the history no longer held it
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     items = [
         {"tvdbId": 372264, "sxxeyy": "S02E05"},
@@ -11905,12 +11347,7 @@ def test_two_upgrade_checks_sent_together_start_one_scan(tmp_path, monkeypatch):
     import time
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     scans = []
     monkeypatch.setattr(web, "scan_upgrades", lambda only=None: scans.append(only))
     read_body = web.json_object
@@ -11954,12 +11391,7 @@ def test_a_series_upgrade_check_only_scans_the_requested_series(tmp_path, monkey
     import time
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     scans = []
     monkeypatch.setattr(
         web, "scan_upgrades", lambda only=None: (scans.append(only), web.upgrade_scan.update(running=False))
@@ -12004,12 +11436,7 @@ def test_a_scheduled_upgrades_check_and_a_clicked_one_together_start_one_scan(tm
     # the scheduled check tests and claims in a worker thread: a thread switch between a test and its claim let both in
     import time
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     scans, met = [], threading.Event()
 
     def scan(only=None):
@@ -12051,12 +11478,7 @@ def test_a_scheduled_upgrades_check_and_a_clicked_one_together_start_one_scan(tm
 def test_upgrades_never_says_a_check_ended_without_what_it_found(tmp_path, monkeypatch):
     # Upgrades stops reading once a check is said to be over: one that ends while the list is read must not come back
     # as over with the list from before it, or the page stays on Not Checked Yet
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     done = "2026-12-17T00:00:00+00:00"
     web.upgrade_scan.update(running=True, stop=False)
     web.upgrade_errors = 0
@@ -12346,12 +11768,7 @@ def test_saves_backups_and_restores_keep_series_ids_as_the_file_has_them(tmp_pat
 def test_an_upgrade_find_is_left_out_once_sonarr_has_another_file_for_its_episode(tmp_path, monkeypatch):
     # #524: a find was for the file it was checked against. A file Sonarr imported by itself since makes it moot, and
     # Replace would download over that new file
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     (tmp_path / "config.yaml").write_text("series:\n  1: {service: X, title: t, ladder: L}\n")
     config = sync.read_file()
@@ -12573,12 +11990,7 @@ def test_an_upgrade_find_for_a_series_deleted_from_sonarr_is_left_out_and_replac
 def test_a_kept_upgrade_answer_is_asked_again_once_the_ladder_it_was_judged_against_changes(tmp_path, monkeypatch):
     # #505: an answer kept upgrade_recheck_days was reused after a ladder edit, so Upgrades listed (and Replace downloaded)
     # an episode found under the old ladder. Kept only while the episode's ladder, steps and all, is the same
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     hevc, avc = (
         {"codec": "HEVC", "range": "SDR", "min": 1080, "max": 1080},
@@ -12714,12 +12126,7 @@ def test_a_kept_upgrade_answer_is_asked_again_once_generate_dv_changes_for_a_lad
 ):
     # #505: --generate-dv lets HDR10+ alone fill a Hybrid step, so it changes which upgrades qualify there. An answer
     # kept from before the option changed is asked again; one for a ladder without a Hybrid step is kept
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync, options = web.sonarr_sync, web.sonarr_sync.options
     sdr = {"codec": "", "range": "SDR", "min": 1080, "max": 1080}
     (tmp_path / "config.yaml").write_text(
@@ -12842,12 +12249,7 @@ def test_a_kept_upgrade_answer_is_asked_again_once_its_series_moves_to_another_s
 ):
     # #572: an answer kept upgrade_recheck_days was reused after its series moved to another service or title page, so
     # Upgrades listed the old service's find. Kept only for the service and page it was asked on
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     hevc, avc = (
         {"codec": "HEVC", "range": "SDR", "min": 1080, "max": 1080},
@@ -12937,12 +12339,7 @@ def test_a_kept_upgrade_answer_is_asked_again_once_its_series_moves_to_another_s
 
 def upgrade_series_on(tmp_path, monkeypatch, tracks):
     """One series on service A, its S01E01 an AVC 1080p file (step 2 of HEVC, then AVC), listed by tracks(show, request)."""
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     hevc, avc = (
         {"codec": "HEVC", "range": "SDR", "min": 1080, "max": 1080},
@@ -13623,12 +13020,7 @@ def test_a_full_check_a_service_failed_in_part_still_lists_what_it_found(tmp_pat
 def test_an_upgrades_check_with_serve_down_keeps_its_finds_and_is_tried_again(tmp_path, monkeypatch):
     # a check while downloader serve is down: the episode's last find stays listed, the check isn't dated (the
     # scheduled one tries again at the next hourly look), and a series set up since stays waiting for its own
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     from datetime import datetime, timedelta, timezone
 
@@ -13778,12 +13170,7 @@ def test_a_cdm_action_makes_the_next_download_read_downloaders_config_again(tmp_
     # sync.no_cdm reads serve's config kept for 10 minutes: picking a device must not leave "No CDM" standing for that long
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -13836,12 +13223,7 @@ def test_a_cdm_action_makes_the_next_download_read_downloaders_config_again(tmp_
 def test_sonarr_reads_wait_as_long_as_a_busy_sonarr_answers(tmp_path, monkeypatch):
     """Sonarr importing a batch of downloads took 43 s to list its series; the page gave up at 30 s and said
     Sonarr was unreachable. The series list and the calendar wait as long as every other Sonarr read."""
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     waited = []
 
     class Answer:
@@ -14056,12 +13438,7 @@ def test_two_logouts_at_once_both_stay_logged_out(tmp_path, monkeypatch):
 def test_clear_cache_empties_one_service_only(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     cache = tmp_path / "Cache"
     for f in ("NF/ESN.json", "NF/MSL/msl.json", "DSNP/tokens.json"):
         (cache / f).parent.mkdir(parents=True, exist_ok=True)
@@ -14100,12 +13477,7 @@ def test_clear_cache_empties_one_service_only(tmp_path, monkeypatch):
 def test_an_empty_listing_is_told_only_once_episodes_are_out(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     now = datetime(2026, 10, 5, 18, tzinfo=timezone.utc)
     series = {
         1: {"service": "ATV", "title": "a", "release_time": "20:00"},
@@ -14132,12 +13504,7 @@ def test_an_empty_listing_is_told_only_once_episodes_are_out(tmp_path, monkeypat
 @pytest.mark.parametrize("key", ["abc", " 1 "])
 def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_path, monkeypatch, key):
     # Sonarr 5 reads each file's tracks: the library is checked without opening a file
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     (tmp_path / "config.yaml").write_text(
         "settings: {audio_accept: 'fr,en', audio_prefer: fr}\nseries:\n  1: {service: X, title: a}\n"
@@ -14232,12 +13599,7 @@ def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_pa
 
 def test_languages_judges_a_season_on_another_service_by_that_services_audio(tmp_path, monkeypatch):
     # Season 2 has a page of its own on Y, whose downloads are English: its English files are right, not missing French
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync
     (tmp_path / "config.yaml").write_text(
         "service_defaults: {X: {options: {--a-lang: fr}}, Y: {options: {--a-lang: en}}}\n"
@@ -14440,12 +13802,7 @@ def test_the_api_takes_the_services_own_numbering_and_decides_the_audio_upgrade(
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {"service": "DSNP", "title": "https://dsnp/bleach"}
     web.write_config(
         {
@@ -14618,12 +13975,7 @@ def test_a_job_over_is_deleted_whole_and_one_going_on_is_not(tmp_path, monkeypat
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -14678,12 +14030,8 @@ def test_a_job_over_is_deleted_whole_and_one_going_on_is_not(tmp_path, monkeypat
 
 
 def test_a_jobs_queue_is_kept_on_disk_and_picked_up_after_a_restart(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     legacy = {"20261018-194616-f77846": [{"episodes": [3, 4], "paused": True, "kind": "manual"}]}
     sync.QUEUE_FILE.write_text(json.dumps(legacy))
     sync.save_queue()
@@ -14705,12 +14053,8 @@ def test_a_jobs_queue_is_kept_on_disk_and_picked_up_after_a_restart(tmp_path, mo
 
 
 def test_a_job_has_its_own_options_for_the_episodes_still_to_come(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     batch = "20261018-194616-f77846"
     monkeypatch.setattr(web, "known_services", lambda: None)  # serve down: the service's options checked by their shape
 
@@ -14764,12 +14108,8 @@ def test_a_job_has_its_own_options_for_the_episodes_still_to_come(tmp_path, monk
 
 
 def test_a_jobs_proxy_credentials_are_never_sent_back_to_the_page(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     batch = "20261018-194616-f77846"
     monkeypatch.setattr(web, "known_services", lambda: None)
     sync.running_jobs[batch] = {"episodes": [], "stubs": {}, "closed": False}
@@ -14789,13 +14129,10 @@ def test_a_jobs_proxy_credentials_are_never_sent_back_to_the_page(tmp_path, monk
 
 
 def test_a_job_that_could_not_be_picked_up_again_is_kept_for_the_next_start(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import threading
-    import downstream.web.sync
-    import downstream.web.web
 
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     entry = {
         "episodes": [3, 3, 4],
         "paused": True,
@@ -14827,12 +14164,8 @@ def test_a_job_that_could_not_be_picked_up_again_is_kept_for_the_next_start(tmp_
 
 
 def test_a_jobs_dialog_starts_from_the_options_its_episodes_have(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     config = {
         "defaults": {"--quality": "1080", "--vcodec": "H.264"},
         "service_defaults": {"NF": {"options": {"--proxy": "nordvpn:fr"}, "service_options": {}}},
@@ -14871,12 +14204,7 @@ def test_remote_unsupported_counts_only_the_plain_series_service(tmp_path, monke
 
 def test_series_on_remote_are_told_when_downloader_cannot_run_it(tmp_path, monkeypatch):
     # 6.0.0 has no remote_services in /api/config: the services whose series use --remote are named; none after 6.0.0
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     config = {
         "defaults": {},
         "service_defaults": {"NF": {"options": {"--remote": True}, "service_options": {}}},
@@ -14892,12 +14220,7 @@ def test_series_on_remote_are_told_when_downloader_cannot_run_it(tmp_path, monke
 
 
 def test_a_page_saves_only_what_it_changed_and_a_clash_is_refused(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     loaded = {
         "settings": {"language": "en"},
         "defaults": {},
@@ -14998,12 +14321,7 @@ def test_a_save_merges_against_the_config_as_it_is_when_written(tmp_path, monkey
     import asyncio
     from types import SimpleNamespace
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -15048,12 +14366,7 @@ def test_a_save_merges_against_the_config_as_it_is_when_written(tmp_path, monkey
 
 
 def test_a_save_reply_keeps_the_snapshot_written_by_that_save(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
     real_read_config = web.read_config
     reads = 0
@@ -15088,12 +14401,7 @@ def test_a_save_reply_keeps_the_snapshot_written_by_that_save(tmp_path, monkeypa
 
 
 def test_settings_revision_changes_when_a_secret_is_replaced_and_refuses_a_stale_secret_edit(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "known_services", lambda: None)
     web.write_config({**web.read_config(), "settings": {**web.read_config()["settings"], "tmdb_api_key": "first-key"}})
     initial = web.public_config(web.read_config())
@@ -15349,12 +14657,7 @@ def test_invalid_secret_bases_do_not_disable_conflict_checks(tmp_path, monkeypat
 
 
 def test_settings_edited_by_hand_apply_without_a_restart(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config({"settings": {"sonarr_url": "http://old"}})
     web.read_config()
     assert web.sonarr_sync.SONARR == "http://old"
@@ -15382,12 +14685,7 @@ def test_a_series_other_titles_reach_the_page_for_the_search():
 def test_files_downloader_cannot_write_are_listed(tmp_path, monkeypatch):
     import os
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     cookies_dir, cache = tmp_path / "Cookies", tmp_path / "cache"
     (cookies_dir / "AMZN").mkdir(parents=True)
     (cache / "AMZN").mkdir(parents=True)
@@ -15534,12 +14832,7 @@ def test_an_episode_watched_from_languages_is_watched_on_its_seasons_own_page(tm
     # drops a watch recorded for the main page's service, so it must be recorded as that page asks
     import asyncio
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     (tmp_path / "config.yaml").write_text(
         "series:\n  1: {service: X, title: a, season_pages: {2: {url: b, service: Y}}}\n"
     )
@@ -15578,12 +14871,7 @@ def test_an_audio_request_for_many_episodes_starts_one_download_not_one_each(tmp
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -15636,12 +14924,7 @@ def test_an_audio_request_asks_every_download_it_starts_in_that_language(tmp_pat
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -15895,12 +15178,7 @@ def test_a_save_lets_a_release_held_for_its_episode_order_be_tried_again(tmp_pat
     import asyncio
     from types import SimpleNamespace
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     show = {
         "service": "iV",
         "title": "https://example.com/show",
@@ -15932,12 +15210,8 @@ def test_a_ladder_prefers_an_exact_language_to_an_earlier_base_match():
 
 def test_a_queued_jobs_own_season_map_is_read_back_as_the_sync_reads_it(tmp_path, monkeypatch):
     # JSON turns the map's season numbers into text; passed on as is, service_episode would not find season 2
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    sync = importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
     sync.QUEUE_FILE.write_text(
         json.dumps(
             {
@@ -16421,13 +15695,8 @@ def test_a_non_ascii_setup_code_or_session_signature_is_refused_not_a_500(tmp_pa
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.setenv("SETUP_TOKEN", "code")
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     page = {"X-DownStream": "1"}
 
     async def go():
@@ -16462,12 +15731,7 @@ def test_someone_the_reverse_proxy_signed_in_can_use_the_test_buttons(tmp_path, 
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "sonarr_status", lambda url, key: "4.0")
     web.sonarr_sync.set_engine(FakeEngine(services=[{"tag": "A"}, {"tag": "B"}, {"tag": "C"}]))
     headers = {"X-DownStream": "1", "Remote-User": "alice"}
@@ -16509,23 +15773,13 @@ def test_missing_with_a_superscript_digit_in_days_is_a_400_not_a_500(tmp_path, m
     import asyncio
     from types import SimpleNamespace
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     with pytest.raises(web.web.HTTPBadRequest):
         asyncio.run(web.missing(SimpleNamespace(query={"days": "²"})))
 
 
 def test_a_masked_notification_address_hides_an_ntfy_topic_and_keeps_known_webhook_paths(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     shown = lambda url: web.masked_url(url).partition("#")[0]
     assert shown("https://ntfy.sh/familyalerts") == "https://ntfy.sh/•••"  # the topic is the whole secret
     assert shown("https://user:pw@ntfy.example/alerts/more") == "https://ntfy.example/•••"
@@ -16539,12 +15793,7 @@ def test_password_key_language_and_restore_writes_read_and_write_the_config_unde
     import asyncio
     from types import SimpleNamespace
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -16605,12 +15854,7 @@ def test_an_api_retry_repeats_the_numbering_and_replace_of_the_attempt_it_retrie
     import hashlib
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -16676,12 +15920,7 @@ def api_retries(tmp_path, monkeypatch, cards, *bodies):
     import hashlib
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -16765,12 +16004,7 @@ def test_an_api_retry_repeats_the_audio_language_of_the_attempt_it_retries(tmp_p
     import hashlib
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -16846,12 +16080,7 @@ def test_a_single_download_is_not_a_sync_running(tmp_path, monkeypatch):
     import asyncio
     import threading
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     release = threading.Event()
     monkeypatch.setattr(web.sonarr_sync, "main", lambda *args, **kwargs: release.wait(5))
     try:
@@ -16869,12 +16098,7 @@ def test_a_single_download_is_not_a_sync_running(tmp_path, monkeypatch):
 
 @responses.activate
 def test_the_sonarr_check_reads_api_v5_and_names_a_sonarr_too_old_for_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     responses.get("http://five:8989/api/v5/system/status", json={"version": "5.0.0.2997"})
     assert web.sonarr_status("http://five:8989/", "k") == "5.0.0.2997"
     responses.get("http://four:8989/api/v5/system/status", status=404)  # Sonarr 4 has no /api/v5
@@ -17051,13 +16275,8 @@ def test_a_languages_check_against_a_sonarr_without_api_v5_says_so_at_once(tmp_p
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     monkeypatch.setenv("SONARR_URL", "http://four:8989")
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -20880,12 +20099,7 @@ def _blank_cookie_http_cases(marker):
 def test_cookie_import_http_handles_decoder_failure(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     folder = tmp_path / "Cookies"
     auth = {"password": "synth-hash", "secret": "synth-signing"}
     web.write_config({**web.read_config(), "auth": auth})
@@ -20925,12 +20139,7 @@ def test_cookie_import_http_handles_decoder_failure(tmp_path, monkeypatch):
 def test_cookie_import_http_preserves_saved_login(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     folder = tmp_path / "Cookies"
     auth = {"password": "synth-hash", "secret": "synth-signing"}
     web.write_config({**web.read_config(), "auth": auth})
@@ -20991,11 +20200,9 @@ def test_cookie_import_http_preserves_saved_login(tmp_path, monkeypatch):
 
 def test_cdm_routes_api_reads_and_saves_only_route_and_device_metadata(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
-    from downstream.web import cdm, sync, web
+    from downstream.web import cdm
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    importlib.reload(sync)
-    importlib.reload(web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.write_config(
         {
             **web.read_config(),
@@ -22993,12 +22200,7 @@ def test_the_services_in_use_are_listed_without_a_cookies_folder(tmp_path, monke
 
 def test_remote_login_question_names_its_server(tmp_path, monkeypatch):
     """A remote server's login question reaches the inbox with the server's name: the series screens show it (#498)."""
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     told = []
     monkeypatch.setattr(web, "told_logins", {})
     monkeypatch.setattr(web, "read_config", lambda: {"notifications": {}})
@@ -23031,12 +22233,7 @@ def test_remote_login_question_names_its_server(tmp_path, monkeypatch):
 
 def test_a_remote_question_told_before_a_restart_is_closed_once_not_asked(tmp_path, monkeypatch):
     """told_logins lives in memory: a question left open in the inbox across a restart is closed by the first look (#498)."""
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     web.sonarr_sync.inbox_add(
         "warning",
         "ATVP asks you something",
@@ -23255,12 +22452,8 @@ def test_worker_validation_redaction_and_probe_route(tmp_path, monkeypatch):
     from aiohttp import web as aio_web
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync
-    import downstream.web.web as web
-
-    importlib.reload(sync)
-    importlib.reload(web)
+    web = reloaded_web(tmp_path, monkeypatch)
+    sync = web.sonarr_sync
 
     saved_workers = [
         {
@@ -24412,12 +23605,7 @@ def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_vali
 
 
 def test_try_add_audio_redacts_credentials_in_printed_errors(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("proxy failed at http://alice:hunter2@proxy.example.org:8080?token=secret123")
@@ -24433,12 +23621,7 @@ def test_try_add_audio_redacts_credentials_in_printed_errors(tmp_path, monkeypat
 def test_v1_start_download_accepts_managed_series_without_top_level_service(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    web = importlib.reload(downstream.web.web)
+    web = reloaded_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web, "read_config", lambda: {"series": {111: {"managed": True}}, "settings": {}})
     monkeypatch.setattr(web, "episode_ids_of", lambda tvdb, names: [501])
     monkeypatch.setattr(web, "cdm_refusal", lambda ids: "")
