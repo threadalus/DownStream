@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 from importlib.metadata import version as package_version
@@ -92,12 +93,13 @@ def test_every_downloader_shard_step_after_the_plan_obeys_it():
     ]
     never_on_a_downloader_shard = (
         "node == 'true'",
-        "ffmpeg != 'true'",
         "extra == 'auth'",
         "'web-runtime'",
         "'packaging'",
     )
     for step in steps[plan + 1 :]:
+        if "wait" in step:  # always runs, GitHub allows no condition on it
+            continue
         condition = step.get("if", "")
         if not any(text in condition for text in never_on_a_downloader_shard):
             assert "steps.affected.outputs.downloader != 'false'" in condition, step.get("name")
@@ -736,3 +738,12 @@ def test_ci_workflows_lint_and_format_scripts():
     for source_name, text in ((".github/workflows/ci.yml", ruff_run), (".source/workflows/factory.ts", factory_text)):
         assert expected_check in text, f"{source_name} must include `scripts` in ruff check"
         assert expected_format in text, f"{source_name} must include `scripts` in ruff format --check"
+
+
+def test_ci_and_source_install_the_same_ffmpeg():
+    pins = [
+        re.search(r"(https://github\.com/BtbN/FFmpeg-Builds/\S+).*?\b([0-9a-f]{64})\b", text, re.S).groups()
+        for path in (".github/workflows/ci.yml", ".source/workflows/factory.ts")
+        for text in [(ROOT / path).read_text(encoding="utf-8")]
+    ]
+    assert pins[0] == pins[1]
