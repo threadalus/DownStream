@@ -5,7 +5,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CSS_DIR = ROOT / "downstream" / "web" / "static" / "css"
-STATIC = ROOT / "downstream" / "web" / "static"
 FRONTEND_SRC = ROOT / "frontend" / "src"
 FRONTEND_INDEX = ROOT / "frontend" / "index.html"
 
@@ -32,7 +31,7 @@ def test_no_orphan_css_classes():
         for name in CLASS_SELECTOR.findall(re.sub(r"url\([^)]*\)", "", text)):
             css_classes.setdefault(name, rel)
 
-    runtime_parts = [p.read_text(encoding="utf8") for p in sorted(STATIC.rglob("*")) if p.suffix in {".js", ".html"}]
+    runtime_parts: list[str] = []
     if FRONTEND_SRC.is_dir():
         runtime_parts.extend(
             p.read_text(encoding="utf8")
@@ -54,9 +53,7 @@ def test_no_orphan_css_classes():
         for name in css_classes
         if name not in refs and not any(name.startswith(prefix) for prefix in dynamic_prefixes)
     )
-    assert not orphans, (
-        "Remove unused CSS class selectors (unreferenced in static JS/HTML or frontend/src): " + ", ".join(orphans)
-    )
+    assert not orphans, "Remove unused CSS class selectors (unreferenced in frontend/src): " + ", ".join(orphans)
 
 
 def test_no_css_at_import_waterfalls():

@@ -1,13 +1,10 @@
-"""Live A/B test for SegmentBase (byte-range) DASH downloads.
+"""Live SegmentBase (byte-range) DASH download check.
 
 Drives the real DASH pipeline against public SegmentBase test manifests and reports
-wall time, size, throughput and output validity (ffprobe). On branches that have the
-single-URL collapse (DASH.collapsible_single_url) it also reports whether the
-collapse fired; on checkouts without it (e.g. dev) the same script runs the classic
-per-segment + merge path, so running it from both checkouts gives an A/B comparison:
+wall time, size, throughput, output validity (ffprobe), and whether
+DASH.collapsible_single_url fired:
 
     uv run python scripts/live_segmentbase_ab.py --track largest
-    /path/to/dev/.venv/bin/python scripts/live_segmentbase_ab.py --track largest
 
 Throwaway-ish operational tool: it makes real network requests to public test assets.
 """
@@ -28,7 +25,7 @@ from downstream.downloader.core.manifests import DASH
 from downstream.downloader.core.tracks.track import DownloadContext
 
 # (label, SegmentBase MPD). netflix-1a is collapse-eligible (Initialization range from
-# byte 0); sony-1a has no Initialization range so every checkout takes the classic path.
+# byte 0); sony-1a has no Initialization range so the classic path is used.
 STREAMS: list[tuple[str, str]] = [
     ("netflix-1a", "https://dash.akamaized.net/dash264/TestCases/1a/netflix/exMPD_BIP_TC1.mpd"),
     ("sony-1a", "https://dash.akamaized.net/dash264/TestCases/1a/sony/SNE_DASH_SD_CASE1A_REVISED.mpd"),
@@ -37,11 +34,8 @@ STREAMS: list[tuple[str, str]] = [
 guard_results: list[tuple[int, int] | None] = []
 
 
-def install_guard_spy() -> bool:
-    """Record collapse decisions when this checkout has the guard; no-op otherwise."""
-    orig = getattr(DASH, "collapsible_single_url", None)
-    if orig is None:
-        return False
+def install_guard_spy() -> None:
+    orig = DASH.collapsible_single_url
 
     def spy(is_subtitle: bool, segments: Any, init_len: int) -> tuple[int, int] | None:
         result = orig(is_subtitle, segments, init_len)
@@ -49,7 +43,6 @@ def install_guard_spy() -> bool:
         return result
 
     DASH.collapsible_single_url = staticmethod(spy)  # type: ignore[method-assign]
-    return True
 
 
 def _major_brand(path: Path) -> str:
@@ -76,7 +69,7 @@ def ffprobe(path: Path) -> str:
     return "INVALID"
 
 
-def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> str:
+def run_one(label: str, url: str, which: str, workers: int) -> str:
     guard_results.clear()
     session = Session()
     try:
@@ -91,8 +84,6 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
 
     work = Path(mkdtemp(prefix="segbase_ab_"))
     save_path = work / "out.mp4"
-    # adaptive_workers only exists on the downloader-speed branch; skip elsewhere
-    extra = {"adaptive_workers": True} if "adaptive_workers" in DownloadContext.__dataclass_fields__ else {}
     ctx = DownloadContext(
         save_path=save_path,
         save_dir=work / "segs",
@@ -100,7 +91,7 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
         session=session,
         proxy=None,
         max_workers=workers,
-        **extra,
+        adaptive_workers=True,
     )
 
     t0 = time.time()
@@ -115,10 +106,7 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
     probe = ffprobe(save_path)
     shutil.rmtree(work, ignore_errors=True)
 
-    if has_guard:
-        collapse = "yes" if guard_results and guard_results[0] else "no"
-    else:
-        collapse = "unsupported"
+    collapse = "yes" if guard_results and guard_results[0] else "no"
     res = f"{getattr(track, 'width', '?')}x{getattr(track, 'height', '?')}"
     return (
         f"{label:12} {dt:6.1f}s {size / 1e6:8.1f}MB {mbps:6.1f}MB/s  [{res}]  "
@@ -127,16 +115,16 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
 
 
 @click.command()
-@click.option("--workers", default=16, show_default=True, help="max workers (adaptive cap where supported)")
+@click.option("--workers", default=16, show_default=True, help="max workers (adaptive cap)")
 @click.option("--track", "which", type=click.Choice(["smallest", "largest"]), default="smallest", show_default=True)
 @click.option("--only", default="", help="substring filter on stream labels")
 def main(workers: int, which: str, only: str) -> None:
-    has_guard = install_guard_spy()
-    print(f"track: {which}, max_workers: {workers}, collapse guard present: {has_guard}\n")
+    install_guard_spy()
+    print(f"track: {which}, max_workers: {workers}\n")
     for label, url in STREAMS:
         if only and only.lower() not in label.lower():
             continue
-        print(run_one(label, url, which, workers, has_guard))
+        print(run_one(label, url, which, workers))
 
 
 if __name__ == "__main__":
