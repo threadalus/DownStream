@@ -28,25 +28,21 @@ export interface SetupDraftStore {
   clearSetupDrafts(): void;
 }
 
-function normalizeTvdbKey(tvdb: string | number): string {
-  return String(tvdb);
-}
-
 export function createSetupDraftStore(): SetupDraftStore {
   const drafts = new Map<string, SetupDraft>();
 
   return {
     getSetupDraft(tvdb: string | number): SetupDraft | null {
-      const found = drafts.get(normalizeTvdbKey(tvdb));
+      const found = drafts.get(String(tvdb));
       return found ? structuredClone(found) : null;
     },
 
     setSetupDraft(tvdb: string | number, draft: SetupDraft): void {
-      drafts.set(normalizeTvdbKey(tvdb), structuredClone(draft));
+      drafts.set(String(tvdb), structuredClone(draft));
     },
 
     takeSetupDraft(tvdb: string | number): SetupDraft | null {
-      const key = normalizeTvdbKey(tvdb);
+      const key = String(tvdb);
       const found = drafts.get(key);
       if (!found) {
         return null;

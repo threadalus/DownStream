@@ -610,6 +610,11 @@ class ConfigStore:
         with self._cache_lock:
             return self._snapshot
 
+    @property
+    def generation(self) -> int:
+        """Goes up with each config read or written, without looking at the file."""
+        return self._snapshot.generation
+
     def read_raw(self) -> Mapping[str, Any]:
         """Read-only mapping view of the cached parsed config (zero deep-copy)."""
         return self.snapshot().raw

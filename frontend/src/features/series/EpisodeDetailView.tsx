@@ -47,10 +47,11 @@ import type {
 } from './types';
 import { useSeriesEpisodes, useSeriesRunRefresh, useSeriesUpgrades } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
-import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useSeriesRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
+import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 
 export interface EpisodeDetailViewProps {
   tvdb: string;
@@ -59,27 +60,6 @@ export interface EpisodeDetailViewProps {
 
 const EMPTY_CONFIG: SeriesConfigEntry = {};
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 interface EpisodeDetailLoadedProps {
   readonly tvdb: string;
@@ -98,7 +78,7 @@ function EpisodeDetailLoaded({
   const { setActiveTitleLabel, goBackTo } = useNavigation();
   const { svc } = useAppState();
   const { ask, reviewSheet } = useDownloadAsk();
-  const allLiveCards = useLiveMergedRuns();
+  const seriesCards = useSeriesRuns(series.tvdbId);
 
   const managed = isManaged(config);
 
@@ -127,10 +107,6 @@ function EpisodeDetailLoaded({
     upgrades: upgrades.data?.items,
     episodes,
   });
-  const seriesCards = useMemo(
-    () => allLiveCards.filter((card) => card.tvdbId === series.tvdbId),
-    [allLiveCards, series.tvdbId],
-  );
   useSeriesRunRefresh(runtime, seriesCards, fetchEpisodes, upgrades.reload);
 
   const episode = useMemo(
@@ -167,13 +143,13 @@ function EpisodeDetailLoaded({
     }
     if (!pendingOffer) {
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       return undefined;
     }
     const returnFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openDialog(dialog);
+    openNativeDialog(dialog);
     seat();
     const onCancel = (event: Event) => {
       event.preventDefault();
@@ -183,7 +159,7 @@ function EpisodeDetailLoaded({
     return () => {
       dialog.removeEventListener('cancel', onCancel);
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
       seat();
       if (returnFocus?.isConnected) {
         queueMicrotask(() => {

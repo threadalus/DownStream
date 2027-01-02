@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 from importlib.metadata import version as package_version
@@ -11,6 +12,7 @@ from tools.ci import check_local
 
 ROOT = Path(__file__).resolve().parents[2]
 BETA = "tests/web/beta/"
+NARROW_SEARCH = BETA + "test_beta_navigation.py::test_global_search_keeps_controls_inside_narrow_dialog"
 SHARED = {
     BETA + f"test_beta_{name}.py"
     for name in (
@@ -59,6 +61,50 @@ def test_browser_test_selection(changed, expected):
     assert all((ROOT / path).is_file() for path in selected)
 
 
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"frontend/src/App.tsx"}, "false"),
+        ({BETA + "test_beta_movies.py"}, "false"),
+        ({"frontend/src/App.tsx", BETA + "test_beta_movies.py"}, "false"),
+        ({"frontend/src/App.tsx", "downstream/web/web.py"}, "true"),
+        ({"docs/downloader/hooks/download_fields.py"}, "true"),
+        ({"conftest.py"}, "true"),
+        ({".github/workflows/ci.yml"}, "true"),
+        (set(), "true"),
+    ],
+)
+def test_only_frontend_and_web_test_changes_skip_the_downloader_tests(changes, expected, tmp_path):
+    output = tmp_path / "output"
+    check_local.write_github_plan(changes, str(output))
+    assert f"downloader={expected}\n" in output.read_text()
+
+
+def test_every_downloader_shard_step_after_the_plan_obeys_it():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["test-unit"]["steps"]
+    plan = next(i for i, step in enumerate(steps) if step.get("id") == "affected")
+    assert "github.event_name == 'pull_request'" in steps[plan]["if"]
+    assert "matrix.suite == 'downloader'" in steps[plan]["if"]
+    assert steps[plan]["run"].splitlines() == [
+        "if git rev-parse --verify --quiet HEAD^2 >/dev/null; then",
+        "  python3 tools/ci/check_local.py --github-plan --base HEAD^1",
+        "fi",
+    ]
+    never_on_a_downloader_shard = (
+        "node == 'true'",
+        "extra == 'auth'",
+        "'web-runtime'",
+        "'packaging'",
+    )
+    for step in steps[plan + 1 :]:
+        if step == {"name": "Wait for FFmpeg", "wait": "ffmpeg"}:  # GitHub allows no condition on a wait
+            continue
+        condition = step.get("if", "")
+        if not any(text in condition for text in never_on_a_downloader_shard):
+            assert "steps.affected.outputs.downloader != 'false'" in condition, step.get("name")
+
+
 def test_series_screen_selects_mobile_library():
     assert BETA + "test_beta_mobile_library.py" in check_local.select_tests(
         {"frontend/src/features/series/SeriesScreen.tsx"}
@@ -97,6 +143,104 @@ def test_changed_files_cover_the_whole_branch_and_both_sides_of_renames(tmp_path
     assert check_local.changed_files([]) == {"second"}
     assert check_local.changed_files([first], new_branch=True) == {"old name", "new name", "second"}
     assert check_local.changed_files(["HEAD"]) == set()
+
+
+def _isolated_git_repo(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args], cwd=tmp_path, text=True
+        ).strip()
+
+    git("init", "--template=", "-b", "main")
+    monkeypatch.setattr(check_local, "ROOT", tmp_path)
+    return git
+
+
+def test_explicit_base_ignores_files_changed_only_on_the_diverged_ref(tmp_path, monkeypatch, capsys):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").touch()
+    git("add", ".")
+    git("commit", "-m", "branch")
+    git("switch", "main")
+    frontend = tmp_path / "frontend" / "src"
+    frontend.mkdir(parents=True)
+    (frontend / "App.tsx").write_text("export {}\n")
+    git("add", ".")
+    git("commit", "-m", "main only")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("switch", "topic")
+
+    assert check_local.changed_files(["origin/main"]) == {"branch-file"}
+    assert check_local.changed_files([]) == {"branch-file"}
+    assert check_local.changed_files([], new_branch=True) == {"branch-file"}
+
+    monkeypatch.setattr(sys, "argv", ["check_local.py", "--list", "--base", "origin/main"])
+    check_local.main()
+    listed = capsys.readouterr().out
+    assert BETA + "test_beta_shared.py" not in listed
+    assert listed.strip() == ""
+
+
+def test_changed_files_falls_back_when_merge_base_is_missing(tmp_path, monkeypatch):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").touch()
+    git("add", ".")
+    git("commit", "-m", "branch")
+    git("switch", "--orphan", "unrelated")
+    (tmp_path / "other-file").touch()
+    git("add", "other-file")
+    git("commit", "-m", "unrelated")
+    git("switch", "topic")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        check_local.git("merge-base", "--end-of-options", "unrelated", "HEAD")
+    assert "other-file" in check_local.changed_files(["unrelated"])
+
+
+def test_previous_remote_tip_sha_keeps_the_two_tip_comparison_after_a_rewind(tmp_path, monkeypatch):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    ancestor = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").write_text("pushed\n")
+    git("add", ".")
+    git("commit", "-m", "branch")
+    previous = git("rev-parse", "HEAD")
+    git("reset", "--hard", ancestor)
+
+    assert check_local.changed_files([previous]) == {"branch-file"}
+
+
+def test_auto_upstream_tip_keeps_the_two_tip_comparison_after_a_rewind(tmp_path, monkeypatch):
+    git = _isolated_git_repo(tmp_path, monkeypatch)
+    (tmp_path / "shared").touch()
+    git("add", ".")
+    git("commit", "-m", "base")
+    ancestor = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    (tmp_path / "branch-file").write_text("pushed\n")
+    git("add", ".")
+    git("commit", "-m", "branch")
+    git("update-ref", "refs/remotes/origin/topic", "HEAD")
+    git("reset", "--hard", ancestor)
+
+    assert check_local.changed_files([]) == {"branch-file"}
 
 
 def test_github_plan_writes_outputs_without_running_browser_tests(monkeypatch, tmp_path):
@@ -277,12 +421,41 @@ def test_browser_worker_count_ignores_missing_cgroup_files(tmp_path, monkeypatch
     assert check_local.browser_worker_count(env={}) == 1
 
 
+def test_narrow_search_runs_on_both_browsers_when_navigation_is_selected(monkeypatch):
+    calls = []
+    monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
+    changes = {"frontend/src/app/GlobalSearchModal.tsx"}
+    check_local.run_browser_tests(check_local.select_tests(changes), changes)
+    install, chromium, webkit = calls
+    assert install[-3:] == ("--with-deps", "chromium", "webkit")
+    assert "--browser=chromium" in chromium and BETA + "test_beta_navigation.py" in chromium
+    assert webkit[-2:] == ("--browser=webkit", NARROW_SEARCH)
+
+
+def test_workflow_runs_narrow_search_in_webkit_once():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["test-playwright"]["steps"]
+    webkit = next(step for step in steps if "--browser=webkit" in step.get("run", ""))
+    setup = next(step for step in steps if step.get("uses") == "./.github/actions/setup")
+    build = next(step for step in steps if "pnpm --dir frontend run build" in step.get("run", ""))
+    condition = webkit["if"]
+    assert "!cancelled()" in condition and "success()" not in condition
+    for prerequisite in (setup, build):
+        assert f"steps.{prerequisite['id']}.outcome == 'success'" in condition
+    assert "matrix.shard == 1" in condition and "needs.changes.outputs.webkit_test != ''" in condition
+    assert "playwright install --with-deps webkit" in webkit["run"]
+    assert webkit["env"]["WEBKIT_TEST"] == "${{ needs.changes.outputs.webkit_test }}"
+    assert '"$WEBKIT_TEST"' in webkit["run"]
+    assert any("--browser=chromium" in step.get("run", "") for step in steps)
+
+
 def test_run_browser_tests_uses_browser_worker_count(monkeypatch):
     calls = []
     monkeypatch.setattr(check_local, "browser_worker_count", lambda: 1)
     monkeypatch.setattr(check_local, "run", lambda *args: calls.append(args))
     check_local.run_browser_tests({BETA + "test_beta_movies.py"}, set())
     _, browser = calls
+    assert "webkit" not in calls[0]
     idx = browser.index("-n")
     assert browser[idx + 1] == "1"
 
@@ -403,7 +576,9 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed == {
         "image": "false",
         "wheel": "false",
+        "downloader": "true",
         "browser_tests": "",
+        "webkit_test": "",
         "late_routes": "",
         "run_browser": "false",
         "browser_shards": "[1]",
@@ -419,6 +594,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed["run_browser"] == "true"
     assert parsed["browser_shards"] == "[1, 2, 3, 4]"
     assert set(parsed["browser_tests"].split()) == SHARED | GUARDS
+    assert parsed["webkit_test"] == NARROW_SEARCH
     assert parsed["late_routes"] == ""
 
     # Leaf detail screen change: selects the exact detail + guard tests and late-answers filter.
@@ -435,6 +611,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed["run_browser"] == "true"
     assert parsed["late_routes"] == "series/900001"
     assert set(parsed["browser_tests"].split()) == expected_detail
+    assert parsed["webkit_test"] == ""
 
     # Full suite (--all-browser) without --base (release tags): 6 shards without inspecting git diff.
     output.write_text("")
@@ -449,6 +626,7 @@ def test_github_plan_writes_sharded_playwright_matrix_without_running_tests(monk
     assert parsed["image"] == "false"
     assert parsed["run_browser"] == "true"
     assert parsed["browser_tests"] == "tests/web/beta"
+    assert parsed["webkit_test"] == NARROW_SEARCH
     assert parsed["browser_shards"] == "[1, 2, 3, 4, 5, 6]"
     assert parsed["late_routes"] == ""
 
@@ -544,3 +722,29 @@ def test_playwright_version_step_fails_before_writing_an_empty_version(tmp_path,
     result, written = _run_playwright_version_step(tmp_path, path=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     assert result.returncode != 0
     assert written == ""
+
+
+def test_ci_workflows_lint_and_format_scripts():
+    ci_workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    lint_steps = ci_workflow["jobs"]["lint-and-security"]["steps"]
+    parallel_steps = next(step["parallel"] for step in lint_steps if "parallel" in step)
+    ruff_run = next(step["run"] for step in parallel_steps if "ruff check" in step.get("run", ""))
+    factory_text = (ROOT / ".source/workflows/factory.ts").read_text(encoding="utf-8")
+
+    expected_check = "uv run ruff check conftest.py hatch_build.py downstream scripts tests tools"
+    expected_format = (
+        'uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream scripts tests tools'
+    )
+    for source_name, text in ((".github/workflows/ci.yml", ruff_run), (".source/workflows/factory.ts", factory_text)):
+        assert expected_check in text, f"{source_name} must include `scripts` in ruff check"
+        assert expected_format in text, f"{source_name} must include `scripts` in ruff format --check"
+
+
+def test_ci_and_source_install_the_same_checked_ffmpeg():
+    pinned = r'(https://github\.com/BtbN/FFmpeg-Builds/\S+)\n *echo "([0-9a-f]{64})  \S+" \| sha256sum -c -\n'
+    ci, source = (
+        re.findall(pinned, (ROOT / path).read_text(encoding="utf-8"))
+        for path in (".github/workflows/ci.yml", ".source/workflows/factory.ts")
+    )
+    assert len(ci) == 1
+    assert ci == source

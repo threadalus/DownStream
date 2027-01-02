@@ -7,6 +7,7 @@ import {
   ServiceLogo,
   ServiceLogos,
   displayServiceName,
+  displayServiceTag,
   fullFile,
   plural,
   qualityName,
@@ -15,7 +16,6 @@ import {
 } from '../../ui/index';
 import {
   UNSEARCHED_FILE,
-  displayTag,
   isUpgradeHit,
   searchCoversFile,
   searchedAnotherFile,
@@ -44,7 +44,7 @@ export interface QuickPickerDialogProps {
   readonly target: QuickPickerTarget | null;
   readonly onClose: () => void;
   readonly onMoviesChanged?: (refresh?: boolean) => void;
-  readonly onDownloadSeriesMissing?: (series: SeriesItem) => Promise<void> | void;
+  readonly onDownloadSeriesMissing?: (series: SeriesItem, closePicker: () => boolean) => Promise<void> | void;
   readonly seriesDownloadBusy?: boolean;
   readonly onNavigateDetail?: (href: string, key: string) => void;
 }
@@ -228,7 +228,7 @@ export function QuickPickerDialog({
         <div className="lib-picker-body">
           {matches.length > 0 ? (
             matches.map((hit, idx) => {
-              const tag = displayTag(hit);
+              const tag = displayServiceTag(hit);
               const qText = qualityName(hit.quality) || (hit.height ? `${String(hit.height)}p` : 'Available');
               const tracks = [
                 spokenLine('Audio', hit.audio),
@@ -321,6 +321,25 @@ export function QuickPickerDialog({
   const detailHref = `/series/${String(series.tvdbId)}`;
   const servicesHref = `/series/${String(series.tvdbId)}/setup`;
 
+  const handleSeriesDownload = async () => {
+    if (!onDownloadSeriesMissing || seriesDownloadBusy) {
+      return;
+    }
+    const dialog = dialogRef.current;
+    setErrorMsg(null);
+    try {
+      await onDownloadSeriesMissing(series, () => {
+        if (!dialog?.open) return false;
+        handleClose();
+        return true;
+      });
+    } catch (caught: unknown) {
+      if (dialog?.open) {
+        setErrorMsg(caught instanceof Error ? caught.message : String(caught));
+      }
+    }
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -354,6 +373,12 @@ export function QuickPickerDialog({
         </div>
       ) : null}
 
+      {errorMsg ? (
+        <p className="lib-dialog-err" role="alert">
+          {errorMsg}
+        </p>
+      ) : null}
+
       <div className="lib-picker-actions">
         {managed ? (
           <>
@@ -364,8 +389,7 @@ export function QuickPickerDialog({
                 disabled={seriesDownloadBusy}
                 aria-busy={seriesDownloadBusy ? 'true' : undefined}
                 onClick={() => {
-                  handleClose();
-                  void onDownloadSeriesMissing(series);
+                  void handleSeriesDownload();
                 }}
               >
                 <Icon name="down" />

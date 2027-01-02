@@ -1,5 +1,3 @@
-/* Slice 4: TasteLab Schedule & Exceptions (Rounds 27 A+B, 28 B) and Guided Setup / Auth Recovery (Round 26 A). */
-
 /* ---------- Schedule & Exceptions ---------- */
 
 [data-screen~="schedule"] {
@@ -424,25 +422,6 @@
     width: 27px;
     height: 27px;
     border-radius: 7px;
-    flex: none;
-    display: inline-grid;
-    place-items: center;
-    overflow: hidden;
-    background: var(--control-2);
-    box-shadow: inset 0 0 0 0.5px var(--sep);
-    font: 700 9px/1 var(--font);
-    color: var(--label);
-  }
-
-  .sched-item .service-logo img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
-
-  .sched-item .service-logo:not(:has(img:not([hidden])))::after {
-    content: attr(data-tag);
   }
 
   .sched-empty-row {

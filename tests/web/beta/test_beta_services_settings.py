@@ -3024,7 +3024,11 @@ def answered_with(server, authentication: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    "failure, message", [("authentication_rejected", "Authentication rejected"), ("network", "Network")]
+    "failure, message",
+    [
+        ("authentication_rejected", "Authentication rejected"),
+        ("network", "DownStream couldn’t reach Apple TV+ to sign you in. Check your connection, then try again."),
+    ],
 )
 def test_a_sign_in_that_fails_says_why(downstream, tmp_path, page: Page, failure, message):
     server = visit(downstream, tmp_path, page, "services")
@@ -3614,10 +3618,26 @@ def restore_from_maintenance(page: Page, backup):
     expect(page.locator("dialog.sheet[open]")).to_be_hidden()
 
 
-def hold_first_state(page: Page) -> list:
-    """The next state answer, as the server gives it now, held until the test lets it go. Later ones go through."""
+def state_requests(page: Page) -> tuple[list, list]:
+    """The state requests asked from here on, and the ones that ended."""
+    asked, ended = [], []
+    for event, seen in (("request", asked), ("requestfinished", ended), ("requestfailed", ended)):
+        page.on(event, lambda request, seen=seen: request.url.endswith("/api/state") and seen.append(request))
+    return asked, ended
+
+
+def hold_first_state(page: Page, asked: list, ended: list) -> list:
+    """The next state answer, as the server gives it now, held until the test lets it go. Later ones go through.
+
+    A screen joins a state request still running instead of asking its own, so the earlier ones end first."""
     held = []
     page.route("**/api/state", lambda route: route.fallback() if held else held.append((route, route.fetch())))
+    for _ in range(250):
+        if held or (ended and len(ended) == len(asked)):
+            break
+        page.wait_for_timeout(20)
+    assert held or (ended and len(ended) == len(asked)), "an earlier state request is still running"
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
     return held
 
 
@@ -3658,19 +3678,21 @@ def test_movies_follows_a_restored_backup_without_a_reload(downstream, tmp_path,
 @pytest.mark.parametrize("asked", ["before-the-save", "before-the-restore"])
 def test_a_state_answer_from_before_a_restore_does_not_undo_it(downstream, tmp_path, page: Page, backed_up, asked):
     """The late answer says the opposite of the backup. A save between the two says the same as the backup."""
+    asked_state, ended_state = state_requests(page)
     server, library = visit_movies(downstream, tmp_path, page, radarr=backed_up != (asked == "before-the-save"))
     if asked == "before-the-restore":
         save_radarr(page, radarr=not backed_up)
         expect(library).to_have_attribute("href", LIBRARY_LINK[not backed_up])
         page.evaluate("location.hash = '#/schedule'")
         expect(page.get_by_role("heading", name="Schedule", level=1)).to_be_visible()
-    held = hold_first_state(page)
+    held = hold_first_state(page, asked_state, ended_state)
     settings_place(page, "Maintenance")
     for _ in range(250):
         if held:
             break
         page.wait_for_timeout(20)
     assert held
+    assert bool(held[0][1].json()["config"]["settings"].get("radarr_url")) is not backed_up
     if asked == "before-the-save":
         save_radarr(page, radarr=backed_up)
         expect(library).to_have_attribute("href", LIBRARY_LINK[backed_up])

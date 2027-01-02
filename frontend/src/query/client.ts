@@ -1,5 +1,6 @@
 import {
   QueryClient,
+  hashKey,
   type InvalidateOptions,
   type InvalidateQueryFilters,
   type QueryExecuteOptions,
@@ -22,6 +23,27 @@ export function createAppQueryClient(): QueryClient {
     },
   });
 }
+
+/** What the current route asked for itself, ahead of its screen. */
+const askedThisVisit = new WeakMap<QueryClient, Set<string>>();
+
+export function beginVisit(client: QueryClient): void {
+  askedThisVisit.set(client, new Set());
+}
+
+/** Asks for data never read before, so that it is on its way while the screen's code loads. */
+export function askAhead<T, K extends QueryKey>(client: QueryClient, options: QueryExecuteOptions<T, Error, T, T, K>): void {
+  if (client.getQueryData(options.queryKey) !== undefined) return;
+  askedThisVisit.get(client)?.add(hashKey(options.queryKey));
+  client.query(options).catch(() => {
+    // The screen asks again as it mounts and shows what went wrong.
+  });
+}
+
+/** For a screen's refetchOnMount: reads on every visit, except when its route has just done so. */
+export const unlessAskedAhead = (client: QueryClient) =>
+  ({ queryHash }: { readonly queryHash: string }): 'always' | false =>
+    askedThisVisit.get(client)?.has(queryHash) ? false : 'always';
 
 /**
  * Endpoints whose backend handlers call authentication_setups() and can consume a
@@ -49,7 +71,6 @@ export interface SignInLock {
   begin(owner?: string): () => void;
   end(owner?: string): void;
   isActive(): boolean;
-  canSpeculativelyRead(path: string): boolean;
   reset(): void;
 }
 
@@ -127,10 +148,6 @@ export function createSignInLock(): SignInLock {
       return activeTokens.size > 0;
     },
 
-    canSpeculativelyRead(path: string): boolean {
-      return activeTokens.size === 0 || !isSignInExclusivePath(path);
-    },
-
     reset(): void {
       activeTokens.clear();
       ownerTokens.clear();
@@ -150,24 +167,4 @@ export function invalidateQueriesSafely<TQueryKey extends QueryKey = QueryKey>(
     ...filters,
     predicate: (q) => (!lock.isActive() || !isSignInExclusiveQueryKey(q.queryKey)) && (callerPredicate ? callerPredicate(q) : true),
   }, options);
-}
-
-export function speculativePrefetch<
-  TQueryFnData,
-  TError = Error,
-  TData = TQueryFnData,
-  TQueryKey extends QueryKey = QueryKey,
->(
-  queryClient: QueryClient,
-  lock: SignInLock,
-  path: string,
-  options: QueryExecuteOptions<TQueryFnData, TError, TData, TQueryFnData, TQueryKey>,
-): Promise<void> {
-  if (!lock.canSpeculativelyRead(path)) {
-    return Promise.resolve();
-  }
-  return queryClient.query(options).then(
-    () => undefined,
-    () => undefined,
-  );
 }

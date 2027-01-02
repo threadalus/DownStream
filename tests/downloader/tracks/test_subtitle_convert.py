@@ -276,20 +276,6 @@ def test_non_latin_scripts_survive_vtt_to_srt(tmp_path, monkeypatch, pattern):
     assert re.search(pattern, text)  # script survived the round-trip, no mojibake
 
 
-SDH_SRT = """1
-00:00:01,000 --> 00:00:02,000
-[door creaks]
-
-2
-00:00:03,000 --> 00:00:04,000
-Hello there.
-
-3
-00:00:05,000 --> 00:00:06,000
-♪ upbeat music ♪
-"""
-
-
 SDH_ASS = """[Script Info]
 ScriptType: v4.00+
 

@@ -1,6 +1,6 @@
-import type { RefObject } from 'react';
+import { useSyncExternalStore, type RefObject } from 'react';
 import { Icon } from '../../ui/index';
-import type { ActiveFilterChip, LibraryViewMode } from './libraryState';
+import type { ActiveFilterChip, LibraryPosition, LibraryViewMode } from './libraryState';
 
 export interface LibraryToolbarProps {
   readonly filterPlaceholder: string;
@@ -21,9 +21,28 @@ export interface LibraryToolbarProps {
   readonly onRemoveChip: (field: ActiveFilterChip['field']) => void;
   readonly onResetFilters: () => void;
   readonly totalCount: number;
-  readonly topVisibleIndex: number;
-  readonly showBackToTop: boolean;
+  readonly position: LibraryPosition;
   readonly onBackToTop: () => void;
+}
+
+/** Scrolling draws this line alone. */
+function PositionBar({ totalCount, position, onBackToTop }: Pick<LibraryToolbarProps, 'totalCount' | 'position' | 'onBackToTop'>) {
+  const { topIndex, scrolled } = useSyncExternalStore(position.subscribe, position.get);
+  return (
+    <div className="lib-posbar">
+      <small className="lib-pos-text num">
+        {`Title ${String(Math.min(totalCount, topIndex + 1))} of ${String(totalCount)}`}
+      </small>
+      <button
+        type="button"
+        className="lib-top-btn"
+        hidden={!scrolled}
+        onClick={onBackToTop}
+      >
+        Back to top
+      </button>
+    </div>
+  );
 }
 
 export function LibraryToolbar({
@@ -45,12 +64,9 @@ export function LibraryToolbar({
   onRemoveChip,
   onResetFilters,
   totalCount,
-  topVisibleIndex,
-  showBackToTop,
+  position,
   onBackToTop,
 }: LibraryToolbarProps) {
-  const displayIndex = totalCount > 0 ? Math.min(totalCount, topVisibleIndex + 1) : 0;
-
   return (
     <>
       <div className="lib-toolbar">
@@ -170,19 +186,7 @@ export function LibraryToolbar({
       ) : null}
 
       {totalCount > 0 ? (
-        <div className="lib-posbar">
-          <small className="lib-pos-text num">
-            {`Title ${String(displayIndex)} of ${String(totalCount)}`}
-          </small>
-          <button
-            type="button"
-            className="lib-top-btn"
-            hidden={!showBackToTop}
-            onClick={onBackToTop}
-          >
-            Back to top
-          </button>
-        </div>
+        <PositionBar totalCount={totalCount} position={position} onBackToTop={onBackToTop} />
       ) : null}
     </>
   );

@@ -74,7 +74,7 @@ class DevicePairing:
         provider_now = now + self.clock_offset
         earliest_expiry_ms = (provider_now - MAX_CLOCK_OFFSET_SECONDS) * 1000
         latest_expiry_ms = (provider_now + MAX_APPROVAL_TIMEOUT_SECONDS) * 1000
-        window = DEFAULT_APPROVAL_TIMEOUT_SECONDS
+        window: float = DEFAULT_APPROVAL_TIMEOUT_SECONDS
         if pin_expiry is not None and earliest_expiry_ms <= pin_expiry <= latest_expiry_ms:
             self.expires_at = pin_expiry / 1000 - self.clock_offset
             window = self.expires_at - now
@@ -110,6 +110,8 @@ class DevicePairing:
 
 
 def _provider_clock_offset(date_header: str | None, now: float) -> float:
+    if not date_header:
+        return 0.0
     try:
         provider_time = parsedate_to_datetime(date_header)
     except (TypeError, ValueError):

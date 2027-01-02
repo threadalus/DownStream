@@ -83,7 +83,7 @@ def run_threads(count: int, target: Callable[[int], Any]) -> None:
     def guarded(i: int) -> None:
         try:
             target(i)
-        except BaseException as e:  # noqa: BLE001 - re-raised in the test thread
+        except BaseException as e:
             errors.append(e)
 
     threads = [threading.Thread(target=guarded, args=(i,)) for i in range(count)]

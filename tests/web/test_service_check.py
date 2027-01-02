@@ -864,7 +864,7 @@ def test_a_bare_401_ends_the_tries_too(check, tmp_path):
         ("catalogue.list_tracks", {"video": [None], "audio": []}, "tracks"),
     ],
 )
-def test_a_malformed_reply_fails_its_stage_and_the_other_services_are_still_checked(check, tmp_path, op, reply, stage):
+def test_a_malformed_reply_fails_its_stage_and_the_other_services_are_still_checked(check, op, reply, stage):
     check.serve.replies[op] = reply
 
     done = check.run_check(NOW)
@@ -1121,7 +1121,7 @@ def test_a_full_run_makes_only_the_documented_engine_calls(tmp_path, monkeypatch
 
 def _programmes(check, tmp_path, monkeypatch, config: str, kept: dict, episodes=None):
     """A config with programmes series, Sonarr's episodes of each (series id = TVDB id) and the kept programmes."""
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     (tmp_path / "config.yaml").write_text(config + "notifications: {urls: []}\n")
     write_atomic(check.sync.PROGRAMMES_FILE, json.dumps(kept))

@@ -58,7 +58,7 @@ def mask_key(key: str | None) -> str:
     """A display label for an API key: its configured username, else a truncated prefix."""
     if not key:
         return "anonymous"
-    return KeyPolicy.of(key).username or key[:4] + "…"
+    return KeyPolicy.for_config(key).username or key[:4] + "…"
 
 
 def key_id(key: str | None) -> str:
@@ -118,7 +118,7 @@ class ServerStats:
 
         A fixed window, not a sliding one: cheap, and an operator cap does not need the precision.
         """
-        limit = KeyPolicy.of(key, serve).rate_limit
+        limit = KeyPolicy.for_config(key, serve).rate_limit
         if limit is None:
             return None
         entry = self.key_stats(key)
@@ -133,7 +133,7 @@ class ServerStats:
 
     def rate_limit_headers(self, key: str, serve: dict[str, Any] | None = None) -> dict[str, str]:
         """The ``X-RateLimit-*`` headers for ``key``'s current window; none for an API key with no limit."""
-        limit = KeyPolicy.of(key, serve).rate_limit
+        limit = KeyPolicy.for_config(key, serve).rate_limit
         if limit is None:
             return {}
         entry = self.key_stats(key)

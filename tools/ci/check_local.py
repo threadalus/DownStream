@@ -20,6 +20,7 @@ except ModuleNotFoundError:
     from constants import CI_PYTHON  # type: ignore[import-not-found,no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
+OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 PRE_PUSH_COPY_MARKERS = (
     "Push blocked.",
     "tools/ci/check_local.py",
@@ -41,6 +42,8 @@ MYPY_PACKAGES: tuple[tuple[str, str], ...] = (
     ("downstream/services/", "downstream/services"),
 )
 BETA = "tests/web/beta/"
+NAVIGATION = BETA + "test_beta_navigation.py"
+NARROW_SEARCH = NAVIGATION + "::test_global_search_keeps_controls_inside_narrow_dialog"
 BUILD = {
     "pyproject.toml",
     "uv.lock",
@@ -119,12 +122,24 @@ def branch_base(new_branch: bool) -> str:
     return git("merge-base", "HEAD", *bases).strip()
 
 
+def explicit_base_start(base: str) -> str:
+    # pre-push passes the previous remote tip as a full object ID; keep that two-tip comparison.
+    if OBJECT_ID.fullmatch(base):
+        return base
+    try:
+        return git("merge-base", "--end-of-options", base, "HEAD").strip() or base
+    except subprocess.CalledProcessError:
+        # Shallow clones can lack a common ancestor; keep the two-tip comparison.
+        return base
+
+
 def changed_files(bases: list[str], *, new_branch: bool = False) -> set[str]:
     paths = set()
+    starts = [explicit_base_start(base) for base in bases]
     if new_branch or not bases:
-        bases = [*bases, branch_base(new_branch)]
-    for base in bases:
-        diff = git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", base, "HEAD", "--")
+        starts.append(branch_base(new_branch))
+    for start in starts:
+        diff = git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", start, "HEAD", "--")
         paths.update(filter(None, diff.split("\0")))
     return paths
 
@@ -171,7 +186,7 @@ def leaf_route_filters(changes: set[str]) -> list[str]:
 
 
 def select_tests(changes: set[str]) -> set[str]:
-    """Browser tests for the screens a change reaches. CI runs every Python unit test on each PR."""
+    """Browser tests for the screens a change reaches. The unit tests have their own rule in write_github_plan."""
     selected: set[str] = set()
     for path in changes:
         file = Path(path)
@@ -326,8 +341,13 @@ def run_browser_tests(tests: set[str], changes: set[str]) -> None:
         return
     pytest = ("uv", "run", "--group", "test", "pytest", "-c", "pyproject.toml", "-q")
     browser = ("-p", "no:asyncio", "-p", "no:aiohttp", "-o", "pythonpath=. tests/web/beta")
-    run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", "chromium")
-    run(*pytest, *browser, "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests))
+    engines = ("chromium", "webkit") if NAVIGATION in tests else ("chromium",)
+    run("uv", "run", "--group", "test", "playwright", "install", "--with-deps", *engines)
+    run(
+        *pytest, *browser, "--browser=chromium", "-n", str(browser_worker_count()), "--dist", "loadfile", *sorted(tests)
+    )
+    if NAVIGATION in tests:
+        run(*pytest, *browser, "--browser=webkit", NARROW_SEARCH)
     late_answers = BETA + "test_beta_late_answers.py"
     routes = leaf_route_filters(changes)
     if routes and late_answers not in tests:
@@ -435,6 +455,8 @@ def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool 
     """Write affected job outputs for GitHub Actions without running browser tests inline."""
     image = is_image_affected(changes)
     wheel = image or bool(changes & WHEEL_CHECKS)
+    # No downloader test reads the frontend or the web tests. An empty diff proves nothing, so it runs them.
+    downloader = not changes or any(not p.startswith(("frontend/", "tests/web/")) for p in changes)
     if all_browser:
         browser_targets = [BETA.rstrip("/")]
         late_routes = ""
@@ -452,7 +474,11 @@ def write_github_plan(changes: set[str], output_path: str, *, all_browser: bool 
     with open(output_path, "a", encoding="utf-8") as output:
         _write_github_output(output, "image", str(image).lower())
         _write_github_output(output, "wheel", str(wheel).lower())
+        _write_github_output(output, "downloader", str(downloader).lower())
         _write_github_output(output, "browser_tests", " ".join(browser_targets))
+        _write_github_output(
+            output, "webkit_test", NARROW_SEARCH if all_browser or NAVIGATION in browser_targets else ""
+        )
         _write_github_output(output, "late_routes", late_routes)
         _write_github_output(output, "run_browser", str(run_browser).lower())
         _write_github_output(output, "browser_shards", json.dumps(matrix_shards))
@@ -486,6 +512,8 @@ def main() -> None:
     if args.list:
         tests = select_tests(changes)
         print(*sorted(tests), sep="\n")
+        if NAVIGATION in tests:
+            print("WebKit", NARROW_SEARCH)
         return
     lint(changes)
 

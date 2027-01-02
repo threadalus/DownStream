@@ -28,7 +28,6 @@ from beta_harness import (
     upgradable,
     upgrades,
     wait_until,
-    with_files,
     with_radarr,
 )
 from downstream.web.sources import listing_id
@@ -577,7 +576,6 @@ def test_each_series_sends_its_finds_files_and_a_file_changed_since_is_said(down
         asked.append(route.request.post_data_json)
         route.fallback() if len(asked) == 1 else route.fulfill(status=409, body=CHANGED, content_type="text/plain")
 
-    page.route(re.compile(r"/api/upgrades$"), with_files)
     page.route(re.compile(r"/api/ui/download$"), answer)
     page.goto(f"{server.url}/#/downloads/upgrades")
     pick(page, "Episode 1").check()
@@ -597,7 +595,6 @@ def test_upgrades_asks_before_replacing_and_sends_the_files_it_listed(downstream
     checked(server, page)
     asked = []
     page.on("request", lambda r: r.url.endswith("/api/ui/download") and asked.append(r.post_data_json))
-    page.route(re.compile(r"/api/upgrades$"), with_files)
     page.goto(f"{server.url}/#/downloads/upgrades")
     pick(page, "Episode 1").check()
     page.get_by_role("checkbox", name=re.compile(r"^The Long Field Episode 1\b")).check()

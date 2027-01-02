@@ -113,7 +113,10 @@ function splitServiceKey(t: string): readonly [string, string] {
   return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i + 1)];
 }
 
-function formatEnding(s: { failure?: string; state?: string }): string {
+function formatEnding(s: { failure?: string; state?: string }, serviceName: string): string {
+  if (s.failure?.toLowerCase() === 'network') {
+    return `DownStream couldn’t reach ${serviceName} to sign you in. Check your connection, then try again.`;
+  }
   const raw = s.failure || s.state || 'Sign-in failed';
   return raw.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 }
@@ -655,7 +658,7 @@ export function ServicesScreen({ signin, returnTo }: ServicesScreenProps) {
       if (end?.state && end.state !== 'authenticated') {
         setToldModal({
           title,
-          text: formatEnding(end),
+          text: formatEnding(end, title),
           onCloseFocus: focusTarget,
         });
         return;

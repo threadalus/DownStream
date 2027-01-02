@@ -891,7 +891,4 @@ class ImportService(TitleSource):
         )
 
     def close(self) -> None:
-        try:
-            self.session.close()
-        except Exception:
-            pass
+        self.session.close()

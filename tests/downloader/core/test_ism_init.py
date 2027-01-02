@@ -22,7 +22,6 @@ from downstream.downloader.core.manifests.ism_init import (
     build_hvcc,
     build_init_segment,
     full_box,
-    parse_codec_private_data_colour,
     parse_codec_private_data_vui,
     parse_hevc_sps_format,
     piff_senc_to_cenc,
@@ -395,7 +394,7 @@ def test_remove_emulation_prevention():
 
 def test_parse_colour_dv_is_unspecified():
     # DV carries no usable CICP; the DV decision must come from the FourCC.
-    assert parse_codec_private_data_colour("DVHE", bytes.fromhex(VIDEO_HEVC_DV_CPD)) == (2, 2, 2)
+    assert parse_codec_private_data_vui("DVHE", bytes.fromhex(VIDEO_HEVC_DV_CPD))[0] == (2, 2, 2)
 
 
 def test_dv_cpd_with_vps_last_builds_init():
@@ -420,11 +419,11 @@ def test_dv_cpd_with_vps_last_builds_init():
 
 def test_parse_colour_absent_or_unknown_returns_none():
     # Real sample without a VUI colour description.
-    assert parse_codec_private_data_colour("HVC1", bytes.fromhex(VIDEO_HEVC10_CPD)) is None
+    assert parse_codec_private_data_vui("HVC1", bytes.fromhex(VIDEO_HEVC10_CPD))[0] is None
     # Non-HEVC codecs (AVC has no HDR deployment) and truncated data must not raise.
-    assert parse_codec_private_data_colour("H264", bytes.fromhex(VIDEO_AVC_CPD)) is None
-    assert parse_codec_private_data_colour("WVC1", bytes.fromhex(VIDEO_AVC_CPD)) is None
-    assert parse_codec_private_data_colour("HVC1", b"\x00\x00\x00\x01\x42") is None
+    assert parse_codec_private_data_vui("H264", bytes.fromhex(VIDEO_AVC_CPD))[0] is None
+    assert parse_codec_private_data_vui("WVC1", bytes.fromhex(VIDEO_AVC_CPD))[0] is None
+    assert parse_codec_private_data_vui("HVC1", b"\x00\x00\x00\x01\x42")[0] is None
 
 
 def test_parse_vui_fps():

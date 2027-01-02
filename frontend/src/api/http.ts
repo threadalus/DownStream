@@ -10,12 +10,6 @@ export const UNREADABLE_ANSWER_MESSAGE =
 
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
-const MUTATION_METHODS = new Set<string>(['POST', 'PUT', 'PATCH', 'DELETE']);
-
-export function isMutationMethod(method: string): boolean {
-  return MUTATION_METHODS.has(method.toUpperCase());
-}
-
 export class HttpError extends Error {
   readonly status: number;
 
@@ -84,7 +78,12 @@ export interface RequestOptions<T = unknown> {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   abortWithSession?: boolean;
-  validate?: (payload: unknown) => T;
+  validate?: (payload: unknown, response: Response) => T;
+  /**
+   * For a large answer read on every visit: while its text is the same as last time, gives back the same object and skips
+   * reading it again. Never change what it returns.
+   */
+  reuseUnchanged?: boolean;
 }
 
 export interface HttpClientOptions {
@@ -111,11 +110,11 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-function createAbortError(): Error {
+export function createAbortError(message = 'The operation was aborted.'): Error {
   if (typeof DOMException !== 'undefined') {
-    return new DOMException('The operation was aborted.', 'AbortError');
+    return new DOMException(message, 'AbortError');
   }
-  const error = new Error('The operation was aborted.');
+  const error = new Error(message);
   error.name = 'AbortError';
   return error;
 }
@@ -179,6 +178,7 @@ function extractTextError(response: Response, text: string): string {
 
 export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
   const getFetch = (): typeof fetch => options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const lastAnswers = new Map<string, { readonly text: string; readonly value: unknown }>();
 
   async function execute<T>(
     path: string,
@@ -253,6 +253,12 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       throw new HttpError(extractTextError(response, text), response.status);
     }
 
+    const reuse = requestOptions?.reuseUnchanged === true && sessionSignal !== undefined;
+    const last = reuse ? lastAnswers.get(path) : undefined;
+    if (last?.text === text) {
+      return last.value as T;
+    }
+
     let parsed: unknown;
     try {
       parsed = text ? (JSON.parse(text) as unknown) : null;
@@ -260,10 +266,15 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       throw new HttpError(UNREADABLE_ANSWER_MESSAGE, response.status, { cause: error });
     }
 
-    if (requestOptions?.validate) {
-      return requestOptions.validate(parsed);
+    const value = requestOptions?.validate ? requestOptions.validate(parsed, response) : (parsed as T);
+    if (reuse) {
+      // What one session read is dropped with it.
+      if (lastAnswers.size === 0) {
+        sessionSignal.addEventListener('abort', () => { lastAnswers.clear(); }, { once: true });
+      }
+      lastAnswers.set(path, { text, value });
     }
-    return parsed as T;
+    return value;
   }
 
   return {

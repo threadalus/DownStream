@@ -44,7 +44,6 @@ from downstream.downloader.core.cdm.loader import load_local_cdm
 
 log = logging.getLogger(__name__)
 
-KINDS = cdm_inventory.KINDS
 NAME_MAX = cdm_inventory.NAME_MAX
 TEST_TIMEOUT = 30  # seconds; a vendor test server answering at all is quick
 TEST_SLOTS = asyncio.Semaphore(4)  # tests wait on a vendor: bound the executor threads they hold
@@ -111,30 +110,6 @@ def truncate_to_bytes(name: str, byte_budget: int) -> str:
     return "".join(out)
 
 
-def device_scope(policy: KeyPolicy, kind: str) -> frozenset[str] | None:
-    """Capture the names the caller may use, with None meaning unrestricted.
-
-    An unlisted key (the admin secret, internal policy, or any caller in no-key mode) has every device.
-    A listed key is scoped to its allowlist for the kind, and like the download flow a listed key
-    without one has none of that kind's devices.
-    """
-    if policy.is_internal or not policy.configured:
-        return None
-    allowed = policy.devices("devices" if kind == "widevine" else "playready_devices")
-    return frozenset(name for name in allowed if isinstance(name, str))
-
-
-def device_scope_allows(policy: KeyPolicy, kind: str, name: str) -> bool:
-    """Whether the caller's allowlist for ``kind`` covers the device ``name``."""
-    scope = device_scope(policy, kind)
-    return scope is None or name in scope
-
-
-def describe_widevine(path: Path) -> dict[str, Any]:
-    """What a .wvd's certificate says, as the API shows it; unreadable files still list."""
-    return cdm_inventory.describe_widevine(path)
-
-
 def describe_playready(path: Path) -> dict[str, Any]:
     """What a .prd's certificate chain says, as the API shows it; unreadable files still list."""
     return cdm_inventory.describe_playready(path)
@@ -147,7 +122,6 @@ def list_devices(widevine_scope: frozenset[str] | None, playready_scope: frozens
         config_module.config.directories.prds,
         widevine_scope=widevine_scope,
         playready_scope=playready_scope,
-        describe_wv=describe_widevine,
         describe_pr=describe_playready,
     )
     return {"devices": devices}
@@ -314,8 +288,8 @@ async def list_cdm_devices_for(policy: KeyPolicy) -> list[dict[str, Any]]:
     """Describe the CDM devices visible to ``policy`` (no aiohttp request needed)."""
     if not policy.allows("server_cdm"):
         raise APIError(APIErrorCode.FORBIDDEN, "This API key may not read the server's CDM devices")
-    widevine_scope = device_scope(policy, "widevine")
-    playready_scope = device_scope(policy, "playready")
+    widevine_scope = policy.device_scope("widevine")
+    playready_scope = policy.device_scope("playready")
     payload = await asyncio.to_thread(list_devices, widevine_scope, playready_scope)
     return list(payload["devices"])
 
@@ -339,8 +313,8 @@ async def scan_cdm_inventory_for(
     """Scan local CDM devices with real certificate inspection under ``policy``."""
     if not policy.allows("server_cdm"):
         raise APIError(APIErrorCode.FORBIDDEN, "This API key may not read the server's CDM devices")
-    widevine_scope = device_scope(policy, "widevine")
-    playready_scope = device_scope(policy, "playready")
+    widevine_scope = policy.device_scope("widevine")
+    playready_scope = policy.device_scope("playready")
     eff_wvds, eff_prds = _policy_device_dirs(policy, wvds, prds)
     return await asyncio.to_thread(
         cdm_inventory.scan_local_devices,
@@ -348,7 +322,6 @@ async def scan_cdm_inventory_for(
         eff_prds,
         widevine_scope=widevine_scope,
         playready_scope=playready_scope,
-        describe_wv=describe_widevine,
         describe_pr=describe_playready,
     )
 
@@ -364,11 +337,12 @@ async def test_cdm_device_for(
     """Test a CDM device against its DRM vendor's test server under ``policy``."""
     if not policy.allows("server_cdm"):
         raise APIError(APIErrorCode.FORBIDDEN, "This API key may not test the server's CDM devices")
-    normalized_kind = str(kind or "").lower()
+    try:
+        normalized_kind = cdm_inventory.normalize_kind(kind)
+    except cdm_inventory.InvalidDeviceNameError as exc:
+        raise APIError(APIErrorCode.INVALID_INPUT, str(exc)) from None
     normalized_name = str(name or "")
-    if normalized_kind not in KINDS:
-        raise APIError(APIErrorCode.INVALID_INPUT, "kind must be widevine or playready")
-    if not device_scope_allows(policy, normalized_kind, normalized_name):
+    if not policy.allows_device(normalized_kind, normalized_name):
         raise APIError(
             APIErrorCode.FORBIDDEN,
             f"This API key's {normalized_kind} device allowlist does not cover {normalized_name!r}",
@@ -398,7 +372,7 @@ async def reprovision_cdm_device_for(
     """Reprovision a PlayReady device from its group key under ``policy``."""
     require_admin(policy)  # replaces a device's credentials: a server_cdm grant alone is not enough
     normalized_name = str(name or "")
-    if not device_scope_allows(policy, "playready", normalized_name):
+    if not policy.allows_device("playready", normalized_name):
         raise APIError(APIErrorCode.FORBIDDEN, "This API key may not reprovision the named PlayReady device")
     eff_wvds, eff_prds = _policy_device_dirs(policy, wvds, prds)
     path = device_path("playready", normalized_name, wvds=eff_wvds, prds=eff_prds)

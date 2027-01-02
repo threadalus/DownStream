@@ -2,7 +2,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { codecId, codecName, codecRuleName } from '../../ui/codecs';
-import { episodesPath, isManaged } from '../series/seriesHelpers';
+import { catalogueRetryInterval, completeEpisodes } from '../series/queries';
+import { code, episodesPath, isManaged } from '../series/seriesHelpers';
 import type { ConfigSnapshot } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
 import { isConfigConflictError, moviesQueryOptions, type ConfigSaveExtra } from '../../query/index';
@@ -17,11 +18,9 @@ import {
   CODECS,
   RANGES,
   asDownloadProfile,
-  fetchEpisodeOptions,
   previewProfile,
   renamedUnits,
   type DownloadProfileConfig,
-  type EpisodeOption,
   type MovieOption,
   type ProfilePreviewInput,
   type QualityLadder,
@@ -93,9 +92,6 @@ function parseRuleValue({ field, value: raw, original }: EditableRule): string |
   return raw.trim();
 }
 
-function formatEpisodeCode(ep: { seasonNumber: number; episodeNumber: number }): string {
-  return `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}`;
-}
 
 interface EditableStep {
   codec: string;
@@ -276,8 +272,6 @@ export interface ProfileEditorProps {
   ) => Promise<void>;
 }
 
-const EMPTY_EPISODES: readonly EpisodeOption[] = [];
-
 export function ProfileEditor({
   config,
   index,
@@ -322,6 +316,14 @@ export function ProfileEditor({
     [moviesQuery.data],
   );
   const managedSeries = useMemo(() => seriesList.filter((s) => isManaged(config.series?.[String(s.tvdbId)])), [config.series, seriesList]);
+  // The whole library: kept, so that typing in another field doesn't compare every title again.
+  const titleOptions = useMemo(
+    () => [
+      ...managedSeries.map((s) => <option key={`s${String(s.tvdbId)}`} value={`s${String(s.tvdbId)}`}>{s.title}</option>),
+      ...movies.map((m) => <option key={`m${String(m.tmdbId)}`} value={`m${String(m.tmdbId)}`}>{m.title}</option>),
+    ],
+    [managedSeries, movies],
+  );
   const selectedSeries = useMemo(
     () => (selectedTitle.startsWith('s') ? managedSeries.find((s) => `s${String(s.tvdbId)}` === selectedTitle) ?? null : null),
     [managedSeries, selectedTitle],
@@ -329,10 +331,12 @@ export function ProfileEditor({
   const epPath = selectedSeries ? episodesPath(selectedSeries, config.series?.[String(selectedSeries.tvdbId)]) : null;
   const episodesQuery = useQuery({
     queryKey: ['quality', 'episodes', epPath] as const,
-    queryFn: ({ signal }) => (epPath ? fetchEpisodeOptions(runtime.http, epPath, signal) : Promise.resolve([])),
+    queryFn: ({ signal }) => epPath ? runtime.http.request(epPath, { signal, validate: completeEpisodes }) : [],
+    refetchInterval: ({ state: query }) =>
+      query.data === null && !query.error ? catalogueRetryInterval(query.dataUpdateCount) : false,
     enabled: epPath !== null, retry: false, staleTime: 0, refetchOnWindowFocus: false,
   });
-  const episodes = epPath !== null ? (episodesQuery.data ?? EMPTY_EPISODES) : EMPTY_EPISODES;
+  const episodes = episodesQuery.data ?? [];
   const selectedEpisode = chosenEpisode && episodes.some((ep) => String(ep.id) === chosenEpisode) ? chosenEpisode : episodes[0] ? String(episodes[0].id) : '';
   const previewMutation = useMutation<ProfileReport[], Error, { payload: ProfilePreviewInput; rev: number }>({
     mutationFn: ({ payload }) => previewProfile(runtime.http, payload),
@@ -729,16 +733,7 @@ export function ProfileEditor({
                   }}
                 >
                   <option value="">Choose a title</option>
-                  {managedSeries.map((s) => (
-                    <option key={`s${String(s.tvdbId)}`} value={`s${String(s.tvdbId)}`}>
-                      {s.title}
-                    </option>
-                  ))}
-                  {movies.map((m) => (
-                    <option key={`m${String(m.tmdbId)}`} value={`m${String(m.tmdbId)}`}>
-                      {m.title}
-                    </option>
-                  ))}
+                  {titleOptions}
                 </select>
               </label>
               <div data-target="">
@@ -756,7 +751,7 @@ export function ProfileEditor({
                     >
                       {episodes.map((ep) => (
                         <option key={ep.id} value={String(ep.id)}>
-                          {formatEpisodeCode(ep)}
+                          {code(ep)}
                         </option>
                       ))}
                     </select>

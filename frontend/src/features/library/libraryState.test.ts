@@ -4,7 +4,10 @@ import {
   MOVIE_STATUS_OPTIONS,
   SERIES_STATUS_OPTIONS,
   buildActiveFilterChips,
+  captureShelfWindow,
   closeNativeDialog,
+  computeTopVisibleIndex,
+  createLibraryPosition,
   filterAndSortLibrary,
   matchesReleaseDateBucket,
   openNativeDialog,
@@ -233,7 +236,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
     ]);
   });
 
-  it('round-trips persisted library state and migrates legacy filter field safely', () => {
+  it('round-trips persisted library state and ignores the retired filter field', () => {
     const key = 'ds:test:state';
     const validStatuses = SERIES_STATUS_OPTIONS.map((o) => o.value);
     writeLibraryState(key, {
@@ -273,7 +276,7 @@ describe('libraryState filtering, sorting, and date bucketing', () => {
     expect(readLibraryState(key, validStatuses)).toEqual({
       q: 'bear',
       service: '',
-      status: 'on',
+      status: '',
       dateBucket: '',
       sort: DEFAULT_LIBRARY_SORT,
       view: 'grid',
@@ -296,5 +299,80 @@ describe('openNativeDialog and closeNativeDialog', () => {
     Object.defineProperty(dialog, 'close', { value: undefined, configurable: true });
     openNativeDialog(dialog); expect(dialog.hasAttribute('open')).toBe(true);
     closeNativeDialog(dialog); expect(dialog.hasAttribute('open')).toBe(false);
+  });
+});
+
+describe('shelf window', () => {
+  const ROW = 100;
+  const COLUMNS = 3;
+
+  /** A 3-column grid of 30 titles, 100px a row, in a 250px tall scroller. The browser would measure it the same way. */
+  function shelf(scrollTop: number, count = 30) {
+    const sc = document.createElement('div');
+    const list = document.createElement('div');
+    const grid = document.createElement('div');
+    grid.className = 'lib-grid';
+    grid.style.gridTemplateColumns = '10px 10px 10px';
+    sc.append(list);
+    list.append(grid);
+    document.body.replaceChildren(sc);
+    sc.scrollTop = scrollTop;
+    Object.defineProperty(sc, 'clientHeight', { value: 250 });
+    sc.getBoundingClientRect = () => new DOMRect(0, 0, 30, 250);
+    for (let i = 0; i < count; i++) {
+      const item = document.createElement('article');
+      item.dataset['itemKey'] = String(i);
+      item.getBoundingClientRect = () => new DOMRect(0, Math.floor(i / COLUMNS) * ROW - sc.scrollTop, 10, ROW);
+      grid.append(item);
+    }
+    return { sc, list };
+  }
+
+  it('keeps whole rows around the screen and the exact height of the rest', () => {
+    const { sc, list } = shelf(430);
+    expect(computeTopVisibleIndex(sc, list)).toBe(12);
+    expect(captureShelfWindow(sc, list, { start: 0, above: 0, below: 0 }, 30, '13')).toEqual({
+      start: 9, end: 24, columns: 3, above: 300, below: 200, total: 30, width: window.innerWidth,
+    });
+  });
+
+  it('counts what was not drawn yet when it is left while filling in', () => {
+    const { sc, list } = shelf(430);
+    expect(captureShelfWindow(sc, list, { start: 60, above: 2000, below: 700 }, 120, null)).toMatchObject({
+      start: 69, end: 84, above: 2300, below: 900, total: 120,
+    });
+  });
+
+  it('draws everything when the opened title is out of view or nothing would be left out', () => {
+    const far = shelf(430);
+    expect(captureShelfWindow(far.sc, far.list, { start: 0, above: 0, below: 0 }, 30, '29')).toBeNull();
+    const short = shelf(10, 9);
+    expect(captureShelfWindow(short.sc, short.list, { start: 0, above: 0, below: 0 }, 9, null)).toBeNull();
+  });
+
+  it('reads a saved window back and ignores a damaged one', () => {
+    const key = 'ds:test:shelf';
+    const window_ = { start: 9, end: 24, columns: 3, above: 300, below: 200, total: 30, width: 1280 };
+    sessionStorage.setItem(key, JSON.stringify({ scroll: 430, shelf: window_ }));
+    expect(readLibraryState(key, []).shelf).toEqual(window_);
+    for (const broken of [{ ...window_, end: 9 }, { ...window_, columns: 0 }, { ...window_, above: 'x' }, []]) {
+      sessionStorage.setItem(key, JSON.stringify({ scroll: 430, shelf: broken }));
+      expect(readLibraryState(key, []).shelf).toBeUndefined();
+    }
+  });
+
+  it('tells followers of the position only when it moves', () => {
+    const position = createLibraryPosition();
+    const moved = vi.fn();
+    const stop = position.subscribe(moved);
+    position.set(0, false);
+    expect(moved).not.toHaveBeenCalled();
+    position.set(4, true);
+    position.set(4, true);
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(position.get()).toEqual({ topIndex: 4, scrolled: true });
+    stop();
+    position.set(5, true);
+    expect(moved).toHaveBeenCalledTimes(1);
   });
 });

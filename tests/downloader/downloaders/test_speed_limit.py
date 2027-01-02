@@ -236,7 +236,7 @@ def test_set_rate_is_thread_safe_under_concurrent_consumers():
         try:
             while time.monotonic() < stop:
                 bucket.consume(10_000)
-        except BaseException as e:  # noqa: BLE001 - surfaced by the assert below
+        except BaseException as e:
             errors.append(e)
 
     threads = [threading.Thread(target=consume, daemon=True) for _ in range(8)]

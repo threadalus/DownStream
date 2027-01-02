@@ -10,6 +10,7 @@ import {
 } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
 import { isConfigConflictError, queryKeys, useConfigUnit, useSensitiveMutation, type StatePayload } from '../../query/index';
+import { toStr } from '../settings/types';
 import {
   Banner,
   FailedScreen,
@@ -56,15 +57,6 @@ interface OffsiteFormValues {
   backup_passphrase: string;
 }
 
-function toStr(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number') {
-    return String(value);
-  }
-  return '';
-}
 
 function offsiteFormForKind(settings: ConfigSettings, kind: string): OffsiteFormValues {
   const same = kind === (settings.backup_remote ?? '');

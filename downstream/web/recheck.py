@@ -59,7 +59,7 @@ class Policy:
 
     def titles(self, library: str, entries: list[dict]) -> list[dict]:
         movies = library == "movies"
-        selected = {}
+        selected: dict[int, dict] = {}
         for entry in entries:
             key = entry.get("tmdbId" if movies else "tvdbId")
             if type(key) is not int or key <= 0:
@@ -137,7 +137,11 @@ class Runner:
         return {"running": asdict(self.current) if self.current else None, "last": self.last or None}
 
     async def start(
-        self, policy: Policy, work: Callable[[Policy, Run], Awaitable[None]], *, mode: str | None = None
+        self,
+        policy: Policy,
+        work: Callable[[Policy, Run], Awaitable[None]],
+        *,
+        mode: Literal["partial", "full"] | None = None,
     ) -> bool:
         if mode is None and not policy.days:
             return False

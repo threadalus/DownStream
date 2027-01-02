@@ -2,8 +2,7 @@
 
 Enforces:
 1. Parity gate: every internal /api/* route and public config/series setting in downstream/web/web.py
-   is either wired in downstream/web/static/js/*.js or explicitly listed in the owner-approved
-   #105/#13 drop manifest (i18n, Notifications/Push/Inbox, spoiler blur, Radarr).
+   is wired in frontend/src or explicitly listed in DROPPED_ROUTES or DROPPED_SETTINGS.
 2. Geometry & UX invariants at 1280px and 390px in Playwright (hero banners, series detail layout,
    on-disk redownload & quality + probed quality, downloads live tracks / idle collapse / history
    filters & pagination & clear / whole-job controls, collapsed catch-up cards, global sync & triggers).
@@ -41,6 +40,7 @@ from beta_harness import (
     SERIES,
     SETTLED,
     WIDEVINE,
+    answer,
     assert_accessible,
     configured,
     devised,
@@ -52,16 +52,12 @@ from beta_harness import (
 
 ROOT = Path(downstream.web.__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[3]
-STATIC_JS = ROOT / "static" / "js"
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 WEB_PY = ROOT / "web.py"
 
 
 def _frontend_sources() -> dict[str, str]:
     sources: dict[str, str] = {}
-    if STATIC_JS.is_dir():
-        for p in sorted(STATIC_JS.glob("*.js")):
-            sources[p.relative_to(REPO_ROOT).as_posix()] = p.read_text(encoding="utf8")
     if FRONTEND_SRC.is_dir():
         for p in sorted(FRONTEND_SRC.rglob("*")):
             if (
@@ -72,19 +68,6 @@ def _frontend_sources() -> dict[str, str]:
                 sources[p.relative_to(REPO_ROOT).as_posix()] = p.read_text(encoding="utf8")
     return sources
 
-
-# Machine-checked drop manifest: ONLY the #105/#13 owner-approved drops
-# (i18n, Notifications/Push/Inbox, spoiler blur, Radarr #107/#132) plus server-dropped legacy keys.
-ALLOWED_DROP_CATEGORIES = frozenset(
-    {
-        "i18n",
-        "notifications_push_inbox",
-        "spoiler_blur",
-        "radarr",
-        "server_dropped",
-        "tastelab_redesign",
-    }
-)
 
 DROPPED_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/language"): "i18n",
@@ -220,14 +203,6 @@ def test_all_public_config_and_series_settings_wired_or_dropped():
         if full not in DROPPED_SETTINGS and not _setting_wired_in_js(k, js_files):
             missing_settings.append(full)
     assert not missing_settings, f"Unwired non-dropped config/series settings: {missing_settings}"
-
-
-def _answer(page: Page, path: str, body, status: int = 200) -> None:
-    text, kind = (body, "text/plain") if status >= 400 else (json.dumps(body), "application/json")
-    page.route(
-        re.compile(rf"/api/{path}(\?.*)?$"),
-        lambda route: route.fulfill(status=status, body=text, content_type=kind),
-    )
 
 
 def _seed_art_svg(page: Page) -> str:
@@ -454,7 +429,7 @@ def test_episodes_redownload_on_disk_and_show_full_and_probed_quality(downstream
 
     server.sonarr.answer = rich_answer
     # Seed cached probe with per-season probed quality
-    _answer(
+    answer(
         page,
         r"probe/900001",
         {
@@ -733,9 +708,9 @@ def test_downloads_live_tracks_idle_collapse_history_filters_and_job_controls(do
         re.compile(r"/api/runs/live$"),
         lambda route: route.fulfill(body=f"data: {json.dumps([live_card])}\n\n", content_type="text/event-stream"),
     )
-    _answer(page, "runs", [live_card, queued_card])
-    _answer(page, "leftovers", {"items": [], "days": 7})
-    _answer(page, "log", {"running": False, "updated": None})
+    answer(page, "runs", [live_card, queued_card])
+    answer(page, "leftovers", {"items": [], "days": 7})
+    answer(page, "log", {"running": False, "updated": None})
     job_actions = []
     page.route(
         re.compile(r"/api/jobs/job-42/(pause|stop)$"),
@@ -789,7 +764,7 @@ def test_downloads_live_tracks_idle_collapse_history_filters_and_job_controls(do
         re.compile(r"/api/runs/live$"),
         lambda route: route.fulfill(body="data: []\n\n", content_type="text/event-stream"),
     )
-    _answer(page, "runs", history)
+    answer(page, "runs", history)
     cleared = []
     page.route(
         re.compile(r"/api/runs/clear$"),
@@ -907,7 +882,7 @@ def test_global_sync_and_direct_download_triggers(downstream, tmp_path, screen: 
         re.compile(r"/api/sync$"),
         lambda route: (syncs.append(1), route.fulfill(json={"started": True})),
     )
-    _answer(page, "log", {"running": False, "updated": None})
+    answer(page, "log", {"running": False, "updated": None})
 
     # Global Sync now accessible via Notification Bell on Home, Library, Schedule, Services, Settings
     for route_hash in ("#/", "#/series", "#/schedule", "#/services", "#/settings"):
@@ -937,7 +912,7 @@ def test_global_sync_and_direct_download_triggers(downstream, tmp_path, screen: 
         re.compile(r"/api/ui/download$"),
         lambda route: (dl_calls.append(route.request.post_data_json), route.fulfill(json={"job_id": "job-sched"})),
     )
-    _answer(
+    answer(
         page,
         "schedule",
         {

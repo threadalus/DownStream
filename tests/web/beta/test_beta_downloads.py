@@ -12,6 +12,7 @@ from beta_harness import (
     HEADERS,
     PASSWORD,
     SETTLED,
+    answer,
     assert_accessible,
     configured,
     on_screen,
@@ -81,15 +82,6 @@ DONE = {
     "batch": BATCH,
     "ended": "2026-12-05T09:30:00+00:00",
 }
-
-
-def answer(page: Page, path: str, body, status: int = 200) -> None:
-    """The server's answer to GET or POST /api/<path> replaced: JSON, or its own words (text/plain) when refused."""
-    text, kind = (body, "text/plain") if status >= 400 else (json.dumps(body), "application/json")
-    page.route(
-        re.compile(rf"/api/{path}(\?.*)?$"),
-        lambda route: route.fulfill(status=status, body=text, content_type=kind),
-    )
 
 
 def downloads(downstream, tmp_path, page: Page, hash: str = "#/downloads", **seed) -> None:

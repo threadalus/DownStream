@@ -184,19 +184,8 @@ def binary_version(path: Path | None) -> str | None:
     return None
 
 
-_services_loaded = False
-
-
 def __getattr__(name: str) -> Path | None:
-    global _services_loaded
     candidates = __binaries.get(name)
-    if candidates is None and not _services_loaded:
-        _services_loaded = True
-        try:
-            candidates = __binaries.get(name)
-        except Exception:
-            pass
-
     if candidates is None:
         # Fallback to direct name and lowercase candidate
         resolved = find(name, name.lower())

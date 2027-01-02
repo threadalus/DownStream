@@ -1,7 +1,6 @@
 """Radarr (#130): the client's calls and errors, its settings with the key kept on the server, its test and health."""
 
 import asyncio
-import importlib
 import json
 
 import pytest
@@ -11,20 +10,12 @@ from aiohttp import web as aioweb
 from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.web import radarr
+from tests.web.web_helpers import _reload_web as reloaded_web
 
 URL = "http://radarr:7878"
 KEY = "radarr-key-for-the-unit-tests-0001"
 KEY_FIELD = "radarr_api_" + "key"
 LOGIN_URL = "http://admin:" + "hunter2@radarr:7878"  # a made-up login in the address, built so scanners skip it
-
-
-def reloaded_web(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
 
 
 @responses.activate

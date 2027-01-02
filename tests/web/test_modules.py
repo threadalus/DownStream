@@ -19,6 +19,7 @@ from downstream.downloader.core.engine import (
     RelayServices,
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
+from downstream.web import cdm as _cdm
 from downstream.web.cdm import (
     CdmError,
     NO_CDM,
@@ -30,7 +31,6 @@ from downstream.web.cdm import (
     remote_delete,
     remote_save,
     remote_view,
-    state,
 )
 from downstream.web.cookies import CookieError, from_json, list_all, normalise, parse, save
 from downstream.web.files import (
@@ -41,6 +41,24 @@ from downstream.web.files import (
     write_atomic,
 )
 import time
+
+
+def _bind_cdm_test_api() -> None:
+    live = lambda y, w, p, **kw: _cdm.state_from_snapshot(_cdm.snapshot_config(y), w, p, **kw)
+    _cdm.state = lambda y, w, p, **kw: live(y, w, p, **kw)[0]
+    _cdm.state_with_secrets = live
+    _cdm.save_route = lambda *a, **kw: _cdm.save_route_state(*a, **kw)[:2]
+    _cdm.set_route = lambda *a, **kw: _cdm.save_route(*a, **kw)[0]
+
+    def get_route(y, w, p, service):
+        hit = next((r for n, r in _cdm.state(y, w, p)["routes"].items() if n.lower() == service.lower()), None)
+        return _cdm.CdmRoute(service) if hit is None else _cdm.CdmRoute(**{**hit, "devices": tuple(hit["devices"])})
+
+    _cdm.get_route = get_route
+
+
+_bind_cdm_test_api()
+state = _cdm.state
 
 
 def test_engine_error_carries_structured_code_status_redaction_and_retry_after():
@@ -218,7 +236,7 @@ def test_a_displayed_argument_keeps_a_harmless_query():
 
 
 def test_a_remote_cdm_address_keeps_a_harmless_query():
-    from downstream.web.files import mask_credentials, no_credentials
+    from downstream.web.files import mask_credentials
 
     host = lambda address: remote_view({"name": "remote", "type": "widevine", "host": address})["host"]
     assert host("https://cdm.example/api?language=en") == "https://cdm.example/api?language=en"
@@ -258,8 +276,7 @@ def test_cookie_files_are_read_saved_and_kept_in_their_folder(tmp_path):
         "name": "a",
         "expires": 4102444800,
     }
-    d = tmp_path
-    folder = Path(d)
+    folder = tmp_path
     save(folder, "MLT", "default", netscape)
     assert (folder / "MLT" / "default.txt").stat().st_mode & 0o077 == 0  # not for other users, nor its group here
     assert list_all(folder)["MLT"][0]["count"] == 2 and not list_all(folder)["MLT"][0]["expired"]
@@ -294,8 +311,7 @@ def test_cookie_files_are_read_saved_and_kept_in_their_folder(tmp_path):
 
 def test_atomic_writes_are_whole_and_keep_permissions(tmp_path):
     # whole files, their permissions, writers at once
-    d = tmp_path
-    folder = Path(d)
+    folder = tmp_path
     f = folder / "a.json"
     write_atomic(f, "{}")
     assert f.read_text() == "{}" and stat.S_IMODE(f.stat().st_mode) == PRIVATE  # new: its owner only
@@ -405,8 +421,7 @@ def _real_prd(security_level: int = 3000) -> bytes:
 
 def test_cdm_devices_and_downloader_yaml_are_edited_safely(tmp_path):
     # devices, downstream.yaml rewritten with its comments, no path
-    d = tmp_path
-    base = Path(d)
+    base = tmp_path
     conf = base / "downstream.yaml"
     conf.write_text(
         "# my settings\ndirectories:\n  wvds: /config/downloader/WVDs  # theirs\n  prds: /config/downloader/PRDs\n"
@@ -611,7 +626,7 @@ def test_a_one_line_cdm_mapping_is_never_cut_down_to_one_service(tmp_path):
     assert read(conf)["cdm"] == {"default": "l3", "AMZN": "l3", "NF": "l3"}
 
 
-def test_odd_cookie_exports_are_refused_in_words(tmp_path):
+def test_odd_cookie_exports_are_refused_in_words():
     for cookie in (
         {"expirationDate": "abc"},
         {"expirationDate": "inf"},
@@ -738,9 +753,9 @@ def test_web_options_derived_from_core_dl_options_with_zero_drift():
         if opt.ui is not None:
             assert opt.ui.help.strip(), f"core dl_options.{name} ui.help must be non-empty"
 
-    # Web DL_OPTIONS matches (core API options - explicit exclusions) | explicit request-envelope options.
-    web_names = [name for name, *_ in options.DL_OPTIONS]
-    assert len(web_names) == len(set(web_names)), "Duplicate option names in web.options.DL_OPTIONS"
+    # Web UI options match (core API options - explicit exclusions) | explicit request-envelope options.
+    web_names = [name for name, _spec in options._UI_OPTIONS]
+    assert len(web_names) == len(set(web_names)), "Duplicate option names in web.options._UI_OPTIONS"
     expected = (DEFAULT_DOWNLOAD_PARAMS.keys() - UI_EXCLUDED_DL_OPTIONS.keys()) | options.WEB_ENVELOPE_OPTIONS.keys()
     assert set(web_names) == expected
     assert UI_EXCLUDED_DL_OPTIONS.keys() <= DEFAULT_DOWNLOAD_PARAMS.keys()
@@ -3685,3 +3700,35 @@ def test_playready_remote_cdm_allows_host_without_playready_suffix(tmp_path):
     )
     edited = next(e for e in cdm.read(conf)["remote_cdm"] if e["name"] == "pr_sl2_main")
     assert (edited["device_name"], edited["secret"]) == ("pr_sl2_alt", "test-secret")
+
+
+def test_downstream_yaml_is_parsed_once_for_each_version_and_falls_back_to_downloaders_own_loader(
+    tmp_path, monkeypatch
+):
+    import yaml
+
+    from downstream.web import cdm
+
+    path = tmp_path / "downstream.yaml"
+    parsed = []
+    load_all = yaml.load_all
+    monkeypatch.setattr(yaml, "load_all", lambda text, Loader: parsed.append(Loader) or load_all(text, Loader=Loader))
+    path.write_text("directories: {wvds: devices}\n")
+    for _ in range(3):
+        assert cdm.read(path) == {"directories": {"wvds": "devices"}}
+        assert cdm.folders(path) == (tmp_path / "devices", tmp_path / "PRDs")
+    assert len(parsed) == 1
+    path.write_text("directories: {wvds: changed}\n")  # same length, same second
+    assert cdm.directory(path, "wvds", "WVDs") == tmp_path / "changed"
+
+    # libyaml refuses the empty slot of this flow mapping; Downloader reads it
+    path.write_text("cdm:\n  NF: {widevine: old, playready:}\n")
+    assert cdm.read(path) == {"cdm": {"NF": {"widevine": "old", "playready": None}}}
+    assert cdm.snapshot_config(path).config == cdm.read(path)
+
+    path.write_text("a: 1\n---\nb: 2\n")
+    with pytest.raises(yaml.YAMLError):
+        cdm.read(path)
+    path.write_text("cdm: [\n")
+    with pytest.raises(cdm.BrokenYaml, match="at line 2"):
+        cdm.folders(path)
