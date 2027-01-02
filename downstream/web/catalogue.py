@@ -183,11 +183,13 @@ class Shelf:
             await self._publish(record)
             self._notify_refresh(data)
 
-    async def import_marker(self):
+    async def import_marker(self, source: str | None = None):
+        """source: the connection, when the caller has just read it."""
         if not self.marker:
             return 0
         saved = await self._saved_snapshot() if not self.current else {}
-        source = await asyncio.to_thread(self.source)
+        if source is None:
+            source = await asyncio.to_thread(self.source)
         if not source:
             return self.marker()
         if self.marker() != self.observed:

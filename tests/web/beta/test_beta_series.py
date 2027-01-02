@@ -1688,17 +1688,17 @@ def test_home_upcoming_fills_in_after_episode_cache_warms_on_cold_start(downstre
     read_saved = cache.cached_with_saved
     local_calendar = web._local_calendar_items
 
-    def cached_with_saved_cold(target, revisions):
+    def cached_with_saved_cold(target, revisions, *only):
         if not warm_episodes["ready"]:
             return {}
-        return read_saved(target, revisions)
+        return read_saved(target, revisions, *only)
 
-    def local_calendar_cold(snapshot, episode_cache, target, config, start, end, now, runs, coord):
+    def local_calendar_cold(snapshot, *rest):
         local_calendar_calls.append(1)
         if not warm_episodes["ready"]:
             missing = {str(series["id"]) for series in snapshot.get("series", []) if series.get("id") is not None}
             return [], missing
-        return local_calendar(snapshot, episode_cache, target, config, start, end, now, runs, coord)
+        return local_calendar(snapshot, *rest)
 
     cache.cached_with_saved = cached_with_saved_cold
     monkeypatch.setattr(server.web, "_local_calendar_items", local_calendar_cold)

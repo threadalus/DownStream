@@ -513,6 +513,33 @@ def test_movie_ladder_outranks_picture_and_priority_while_unset_ladder_puts_pict
     assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == ["AA", "BB"]
 
 
+def test_a_library_reads_its_jobs_once_and_works_out_each_ladder_once(env, monkeypatch):
+    sync, movies, _, fake, _ = env
+    own = {**LADDER, "name": "Own"}
+    set_config(
+        sync,
+        quality_ladders=[LADDER, own],
+        settings={"movie_quality_ladder": LADDER["name"]},
+        movies={604: {"ladder": "Own"}, 605: {"ladder": "off"}},
+    )
+    on_services(fake, {"AA": [video(1080, "SDR", 12000)]})
+    library = [{**MATRIX, "id": n, "tmdbId": n, "hasFile": False} for n in range(603, 633)]
+    for movie in library:
+        movies.search_movie(movie["tmdbId"], sync.COORDINATOR, movie=movie)
+    store = sync.COORDINATOR.job_store()
+    loads, stamped = [], []
+    load, fingerprint = store.load, movies.ladder_fingerprint
+    monkeypatch.setattr(store, "load", lambda: loads.append(1) or load())
+    monkeypatch.setattr(
+        movies,
+        "ladder_fingerprint",
+        lambda ladder, config: stamped.append(ladder and ladder["name"]) or fingerprint(ladder, config),
+    )
+    listed = movies.listing(URL, KEY, sync.COORDINATOR, library=library)
+    assert [row["search"]["ladder_name"] for row in listed] == [LADDER["name"], "Own", "", *[LADDER["name"]] * 27]
+    assert (len(loads), sorted(stamped, key=str)) == (1, sorted([LADDER["name"], "Own", None], key=str))
+
+
 def test_unset_ladder_priority_change_invalidates_pre_change_cached_report(env):
     sync, movies, _, fake, _ = env
     set_config(sync, settings={"service_priority": ["BB", "AA"]})
@@ -1374,7 +1401,7 @@ def test_the_page_lists_each_movie_where_it_stands_without_its_options(env, monk
         ]
     )
     movies.change_state(sync.COORDINATOR, 606, failed={"why": f"Radarr said {KEY}", "at": 1})
-    monkeypatch.setattr(movies, "active_movies", lambda coord: {605})
+    monkeypatch.setattr(movies, "active_movies", lambda coord, records: {605})
     listed = {m["tmdbId"]: m for m in movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)}
     assert {t: (m["status"], m["why"]) for t, m in listed.items()} == {
         603: ("imported", ""),

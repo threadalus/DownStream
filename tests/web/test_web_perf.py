@@ -824,6 +824,30 @@ async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_pat
         assert [op for op, *_ in fake.calls] == ([] if episode_only else ["episodes"])
 
 
+async def test_catchup_lists_downloads_once_and_still_asks_by_name_where_it_cannot(tmp_path, monkeypatch):
+    web = _reload_web(tmp_path, monkeypatch)
+    series = {"id": 10, "tvdbId": 1, "title": "Winter"}
+    episodes = [_catchup_episode(n) for n in (1, 2, 3)] + [_catchup_episode(4, airDateUtc="1963-11-23T17:16:00Z")]
+    async with _catchup_library(web, tmp_path, monkeypatch, series, episodes) as (app, fake, cache):
+        await cache.refresh()
+        downloads = web.COORDINATOR.downloads_dir()
+        (downloads / "downloader-1-S01E02").mkdir(parents=True)
+        (downloads / "downloader-1-S01E03").symlink_to(downloads / "gone")
+        request = SimpleNamespace(app=app, query={})
+        listed = []
+        scandir = web.sonarr_sync.os.scandir
+        monkeypatch.setattr(web.sonarr_sync.os, "scandir", lambda path: listed.append(path) or scandir(path))
+        ids = lambda reply: [row["episodeId"] for row in json.loads(reply.text)["items"]]
+        assert ids(await web.missing(request)) == [104, 101, 103]  # a broken link waits for no import
+        assert listed == [downloads]
+
+        def refuse(_path):
+            raise PermissionError("no listing")
+
+        monkeypatch.setattr(web.sonarr_sync.os, "scandir", refuse)
+        assert ids(await web.missing(request)) == [104, 101, 103]
+
+
 async def test_catchup_preserves_airtime_ties_and_series_page_sorts_by_number(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     series = {"id": 10, "tvdbId": 1, "title": "Winter"}
@@ -2150,7 +2174,7 @@ async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_pa
     await shelf.read()
     request = SimpleNamespace(query={}, app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache})
     assert len(json.loads((await web.missing(request)).text)["items"]) == 1
-    cached = cache.cached
+    cached = cache.cached_with_saved
 
     def switch(*args):
         nonlocal target
@@ -2158,7 +2182,7 @@ async def test_missing_discards_results_when_sonarr_changes_during_a_read(tmp_pa
         target = web.sonarr.SonarrTarget(*changed)
         return result
 
-    monkeypatch.setattr(cache, "cached", switch)
+    monkeypatch.setattr(cache, "cached_with_saved", switch)
     for _ in range(2):
         assert json.loads((await web.missing(request)).text) == {"items": [], "incomplete": incomplete}
 
@@ -2812,11 +2836,8 @@ async def test_upgrades_reads_local_episode_snapshot_without_upstream_calls(tmp_
         assert per_series["scanned"] is True
         assert fake.calls == [], f"expected zero upstream Sonarr calls, got {fake.calls}"
 
-        monkeypatch.setattr(
-            web,
-            "run_cards",
-            lambda: [{"instance": "", "tvdbId": 900002, "sxxeyy": "S01E01", "outcome": "running"}],
-        )
+        coord.active_runs.add("run-1")
+        coord.active_run_cards["run-1"] = {"id": "run-1", "tvdbId": 900002, "sxxeyy": "S01E01"}
         movie_item = {"kind": "movie", "tmdbId": 603, "movieFileId": 42, "running": False}
         monkeypatch.setattr(web, "_movie_upgrade_items", AsyncMock(return_value=[movie_item]))
         body = json.loads((await web.upgrades(SimpleNamespace(query={}, app=app))).text)

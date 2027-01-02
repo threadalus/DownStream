@@ -3700,3 +3700,35 @@ def test_playready_remote_cdm_allows_host_without_playready_suffix(tmp_path):
     )
     edited = next(e for e in cdm.read(conf)["remote_cdm"] if e["name"] == "pr_sl2_main")
     assert (edited["device_name"], edited["secret"]) == ("pr_sl2_alt", "test-secret")
+
+
+def test_downstream_yaml_is_parsed_once_for_each_version_and_falls_back_to_downloaders_own_loader(
+    tmp_path, monkeypatch
+):
+    import yaml
+
+    from downstream.web import cdm
+
+    path = tmp_path / "downstream.yaml"
+    parsed = []
+    load_all = yaml.load_all
+    monkeypatch.setattr(yaml, "load_all", lambda text, Loader: parsed.append(Loader) or load_all(text, Loader=Loader))
+    path.write_text("directories: {wvds: devices}\n")
+    for _ in range(3):
+        assert cdm.read(path) == {"directories": {"wvds": "devices"}}
+        assert cdm.folders(path) == (tmp_path / "devices", tmp_path / "PRDs")
+    assert len(parsed) == 1
+    path.write_text("directories: {wvds: changed}\n")  # same length, same second
+    assert cdm.directory(path, "wvds", "WVDs") == tmp_path / "changed"
+
+    # libyaml refuses the empty slot of this flow mapping; Downloader reads it
+    path.write_text("cdm:\n  NF: {widevine: old, playready:}\n")
+    assert cdm.read(path) == {"cdm": {"NF": {"widevine": "old", "playready": None}}}
+    assert cdm.snapshot_config(path).config == cdm.read(path)
+
+    path.write_text("a: 1\n---\nb: 2\n")
+    with pytest.raises(yaml.YAMLError):
+        cdm.read(path)
+    path.write_text("cdm: [\n")
+    with pytest.raises(cdm.BrokenYaml, match="at line 2"):
+        cdm.folders(path)
