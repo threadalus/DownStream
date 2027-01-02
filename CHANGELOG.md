@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.23] - 2027-01-02
+
+### Fixed
+
+- Fixed the downloader picking the wrong key ID when an MP4 held an old copy of its encryption details in padding. (#1164)
+
 ## [2.6.22] - 2027-01-02
 
 ### Changed
